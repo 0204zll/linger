@@ -3,8 +3,11 @@ import { useCallback, useEffect } from "react";
 
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceSession } from "@/features/teamhub/teamhub-types";
+import { translate } from "@/i18n/language";
 
-import { isVoiceAbortError, VoiceMicrophoneError } from "./microphone-devices";
+import { isVoiceAbortError } from "./microphone-devices";
+import { recordingMessages as m } from "./recording.messages";
+import { VoiceAsrFailureError } from "./voice-asr-failure";
 import { describeError, withTimeout } from "./voice-control-helpers";
 import { connectVoiceListener } from "./voice-listener-connection";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
@@ -50,6 +53,9 @@ export function useVoiceListener({
     pageActive,
     refs,
     requests,
+    setAsrFailure,
+    setAsrLoading,
+    setConnectingPhase,
     setListenerError,
     setListenerStatus,
     setVoiceSessionId,
@@ -67,6 +73,9 @@ export function useVoiceListener({
         requests,
         client: runtime.client,
         tenantId,
+        setAsrFailure,
+        setAsrLoading,
+        setConnectingPhase,
         setListenerError,
         setListenerStatus,
         setVoiceSessionId,
@@ -81,13 +90,24 @@ export function useVoiceListener({
       const operation = withTimeout(
         pendingConnection,
         voiceConnectTimeoutMs,
-        () => new VoiceMicrophoneError("timeout"),
+        () => {
+          const observed = refs.asrFailureRef.current;
+          return observed
+            ? new VoiceAsrFailureError(observed.code, observed.terminal)
+            : new Error(translate(m.connectionTimedOut));
+        },
       ).catch(async (error: unknown) => {
         if (refs.connectionControllerRef.current === controller) {
           await cleanupMedia();
           refs.publisherLeaseRef.current?.();
           refs.publisherLeaseRef.current = undefined;
           if (refs.mountedRef.current) {
+            setConnectingPhase(undefined);
+            setAsrFailure(
+              error instanceof VoiceAsrFailureError
+                ? { code: error.code, terminal: error.terminal }
+                : undefined,
+            );
             setListenerError(describeError(error));
             setListenerStatus("error");
           }
@@ -113,6 +133,9 @@ export function useVoiceListener({
       resolveVoiceSession,
       restoreActiveCapture,
       runtime.client,
+      setAsrFailure,
+      setAsrLoading,
+      setConnectingPhase,
       setListenerError,
       setListenerStatus,
       setVoiceSessionId,

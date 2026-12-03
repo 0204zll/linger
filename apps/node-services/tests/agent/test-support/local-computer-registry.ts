@@ -1,6 +1,7 @@
 import type {
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
+  LocalTtsSnapshot,
   RuntimeDiagnostics,
 } from "@linger/wire-contracts/runner-gateway/types";
 
@@ -49,6 +50,8 @@ export interface TestLocalComputerRegistry extends LocalComputerRegistry {
   localModels(computerId: string): readonly LocalModelsSnapshot[];
   /** Every local speech snapshot recorded for the Computer, oldest first. */
   localSpeech(computerId: string): readonly LocalSpeechSnapshot[];
+  /** Every local TTS snapshot recorded for the Computer, oldest first. */
+  localTts(computerId: string): readonly LocalTtsSnapshot[];
 }
 
 const registries = new Map<string, TestLocalComputerRegistry>();
@@ -72,6 +75,7 @@ export function createTestLocalComputerRegistry(
   >();
   const localModels = new Map<string, LocalModelsSnapshot[]>();
   const localSpeech = new Map<string, LocalSpeechSnapshot[]>();
+  const localTts = new Map<string, LocalTtsSnapshot[]>();
   const owns = (
     computer: TestRecordedLocalComputer,
     owner: LocalComputerOwner,
@@ -168,6 +172,14 @@ export function createTestLocalComputerRegistry(
     },
     localSpeech(computerId) {
       return localSpeech.get(computerId) ?? [];
+    },
+    async recordLocalTts(computerId, snapshot) {
+      const recorded = localTts.get(computerId) ?? [];
+      recorded.push(structuredClone(snapshot));
+      localTts.set(computerId, recorded);
+    },
+    localTts(computerId) {
+      return localTts.get(computerId) ?? [];
     },
     async remove({ computerId, ...owner }) {
       const computer = computers.get(computerId);

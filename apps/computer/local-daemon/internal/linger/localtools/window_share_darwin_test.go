@@ -115,6 +115,34 @@ func TestDiscoverWindowShareHelperPrefersAppBundle(t *testing.T) {
 	}
 }
 
+func TestDiscoverWindowShareHelperFallsBackToShellComputerDir(t *testing.T) {
+	resourcesRoot := t.TempDir()
+	shellToolsDir := filepath.Join(resourcesRoot, "cli", "computer-tools")
+	if err := os.MkdirAll(shellToolsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundled := filepath.Join(resourcesRoot, "computer", "LingerWindowShare.app", "Contents", "MacOS", "linger-window-share")
+	if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundled, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	v2DaemonExe := filepath.Join(t.TempDir(), "store", "backend", "backend-darwin-arm64-abc", "computer-daemon", "linger-computer-daemon")
+	if err := os.MkdirAll(filepath.Dir(v2DaemonExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2DaemonExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("LINGER_COMPUTER_TOOLS_DIR", shellToolsDir)
+	if got := discoverWindowShareHelperForExecutable(v2DaemonExe); got != bundled {
+		t.Fatalf("V2 store fallback helper = %q, want %q", got, bundled)
+	}
+}
+
 // TestWindowShareWatcherCloseHasNoWaitRace starts a tiny helper script and
 // closes the watcher concurrently while watch/stop calls run, verifying under
 // -race that cmd.Wait is called only once in readLoop.

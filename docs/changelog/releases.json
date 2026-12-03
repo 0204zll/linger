@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.1.16",
+      "publishedAt": "2026-12-02",
+      "zh": {
+        "headline": "2+1 增量热更新与体验焕新",
+        "highlights": [
+          {
+            "icon": "zap",
+            "title": "支持 2+1 拆包增量更新",
+            "summary": "前端与本地服务支持按模块增量升级与自动健康回滚，日常小版本更新更快更稳。"
+          },
+          {
+            "icon": "sparkles",
+            "title": "连接异常页与启动恢复页焕新",
+            "summary": "统一极简视觉与自动重连体验，启动失败页将冗长日志路径收进折叠排障抽屉。"
+          },
+          {
+            "icon": "message",
+            "title": "代码块复制更可靠",
+            "summary": "修复深色消息气泡内复制按钮对比度问题，并补齐剪贴板降级复制与完成反馈。"
+          }
+        ],
+        "fixes": [
+          "修复显式退出应用后部分本地后台服务未完全停止的问题",
+          "修复无系统托盘环境下关闭安装向导或主窗口后进程残留的问题"
+        ]
+      },
+      "en": {
+        "headline": "2+1 incremental updates and recovery polish",
+        "highlights": [
+          {
+            "icon": "zap",
+            "title": "2+1 modular incremental updates",
+            "summary": "Web and local services now update independently with health gates and automatic rollback."
+          },
+          {
+            "icon": "sparkles",
+            "title": "Refreshed connection and startup recovery",
+            "summary": "Unified serene recovery canvas with auto-reconnect and a collapsible diagnostics drawer."
+          },
+          {
+            "icon": "message",
+            "title": "More reliable code block copy",
+            "summary": "Improved copy button contrast on dark bubbles with fallback clipboard support."
+          }
+        ],
+        "fixes": [
+          "Fixed local background services lingering after an explicit Quit",
+          "Fixed desktop process lingering when closing setup or the main window without a tray"
+        ]
+      }
+    }
+  ]
+}

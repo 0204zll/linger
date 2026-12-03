@@ -23,6 +23,57 @@ export function desktopPlatform(): DesktopPlatform | undefined {
     : undefined;
 }
 
+/**
+ * The desktop app's Save Diagnostics… (`window.lingerDesktop.diagnostics`);
+ * absent in a browser, which cannot read the app's logs, and in desktop
+ * builds that predate it.
+ */
+export interface DesktopDiagnostics {
+  save(): Promise<void>;
+}
+
+export function desktopDiagnostics(): DesktopDiagnostics | undefined {
+  if (typeof window === "undefined") return undefined;
+  const candidate = (
+    window as { lingerDesktop?: { diagnostics?: DesktopDiagnostics } }
+  ).lingerDesktop?.diagnostics;
+  return typeof candidate?.save === "function" ? candidate : undefined;
+}
+
+interface DesktopLocalServerProbe {
+  owned?(): Promise<boolean>;
+}
+
+interface DesktopLocalAccountProbe {
+  available?(): Promise<boolean>;
+}
+
+/**
+ * Probes whether the running desktop shell owns the TeamHub server this window
+ * is talking to (falling back to `localAccount.available()` on older desktop
+ * builds). Returns `undefined` outside Electron.
+ */
+export function desktopLocalServerCheck():
+  | (() => Promise<boolean>)
+  | undefined {
+  if (typeof window === "undefined") return undefined;
+  const desktop = (
+    window as {
+      lingerDesktop?: {
+        localServer?: DesktopLocalServerProbe;
+        localAccount?: DesktopLocalAccountProbe;
+      };
+    }
+  ).lingerDesktop;
+  if (typeof desktop?.localServer?.owned === "function") {
+    return () => desktop.localServer!.owned!();
+  }
+  if (typeof desktop?.localAccount?.available === "function") {
+    return () => desktop.localAccount!.available!();
+  }
+  return undefined;
+}
+
 export function markDesktopShell(root: HTMLElement = document.documentElement) {
   if (isDesktopShell()) root.dataset.desktopShell = "";
 }

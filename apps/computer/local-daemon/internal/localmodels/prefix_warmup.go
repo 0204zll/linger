@@ -78,7 +78,7 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot) {
 			Engine:          model.Engine,
 			EngineLabel:     model.EngineLabel,
 			Pool:            model.Pool,
-			ContextTokens:   model.ContextTokens,
+			ContextTokens:   effectiveContextTokens(*model),
 			EndpointBaseURL: endpointURL,
 		}
 		desired[model.ID] = pendingWarmup{

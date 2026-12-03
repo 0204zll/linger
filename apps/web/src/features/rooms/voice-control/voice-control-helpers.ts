@@ -78,12 +78,17 @@ export function projectCapture(
   }
 }
 
+/**
+ * True only while a Capture occupies the foreground microphone and recording
+ * slot. Post-stop states (`finalizing`, `recovering`) drain in the background
+ * and never block starting a new recording.
+ */
+export function isForegroundCapture(capture: TeamHubVoiceCapture | undefined) {
+  return capture?.status === "starting" || capture?.status === "recording";
+}
+
 export function isActiveCapture(capture: TeamHubVoiceCapture | undefined) {
-  return (
-    capture?.status === "starting" ||
-    capture?.status === "recording" ||
-    capture?.status === "finalizing"
-  );
+  return isForegroundCapture(capture) || capture?.status === "finalizing";
 }
 
 export function isRetryableVoiceRequestError(error: unknown) {

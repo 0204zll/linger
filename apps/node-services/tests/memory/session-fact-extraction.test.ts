@@ -10,7 +10,6 @@ import {
   factWindows,
   FACT_WINDOW_CHARS,
   normalizeExtractedFacts,
-  writtenLikeSource,
 } from "../../src/memory/session-fact-extraction.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
 import {
@@ -27,6 +26,9 @@ const HAN_SOURCE =
   "\u5468\u4e09\u548c\u5ba2\u6237\u786e\u8ba4\u4e86\u5408\u540c\uff0c\u4e0b\u5468\u4e00\u5f00\u59cb\u90e8\u7f72\u65b0\u7684\u8bb0\u5fc6\u68c0\u7d22\u670d\u52a1\u3002";
 const HAN_FACT =
   "\u4e0b\u5468\u4e00\u5f00\u59cb\u90e8\u7f72\u8bb0\u5fc6\u68c0\u7d22\u670d\u52a1";
+// Paraphrased Han summary sharing zero bigrams with HAN_SOURCE.
+const HAN_PARAPHRASED_FACT =
+  "\u56e2\u961f\u51b3\u5b9a\u4e8e\u4e8c\u96f6\u4e8c\u516d\u5e74\u5341\u4e8c\u6708\u4e0a\u7ebf\u5168\u65b0\u641c\u7d22\u7ec4\u4ef6";
 
 describe("Session fact extraction", () => {
   it("uses Hindsight's concise prompt with an invented first example", async () => {
@@ -146,43 +148,6 @@ describe("Session fact extraction", () => {
         facts: [{ ...base, what: "Likes tea", fact_kind: "conversation" }],
       })[0],
     ).not.toHaveProperty("occurred_start");
-  });
-
-  it("recognizes facts translated out of their window's language", () => {
-    const english =
-      "Caroline keeps volunteering at the youth center, where she built strong bonds with the kids.";
-    expect(
-      writtenLikeSource(
-        "Caroline keeps volunteering at the youth center",
-        english,
-      ),
-    ).toBe(true);
-    expect(
-      writtenLikeSource(
-        "Caroline continúa haciendo voluntariado en el centro juvenil",
-        english,
-      ),
-    ).toBe(false);
-    expect(
-      writtenLikeSource(
-        "Caroline продолжает волонтёрство в молодёжном центре",
-        english,
-      ),
-    ).toBe(false);
-    expect(writtenLikeSource(HAN_FACT, HAN_SOURCE)).toBe(true);
-    expect(
-      writtenLikeSource(
-        "Deployment of the memory retrieval service starts next Monday",
-        HAN_SOURCE,
-      ),
-    ).toBe(false);
-    expect(
-      writtenLikeSource(
-        "らいしゅうのげつようびにデプロイをかいしする",
-        "らいしゅうのげつようびにデプロイをかいしします。",
-      ),
-    ).toBe(true);
-    expect(writtenLikeSource("Likes tea", english)).toBe(true);
   });
 
   const fact = (what: string) => ({
@@ -333,54 +298,37 @@ describe("Session fact extraction", () => {
     expect(facts.has(batch[2]!.window.sha256)).toBe(false);
   });
 
-  it("extracts drifted windows once more together and drops facts still translated", async () => {
-    const batch = batchOf(
-      "Ann volunteers at the youth center every weekend.",
-      "Ann adopted a Golden Retriever named Max.",
-    );
-    const [drifting, steady] = batch.map((item) => item.window.sha256);
-    const responses = [
-      [
-        {
-          window_sha256: drifting,
-          facts: [
-            fact("Ann volunteers at the youth center every weekend"),
-            fact("Ann es voluntaria en el centro juvenil cada fin de semana"),
-          ],
-        },
-        {
-          window_sha256: steady,
-          facts: [fact("Ann adopted a Golden Retriever named Max")],
-        },
-      ],
-      [
-        {
-          window_sha256: drifting,
-          facts: [
-            fact("Ann volunteers at the youth center every weekend"),
-            fact(
-              "Ann ist jedes Wochenende ehrenamtlich im Jugendzentrum tätig",
-            ),
-          ],
-        },
-      ],
-    ];
-    const users: string[] = [];
+  it("keeps paraphrased summaries and minority-script verbatim facts in a single call without drift retries", async () => {
+    const minorityVerbatim =
+      "Internationalization documentation requires comprehensive reorganization.";
+    const mixedWindow = `${HAN_SOURCE}${HAN_SOURCE} ${minorityVerbatim}`;
+    const batch = batchOf(HAN_SOURCE, mixedWindow);
+    const [hanSha, mixedSha] = batch.map((item) => item.window.sha256);
     const steps: string[] = [];
-    const request = async ({ input: user, step }: RequestArgs) => {
-      users.push(user);
+    const request = async ({ step }: RequestArgs) => {
       steps.push(step);
-      return { windows: responses[users.length - 1] };
+      return {
+        windows: [
+          {
+            window_sha256: hanSha,
+            facts: [fact(HAN_PARAPHRASED_FACT), fact(HAN_FACT)],
+          },
+          {
+            window_sha256: mixedSha,
+            facts: [fact(minorityVerbatim)],
+          },
+        ],
+      };
     };
     const facts = await extractWindowBatch(batch, owner, chainOf(request));
-    expect(users).toHaveLength(2);
-    expect(steps).toEqual(["first", "first-drift"]);
-    expect(users[1]).toContain(drifting);
-    expect(users[1]).not.toContain(steady);
-    expect(facts.get(drifting!)?.map(({ what }) => what)).toEqual([
-      "Ann volunteers at the youth center every weekend",
+    expect(steps).toEqual(["first"]);
+    expect(facts.get(hanSha!)?.map(({ what }) => what)).toEqual([
+      HAN_PARAPHRASED_FACT,
+      HAN_FACT,
     ]);
-    expect(facts.get(steady!)).toHaveLength(1);
+    expect(facts.get(mixedSha!)?.map(({ what }) => what)).toEqual([
+      minorityVerbatim,
+    ]);
   });
 
   it("retries a batch whose answer stays invalid as two halves", async () => {

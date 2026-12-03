@@ -5,6 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   LocalComputerModelError,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { RunnerOperationError } from "../../../src/agent/runner-gateway/runner-operation.js";
 import {
@@ -26,10 +28,20 @@ import {
   type ActivatedContextRuntime,
   type ContextRuntimeActivationRequest,
   type ContextRuntimeActivator,
+  type ContextRuntimePreflightRequest,
 } from "../../../src/agent/executor/activation.js";
-import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
+import type {
+  ContextCompactionState,
+  ExecutionContextRef,
+} from "../../../src/agent/executor/context-ref.js";
+import { createSessionRevisionTracker } from "../../../src/agent/executor/application.js";
 import { createInMemoryExecutionContextStore } from "../test-support/in-memory-execution-context-store.js";
-import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
+import {
+  TeamHubRuntimeStateError,
+  type RuntimeSession as TeamHubRuntimeSession,
+  type RuntimeSessionCheckpoint,
+  type TeamHubRuntimeStateClient,
+} from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 import {
   createBuiltinAgentFeatures,
   type BuiltinAgentFeatures,
@@ -48,6 +60,11 @@ import type {
   ContextRuntimeStateFactory,
   RuntimeHistoryInspectionRequest,
 } from "../../../src/agent/executor/context-executor.js";
+import type {
+  RuntimeStatusPublisher,
+  RuntimeStatusSession,
+  RuntimeStatusUpdate,
+} from "../../../src/agent/executor/runtime-status.js";
 import type {
   AgentInput,
   AgentProvider,
@@ -1302,6 +1319,514 @@ describe("ContextExecutor Runtime", () => {
     },
   );
 
+  it("does not overwrite active residency when input arrives while flush awaits during idle suspend", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const provider = new RecordingProvider();
+    const harness = await createSeededHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-flush-race",
+    } as const;
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(ref, "suspended");
+    const flushEntered = deferred<void>();
+    const releaseFlush = deferred<void>();
+    let blockedFirstFlush = false;
+    const persistSpy = vi.spyOn(contextStore, "setTargetResidency");
+    const targets: RunWakeTarget[] = [];
+    const terminals: string[] = [];
+    const flushFeature = defineFeature({
+      id: "test-blocking-flush",
+      context: {
+        ports: { onContextBound: {} },
+        create: () => ({
+          onContextBound: () => ({
+            stop: async () => {},
+            flush: async () => {
+              if (blockedFirstFlush) return;
+              blockedFirstFlush = true;
+              flushEntered.resolve(undefined);
+              await releaseFlush.promise;
+            },
+          }),
+        }),
+      },
+    });
+    const baseFeatures = createBuiltinAgentFeatures({
+      services: {
+        logger: testFeatureLogger(),
+        runWakes: {
+          registerTarget(target) {
+            targets.push(target);
+            return { stop() {} };
+          },
+        },
+      },
+    });
+    const terminalRecorder = defineFeature({
+      id: "test-terminal-recorder",
+      context: {
+        ports: { onRunTerminal: {} },
+        create: () => ({
+          onRunTerminal: (_context, { terminal }) =>
+            terminals.push(terminal.type),
+        }),
+      },
+    });
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: harness.services,
+      features: {
+        composeContext: (input) =>
+          composeContextFeatures({
+            context: input.context,
+            features: [
+              ...baseFeatures.contextDeclarations(input.host),
+              terminalRecorder,
+              flushFeature,
+            ],
+            mergeInputContribution: mergePromptInputContribution,
+          }),
+      },
+    });
+    try {
+      await manager.startContext(ref);
+      persistSpy.mockClear();
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      await flushEntered.promise;
+
+      harness.state().queueInboxRun([
+        {
+          messageId: "flush-race-input",
+          rawMessage: "wake during flush",
+          segments: [{ type: "text", content: "wake during flush" }],
+        },
+      ]);
+      targets[0]!.wake("queued");
+      releaseFlush.resolve(undefined);
+
+      await eventually(() => expect(terminals).toEqual(["succeeded"]));
+      expect(persistSpy).not.toHaveBeenCalledWith(ref, "suspended");
+      expect(await manager.getContextStatus(ref)).toBe("active");
+      await expect(contextStore.get(ref)).resolves.toMatchObject({
+        targetResidency: "active",
+      });
+    } finally {
+      releaseFlush.resolve(undefined);
+      await manager.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes features only when discardStaleRuntimeSession actually clears a stale session", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createSeededHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-stale-flush",
+    } as const;
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(ref, "suspended");
+
+    let stale = false;
+    const events: string[] = [];
+    const flushSpy = vi.fn(async () => {
+      events.push("features.flush");
+    });
+    const sessionClearedSpy = vi.fn(() => {
+      events.push("features.onSessionCleared");
+    });
+    const discardCalls = vi.fn(async () => undefined);
+
+    const flushFeature = defineFeature({
+      id: "test-stale-flush-probe",
+      context: {
+        ports: { onContextBound: {}, onSessionCleared: {} },
+        create: () => ({
+          onContextBound: () => ({
+            stop: async () => {},
+            flush: flushSpy,
+          }),
+          onSessionCleared: sessionClearedSpy,
+        }),
+      },
+    });
+    const baseFeatures = createBuiltinAgentFeatures({
+      services: { logger: testFeatureLogger() },
+    });
+
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: {
+        ...harness.services,
+        stateFactory: async (input) => {
+          const baseState = await harness.services.stateFactory(input);
+          Object.assign(baseState, {
+            discardStaleRuntimeSession: async (options?: {
+              readonly onBeforeClear?: () => Promise<void>;
+            }) => {
+              await discardCalls();
+              if (!stale) return false;
+              await options?.onBeforeClear?.();
+              events.push("state.clearSession");
+              return true;
+            },
+          });
+          return baseState;
+        },
+      },
+      features: {
+        composeContext: (input) =>
+          composeContextFeatures({
+            context: input.context,
+            features: [
+              ...baseFeatures.contextDeclarations(input.host),
+              flushFeature,
+            ],
+            mergeInputContribution: mergePromptInputContribution,
+          }),
+      },
+    });
+
+    try {
+      await manager.startContext(ref);
+      expect(discardCalls).toHaveBeenCalledTimes(1);
+      expect(flushSpy).not.toHaveBeenCalled();
+
+      await manager.suspendContext(ref);
+      stale = true;
+      await manager.startContext(ref);
+      expect(discardCalls).toHaveBeenCalledTimes(2);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        "features.flush",
+        "state.clearSession",
+        "features.onSessionCleared",
+      ]);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it("flushes conflicted compaction persists with the latest session revision before state close on shutdown", async () => {
+    const provider = new RecordingProvider();
+    let runCount = 0;
+    const run2Started = deferred<void>();
+    const releaseRun2 = deferred<void>();
+    vi.spyOn(provider, "startRun").mockImplementation(
+      async (_session, input, spec) => {
+        provider.inputs.push(input);
+        provider.startSpecs.push(spec);
+        runCount += 1;
+        const isSecondRun = runCount === 2;
+        if (isSecondRun) {
+          run2Started.resolve();
+        }
+        return {
+          events: emptyEvents(),
+          async wait() {
+            if (isSecondRun) {
+              await releaseRun2.promise;
+              throw new Error("run 2 failed");
+            }
+            return { finalResponse: "internal result only" };
+          },
+          cancel() {},
+        };
+      },
+    );
+
+    const harness = await createHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(metaRef, "active");
+
+    const sessionRevisions = createSessionRevisionTracker();
+    let nextSessionRevision = 0;
+    let storedSession: TeamHubRuntimeSession | undefined;
+    let nextRunSequence = 0;
+    let nextInputSequence = 0;
+    const queuedRuns: Array<{
+      readonly runId: string;
+      readonly inputs: Array<
+        Parameters<
+          TeamHubRuntimeStateClient["submitTrustedTurn"]
+        >[0]["inputs"][number] & {
+          readonly sequence: string;
+          readonly status: "handled";
+        }
+      >;
+    }> = [];
+    const finishedRunIds: string[] = [];
+    const runStatuses = new Map<
+      string,
+      "queued" | "running" | "succeeded" | "failed" | "canceled"
+    >();
+    const saveSession = (
+      checkpoint: RuntimeSessionCheckpoint,
+    ): TeamHubRuntimeSession => {
+      nextSessionRevision += 1;
+      storedSession = {
+        ...structuredClone(checkpoint),
+        revision: String(nextSessionRevision),
+        updated_at: "2026-10-14T00:00:00.000Z",
+      };
+      return structuredClone(storedSession);
+    };
+    const metaContextKey = JSON.stringify([
+      "meta",
+      metaRef.agentId,
+      "room",
+      "room-1",
+    ]);
+    const client = createTeamHubRuntimeStateClientFake({
+      getWorkState: async () => ({
+        has_queued_runs: queuedRuns.length > 0,
+        has_pending_work: queuedRuns.length > 0,
+      }),
+      getSession: async () =>
+        storedSession
+          ? { available: true, session: structuredClone(storedSession) }
+          : { available: false },
+      checkpointSession: async ({ checkpoint }) => saveSession(checkpoint),
+      submitTrustedTurn: async ({ inputs }) => {
+        const runId = `run-${++nextRunSequence}`;
+        queuedRuns.push({
+          runId,
+          inputs: inputs.map((input) => ({
+            ...structuredClone(input),
+            sequence: String(++nextInputSequence),
+            status: "handled" as const,
+          })),
+        });
+        runStatuses.set(runId, "queued");
+        return { run_id: runId, created: true };
+      },
+      getRun: async (_contextKey, runId) => ({
+        run_id: runId,
+        context_key: metaContextKey,
+        status: runStatuses.get(runId) ?? "running",
+        attempt_count: 1,
+        initial_input_ids: ["input-1"],
+        steer_input_ids: [],
+      }),
+      claimRun: async () => {
+        const next = queuedRuns.shift();
+        if (next) runStatuses.set(next.runId, "running");
+        return next
+          ? {
+              claimed: true,
+              run: {
+                run_id: next.runId,
+                attempt_count: 1,
+                inputs: next.inputs,
+                continues_context: storedSession !== undefined,
+              },
+            }
+          : { claimed: false };
+      },
+      finishRun: async ({ run_id, terminal, session }) => {
+        runStatuses.set(run_id, terminal.type);
+        finishedRunIds.push(run_id);
+        return {
+          run: {
+            run_id,
+            context_key: metaContextKey,
+            status: terminal.type,
+            attempt_count: 1,
+            initial_input_ids: ["input-1"],
+            steer_input_ids: [],
+          },
+          ...(session ? { session: saveSession(session) } : {}),
+        };
+      },
+    });
+
+    const persistAttempts: Array<{
+      readonly state: ContextCompactionState | undefined;
+      readonly expectedSessionRevision: string | undefined;
+      readonly trackedRevisionAtCall: string | undefined;
+    }> = [];
+    const persist1Failed = deferred<void>();
+    const earlyReleaseFlushChecked = deferred<void>();
+    const readRevisionCalls: Array<string | undefined> = [];
+    const baseLogger = testFeatureLogger();
+    const featureLogger = {
+      log(
+        level: Parameters<typeof baseLogger.log>[0],
+        event: string,
+        fields?: Parameters<typeof baseLogger.log>[2],
+      ) {
+        baseLogger.log(level, event, fields);
+        if (event === "context_restart.persist_failed") {
+          persist1Failed.resolve();
+        }
+      },
+      child() {
+        return featureLogger;
+      },
+    };
+    const features = createBuiltinAgentFeatures({
+      services: {
+        logger: featureLogger,
+        contextRestart: {
+          periodMs: 12 * 60 * 60 * 1000,
+          readSessionRevision: (ref) => {
+            const revision = sessionRevisions.read(ref);
+            readRevisionCalls.push(revision);
+            if (readRevisionCalls.length === 2) {
+              earlyReleaseFlushChecked.resolve();
+            }
+            return revision;
+          },
+          persistState: async (ref, state, expectedSessionRevision) => {
+            persistAttempts.push({
+              state,
+              expectedSessionRevision,
+              trackedRevisionAtCall: sessionRevisions.read(ref),
+            });
+            if (persistAttempts.length === 1) {
+              throw new TeamHubRuntimeStateError(
+                409,
+                "stale session revision",
+                "AGENT_RUNTIME_CONFLICT",
+                false,
+              );
+            }
+          },
+        },
+      },
+    });
+
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: {
+        activator: harness.services.activator,
+        stateFactory: (input) => {
+          const sessionOwner = sessionRevisions.bindOwner(input.ref);
+          return createTeamHubContextRuntimeState({
+            client,
+            ref: input.ref,
+            configurationRevision: input.configurationRevision,
+            providerKind: "test",
+            onSessionRevisionChanged: (revision) =>
+              sessionOwner.update(revision),
+            onClose: () => sessionOwner.release(),
+          });
+        },
+      },
+      features,
+    });
+
+    let closed = false;
+    try {
+      await manager.restore();
+      const first = await manager.submitTrustedTurn({
+        target: metaRef,
+        messages: [message("compaction-run-1", "first succeeded run")],
+      });
+      await eventually(() => {
+        expect(finishedRunIds).toContain(first.agentRunRef);
+        expect(persistAttempts).toHaveLength(1);
+      });
+      await persist1Failed.promise;
+      expect(persistAttempts[0]).toMatchObject({
+        state: expect.objectContaining({ succeededRuns: 1 }),
+        expectedSessionRevision: "2",
+        trackedRevisionAtCall: "2",
+      });
+
+      const second = await manager.submitTrustedTurn({
+        target: metaRef,
+        messages: [message("compaction-run-2", "second failed run")],
+      });
+      await run2Started.promise;
+      expect(sessionRevisions.read(metaRef)).toBe("2");
+
+      // Start shutdown while Run 2 is still draining at revision "2" so
+      // features.release()'s early flush skips the 409 retry and only
+      // ContextExecutor.stop()'s pre-state.close() flush can retry at "3".
+      const closePromise = manager.close({ runGracePeriodMs: 5_000 });
+      await earlyReleaseFlushChecked.promise;
+      expect(sessionRevisions.read(metaRef)).toBe("2");
+      expect(persistAttempts).toHaveLength(1);
+
+      releaseRun2.resolve();
+      await closePromise;
+      closed = true;
+
+      expect(finishedRunIds).toContain(second.agentRunRef);
+      expect(sessionRevisions.read(metaRef)).toBeUndefined();
+      expect(persistAttempts).toHaveLength(2);
+      expect(persistAttempts[1]).toMatchObject({
+        state: expect.objectContaining({ succeededRuns: 1 }),
+        expectedSessionRevision: "3",
+        trackedRevisionAtCall: "3",
+      });
+    } finally {
+      releaseRun2.resolve();
+      if (!closed) {
+        await manager.close();
+      }
+    }
+  });
+
   it("hands a queued Message steer to the running Run that reads its Inbox, and runs the others next", async () => {
     const provider = new SteerRecordingProvider();
     const harness = await createSeededHarness(provider);
@@ -1969,7 +2494,12 @@ const deferred = <T>(): Deferred<T> => {
 };
 
 interface PreflightHarnessOptions {
-  readonly preflight?: (signal: AbortSignal) => Promise<void>;
+  readonly preflight?: (
+    signal: AbortSignal,
+    request: ContextRuntimePreflightRequest<TestRuntime>,
+  ) => Promise<void>;
+  readonly statusPublisher?: RuntimeStatusPublisher;
+  readonly executionEpoch?: string;
 }
 
 const createPreflightHarness = async (
@@ -1982,10 +2512,12 @@ const createPreflightHarness = async (
   temporaryDirectories.push(root);
   const activations: ContextRuntimeActivationRequest<TestRuntime>[] = [];
   const preflights: AbortSignal[] = [];
+  const preflightRequests: ContextRuntimePreflightRequest<TestRuntime>[] = [];
   const activator: ContextRuntimeActivator<TestRuntime> = {
     async preflight(request) {
       preflights.push(request.signal);
-      await options.preflight?.(request.signal);
+      preflightRequests.push(request);
+      await options.preflight?.(request.signal, request);
     },
     async activate(request) {
       activations.push(request);
@@ -2011,11 +2543,21 @@ const createPreflightHarness = async (
   let state: ContextRuntimeState | undefined;
   const handle = createExecutorHandle<TestRuntime>({
     activator,
-    stateFactory: async (input) =>
-      (state = new ContextRuntimeState({
+    ...(options.statusPublisher
+      ? { statusPublisher: options.statusPublisher }
+      : {}),
+    stateFactory: async (input) => {
+      state = new ContextRuntimeState({
         databasePath: path.join(root, "runtime.sqlite"),
         ref: input.ref,
-      })),
+      });
+      if (options.executionEpoch) {
+        Object.assign(state, {
+          executionEpoch: () => options.executionEpoch,
+        });
+      }
+      return state;
+    },
   });
   const createOptions: StandaloneExecutorOptions<TestRuntime> = {
     ref: metaRef,
@@ -2034,6 +2576,7 @@ const createPreflightHarness = async (
     createOptions,
     activations,
     preflights,
+    preflightRequests,
     state: () => state!,
   };
 };
@@ -2125,6 +2668,366 @@ describe("ContextExecutor preflight before activation", () => {
     await eventually(() => expect(provider.inputs).toHaveLength(1));
     await harness.executor.stop();
   });
+
+  it.each(["room_presence", "room_preparation", "restore"] as const)(
+    "keeps wakeLocalModel unset during background %s activation",
+    async (reason) => {
+      const harness = await createPreflightHarness(new RecordingProvider());
+      await harness.create(harness.createOptions);
+
+      await harness.executor.requestActive(reason, false);
+
+      expect(harness.preflightRequests).toHaveLength(1);
+      expect(harness.preflightRequests[0]?.wakeLocalModel).toBeUndefined();
+      expect(harness.activations[0]?.wakeLocalModel).toBeUndefined();
+      await harness.executor.stop();
+    },
+  );
+
+  it("sets wakeLocalModel=true for foreground queued_input activation", async () => {
+    const harness = await createPreflightHarness(new RecordingProvider());
+    await harness.create(harness.createOptions);
+
+    await harness.executor.requestActive("queued_input");
+
+    expect(harness.preflightRequests).toHaveLength(1);
+    expect(harness.preflightRequests[0]?.wakeLocalModel).toBe(true);
+    expect(harness.activations[0]?.wakeLocalModel).toBe(true);
+    await harness.executor.stop();
+  });
+
+  it("fails queued Runs with local_model_unavailable when preflight cannot load a local model", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      preflight: async () => {
+        throw new LocalModelUnavailableError("pi", "insufficient memory");
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      message("oom", "hello"),
+    ]);
+
+    await expect(harness.executor.start()).rejects.toBeInstanceOf(
+      LocalModelUnavailableError,
+    );
+    expect(harness.activations).toHaveLength(0);
+    expect(harness.state().getLocalRun(runId)).toMatchObject({
+      status: "failed",
+      terminal: {
+        type: "failed",
+        failure: {
+          code: "local_model_unavailable",
+          runtime_type: "pi",
+          detail: "insufficient memory",
+        },
+      },
+    });
+    await harness.executor.stop();
+  });
+
+  it("recycles with wakeLocalModel=true when prepareNextRun detects an instruction tier change", async () => {
+    let tierChanged = false;
+    const harness = await createLifecycleHarness({
+      providers: [new RecordingProvider(), new RecordingProvider()],
+      initialThreadId: "thread-tier-recycle",
+      prepareNextRun: async (index) => index > 0 || !tierChanged,
+    });
+    await harness.create(harness.createOptions);
+    await harness.executor.submitTrustedTurn([message("first-turn", "first")]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.activations).toHaveLength(1));
+
+    tierChanged = true;
+    await harness.executor.submitTrustedTurn([
+      message("second-turn", "second"),
+    ]);
+    await eventually(() => expect(harness.activations).toHaveLength(2));
+    expect(harness.activations[1]?.wakeLocalModel).toBe(true);
+    await harness.executor.stop();
+  });
+
+  it("opens Room loading_local_model status during preflight, reuses it on run start, and reverts when offline", async () => {
+    const preflightGate = deferred<void>();
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const published: RuntimeStatusUpdate[][] = [];
+    let offline = false;
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        const session: RuntimeStatusSession = {
+          publish: async (updates) => {
+            published.push([...updates]);
+          },
+          markReady: async () => {
+            published.push([{ type: "status.changed", status: "working" }]);
+          },
+        };
+        return session;
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        await preflightGate.promise;
+        if (offline) throw new LocalComputerOfflineError();
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("cold-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+
+    const starting = harness.executor.start();
+    await eventually(() => expect(openCalls).toHaveLength(1));
+    expect(openCalls[0]).toEqual({
+      executionId: runId,
+      ref: metaRef,
+      epoch: "agent-epoch-1",
+      sourceInboxIds: ["room:room-1"],
+      initialStatus: {
+        type: "status.changed",
+        status: "queued",
+        stage: "loading_local_model",
+      },
+    });
+
+    preflightGate.resolve();
+    await starting;
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    // RunLoop must reuse the pre-opened session instead of calling open() again.
+    expect(openCalls).toHaveLength(1);
+    await eventually(() =>
+      expect(published.flat()).toContainEqual({
+        type: "status.changed",
+        status: "working",
+      }),
+    );
+    await harness.executor.stop();
+
+    // If preflight goes offline after emitting loading_local_model, revert the queued status.
+    const offlineGate = deferred<void>();
+    const offlineOpenCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] =
+      [];
+    const offlinePublished: RuntimeStatusUpdate[][] = [];
+    offline = true;
+    const offlineHarness = await createPreflightHarness(
+      new RecordingProvider(),
+      {
+        statusPublisher: {
+          open: vi.fn(async (input) => {
+            offlineOpenCalls.push(input);
+            return {
+              publish: async (updates: readonly RuntimeStatusUpdate[]) => {
+                offlinePublished.push([...updates]);
+              },
+            };
+          }),
+          close: async () => undefined,
+        },
+        executionEpoch: "agent-epoch-2",
+        preflight: async (_signal, request) => {
+          request.onLoadingLocalModel?.();
+          await offlineGate.promise;
+          if (offline) throw new LocalComputerOfflineError();
+        },
+      },
+    );
+    await offlineHarness.create(offlineHarness.createOptions);
+    const offlineTurn = await offlineHarness.executor.submitTrustedTurn([
+      { ...message("offline-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+    const failingStart = offlineHarness.executor.start();
+    await eventually(() => expect(offlineOpenCalls).toHaveLength(1));
+    expect(offlineOpenCalls[0]?.executionId).toBe(offlineTurn.runId);
+    offlineGate.resolve();
+    await expect(failingStart).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
+    expect(offlinePublished).toEqual([
+      [{ type: "status.changed", status: "queued" }],
+    ]);
+    await offlineHarness.executor.stop();
+  });
+
+  it("reuses preflight-opened loading_local_model status when failing queued Runs with local_model_unavailable", async () => {
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const harness = await createPreflightHarness(new RecordingProvider(), {
+      statusPublisher: {
+        open: vi.fn(async (input) => {
+          openCalls.push(input);
+          return { publish: async () => undefined };
+        }),
+        close: async () => undefined,
+      },
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        throw new LocalModelUnavailableError("pi", "no room");
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("fail-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+
+    await expect(harness.executor.start()).rejects.toBeInstanceOf(
+      LocalModelUnavailableError,
+    );
+    expect(openCalls).toHaveLength(1);
+    expect(openCalls[0]?.executionId).toBe(runId);
+    expect(openCalls[0]?.initialStatus).toEqual({
+      type: "status.changed",
+      status: "queued",
+      stage: "loading_local_model",
+    });
+    await harness.executor.stop();
+  });
+
+  it("does not block RunLoop startup on a deferred preflight loading_local_model open and orders working after open", async () => {
+    const openGate = deferred<void>();
+    const events: string[] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        events.push(
+          `open:start:${input.initialStatus?.stage ?? input.initialStatus?.status}`,
+        );
+        await openGate.promise;
+        events.push("open:resolved");
+        return {
+          publish: async (updates: readonly RuntimeStatusUpdate[]) => {
+            for (const update of updates) {
+              if (update.type === "status.changed") {
+                events.push(`publish:${update.status}:${update.stage ?? ""}`);
+              }
+            }
+          },
+          markReady: async () => {
+            events.push("markReady:working");
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        await eventually(() =>
+          expect(events).toContain("open:start:loading_local_model"),
+        );
+      },
+    });
+    await harness.create(harness.createOptions);
+    await harness.executor.submitTrustedTurn([
+      {
+        ...message("non-blocking-open", "hello"),
+        sourceInboxIds: ["room:room-1"],
+      },
+    ]);
+
+    await harness.executor.start();
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    expect(events).not.toContain("open:resolved");
+    expect(events).not.toContain("markReady:working");
+
+    openGate.resolve();
+    await eventually(() => expect(events).toContain("markReady:working"));
+    expect(events.indexOf("open:resolved")).toBeLessThan(
+      events.indexOf("markReady:working"),
+    );
+    await harness.executor.stop();
+  });
+
+  it("skips late peekQueuedRun loading_local_model open after activation settles", async () => {
+    const peekGate = deferred<{
+      readonly runId: string;
+      readonly sourceInboxIds: readonly string[];
+    } | null>();
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        return { publish: async () => undefined };
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+      },
+    });
+    await harness.create(harness.createOptions);
+    Object.assign(harness.state(), {
+      peekQueuedRun: () => peekGate.promise,
+    });
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("late-peek", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+    const capturedRunId = runId;
+
+    await harness.executor.start();
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    peekGate.resolve({ runId: capturedRunId, sourceInboxIds: ["room:room-1"] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls.map((call) => call.initialStatus?.stage)).not.toContain(
+      "loading_local_model",
+    );
+    await harness.executor.stop();
+  });
+
+  it.each(["antigravity", "claude"] as const)(
+    "fails queued Runs with authentication_required when %s requires authentication",
+    async (runtimeType) => {
+      let authenticated = false;
+      const provider = new RecordingProvider();
+      const harness = await createPreflightHarness(provider, {
+        preflight: async () => {
+          if (!authenticated) {
+            throw new LocalRuntimeAuthenticationRequiredError(runtimeType);
+          }
+        },
+      });
+      await harness.create(harness.createOptions);
+      const { runId } = await harness.executor.submitTrustedTurn([
+        message("unauthenticated", "hello"),
+      ]);
+
+      await expect(harness.executor.start()).rejects.toBeInstanceOf(
+        LocalRuntimeAuthenticationRequiredError,
+      );
+      expect(harness.activations).toHaveLength(0);
+      expect(harness.state().getLocalRun(runId)).toMatchObject({
+        status: "failed",
+        terminal: {
+          type: "failed",
+          failure: {
+            code: "authentication_required",
+            runtime_type: runtimeType,
+          },
+        },
+      });
+
+      // After signing in, the next input activates and runs.
+      authenticated = true;
+      await harness.executor.submitTrustedTurn([
+        message("authenticated", "again"),
+      ]);
+      await harness.executor.start();
+      await eventually(() => expect(provider.inputs).toHaveLength(1));
+      await harness.executor.stop();
+    },
+  );
 });
 
 describe("ContextExecutor activation abort", () => {

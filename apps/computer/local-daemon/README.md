@@ -88,6 +88,10 @@ timeout or cancellation reports that candidate instead of falling through,
 so a slow cold start does not pin a lower-priority copy. One deadline, a
 single candidate's worst case (two version attempts plus the protocol and
 catalog phases), bounds the whole walk.
+A Pi Run that names a non-default model also asks Pi to check that model's
+credentials before a new Pi process starts; a Run that adopts an already-warm
+resident process skips the check. An answer that is not a definitive
+missing-credential result never blocks the Run.
 A protocol probe passes once the Runtime answers the handshake, however the
 process exits after its input closes. When the handshake fails, the daemon log
 records `runner.runtime_probe.handshake_failed` with the exit status and the
@@ -95,6 +99,8 @@ redacted end of stderr; the diagnostic sent to TeamHub stays categorical.
 It periodically refreshes authentication and unavailable Runtimes without a
 restart. The daemon pauses those refreshes in the `upgrade-required`,
 `authentication-failed`, and `identity-conflict` Gateway states.
+The Daemon skips Skill discovery and plugin cache links when preparing the
+temporary `CODEX_HOME` for Codex probes.
 The Claude check also probes idle Context homes, because each one can hold its
 own refreshed login. It reconciles only the four most recently used homes and
 runs `claude auth status` once per distinct credential, so its cost does not
@@ -140,18 +146,25 @@ JSON object on stdout carrying per-runtime `type`, `status`, `installed`,
 `authenticated`, redacted `version`, `required_version`, `executable`, and
 optional `error`.
 
+If `agy` is installed outside `PATH`, set `LINGER_ANTIGRAVITY_PATH` to its
+absolute path before running `linger-computer runtime check antigravity` or
+`linger-computer-daemon probe-runtimes --runtime antigravity`. An explicit
+`--antigravity-path` takes precedence.
+
 ## One-shot model calls
 
 The Daemon accepts `execute` (kind `model_invoke`). `internal/daemon/model_invoke.go`
-handles admission and a concurrency limit of 3 (beyond it the reply is `busy`;
+handles admission, validates reasoning efforts `"none" | "low" | "medium" | "high"`,
+enforces a concurrency limit of 3 (beyond it the reply is `busy`;
 `priority` only orders the Agent side's queue, and the Daemon accepts it without
 distinguishing), cancels on disconnect and drain, loads a named Pi library model
-on demand through `ensureLocalModel` (matching `run.start`), clamps reasoning
-effort against the requested model, and checks before sending that
+on demand through `ensureLocalModel` (matching `run.start`), and checks before sending that
 the encoded `executed` (kind `model_invoke`) fits the 4 MiB frame limit (otherwise
-it reports `failed`). `internal/provider/model_invoke.go`, `internal/provider/pi_model_invoke.go`,
-and `internal/provider/antigravity_model_invoke.go` run one `codex exec`,
-`claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
+it reports `failed`). `internal/provider/model_invoke.go` clamps Codex and Claude
+against their installed model catalogs after effective model resolution, while
+`internal/provider/pi_model_invoke.go` and `internal/provider/antigravity_model_invoke.go`
+clamp live against Pi's `get_state` and Antigravity's ACP session catalog; they
+run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
 in a temporary directory, passing the requested `model` explicitly when
 supplied: the prompt goes through stdin or ACP, tools and user customization
 are off, and it refuses workspace files at the root named `AGENTS.md`,
@@ -174,11 +187,15 @@ the active Codex custom provider's `base_url`, else Codex's `chatgpt.com` and
 them; Claude's `ANTHROPIC_BASE_URL`, else `api.anthropic.com`; for Pi, the base
 URL of the custom provider in `models.json` that its default model is on. The
 call is unavailable only when none of them, nor the proxy `HTTPS_PROXY`,
-`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. A BYOK
-gateway, whose endpoint the tool probes when it mounts, and a Runtime whose
-endpoints are unknown, such as Pi on a built-in provider, need a route out of
-the machine, tested with UDP sockets connected to documentation addresses,
-which send nothing; local models need nothing. The check sends no data, waits
+`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. For Pi,
+`modelNetworkUnavailable` branches on the requested model prefix first: a local
+library model (`localmodels-lib-*`, or legacy `localmodels/` /
+`localmodels-library/`) needs nothing, while a BYOK model (`localmodels-byok/*`)
+needs a route out of the machine. When the requested model is empty (or for
+another Runtime whose endpoints are unknown, such as Pi on a built-in provider),
+it falls back to the saved model source mode and tests for a route out of the
+machine with UDP sockets connected to documentation addresses, which send
+nothing. The check sends no data, waits
 at most 3 s per connection, and never runs for a call that completed or failed
 for another reason.
 
@@ -197,41 +214,29 @@ spends model quota and is not part of the default tests.
 
 ## Local models
 
-The Daemon runs the model library of the installer's `localmodels` tool for
-the Local models page. The Computer config's `local_models` section names the
-tool: `python`, `module_directory` (the sealed kit, used as `PYTHONPATH` and
-working directory), `state_directory` (`LOCALMODELS_STATE`) and
-`base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
-sibling `tools` (`LOCALMODELS_TOOLS_DIR`), `bifrost`
-(`LOCALMODELS_BIFROST_DIR`), and `bifrost-addr` (`LOCALMODELS_BIFROST_ADDR`).
-The Daemon prefers the address in `<tools>/owned.json`. On start and apply
-calls, it checks port availability on loopback and local interfaces before
-choosing an unowned address. The default address is `127.0.0.1:18480`.
-Gateway registration failures can rotate the unowned address for the next
-attempt.
+The Daemon runs the stateless model library of the installer's `localmodels`
+tool for the Local models page. The Computer config's `local_models` section
+names the tool: `python`, `module_directory` (the sealed kit, used as
+`PYTHONPATH` and working directory), `state_directory` (`LOCALMODELS_STATE`)
+and `base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
+sibling `tools` (`LOCALMODELS_TOOLS_DIR`).
 
-The Daemon clears inherited values for these `LOCALMODELS_*` variables before
-setting them on tool calls. When the installer recorded a shared tools
-directory in the sibling `tools-dir` file (a home whose plan was applied
-before per-home isolation), the Daemon uses that directory, the Bifrost
-directory and address its `owned.json` records, and its `gateway-home` Pi
-profile. Otherwise, if the home lacks a per-home Bifrost ownership
-record, the Daemon can locate a legacy gateway through the profile in
-`model-source.json` in local mode or localmodels' default tools directory
-(`~/.local/share/localmodels/tools`, under `USERPROFILE` on Windows).
-It checks the legacy ownership record, any local-mode gateway URL, and the
-Bifrost configuration for a provider registered by a loaded library model.
-While that verification succeeds, the tool uses the legacy gateway and
-local-mode Runtime discovery prefers its existing `gateway-home` Pi profile.
+The Daemon clears inherited `LOCALMODELS_STATE` and `LOCALMODELS_TOOLS_DIR`
+values before setting per-home isolated paths on tool calls. When the installer
+recorded a shared tools directory in the sibling `tools-dir` file (a home from
+before per-home isolation), the Daemon reuses that directory as
+`LOCALMODELS_TOOLS_DIR`. No Bifrost gateway or port allocation is used.
 
 `packages/local-installation` writes the `local_models` config for the CLI
 Computer. The Desktop app writes it for its own Computer. A Computer without
 this config, or whose interpreter is gone, reports `available: false` with
-`TOOL_NOT_INSTALLED`. `internal/localmodels` owns the tool calls; the Daemon
-only routes `execute` (kind `local_models`) to it and sends what it publishes.
-The Daemon executes the actions the Computer owner chose; it never picks a
-model. The only action it takes on its own is loading, before a Run, the
-downloaded model that Run's Agent names.
+`TOOL_NOT_INSTALLED` for the local-model library, while pure-Go model-source
+management (`byok` and `subscription`) remains available using
+`<state_directory>/model-source` by default. `internal/localmodels` owns the
+tool calls; the Daemon only routes `execute` (kind `local_models`) to it and
+sends what it publishes. The Daemon executes the actions the Computer owner
+chose; it never picks a model. The only action it takes on its own is loading,
+before a Run, the downloaded model that Run's Agent names.
 
 - Answer. Every action is answered `accepted` or `refused` with a
   `LocalModelActionRefusal`. `localmodels` checks every precondition before
@@ -259,13 +264,14 @@ downloaded model that Run's Agent names.
   `local_model_loading_status`, the Daemon emits a pre-`run.started`
   `status.changed` event (`status: "queued", stage: "loading_local_model"`)
   before blocking in `EnsureLoaded`. A model no row of the last readable snapshot
-  names (a BYOK or setup-stack model) costs no tool call and no wait; once
+  names (a BYOK or non-library model) costs no tool call and no wait; once
   the installer lock wait below has ended, neither does a model that
-  snapshot shows loaded while its loopback engine `/health` (and saved local
-  loopback gateway `/health`, when configured) still answers. Otherwise the Daemon reads the status once; a refreshed `loaded` row is trusted unless the saved local gateway does not answer. A downloaded model that is `idle` or `failed` is loaded with
-  `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row or a dead-gateway
-  `loaded` row with `library unload <model>` first, as `Act` also does for
-  owner-initiated loads) and never `--unload`, so the Daemon does not evict
+  snapshot shows loaded while its loopback engine `/health` still answers.
+  Otherwise the Daemon reads the status once and trusts a refreshed `loaded`
+  row. A downloaded model that is `idle` or `failed` is loaded with
+  `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row with
+  `library unload <model>` first, as `Act` also does for owner-initiated loads)
+  and never `--unload`, so the Daemon does not evict
   a model to make room: a load that does not fit is refused, and the Run
   fails with `local_model_unavailable` when the Agent Service's welcome names
   that service feature, else with `model_unavailable` for an older service;
@@ -290,16 +296,17 @@ downloaded model that Run's Agent names.
   at Daemon startup (`StartSettling`, or before the first Run decision for a
   library model if not yet finished), the Daemon takes and at once releases
   that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
-  every second while it is busy, for at most 3 minutes. `EnsureLoaded`
-  forces a fresh status read after settling only when the probe found the
-  lock busy and no status read started after settling has committed yet; when the lock was
-  already idle and the cached loaded model passes health checks, it takes
-  the fast path without invoking `library status`. A Run that arrives during
-  a restore therefore waits for it, and the restore's load then shows as
-  `loading`, which the Run waits on instead of starting another. A missing
-  lock file, or one that is not a regular file of the current user, is not
-  waited for. A restore that takes the lock only after the probe is not
-  ordered; its load still shows as `loading` once it starts.
+  every second while it is busy, for at most 3 minutes. Both `EnsureLoaded`
+  and `Act` for `ActionLoad` wait for settling, force a fresh status read after
+  settling when the probe found the lock busy and no post-settle status read has
+  committed yet, and join an already-loaded or in-progress `loading` model
+  started under the lock instead of launching a duplicate load (while
+  `EnsureLoaded` takes the fast path without invoking `library status` when the
+  lock was already idle and the cached loaded model passes health checks). A Run
+  or preflight load that arrives during a restore therefore waits for it and
+  joins its load. A missing lock file, or one that is not a regular file of the
+  current user, is not waited for. A restore that takes the lock only after the
+  probe is not ordered; its load still shows as `loading` once it starts.
 - Pi catalog. localmodels registers a model with Pi only while it is
   loaded, so after a quit Pi lists none of them, and with no model at all
   Pi asks for a sign-in. When Pi runs on the managed local models source
@@ -330,7 +337,7 @@ downloaded model that Run's Agent names.
   a Daemon restart neither signals the job nor breaks its output. `cancel` is
   `library cancel <model>`; the Daemon never signals a job. Calls that print
   one document also write to files and a timeout kills only the tool process:
-  a call may start or restart the local model gateway, which must survive.
+  a call may start or restart a local model server, which must survive.
 - Restart. `localmodels` keeps job records on disk, so a restarted Daemon
   trusts `library status` and rereads it every 2 seconds while a download or
   load it did not start is running. A failed status read (including the first
@@ -374,7 +381,8 @@ downloaded model that Run's Agent names.
   `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, tool version, and probe
+  label, pool, effective context tokens, effective slots and KV-cache
+  quantization when loaded, configured concurrency, tool version, and probe
   version; looking up deploy auth bearer tokens and endpoint model names in
   `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
   probing runs, the row is overlaid as `state: "loading"` with
@@ -394,7 +402,7 @@ downloaded model that Run's Agent names.
   enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
   to prefill and pin RAM-resident KV prefixes (`linger-meta` and
   `linger-alter-ego`, selecting minimal, compact, or full instructions from the
-  model's context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
+  model's effective `effective_posture.context_tokens` when loaded; roughly 0.5 GiB of host RAM per pinned prefix on typical
   4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
   non-PolyStrata engines, defers cleanly when runtime prerequisites
   (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
@@ -406,7 +414,12 @@ downloaded model that Run's Agent names.
   `pool`, `need_bytes`, `free_bytes`, `shortfall_bytes`, `can_force` on
   `LocalModelError` and `shortfall_bytes`, `can_force` on
   `LocalModelActionRefusal`) is sanitized forward-compatibly and sent only when
-  `runner.welcome`'s `service_features` names `local_models_admission_v2`; it
+  `runner.welcome`'s `service_features` names `local_models_admission_v2`. When
+  `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
+  `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
+  concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)
+  track that effective posture window and restore nominal `context_tokens` once
+  the model leaves `"loaded"`. It
   is stripped otherwise. `load` commands may carry `force: true` (passed to
   `localmodels library load --force`).
   The snapshot is sent after
@@ -426,9 +439,8 @@ downloaded model that Run's Agent names.
   Pi call that names no model leases every loaded library model, since Pi
   answers it with whichever one is loaded) and
   `lastUsedAt` (updated on lease release, load completion, and startup `Refresh`
-  of already loaded models), and unloads any idle loaded model (`ActionUnload`,
-  never `stack down`; localmodels stops Bifrost only once it serves nothing, and
-  the next load starts it again) after acquiring its per-model `ensure.turn`
+  of already loaded models), and unloads any idle loaded model (`ActionUnload`)
+  after acquiring its per-model `ensure.turn`
   non-blockingly so it never races an incoming JIT `EnsureLoaded`. Regardless of
   idle auto-unload, `provider.prepare` returns `not_eligible`
   immediately for standby Pi local models instead of spawning Pi, and
@@ -442,89 +454,89 @@ downloaded model that Run's Agent names.
   with that code; the model's next accepted job, or a row that moved on,
   drops them. They live in memory, so after a Daemon restart the row shows
   only its code.
-- Pi. The Daemon aligns `PI_CODING_AGENT_DIR` on `localmodels` tool calls with
-  the Pi profile Runtime discovery probes. When `<state>/model-source.json`
-  exists (`byok`, `subscription`, or `local`), it isolates tool calls through
-  the shared `localGatewayPiProfile` resolver (matching `OverlayEnvironment`
-  for `local` mode): passing an existing managed `gateway-home/.pi/agent`
-  profile (the verified legacy profile while models are loaded on that
-  gateway, then `ToolsDirectory(stateDir)`, `stateDir`, and an explicitly
-  configured legacy `gateway-home`), and omitting
-  `PI_CODING_AGENT_DIR` otherwise so `localmodels` registers models into this
-  home's `tools/gateway-home/.pi/agent` without colliding with `byok-home` or
-  personal `~/.pi/agent`. Without an applicable legacy profile or
-  `model-source.json`, tool calls follow `workspace.PiSourceEnvironment`
-  on the base environment (excluding any stale `byok-home`). When a model is
-  loaded on a Computer with Pi enabled and not yet installed, `internal/localmodels`
-  installs the pinned Pi runtime asynchronously in the background under
-  `HarnessRoot` (passing the bundled Node binary via `--node` when available,
-  matching the installer's 2 m status/plan and 20 m apply budgets, and backing
-  off from 30 s up to 5 m on failure while surfacing
-  `RUNTIME_DIAGNOSTIC_FAILED` after a failed attempt) before asking the Runtime
-  monitor for a full discovery, so TeamHub sees Pi become ready with the loaded
-  model. Each model's `pi_model` (`<provider>/<id>`, as an Agent's
-  `runtime_model` stores it) is passed through as `localmodels` reports it; the
-  endpoint keeps only the loaded engine's `base_url`.
+- Pi. Local models connect directly from Linger's bundled Pi runtime to each
+  loaded local model server's loopback URL (`http://127.0.0.1:<port>/v1`). On
+  every `library status` refresh, the Daemon materializes
+  `<state>/pi-home/.pi/agent/models.json` (`SyncLocalPiProfile` in
+  `pi_profile.go`) with one provider entry (`localmodels-lib-<slug>`) per
+  loaded model while preserving any configured `localmodels-byok` provider,
+  setting `headers: {"Connection": "close"}` and escaping any API key literal
+  (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
+  env vars. Each model's `pi_model`
+  (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
+  reports it; the endpoint keeps only the loaded engine's `base_url`.
 
 ## Model source
 
-`internal/localmodels/source.go` runs `localmodels source status|check|models|apply`
-for `execute` commands of kind `model_source`, on their own goroutine so they
-never block Operation commands; `apply` is serialized, maps timeouts to
-`MODEL_SOURCE_TIMEOUT`, scrubs submitted BYOK API keys and recognizable
-credentials (`redact.Text`) from tool error messages before they leave the
-Computer, and logs structured refusal codes. Read-only `status`, `check`, and
-`models` calls use 40 s budgets inside the Runner Gateway's 45 s timeout, and
-`apply` fits inside a 165 s total budget under the Gateway's 180 s timeout
-(giving `source apply` up to 150 s while reserving 15 s for synchronous
-post-apply Runtime discovery, or up to 30 s when `source apply` finishes
-earlier). Output decoding scans sequential JSON documents so
-JSONL progress lines followed by pretty-printed JSON parse reliably. A BYOK key
-reaches the tool on stdin, never in argv or logs, together with the address as
-base URL, path and endpoint and the protocol the owner's client chose; `check`
-sends one request there and `models` lists base URL + path + `/models`. The BYOK
-summary carries `path` and `endpoint` only after a `runner.welcome` that names
-the `byok_endpoint` service feature. `localmodels` writes
-`<state>/model-source.json` without `runtime_paths`; on `source apply`, BYOK
-`remount`, and installer `applySource`, the caller merges valid executable
-non-harness paths from before the rewrite alongside any `runtime_paths` that
-`apply` reported, without pinning paths inside `<home>/runtime/harness`. The
-Daemon re-reads the file on every discovery tick to overlay the Runtimes'
-environment (`OverlayEnvironment`) and executable paths
-(`ResolveRuntimePathsWithBundled`, which keeps harness-managed Pi in
-`ManagedPaths` after user `PATH` and before bundled Pi), scanning
-`<home>/runtime/harness/bin/<runtime>` and the highest-version
-`<home>/runtime/harness/tools/<runtime>/<version>/<runtime>` on each read so
-managed Runtime updates take effect without rewriting `model-source.json`. It
-also drops any stale `byok-home` entry in `local` mode in favor of the managed
-`gateway-home` Pi profile, never falls back to cloud models in `local` mode
-(`agentRuntimeModel`), verifies that an explicit `local` model switch
-(`local_model_id` set) resolves to the requested library row's `pi_model`
-without falling back to another loaded model (logging redacted
-`model_source.target_mismatch` and refusing with `MODEL_SOURCE_FAILED` on
-mismatch, and logging redacted `model_source.command_succeeded` on successful
-`apply`), and under BYOK lists only the BYOK model in each Runtime's catalog.
-When that model offers reasoning efforts, its catalog offers `none`, adding it
-when missing, and defaults to it, so no reasoning effort reaches the endpoint
-until the owner picks a level.
+`internal/localmodels/{source.go, byok_probe.go, byok_proxy.go, pi_profile.go}`
+owns `model_source` commands (`status`, `test_byok`, `list_byok_models`,
+`apply`) and the stateless `linger-computer-daemon model-source` CLI directly
+in Go with zero Python and zero Bifrost on `subscription` and `byok` paths.
+Commands run on their own goroutine so they never block Operation commands;
+`apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
+submitted BYOK API keys and recognizable credentials (`redact.Text`) before
+errors leave the Computer, and logs structured refusal codes. Explicit `local`
+model switches (`local_model_id` set) verify the resolved model against the
+refreshed library snapshot without falling back to another loaded model
+(logging redacted `model_source.target_mismatch` and refusing with
+`MODEL_SOURCE_FAILED` on mismatch).
 
-Before a Run or model call on a Runtime whose profile is the BYOK source's,
-the Daemon checks the saved loopback gateway's `/health` (`EnsureGateway` in
-`source_gateway.go`), off the admission lock. A gateway that does not answer,
-because the endpoint was down when Linger started or a quit stopped it, is
-mounted again with `source apply --mode byok` from the configuration
-`localmodels` saved, serialized with `apply`; the kit probes the endpoint
-first. A failed mount fails the Run before its Runtime starts, with the
-public failure code of the tool's structured code: `BYOK_UNREACHABLE` and
-`NETWORK_UNAVAILABLE` become `network_error`, `BYOK_AUTH_FAILED`
-`authentication_required`; any other (including `BYOK_GATEWAY_FAILED`,
-`TOOL_FAILED`, and a remount deadline's `MODEL_SOURCE_TIMEOUT`) becomes
-`model_gateway_unavailable` when the Agent Service's welcome names that
-service feature, else `execution_failed` for an older service. Model calls
-answer `unavailable` for the two network codes, `auth_required` for
-`BYOK_AUTH_FAILED` and `runtime_unavailable` for any other, with the tool's
-code in the reason. Runs that waited for a remount that failed meanwhile share its
-error instead of probing the endpoint again.
+- **Subscription mode**: targets external official runtimes (`claude`, `codex`,
+  `antigravity`) directly with empty managed profile environment overrides.
+- **BYOK mode**: unified on Linger's bundled Pi (`runtime: "pi"`; legacy
+  `claude`/`codex` BYOK requests and persisted state normalize transparently to
+  `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
+  endpoint (`check`, sending only protocol-required fields and surfacing
+  sanitized upstream JSON error details on non-2xx responses), lists
+  `<baseUrl><path>/models` (`models`), and persists
+  `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
+  OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
+  directly into the unified `<state>/pi-home/.pi/agent/models.json` alongside
+  any loaded local model providers (`localmodels-lib-*`) with zero proxy; only
+  non-standard custom BYOK endpoint paths start a lightweight in-process Go
+  loopback path-rewriter (`byok_proxy.go`, `127.0.0.1:0`, allowlisted paths,
+  streaming flush). Saving BYOK does not unload loaded local models, and
+  switching to local mode preserves the saved BYOK provider and any custom-path
+  proxy so BYOK and local models coexist inside Pi. On startup,
+  `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
+  and gateway fields from `model-source.json` in both BYOK and local modes,
+  migrates Pi to `<state>/pi-home/.pi/agent`, and starts the custom-path proxy
+  if the saved BYOK endpoint requires path rewriting.
+- **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
+  `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
+library status`.
+
+The BYOK summary carries `path` and `endpoint` only after a `runner.welcome`
+that names the `byok_endpoint` service feature, and `ModelSourceStatus` sets
+`direct_pi: true` only after a `runner.welcome` that names
+`direct_pi_model_source` (so TeamHub and Web keep legacy Bifrost switching
+semantics for older Daemons while enabling Pi-scoped BYOK/local switching and
+cross-mode per-Agent assignment for direct-Pi Daemons). When `local_models` is
+absent from the Computer config (pure-BYOK installs without the kit), the Daemon
+prefers an absolute `LINGER_LOCALMODELS_STATE` before falling back to
+`<state_directory>/model-source`. The Daemon re-reads
+`<state>/model-source.json` on every discovery tick to overlay only
+`PI_CODING_AGENT_DIR` when active (`OverlayEnvironment` omits global
+`PI_CODING_AGENT_DIR` in `subscription` + `pi` mode so external Pi accounts stay
+unaffected while explicit `localmodels-lib-*` and `localmodels-byok/*`
+Operations inject `<state>/pi-home/.pi/agent` per Operation; it never injects
+`CODEX_HOME` or `CLAUDE_CONFIG_DIR` and always strips stale managed paths
+inherited from the base environment so external subscription Runtimes stay
+unaffected) and
+executable paths (`ResolveRuntimePathsWithBundled`, keeping bundled Pi ready
+without harness provisioning), never falls back to cloud models in `local`
+mode (`agentRuntimeModel`), keeps downloaded local models in Pi's catalog
+alongside any configured BYOK model (`byokRuntimeCatalogs` and `PiCatalog.Merge`,
+both scoped strictly to `pi`; whenever `localmodels-byok/*` appears in Pi's
+catalog, its display label is applied and its reasoning efforts offer and
+default to `none` so no reasoning effort reaches the endpoint until the owner
+picks a level), and never
+modifies `codex` or `claude` catalogs. Before a Pi Run or model call,
+`EnsureGateway` (`source_gateway.go`) verifies that any saved BYOK provider is
+materialized in Pi's unified profile (and ensures the in-process custom-path
+proxy is listening if that endpoint requires one), translating failures to
+`network_error`, `authentication_required`, or
+`model_gateway_unavailable` (`execution_failed` for older services).
 
 ## Codex models cache
 
@@ -633,6 +645,31 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
   failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
   `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
+  `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
+  `reason: "manual"` on Pi's native path) with a 3-tier token admission check
+  (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
+  and binary-search prefix clipping or bounded abortable backoff on transient
+  transport/HTTP failures, carry-forward of `readFiles`/`modifiedFiles` across
+  consecutive managed (`fromHook: true`) compactions, configured session
+  timeout preservation with `maxRetries: 0`, transport-boundary `fetch`
+  wrapping (skipped on SDKs that reject custom `fetch`) plus
+  `onProviderStreamEvent` capture for real HTTP error status, `Retry-After`,
+  pre-yield SSE error payloads, and socket/transport errors before SDKs flatten
+  them, and Run-phase tracking across `session_start`, `before_agent_start`,
+  `agent_start`, `agent_end`, and `agent_settled`. Unexecutable pre-run
+  (`threshold` or `overflow`) compactions arm a one-shot `before_agent_start`
+  abort and mid-run unexecutable compactions call `ctx.abort()` immediately,
+  both emitting structured JSON on
+  `ctx.ui.setStatus("linger.compaction_failure", ...)`
+  (`{code: "context_too_long", status, reason, abortRequested: true, detail}`).
+  Pre-run and mid-run transient compaction failures and post-run `threshold` or
+  clean-reply `overflow` checks cancel cleanly without emitting a failure status
+  or aborting, whereas post-run `overflow` failures after an error/`length`
+  reply emit `linger.compaction_failure` with `abortRequested: false`. Daemon
+  preserves abort-grace handling on `stopReason: "aborted"` and only maps an
+  aborted turn to `context_too_long` / `contextWindowExceeded` when
+  `abortRequested: true` (while caller cancellation still takes precedence and
+  clean replies or transient non-overflow `length` truncations are preserved).
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model
@@ -708,10 +745,18 @@ for a browser sign-in when signed out.
   completed `CHECKPOINT` entries in the session's
   `<appDataDir>/brain/<sessionID>/.system_generated/logs/transcript.jsonl`
   (opened via `os.OpenRoot` without following symlinks). Terminal Run usage
-  reports `reasoning` tokens and uses `provider: "antigravity"` when
-  `runner.welcome`'s `service_features` names `antigravity_usage_provider`
-  (downgrading to `"unknown"`, including on ledger replay, for older Agent
-  Services).
+  stores canonical providers in the local ledger, reports `reasoning` tokens,
+  and uses `provider: "antigravity"` when `runner.welcome`'s `service_features`
+  names `antigravity_usage_provider` (downgrading to `"unknown"` on outgoing
+  delivery and replay for older Agent Services). Pi terminal Run usage likewise
+  reports `provider: "pi"` when `pi_usage_provider` is welcomed, and both Pi
+  and Claude report `reasoning` tokens on Run usage. `model_invoke` reports
+  unified total `input_tokens` (including cached reads and cache writes) across
+  all Runtimes, preserves `usage` on failed/timed-out/limited and
+  oversized-frame outcomes, and gates optional `input_includes_cached`,
+  `cache_write_input_tokens`, and `reasoning_tokens` behind
+  `model_invoke_usage_details`; `session_compact` gates optional `model`,
+  `usage`, and per-model `usage_entries` behind `session_compact_usage`.
 - Residency-capable `agy acp` servers (those advertising both `session/list`
   and `session/resume` during `initialize`) park in `antigravityResidents`,
   keyed by Context. Room-presence `provider.prepare` runs `initialize` followed
@@ -753,11 +798,14 @@ for a browser sign-in when signed out.
   persisted session and restart cleanly in a fresh native session with recent
   messages. A resumed Run still reports its turn-started event before session
   restore, and a Run yields to the scheduler only after native work.
-- On a fresh `run.start` that names `previous_session` (Computer 0.63.0 or
-  later), the provider executor reads the superseded native session through
-  `runtimehistory`, writes a bounded, redacted Markdown tail to
-  `./playground/.previous-context.md`, and appends that path to the turn's
-  `<system-reminder>` only when the file was written.
+- On a fresh `run.start` that names `previous_session` (wire field gated on
+  Computer `0.63.0` or later; pre-numbered Daemon builds wrote
+  `./playground/.previous-context.md`), the provider executor reads the
+  superseded native session through `runtimehistory`, writes a bounded, redacted
+  Markdown tail to `./playground/.previous-context/<idx>.md` (1-based numbered
+  snapshots `1.md`, `2.md`, ... preserving prior snapshots across restarts and
+  when no transcript is available), and appends the actual exported path to the
+  turn's `<system-reminder>` only when the file was written.
 - A tool call is named by Antigravity's own tool name, such as
   `run_command`; its title is the whole command line, which the call's
   redacted input already shows.
@@ -800,12 +848,12 @@ for a browser sign-in when signed out.
   `<RuntimeHome>/gemini/antigravity-cli/brain/<sessionID>/.system_generated/logs/`
   first and fall back to `~/.gemini/antigravity-cli` for pre-upgrade sessions
   (never falling back on symlink or invalid-session errors) for both
-  `debug_history` and `.previous-context.md` export, with `thinking` redacted as
+  `debug_history` and `.previous-context/<idx>.md` export, with `thinking` redacted as
   `reasoning_content`, and are served over `debug_history` only when
   `runner.welcome`'s `service_features` names `antigravity_history`.
   Because `agy`'s `transcript.jsonl` currently omits ACP `toolCallId` and
   `turn_id`, Antigravity native history serves Debug History, Agent Memory, and
-  `.previous-context.md` export (TeamHub per-Message/Run activity linking
+  `.previous-context/<idx>.md` export (TeamHub per-Message/Run activity linking
   requires persisted turn or tool call IDs).
 - Background stateless model calls (`execute` `model_invoke`, Computer 0.67.0
   or later) run a single tool-disabled `agy acp` turn
@@ -918,20 +966,56 @@ and following open modal dialogs via structured `_meta.modal_window_ids`
 metadata), or `ui.window(pid, window_id)` for a specific macOS or Windows
 window. Use `ui.computer.list_windows({app: appName})` to discover a named
 window and check its title (on macOS, tiny `<=40px` helper overlays are stripped
-alongside driver/ScreenCaptureKit helpers). `await ui.page(url)` navigates and
-returns the observation itself (supporting `text`, `observe()`, `click`, `type`,
-`select`, `fill`, and `screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
+alongside driver/ScreenCaptureKit helpers, and filtered `list_windows({pid|app})`
+calls also include visible named layer-3 floating utility panels such as
+`Adjust Color` while `ui.app()` keeps preferring ordinary layer-0 windows).
+`await ui.page(url)` navigates and returns the observation itself (supporting
+`text`, `url`, `title`, `observe()`, `click`, `type`, `select`, `fill`, and
+`screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
-also captures a display-only screenshot directly without requiring a prior
-`observe()`. `view.click(...)` accepts `(role, name)`, numeric index `n`, or
-logical window coordinates `{x, y}` / `[x, y]`; `view.clickMany(targets, opts?)`
-batches up to 20 clicks per `run_actions` call with one final readback (pass
-`{screenshot: true}` for a final image). `observe({screenshot: true})` attaches
-both the accessibility tree and screenshot; after an unfiltered read within the
-same `ui_exec` turn, subsequent unfiltered `observe()` calls automatically pass
-`since: "latest"` (pass `{full: true}` to force a full tree). Returning an
+also captures a coordinate-grounded screenshot directly without requiring a prior
+`observe()`. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), `[role, name]` tuples, numeric index `n`, explicit `snapshot_id:N` tokens, or
+logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
+`view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
+with one final readback (pass `{screenshot: true}` for a final image). Snapshot-independent
+keyboard helpers (`view.press`, `view.hotkey`, `view.paste`, and single-argument
+`view.type(text)`) can be chained without reassigning `view`, and `press`/`hotkey`
+normalize variadic or `cmd+s` chord strings. Direct browser refs accept `"e4"`,
+`"ref=e4"`, or `"[ref=e4]"` (and `click`/`hover` accept an optional trailing
+label alongside a direct ref). Returned verbatim text and observations are capped
+at 8 KiB for the model (while `v.text` inside QuickJS retains the full snapshot),
+error `last_results` entries cap embedded text at 2 KiB so failed turns never
+leak full snapshots, `ui.help("<namespace>")` strips verbose per-property prose
+while keeping valid JSON schemas (`type`, `required`, `enum`, `items`) to keep
+16K–32K local models within context limits, and `ui.window()` / `ui.app()` expose
+`bringToFront()` / `bring_to_front()`. On macOS, background clicks targeting menu bar items
+(`AXMenuBarItem` / `AXMenuItem`) that `cua-driver` refuses with
+`element_outside_target_window` automatically retry in foreground mode under the
+focus gate; background launches and background inputs re-check and silently restore
+the user's previous frontmost app after post-action readback settles (and at
+`run_actions` batch boundaries) so delayed self-activation by wxWidgets/AppKit
+dialogs does not leave the target app stuck in the foreground. On both
+macOS and Windows, post-input unchanged/reindexed/unavailable readbacks (on both
+single inputs and `run_actions` batches — including explicit-screenshot full
+readbacks — seeded from `list_windows` and `launch_app`, including `agent_browser`)
+probe for newly opened same-PID windows (including named non-helper macOS
+layer-3 floating panels, tracked independently from unfiltered window lists;
+newly opened layer-0 windows enter `_meta.modal_window_ids` only when an
+unobserved shallow `cua-driver` `get_window_state` probe confirms top-level
+`AXSheet` or `id=open-panel`/`id=save-panel` semantics — failing closed on
+generic layer-0 dialogs and ordinary document windows, which still emit
+`NEW_OWNED_WINDOW` — while confirmed layer-8 modal panels always take
+precedence). Filtered
+macOS `list_windows` records known ordinary windows (including minimized ones)
+and merges visible floating panels before off-screen filtering, and
+`bring_to_front` overlay recovery fails closed if modal panel probing fails or
+no verified overlay/floating panel sits above the target window. `observe({screenshot: true})` attaches
+both the accessibility tree and screenshot; once a complete unfiltered window
+tree has been delivered to the model, subsequent unfiltered `observe()` calls
+automatically pass `since: "latest"` across turns (pass `{full: true}` to force
+a full tree). Returning an
 observation object (`return v;`) emits `v.text` verbatim ahead of the summary
 JSON and strips duplicate text copies from `value.content`. Call
 `view.click(role, name)` on that observation and use its returned view for
@@ -968,8 +1052,10 @@ inside embedded frames is unavailable. Use a control reference there.
 A confirmed click whose readback fails retains its receipt. An unknown
 outcome blocks further writes. Never replay either click.
 
-On macOS, `return await view.click(role, name, {visual: 'always'})` returns
-the screenshot from the existing post-click read of that process and window.
+On macOS and Windows, `return await view.click(role, name, {visual: 'always'})`
+returns the screenshot from the existing post-click read of that process and
+window (stripping pixels and returning `visual_status: "unavailable"` whenever
+the driver reports `screenshot_frame_valid: false` or omits the frame).
 `ui.emit(view)` or emitting its image handle also delivers the frame.
 `if_changed` compares with the last visual click frame included in a previous
 `ui_exec` response. It compares the pixels at the resolution supplied by the
@@ -978,13 +1064,16 @@ or image size starts a new baseline. Identical pixels produce
 `visual_status: "unchanged"` and the click receipt. Reading only the text,
 discarding a frame, or exceeding an image budget does not establish a new
 baseline. After `ui_reset`, the first selected frame is delivered again.
-
-On Windows, the driver may substitute a desktop crop when window capture
-fails. Its occlusion check cannot establish the image source. Both visual
-modes therefore request only the target window's text and return the click
-receipt with `visual_status: "unavailable"`. On macOS, a missing post-click
-frame also returns this status. Read the window again to check the effect.
 Ordinary window reads and clicks keep their existing screenshot behavior.
+
+Inside `ui_exec`, `ui.computer.press_key` called with a `keys` array (and no
+`key`) normalizes to `hotkey`, and `ui.computer.list_windows` called with
+`app_name` (and no `app`) normalizes to `app` before permission review; calling
+an unavailable method names the method and provides a targeted recovery hint
+(such as `app.observe({screenshot: true})` / `get_window_state` for
+`computer.observe`). Pure `ui.help(...)` scripts exempted from the zero-action
+loop guard also accept `await ui.help(...); return;` and
+`const/let/var h = await ui.help(...); return h;`.
 
 The public tool allows ten minutes. The default script budget is 165 seconds,
 with up to nine minutes per call. Nested calls reserve time to return their
@@ -1040,6 +1129,7 @@ wait for it, because a browser call can bring Chrome forward or copy and paste
 in the page. A browser call holds its turn until it returns, so one long call,
 such as a slow navigation or `browser_wait_for`, delays the waiting input and
 with it every Agent's next browser call. These inputs are keys and text, foreground and modifier clicks,
+menu bar and floating inline-editor clicks, `invoke_menu`,
 double-clicks, which may fall back to the front app, drags, cursor moves,
 scripts, batches, app launches, bringing a window to the front, window moves,
 the clipboard tools, all native Linux input, every Windows input, and text
@@ -1066,14 +1156,76 @@ running application is then found by either name or by that path.
 On macOS, key input means `press_key`, `hotkey` and `type_text` without an
 `element_token` or coordinates. With only `pid`, keys go to that application's
 current focus, as a person typing would. If the application is not frontmost, the
-Daemon activates it once and sends keys through Cua's desktop session. With
-`window_id` as well, that window must be the application's focused window, and
-keys use Cua's exact-window foreground delivery; otherwise the call returns
-`COMPUTER_INPUT_NOT_SENT`, names the window in front and suggests `bring_to_front`
-first. When the application is already frontmost, the Daemon does not raise any
-of its windows again, since re-raising would end a rename field or close a menu.
-On macOS the key tools take no `scope` or `target`; `delivery_mode` applies only to
-input with an element or coordinates.
+Daemon activates it once and sends keys through Cua's desktop session. With `window_id` as well, that window must be the application's focused window,
+and keys use Cua's exact-window foreground delivery (retrying once via desktop
+scope when Cua refuses with `exact target window did not become focused` while
+`checkFront` confirms the target app is still frontmost, such as Finder's
+floating inline rename field); otherwise the call returns
+`COMPUTER_INPUT_NOT_SENT`, names the window in front and suggests
+`bring_to_front` first. When `type_text`, `set_value`, or `click` targeting an outside-window
+overlay editable control (such as Finder's `ShrinkToFit Text Field`) is refused
+with `element_outside_target_window` while holding `focusGate` on a non-agent
+browser app, the Daemon enforces user-focus lease (all three), everyday-Chrome
+key refusal (`type_text`/`set_value`), and target-window focus (`set_value`/`click`)
+before falling back to app-focused `sendKeys` (for `type_text`, or `cmd+a` +
+`type_text`/`backspace` for `set_value` after process-only activation that
+preserves the inline editor) or foreground click.
+When `bring_to_front({pid, window_id})` reports `bring_to_front_exact_window_unverified`
+with `request_accepted=true`, `process_activated=true`, `focused=true`,
+`target_visible_ordinary=true`, and `front_in_process_on_display=false`, the
+Daemon accepts the activation only if `frontmostPID == pid`, `modalPanels`
+confirms zero blocking dialogs, `observed.focused_window_id == window_id`,
+`observed.process_front_window_on_display` names a non-target window, and every
+higher window on that display (including `process_front_window_on_display`) is
+proven to be a non-blocking overlay. In the `ui_exec` window cache, `reindexed`
+partial diffs evict the cached row table so the next `observe()` (or an
+auto-diffed `observe()` / `no_change` readback, preserving trailing post-action
+notes) fetches a complete tree with true shifted indices. On non-Darwin
+platforms, `ui.app()` falls back to matching trailing `" - <app>"` /
+`" — <app>"` window title segments (excluding browsers, terminals, code
+editors, Explorer, and 1-char targets) when `app_name` and exact titles miss,
+and on Windows a multi-key `hotkey`, modified `press_key`, or `run_actions`
+batch containing one delivered `via PostMessage` appends a single trailing note
+after the final post-action readback warning that WinUI 3 apps can ignore
+background modifier state. `invoke_menu` is exposed on macOS under `focusGate`
+and retries once via `focusApp` when Cua refuses a disabled
+background menu item (`!agentChrome`). Role/name `locate` and `invoke_menu`
+auto-fill missing `window_id` from `focusedWindow` (falling back to
+`c.named[pid]`), and multi-window `bring_to_front({pid})` prefers
+`focusedWindow` once focus is tracked (or `c.named[pid]` before focus tracking
+starts). When an alive macOS app has zero open windows (for example after
+closing its last document), both `bring_to_front({pid})` and `focusApp`
+(such as `hotkey({pid, keys: ["cmd","n"]})`) activate the process directly
+when Cua refuses with `No eligible top-level windows found`, while windowless
+`invoke_menu` refuses immediately with `COMPUTER_INPUT_NOT_SENT`. When an
+`AXTextArea` / `AXTextField` / `AXSearchField` / `AXComboBox` / `AXDateTimeArea`
+click fails with `AXPress` `-25206`, the Daemon falls back to a validated
+in-bounds center pixel click using a dedicated bounds-checked `logicalScales`
+cache (kept separate from `coordScales` used by normalized screenshot scaling). `cleanWindowStateResult`
+annotates `AXSlider` rows with `= "<value>"` and `range=min..max`, `bring_to_front`
+surfaces visible floating panels, and empty `get_window_state` reads mark
+`_meta.window_closed: true` only after confirming the window is absent from
+both `list_windows` and `modalPanels`. When the application is already frontmost,
+the Daemon does not raise any of its windows again, since re-raising would end a
+rename field or close a menu. On macOS the key tools take no `scope` or
+`target`; `delivery_mode` applies only to input with an element or coordinates.
+
+Unfiltered `list_windows({})` retains live macOS windows on other Spaces
+(`on_current_space: false`, `minimized: false`) behind current-Space visible
+windows while still dropping minimized/hidden ghost windows and honoring
+explicit `on_screen_only: true`. When `get_window_state` hits an AX-unresolved
+other-Space window, it marks `_meta.window_other_space: true` (and
+`_meta.window_auto_surface: true` when `checkFront` allows taking focus) so
+`ui.app().observe()` automatically surfaces it via
+`bring_to_front({pid, window_id, respect_user_focus: true})` and re-observes
+through `runWithAppWindow` (including Space-2 modals even when `bring_to_front`
+reports `bring_to_front_exact_window_unverified`). Background inputs refused
+with `off_space_or_ax_unresolved` refresh `appWindows` space visibility and,
+when holding `focusGate`, escalate through `focusApp` to switch Spaces or bring
+on-screen AX-unresolved overlays forward. In `uiruntime`, view handles expose
+`doubleClick`/`rightClick`, expand cached full trees into JS `v.text` on
+`no_change` while keeping the wire reply compact, and synchronize cached
+`ui.app()` handles on modal open or window close.
 
 Cua's `z_index` does not follow window switches inside an application, so the
 Daemon tracks each application's focused window itself. After `bring_to_front`
@@ -1101,16 +1253,22 @@ the application forward without a `window_id`, which Cua accepts only for
 ordinary windows. Floating utility panels and non-blocking overlays (off-screen,
 transparent, tiny, or untitled child windows without an AX window during
 foreground pointer clicks) do not hijack `focusedWindow` or block input to the
-application's main window. Each query takes about 150 ms: a read or a
+application's main window, while unfiltered `list_windows({})` merges visible
+named layer-3 floating panels in one CoreGraphics pass and `focusedWindow`
+surfaces newly opened named layer-3 panels that appeared after input. Each query takes about 150 ms: a read or a
 background input makes one, and a foreground input or key that names a window
 makes two.
 
 The Daemon remembers the application it raised last. When the user brings
 another application forward, key input returns `COMPUTER_USER_TOOK_OVER` and the
 Daemon does not take the foreground back (switching to the Linger desktop client
-itself to view or reply in chat is exempt so `focusApp` can re-front the target
-app without interrupting the flow, while mid-typing and paste guards still check
-that the target app itself is frontmost). Before every key and every 16
+itself or to this Operation's own live managed Playwright/isolated Agent Chrome
+profile is exempt so `focusApp` can re-front the target app without false
+takeovers while still enforcing real user Chrome takeover and mid-typing/paste
+frontmost checks; `restoreFocusIfStolen` skips pushing an actively `c.leased`
+foreground target behind Linger or our own managed browser and skips whenever
+an input explicitly upgraded to foreground, while still restoring genuine user
+apps). Before every key and every 16
 characters of text, the Daemon checks the frontmost application; if it changed
 midway, it stops and returns `COMPUTER_INPUT_PARTIAL` with the number of
 characters typed.
@@ -1134,9 +1292,12 @@ multi-select in Finder, uses foreground delivery, because Cua holds modifier key
 only for foreground events. A `type_text` right after a shortcut in the same batch
 waits 300 ms first, for cmd+shift+n or cmd+shift+g to open its field. An AX click
 on a menu bar title (`AXMenuBarItem`, such as File) opens the menu, and the
-application takes no other input until the menu closes; the Daemon then adds a
-hint to click a menu item from the window read, or to press escape with only
-`pid`. The tool descriptions also tell the model that cmd+delete on a file
+application takes no other input until the menu closes; when post-click readback
+shows changes the Daemon adds a hint to click a menu item or press escape, and
+when readback is `no_change` it points to `invoke_menu` / `query`. Verified
+idempotent `set_value` replies (`Value already matched; write was idempotent.`)
+keep the snapshot generation unchanged so sibling tokens from the same read
+remain usable. The tool descriptions also tell the model that cmd+delete on a file
 selected in the Trash puts it back, and that context menus do not appear in
 window reads.
 
@@ -1162,9 +1323,9 @@ input with `pid` and `window_id`, the Daemon still reads that window's text diff
 and appends it to the result. When the Agent calls `get_window_state` itself,
 macOS reads text only, with no screenshot by default.
 
-A read without `timeout_ms` gets a 4000 ms walk budget for the accessibility tree: Cua's own 1000 ms cuts a browser page of a thousand nodes, and a cut tree counts as unreadable.
+A read without `timeout_ms` gets a 4000 ms walk budget for the accessibility tree: Cua's own 1000 ms cuts a browser page of a thousand nodes, and a cut tree counts as unreadable. Truncated or degraded full-depth macOS `AXSheet` reads without an explicit `max_depth` or `query` automatically retry once with `max_depth: 3` so Save/Open sheet buttons surface quickly.
 A screenshot is attached only when the Agent passes `include_screenshot: true`. When a window's tree cannot be read, the Daemon waits 400 ms and reads the text again with a 6000 ms budget, and only then reads once more with a screenshot.
-Screenshots are compacted to JPEG before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. On macOS, Retina window captures larger than the window's logical `window_bounds` are downscaled to 1:1 logical dimensions (updating only the leading `window_id=...` header's `size=WxH`) and pointer coordinates sent back to `cua-driver` (`click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`) are scaled back to driver pixel space using the recorded window scale; verbose Objective-C `NSImage` dumps are stripped and unlabeled titlebar close/minimize/zoom chrome buttons are annotated from `window_bounds`. On Windows and non-Retina captures, coordinate clicks keep the same pixel grid.
+Screenshots are compacted to JPEG before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. On macOS Retina and Windows HiDPI captures larger than the window's logical `window_bounds`, window screenshots are downscaled to 1:1 logical dimensions (updating only the leading `window_id=...` header's `size=WxH`) and pointer coordinates sent back to `cua-driver` (`click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`) are scaled back to driver pixel space using the recorded window scale; on macOS, verbose Objective-C `NSImage` dumps are stripped and unlabeled titlebar close/minimize/zoom chrome buttons are annotated from `window_bounds`. Non-scaled captures keep the same pixel grid.
 macOS also offers `run_script`: Cua runs one JavaScript program in a single call, with loops, waits, reads and input inside the driver, and returns only its value to the model.
 The Daemon admits only background, output-file-free scripts, fits the time limit into the call's remaining time, and cuts the result to its text: the first and last call-log lines and 40000 characters, with no screenshots.
 On macOS, `click` takes `delivery_mode: "foreground"` and `action`: the first for web controls that react only to a real pointer, the second for accessibility actions such as `show_alternate_ui`.
@@ -1181,12 +1342,10 @@ set up, or DuckDuckGo without a key. On an API link, an endpoint and key set up
 in the Runtime's own configuration, provider-hosted search may not run, so the
 instructions name `teamhub web search`, `open` and `list` and tell the model to
 use them instead of its own web tools. A Runtime whose profile is a
-localmodels-managed gateway profile (local models or BYOK, see
+localmodels-managed profile (local models or BYOK on Pi, see
 `localmodels.GatewayRuntime`) is on an API link that cannot run provider-hosted
-search at all: Codex launches with `web_search="disabled"` after every user
-override, Claude's `--tools` leaves out `WebSearch` and `WebFetch`, and the
-instructions name only the `teamhub web` commands. Pi has no web tools of its
-own and always gets that `teamhub web` line. Without a TeamHub CLI for the
+search at all: Pi has no web tools of its own and always gets that `teamhub web`
+line. Without a TeamHub CLI for the
 Agent, only Claude's own tools are named. A parked Codex process launched with
 the other web setting is not reused.
 
@@ -1382,8 +1541,15 @@ routes send real input through the system queue, where it reaches whichever
 window is in front or under the pointer when it arrives. The Daemon hides
 `delivery_mode` and `scope` from the Windows input tools and refuses them with
 `COMPUTER_INPUT_NOT_SENT` before anything is sent. It also leaves out
-`bring_to_front`, which keeps another app in front of the user, and
-`move_cursor`, which moves the user's pointer. `double_click` and
+`bring_to_front`, which keeps another app in front of the user, `move_cursor`,
+which moves the user's pointer, and `invoke_menu`. As defense in depth against
+accidental workstation locks (`Win+L`), Windows `hotkey`, `press_key`, and
+modified pointer calls normalize `cmd`/`command`/`super`/`meta` to `ctrl` and
+`option`/`opt` to `alt`, and tool hints emit platform-appropriate `ctrl`
+shortcuts instead of macOS `cmd`/Finder hints. `run_actions` also exposes the
+optional `read` argument on Windows (for `clickMany({screenshot: true})`), and
+post-input `detectNewOwnedWindows` populates `_meta.modal_window_ids` for newly
+opened visible titled owned dialogs (larger than `40x40`). `double_click` and
 `right_click` are refused in a Chromium window (class `Chrome_WidgetWin_*` or
 `CefBrowser*`: Chrome, Edge and Electron apps), where Cua sends them as real
 mouse events. Cua's background refusals, which recommend a foreground retry or
@@ -1445,7 +1611,19 @@ terminal pastes; any other window gets it on the clipboard and receives
 `ctrl+v`, so a GTK field keeps the selection the paste replaces. `scroll` first moves the pointer to
 the middle of the active window when the pointer is outside it, because the
 wheel scrolls whatever is under the pointer. `press_key` accepts key names in any
-case, such as `f5` or `insert`. Text over 64 KiB is refused before any input.
+case, such as `f5` or `insert`, and `hotkey` sends multi-key chords while
+mapping cross-OS modifier aliases (`cmd`/`command`/`super`/`meta` -> `ctrl` in
+chords, bare `super`/`meta` -> `Super_L`, `option`/`opt` -> `alt`). Text over 64 KiB is refused before any
+input. `list_windows` enumerates open X11 top-level windows (with `pid`,
+`window_id`, `title`, `app_name`, bounds, and `active` flag) for `ui.app()`
+discovery; `focus_window` / `bring_to_front` activates a target window by
+`window_id`, `pid`, `title`, or `app` (failing closed on PID mismatch or
+unverifiable `_NET_WM_PID`, and reporting a confirmed `failed` status without
+write-latching the Operation when a modal dialog blocks focus). Targeted
+`get_window_state({pid, window_id})` verifies ownership and reads that window
+directly instead of falling back to an unrelated active X11 window. `set_value`
+resolves and validates the target editable control before `begin_input()` so
+pre-input target errors stay confirmed rather than latching unknown outcomes.
 
 Input goes to the active window, so input planned for the window the Agent
 last observed fails with `WINDOW_CHANGED` when another window, such as one the
@@ -1489,15 +1667,19 @@ record; a screenshot or window read that a Daemon crash interrupts sent
 nothing and leaves no block. When an Operation ends cleanly without unknown
 actions, the Daemon resets `local_linux.py` (clearing clipboards and held
 inputs) and retains it in a 1-slot idle pool (5 minutes) so subsequent
-Operations skip Python and AT-SPI startup. When the driver exits, as after a
-lost accessibility bus, the next call starts a new driver. `paste_text` detects
+Operations skip Python and AT-SPI startup. When the driver exits (such as after
+a lost accessibility bus or a hung read), read-only actions on the active lease
+confirm cleanup of the exited helper and respawn it automatically (or fail
+closed with `ErrCleanupUnconfirmed` if cleanup cannot be confirmed), while
+subsequent calls start a fresh driver. `paste_text` detects
 terminal windows by inspecting the active window's `WM_CLASS` via `libX11`
 directly rather than scanning all windows on the display.
 
-A window read walks at most 1,500 shown accessibility nodes, 30 levels deep, and
-skips hidden subtrees such as closed menus. A larger page still returns the
-browser toolbar and the top of the page, and the result says that part of the
-window was left out. GNOME's `toolkit-accessibility` setting is off by default,
+A window read walks at most 1,500 shown accessibility nodes, 30 levels deep,
+bounds large container children to 20 per container within a 4.0-second total
+read deadline, and skips hidden subtrees such as closed menus. A larger page
+still returns the browser toolbar and the top of the page, and the result marks
+`truncated` when part of the window was left out or the read deadline expired. GNOME's `toolkit-accessibility` setting is off by default,
 and then Firefox and Chrome expose no controls; a window without controls then
 tells the Agent to ask the user to turn it on. Screenshots are sent as JPEG
 unless the PNG is smaller, as on macOS and Windows.
@@ -1627,7 +1809,8 @@ process back when its fence still admits it.
 
 Before Runs start and on model library updates, the Daemon writes computed
 `compaction.modelOverrides` (`reserveTokens` and `keepRecentTokens`) into
-Linger-managed `gateway-home`/`byok-home` `<agentDir>/settings.json` under
+Linger-managed `pi-home` (and legacy `gateway-home`/`byok-home`)
+`<agentDir>/settings.json` under
 Pi's `<settingsPath>.lock` directory lock, coordinated with `ModelSource.Apply`
 via a shared `RWMutex` and without modifying personal `~/.pi/agent`. During
 idle compaction, `compactPi` compares the active model's snapshotted launch

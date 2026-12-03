@@ -7,8 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -102,17 +107,31 @@ func (m *Manager) closeIdleLinux(final bool) error {
 	return entry.client.close()
 }
 
+func linuxPythonPath() string {
+	// Prefer system /usr/bin/python3 because distro python3-pyatspi packages
+	// install into system site-packages rather than user virtualenvs.
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		return "/usr/bin/python3"
+	}
+	if path, err := exec.LookPath("python3"); err == nil {
+		return path
+	}
+	return "/usr/bin/python3"
+}
+
 func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	op.cuaMu.Lock()
 	defer op.cuaMu.Unlock()
-	if op.linux != nil && op.linux.closed() {
-		// The driver exits after a lost accessibility bus or a hung read and
-		// asks for a new process. Its own input already settled; the exited
-		// child is cleaned up once before the replacement starts.
+	if op.linux != nil && (op.linux.closed() || op.linuxUnconfirmed) {
+		// The driver exited after a lost accessibility bus or a hung read, or
+		// an earlier start/probe/cleanup failed to confirm exit. Confirm
+		// cleanup before starting a replacement.
 		if err := op.linux.close(); err != nil {
+			op.linuxUnconfirmed = true
 			return nil, err
 		}
 		op.linux = nil
+		op.linuxUnconfirmed = false
 	}
 	if op.linux != nil {
 		return op.linux, nil
@@ -120,6 +139,7 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	if op.manager != nil {
 		if pooled := op.manager.checkoutIdleLinux(); pooled != nil {
 			op.linux = pooled
+			op.linuxUnconfirmed = false
 			return pooled, nil
 		}
 	}
@@ -127,31 +147,124 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	if op.manager != nil && op.manager.options.StateDirectory != "" {
 		cwd = op.manager.options.StateDirectory
 	}
-	client, err := startClient(ctx, "/usr/bin/python3", []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
+	client, err := startClient(ctx, linuxPythonPath(), []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
 	// Retain even a failed launch until its owned process cleanup is confirmed.
 	op.linux = client
 	if err != nil {
-		return nil, err
+		if client == nil {
+			op.linuxUnconfirmed = false
+			return nil, err
+		}
+		cleanup := client.close()
+		if cleanup == nil {
+			op.linux = nil
+			op.linuxUnconfirmed = false
+		} else {
+			op.linuxUnconfirmed = true
+		}
+		return nil, errors.Join(err, cleanup)
 	}
 	if _, err = linuxAction(ctx, client, "probe"); err != nil {
-		return nil, err
+		cleanup := client.close()
+		if cleanup == nil {
+			op.linux = nil
+			op.linuxUnconfirmed = false
+		} else {
+			op.linuxUnconfirmed = true
+		}
+		return nil, errors.Join(err, cleanup)
 	}
+	op.linuxUnconfirmed = false
 	return client, nil
 }
 
-func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
-	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
-	readOnly := command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "accessibility" || command == "launch-error"
+func isReadOnlyLinuxAction(command string, args ...string) bool {
+	if command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "window-pid" || command == "accessibility" || command == "launch-error" || command == "list-windows" {
+		return true
+	}
 	if command == "semantic-ui" && len(args) == 1 {
 		var request struct {
 			Kind string `json:"kind"`
 		}
 		_ = json.Unmarshal([]byte(args[0]), &request)
-		readOnly = request.Kind == "state" || request.Kind == "observe"
+		return request.Kind == "state" || request.Kind == "observe"
 	}
+	return false
+}
+
+func isLinuxPipeDisconnect(client *mcpClient, err error) bool {
+	return (client != nil && client.closed()) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
+// stripOutcomeUnknown removes errOutcomeUnknown from read-only transport
+// errors so a failed read never latches write-blocking on the Operation or
+// action journal, while preserving all other sentinels (such as
+// mcpproxy.ErrCleanupUnconfirmed or context cancellation) and error details.
+func stripOutcomeUnknown(err error) error {
+	if err == nil || !errors.Is(err, errOutcomeUnknown) {
+		return err
+	}
+	if err == errOutcomeUnknown { //nolint:errorlint // inspects direct sentinel identity while walking the unwrap tree
+		return errors.New("native Linux read failed")
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, sub := range multi.Unwrap() {
+			if sub == nil || sub == errOutcomeUnknown { //nolint:errorlint // inspects direct sentinel identity while walking the unwrap tree
+				continue
+			}
+			if cleaned := stripOutcomeUnknown(sub); cleaned != nil {
+				kept = append(kept, cleaned)
+			}
+		}
+		if len(kept) > 0 {
+			return errors.Join(kept...)
+		}
+		return errors.New("native Linux read failed")
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil && errors.Is(wrapped, errOutcomeUnknown) {
+		cleaned := stripOutcomeUnknown(wrapped)
+		if errors.Is(err, mcpproxy.ErrCleanupUnconfirmed) && !errors.Is(cleaned, mcpproxy.ErrCleanupUnconfirmed) {
+			return errors.Join(mcpproxy.ErrCleanupUnconfirmed, cleaned)
+		}
+		return cleaned
+	}
+	msg := strings.TrimSpace(strings.ReplaceAll(err.Error(), errOutcomeUnknown.Error(), ""))
+	if msg == "" {
+		msg = "native Linux read failed"
+	}
+	return errors.New(msg)
+}
+
+func (op *operation) closeExitedLinux(dead *mcpClient) error {
+	if dead == nil {
+		return nil
+	}
+	op.cuaMu.Lock()
+	defer op.cuaMu.Unlock()
+	if op.linux != dead {
+		return nil
+	}
+	if err := dead.close(); err != nil {
+		op.linuxUnconfirmed = true
+		return err
+	}
+	op.linux = nil
+	op.linuxUnconfirmed = false
+	return nil
+}
+
+func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
+	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
+	readOnly := isReadOnlyLinuxAction(command, args...)
 	failure := func(err error) ([]byte, error) {
 		if readOnly {
-			return nil, err
+			return nil, stripOutcomeUnknown(err)
 		}
 		return nil, fmt.Errorf("%w: %v", errOutcomeUnknown, err) //nolint:errorlint // the input may have run; the call classifies as an unknown outcome only
 	}
@@ -166,9 +279,19 @@ func linuxAction(ctx context.Context, client *mcpClient, command string, args ..
 	var receipt struct {
 		Status, Error string
 		Output        string `json:"output_base64"`
+		Restart       bool   `json:"restart"`
 	}
 	if json.Unmarshal(data, &receipt) != nil {
 		return failure(errors.New("native Linux driver returned invalid JSON"))
+	}
+	if receipt.Restart && client != nil && client.done != nil {
+		// The helper exits right after writing a restart receipt; wait briefly
+		// for EOF so subsequent read-only calls on the same lease observe
+		// client.closed() and respawn cleanly instead of racing a closing pipe.
+		select {
+		case <-client.done:
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	if receipt.Status == "unknown" {
 		return failure(errors.New(receipt.Error))
@@ -196,7 +319,30 @@ type localLinuxLease struct {
 
 func (l *localLinuxLease) ToolContext() context.Context { return l.ctx }
 func (l *localLinuxLease) Action(command string, args ...string) ([]byte, error) {
-	return linuxAction(l.ctx, l.client, command, args...)
+	readOnly := isReadOnlyLinuxAction(command, args...)
+	if readOnly && l.op != nil && (l.client == nil || l.client.closed()) {
+		client, err := l.op.ensureLinux(l.ctx)
+		if err != nil {
+			return nil, stripOutcomeUnknown(err)
+		}
+		l.client = client
+	}
+	data, err := linuxAction(l.ctx, l.client, command, args...)
+	if err != nil && readOnly && l.op != nil && isLinuxPipeDisconnect(l.client, err) {
+		// A persistent helper that exited mid-lease (e.g. after a restart
+		// receipt or accessibility bus reset) must not poison subsequent
+		// read-only observation steps on the same lease.
+		if closeErr := l.op.closeExitedLinux(l.client); closeErr != nil {
+			return nil, stripOutcomeUnknown(errors.Join(err, closeErr))
+		}
+		client, ensureErr := l.op.ensureLinux(l.ctx)
+		if ensureErr != nil {
+			return nil, stripOutcomeUnknown(errors.Join(err, ensureErr))
+		}
+		l.client = client
+		return linuxAction(l.ctx, l.client, command, args...)
+	}
+	return data, err
 }
 func (l *localLinuxLease) Finish(confirmed bool) {
 	l.once.Do(func() {
@@ -241,25 +387,47 @@ func (op *operation) beginDesktop(ctx context.Context, input bool) (*localLinuxL
 	}
 	client, err := op.ensureLinux(ctx)
 	if err != nil {
-		cleanup := op.linux.close()
-		if cleanup == nil {
-			op.linux = nil
+		op.cuaMu.Lock()
+		unconfirmed := op.linuxUnconfirmed
+		op.cuaMu.Unlock()
+		var finishErr error
+		if receipt != nil {
+			finishErr = receipt.finish(!unconfirmed)
+			if unconfirmed || finishErr != nil {
+				op.mu.Lock()
+				op.linuxUnknown = receipt
+				op.mu.Unlock()
+			}
 		}
-		_ = receipt.finish(cleanup == nil)
 		release()
-		return nil, errors.Join(err, cleanup)
+		return nil, errors.Join(err, finishErr)
 	}
 	return &localLinuxLease{ctx: ctx, op: op, client: client, receipt: receipt, release: release}, nil
 }
 
 func (op *operation) closeLinux() error {
+	op.cuaMu.Lock()
+	defer op.cuaMu.Unlock()
+	op.mu.Lock()
+	linuxUnknown := op.linuxUnknown
+	hasUnknown := linuxUnknown != nil || op.unknown
+	op.mu.Unlock()
 	if op.linux == nil {
+		if linuxUnknown != nil {
+			if err := linuxUnknown.finish(true); err != nil {
+				op.linuxUnconfirmed = true
+				return errors.Join(err, mcpproxy.ErrCleanupUnconfirmed)
+			}
+			op.mu.Lock()
+			if op.linuxUnknown == linuxUnknown {
+				op.linuxUnknown = nil
+			}
+			op.mu.Unlock()
+		}
+		op.linuxUnconfirmed = false
 		return nil
 	}
-	op.mu.Lock()
-	hasUnknown := op.linuxUnknown != nil || op.unknown
-	op.mu.Unlock()
-	if !hasUnknown && op.manager != nil && !op.linux.closed() {
+	if !hasUnknown && !op.linuxUnconfirmed && op.manager != nil && !op.linux.closed() {
 		resetCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_, resetErr := linuxAction(resetCtx, op.linux, "reset")
 		cancel()
@@ -269,20 +437,27 @@ func (op *operation) closeLinux() error {
 				return errors.Join(releaseErr, mcpproxy.ErrCleanupUnconfirmed)
 			}
 			op.linux = nil
+			op.linuxUnconfirmed = false
 			return nil
 		}
 	}
-	err := op.linux.close()
-	if err == nil && op.linuxUnknown != nil {
-		err = op.linuxUnknown.finish(true)
-		if err == nil {
-			op.linuxUnknown = nil
-		}
-	}
-	if err != nil {
+	if err := op.linux.close(); err != nil {
+		op.linuxUnconfirmed = true
 		return errors.Join(err, mcpproxy.ErrCleanupUnconfirmed)
 	}
 	op.linux = nil
+	if linuxUnknown != nil {
+		if err := linuxUnknown.finish(true); err != nil {
+			op.linuxUnconfirmed = true
+			return errors.Join(err, mcpproxy.ErrCleanupUnconfirmed)
+		}
+		op.mu.Lock()
+		if op.linuxUnknown == linuxUnknown {
+			op.linuxUnknown = nil
+		}
+		op.mu.Unlock()
+	}
+	op.linuxUnconfirmed = false
 	return nil
 }
 

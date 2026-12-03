@@ -149,6 +149,10 @@ describe("MessageMeetingNotes", () => {
     });
     await screen.findByText("Pulling the key points out of the transcript…");
     await vi.advanceTimersByTimeAsync(305_000);
+    expect(
+      screen.getByText("Pulling the key points out of the transcript…"),
+    ).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(420_000);
     await waitFor(() =>
       expect(
         screen.queryByText("Pulling the key points out of the transcript…"),

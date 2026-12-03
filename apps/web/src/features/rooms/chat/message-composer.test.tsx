@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   MessageComposer,
   type MessageComposerHandle,
+  showsNoAgentMentionHint,
 } from "./message-composer";
 import {
   formatDocumentToken,
@@ -106,6 +107,128 @@ describe("MessageComposer", () => {
     expect(editor.closest(".message-composer-editor")?.nextElementSibling).toBe(
       leftTools?.parentElement,
     );
+  });
+
+  it("keeps the no-Agent warning for a plain-text Agent name", () => {
+    render(<MessageComposer hasAgentMembers onSend={vi.fn()} />);
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    fireEvent.change(editor, {
+      target: { value: "@Researcher take the sources" },
+    });
+
+    expect(
+      screen.getByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("only suppresses the warning for a real Agent mention, not a Human one", () => {
+    const alice = {
+      display_name: "Alice",
+      id: "actor-alice",
+      kind: "human" as const,
+      tenant_id: "tenant-1",
+    };
+    render(
+      <MessageComposer
+        hasAgentMembers
+        mentionOptions={[alice]}
+        onSend={vi.fn()}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { value: "@Ali" } });
+    fireEvent.click(screen.getByRole("option", { name: /Alice/ }));
+
+    expect(
+      screen.getByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("warns when a Room with Agents has no Agent mention", () => {
+    render(<MessageComposer hasAgentMembers onSend={vi.fn()} />);
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    fireEvent.change(editor, { target: { value: "Take the sources" } });
+
+    expect(
+      screen.getByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("hides the no-Agent warning once an Agent is mentioned", () => {
+    const agent = {
+      display_name: "Researcher",
+      id: "actor-researcher",
+      kind: "agent" as const,
+      tenant_id: "tenant-1",
+    };
+    render(
+      <MessageComposer
+        hasAgentMembers
+        mentionOptions={[agent]}
+        onSend={vi.fn()}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { value: "@Res" } });
+    fireEvent.click(screen.getByRole("option", { name: /Researcher/ }));
+
+    expect(
+      screen.queryByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the no-Agent hint for attachment and Document-context drafts too", () => {
+    const input = {
+      body: "",
+      documentContextCount: 0,
+      fileCount: 0,
+      hasAgentMembers: true,
+      mentions: [],
+      voiceModeEntered: false,
+    };
+    expect(showsNoAgentMentionHint(input)).toBe(false);
+    expect(showsNoAgentMentionHint({ ...input, fileCount: 1 })).toBe(true);
+    expect(showsNoAgentMentionHint({ ...input, documentContextCount: 1 })).toBe(
+      true,
+    );
+    expect(
+      showsNoAgentMentionHint({
+        ...input,
+        body: "Take the sources",
+        voiceModeEntered: true,
+      }),
+    ).toBe(false);
+    expect(
+      showsNoAgentMentionHint({
+        ...input,
+        body: "Take the sources",
+        mentions: [{ kind: "agent" }],
+      }),
+    ).toBe(false);
+    expect(
+      showsNoAgentMentionHint({
+        ...input,
+        body: "Take the sources",
+        mentions: [{ kind: "human" }],
+      }),
+    ).toBe(true);
+    expect(
+      showsNoAgentMentionHint({
+        ...input,
+        body: "Take the sources",
+        hasAgentMembers: false,
+      }),
+    ).toBe(false);
   });
 
   it("keeps overflowing mention results inside a shrinkable scroll region", () => {

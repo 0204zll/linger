@@ -150,7 +150,7 @@ export async function updateTrackingItems(
       user: JSON.stringify({ ...context, phase: "extract" }),
       schemaName: "tracking_extract",
       schema: objectSchema({ create: arrayOf(objectSchema(fields)) }),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
     })) as { create: Evidence[] };
     if (!Array.isArray(extracted.create) || extracted.create.length > 200)
       throw new Error("Invalid Tracking Item extraction");
@@ -160,19 +160,42 @@ export async function updateTrackingItems(
         evidence(v, refs, input.date),
       ]),
     );
-    // Compare every candidate with every bounded page before accepting it.
-    const existing = [...items.values()];
+    // Order open items before done items. When there are no candidates, done
+    // items cannot change status and are skipped completely. Every returned
+    // done item participates when candidates remain so recovery after delayed
+    // pruning does not recreate closed items, while trailing done-only pages
+    // omit raw Sessions and stop once all candidates match.
+    const openItems: TrackingItem[] = [];
+    const doneItems: TrackingItem[] = [];
+    for (const item of items.values()) {
+      if (item.status === "done") doneItems.push(item);
+      else openItems.push(item);
+    }
+    const existing =
+      candidates.size > 0 ? [...openItems, ...doneItems] : openItems;
     for (let offset = 0; offset < existing.length; offset += 100) {
       const page = existing.slice(offset, offset + 100);
-      // The schema allows only this page's candidate and item IDs and today's
-      // Session references, so a confused reply cannot fail the whole night.
+      const openIds = page
+        .filter((item) => item.status !== "done")
+        .map((item) => item.id);
+      const doneOnlyPage = openIds.length === 0;
+      if (doneOnlyPage && candidates.size === 0) break;
+      // The schema allows only this page's candidate and open item IDs and
+      // today's Session references, so a confused reply cannot fail the night.
       const sessionRefs = [...refs.keys()];
       const pathRefs = new Map([...refs].map(([ref, path]) => [path, ref]));
+      const reconcileContext = doneOnlyPage
+        ? {
+            human: context.human,
+            date: context.date,
+            timezone: context.timezone,
+          }
+        : context;
       const result = (await request({
         owner: input.owner,
         system,
         user: JSON.stringify({
-          ...context,
+          ...reconcileContext,
           phase: "reconcile",
           current_items: page,
           candidates: [...candidates].map(([candidate_id, item]) => ({
@@ -186,16 +209,18 @@ export async function updateTrackingItems(
           matched: candidates.size
             ? arrayOf({ type: "string", enum: [...candidates.keys()] })
             : { type: "array", maxItems: 0, items: { type: "string" } },
-          update: arrayOf(
-            objectSchema({
-              ...fields,
-              source_ref: { type: "string", enum: sessionRefs },
-              id: { type: "string", enum: page.map((item) => item.id) },
-              status: { type: "string", enum: ["open", "done"] },
-            }),
-          ),
+          update: openIds.length
+            ? arrayOf(
+                objectSchema({
+                  ...fields,
+                  source_ref: { type: "string", enum: sessionRefs },
+                  id: { type: "string", enum: openIds },
+                  status: { type: "string", enum: ["open", "done"] },
+                }),
+              )
+            : { type: "array", maxItems: 0, items: { type: "string" } },
         }),
-        reasoningEffort: "medium",
+        reasoningEffort: "low",
       })) as {
         matched: string[];
         update: (Evidence & { id: string; status: "open" | "done" })[];
@@ -213,13 +238,9 @@ export async function updateTrackingItems(
         if (!original) throw new Error("Unknown Tracking Item update");
         if (update.status !== "open" && update.status !== "done")
           throw new Error("Invalid Tracking Item status");
-        // A repeated update or a reopened done item is ignored: done items
-        // are never revived, and one reply must not fail the whole night.
-        if (
-          changed.has(update.id) ||
-          (original.status === "done" && update.status === "open")
-        )
-          continue;
+        // A repeated update or a done item edit is ignored: done items are
+        // never reopened or modified, and one reply must not fail the night.
+        if (changed.has(update.id) || original.status === "done") continue;
         changed.add(update.id);
         const next = evidence(update, refs, input.date);
         items.set(update.id, { ...original, ...next, status: update.status });
@@ -359,7 +380,7 @@ export async function refreshPocketNoteTrackingItems(
           items: { type: "string", enum: fromNote.map((item) => item.id) },
         },
       }),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
     })) as { retract: string[] };
     if (!Array.isArray(result.retract))
       throw new Error("Invalid Tracking Item retraction");

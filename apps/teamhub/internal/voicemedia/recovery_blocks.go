@@ -8,6 +8,28 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicetranscription"
 )
 
+type recoveryBlockOptions struct {
+	maxBlockMS   int64
+	overlapMS    int64
+	quietAfterMS int64
+	quietSamples int
+}
+
+var (
+	defaultRecoveryBlockOptions = recoveryBlockOptions{
+		maxBlockMS:   55_000,
+		overlapMS:    2_000,
+		quietAfterMS: 30_000,
+		quietSamples: 4800,
+	}
+	localRecoveryBlockOptions = recoveryBlockOptions{
+		maxBlockMS:   25_000,
+		overlapMS:    0,
+		quietAfterMS: 12_000,
+		quietSamples: 2400,
+	}
+)
+
 // recoveryBlock is one provider read of the source audio. A recovery keeps
 // its blocks in memory until it publishes; a run that stops starts over. The
 // JSON names are the shape of the recorded repair fixtures.
@@ -30,8 +52,8 @@ func mergeRecoveryBlocks(prefix []voicetranscription.StreamingResult, blocks []r
 	return result, nil
 }
 
-func transcribeRecoveryRange(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, start, end int64) (recoveryBlock, error) {
-	pcm, read, actualEnd, err := readRecoveryBlock(reader, start, end)
+func transcribeRecoveryRangeWithOptions(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, start, end int64, opts recoveryBlockOptions) (recoveryBlock, error) {
+	pcm, read, actualEnd, err := readRecoveryBlockWithOptions(reader, start, end, opts)
 	if err != nil {
 		return recoveryBlock{}, err
 	}
@@ -49,12 +71,12 @@ func transcribeRecoveryRange(ctx context.Context, reader io.ReaderAt, asr voicet
 	return recoveryBlock{Start: start, End: end, Read: read, Segments: segments}, nil
 }
 
-// transcribeRecoveryShortBlock deliberately accepts a quiet-point end chosen
-// by readRecoveryBlock. A provider can reject the requested window after the
-// full block was already shortened at a quiet boundary; rejecting that useful
-// prefix would strand recovery at the same cursor forever.
-func transcribeRecoveryShortBlock(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, start, requestedEnd, total int64) (recoveryBlock, error) {
-	pcm, read, actualEnd, err := readRecoveryBlock(reader, start, min(requestedEnd, total))
+// transcribeRecoveryShortBlockWithOptions deliberately accepts a quiet-point end
+// chosen by readRecoveryBlockWithOptions. A provider can reject the requested
+// window after the full block was already shortened at a quiet boundary;
+// rejecting that useful prefix would strand recovery at the same cursor forever.
+func transcribeRecoveryShortBlockWithOptions(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, start, requestedEnd, total int64, opts recoveryBlockOptions) (recoveryBlock, error) {
+	pcm, read, actualEnd, err := readRecoveryBlockWithOptions(reader, start, min(requestedEnd, total), opts)
 	if err != nil {
 		return recoveryBlock{}, err
 	}
@@ -76,7 +98,11 @@ func transcribeRecoveryShortBlock(ctx context.Context, reader io.ReaderAt, asr v
 // before stitching. Shorten only this uncommitted block; the next iteration
 // still reads all remaining source audio with the normal overlap.
 func transcribeNextRecoveryBlock(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, cursor, total int64) (recoveryBlock, error) {
-	pcm, read, end, err := readRecoveryBlock(reader, cursor, total)
+	return transcribeNextRecoveryBlockWithOptions(ctx, reader, asr, cursor, total, defaultRecoveryBlockOptions)
+}
+
+func transcribeNextRecoveryBlockWithOptions(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, cursor, total int64, opts recoveryBlockOptions) (recoveryBlock, error) {
+	pcm, read, end, err := readRecoveryBlockWithOptions(reader, cursor, total, opts)
 	if err != nil {
 		return recoveryBlock{}, err
 	}
@@ -108,7 +134,7 @@ func transcribeNextRecoveryBlock(ctx context.Context, reader io.ReaderAt, asr vo
 			}
 			continue
 		}
-		block, err := transcribeRecoveryShortBlock(ctx, reader, asr, cursor, shortEnd, total)
+		block, err := transcribeRecoveryShortBlockWithOptions(ctx, reader, asr, cursor, shortEnd, total, opts)
 		if err == nil {
 			return block, nil
 		}
@@ -125,7 +151,7 @@ func transcribeNextRecoveryBlock(ctx context.Context, reader io.ReaderAt, asr vo
 	// first window without text instead of pausing the whole recording on it;
 	// the next iteration still tries the rest. Earlier windows stay strict.
 	if end == total {
-		return recoveryBlock{Start: cursor, End: min(total, cursor+5000), Read: max(int64(0), cursor-2000), Segments: []voicetranscription.StreamingResult{}}, nil
+		return recoveryBlock{Start: cursor, End: min(total, cursor+5000), Read: max(int64(0), cursor-opts.overlapMS), Segments: []voicetranscription.StreamingResult{}}, nil
 	}
 	return recoveryBlock{}, voicetranscription.ErrInvalidProviderResponse
 }
@@ -134,11 +160,15 @@ func transcribeNextRecoveryBlock(ctx context.Context, reader io.ReaderAt, asr vo
 // audio boundaries and must pass the same strict word evidence rules.
 // No character timing interpolation, text clipping, or whole-recording reset.
 func repairRecoveryBoundary(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, prefix []voicetranscription.StreamingResult, left, right recoveryBlock, legacy bool) ([]recoveryBlock, error) {
-	for _, ends := range recoveryRepairPlans(left.Start, left.End, right.End, legacy) {
+	return repairRecoveryBoundaryWithOptions(ctx, reader, asr, prefix, left, right, legacy, defaultRecoveryBlockOptions)
+}
+
+func repairRecoveryBoundaryWithOptions(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, prefix []voicetranscription.StreamingResult, left, right recoveryBlock, legacy bool, opts recoveryBlockOptions) ([]recoveryBlock, error) {
+	for _, ends := range recoveryRepairPlans(left.Start, left.End, right.End, legacy, opts.maxBlockMS) {
 		var blocks []recoveryBlock
 		start := left.Start
 		for _, end := range ends {
-			block, err := transcribeRecoveryRange(ctx, reader, asr, start, end)
+			block, err := transcribeRecoveryRangeWithOptions(ctx, reader, asr, start, end, opts)
 			if err != nil {
 				if errors.Is(err, voicetranscription.ErrInvalidProviderResponse) {
 					break
@@ -158,20 +188,25 @@ func repairRecoveryBoundary(ctx context.Context, reader io.ReaderAt, asr voicetr
 	return nil, errors.Join(voicetranscription.ErrInvalidProviderResponse, errRecoverySpliceConflict)
 }
 
-func recoveryRepairPlans(start, boundary, end int64, legacy bool) [][]int64 {
+func recoveryRepairPlans(start, boundary, end int64, legacy bool, maxBlockMS int64) [][]int64 {
+	if maxBlockMS <= 0 {
+		maxBlockMS = defaultRecoveryBlockOptions.maxBlockMS
+	}
+	minBlockMS := min(int64(15000), max(int64(5000), maxBlockMS/3))
+	threeWayMinSpanMS := min(int64(45000), maxBlockMS*3/2)
 	var plans [][]int64
-	if legacy {
+	if legacy && boundary-start <= maxBlockMS && end-boundary <= maxBlockMS {
 		plans = append(plans, []int64{boundary, end})
 	}
 	for _, delta := range []int64{5000, -5000, 10000, -10000} {
 		cut := boundary + delta
-		if cut-start >= 15000 && end-cut >= 15000 && cut-start <= 55000 && end-cut <= 55000 {
+		if cut-start >= minBlockMS && end-cut >= minBlockMS && cut-start <= maxBlockMS && end-cut <= maxBlockMS {
 			plans = append(plans, []int64{cut, end})
 		}
 	}
 	// Two full blocks cannot move their shared boundary without exceeding the
 	// provider limit. Three smaller blocks keep all audio and leave room to move.
-	if end-start >= 45000 {
+	if end-start >= threeWayMinSpanMS && (end-start+2)/3 <= maxBlockMS {
 		plans = append(plans, []int64{start + (end-start)/3, start + 2*(end-start)/3, end})
 	}
 	return plans

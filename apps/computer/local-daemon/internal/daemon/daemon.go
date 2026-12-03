@@ -74,6 +74,9 @@ type Options struct {
 	// LocalSpeech runs localmodels speech actions and loopback ASR
 	// transcriptions; nil refuses each with TOOL_NOT_INSTALLED.
 	LocalSpeech LocalSpeechLibrary
+	// LocalTts runs localmodels tts actions and loopback TTS synthesis; nil
+	// refuses each with TOOL_NOT_INSTALLED.
+	LocalTts LocalTtsLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
 }
@@ -137,6 +140,9 @@ type Daemon struct {
 	// byokEndpoint holds whether the current Agent Service declared
 	// serviceFeatureByokEndpoint in its welcome.
 	byokEndpoint atomic.Bool
+	// directPiModelSource holds whether the current Agent Service declared
+	// serviceFeatureDirectPiModelSource in its welcome.
+	directPiModelSource atomic.Bool
 	// localModelsDiagnostics holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsDiagnostics in its welcome.
 	localModelsDiagnostics atomic.Bool
@@ -188,6 +194,15 @@ type Daemon struct {
 	// antigravityUsageProvider holds whether the current Agent Service declared
 	// serviceFeatureAntigravityUsageProvider in its welcome.
 	antigravityUsageProvider atomic.Bool
+	// piUsageProvider holds whether the current Agent Service declared
+	// serviceFeaturePiUsageProvider in its welcome.
+	piUsageProvider atomic.Bool
+	// modelInvokeUsageDetails holds whether the current Agent Service declared
+	// serviceFeatureModelInvokeUsageDetails in its welcome.
+	modelInvokeUsageDetails atomic.Bool
+	// sessionCompactUsage holds whether the current Agent Service declared
+	// serviceFeatureSessionCompactUsage in its welcome.
+	sessionCompactUsage atomic.Bool
 	// browserPairing holds whether the current Agent Service declared
 	// serviceFeatureBrowserPairing in its welcome.
 	browserPairing atomic.Bool
@@ -212,6 +227,7 @@ type Daemon struct {
 	modelInvokes       map[string]*modelInvoke
 	localModels        LocalModelLibrary
 	localSpeech        LocalSpeechLibrary
+	localTts           LocalTtsLibrary
 	modelSource        ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
@@ -220,8 +236,11 @@ type Daemon struct {
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
 	// localSpeechMu orders runner.local_speech sends with their revision.
-	localSpeechMu           sync.Mutex
-	localSpeechRevision     uint64
+	localSpeechMu       sync.Mutex
+	localSpeechRevision uint64
+	// localTtsMu orders runner.local_tts sends with their revision.
+	localTtsMu              sync.Mutex
+	localTtsRevision        uint64
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -251,7 +270,10 @@ type Daemon struct {
 	// localSpeechStream is the live connection when its Agent Service
 	// accepts runner.local_speech; nil otherwise.
 	localSpeechStream transport.Stream
-	operationStream   transport.Stream
+	// localTtsStream is the live connection when its Agent Service
+	// accepts runner.local_tts; nil otherwise.
+	localTtsStream  transport.Stream
+	operationStream transport.Stream
 	// dispatcher is the live connection's command dispatcher. It is atomic so
 	// DrainIfIdle can read it under admissionMu without taking connectionMu.
 	dispatcher           atomic.Pointer[commandDispatcher]
@@ -321,6 +343,7 @@ func New(options Options) (*Daemon, error) {
 		modelInvokes:         make(map[string]*modelInvoke),
 		localModels:          options.LocalModels,
 		localSpeech:          options.LocalSpeech,
+		localTts:             options.LocalTts,
 		modelSource:          options.ModelSource,
 		contextDispatchLimit: defaultContextDispatchLimit,
 		retryDelay:           defaultRetryDelay(options.RetryDelay),

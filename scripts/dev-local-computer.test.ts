@@ -93,14 +93,16 @@ describe("dev Local Computer lifecycle script", () => {
     await runScript("config", {
       ...configurationEnvironment(root, configPath),
       LINGER_CODEX_AUTH_FILE: path.join(root, "missing-auth.json"),
+      LINGER_ANTIGRAVITY_PATH: path.join(root, "agy"),
     });
 
     const config = JSON.parse(await readFile(configPath, "utf8")) as {
       codex?: unknown;
-      runtime_paths: { codex?: string };
+      runtime_paths: { codex?: string; antigravity?: string };
     };
     expect(config.codex).toBeUndefined();
     expect(config.runtime_paths.codex).toBe(codexFixturePath);
+    expect(config.runtime_paths.antigravity).toBe(path.join(root, "agy"));
   }, 30_000);
 
   it("writes local_models when dev localmodels override variables are set", async () => {

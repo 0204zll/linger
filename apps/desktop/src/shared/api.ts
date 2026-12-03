@@ -86,6 +86,62 @@ export type DesktopPermissionStep =
     }
   | { readonly action: "relaunch"; readonly subject: "linger" };
 
+export type UpdateChannel = "stable" | "beta" | "canary";
+export type UpdateScope = "shell" | "backend" | "web";
+export type UpdateActionKind =
+  | "reload-page"
+  | "restart-services"
+  | "restart-app"
+  | "download-shell";
+
+export type DesktopChangelogIcon =
+  | "sparkles"
+  | "zap"
+  | "message"
+  | "cpu"
+  | "shield"
+  | "wrench"
+  | "layout"
+  | "plug";
+
+export interface DesktopChangelogHighlight {
+  readonly icon: DesktopChangelogIcon;
+  readonly title: string;
+  readonly summary: string;
+  readonly image?: string;
+}
+
+export interface DesktopChangelogLocaleBlock {
+  readonly headline: string;
+  readonly highlights: readonly DesktopChangelogHighlight[];
+  readonly fixes: readonly string[];
+}
+
+export interface DesktopChangelogEntry {
+  readonly version: string;
+  readonly publishedAt: string;
+  readonly zh: DesktopChangelogLocaleBlock;
+  readonly en: DesktopChangelogLocaleBlock;
+}
+
+export interface DesktopChangelogFeed {
+  readonly schema: 1;
+  readonly generatedAt: string;
+  readonly releases: readonly DesktopChangelogEntry[];
+}
+
+export interface DesktopVersionInfo {
+  readonly shellVersion: string;
+  readonly appVersion: string;
+  readonly channel: UpdateChannel;
+  readonly lastSeenChangelogVersion?: string;
+  readonly rollbackNotice?: {
+    readonly fromVersion: string;
+    readonly toVersion: string;
+    readonly reason: string;
+  };
+}
+
 // The updater's progress as the page sees it; the same states the tray shows.
 export type DesktopUpdateState =
   | { readonly kind: "idle" }
@@ -98,6 +154,13 @@ export type DesktopUpdateState =
         | "installing"
         | "available";
       readonly version: string;
+      readonly scope?: UpdateScope;
+      readonly action?: UpdateActionKind;
+      readonly progress?: {
+        readonly bytesDownloaded: number;
+        readonly bytesTotal: number;
+        readonly changedModules: readonly string[];
+      };
     }
   | { readonly kind: "failed"; readonly error: string };
 
@@ -129,6 +192,14 @@ export interface PreviewViewApi {
   command(id: string, command: PreviewCommand): Promise<void>;
   close(id: string): Promise<void>;
   onState(callback: (id: string, state: PreviewViewState) => void): () => void;
+}
+
+export interface VoiceWindowBoundsResult {
+  readonly applied: boolean;
+  readonly bounds?: {
+    readonly height: number;
+    readonly width: number;
+  };
 }
 
 export interface LingerDesktopApi {
@@ -173,6 +244,14 @@ export interface LingerDesktopApi {
     install(): Promise<void>;
     // Try Again after a failure.
     check(): Promise<void>;
+    // V2 modular incremental update controls.
+    getInfo?(): Promise<DesktopVersionInfo>;
+    setChannel?(channel: UpdateChannel): Promise<DesktopVersionInfo>;
+    reloadPage?(): Promise<void>;
+    dismissRollbackNotice?(): Promise<void>;
+    // Structured bilingual release notes feed and What's New read tracking.
+    getChangelog?(): Promise<DesktopChangelogFeed | null>;
+    markChangelogSeen?(version: string): Promise<DesktopVersionInfo>;
   };
   readonly connectorOAuth: {
     prepare(): Promise<string>;
@@ -193,13 +272,36 @@ export interface LingerDesktopApi {
   };
   // The page floats its Voice Mode and Recording windows in a window of their
   // own opened with `window.open("")`; present only when this app allows that,
-  // so an older app keeps them in the page. The window is moved by its title
-  // bar and has no way back into the page or to the main window.
+  // so an older app keeps them in the page. On platforms where native
+  // transparent capsules are supported (macOS and Windows), `framelessIsland`
+  // is true and Voice Mode opens a non-resizable frameless capsule sized
+  // through `setBounds`; other platforms and Recording keep a titled window.
+  // `showMainWindow` restores and focuses the main window when a floating
+  // voice window navigates it (such as opening Settings › Voice).
   readonly voiceWindow: {
     readonly floats: true;
+    readonly framelessIsland: boolean;
+    // Transparent outer padding (in CSS px per side) reserved for CSS drop
+    // shadows on platforms using frameless transparent capsules (macOS and
+    // Windows), where native window shadows and OS corner masks are disabled
+    // to avoid outer dark border lines and DWM frame artifacts.
+    readonly framelessIslandInset: number;
     // Fired when the floating voice window closes directly (user or WM close,
     // not main-process teardown), with the frame name passed to `window.open`.
     onClosed(callback: (frameName: string) => void): () => void;
+    // Programmatically resizes the frameless Voice Mode capsule (keeping the
+    // transparent window non-resizable throughout to stay within Electron's
+    // supported transparent-window contract).
+    setBounds(
+      frameName: string,
+      bounds: {
+        readonly expanded: boolean;
+        readonly height: number;
+        readonly width: number;
+      },
+    ): Promise<VoiceWindowBoundsResult>;
+    // Restores and focuses the main window behind a floating voice window.
+    showMainWindow?(): Promise<void>;
   };
   // The page reports the language the person chose in Settings › Language,
   // and again on every change, so the app's menus, tray, notifications and
@@ -239,6 +341,30 @@ export interface LingerDesktopApi {
     openFolder(): Promise<LocalModelsStorageActionResult>;
     revealPath(targetPath: string): Promise<LocalModelsStorageActionResult>;
   };
+  // Silently prewarms the bundled Pi CLI once when the user opens a Pi-backed
+  // Settings › Models tab for this computer. Older desktop apps lack it, so
+  // the page treats it as an optional hint.
+  readonly piRuntime?: {
+    prewarm(reason: "byok" | "local" | "pi"): Promise<void>;
+  };
+}
+
+// Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
+// where Electron's transparent non-resizable window + programmatic setBounds
+// path renders the floating pill cleanly. Linux stays on the framed window path
+// because transparent windows depend on an active X11/Wayland compositor.
+export function supportsFramelessVoiceIsland(platform: string): boolean {
+  return platform === "darwin" || platform === "win32";
+}
+
+// Transparent outer buffer per side on supported frameless capsule platforms
+// (macOS and Windows) so CSS renders the pill's soft drop shadow while native
+// window shadows and OS corner masks stay disabled (preventing macOS's 1 px
+// dark window outline and Windows DWM rectangular artifacts).
+export const VOICE_ISLAND_SHADOW_INSET = 16;
+
+export function framelessVoiceIslandInset(platform: string): number {
+  return supportsFramelessVoiceIsland(platform) ? VOICE_ISLAND_SHADOW_INSET : 0;
 }
 
 export const IPC = {
@@ -263,6 +389,7 @@ export const IPC = {
   driverUpdateClearState: "driver-update.clear-state",
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
+  piRuntimePrewarm: "pi-runtime.prewarm",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localServerOwned: "local-server.owned",
@@ -270,6 +397,12 @@ export const IPC = {
   updateStateEvent: "update.state.event",
   updateInstall: "update.install",
   updateCheck: "update.check",
+  updateInfo: "update.info",
+  updateSetChannel: "update.set-channel",
+  updateReloadPage: "update.reload-page",
+  updateDismissRollback: "update.dismiss-rollback",
+  updateChangelog: "update.changelog",
+  updateMarkChangelogSeen: "update.mark-changelog-seen",
   connectorOAuthPrepare: "connector-oauth.prepare",
   connectorOAuthReturn: "connector-oauth.return",
   previewFrameRefused: "preview.frame-refused",
@@ -280,6 +413,8 @@ export const IPC = {
   previewClose: "preview.close",
   previewState: "preview.state",
   voiceWindowClosed: "voice-window.closed",
+  voiceWindowSetBounds: "voice-window.set-bounds",
+  voiceWindowShowMain: "voice-window.show-main",
   languageSet: "language.set",
   diagnosticsSave: "diagnostics.save",
 } as const;

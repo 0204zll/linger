@@ -1,6 +1,7 @@
 import type { ModelLease } from "./model-tasks.js";
 import { Ajv, type ValidateFunction } from "ajv";
 import { isRecord, sleep } from "@linger/service-kit";
+import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
 import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
 import type {
   ModelInvoke,
@@ -17,6 +18,11 @@ import {
 import type { ModelCallLog } from "./model-call-log.js";
 import { redactSensitiveText } from "./sensitive-text.js";
 import { modelCallPolicies, type ModelCallKind } from "./model-tasks.js";
+import {
+  hasNonZeroUsageCounts,
+  normalizeModelInvokeUsageToRunUsage,
+  reportStandaloneUsageTotals,
+} from "./usage-totals.js";
 
 type AnotherMePlacement = components["schemas"]["AnotherMePlacement"];
 
@@ -29,6 +35,7 @@ type AnotherMePlacement = components["schemas"]["AnotherMePlacement"];
 
 export type ModelCallEffort = ModelInvoke["reasoning_effort"];
 export const modelCallEfforts: readonly ModelCallEffort[] = [
+  "none",
   "low",
   "medium",
   "high",
@@ -301,6 +308,11 @@ export interface RuntimeModelInfo {
   readonly contextWindow?: number;
   /** The model the Runtime runs when none is selected. */
   readonly isDefault?: boolean;
+  /** Allowed reasoning efforts the model advertises; undefined when unknown. */
+  readonly allowedReasoningEffort?: readonly string[];
+  /** How the Runtime reaches the model: through a configured gateway (api)
+   * or the signed-in account (subscription). */
+  readonly link?: "api" | "subscription";
 }
 
 /** The model invocation of the agent role, with its failures already mapped
@@ -375,6 +387,15 @@ export interface BackgroundCallOutcome {
   readonly failure?: BackgroundFailureReason;
 }
 
+/** One Runtime invocation's token usage passed to usage accounting. */
+export interface ModelCallUsageReport {
+  readonly kind: string;
+  readonly runtimeType: LocalRuntimeType;
+  readonly model?: string;
+  readonly outcome: ModelInvoked["outcome"];
+  readonly usage: NonNullable<ModelInvoked["usage"]>;
+}
+
 export interface RuntimeModelCallOptions {
   readonly gateway: RuntimeModelGateway;
   readonly placements: AnotherMePlacementSource;
@@ -439,6 +460,35 @@ function defaultRuntimeModel(
     models.find(({ isDefault }) => isDefault) ??
     (models.length === 1 ? models[0] : undefined)
   );
+}
+
+/**
+ * Resolves the wire reasoning effort for one model call. Interactive calls keep
+ * what they asked for. Background calls on API/local models never run above
+ * medium, and any background call whose requested effort is omitted from the
+ * model's allowed list clamps downward instead of letting the Daemon tie-break
+ * upward to high.
+ */
+function resolveModelCallEffort(
+  requested: ModelCallEffort,
+  interactive: boolean,
+  model: RuntimeModelInfo | undefined,
+): ModelCallEffort {
+  if (interactive) return requested;
+  const target: ModelCallEffort =
+    requested === "high" && model?.link === "api" ? "medium" : requested;
+  const allowed = model?.allowedReasoningEffort;
+  if (!allowed?.length) return target;
+  const normalizedAllowed = new Set(
+    allowed.map((entry) => entry.trim().toLowerCase()),
+  );
+  if (normalizedAllowed.has(target)) return target;
+  const targetIdx = modelCallEfforts.indexOf(target);
+  for (let i = targetIdx - 1; i >= 0; i -= 1) {
+    const lower = modelCallEfforts[i]!;
+    if (normalizedAllowed.has(lower)) return lower;
+  }
+  return target;
 }
 
 function runtimeModelsFingerprint(
@@ -832,7 +882,7 @@ function resolveTarget(
   const models = gateway.runtimeModels(placement.computerId, runtimeType);
   const configured =
     runtimeType === placement.runtimeType && placement.model
-      ? models?.find(({ id }) => id === placement.model)
+      ? findRuntimeModelMatch(models, runtimeType, placement.model)
       : undefined;
   const fallbackModel = defaultRuntimeModel(models);
   const model =
@@ -938,10 +988,14 @@ async function invokeAttempt(
     placement.computerId,
     runtimeType,
   );
+  const targetModel =
+    runtimeType === resolved.runtimeType
+      ? resolved.model
+      : defaultRuntimeModel(runtimeModels);
   const wireModel =
     runtimeType === resolved.runtimeType
       ? resolved.wireModel
-      : defaultRuntimeModel(runtimeModels)?.runtimeModel;
+      : targetModel?.runtimeModel;
   const policy = modelCallPolicies[call.kind];
   const breakerKey = backgroundBreakerKey(placement.computerId, runtimeType);
   const modelsFingerprint = `${wireModel ?? ""}\n${runtimeModelsFingerprint(runtimeModels)}`;
@@ -987,7 +1041,11 @@ async function invokeAttempt(
       runtimeType,
       ...(wireModel ? { model: wireModel } : {}),
       mode: call.mode,
-      reasoningEffort: call.effort ?? "low",
+      reasoningEffort: resolveModelCallEffort(
+        call.effort ?? "low",
+        policy.interactive,
+        targetModel,
+      ),
       ...(call.instructions ? { instructions: call.instructions } : {}),
       input,
       ...(call.outputSchema
@@ -1654,6 +1712,40 @@ export function createTeamHubBackgroundOutcomeReporter(options: {
         },
         (error: unknown) => failed({ error }),
       );
+  };
+}
+
+/**
+ * Reports each Runtime model-call attempt's token usage to TeamHub's standalone
+ * agent_usage_totals endpoint. Nobody waits on a report; failures only log a
+ * warning.
+ */
+export function createTeamHubModelCallUsageReporter(options: {
+  readonly baseUrl: string;
+  readonly serviceToken: string;
+  readonly logger: Pick<JsonLogger, "log">;
+  readonly fetch?: typeof fetch;
+}): (report: ModelCallUsageReport) => void {
+  const client = createTeamHubAgentRuntimeStateClient({
+    baseUrl: options.baseUrl,
+    serviceToken: options.serviceToken,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
+  return (report) => {
+    const entry = normalizeModelInvokeUsageToRunUsage(
+      report.runtimeType,
+      report.model,
+      report.usage,
+    );
+    if (!hasNonZeroUsageCounts(entry)) return;
+    reportStandaloneUsageTotals({
+      client,
+      logger: options.logger,
+      failureEvent: "model_call.usage_report_failed",
+      runtimeType: report.runtimeType,
+      entry,
+      logFields: { kind: report.kind, outcome: report.outcome },
+    });
   };
 }
 

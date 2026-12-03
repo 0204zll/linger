@@ -41,8 +41,8 @@ KIT_PYTHON=""
 PROMPT_VALUE=""
 
 # >>> stack release pin
-STACK_PIN_NPM_VERSION='0.1.0-dev.71'
-STACK_PIN_SHA256='45bce9096fc03afbc7c26ca43750698d123ce26486dc7b3a0b9f4e4b0e6f5827'
+STACK_PIN_NPM_VERSION='0.1.0-dev.103'
+STACK_PIN_SHA256='ac03a73fcedd17b144d56caee1fbdaa847a6e784f43fb81a1cad58f964dce8c4'
 # <<< stack release pin
 
 usage() {
@@ -899,7 +899,27 @@ prompt_custom_url() {
 
 resolve_computer_env() {
   local bin_dir="${LINGER_COMPUTER_BIN_DIR:-$HOME/.local/bin}"
-  local gateway_pi_dir="${LINGER_PI_AGENT_DIR:-$HOME/.local/share/localmodels/tools/gateway-home/.pi/agent}"
+  local gateway_pi_dir=""
+  if [[ -n "${LINGER_PI_AGENT_DIR:-}" ]]; then
+    gateway_pi_dir="$LINGER_PI_AGENT_DIR"
+  else
+    local candidate
+    for candidate in \
+      "${LINGER_LOCALMODELS_STATE:+${LINGER_LOCALMODELS_STATE}/pi-home/.pi/agent}" \
+      "${LOCALMODELS_STATE:+${LOCALMODELS_STATE}/pi-home/.pi/agent}" \
+      "${LINGER_HOME:+${LINGER_HOME}/runtime/localmodels/state/pi-home/.pi/agent}" \
+      "$HOME/.local/share/localmodels/state/pi-home/.pi/agent" \
+      "$HOME/.linger/runtime/localmodels/state/pi-home/.pi/agent" \
+      "$HOME/.local/share/localmodels/tools/gateway-home/.pi/agent"; do
+      if [[ -n "$candidate" && -f "$candidate/models.json" ]]; then
+        gateway_pi_dir="$candidate"
+        break
+      fi
+    done
+    if [[ -z "$gateway_pi_dir" ]]; then
+      gateway_pi_dir="$HOME/.local/share/localmodels/state/pi-home/.pi/agent"
+    fi
+  fi
   local runtime_path="$bin_dir:$HOME/.local/bin:$PATH"
   COMPUTER_ENV=("PATH=$runtime_path")
   if [[ -f "$gateway_pi_dir/models.json" ]]; then

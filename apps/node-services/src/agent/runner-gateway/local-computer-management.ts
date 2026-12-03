@@ -1,4 +1,8 @@
 import {
+  findRuntimeModelMatch,
+  normalizeLocalPiModel,
+} from "@linger/service-kit/local-pi-model";
+import {
   formatRuntimeFailureDetail,
   type RuntimeExecutionFailure,
 } from "../executor/provider.js";
@@ -13,11 +17,19 @@ import type {
   LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
 import type {
+  LocalTtsActionAck,
+  LocalTtsActionCommand,
+  LocalTtsSynthesizeCommand,
+  LocalTtsSynthesizeResult,
+} from "./runner-local-tts.js";
+import type {
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
   ByokTestResult,
   ComputerPermissionStatus,
+  LocalModel,
+  LocalModelsSnapshot,
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
@@ -81,7 +93,9 @@ export const FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION = "0.61.0";
 export const FIRST_MODEL_INVOKE_MODEL_COMPUTER_VERSION = "0.62.0";
 
 // The first release that decodes `previous_session` on `operation.start` and
-// exports the superseded native session transcript to `./playground/.previous-context.md`.
+// exports the superseded native session transcript (current Daemon builds write
+// `./playground/.previous-context/<idx>.md`, and inject the actual exported path
+// into `<system-reminder>`; keep 0.63.0 as the wire-field floor).
 // Older Computers reject unknown envelope fields and close the connection, so
 // the field is omitted for them.
 export const FIRST_PREVIOUS_SESSION_COMPUTER_VERSION = "0.63.0";
@@ -122,6 +136,16 @@ export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 // The first release that accepts start_pairing and cancel_pairing browser
 // connection commands and emits optional pairing fields on status.
 export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
+
+// The first release that decodes `"none"` in `ModelInvoke.reasoning_effort`.
+// Older Computers reject `"none"` and fail or close the connection, so Agent
+// Service downgrades `"none"` to `"low"` for releases below this floor.
+export const FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION = "0.72.0";
+
+// The first release that understands the `local_voice_tts` welcome feature and
+// handles `runner.local_tts`, `execute:local_tts_action`, and
+// `execute:local_tts_synthesize`.
+export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.73.0";
 
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -243,6 +267,12 @@ export interface LocalComputerManagement {
   transcribeLocalAsr?(
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult>;
+
+  actOnLocalTts?(command: LocalTtsActionCommand): Promise<LocalTtsActionAck>;
+
+  synthesizeLocalTts?(
+    command: LocalTtsSynthesizeCommand,
+  ): Promise<LocalTtsSynthesizeResult>;
 
   modelSource?(command: LocalModelSourceCommand): Promise<{
     readonly status?: ModelSourceStatus;
@@ -405,13 +435,60 @@ export class LocalComputerModelError extends LocalComputerPlacementError {
   }
 }
 
+/**
+ * The Computer could not load the Agent's local model (for example, not enough
+ * free memory, not downloaded, or load timed out).
+ */
+export class LocalModelUnavailableError extends LocalComputerPlacementError {
+  readonly failure: RuntimeExecutionFailure;
+
+  constructor(
+    runtimeType: LocalRuntimeType,
+    message = "Local Computer model could not be loaded",
+  ) {
+    super(message);
+    this.name = "LocalModelUnavailableError";
+    const detail = formatRuntimeFailureDetail(message);
+    this.failure = {
+      code: "local_model_unavailable",
+      runtime_type: runtimeType,
+      ...(detail ? { detail } : {}),
+    };
+  }
+}
+
 export class LocalRuntimeAuthenticationRequiredError extends LocalComputerPlacementError {
   readonly code = "RUNTIME_AUTHENTICATION_REQUIRED";
+  readonly failure: RuntimeExecutionFailure;
 
-  constructor(message = "Local Runtime authentication is required") {
+  constructor(
+    runtimeType: LocalRuntimeType,
+    message = "Local Runtime authentication is required",
+  ) {
     super(message);
     this.name = "LocalRuntimeAuthenticationRequiredError";
+    this.failure = {
+      code: "authentication_required",
+      runtime_type: runtimeType,
+    };
   }
+}
+
+/**
+ * Structured Run failure carried by a local Computer placement or readiness
+ * error, so activation and the Run loop classify the same set of causes.
+ */
+export function localComputerRunFailure(
+  error: unknown,
+): RuntimeExecutionFailure | null {
+  if (
+    error instanceof LocalComputerModelError ||
+    error instanceof LocalModelUnavailableError ||
+    error instanceof LocalRuntimeAuthenticationRequiredError
+  ) {
+    return error.failure;
+  }
+  return null;
 }
 
 export class LocalAgentRunnerReadinessError extends LocalComputerPlacementError {
@@ -617,19 +694,14 @@ export const resolveOperationModel = (
   };
 };
 
+export { normalizeLocalPiModel };
+
 export const findRuntimeModel = (
   catalog: LocalRuntimeModelCatalog,
   runtimeType: LocalRuntimeType,
   modelId: string,
-): LocalRuntimeModelDefinition | undefined => {
-  const models = catalog[runtimeType];
-  const exact = models.find(({ id }) => id === modelId);
-  if (exact) return exact;
-  if (modelId === `${runtimeType}-default` && models.length > 0) {
-    return models.find(({ isDefault }) => isDefault === true) ?? models[0];
-  }
-  return undefined;
-};
+): LocalRuntimeModelDefinition | undefined =>
+  findRuntimeModelMatch(catalog[runtimeType], runtimeType, modelId);
 
 /** Claude reports no context window. On the signed-in account a model runs
  * with Anthropic's standard window unless its id selects the 1M one. */
@@ -637,10 +709,54 @@ function claudeSubscriptionWindow(id: string): number {
   return id.endsWith("[1m]") ? 1_000_000 : 200_000;
 }
 
+const positiveContextWindow = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
+
+const resolveModelContextWindow = (
+  runtimeType: LocalRuntimeType,
+  model: {
+    readonly id: string;
+    readonly context_window?: number;
+    readonly link?: string;
+  },
+  localModel: LocalModel | undefined,
+): number | undefined => {
+  if (runtimeType === "pi" && localModel) {
+    if (localModel.state === "loaded") {
+      const effective = positiveContextWindow(
+        localModel.effective_posture?.context_tokens,
+      );
+      if (effective !== undefined) return effective;
+      if (model.context_window !== undefined) return model.context_window;
+      return positiveContextWindow(localModel.context_tokens);
+    }
+    const nominal = positiveContextWindow(localModel.context_tokens);
+    if (nominal !== undefined) return nominal;
+  }
+  if (model.context_window !== undefined) {
+    return model.context_window;
+  }
+  if (runtimeType === "claude" && model.link === "subscription") {
+    return claudeSubscriptionWindow(model.id);
+  }
+  return undefined;
+};
+
 export const runtimeModelCatalogForComputer = (
   hello: RunnerHello,
   fallback: LocalRuntimeModelCatalog,
+  localModelsSnapshot?: LocalModelsSnapshot,
 ): LocalRuntimeModelCatalog => {
+  const localModelsByPiId = new Map<string, LocalModel>();
+  if (localModelsSnapshot?.available) {
+    for (const row of localModelsSnapshot.models) {
+      if (row.pi_model) {
+        localModelsByPiId.set(normalizeLocalPiModel(row.pi_model), row);
+      }
+    }
+  }
   const catalog = {} as Record<
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
@@ -672,17 +788,20 @@ export const runtimeModelCatalogForComputer = (
         allowedReasoningEffort,
         model.default_reasoning_effort,
       );
+      const contextWindow = resolveModelContextWindow(
+        runtimeType,
+        model,
+        runtimeType === "pi"
+          ? localModelsByPiId.get(normalizeLocalPiModel(model.id))
+          : undefined,
+      );
       return {
         id: model.id,
         label: model.label,
         ...(legacyDefaultIds.has(model.id) ? {} : { runtimeModel: model.id }),
         allowedReasoningEffort,
         ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
-        ...(model.context_window !== undefined
-          ? { contextWindow: model.context_window }
-          : runtimeType === "claude" && model.link === "subscription"
-            ? { contextWindow: claudeSubscriptionWindow(model.id) }
-            : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(model.is_default ? { isDefault: true } : {}),
         ...(model.link ? { link: model.link } : {}),
       };

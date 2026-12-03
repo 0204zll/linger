@@ -28,6 +28,26 @@ const (
 	DefaultVoiceKeepLoadedSeconds = 900
 	// DefaultVoiceLanguage auto-detects spoken language.
 	DefaultVoiceLanguage = "auto"
+
+	// TtsEngineLocal runs Linger local TTS models on the owner's Computer.
+	TtsEngineLocal = "local"
+	// TtsEngineSystem uses OS/browser Web Speech synthesis without local downloads.
+	TtsEngineSystem = "system"
+	// TtsEngineCloud selects a cloud TTS API provider.
+	TtsEngineCloud = "cloud"
+
+	// TtsCoexistYieldToLlm lets local TTS automatically yield GPU memory to the
+	// local chat LLM and fall back to CPU when VRAM is tight (recommended).
+	TtsCoexistYieldToLlm = "yield_to_llm"
+	// TtsCoexistKeepBoth keeps both chat LLM and TTS loaded when hardware allows.
+	TtsCoexistKeepBoth = "keep_both"
+	// TtsCoexistUnloadChat prioritizes TTS GPU residency while speaking.
+	TtsCoexistUnloadChat = "unload_chat"
+
+	// DefaultTtsSpeed is the normal 1.0x read-aloud playback speed.
+	DefaultTtsSpeed = 1.0
+	// DefaultTtsVolume is the default 100% read-aloud output volume.
+	DefaultTtsVolume = 100
 )
 
 var (
@@ -39,7 +59,8 @@ var (
 	voiceIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
 
-// Settings holds per-account, per-tenant voice transcription preferences.
+// Settings holds per-account, per-tenant voice transcription and read-aloud
+// preferences.
 type Settings struct {
 	SpeechProvider  string
 	LocalComputerID *string
@@ -51,6 +72,14 @@ type Settings struct {
 	SilenceTimeoutSeconds int
 	UseGPU                bool
 	KeepLoadedSeconds     int
+	TtsShowReadButton     bool
+	TtsAutoReadReply      bool
+	TtsEngine             string
+	TtsModelID            *string
+	TtsVoice              *string
+	TtsSpeed              float64
+	TtsVolume             int
+	TtsCoexistPolicy      string
 	UpdatedAt             *time.Time
 }
 
@@ -66,6 +95,16 @@ type SettingsUpdate struct {
 	SilenceTimeoutSeconds *int
 	UseGPU                *bool
 	KeepLoadedSeconds     *int
+	TtsShowReadButton     *bool
+	TtsAutoReadReply      *bool
+	TtsEngine             *string
+	SetTtsModelID         bool
+	TtsModelID            *string
+	SetTtsVoice           bool
+	TtsVoice              *string
+	TtsSpeed              *float64
+	TtsVolume             *int
+	TtsCoexistPolicy      *string
 }
 
 // SpeechResolution is the effective transcription backend for one Human Actor
@@ -96,16 +135,52 @@ func defaultVoiceSettings() Settings {
 		SilenceTimeoutSeconds: 0,
 		UseGPU:                true,
 		KeepLoadedSeconds:     DefaultVoiceKeepLoadedSeconds,
+		TtsShowReadButton:     true,
+		TtsAutoReadReply:      false,
+		TtsEngine:             TtsEngineLocal,
+		TtsSpeed:              DefaultTtsSpeed,
+		TtsVolume:             DefaultTtsVolume,
+		TtsCoexistPolicy:      TtsCoexistYieldToLlm,
 	}
 }
 
+func validTtsEngine(engine string) bool {
+	return engine == TtsEngineLocal || engine == TtsEngineSystem || engine == TtsEngineCloud
+}
+
+func validTtsCoexistPolicy(policy string) bool {
+	return policy == TtsCoexistYieldToLlm || policy == TtsCoexistKeepBoth || policy == TtsCoexistUnloadChat
+}
+
 func settingsFromRow(row store.VoiceSetting) Settings {
+	ttsEngine := row.TtsEngine
+	if !validTtsEngine(ttsEngine) {
+		ttsEngine = TtsEngineLocal
+	}
+	ttsSpeed := row.TtsSpeed
+	if ttsSpeed < 0.5 || ttsSpeed > 2.0 {
+		ttsSpeed = DefaultTtsSpeed
+	}
+	ttsVolume := int(row.TtsVolume)
+	if ttsVolume < 0 || ttsVolume > 100 {
+		ttsVolume = DefaultTtsVolume
+	}
+	ttsCoexist := row.TtsCoexistPolicy
+	if !validTtsCoexistPolicy(ttsCoexist) {
+		ttsCoexist = TtsCoexistYieldToLlm
+	}
 	settings := Settings{
 		SpeechProvider:        row.SpeechProvider,
 		Language:              row.Language,
 		SilenceTimeoutSeconds: 0,
 		UseGPU:                row.UseGpu,
 		KeepLoadedSeconds:     DefaultVoiceKeepLoadedSeconds,
+		TtsShowReadButton:     row.TtsShowReadButton,
+		TtsAutoReadReply:      row.TtsAutoReadReply,
+		TtsEngine:             ttsEngine,
+		TtsSpeed:              ttsSpeed,
+		TtsVolume:             ttsVolume,
+		TtsCoexistPolicy:      ttsCoexist,
 	}
 	if row.LocalComputerID.Valid && row.LocalComputerID.String != "" {
 		v := row.LocalComputerID.String
@@ -114,6 +189,14 @@ func settingsFromRow(row store.VoiceSetting) Settings {
 	if row.LocalModelID.Valid && row.LocalModelID.String != "" {
 		v := row.LocalModelID.String
 		settings.LocalModelID = &v
+	}
+	if row.TtsModelID.Valid && row.TtsModelID.String != "" {
+		v := row.TtsModelID.String
+		settings.TtsModelID = &v
+	}
+	if row.TtsVoice.Valid && row.TtsVoice.String != "" {
+		v := row.TtsVoice.String
+		settings.TtsVoice = &v
 	}
 	if row.UpdatedAt.Valid {
 		t := row.UpdatedAt.Time.UTC()
@@ -198,6 +281,63 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 	}
 	current.KeepLoadedSeconds = DefaultVoiceKeepLoadedSeconds
 
+	if update.TtsShowReadButton != nil {
+		current.TtsShowReadButton = *update.TtsShowReadButton
+	}
+	if update.TtsAutoReadReply != nil {
+		current.TtsAutoReadReply = *update.TtsAutoReadReply
+	}
+	if update.TtsEngine != nil {
+		engine := strings.TrimSpace(*update.TtsEngine)
+		if !validTtsEngine(engine) {
+			return Settings{}, ErrInvalidVoiceSettings
+		}
+		current.TtsEngine = engine
+	}
+	if update.SetTtsModelID {
+		if update.TtsModelID == nil || strings.TrimSpace(*update.TtsModelID) == "" {
+			current.TtsModelID = nil
+		} else {
+			v := strings.TrimSpace(*update.TtsModelID)
+			if !voiceModelIDPattern.MatchString(v) {
+				return Settings{}, ErrInvalidVoiceSettings
+			}
+			current.TtsModelID = &v
+		}
+	}
+	if update.SetTtsVoice {
+		if update.TtsVoice == nil || strings.TrimSpace(*update.TtsVoice) == "" {
+			current.TtsVoice = nil
+		} else {
+			v := strings.TrimSpace(*update.TtsVoice)
+			if len(v) > 200 {
+				return Settings{}, ErrInvalidVoiceSettings
+			}
+			current.TtsVoice = &v
+		}
+	}
+	if update.TtsSpeed != nil {
+		speed := *update.TtsSpeed
+		if speed < 0.5 || speed > 2.0 {
+			return Settings{}, ErrInvalidVoiceSettings
+		}
+		current.TtsSpeed = speed
+	}
+	if update.TtsVolume != nil {
+		volume := *update.TtsVolume
+		if volume < 0 || volume > 100 {
+			return Settings{}, ErrInvalidVoiceSettings
+		}
+		current.TtsVolume = volume
+	}
+	if update.TtsCoexistPolicy != nil {
+		policy := strings.TrimSpace(*update.TtsCoexistPolicy)
+		if !validTtsCoexistPolicy(policy) {
+			return Settings{}, ErrInvalidVoiceSettings
+		}
+		current.TtsCoexistPolicy = policy
+	}
+
 	var localComputerID pgtype.Text
 	if current.LocalComputerID != nil {
 		localComputerID = pgtype.Text{String: *current.LocalComputerID, Valid: true}
@@ -205,6 +345,14 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 	var localModelID pgtype.Text
 	if current.LocalModelID != nil {
 		localModelID = pgtype.Text{String: *current.LocalModelID, Valid: true}
+	}
+	var ttsModelID pgtype.Text
+	if current.TtsModelID != nil {
+		ttsModelID = pgtype.Text{String: *current.TtsModelID, Valid: true}
+	}
+	var ttsVoice pgtype.Text
+	if current.TtsVoice != nil {
+		ttsVoice = pgtype.Text{String: *current.TtsVoice, Valid: true}
 	}
 	row, err := s.queries.UpsertVoiceSettings(ctx, store.UpsertVoiceSettingsParams{
 		AccountID:             accountID,
@@ -216,6 +364,14 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 		SilenceTimeoutSeconds: int32(current.SilenceTimeoutSeconds),
 		UseGpu:                current.UseGPU,
 		KeepLoadedSeconds:     int32(current.KeepLoadedSeconds),
+		TtsShowReadButton:     current.TtsShowReadButton,
+		TtsAutoReadReply:      current.TtsAutoReadReply,
+		TtsEngine:             current.TtsEngine,
+		TtsModelID:            ttsModelID,
+		TtsVoice:              ttsVoice,
+		TtsSpeed:              current.TtsSpeed,
+		TtsVolume:             int32(current.TtsVolume),
+		TtsCoexistPolicy:      current.TtsCoexistPolicy,
 	})
 	if err != nil {
 		return Settings{}, err

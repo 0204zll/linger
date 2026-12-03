@@ -7,7 +7,9 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { presentTeamHubMessageAttachments } from "@/features/teamhub/teamhub-runtime";
 import { tenantWorkItemsDashboardQueryKey } from "@/features/work-items/work-item-queries";
+import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import type { TeamHubWorkItem } from "@/features/teamhub/teamhub-types";
+import { captureQuickNotesQueryKey } from "./message-meeting-notes";
 
 import {
   roomDocumentCommentThreadsQueryKey,
@@ -762,6 +764,52 @@ describe("Room projection", () => {
 
     expect(onRoomAccessInvalidated).toHaveBeenCalledOnce();
     expect(projection.getLastAppliedRoomSeq()).toBe(1);
+  });
+
+  it("refreshes active quick notes and meetings queries when capture.session.changed arrives", async () => {
+    const queryClient = new QueryClient();
+    const refetchQueries = vi.spyOn(queryClient, "refetchQueries");
+    const notesKey = captureQuickNotesQueryKey("capture-1");
+    const meetingsKey = meetingsQueryKey("tenant-1");
+    const stopNotes = new QueryObserver(queryClient, {
+      queryFn: () => null,
+      queryKey: notesKey,
+    }).subscribe(() => undefined);
+    const stopMeetings = new QueryObserver(queryClient, {
+      queryFn: () => [],
+      queryKey: meetingsKey,
+    }).subscribe(() => undefined);
+    try {
+      const projection = createRoomProjection({
+        queryClient,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      });
+      await projection.applyEvent({
+        event_id: "event-capture-changed",
+        event_type: "capture.session.changed",
+        occurred_at: "2026-08-06T10:00:00Z",
+        payload: {
+          kind: "capture.session.changed",
+          session_id: "capture-1",
+          status: "finalized",
+        },
+        room_id: "room-1",
+        room_seq: 1,
+        tenant_id: "tenant-1",
+      });
+      expect(refetchQueries).toHaveBeenCalledWith(
+        { exact: true, queryKey: notesKey, type: "active" },
+        { cancelRefetch: false, throwOnError: true },
+      );
+      expect(refetchQueries).toHaveBeenCalledWith(
+        { exact: true, queryKey: meetingsKey, type: "active" },
+        { cancelRefetch: false, throwOnError: true },
+      );
+    } finally {
+      stopNotes();
+      stopMeetings();
+    }
   });
 });
 

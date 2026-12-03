@@ -25,6 +25,10 @@ to skip reading a long or difficult source; read it through its end instead.
 
 ## Field Meanings
 
+### title
+
+Write a very concise human-readable meeting title in the meeting's language: a brief calendar-event label (at most 6 words in spaced scripts or about 10 characters in unspaced scripts), never a full sentence, trailing punctuation, or a recording/capture ID. When the Session source already carries a human-readable title, keep or lightly tighten it.
+
 ### session_id
 
 Use the stable business Session/Room/Capture ID supplied by wiki_projection. Preserve it across dates, but write only the routed dated page.

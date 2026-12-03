@@ -23,6 +23,7 @@ import {
   type LocalRuntimeType,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
+  normalizeLocalPiModel,
 } from "./local-computer-management.js";
 import { RunnerCliCredentials } from "./runner-cli-credentials.js";
 import {
@@ -57,6 +58,7 @@ import { type RunnerGatewayPrincipal } from "./runner-gateway-principal.js";
 import { RunnerLocalCapabilities } from "./runner-local-capabilities.js";
 import {
   RunnerLocalModels,
+  type EnsureLocalModelLoadedOptions,
   type LocalModelActionAck,
   type LocalModelActionCommand,
 } from "./runner-local-models.js";
@@ -67,6 +69,13 @@ import {
   type LocalSpeechActionAck,
   type LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
+import {
+  RunnerLocalTts,
+  type LocalTtsActionAck,
+  type LocalTtsActionCommand,
+  type LocalTtsSynthesizeCommand,
+  type LocalTtsSynthesizeResult,
+} from "./runner-local-tts.js";
 import { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import type {
   RunnerCapacityPermit,
@@ -112,6 +121,8 @@ export type {
   RunnerGatewayOptions,
   RunnerGatewayPeer,
   RunnerGatewayWriteGuard,
+  RunnerModelInvokeUsageEvent,
+  RunnerSessionCompactUsageEvent,
 } from "./runner-gateway-context.js";
 export type { RunnerGatewayPrincipal } from "./runner-gateway-principal.js";
 export {
@@ -159,6 +170,7 @@ export class RunnerGateway
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
   readonly #localSpeech: RunnerLocalSpeech;
+  readonly #localTts: RunnerLocalTts;
   constructor(options: RunnerGatewayOptions) {
     const context = createRunnerGatewayContext(options);
     const owners: RunnerGatewayControllers = {
@@ -175,6 +187,7 @@ export class RunnerGateway
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
       localSpeech: () => this.#localSpeech,
+      localTts: () => this.#localTts,
       contextViewContent: () => this.contextViewContent,
     };
     this.#connections = new RunnerConnections(context, owners);
@@ -200,7 +213,7 @@ export class RunnerGateway
             : undefined,
         );
       },
-      Date.now,
+      options.now ?? Date.now,
       // A background model call is below every Run, so it is swapped out first.
       (endpoint, priority, count) => {
         if (
@@ -228,6 +241,7 @@ export class RunnerGateway
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
+    this.#localTts = new RunnerLocalTts(context, owners);
     validateRunnerGatewayContext(context);
     if (options.contextContent) {
       this.contextViewContent = createContextViewContent({
@@ -385,6 +399,12 @@ export class RunnerGateway
     return this.#localModels.act(command);
   }
 
+  async ensureLocalModelLoaded(
+    options: EnsureLocalModelLoadedOptions,
+  ): Promise<boolean> {
+    return this.#localModels.ensureLoaded(options);
+  }
+
   async actOnLocalSpeech(
     command: LocalSpeechActionCommand,
   ): Promise<LocalSpeechActionAck> {
@@ -395,6 +415,18 @@ export class RunnerGateway
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult> {
     return this.#localSpeech.transcribe(command);
+  }
+
+  async actOnLocalTts(
+    command: LocalTtsActionCommand,
+  ): Promise<LocalTtsActionAck> {
+    return this.#localTts.act(command);
+  }
+
+  async synthesizeLocalTts(
+    command: LocalTtsSynthesizeCommand,
+  ): Promise<LocalTtsSynthesizeResult> {
+    return this.#localTts.synthesize(command);
   }
 
   async modelSource(command: LocalModelSourceCommand) {
@@ -453,12 +485,17 @@ export class RunnerGateway
         Number.isSafeInteger(row.concurrency) &&
         row.concurrency >= 1
       ) {
-        loadedConcurrency.set(row.pi_model, row.concurrency);
+        loadedConcurrency.set(
+          normalizeLocalPiModel(row.pi_model),
+          row.concurrency,
+        );
       }
     }
     if (loadedConcurrency.size === 0) return models;
     return models.map((model) => {
-      const concurrency = loadedConcurrency.get(model.id);
+      const concurrency = loadedConcurrency.get(
+        normalizeLocalPiModel(model.id),
+      );
       return concurrency === undefined ? model : { ...model, concurrency };
     });
   }

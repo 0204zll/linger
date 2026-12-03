@@ -9,8 +9,8 @@ import {
 import { translate } from "@/i18n/language";
 
 import {
-  isTranscriptRecoveryPaused,
   type VoiceCaptureState,
+  type VoiceConnectingPhase,
   type VoiceControlContextValue,
 } from "./voice-control-context";
 import {
@@ -20,6 +20,10 @@ import {
   VoiceMicrophoneError,
 } from "./microphone-devices";
 import { recordingMessages as m } from "./recording.messages";
+import {
+  describeVoiceAsrFailure,
+  VoiceAsrFailureError,
+} from "./voice-asr-failure";
 
 export type ArmStatus = "pending" | "arming" | "armed" | "blocked";
 type VoiceValue = VoiceControlContextValue;
@@ -34,6 +38,7 @@ export function useVoiceArming(input: {
   const { autoStart, captureStatus, voice } = input;
   const [status, setStatus] = useState<ArmStatus>("pending");
   const [error, setError] = useState<string>();
+  const [errorCode, setErrorCode] = useState<string>();
   const generationRef = useRef(0);
   useLayoutEffect(
     () => () => {
@@ -47,6 +52,7 @@ export function useVoiceArming(input: {
     const generation = ++generationRef.current;
     setStatus("arming");
     setError(undefined);
+    setErrorCode(undefined);
     // Asking the browser is what raises the native permission prompt; a
     // remembered device skips it until the stored binding stops working.
     let asked = false;
@@ -84,19 +90,23 @@ export function useVoiceArming(input: {
       if (generationRef.current !== generation) return;
       setStatus("blocked");
       setError(describeArmFailure(cause));
+      setErrorCode(
+        cause instanceof VoiceAsrFailureError ? cause.code : undefined,
+      );
     }
   }, [captureStatus, voice]);
 
-  // A terminal recording leaves its Capture on screen; entering again means a
-  // new recording, so it arms exactly like an idle Room does. A failed Capture
-  // remains durable server history but must not trap the next recording
-  // intent, and neither does one whose transcript recovery waits for Retry.
+  // Any non-foreground Capture (completed, failed, or draining in the
+  // background via finalizing/recovering) remains durable server history and
+  // must not trap a new recording intent once Stop has succeeded.
   const armable =
     Boolean(voice) &&
+    !voice?.retryStop &&
     (captureStatus === "idle" ||
       captureStatus === "completed" ||
       captureStatus === "failed" ||
-      (voice ? isTranscriptRecoveryPaused(voice.captureState) : false)) &&
+      captureStatus === "finalizing" ||
+      captureStatus === "recovering") &&
     voice?.listenerStatus !== "standby" &&
     !voice?.composerMicrophoneActive;
   const autoArming = autoStart && armable && status === "pending";
@@ -124,7 +134,7 @@ export function useVoiceArming(input: {
     await voice.connectDevice(device.deviceId);
   }, [voice]);
 
-  return { arm, autoArming, error, reconnect, status, supersede };
+  return { arm, autoArming, error, errorCode, reconnect, status, supersede };
 }
 
 // One action at a time from the surface's buttons; the failure of the last one
@@ -192,13 +202,17 @@ export function armTitle(status: ArmStatus) {
 export function armSubtitle(
   status: ArmStatus,
   permission: MicrophonePermission = "unknown",
+  connectingPhase?: VoiceConnectingPhase,
 ) {
   // Arming also covers starting the Capture and connecting a remembered
   // device; only ask for access when the browser has not granted it yet.
-  if (status === "arming")
-    return permission === "prompt" || permission === "denied"
-      ? m.subtitleAllowMicrophone
-      : m.subtitleConnecting;
+  if (status === "arming") {
+    if (permission === "prompt" || permission === "denied")
+      return m.subtitleAllowMicrophone;
+    if (connectingPhase === "speech_recognition")
+      return m.subtitleStartingRecognition;
+    return m.subtitleConnecting;
+  }
   if (status === "blocked") return m.subtitleNotStarted;
   return m.subtitleReady;
 }
@@ -208,6 +222,8 @@ function isMicrophoneFailure(error: unknown) {
 }
 
 function describeArmFailure(error: unknown): string {
+  if (error instanceof VoiceAsrFailureError)
+    return describeVoiceAsrFailure(error.code, translate);
   if (error instanceof VoiceMicrophoneError)
     return describeVoiceMediaError(error);
   const name = error instanceof DOMException ? error.name : undefined;

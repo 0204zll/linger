@@ -9,7 +9,12 @@ import {
   type VoiceWorker,
   type VoiceWorkerSpawn,
 } from "../src/voice/service.js";
-import type { HttpHost, HttpRoute } from "../src/http-host.js";
+import {
+  startHttpHost,
+  type HttpHost,
+  type HttpRoute,
+  type UpgradeHandler,
+} from "../src/http-host.js";
 
 class Worker extends EventEmitter {
   kill = vi.fn(() => true);
@@ -66,6 +71,8 @@ async function harness(
   const log = vi.fn();
   let route: HttpRoute | undefined;
   const unmount = vi.fn();
+  const upgrades = new Map<string, UpgradeHandler>();
+  const bridges: { spec: VoiceWorkerSpawn; child: Worker }[] = [];
   const service = await startVoiceService({
     logger: { log } as unknown as JsonLogger,
     http: {
@@ -73,6 +80,10 @@ async function harness(
       mount: (mounted: HttpRoute) => {
         route = mounted;
         return unmount;
+      },
+      mountUpgrade: (path: string, handler: UpgradeHandler) => {
+        upgrades.set(path, handler);
+        return () => upgrades.delete(path);
       },
     } as unknown as HttpHost,
     environment: { ...environment, ...options.env },
@@ -85,7 +96,9 @@ async function harness(
     allocatePort: async () => nextPort++,
     spawnWorker: (worker, spec) => {
       const child = new Worker();
-      spawned.push({ worker, spec, child });
+      // The Bridge runs whatever the keys say; tests of it read `bridges`.
+      if (worker === "bridge") bridges.push({ spec, child });
+      else spawned.push({ worker, spec, child });
       return child as unknown as ChildProcess;
     },
   });
@@ -94,7 +107,8 @@ async function harness(
     spawned.filter((entry) => entry.worker === worker);
   const shutdown = async () => {
     const stopped = service.stop();
-    for (const { child } of spawned) child.emit("exit", 0, null);
+    for (const { child } of [...spawned, ...bridges])
+      child.emit("exit", 0, null);
     await stopped;
   };
   return {
@@ -108,6 +122,8 @@ async function harness(
     route: route!,
     unmount,
     probed,
+    bridges,
+    upgrades,
   };
 }
 
@@ -144,8 +160,8 @@ describe("voice worker reconcile", () => {
     expect(of("recorder")[0]!.spec.args).toContain("--recorder");
     // Each process gets its own free health port, not a fixed one.
     expect(spawned.map(({ spec }) => spec.env.VOICE_WORKER_PORT)).toEqual([
-      "40000",
       "40001",
+      "40002",
     ]);
     teamHub.keys = { soniox_api_key: SONIOX, xai_api_key: XAI };
     await service.reconcile();
@@ -423,8 +439,84 @@ describe("voice worker reconcile", () => {
     await shutdown();
   });
 
+  it("answers 404 for unknown subpaths under mounted voice prefixes", async () => {
+    const { route, teamHub, shutdown } = await harness();
+    const calls = teamHub.calls;
+    for (const url of [
+      "http://x/voice/health/extra",
+      "http://x/voice/health/",
+      "http://x/v1/voice/workers:reconcile/extra",
+    ]) {
+      const response = await route.fetch(new Request(url));
+      expect(response.status).toBe(404);
+    }
+    const postSubpath = await route.fetch(
+      new Request("http://x/v1/voice/workers:reconcile/extra", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${serviceCredential("node-services-internal", environment)}`,
+        },
+      }),
+    );
+    expect(postSubpath.status).toBe(404);
+    expect(teamHub.calls).toBe(calls);
+    const health = await route.fetch(new Request("http://x/voice/health"));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ workers: [] });
+    await shutdown();
+  });
+
+  it("rejects boundary and subpath mismatches through HttpHost while keeping /voice/health", async () => {
+    const host = await startHttpHost({ host: "127.0.0.1", port: 0 });
+    const children: Worker[] = [];
+    let nextPort = 41_000;
+    const service = await startVoiceService({
+      logger: { log: vi.fn() } as unknown as JsonLogger,
+      http: host,
+      environment,
+      fetch: vi.fn(async () => Response.json({})),
+      installModels: async () => undefined,
+      probeWorker: async () => true,
+      allocatePort: async () => nextPort++,
+      spawnWorker: () => {
+        const child = new Worker();
+        children.push(child);
+        return child as unknown as ChildProcess;
+      },
+    });
+    host.finishStartup();
+    try {
+      const health = await fetch(`${host.url}/voice/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({ workers: [] });
+      for (const path of [
+        "/voice/healthzz",
+        "/voice/health/extra",
+        "/v1/voice/workers:reconcile/extra",
+      ]) {
+        const response = await fetch(`${host.url}${path}`);
+        expect(response.status).toBe(404);
+      }
+      const postSubpath = await fetch(
+        `${host.url}/v1/voice/workers:reconcile/extra`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${serviceCredential("node-services-internal", environment)}`,
+          },
+        },
+      );
+      expect(postSubpath.status).toBe(404);
+    } finally {
+      const stopped = service.stop();
+      for (const child of children) child.emit("exit", 0, null);
+      await stopped;
+      await host.close();
+    }
+  });
+
   it("restarts only the failed worker and drains all media before returning", async () => {
-    const { of, service, unmount, teamHub } = await harness({
+    const { of, service, unmount, teamHub, bridges } = await harness({
       keys: { soniox_api_key: SONIOX, xai_api_key: XAI },
     });
     of("live")[0]!.child.emit("exit", 1, null);
@@ -443,6 +535,7 @@ describe("voice worker reconcile", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(drained).toBe(false);
     of("recorder")[0]!.child.emit("exit", 0, null);
+    bridges[0]!.child.emit("exit", 0, null);
     await stopping;
     const calls = teamHub.calls;
     await vi.advanceTimersByTimeAsync(VOICE_RECONCILE_POLL_MS * 2);
@@ -522,4 +615,103 @@ describe("voice worker reconcile", () => {
     expect(of("recorder")).toHaveLength(1);
     await shutdown();
   });
+
+  it("sends IPC linger.drain on Windows when the worker IPC channel is connected", async () => {
+    const { of, teamHub, service, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+    });
+    const asrChild = of("asr")[0]!.child as Worker & {
+      connected?: boolean;
+      send?: ReturnType<typeof vi.fn>;
+    };
+    const send = vi.fn(() => true);
+    asrChild.connected = true;
+    asrChild.send = send;
+
+    teamHub.keys = {};
+    await service.reconcile();
+    if (process.platform === "win32") {
+      expect(send).toHaveBeenCalledWith({ type: "linger.drain" });
+      expect(asrChild.kill).not.toHaveBeenCalledWith("SIGTERM");
+    } else {
+      expect(asrChild.kill).toHaveBeenCalledWith("SIGTERM");
+    }
+    await shutdown();
+  });
+
+  it("strips HTTP_PROXY and ALL_PROXY (any casing) for all four workers on loopback LIVEKIT_URL while keeping HTTPS_PROXY and NO_PROXY", async () => {
+    const { of, bridges, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX, xai_api_key: XAI },
+      env: {
+        LIVEKIT_URL: "ws://127.0.0.1:17880",
+        HTTP_PROXY: "http://127.0.0.1:7897",
+        http_proxy: "http://127.0.0.1:7897",
+        Http_Proxy: "http://127.0.0.1:7897",
+        ALL_PROXY: "socks5://127.0.0.1:7897",
+        all_proxy: "http://127.0.0.1:7897",
+        All_Proxy: "http://127.0.0.1:7897",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        https_proxy: "http://127.0.0.1:7898",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "example.com",
+      },
+    });
+    const specs = [
+      of("asr")[0]!.spec,
+      of("recorder")[0]!.spec,
+      of("live")[0]!.spec,
+      bridges[0]!.spec,
+    ];
+    for (const spec of specs) {
+      expect(spec.env).not.toHaveProperty("HTTP_PROXY");
+      expect(spec.env).not.toHaveProperty("http_proxy");
+      expect(spec.env).not.toHaveProperty("Http_Proxy");
+      expect(spec.env).not.toHaveProperty("ALL_PROXY");
+      expect(spec.env).not.toHaveProperty("all_proxy");
+      expect(spec.env).not.toHaveProperty("All_Proxy");
+      expect(spec.env).toMatchObject({
+        LIVEKIT_URL: "ws://127.0.0.1:17880",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        https_proxy: "http://127.0.0.1:7898",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "example.com",
+      });
+    }
+    await shutdown();
+  });
+
+  it.each(["wss://livekit.example.com", "ws://livekit:7880", undefined])(
+    "preserves HTTP_PROXY and ALL_PROXY for non-loopback or missing LIVEKIT_URL (%s)",
+    async (livekitUrl) => {
+      const { of, bridges, shutdown } = await harness({
+        keys: { soniox_api_key: SONIOX, xai_api_key: XAI },
+        env: {
+          ...(livekitUrl ? { LIVEKIT_URL: livekitUrl } : {}),
+          HTTP_PROXY: "http://proxy.internal:8080",
+          http_proxy: "http://proxy.internal:8080",
+          ALL_PROXY: "socks5://proxy.internal:1080",
+          all_proxy: "socks5://proxy.internal:1080",
+          HTTPS_PROXY: "http://proxy.internal:8080",
+          NO_PROXY: "localhost,127.0.0.1",
+        },
+      });
+      const specs = [
+        of("asr")[0]!.spec,
+        of("recorder")[0]!.spec,
+        of("live")[0]!.spec,
+        bridges[0]!.spec,
+      ];
+      for (const spec of specs) {
+        expect(spec.env).toMatchObject({
+          HTTP_PROXY: "http://proxy.internal:8080",
+          http_proxy: "http://proxy.internal:8080",
+          ALL_PROXY: "socks5://proxy.internal:1080",
+          all_proxy: "socks5://proxy.internal:1080",
+          HTTPS_PROXY: "http://proxy.internal:8080",
+          NO_PROXY: "localhost,127.0.0.1",
+        });
+      }
+      await shutdown();
+    },
+  );
 });

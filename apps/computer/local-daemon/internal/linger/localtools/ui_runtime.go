@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
@@ -29,6 +30,18 @@ import (
 
 const unifiedToolTimeout = 10 * time.Minute
 const uiImageBudget = 12 * 1024 * 1024
+
+// maxReturnedTextBytes caps a single returned observation or text value sent
+// back to the model (~2.5K tokens for YAML/AX trees) so multi-step browsing and
+// dense pages do not overflow 16K-32K local-model context windows; inside the
+// QuickJS guest, v.text still holds the full snapshot for programmatic filtering.
+const maxReturnedTextBytes = 8 * 1024
+
+// maxLastResultTextBytes caps text snippets attached under error last_results so
+// a single failed ui_exec call never leaks a full 40K+ snapshot into context.
+const maxLastResultTextBytes = 2 * 1024
+
+const uiMethodUnavailablePrefix = "UI method is unavailable"
 
 // Leave enough time for a driver to act and return its receipt.
 const minUIExecutionBudget = 3 * toolResponseMargin
@@ -118,7 +131,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute}})
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
@@ -153,10 +166,21 @@ func unifiedUITools() []tool {
 	}
 }
 
-var pureUIHelpPattern = regexp.MustCompile(`^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$`)
+var (
+	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?$`)
+	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
+	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
+)
 
 func isPureUIHelpScript(code string) bool {
-	return pureUIHelpPattern.MatchString(strings.TrimSpace(code))
+	trimmed := strings.TrimSpace(code)
+	if pureUIHelpReturnPattern.MatchString(trimmed) || pureUIHelpAwaitPattern.MatchString(trimmed) {
+		return true
+	}
+	if match := pureUIHelpBindingPattern.FindStringSubmatch(trimmed); match != nil {
+		return match[2] == "" || match[1] == match[2]
+	}
+	return false
 }
 
 func outputHasRetainedImage(outputs []json.RawMessage) bool {
@@ -329,10 +353,10 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if errCode != "" {
 			summary["error_code"] = errCode
 		}
-		summary["last_results"] = u.lastResults
-		// A failed driver call, UI_NO_ACTION, or UI_LOOP_GUARD carries its own
-		// guidance; only a JavaScript runtime throw gets the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" {
+		summary["last_results"] = compactLastResults(u.lastResults)
+		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
+		// its own guidance; only a JavaScript runtime throw gets the concise script-fix hint.
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
 			summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 		}
 		if !isTransient && (u.failPairStreak >= 2 || u.failErrStreak >= 3) {
@@ -386,8 +410,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	shown := summary
 	var value string
 	if bytes.HasPrefix(result.Value, []byte(`"`)) && json.Unmarshal(result.Value, &value) == nil {
-		plain, _ := json.Marshal(map[string]string{"type": "text", "text": value})
+		capped := capReturnedText(value, maxReturnedTextBytes)
+		plain, _ := json.Marshal(map[string]string{"type": "text", "text": capped})
 		content = append(content, plain)
+		if capped != value {
+			summary["value"] = capped
+		}
 		shown = maps.Clone(summary)
 		shown["value"] = "returned text shown above"
 	} else if obsText, dedupVal, shownVal, ok := compactReturnedObservation(result.Value); ok {
@@ -455,10 +483,15 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 	rawContent, hasContent := obj["content"]
 	_, hasMeta := obj["_meta"]
 	_, hasWindow := obj["window_id"]
-	if !hasContent && !hasMeta && !hasWindow && len(obj) != 1 {
+	_, hasURL := obj["url"]
+	if !hasContent && !hasMeta && !hasWindow && !hasURL && len(obj) != 1 {
 		return "", nil, nil, false
 	}
+	cappedText := capReturnedText(obsText, maxReturnedTextBytes)
 	dedupObj := maps.Clone(obj)
+	if cappedText != obsText {
+		dedupObj["text"], _ = json.Marshal(cappedText)
+	}
 	if hasContent {
 		var parts []json.RawMessage
 		if json.Unmarshal(rawContent, &parts) != nil {
@@ -491,7 +524,60 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 	if err != nil {
 		return "", nil, nil, false
 	}
-	return obsText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
+	return cappedText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
+}
+
+func capReturnedText(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	if nl := strings.LastIndexByte(text[:cut], '\n'); nl > limit/2 {
+		cut = nl
+	}
+	return text[:cut] + fmt.Sprintf("\n...(truncated %d bytes; inspect deeper lines via v.text inside ui_exec)", len(text)-cut)
+}
+
+func compactLastResults(results map[string]json.RawMessage) map[string]json.RawMessage {
+	if len(results) == 0 {
+		return results
+	}
+	out := make(map[string]json.RawMessage, len(results))
+	for k, raw := range results {
+		if len(raw) <= maxLastResultTextBytes {
+			out[k] = raw
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal(raw, &obj) == nil {
+			if parts, ok := obj["content"].([]any); ok {
+				for i, p := range parts {
+					part, ok := p.(map[string]any)
+					if !ok {
+						continue
+					}
+					if t, ok := part["text"].(string); ok && len(t) > maxLastResultTextBytes {
+						part["text"] = capReturnedText(t, maxLastResultTextBytes)
+						parts[i] = part
+					}
+				}
+				obj["content"] = parts
+			}
+			if encoded, err := json.Marshal(obj); err == nil && len(encoded) <= maxLastResultTextBytes*3 {
+				out[k] = encoded
+				continue
+			}
+		}
+		preview, _ := json.Marshal(map[string]any{
+			"truncated": true,
+			"preview":   capReturnedText(string(raw), maxLastResultTextBytes),
+		})
+		out[k] = preview
+	}
+	return out
 }
 
 func uiTextResult(value any) json.RawMessage {
@@ -655,8 +741,9 @@ func normalizeUIErrorSignature(message string) string {
 
 func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output json.RawMessage, err error) {
 	structuredCode := ""
+	skipDriverFailed := false
 	defer func() {
-		if err != nil {
+		if err != nil && !skipDriverFailed {
 			u.driverFailed = true
 			u.lastDriverErr = err
 			if structuredCode != "" {
@@ -686,9 +773,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if err != nil {
 		return nil, err
 	}
+	var object map[string]json.RawMessage
+	validObject := json.Unmarshal(call.Arguments, &object) == nil && object != nil
 	name := call.Method
 	if call.Namespace == "browser" {
 		name = "browser_" + name
+	}
+	if call.Namespace == "computer" && validObject {
+		name, call.Arguments = normalizeComputerDispatchArgs(name, object, call.Arguments, methods)
 	}
 	found := false
 	for _, method := range methods {
@@ -698,10 +790,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 	}
 	if !found {
-		return nil, errors.New("UI method is unavailable; read this namespace's help")
+		skipDriverFailed = true
+		return nil, unavailableUIMethodError(call.Namespace, call.Method, methods)
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal(call.Arguments, &object) != nil || object == nil {
+	if !validObject {
 		return nil, errors.New("UI method arguments must be an object")
 	}
 	// Consume the previous observation on any browser call that proceeds to
@@ -826,6 +918,97 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	return retained, err
 }
 
+func hasRawArgValue(object map[string]json.RawMessage, key string) bool {
+	raw, ok := object[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func hasRawArrayValue(object map[string]json.RawMessage, key string) bool {
+	raw, ok := object[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '['
+}
+
+func catalogHasMethod(methods []tool, name string) bool {
+	for _, method := range methods {
+		if method.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeComputerDispatchArgs applies safe pre-review argument aliases so
+// small-model slip-ups (press_key with keys array, list_windows with app_name)
+// resolve cleanly and still pass through permission review under the exact
+// normalized tool name and arguments.
+func normalizeComputerDispatchArgs(name string, object map[string]json.RawMessage, raw json.RawMessage, methods []tool) (string, json.RawMessage) {
+	changed := false
+	switch name {
+	case "press_key":
+		if hasRawArrayValue(object, "keys") && !hasRawArgValue(object, "key") && catalogHasMethod(methods, "hotkey") {
+			name = "hotkey"
+			if _, hadKey := object["key"]; hadKey {
+				delete(object, "key")
+				changed = true
+			}
+		}
+	case "list_windows":
+		if hasRawArgValue(object, "app_name") && !hasRawArgValue(object, "app") {
+			object["app"] = object["app_name"]
+			delete(object, "app_name")
+			changed = true
+		}
+	}
+	if changed {
+		if encoded, err := json.Marshal(object); err == nil {
+			raw = encoded
+		}
+	}
+	return name, raw
+}
+
+func unavailableUIMethodError(namespace, method string, methods []tool) error {
+	if namespace == "computer" {
+		switch method {
+		case "observe":
+			return fmt.Errorf(`UI method is unavailable: "computer.observe" does not exist; use await app.observe({screenshot: true}), await ui.window(pid, window_id).observe(), or await ui.computer.get_window_state({pid, window_id, include_screenshot: true})`)
+		case "screenshot", "capture":
+			return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await v.screenshot() or await ui.computer.get_window_state({pid, window_id, include_screenshot: true})`, method)
+		case "invokeMenu":
+			if catalogHasMethod(methods, "invoke_menu") {
+				return errors.New(`UI method is unavailable: "computer.invokeMenu" does not exist; use await v.invokeMenu(path) or await ui.computer.invoke_menu({pid, window_id, path})`)
+			}
+		case "bringToFront", "raiseToFront", "focus":
+			if catalogHasMethod(methods, "bring_to_front") {
+				return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await app.bringToFront() or await ui.computer.bring_to_front({pid, window_id})`, method)
+			}
+			if catalogHasMethod(methods, "focus_window") {
+				return fmt.Errorf(`UI method is unavailable: "computer.%s" does not exist; use await ui.computer.focus_window({window_id})`, method)
+			}
+		}
+	}
+	var names []string
+	for _, item := range methods {
+		short := item.Name
+		if namespace == "browser" {
+			short = strings.TrimPrefix(short, "browser_")
+		}
+		names = append(names, short)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("UI method is unavailable: %s.%s; read ui.help(%q). Available: %s", namespace, method, namespace, strings.Join(names, ", "))
+	}
+	return fmt.Errorf("UI method is unavailable: %s.%s; read this namespace's help", namespace, method)
+}
+
 func (u *uiExecution) markUnknown(index int, write bool) {
 	u.receipts[index].Status = "unknown"
 	u.unknown = append(u.unknown, u.receipts[index])
@@ -896,13 +1079,93 @@ func (u *uiExecution) help(ctx context.Context, topic string) (json.RawMessage, 
 	if err != nil {
 		return nil, err
 	}
-	listed := append([]tool(nil), methods...)
-	for i := range listed {
+	listed := compactHelpMethods(topic, methods)
+	return json.Marshal(map[string]any{"namespace": topic, "methods": listed})
+}
+
+// compactHelpMethods trims verbose schema prose from ui.help responses so
+// inspecting driver methods stays compact (~1.2K tokens instead of ~8.5K) and
+// never crowds out 16K-32K local-model context windows.
+func compactHelpMethods(topic string, methods []tool) []tool {
+	listed := make([]tool, len(methods))
+	for i, m := range methods {
 		if topic == "browser" {
-			listed[i].Name = strings.TrimPrefix(listed[i].Name, "browser_")
+			m.Name = strings.TrimPrefix(m.Name, "browser_")
+		}
+		m.Description = compactHelpText(m.Description, 100)
+		m.InputSchema = compactHelpSchema(m.InputSchema)
+		listed[i] = m
+	}
+	return listed
+}
+
+func compactHelpText(text string, maxBytes int) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:nl])
+	}
+	if idx := strings.Index(trimmed, ". "); idx > 0 && idx+1 <= maxBytes {
+		return trimmed[:idx+1]
+	}
+	if len(trimmed) <= maxBytes {
+		return trimmed
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(trimmed[cut]) {
+		cut--
+	}
+	if sp := strings.LastIndexByte(trimmed[:cut], ' '); sp > maxBytes/2 {
+		cut = sp
+	}
+	return strings.TrimRight(trimmed[:cut], " ,;:") + "..."
+}
+
+func compactHelpSchema(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var schema any
+	if json.Unmarshal(raw, &schema) != nil {
+		return raw
+	}
+	compactHelpSchemaNode(schema)
+	encoded, err := json.Marshal(schema)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
+func compactHelpSchemaNode(node any) {
+	switch v := node.(type) {
+	case map[string]any:
+		if _, isBool := v["additionalProperties"].(bool); isBool {
+			delete(v, "additionalProperties")
+		}
+		delete(v, "description")
+		delete(v, "title")
+		for key, child := range v {
+			switch key {
+			case "enum", "const", "default", "examples":
+				continue
+			case "properties", "patternProperties", "$defs", "definitions":
+				if container, ok := child.(map[string]any); ok {
+					for _, sub := range container {
+						compactHelpSchemaNode(sub)
+					}
+					continue
+				}
+			}
+			compactHelpSchemaNode(child)
+		}
+	case []any:
+		for _, item := range v {
+			compactHelpSchemaNode(item)
 		}
 	}
-	return json.Marshal(map[string]any{"namespace": topic, "methods": listed})
 }
 
 func (u *uiExecution) catalog(ctx context.Context, endpoint mcpproxy.ToolEndpoint) ([]tool, error) {

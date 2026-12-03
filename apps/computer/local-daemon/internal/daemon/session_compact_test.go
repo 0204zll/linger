@@ -313,6 +313,83 @@ func TestSessionCompactedReceiptBoundsReasonAndPreTokens(t *testing.T) {
 	}
 }
 
+func TestSessionCompactedUsageAndModelFeatureGate(t *testing.T) {
+	d, stream, _ := sessionCompactFixture(t, nil, nil)
+	command := sessionCompactCommand("compact-usage")
+	result := native.CompactResult{
+		Outcome: "compacted",
+		Model:   "claude-sonnet-4-6",
+		Usage: &native.TokenCount{
+			Input:      120,
+			CacheRead:  400,
+			CacheWrite: 30,
+			Output:     45,
+			Reasoning:  12,
+		},
+		UsageByModel: map[string]native.TokenCount{
+			"claude-sonnet-4-6": {Input: 100, CacheRead: 350, CacheWrite: 20, Output: 35, Reasoning: 12},
+			"claude-haiku-4-5":  {Input: 20, CacheRead: 50, CacheWrite: 10, Output: 10},
+		},
+	}
+
+	d.sessionCompactUsage.Store(false)
+	if err := d.sendSessionCompacted(context.Background(), stream, command, "compact-legacy", result, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	d.sessionCompactUsage.Store(true)
+	if err := d.sendSessionCompacted(context.Background(), stream, command, "compact-with-usage", result, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.sendSessionCompacted(context.Background(), stream, command, "compact-synthetic-model", native.CompactResult{
+		Outcome: "compacted",
+		Model:   "<synthetic>",
+		Usage:   result.Usage,
+	}, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+
+	decode := func(index int) map[string]any {
+		t.Helper()
+		var payload map[string]any
+		if err := json.Unmarshal(stream.snapshotEvents()[index].Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+	legacy := decode(0)
+	if _, hasModel := legacy["model"]; hasModel {
+		t.Fatalf("model leaked without session_compact_usage: %v", legacy)
+	}
+	if _, hasUsage := legacy["usage"]; hasUsage {
+		t.Fatalf("usage leaked without session_compact_usage: %v", legacy)
+	}
+	if _, hasEntries := legacy["usage_entries"]; hasEntries {
+		t.Fatalf("usage_entries leaked without session_compact_usage: %v", legacy)
+	}
+
+	withUsage := decode(1)
+	if withUsage["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("model = %v, want claude-sonnet-4-6", withUsage["model"])
+	}
+	usage, ok := withUsage["usage"].(map[string]any)
+	if !ok || usage["input"] != float64(120) || usage["cache_read"] != float64(400) || usage["cache_write"] != float64(30) ||
+		usage["output"] != float64(45) || usage["reasoning"] != float64(12) {
+		t.Fatalf("usage = %v", withUsage["usage"])
+	}
+	entries, ok := withUsage["usage_entries"].([]any)
+	if !ok || len(entries) != 2 {
+		t.Fatalf("usage_entries = %v", withUsage["usage_entries"])
+	}
+	if entries[0].(map[string]any)["model"] != "claude-haiku-4-5" || entries[1].(map[string]any)["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("unexpected usage_entries order/models = %v", entries)
+	}
+
+	synthetic := decode(2)
+	if _, hasModel := synthetic["model"]; hasModel {
+		t.Fatalf("invalid synthetic model sent: %v", synthetic)
+	}
+}
+
 type blockingLocalModels struct {
 	fakeLocalModels
 	started chan struct{}

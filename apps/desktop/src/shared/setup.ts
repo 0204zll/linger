@@ -82,11 +82,19 @@ export interface SetupLocalServer {
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself: checking the AI
   // runtime did not finish in time, or the installer stopped answering
-  // while it ran or while the job ran.
+  // while it ran or while the job ran, or the graphics card lacked the free
+  // memory the local model needs.
   readonly failure?:
     | "runtime_lookup_timed_out"
     | "runtime_lookup_unreachable"
-    | "installer_unreachable";
+    | "installer_unreachable"
+    | "local_model_gpu_memory";
+  // With local_model_gpu_memory, when localmodels said: the free and needed
+  // GPU memory in bytes.
+  readonly gpuMemory?: {
+    readonly freeBytes: number;
+    readonly requiredBytes: number;
+  };
   // Step 2's subscription runtimes, once first checked.
   readonly runtimes?: readonly SetupRuntimeRow[];
   // The local model downloading in the background after the person left
@@ -468,6 +476,12 @@ export type SetupCommand =
     }
   // Prices a picked local model again; the answer is state's modelCheck.
   | { readonly op: "local.model.check"; readonly model: string }
+  // Prewarms the bundled Pi CLI once the user signals intent to use a
+  // Pi-backed source (local model, BYOK, or Pi).
+  | {
+      readonly op: "local.pi.prewarm";
+      readonly source: "local" | "byok" | "pi";
+    }
   // Step 2's subscription runtimes: read them again, install one, start its
   // sign-in (device: Codex's device-code login), give Claude Code the code
   // its page showed, stop an install or sign-in, open its page again or

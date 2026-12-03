@@ -18,7 +18,7 @@ Executable fixtures, manifests, scorers, automated A/B runner (`run_ab.py`), and
 
 ## Tier 0: Fast 0-LLM contract and latency gate
 
-Run locally on macOS, Windows, or Linux (with `LINGER_BENCH_STRICT=1` to fail on any broken invariant):
+Run locally on macOS, Windows, or Linux (with `LINGER_BENCH_STRICT=1` to fail on strict contract assertions; pass `LINGER_COMPUTER_CUA_PATH` or `LINGER_COMPUTER_TOOLS` on macOS/Windows for desktop checks, or set `LINGER_BENCH_BROWSER_ONLY=1` / `LINGER_BENCH_SKIP_DESKTOP=1` when checking browser paths only):
 
 ```bash
 cd apps/computer/local-daemon
@@ -29,7 +29,7 @@ LINGER_3OS_BENCH=1 LINGER_BENCH_STRICT=1 \
   go test -v -count=1 ./internal/linger/localtools -run '^TestThreeOSComputerAndBrowserBench$'
 ```
 
-Also run the live browser coordinate/staleness probe on macOS or Linux:
+Also run the live browser coordinate/staleness probe on macOS or Linux (set `LINGER_UI_BROWSER_CHROME` to your Chrome/Chromium binary, e.g. `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` on macOS or `/usr/bin/google-chrome` / Playwright Chromium on Linux):
 
 ```bash
 cd apps/computer/local-daemon
@@ -114,6 +114,6 @@ python3 apps/computer/benchmarks/ui-benchmark/run_ab.py \
   --out /tmp/ab-tier3
 ```
 
-## Reusable 4-Stage Concurrent Release Gate Workflow
+## Reusable 5-Stage Concurrent Release Gate Workflow
 
-For pre-release regression after any CUA optimization or bug fix, invoke the saved Antigravity workflow in [`apps/computer/benchmarks/ui-benchmark/workflows/three_os_release_gate.py`](../../../../apps/computer/benchmarks/ui-benchmark/workflows/three_os_release_gate.py) (skill: [`.agents/skills/three-os-cua-gate/SKILL.md`](../../three-os-cua-gate/SKILL.md)). It fans out four conflict-free agents concurrently—macOS, Windows 11, Linux 117, and Repository PR Gates + dual Codex/Claude adversarial review—supports an optional serialized `auto_fix` coordinator pass, cleans up all target hosts, and aggregates all four reports into one Go/No-Go summary table.
+For pre-release regression after any CUA optimization or bug fix, invoke the saved Antigravity workflow in [`apps/computer/benchmarks/ui-benchmark/workflows/three_os_release_gate.py`](../../../../apps/computer/benchmarks/ui-benchmark/workflows/three_os_release_gate.py) (skill: [`.agents/skills/three-os-cua-gate/SKILL.md`](../../three-os-cua-gate/SKILL.md)). It fans out five concurrent stages—macOS, Windows 11, Linux 117, dedicated 6-leg Browser-Use Pipeline Gate, and Repository PR Gates + dual Codex/Claude adversarial review—supports an optional serialized `auto_fix` coordinator pass, cleans up all target hosts, and aggregates all five reports into one Go/No-Go summary table.

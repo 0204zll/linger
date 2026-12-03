@@ -35,7 +35,7 @@ and aliases.
     README.md
     me/{memory,profile}.md
     timeline/{daily,weekly}/<date>.md
-    timeline/meetings/YYYY-MM-DD HH-MM-SS.md
+    timeline/meetings/YYYY-MM-DD HH-MM-SS.md  (or YYYY-MM-DD HH-MM-SS - <Title>.md once titled)
     knowledge/{people,clients,projects,topics}/<title>.md
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
@@ -131,9 +131,9 @@ Memory's SQL references only these two schemas and that the pool is created only
 - `subject_rooms`, `conversation_messages`, `message_attachments`: the Rooms a subject may remember (the AnotherMe or
   the Human is a listed member and the Room is not deleted), with their conversation messages and attachments (the
   `message_attachments` view expands the `messages.attachments` list).
-- `subject_recordings`: the finished text transcripts in those Rooms. Private questions and task requests go only to
+- `subject_recordings`: the finished text transcripts in those Rooms, with the generated `quick_notes` title once ready. Private questions and task requests go only to
   the recorder's own AnotherMe.
-- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings.
+- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active, carrying the generated `quick_notes` title once ready; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings.
 - `profile_revision_dates`: when each Profile Revision was written, used as the Profile Raw's date.
 - `pocket_notes` and `personal_documents()`: Pocket Notes (without deleted dates), and the current personal
   documents in My Pages and in the mail-import Wiki sources; a native page gives the Markdown Export Artifact of its
@@ -220,8 +220,10 @@ Memory's endpoints mount on the shared Node Services listener (`127.0.0.1:4319` 
   model or TeamHub failure answers `503` and TeamHub retries.
 - A meeting follow-up needs no endpoint: once the hourly Wiki or a recording's Session collection stages a formal
   transcript under `evidence/<date>/sessions/recordings/`, Tracking Items are updated in the background from that
-  transcript alone (no cleanup, never holding the Wiki run); a failure is logged as ERROR and skipped, and that night's
-  Daily catches up.
+  transcript alone (no cleanup, never holding the Wiki run). On success it writes a content-hash receipt under
+  `evidence/<date>/sessions/.tracking/` so that night's Daily skips re-reading the unchanged transcript when it is
+  the day's only Session source (while still running the nightly prune); when other Session sources exist for the
+  day, or when the receipt is missing, unreadable, or stale, that night's Daily reconciles the full day together.
 - `POST /internal/v1/personal-knowledge-graph-visualization`: protected by the workload token; reads the existing
   AnotherMe graph for `tenant_id + owner_actor_id` and returns embedded HTML without internal subject identity. The
   request is read-only and triggers no graph build; it returns `404` when there is no graph.
@@ -671,7 +673,7 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   only dated arrangements from meetings and the Human's own words (appointments, classes, trips, bookings), promises
   between people, unanswered questions, things blocked on outside conditions and things the Human explicitly asked to
   track; ordinary tasks given to Agents, finished items and Agents' requests and suggestions are left out. The call
-  always uses medium reasoning effort, and its input carries the program-computed dates and weekdays of the next 14
+  always uses low reasoning effort, and its input carries the program-computed dates and weekdays of the next 14
   days plus the end dates of this week, next week and this month; a relative period always resolves to its last day.
   When the day's Sessions exceed 100,000 characters in total, they are read in parts (a very large single Session is
   split by lines), each part seeing the items left by the previous one, and only the net result is written in one
@@ -724,8 +726,10 @@ boundary:
 These steps call Memory module functions directly, never a shell or `pnpm` child process.
 
 Memory update generation runs through `src/runtime-model-call.ts` on the Computer of that Human's Another Me, with
-Codex's or Claude's default model. The day read uses a step-limited Agent loop that validates the profile edits and
-the Daily separately. Tracking and Dreaming use structured model output. Session facts take at most 16 windows per
+Codex's or Claude's default model. Each model attempt to generate the Daily has a 15-minute deadline, including
+standalone Daily calls. The combined day read validates the profile edits and the Daily separately and counts the
+conversations and action schema when deciding whether to split.
+Tracking and Dreaming use structured model output. Session facts take at most 16 windows per
 call and return each window's facts by `window_sha256`. The personal knowledge query itself calls no second answering
 model; it only does deterministic search and Evidence packaging, and the final answer comes from the Agent Runtime
 that made the tool call. LLM Wiki generates candidate pages step by step through the same Runtime; see
@@ -792,6 +796,10 @@ and the Memory scheduler reconciles Daily and Weekly reports every minute.
 Each list holds at most 200 items, error summaries are cut
 to 300 characters, and no text is included. An unconfigured store returns `{"configured": false}`, a failed query
 returns `{"error": "unavailable"}`, and the other parts still return 200.
+
+An exhausted Daily that timed out identifies the model deadline in
+`terminal_reason` and includes the size of the saved evidence collection when
+available. Daily failure logs also report that size as `daily_evidence_bytes`.
 
 Session fact diagnostics are process-local (`scope: "process"`, `observed_since`) and reset on restart;
 zero means no observed failed syncs, not that all persisted sources have facts. Each failed Agent reports

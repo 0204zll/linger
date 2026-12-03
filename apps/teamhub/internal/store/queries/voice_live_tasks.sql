@@ -82,9 +82,10 @@ LEFT JOIN local_computers computer ON computer.computer_id=registration.computer
 WHERE registration.actor_id=sqlc.arg(actor_id)::text AND registration.tenant_id=sqlc.arg(tenant_id)::text;
 
 -- name: ListVoiceLiveRoomPendingWakes :many
--- Proactive wakes still waiting for the call in this Room to end, oldest first.
+-- Proactive wakes ready to tell during a live call in this Room, oldest first.
 SELECT id,source,body,connection_grant,agent_actor_id,tenant_id FROM proactive_pending_wakes
 WHERE room_id=sqlc.arg(room_id)::text AND delivered_at IS NULL
+  AND (deliver_at IS NULL OR deliver_at<=clock_timestamp())
 ORDER BY created_at
 LIMIT 20;
 

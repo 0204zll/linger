@@ -33,7 +33,9 @@ it("uses capture start times across midnight and keeps meeting links valid after
     content: "# Planning\n",
   };
   const starts = new Map(
-    ["x", "y"].map((id) => [id, new Date(2026, 10, 4, 23, 59, 58)] as const),
+    ["x", "y"].map(
+      (id) => [id, { startedAt: new Date(2026, 10, 4, 23, 59, 58) }] as const,
+    ),
   );
   await publishMemoryWiki(root, "alice", [meeting, other, project], starts);
   expect(await fs.readdir(path.join(memory, "timeline/meetings"))).toHaveLength(
@@ -78,6 +80,77 @@ it("uses capture start times across midnight and keeps meeting links valid after
       "utf8",
     ),
   ).not.toContain("sessions/");
+});
+
+it("includes a generated meeting title in the timeline filename and keeps cross-links valid", async () => {
+  const root = await fixture();
+  const memory = path.join(root, "alice/memory");
+  const project = {
+    page: { documentId: "doc_project", path: "projects/site.md" },
+    content: "# Website redesign\n\n[Meeting](../sessions/2026-11-05/x.md)",
+  };
+  const titledMeeting = {
+    page: { documentId: "doc_meeting", path: "sessions/2026-11-05/x.md" },
+    content: "# Planning\n\n[Project](../../projects/site.md)",
+  };
+  const fallbackMeeting = {
+    page: { documentId: "doc_other", path: "sessions/2026-11-05/y.md" },
+    content: "# Other\n",
+  };
+  const summaryTitledMeeting = {
+    page: {
+      documentId: "doc_summary_titled",
+      path: "sessions/2026-11-05/capture_summary.md",
+    },
+    content:
+      '---\ntype: Session\ntitle: "Pricing alignment"\n---\n\n# Pricing alignment\n',
+  };
+  const legacyIdMeeting = {
+    page: {
+      documentId: "doc_legacy_id",
+      path: "sessions/2026-11-05/capture_legacy.md",
+    },
+    content:
+      '---\ntype: Session\ntitle: "Recording capture_legacy"\n---\n\n# Recording capture_legacy\n',
+  };
+  const startedAt = new Date(2026, 10, 4, 23, 59, 58);
+  await publishMemoryWiki(
+    root,
+    "alice",
+    [
+      titledMeeting,
+      fallbackMeeting,
+      summaryTitledMeeting,
+      legacyIdMeeting,
+      project,
+    ],
+    new Map([
+      ["x", { startedAt, title: "Q4 launch: review/sync" }],
+      ["y", { startedAt, title: "   " }],
+      ["capture_summary", { startedAt, title: null }],
+      ["capture_legacy", { startedAt, title: null }],
+    ]),
+  );
+  const meetingFiles = (
+    await fs.readdir(path.join(memory, "timeline/meetings"))
+  ).sort();
+  expect(meetingFiles).toContain(
+    "2026-11-04 23-59-58 - Q4 launch review sync.md",
+  );
+  expect(meetingFiles).toContain("2026-11-04 23-59-58 - Pricing alignment.md");
+  expect(meetingFiles).toContain("2026-11-04 23-59-58.md");
+  expect(meetingFiles.some((name) => name.includes("capture_legacy"))).toBe(
+    false,
+  );
+  expect(meetingFiles).toHaveLength(4);
+  const projectMarkdown = await fs.readFile(
+    path.join(memory, "knowledge/projects/Website redesign.md"),
+    "utf8",
+  );
+  const link = projectMarkdown.match(/\]\(([^)]+)\)/u)![1]!;
+  expect(
+    path.normalize(path.join("knowledge/projects", decodeURIComponent(link))),
+  ).toBe("timeline/meetings/2026-11-04 23-59-58 - Q4 launch review sync.md");
 });
 it("converts existing files, citations and evidence outside the public tree and can restart", async () => {
   const root = await fixture();

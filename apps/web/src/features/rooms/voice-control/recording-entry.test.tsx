@@ -101,6 +101,25 @@ function renderWithVoice(
 describe("RecordingEntry saving and recovery", () => {
   afterEach(() => recordingWindow.open.mockReset());
 
+  it("circles a healthy recording and keeps the dot for a failed stop", () => {
+    const recording = { ...capture, status: "recording" } as const;
+    const { unmount } = renderWithVoice({
+      capture: recording,
+      status: "recording",
+    });
+    const button = screen.getByRole("button");
+    expect(button).toHaveClass("is-recording");
+    expect(button.querySelector(".rounded-full")).toBeNull();
+    unmount();
+    renderWithVoice(
+      { capture: recording, status: "recording" },
+      { retryStop: async () => undefined },
+    );
+    const failed = screen.getByRole("button");
+    expect(failed).not.toHaveClass("is-recording");
+    expect(failed.querySelector(".bg-app-danger")).not.toBeNull();
+  });
+
   it("shows the recovery attempt instead of spinning", () => {
     renderWithVoice({ capture, status: "recovering" });
     const button = screen.getByRole("button", { name: "View save progress" });

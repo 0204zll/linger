@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"regexp"
 	"sort"
@@ -38,6 +39,31 @@ func validTokenCounts(value RunTokenCounts) bool {
 	return value.Reasoning == nil || (*value.Reasoning >= 0 && *value.Reasoning <= value.Output)
 }
 
+func addUsageTotals(ctx context.Context, queries *store.Queries, usages []RunUsage) error {
+	for _, usage := range usages {
+		var reasoning, compactions int64
+		if usage.Reasoning != nil {
+			reasoning = *usage.Reasoning
+		}
+		if usage.CompactionCount != nil {
+			compactions = *usage.CompactionCount
+		}
+		if err := queries.AddAgentUsageTotals(ctx, store.AddAgentUsageTotalsParams{
+			Provider:         usage.Provider,
+			Model:            usage.Model,
+			InputTokens:      usage.Input,
+			CacheReadTokens:  usage.CacheRead,
+			CacheWriteTokens: usage.CacheWrite,
+			OutputTokens:     usage.Output,
+			ReasoningTokens:  reasoning,
+			CompactionCount:  compactions,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // recordRunUsage writes one Runner Operation's usage onto its Run and adds it
 // to the totals once; the caller owns the transaction, so the
 // Run's usage and the totals always commit together.
@@ -52,19 +78,7 @@ func recordRunUsage(ctx context.Context, queries *store.Queries, runID, operatio
 	if err != nil || recorded == 0 {
 		return err
 	}
-	for _, usage := range usages {
-		var reasoning, compactions int64
-		if usage.Reasoning != nil {
-			reasoning = *usage.Reasoning
-		}
-		if usage.CompactionCount != nil {
-			compactions = *usage.CompactionCount
-		}
-		if err := queries.AddAgentUsageTotals(ctx, store.AddAgentUsageTotalsParams{Provider: usage.Provider, Model: usage.Model, InputTokens: usage.Input, CacheReadTokens: usage.CacheRead, CacheWriteTokens: usage.CacheWrite, OutputTokens: usage.Output, ReasoningTokens: reasoning, CompactionCount: compactions}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return addUsageTotals(ctx, queries, usages)
 }
 
 const (
@@ -85,31 +99,47 @@ func validRunUsageProvider(runtimeType, provider string) bool {
 		return provider == "anthropic"
 	case "antigravity":
 		return provider == "antigravity" || provider == "unknown"
+	case "pi":
+		return provider == "pi" || provider == "unknown"
 	default:
 		return provider == "unknown"
 	}
 }
 
 // filterLocalRunUsage keeps valid entries from a terminal's usage array. Structural
-// problems reject the whole array; invalid entries are skipped individually.
+// problems reject the whole array; malformed or invalid entries are skipped individually.
 // The result depends only on the reported bytes, so a replay keeps the same subset.
 func filterLocalRunUsage(raw json.RawMessage, runtimeType string) ([]RunUsage, []runUsageRejection) {
 	malformed := []runUsageRejection{{reason: runUsageRejectedMalformed}}
-	var usages []RunUsage
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&usages) != nil || len(usages) == 0 || len(usages) > 32 {
+	var rawItems []json.RawMessage
+	if json.Unmarshal(raw, &rawItems) != nil || len(rawItems) == 0 || len(rawItems) > 32 {
 		return nil, malformed
 	}
-	sort.Slice(usages, func(i, j int) bool { return usages[i].Model < usages[j].Model })
-	for index := 1; index < len(usages); index++ {
-		if usages[index-1].Model == usages[index].Model {
+	var decoded []RunUsage
+	var rejected []runUsageRejection
+	for _, rawItem := range rawItems {
+		var usage RunUsage
+		elemDecoder := json.NewDecoder(bytes.NewReader(rawItem))
+		elemDecoder.DisallowUnknownFields()
+		if elemDecoder.Decode(&usage) != nil {
+			rejected = append(rejected, runUsageRejection{reason: runUsageRejectedMalformed})
+			continue
+		}
+		var trailing any
+		if elemDecoder.Decode(&trailing) != io.EOF {
+			rejected = append(rejected, runUsageRejection{reason: runUsageRejectedMalformed})
+			continue
+		}
+		decoded = append(decoded, usage)
+	}
+	sort.Slice(decoded, func(i, j int) bool { return decoded[i].Model < decoded[j].Model })
+	for index := 1; index < len(decoded); index++ {
+		if decoded[index-1].Model == decoded[index].Model {
 			return nil, malformed
 		}
 	}
 	var valid []RunUsage
-	var rejected []runUsageRejection
-	for _, usage := range usages {
+	for _, usage := range decoded {
 		if !validRunUsageProvider(runtimeType, usage.Provider) || !runUsageModelPattern.MatchString(usage.Model) || !validTokenCounts(usage.RunTokenCounts) ||
 			(usage.Last != nil && !validTokenCounts(*usage.Last)) || (usage.CompactionCount != nil && (*usage.CompactionCount < 0 || *usage.CompactionCount > 9007199254740991)) {
 			rejected = append(rejected, runUsageRejection{reason: runUsageRejectedInvalidEntry, model: usage.Model})
@@ -131,6 +161,19 @@ type RecordRunOperationInput struct {
 	RuntimeType string
 	TurnID      string
 	Usage       json.RawMessage
+}
+
+func filterAndWarnRunUsage(ctx context.Context, raw json.RawMessage, runtimeType string, extraAttrs ...any) []RunUsage {
+	usages, rejected := filterLocalRunUsage(raw, runtimeType)
+	for _, rejection := range rejected {
+		attrs := []any{"event", "agent_run_usage_rejected", "reason", rejection.reason}
+		attrs = append(attrs, extraAttrs...)
+		if rejection.model != "" {
+			attrs = append(attrs, "model", rejection.model)
+		}
+		slog.WarnContext(ctx, "agent run usage rejected", attrs...)
+	}
+	return usages
 }
 
 // RecordRunOperation keeps one entry per Runner Operation on its Run, and
@@ -167,18 +210,34 @@ func (s *Service) RecordRunOperation(ctx context.Context, input RecordRunOperati
 		if len(input.Usage) == 0 {
 			return true, nil
 		}
-		usages, rejected := filterLocalRunUsage(input.Usage, input.RuntimeType)
-		for _, rejection := range rejected {
-			attrs := []any{"event", "agent_run_usage_rejected", "operation_id", input.OperationID, "run_id", input.RunID, "reason", rejection.reason}
-			if rejection.model != "" {
-				attrs = append(attrs, "model", rejection.model)
-			}
-			slog.WarnContext(ctx, "agent run usage rejected", attrs...)
-		}
+		usages := filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "operation_id", input.OperationID, "run_id", input.RunID)
 		if len(usages) == 0 {
 			return true, nil
 		}
 		return true, recordRunUsage(ctx, queries, input.RunID, input.OperationID, usages)
+	})
+	return err
+}
+
+// RecordUsageTotalsInput carries standalone Runtime usage (background model
+// calls, failed invocations, or idle compactions) to add to agent_usage_totals.
+type RecordUsageTotalsInput struct {
+	RuntimeType string
+	Usage       json.RawMessage
+}
+
+// RecordUsageTotals adds validated usage entries directly to
+// agent_usage_totals without requiring a Local Run or Operation row.
+func (s *Service) RecordUsageTotals(ctx context.Context, input RecordUsageTotalsInput) error {
+	if !IsSupportedLocalRuntimeType(input.RuntimeType) || len(input.Usage) == 0 {
+		return ErrInvalid
+	}
+	usages := filterAndWarnRunUsage(ctx, input.Usage, input.RuntimeType, "runtime_type", input.RuntimeType)
+	if len(usages) == 0 {
+		return nil
+	}
+	_, err := executeTx(ctx, s, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (bool, error) {
+		return true, addUsageTotals(ctx, queries, usages)
 	})
 	return err
 }

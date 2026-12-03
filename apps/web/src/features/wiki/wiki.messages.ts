@@ -79,6 +79,8 @@ export const wikiMessages = defineMessages("wiki", {
 
   // The Profile tab.
   background: "Background",
+  employment: "Employment",
+  education: "Education",
   communicationStyle: "Communication style",
   workingStyle: "Working style",
   preferences: "Preferences",
@@ -93,13 +95,12 @@ export const wikiMessages = defineMessages("wiki", {
   profileContent: "Profile content",
   profileSection: "Profile section",
   gettingToKnowYou: "Getting to know you…",
-  profileEmpty:
-    "Your profile is not available yet. Add a source under Sources to create it.",
+  profileEmpty: "Your profile is not available yet.",
   editProfile: "Edit profile",
   editYourProfile: "Edit your profile",
   editProfileForm: "Edit Profile",
   editHint:
-    "Keep the five <code>##</code> sections. Under Background, <code>### Timeline</code> lists <code>- years · organization</code> entries with years only (<code>2019</code> start, <code>–2013</code> end, <code>≤2013</code> ended by then, <code>Present</code> ongoing); any other <code>###</code> starts a point.",
+    "Keep the five <code>##</code> sections. Under Background, <code>### Employment</code> and <code>### Education</code> (or <code>### Timeline</code>) list <code>- years · organization</code> entries newest first with years only (<code>2019</code> start, <code>–2013</code> end, <code>≤2013</code> ended by then, <code>Present</code> ongoing); any other <code>###</code> starts a point.",
   profileMarkdown: "Profile Markdown",
 
   // The Sources row of the Profile infobox.

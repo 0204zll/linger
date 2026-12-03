@@ -205,18 +205,19 @@ func (c *Client) FetchSlackDocuments(ctx context.Context, connectedAccountID str
 		}
 		if options.IncludeThreadReplies {
 			for index := range messages {
-				if messages[index].ReplyCount == 0 || messages[index].ThreadTS != "" {
+				message := &messages[index]
+				if message.ReplyCount == 0 || threadID(message.slackMessage) != message.TS {
 					continue
 				}
 				if calls >= options.MaxProviderCalls {
 					return nil, calls, &CoverageLimitError{Operation: "thread reply call budget"}
 				}
-				replies, err := c.fetchSlackReplies(ctx, connectedAccountID, conversation.ID, messages[index].TS, options, options.MaxProviderCalls-calls)
+				replies, err := c.fetchSlackReplies(ctx, connectedAccountID, conversation.ID, message.TS, options, options.MaxProviderCalls-calls)
 				calls += replies.calls
 				if err != nil {
 					return nil, calls, err
 				}
-				messages[index].replies = replies.messages
+				message.replies = replies.messages
 			}
 		}
 		for _, message := range messages {

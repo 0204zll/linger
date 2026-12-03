@@ -43,6 +43,7 @@ type windowElement struct {
 type windowState struct {
 	Window   string          `json:"window"`
 	App      string          `json:"app"`
+	PID      int             `json:"pid"`
 	Focused  json.RawMessage `json:"focused"`
 	Elements []windowElement `json:"elements"`
 	Omitted  int             `json:"omitted"`
@@ -59,7 +60,8 @@ type windowState struct {
 	// round-trips; test fixtures that omit them fall back to separate actions.
 	InlineWindowID         string `json:"window_id"`
 	InlineAccessibilityOff *bool  `json:"accessibility_off"`
-	// windowID is the X11 id of the active window when it was read.
+	InlineActive           *bool  `json:"active"`
+	// windowID is the X11 id of the window that was read.
 	windowID []byte
 }
 
@@ -72,20 +74,87 @@ const minReadableElements = 5
 // without a readable tree, such as Chrome, is still named by its title; a nil
 // state means not even the title could be read.
 func readWindowState(lease *localLinuxLease) *windowState {
-	data, err := lease.Action("semantic-ui", `{"kind":"state","target":"atspi:active"}`)
+	state, _ := readWindowStateFor(lease, 0, 0)
+	return state
+}
+
+// readWindowStateFor reads either the active window or an explicitly targeted
+// pid/window_id's accessibility tree without moving focus. When an explicit
+// target does not exist or mismatches ownership, it returns an error instead
+// of falling back to another window.
+func readWindowStateFor(lease *localLinuxLease, pid int, windowID int64) (*windowState, error) {
+	req := map[string]any{"kind": "state", "target": "atspi:active"}
+	if pid > 0 {
+		req["target"] = "atspi:" + strconv.Itoa(pid)
+	}
+	if windowID > 0 {
+		req["window_id"] = strconv.FormatInt(windowID, 10)
+	}
+	encoded, _ := json.Marshal(req)
+	data, err := lease.Action("semantic-ui", string(encoded))
 	state := &windowState{}
-	if err != nil || json.Unmarshal(data, state) != nil || state.Error != "" {
-		title, _ := lease.Action("window-title")
+	unmarshalErr := json.Unmarshal(data, state)
+	if err == nil && unmarshalErr == nil && (strings.HasPrefix(state.Error, "COMPUTER_WINDOW_NOT_FOUND") || strings.HasPrefix(state.Error, "COMPUTER_WINDOW_MISMATCH")) {
+		return nil, errors.New(state.Error)
+	}
+	if err != nil || unmarshalErr != nil || state.Error != "" {
+		if err != nil && (strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") || strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH")) {
+			return nil, err
+		}
+		if pid > 0 && windowID == 0 {
+			reason := state.Error
+			if reason == "" && err != nil {
+				reason = err.Error()
+			}
+			if reason == "" {
+				reason = fmt.Sprintf("no accessible window found for pid %d", pid)
+			}
+			return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: %s", reason)
+		}
+		var title []byte
+		resolvedPID := pid
+		if windowID > 0 {
+			widArg := strconv.FormatInt(windowID, 10)
+			// Verify ownership before reading a fallback window title so an
+			// unexpected semantic-ui error cannot attribute another PID's window.
+			gotPID, pidErr := activeWindowPID(lease, []byte(widArg))
+			if pidErr != nil || gotPID <= 0 {
+				return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: window_id %d does not exist", windowID)
+			}
+			if pid > 0 && gotPID != pid {
+				return nil, fmt.Errorf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not %d", windowID, gotPID, pid)
+			}
+			resolvedPID = gotPID
+			title, _ = lease.Action("window-title", widArg)
+		} else {
+			title, _ = lease.Action("window-title")
+		}
 		name := strings.TrimSpace(string(title))
 		if name == "" {
-			return nil
+			if windowID > 0 {
+				reason := state.Error
+				if reason == "" && err != nil {
+					reason = err.Error()
+				}
+				if reason == "" {
+					reason = "requested window could not be read"
+				}
+				return nil, fmt.Errorf("COMPUTER_WINDOW_NOT_FOUND: %s", reason)
+			}
+			return nil, nil
 		}
-		state = &windowState{Window: name}
+		state = &windowState{Window: name, PID: resolvedPID}
+		if windowID > 0 {
+			state.InlineWindowID = strconv.FormatInt(windowID, 10)
+		}
 	}
-	// A failed read leaves no id, and the next input goes unchecked.
+	// A failed read leaves no id, and the next input goes unchecked. Never
+	// substitute the unrelated active X11 window when an explicit pid was requested.
 	if state.InlineWindowID != "" {
 		state.windowID = []byte(state.InlineWindowID)
-	} else {
+	} else if windowID > 0 {
+		state.windowID = []byte(strconv.FormatInt(windowID, 10))
+	} else if pid == 0 {
 		state.windowID, _ = lease.Action("active-window")
 	}
 	if len(state.Elements) == 0 {
@@ -96,7 +165,7 @@ func readWindowState(lease *localLinuxLease) *windowState {
 			state.AccessibilityOff = string(switched) == "off"
 		}
 	}
-	return state
+	return state, nil
 }
 
 // needsScreenshot keeps the image where text cannot describe the window: no
@@ -125,7 +194,8 @@ func (s *windowState) browserTitle() bool {
 
 func (s *windowState) allNamed() bool {
 	for _, el := range s.Elements {
-		if strings.TrimSpace(el.Name) == "" {
+		name := strings.TrimSpace(el.Name)
+		if name == "" || strings.HasPrefix(name, "(unnamed ") {
 			return false
 		}
 	}

@@ -85,13 +85,14 @@ func TestCompactScreenshotsLeavesOtherResultsAlone(t *testing.T) {
 
 func TestWindowVisualReadScreenshotSource(t *testing.T) {
 	tree := json.RawMessage(`{"type":"text","text":"target tree"}`)
-	picture, _ := json.Marshal(map[string]string{"type": "image", "mimeType": "image/png", "data": windowPNG(t)})
-	for _, platform := range []string{"windows", "darwin"} {
+	for _, platform := range []string{"linux", "windows", "darwin"} {
 		t.Run(platform, func(t *testing.T) {
+			picture, _ := json.Marshal(map[string]string{"type": "image", "mimeType": "image/png", "data": windowPNG(t)})
 			var cache windowFrame
 			metadata := map[string]json.RawMessage{}
+			wantCapture := platform == "darwin" || platform == "windows"
 			read := func(args map[string]any) []json.RawMessage {
-				if args["include_screenshot"] != (platform == "darwin") {
+				if args["include_screenshot"] != wantCapture {
 					t.Fatalf("unexpected read: %v", args)
 				}
 				// A driver can attach pixels even to a text-only read.
@@ -101,9 +102,9 @@ func TestWindowVisualReadScreenshotSource(t *testing.T) {
 			if len(parts) == 0 || !bytes.Equal(parts[0], tree) {
 				t.Fatalf("lost window tree: %v", parts)
 			}
-			if platform == "windows" {
+			if !wantCapture {
 				if len(parts) != 1 || string(metadata["visual_status"]) != `"unavailable"` || metadata["_window_frame"] != nil {
-					t.Fatal("unverified Windows pixels escaped")
+					t.Fatal("unsupported platform pixels escaped")
 				}
 				return
 			}

@@ -95,7 +95,9 @@ export interface RecordingSessionSource {
   startedAt: string;
   endedAt: string;
   readyAt: string;
-  /** Transcript version plus the recorder's private-context fingerprint. */
+  /** Generated quick-notes title when available. */
+  title?: string;
+  /** Transcript version plus the recorder's private-context and title fingerprint. */
   sourceVersion?: string;
 }
 

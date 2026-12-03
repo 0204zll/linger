@@ -75,6 +75,7 @@ func TestPeriodicJobsRunAtMostOnceAMinute(t *testing.T) {
 	periodic := slices.Concat(
 		a.maintenanceJobs(workers, true),
 		a.roomDocumentSweepJobs(workers, document.NewRetentionCollector(nil), true, true),
+		a.personalProfileSweepJobs(workers),
 		features.periodic,
 	)
 	if len(periodic) < 10 {

@@ -417,18 +417,28 @@ func TestAgentRuntimeRejectsDuplicateInputPayload(t *testing.T) {
 func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)
-	if _, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: env.contextKey, Epoch: env.epoch,
+	// A task with no Room source can be deleted without retaining a status card.
+	const taskID = "task_context_cleanup"
+	insertDirectInboxTask(t, env, taskID, false)
+	alter, err := env.service.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		TargetResidency: "suspended",
+		Ref:             agentruntimestate.ContextRef{Kind: "alter_ego", AgentID: testRuntimeAgentID, TaskID: taskID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: alter.Context.ContextKey, Epoch: env.epoch,
 		Inputs: []agentruntimestate.RuntimeInput{
 			runtimeInput("context-delete-input", "trusted_turn", "", "delete me"),
 		},
 	}); err != nil {
 		t.Fatalf("submit Context deletion turn: %v", err)
 	}
-	current, err := env.service.GetContext(t.Context(), env.contextKey)
+	current, err := env.service.GetContext(t.Context(), alter.Context.ContextKey)
 	if err != nil {
 		t.Fatalf("read Context before deletion: %v", err)
 	}
-	if _, err := env.service.DeleteContext(t.Context(), agentruntimestate.DeleteContextInput{ContextKey: env.contextKey,
+	if _, err := env.service.DeleteContext(t.Context(), agentruntimestate.DeleteContextInput{ContextKey: alter.Context.ContextKey,
 		ExpectedRevision: current.StateRevision - 1,
 	}); !errors.Is(err, agentruntimestate.ErrConflict) {
 		t.Fatalf("delete Context with stale revision error=%v, want conflict", err)
@@ -436,19 +446,14 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 	var relationCount int
 	if err := env.pool.QueryRow(t.Context(), `
 		SELECT count(*) FROM agent_local_run_inputs WHERE context_key=$1
-	`, env.contextKey).Scan(&relationCount); err != nil {
+	`, alter.Context.ContextKey).Scan(&relationCount); err != nil {
 		t.Fatalf("count Local Run input relations after stale deletion: %v", err)
 	}
 	if relationCount != 1 {
 		t.Fatalf("Local Run input relations after stale deletion=%d, want 1", relationCount)
 	}
-	if _, err := env.pool.Exec(t.Context(), `
-		UPDATE agent_registrations SET status='revoked'
-		WHERE agent_management_id=$1`, testRuntimeAgentID); err != nil {
-		t.Fatalf("revoke Agent registration before Context cleanup: %v", err)
-	}
 
-	request := agentruntimestate.DeleteContextInput{ContextKey: env.contextKey,
+	request := agentruntimestate.DeleteContextInput{ContextKey: alter.Context.ContextKey,
 		ExpectedRevision: current.StateRevision,
 	}
 	deleted, err := env.service.DeleteContext(t.Context(), request)
@@ -464,7 +469,7 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 		var count int
 		if err := env.pool.QueryRow(t.Context(), fmt.Sprintf(
 			"SELECT count(*) FROM %s WHERE context_key=$1", table,
-		), env.contextKey).Scan(&count); err != nil {
+		), alter.Context.ContextKey).Scan(&count); err != nil {
 			t.Fatalf("count %s after Context deletion: %v", table, err)
 		}
 		if count != want {
@@ -2280,5 +2285,148 @@ func TestAgentRuntimeListRecentlyUsedContextsReadsRecentRunsWithoutClaiming(t *t
 	}
 	if rows := list(); len(rows) != 0 {
 		t.Fatalf("terminal Context listed: %+v", rows)
+	}
+}
+
+func TestAgentRuntimeStatusOpensQueuedRunAndPeeksNextClaimableRun(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	const roomID = "room_queued_status"
+	const messageID = "message_queued_status"
+	insertRuntimeStatusAuthorityFixture(t, env.pool, roomID, messageID)
+	env = useRuntimeRoomContext(t, env, roomID)
+
+	input := runtimeInput("queued-status-input", "trusted_turn", "room:"+roomID, "wait for local model")
+	input.SourceMessageID = messageID
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Inputs: []agentruntimestate.RuntimeInput{input},
+	})
+	if err != nil {
+		t.Fatalf("submit queued Run: %v", err)
+	}
+
+	preview, err := env.service.NextClaimableRun(t.Context(), env.contextKey)
+	if err != nil || preview == nil || preview.RunID != submitted.RunID || len(preview.InitialSourceIDs) != 1 || preview.InitialSourceIDs[0] != "room:"+roomID {
+		t.Fatalf("NextClaimableRun = (%+v, %v), want %s with room:%s", preview, err, submitted.RunID, roomID)
+	}
+
+	opened, err := env.service.OpenRuntimeStatus(t.Context(), agentruntimestate.OpenStatusInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		LocalRunID: submitted.RunID, InitialSourceIDs: []string{"room:" + roomID},
+	})
+	if err != nil || !opened.Opened || opened.RoomID != roomID {
+		t.Fatalf("open queued Runtime status = (%+v, %v), want opened in %s", opened, err, roomID)
+	}
+	loadingPayload, err := json.Marshal(map[string]any{
+		"type":   "status.changed",
+		"status": "queued",
+		"stage":  "loading_local_model",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered, err := env.service.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{
+		LocalRunID: submitted.RunID,
+		Events:     []agentruntimestate.OfferedPresentationEvent{{CommandID: "queued-loading-local-model", Event: loadingPayload}},
+	})
+	if err != nil || !offered.Accepted {
+		t.Fatalf("offer queued loading_local_model = (%+v, %v), want accepted", offered, err)
+	}
+
+	if _, err := env.service.OpenRuntimeStatus(t.Context(), agentruntimestate.OpenStatusInput{
+		ContextKey: env.contextKey, Epoch: "epoch-stale",
+		LocalRunID: submitted.RunID, InitialSourceIDs: []string{"room:" + roomID},
+	}); !errors.Is(err, agentruntimestate.ErrFenced) {
+		t.Fatalf("open queued status under stale epoch err = %v, want ErrFenced", err)
+	}
+}
+
+func TestAgentRuntimeCompactionStateSessionFencingAndClear(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	configurationRevision := activeRuntimeConfigurationRevision(t, env.pool)
+
+	session, err := env.service.CheckpointRuntimeSession(t.Context(), agentruntimestate.CheckpointSessionInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Checkpoint: runtimeSessionCheckpoint(0, configurationRevision, "thread-compaction"),
+	})
+	if err != nil {
+		t.Fatalf("checkpoint initial session: %v", err)
+	}
+	periodStart := int64(1000)
+	lastRun := int64(2000)
+	msgID := "msg-compacted-1"
+	revOne := session.Revision
+	updated, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		CompactionState: &agentruntimestate.CompactionState{
+			SucceededRuns:     1,
+			PeriodStartedAtMs: &periodStart,
+			LastRunAtMs:       &lastRun,
+			NoticePending:     true,
+			NoticeMessageID:   &msgID,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextCompactionState updated=%v err=%v", updated, err)
+	}
+
+	got, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext: %v", err)
+	}
+	if got.CompactionState == nil ||
+		got.CompactionState.SucceededRuns != 1 ||
+		!got.CompactionState.NoticePending ||
+		got.CompactionState.NoticeMessageID == nil ||
+		*got.CompactionState.NoticeMessageID != msgID {
+		t.Fatalf("unexpected persisted CompactionState: %+v", got.CompactionState)
+	}
+
+	staleRev := int64(99)
+	if _, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &staleRev,
+		CompactionState:         &agentruntimestate.CompactionState{SucceededRuns: 2, NoticePending: false},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("stale expected_session_revision err=%v, want ErrConflict", err)
+	}
+
+	cleared, err := env.service.ClearRuntimeSession(t.Context(), agentruntimestate.ClearRuntimeSessionInput{
+		ContextKey:            env.contextKey,
+		Epoch:                 env.epoch,
+		ConfigurationRevision: configurationRevision,
+		RecoveryReason:        "session_not_found",
+	})
+	if err != nil || !cleared.Cleared {
+		t.Fatalf("ClearRuntimeSession cleared=%+v err=%v", cleared, err)
+	}
+
+	afterClear, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after clear: %v", err)
+	}
+	if afterClear.CompactionState != nil {
+		t.Fatalf("CompactionState after ClearRuntimeSession = %+v, want nil", afterClear.CompactionState)
+	}
+
+	if _, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		CompactionState:         &agentruntimestate.CompactionState{SucceededRuns: 3, NoticePending: false},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("post-clear write with old expected_session_revision err=%v, want ErrConflict", err)
+	}
+	afterRejected, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after rejected write: %v", err)
+	}
+	if afterRejected.CompactionState != nil {
+		t.Fatalf("CompactionState after rejected post-clear write = %+v, want nil", afterRejected.CompactionState)
 	}
 }

@@ -111,5 +111,34 @@ WHERE session.id=$1 AND session.quick_notes_state='pending';
 -- name: SettleCaptureQuickNotes :execrows
 -- Writes the notes (ready) or gives up (failed) once, while they are pending.
 UPDATE capture_sessions
-SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes)
+SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes), updated_at=now()
 WHERE id=sqlc.arg(id) AND quick_notes_state='pending';
+
+-- name: LabelCaptureMeetingNotesMessage :exec
+-- Carries the generated title on the completion Message's meeting_notes
+-- segment so Agents reading Room history see the meeting name alongside its
+-- recording and transcript.
+WITH updated AS (
+  SELECT m.id,
+         (
+           SELECT jsonb_agg(
+             CASE WHEN item.segment->>'type' = 'meeting_notes'
+                   AND item.segment->>'capture_id' = sqlc.arg(capture_id)::text
+                  THEN jsonb_set(item.segment, '{content}', to_jsonb(sqlc.arg(label)::text))
+                  ELSE item.segment END
+             ORDER BY item.position)
+           FROM jsonb_array_elements(m.segments) WITH ORDINALITY AS item(segment, position)
+         ) AS segments
+  FROM messages m
+  WHERE m.tenant_id = sqlc.arg(tenant_id)::text
+    AND m.room_id = sqlc.arg(room_id)::text
+    AND m.segments @> jsonb_build_array(jsonb_build_object('type', 'meeting_notes', 'capture_id', sqlc.arg(capture_id)::text))
+)
+UPDATE messages
+SET segments = updated.segments,
+    body = (
+      SELECT coalesce(string_agg(item.segment->>'content', '' ORDER BY item.position), '')
+      FROM jsonb_array_elements(updated.segments) WITH ORDINALITY AS item(segment, position)
+    )
+FROM updated
+WHERE messages.id = updated.id;

@@ -329,47 +329,64 @@ func (s *Service) knownVoiceLiveDraft(key string, canvas voiceLiveCanvasState) (
 	return saved, named == "" || named == saved.draftID
 }
 
-// voiceLiveCanvasDraft is the canvas's Gmail draft for its current content:
+// voiceLiveCanvasDraft is the canvas's mail draft for its current content:
 // one saved ahead (waiting for a save under way), or a new save.
 func (s *Service) voiceLiveCanvasDraft(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, app voiceLiveAppSession, canvas voiceLiveCanvasState, built agentconnectedapps.CanvasDraft) (savedCanvasDraft, string, error) {
-	key, digest := voiceLiveDraftKey(canvas, app), canvas.draftDigest()
-	// A save under way finishes first, whatever it saves: two saves at once
-	// could each make a new draft.
-	if loaded, ok := s.canvasDraftJobs.Load(key); ok {
-		job := loaded.(*canvasDraftJob)
-		select {
-		case <-job.done:
-		case <-ctx.Done():
-			return savedCanvasDraft{}, "", ctx.Err()
-		}
-		if job.digest == digest && job.err == nil && job.output == "" {
-			return job.saved, "", nil
-		}
+	if err := ctx.Err(); err != nil {
+		return savedCanvasDraft{}, "", err
 	}
-	// Building and saving take provider and storage round trips; a canvas
-	// unchanged since its draft was saved here is already exactly that draft.
-	if saved, ok := s.knownVoiceLiveDraft(key, canvas); ok && saved.digest == digest {
+	saved, job, ok := s.claimVoiceLiveCanvasDraftJob(ctx, session, request, app, canvas, built, "", true, false)
+	if ok {
 		return saved, "", nil
 	}
-	return s.storeVoiceLiveCanvasDraft(ctx, session, request, app, canvas, built, "", true)
+	select {
+	case <-job.done:
+		return job.saved, job.output, job.err
+	case <-ctx.Done():
+		return savedCanvasDraft{}, "", ctx.Err()
+	}
 }
 
 // startVoiceLiveCanvasDraft saves the draft in the background, after any
 // save of it under way, so a yes need not wait for the whole upload. record
 // also writes the draft into the canvas header, which changes the canvas.
 func (s *Service) startVoiceLiveCanvasDraft(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, app voiceLiveAppSession, canvas voiceLiveCanvasState, built agentconnectedapps.CanvasDraft, record bool) {
-	key, digest := voiceLiveDraftKey(canvas, app), canvas.draftDigest()
+	s.claimVoiceLiveCanvasDraftJob(ctx, session, request, app, canvas, built, "_draft", record, true)
+}
+
+// claimVoiceLiveCanvasDraftJob returns an already-saved draft for canvas,
+// joins a matching save already running, or claims and starts the next save
+// chained after any earlier in-flight save for the same canvas and connection.
+func (s *Service) claimVoiceLiveCanvasDraftJob(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, app voiceLiveAppSession, canvas voiceLiveCanvasState, built agentconnectedapps.CanvasDraft, step string, record, logFailure bool) (savedCanvasDraft, *canvasDraftJob, bool) {
+	key, digest, namedDraftID := voiceLiveDraftKey(canvas, app), canvas.draftDigest(), canvas.fields["external_id"]
 	var previous *canvasDraftJob
-	if loaded, ok := s.canvasDraftJobs.Load(key); ok {
-		if previous = loaded.(*canvasDraftJob); previous.digest == digest {
-			return
+
+	// Hold canvasDraftJobsMu only for the map lookup and claim, never across
+	// network I/O or waits on a prior job.
+	s.canvasDraftJobsMu.Lock()
+	existing := s.canvasDraftJobs[key]
+	if existing != nil {
+		select {
+		case <-existing.done:
+			if existing.digest == digest && existing.err == nil && existing.output == "" && (namedDraftID == "" || namedDraftID == existing.saved.draftID) {
+				s.canvasDraftJobsMu.Unlock()
+				return existing.saved, nil, true
+			}
+		default:
+			if existing.digest == digest && (namedDraftID == "" || namedDraftID == existing.namedDraftID) {
+				s.canvasDraftJobsMu.Unlock()
+				return savedCanvasDraft{}, existing, false
+			}
+			previous = existing
 		}
 	}
-	if saved, ok := s.knownVoiceLiveDraft(key, canvas); ok && saved.digest == digest {
-		return
+	job := &canvasDraftJob{digest: digest, namedDraftID: namedDraftID, done: make(chan struct{})}
+	if s.canvasDraftJobs == nil {
+		s.canvasDraftJobs = make(map[string]*canvasDraftJob)
 	}
-	job := &canvasDraftJob{digest: digest, done: make(chan struct{})}
-	s.canvasDraftJobs.Store(key, job)
+	s.canvasDraftJobs[key] = job
+	s.canvasDraftJobsMu.Unlock()
+
 	go func() {
 		defer close(job.done)
 		if previous != nil {
@@ -377,11 +394,12 @@ func (s *Service) startVoiceLiveCanvasDraft(ctx context.Context, session voiceli
 		}
 		run, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceLiveConfirmedWriteTimeout)
 		defer cancel()
-		job.saved, job.output, job.err = s.storeVoiceLiveCanvasDraft(run, session, request, app, canvas, built, "_draft", record)
-		if (job.err != nil || job.output != "") && s.logger != nil {
+		job.saved, job.output, job.err = s.storeVoiceLiveCanvasDraft(run, session, request, app, canvas, built, step, record)
+		if logFailure && (job.err != nil || job.output != "") && s.logger != nil {
 			s.logger.Warn("live canvas draft not saved ahead", "voice_session_id", session.ID, "output", job.output, "error", job.err)
 		}
 	}()
+	return savedCanvasDraft{}, job, false
 }
 
 // storeVoiceLiveCanvasDraft saves built as the Agent's Gmail draft, or
@@ -393,7 +411,11 @@ func (s *Service) storeVoiceLiveCanvasDraft(ctx context.Context, session voiceli
 	if known, ok := s.knownVoiceLiveDraft(key, canvas); ok && draftID == "" {
 		draftID = known.draftID
 	}
-	draft, err := s.agentConnectedApps.SaveMailCanvasDraft(
+	save := s.saveMailCanvasDraft
+	if save == nil {
+		save = s.agentConnectedApps.SaveMailCanvasDraft
+	}
+	draft, err := save(
 		agentconnectedapps.WithOperationID(ctx, voiceLiveInvocationID(session, request)+step),
 		app.token, app.connection.ConnectionID, canvas.target, draftID, built)
 	var domain *agentconnectedapps.Error
@@ -411,7 +433,7 @@ func (s *Service) storeVoiceLiveCanvasDraft(ctx context.Context, session voiceli
 		fields["status"], fields["external_id"], fields["link"] = "draft", draft.DraftID, "https://mail.google.com/mail/#drafts"
 		s.recordVoiceLiveCanvasHeader(ctx, session, request, app.principal, canvas, fields, "draft")
 	}
-	saved := savedCanvasDraft{draftID: draft.DraftID, digest: canvas.draftDigest(), attachments: built.Attachments}
+	saved := savedCanvasDraft{draftID: draft.DraftID, attachments: built.Attachments}
 	s.savedCanvasDrafts.Store(key, saved)
 	return saved, "", nil
 }
@@ -460,6 +482,9 @@ func (s *Service) syncVoiceLiveCanvasDraft(session voicelive.Session, request te
 // Skill does after delivering. The email already went where it went, so a
 // canvas the user changed meanwhile only keeps its old lines.
 func (s *Service) recordVoiceLiveCanvasHeader(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, principal agentcredential.Principal, canvas voiceLiveCanvasState, fields map[string]string, step string) {
+	if s.documents == nil {
+		return
+	}
 	if voicelive.EmailCanvasHeader(canvas.target, fields) == voicelive.EmailCanvasHeader(canvas.target, canvas.fields) {
 		return
 	}

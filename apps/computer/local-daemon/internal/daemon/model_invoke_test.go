@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -352,6 +356,7 @@ func (w *workspaceModelInvoker) Invoke(_ context.Context, request provider.Model
 func TestModelInvokeDegradesAReplyLargerThanAFrame(t *testing.T) {
 	invoker := &oversizedModelInvoker{}
 	d, stream := modelInvokeFixture(t, invoker)
+	d.modelInvokeUsageDetails.Store(true)
 	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-big", map[string]any{"mode": "text", "output_schema": nil})); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +364,15 @@ func TestModelInvokeDegradesAReplyLargerThanAFrame(t *testing.T) {
 	if payload["outcome"] != "failed" || payload["text"] != nil || payload["workspace_files"] != nil ||
 		!strings.Contains(fmt.Sprint(payload["reason"]), "frame limit") {
 		t.Fatalf("payload outcome = %v reason = %v", payload["outcome"], payload["reason"])
+	}
+	if payload["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("model lost on oversized fallback: %v", payload["model"])
+	}
+	usage, ok := payload["usage"].(map[string]any)
+	if !ok || usage["input_tokens"] != float64(500) || usage["cached_input_tokens"] != float64(300) ||
+		usage["cache_write_input_tokens"] != float64(50) || usage["output_tokens"] != float64(40) ||
+		usage["input_includes_cached"] != true {
+		t.Fatalf("usage lost on oversized fallback: %v", payload["usage"])
 	}
 	for _, event := range stream.snapshotEvents() {
 		if len(event.Payload) > transport.MaxFrameBytes {
@@ -375,7 +389,19 @@ func (oversizedModelInvoker) Invoke(context.Context, provider.ModelInvokeRequest
 	// Control characters escape to six bytes each in JSON.
 	text := strings.Repeat("\x01", provider.ModelInvokeMaxTextBytes)
 	files := []provider.ModelInvokeFile{{Path: "pages/a.json", Content: make([]byte, provider.ModelInvokeMaxWorkspaceBytes)}}
-	return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCompleted, Text: text, WorkspaceFiles: files}
+	return provider.ModelInvokeResult{
+		Outcome: provider.ModelInvokeCompleted,
+		Model:   "claude-sonnet-4-6",
+		Usage: &provider.ModelInvokeUsage{
+			InputTokens:           500,
+			CachedInputTokens:     300,
+			CacheWriteInputTokens: 50,
+			OutputTokens:          40,
+			ReasoningTokens:       10,
+		},
+		Text:           text,
+		WorkspaceFiles: files,
+	}
 }
 
 // stoppedModelInvoker answers every call as a session call that stopped early.
@@ -505,89 +531,47 @@ func TestModelInvokeLogsNoReasonForACompletedCall(t *testing.T) {
 	}
 }
 
-func TestModelInvokeNormalizesUnsupportedEffortForTargetModel(t *testing.T) {
+func TestModelInvokePassesEffortThroughForProviderClamping(t *testing.T) {
 	tests := []struct {
 		name        string
 		runtimeType string
 		models      []provider.RuntimeModel
 		requested   string
-		want        string
 	}{
 		{
-			name:        "codex model clamps medium to declared high default",
+			name:        "codex passes requested effort through for provider clamping",
 			runtimeType: "codex",
 			models: []provider.RuntimeModel{{
-				ID:                     "custom-model",
-				Label:                  "Custom Model",
-				AllowedReasoningEffort: []string{"low", "high"},
-				DefaultReasoningEffort: "high",
+				ID:                     "gpt-5.1-codex",
+				Label:                  "GPT-5.1 Codex",
+				AllowedReasoningEffort: []string{"low", "medium", "high"},
+				DefaultReasoningEffort: "medium",
 				IsDefault:              true,
 			}},
-			requested: "medium",
-			want:      "high",
+			requested: "none",
 		},
 		{
-			name:        "codex model clamps medium to declared low default on tie",
-			runtimeType: "codex",
+			name:        "claude passes requested effort through for provider clamping",
+			runtimeType: "claude",
 			models: []provider.RuntimeModel{{
-				ID:                     "custom-model",
-				Label:                  "Custom Model",
+				ID:                     "claude-sonnet",
+				Label:                  "Claude Sonnet",
+				AllowedReasoningEffort: []string{"low", "medium", "high"},
+				IsDefault:              true,
+			}},
+			requested: "none",
+		},
+		{
+			name:        "antigravity passes requested effort through for live ACP clamping",
+			runtimeType: "antigravity",
+			models: []provider.RuntimeModel{{
+				ID:                     "gemini-pro",
+				Label:                  "Gemini Pro",
 				AllowedReasoningEffort: []string{"low", "high"},
 				DefaultReasoningEffort: "low",
 				IsDefault:              true,
 			}},
-			requested: "medium",
-			want:      "low",
-		},
-		{
-			name:        "codex model filters malformed effort tokens from allowed list",
-			runtimeType: "codex",
-			models: []provider.RuntimeModel{{
-				ID:                     "custom-model",
-				Label:                  "Custom Model",
-				AllowedReasoningEffort: []string{"low", "-invalid", "bad effort"},
-				IsDefault:              true,
-			}},
-			requested: "high",
-			want:      "low",
-		},
-		{
-			name:        "codex model preserves dynamically advertised ultra effort",
-			runtimeType: "codex",
-			models: []provider.RuntimeModel{{
-				ID:                     "custom-model",
-				Label:                  "Custom Model",
-				AllowedReasoningEffort: []string{"ultra"},
-				DefaultReasoningEffort: "ultra",
-				IsDefault:              true,
-			}},
-			requested: "high",
-			want:      "ultra",
-		},
-		{
-			name:        "claude model preserves dynamically advertised custom effort token",
-			runtimeType: "claude",
-			models: []provider.RuntimeModel{{
-				ID:                     "claude-custom",
-				Label:                  "Claude Custom",
-				AllowedReasoningEffort: []string{"custom_2"},
-				DefaultReasoningEffort: "custom_2",
-				IsDefault:              true,
-			}},
-			requested: "medium",
-			want:      "custom_2",
-		},
-		{
-			name:        "claude none-only model normalizes to none",
-			runtimeType: "claude",
-			models: []provider.RuntimeModel{{
-				ID:                     "claude-none",
-				Label:                  "Claude None",
-				AllowedReasoningEffort: []string{"none"},
-				IsDefault:              true,
-			}},
-			requested: "medium",
-			want:      "none",
+			requested: "none",
 		},
 		{
 			name:        "pi passes requested effort through for live get_state clamping",
@@ -600,7 +584,6 @@ func TestModelInvokeNormalizesUnsupportedEffortForTargetModel(t *testing.T) {
 				IsDefault:              true,
 			}},
 			requested: "medium",
-			want:      "medium",
 		},
 	}
 
@@ -633,8 +616,8 @@ func TestModelInvokeNormalizesUnsupportedEffortForTargetModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := <-invoker.started
-			if request.ReasoningEffort != tc.want {
-				t.Fatalf("normalized ReasoningEffort = %q; want %q", request.ReasoningEffort, tc.want)
+			if request.ReasoningEffort != tc.requested {
+				t.Fatalf("forwarded ReasoningEffort = %q; want %q", request.ReasoningEffort, tc.requested)
 			}
 			close(invoker.release)
 			if payload := waitForModelInvoked(t, stream, "invoke-effort"); payload["outcome"] != "completed" {
@@ -770,39 +753,140 @@ func TestModelInvokeLoadsNamedPiLocalModelOnDemand(t *testing.T) {
 	if invoker.calls() != 1 {
 		t.Fatalf("invoker calls = %d, want 1", invoker.calls())
 	}
-}
 
-// Effort normalization clamps against the requested model's advertised levels
-// rather than the Runtime's default model.
-func TestModelInvokeNormalizesEffortForRequestedModel(t *testing.T) {
-	invoker := newFakeModelInvoker()
-	d, stream := modelInvokeFixture(t, invoker)
-	d.runtimeDiagnostics = mustJSON([]provider.RuntimeDiagnostic{{
-		Type: "codex", Status: "ready",
-		Models: []provider.RuntimeModel{
-			{ID: "gpt-default", IsDefault: true, AllowedReasoningEffort: []string{"low", "medium"}, DefaultReasoningEffort: "low"},
-			{ID: "gpt-high-only", AllowedReasoningEffort: []string{"high"}, DefaultReasoningEffort: "high"},
-		},
-	}})
-	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-effort", map[string]any{
-		"model":            "gpt-high-only",
-		"reasoning_effort": "low",
-	})); err != nil {
+	// When the library manages a direct-Pi profile directory, model_invoke injects
+	// PI_CODING_AGENT_DIR and normalizes legacy localmodels-library/ selectors.
+	managedPiDir := t.TempDir()
+	library.ensureErr = nil
+	library.managedPiDir = managedPiDir
+	managedCmd := modelInvokeCommand("invoke-pi-managed-dir", map[string]any{"model": localRunModel})
+	managedCmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, managedCmd); err != nil {
 		t.Fatal(err)
 	}
 	<-invoker.started
-	close(invoker.release)
-	if payload := waitForModelInvoked(t, stream, "invoke-effort"); payload["outcome"] != "completed" {
-		t.Fatalf("payload = %v", payload)
+	if payload := waitForModelInvoked(t, stream, "invoke-pi-managed-dir"); payload["outcome"] != "completed" {
+		t.Fatalf("managed invoke payload = %v", payload)
 	}
-	if got := invoker.lastRequest(); got.Model != "gpt-high-only" || got.ReasoningEffort != "high" {
-		t.Fatalf("request = %+v; want model gpt-high-only and effort high", got)
+	req := invoker.lastRequest()
+	if got := req.Environment["PI_CODING_AGENT_DIR"]; got != managedPiDir {
+		t.Fatalf("model_invoke PI_CODING_AGENT_DIR = %q, want %q", got, managedPiDir)
+	}
+	if want := "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"; req.Model != want {
+		t.Fatalf("model_invoke normalized model = %q, want %q", req.Model, want)
 	}
 }
 
-func TestModelInvokeAntigravityEffortValidationAndClamping(t *testing.T) {
+// Codex model invocations resolve the effective model (including config.toml)
+// inside provider.ModelInvoker before clamping reasoning effort, so an omitted
+// request model with a catalog default lacking "none" still preserves "none"
+// when config.toml selects a supporting model.
+func TestModelInvokeCodexResolvesConfigModelBeforeClampingEffort(t *testing.T) {
+	codexHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"gpt-5.4\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexModels := []provider.RuntimeModel{
+		{
+			ID:                     "gpt-5.1-codex",
+			Label:                  "GPT-5.1 Codex",
+			AllowedReasoningEffort: []string{"low", "medium", "high"},
+			DefaultReasoningEffort: "medium",
+			IsDefault:              true,
+		},
+		{
+			ID:                     "gpt-5.4",
+			Label:                  "GPT-5.4",
+			AllowedReasoningEffort: []string{"none", "low", "medium", "high"},
+			DefaultReasoningEffort: "medium",
+		},
+	}
+
+	var mu sync.Mutex
+	var observedArgs []string
+	invoker := provider.ModelInvoker{
+		TempBase: filepath.Join(t.TempDir(), "invoke-tmp"),
+		Lookup: func(_ context.Context, runtimeType string) (provider.ModelInvokeRuntime, bool, error) {
+			return provider.ModelInvokeRuntime{
+				ExecutablePath: "/fixture/codex",
+				Version:        "0.166.0",
+				DefaultModel:   "gpt-5.1-codex",
+				Models:         codexModels,
+				Environment:    map[string]string{"HOME": t.TempDir(), "CODEX_HOME": codexHome, "PATH": "/usr/bin"},
+			}, runtimeType == "codex", nil
+		},
+		Run: func(_ context.Context, command *exec.Cmd) error {
+			mu.Lock()
+			observedArgs = append([]string(nil), command.Args...)
+			mu.Unlock()
+			outIdx := slices.Index(command.Args, "-o")
+			if outIdx < 0 || outIdx+1 >= len(command.Args) {
+				return fmt.Errorf("missing -o output path in args %q", command.Args)
+			}
+			return os.WriteFile(command.Args[outIdx+1], []byte(`{"answer":"ok"}`), 0o600)
+		},
+	}
+
+	stream := &fakeStream{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID:         "computer-1",
+		ControlPlane:       fakeControlPlane{stream: stream},
+		IdentityStore:      fakeStore{},
+		OperationResolver:  prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelInvoker:       invoker,
+		Runtimes:           []string{"codex"},
+		RuntimeDiagnostics: mustJSON([]provider.RuntimeDiagnostic{{Type: "codex", Status: "ready", Models: codexModels}}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-codex-config-none", map[string]any{
+		"reasoning_effort": "none",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	payload := waitForModelInvoked(t, stream, "invoke-codex-config-none")
+	if payload["outcome"] != "completed" || payload["model"] != "gpt-5.4" {
+		t.Fatalf("config.toml invoke payload = %v; want completed gpt-5.4", payload)
+	}
+	mu.Lock()
+	args := slices.Clone(observedArgs)
+	mu.Unlock()
+	if !slices.Contains(args, `model_reasoning_effort="none"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"none\" for config.toml model", args)
+	}
+
+	// Clearing config.toml falls back to catalog default ("gpt-5.1-codex") and clamps "none" to "low".
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-codex-default-clamp", map[string]any{
+		"reasoning_effort": "none",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	clampedPayload := waitForModelInvoked(t, stream, "invoke-codex-default-clamp")
+	if clampedPayload["outcome"] != "completed" || clampedPayload["model"] != "gpt-5.1-codex" {
+		t.Fatalf("default invoke payload = %v; want completed gpt-5.1-codex", clampedPayload)
+	}
+	mu.Lock()
+	clampedArgs := slices.Clone(observedArgs)
+	mu.Unlock()
+	if !slices.Contains(clampedArgs, `model_reasoning_effort="low"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"low\" for default model", clampedArgs)
+	}
+}
+
+func TestModelInvokeAntigravityEffortValidationPassesThrough(t *testing.T) {
 	invoker := newFakeModelInvoker()
 	d, stream := modelInvokeFixture(t, invoker)
+	// Stale diagnostics lacking "none" and "low" must not pre-clamp Antigravity before live ACP clamping runs.
 	d.runtimeDiagnostics = mustJSON([]provider.RuntimeDiagnostic{{
 		Type: "antigravity", Status: "ready",
 		Models: []provider.RuntimeModel{
@@ -811,18 +895,18 @@ func TestModelInvokeAntigravityEffortValidationAndClamping(t *testing.T) {
 		},
 	}})
 
-	cmd := modelInvokeCommand("invoke-agy-clamp", map[string]any{"reasoning_effort": "low"})
+	cmd := modelInvokeCommand("invoke-agy-none", map[string]any{"reasoning_effort": "none"})
 	cmd.RuntimeType = "antigravity"
 	if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
 		t.Fatal(err)
 	}
 	<-invoker.started
 	close(invoker.release)
-	if payload := waitForModelInvoked(t, stream, "invoke-agy-clamp"); payload["outcome"] != "completed" {
+	if payload := waitForModelInvoked(t, stream, "invoke-agy-none"); payload["outcome"] != "completed" {
 		t.Fatalf("payload = %v", payload)
 	}
-	if got := invoker.lastRequest().ReasoningEffort; got != "high" {
-		t.Fatalf("clamped antigravity effort = %q, want high", got)
+	if got := invoker.lastRequest().ReasoningEffort; got != "none" {
+		t.Fatalf("forwarded antigravity effort = %q, want none", got)
 	}
 
 	xhighCmd := modelInvokeCommand("invoke-agy-xhigh-model", map[string]any{"model": "gemini-xhigh", "reasoning_effort": "high"})
@@ -834,8 +918,8 @@ func TestModelInvokeAntigravityEffortValidationAndClamping(t *testing.T) {
 	if payload := waitForModelInvoked(t, stream, "invoke-agy-xhigh-model"); payload["outcome"] != "completed" {
 		t.Fatalf("payload = %v", payload)
 	}
-	if got := invoker.lastRequest().ReasoningEffort; got != "xhigh" {
-		t.Fatalf("clamped antigravity xhigh effort = %q, want xhigh", got)
+	if got := invoker.lastRequest().ReasoningEffort; got != "high" {
+		t.Fatalf("forwarded antigravity xhigh effort = %q, want high", got)
 	}
 
 	invalid := modelInvokeCommand("invoke-agy-bad-effort", map[string]any{"reasoning_effort": "minimal"})
@@ -916,5 +1000,53 @@ func TestModelInvokeWakeLocalModelFalseSkipsStandbyWithoutWaking(t *testing.T) {
 	}
 	if len(library.ensured) != 0 {
 		t.Fatalf("wake_local_model=false called EnsureLoaded: %v", library.ensured)
+	}
+}
+
+func TestSendModelInvokedUsageOutcomesAndFeatureGate(t *testing.T) {
+	d, stream := modelInvokeFixture(t, newFakeModelInvoker())
+	command := modelInvokeCommand("invoke-usage", nil)
+	res := provider.ModelInvokeResult{
+		Outcome:        provider.ModelInvokeFailed,
+		Model:          "claude-sonnet-4-6",
+		RuntimeVersion: "2.1.309",
+		Reason:         "prompt exceeded limit",
+		Usage: &provider.ModelInvokeUsage{
+			InputTokens:           350,
+			CachedInputTokens:     200,
+			CacheWriteInputTokens: 50,
+			OutputTokens:          20,
+			ReasoningTokens:       8,
+		},
+	}
+
+	d.modelInvokeUsageDetails.Store(false)
+	if err := d.sendModelInvoked(context.Background(), stream, command, "invoke-usage-legacy", res, 12*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	legacy := waitForModelInvoked(t, stream, "invoke-usage-legacy")
+	legacyUsage, ok := legacy["usage"].(map[string]any)
+	if !ok || legacyUsage["input_tokens"] != float64(350) || legacyUsage["cached_input_tokens"] != float64(200) || legacyUsage["output_tokens"] != float64(20) {
+		t.Fatalf("legacy failed usage = %v", legacy["usage"])
+	}
+	if _, exists := legacyUsage["cache_write_input_tokens"]; exists {
+		t.Fatalf("cache_write_input_tokens sent without feature gate: %v", legacyUsage)
+	}
+	if _, exists := legacyUsage["reasoning_tokens"]; exists {
+		t.Fatalf("reasoning_tokens sent without feature gate: %v", legacyUsage)
+	}
+	if _, exists := legacyUsage["input_includes_cached"]; exists {
+		t.Fatalf("input_includes_cached sent without feature gate: %v", legacyUsage)
+	}
+
+	d.modelInvokeUsageDetails.Store(true)
+	if err := d.sendModelInvoked(context.Background(), stream, command, "invoke-usage-detailed", res, 12*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	detailed := waitForModelInvoked(t, stream, "invoke-usage-detailed")
+	detailedUsage, ok := detailed["usage"].(map[string]any)
+	if !ok || detailedUsage["cache_write_input_tokens"] != float64(50) || detailedUsage["reasoning_tokens"] != float64(8) ||
+		detailedUsage["input_includes_cached"] != true {
+		t.Fatalf("detailed failed usage = %v", detailed["usage"])
 	}
 }

@@ -24,6 +24,12 @@ export const DEFAULT_VOICE_SETTINGS: TeamHubVoiceSettings = {
   language: "auto",
   silence_timeout_seconds: 0,
   speech_provider: "auto",
+  tts_auto_read_reply: false,
+  tts_coexist_policy: "yield_to_llm",
+  tts_engine: "local",
+  tts_show_read_button: true,
+  tts_speed: 1,
+  tts_volume: 100,
   use_gpu: true,
 };
 
@@ -86,17 +92,21 @@ export function resolveSpeechComputer({
   return computers[0];
 }
 
-export function voiceSettingsQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "voice-settings"] as const;
-}
+import {
+  localSpeechQueryKey,
+  localTtsQueryKey,
+  tenantLocalSpeechQueryKey,
+  tenantLocalTtsQueryKey,
+  voiceSettingsQueryKey,
+} from "./voice-settings-query-keys";
 
-export function tenantLocalSpeechQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "local-speech"] as const;
-}
-
-export function localSpeechQueryKey(tenantId: string, computerId: string) {
-  return [...tenantLocalSpeechQueryKey(tenantId), computerId] as const;
-}
+export {
+  localSpeechQueryKey,
+  localTtsQueryKey,
+  tenantLocalSpeechQueryKey,
+  tenantLocalTtsQueryKey,
+  voiceSettingsQueryKey,
+};
 
 export function localSpeechActionMutationKey(
   tenantId: string,

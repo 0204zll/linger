@@ -122,6 +122,11 @@ func (t *claudeTurn) park() bool {
 	}
 	p.turn = nil
 	p.sessionID = t.observedSession
+	if !t.compaction || p.lastModel == "" {
+		if model := claudeTurnPrimaryModel(t.spec.Model, t.terminal, t.lastUsage, t.usage, p.shape); model != "" {
+			p.lastModel = model
+		}
+	}
 	t.endLocked()
 	p.mu.Unlock()
 	p.front.Unbind()

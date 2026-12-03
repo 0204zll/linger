@@ -16,7 +16,11 @@ import type {
   ContextViewSkill,
   ContextViewSnapshot,
 } from "../runner-gateway/context-view-content.js";
-import type { LocalAgentRunnerManagement } from "../runner-gateway/local-computer-management.js";
+import {
+  LocalComputerOfflineError,
+  LocalRuntimeAdmissionUnavailableError,
+  type LocalAgentRunnerManagement,
+} from "../runner-gateway/local-computer-management.js";
 import type {
   LocalMcpRelayRegistrar,
   LocalMcpRelayServer,
@@ -40,7 +44,10 @@ import type {
   ContextRuntimeSkillDescriptor,
 } from "./activation.js";
 import type { RuntimeViewPlan } from "./workspace.js";
-import { instructionTierForContextWindow } from "../prompt/instruction-tier.js";
+import {
+  instructionTierForContextWindow,
+  type InstructionTier,
+} from "../prompt/instruction-tier.js";
 
 type CliRunContextScope = CliRunContext["scope"];
 
@@ -188,6 +195,7 @@ export interface LocalContextRuntimeGateway
   readonly inspectDetachedLocalHistory?: RunnerContextDebugInspector["inspectDetachedLocalHistory"];
   readonly inspectLocalContext?: RunnerContextDebugInspector["inspectLocalContext"];
   readonly ensureAgentCliCredential?: RunnerAgentCliCredentialController["ensureAgentCliCredential"];
+  readonly ensureLocalModelLoaded?: RunnerGateway["ensureLocalModelLoaded"];
 }
 
 interface CleanupStep {
@@ -216,20 +224,60 @@ export function createLocalContextRuntimeBackend(
         request.signal,
       );
       request.signal.throwIfAborted();
-      const model = options.gateway.requireLocalPlacement(
-        request.runtime.placement,
+      const instructionTier = await resolveLocalBackendInstructionTier({
+        gateway: options.gateway,
+        runtime: request.runtime,
         modelId,
-        request.runtime.reasoningEffort,
-      );
-      const instructionTier = instructionTierForContextWindow(
-        model.contextWindow,
-      );
+        signal: request.signal,
+        wakeLocalModel: Boolean(request.wakeLocalModel),
+        ...(request.onLoadingLocalModel
+          ? { onLoadingLocalModel: request.onLoadingLocalModel }
+          : {}),
+      });
       return {
         instructionTier,
       };
     },
     activate: (request) => activateLocalContextRuntime(options, request),
   };
+}
+
+async function resolveLocalBackendInstructionTier(options: {
+  readonly gateway: LocalContextRuntimeGateway;
+  readonly runtime: LocalRuntimeSettings;
+  readonly modelId: string;
+  readonly signal: AbortSignal;
+  readonly wakeLocalModel: boolean;
+  readonly onLoadingLocalModel?: () => void;
+}): Promise<InstructionTier> {
+  let model = options.gateway.requireLocalPlacement(
+    options.runtime.placement,
+    options.modelId,
+    options.runtime.reasoningEffort,
+  );
+  if (
+    options.wakeLocalModel &&
+    options.runtime.placement.runtimeType === "pi" &&
+    options.gateway.ensureLocalModelLoaded
+  ) {
+    const loaded = await options.gateway.ensureLocalModelLoaded({
+      computerId: options.runtime.placement.computerId,
+      piModel: model.runtimeModel ?? model.id,
+      signal: options.signal,
+      ...(options.onLoadingLocalModel
+        ? { onLoading: options.onLoadingLocalModel }
+        : {}),
+    });
+    if (loaded) {
+      options.signal.throwIfAborted();
+      model = options.gateway.requireLocalPlacement(
+        options.runtime.placement,
+        options.modelId,
+        options.runtime.reasoningEffort,
+      );
+    }
+  }
+  return instructionTierForContextWindow(model.contextWindow);
 }
 
 async function activateLocalContextRuntime(
@@ -619,6 +667,33 @@ async function activateLocalContextRuntime(
       ...(cliRuntimeConfiguration
         ? { prepareRunInput: cliRuntimeConfiguration.prepareRunInput }
         : {}),
+      async resolveInstructionTier(
+        nextSignal: AbortSignal,
+        tierOptions?: { readonly onLoadingLocalModel?: () => void },
+      ): Promise<InstructionTier | undefined> {
+        nextSignal.throwIfAborted();
+        try {
+          return await resolveLocalBackendInstructionTier({
+            gateway: options.gateway,
+            runtime: request.runtime,
+            modelId,
+            signal: nextSignal,
+            wakeLocalModel: true,
+            ...(tierOptions?.onLoadingLocalModel
+              ? { onLoadingLocalModel: tierOptions.onLoadingLocalModel }
+              : {}),
+          });
+        } catch (error) {
+          if (
+            !nextSignal.aborted &&
+            (error instanceof LocalComputerOfflineError ||
+              error instanceof LocalRuntimeAdmissionUnavailableError)
+          ) {
+            return undefined;
+          }
+          throw error;
+        }
+      },
       synchronize: (viewPlan: RuntimeViewPlan, signal?: AbortSignal) =>
         synchronizeContextView(viewPlan, signal),
       deactivate(): Promise<void> {

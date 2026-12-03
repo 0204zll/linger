@@ -7,7 +7,10 @@ import { VoiceRequestScope } from "@/features/teamhub/voice-request-scope";
 import { translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { recordingMessages as m } from "./recording.messages";
-import { transcriptRecoveryPercent } from "./voice-control-context";
+import {
+  transcriptRecoveryPercent,
+  useOptionalVoiceControl,
+} from "./voice-control-context";
 
 export function VoiceRecoveryPanel({
   capture,
@@ -16,6 +19,7 @@ export function VoiceRecoveryPanel({
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const voice = useOptionalVoiceControl();
   const [download, setDownload] = useState<string>();
   const [error, setError] = useState<{ captureId: string; message: string }>();
   const [pendingCaptureId, setPendingCaptureId] = useState<string>();
@@ -111,6 +115,10 @@ export function VoiceRecoveryPanel({
                     ),
                   ),
                 )
+                .then((updated) => {
+                  if (activeRetryRef.current === request)
+                    voice?.applyCapture?.(updated);
+                })
                 .catch(() => {
                   if (activeRetryRef.current === request)
                     setError({

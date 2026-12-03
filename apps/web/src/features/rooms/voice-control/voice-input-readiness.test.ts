@@ -1,6 +1,10 @@
 import { fetchDouble } from "@/features/teamhub/teamhub-client-test-support";
 import { describe, expect, it, vi } from "vitest";
 import { waitForVoiceInputReady } from "./voice-input-readiness";
+import {
+  VoiceAsrFailureError,
+  type VoiceAsrFailure,
+} from "./voice-asr-failure";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
 import {
@@ -131,6 +135,285 @@ describe("voice input readiness", () => {
       ).rejects.toThrow("did not become ready");
       await vi.advanceTimersByTimeAsync(400);
       await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails fast immediately when the LiveKit agent reports a terminal ASR failure", async () => {
+    vi.useFakeTimers();
+    try {
+      let notify!: (failure: VoiceAsrFailure | undefined) => void;
+      let readAborted = false;
+      const read = vi.fn(
+        (signal: AbortSignal) =>
+          new Promise<{ input_ready_generation: number }>(
+            (_resolve, reject) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  readAborted = true;
+                  reject(new DOMException("Aborted", "AbortError"));
+                },
+                { once: true },
+              );
+            },
+          ),
+      );
+      const pending = waitForVoiceInputReady(read, 2, () => true, 30_000, {
+        subscribeAsrFailure: (listener) => {
+          notify = listener;
+          return () => undefined;
+        },
+      }).catch((error: unknown) => error);
+      notify({ code: "asr_balance_exhausted", terminal: true });
+      const error = await pending;
+      expect(error).toBeInstanceOf(VoiceAsrFailureError);
+      expect((error as VoiceAsrFailureError).code).toBe(
+        "asr_balance_exhausted",
+      );
+      expect((error as VoiceAsrFailureError).message).toMatch(/Soniox balance/);
+      expect(readAborted).toBe(true);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails fast when TeamHub reports a terminal runtime ASR failure on the session", async () => {
+    const onAsrFailure = vi.fn();
+    const read = vi.fn(async () => ({
+      input_ready_generation: 0,
+      runtime_failure_code: "asr_auth_rejected",
+      runtime_failure_terminal: true,
+    }));
+    const error = await waitForVoiceInputReady(read, 2, () => true, 30_000, {
+      onAsrFailure,
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(VoiceAsrFailureError);
+    expect((error as VoiceAsrFailureError).code).toBe("asr_auth_rejected");
+    expect((error as VoiceAsrFailureError).message).toMatch(/API key/);
+    expect(onAsrFailure).toHaveBeenCalledWith({
+      code: "asr_auth_rejected",
+      terminal: true,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces a non-terminal network failure and clears it if readiness recovers", async () => {
+    vi.useFakeTimers();
+    try {
+      const onAsrFailure = vi.fn();
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({
+          input_ready_generation: 0,
+          runtime_failure_code: "network_timeout",
+          runtime_failure_terminal: false,
+        })
+        .mockResolvedValue({ input_ready_generation: 2 });
+      const pending = waitForVoiceInputReady(read, 2, () => true, 5_000, {
+        onAsrFailure,
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).resolves.toBeUndefined();
+      expect(onAsrFailure).toHaveBeenNthCalledWith(1, {
+        code: "network_timeout",
+        terminal: false,
+      });
+      expect(onAsrFailure).toHaveBeenNthCalledWith(2, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("distinguishes an unresolved ASR network failure from a worker-not-joined timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async () => ({
+        input_ready_generation: 0,
+        runtime_failure_code: "network_timeout",
+        runtime_failure_terminal: false,
+      }));
+      const pending = waitForVoiceInputReady(read, 2, () => true, 400).catch(
+        (cause: unknown) => cause,
+      );
+      await vi.advanceTimersByTimeAsync(400);
+      const error = await pending;
+      expect(error).toBeInstanceOf(VoiceAsrFailureError);
+      expect((error as VoiceAsrFailureError).code).toBe("network_timeout");
+      expect((error as VoiceAsrFailureError).message).toMatch(
+        /Cannot reach the speech service/,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers when an open reused or reconnecting session carries a stale last_failure_code", async () => {
+    vi.useFakeTimers();
+    try {
+      const onAsrFailure = vi.fn();
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "reconnecting" as const,
+          input_ready_generation: 0,
+          last_failure_code: "provider_unavailable",
+        })
+        .mockResolvedValueOnce({
+          status: "reconnecting" as const,
+          input_ready_generation: 0,
+          last_failure_code: "runtime_dispatch_unavailable",
+        })
+        .mockResolvedValue({
+          status: "connected" as const,
+          input_ready_generation: 2,
+        });
+      const pending = waitForVoiceInputReady(read, 2, () => true, 5_000, {
+        onAsrFailure,
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(pending).resolves.toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(onAsrFailure).toHaveBeenNthCalledWith(1, {
+        code: "provider_unavailable",
+        terminal: false,
+      });
+      expect(onAsrFailure).toHaveBeenNthCalledWith(2, {
+        code: "runtime_dispatch_unavailable",
+        terminal: false,
+      });
+      expect(onAsrFailure).toHaveBeenNthCalledWith(3, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces unresolved runtime_dispatch_unavailable on timeout while tolerating publisher_absent and failing fast on closing sessions", async () => {
+    vi.useFakeTimers();
+    try {
+      const readTimeout = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "reconnecting" as const,
+          input_ready_generation: 0,
+          last_failure_code: "publisher_absent",
+        })
+        .mockResolvedValue({
+          status: "reconnecting" as const,
+          input_ready_generation: 0,
+          last_failure_code: "runtime_dispatch_unavailable",
+        });
+      const pending = waitForVoiceInputReady(
+        readTimeout,
+        2,
+        () => true,
+        400,
+      ).catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(400);
+      const timeoutError = await pending;
+      expect(timeoutError).toBeInstanceOf(VoiceAsrFailureError);
+      expect((timeoutError as VoiceAsrFailureError).code).toBe(
+        "runtime_dispatch_unavailable",
+      );
+      expect((timeoutError as VoiceAsrFailureError).terminal).toBe(false);
+
+      for (const status of ["closing", "closed"] as const) {
+        const onAsrFailure = vi.fn();
+        const readClosed = vi.fn(async () => ({
+          status,
+          input_ready_generation: 0,
+          last_failure_code: "membership_revoked",
+        }));
+        const closedError = await waitForVoiceInputReady(
+          readClosed,
+          2,
+          () => true,
+          5_000,
+          { onAsrFailure },
+        ).catch((cause: unknown) => cause);
+        expect(closedError).toBeInstanceOf(Error);
+        expect(closedError).not.toBeInstanceOf(VoiceAsrFailureError);
+        expect((closedError as Error).message).toContain("membership_revoked");
+        expect(onAsrFailure).not.toHaveBeenCalled();
+        expect(readClosed).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("honors explicit terminal: false on recoverable local_asr_model_* retries while still aborting when terminal is true or absent", async () => {
+    vi.useFakeTimers();
+    try {
+      let notify!: (failure: VoiceAsrFailure | undefined) => void;
+      const onAsrFailure = vi.fn();
+      const readRecoverable = vi
+        .fn()
+        .mockResolvedValueOnce({
+          input_ready_generation: 0,
+          runtime_failure_code: "local_asr_model_sidecar_http_500",
+          runtime_failure_terminal: false,
+        })
+        .mockResolvedValue({
+          input_ready_generation: 2,
+        });
+      const pending = waitForVoiceInputReady(
+        readRecoverable,
+        2,
+        () => true,
+        5_000,
+        {
+          getAsrFailure: () => ({
+            code: "local_asr_model_sidecar_http_500",
+            terminal: false,
+          }),
+          subscribeAsrFailure: (listener) => {
+            notify = listener;
+            return () => undefined;
+          },
+          onAsrFailure,
+        },
+      );
+      notify({
+        code: "local_asr_model_sidecar_http_500",
+        terminal: false,
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).resolves.toBeUndefined();
+      expect(onAsrFailure).toHaveBeenNthCalledWith(1, {
+        code: "local_asr_model_sidecar_http_500",
+        terminal: false,
+      });
+      expect(onAsrFailure).toHaveBeenNthCalledWith(2, undefined);
+
+      // Explicit terminal: true aborts immediately.
+      const explicitTerminal = await waitForVoiceInputReady(
+        async () => ({
+          input_ready_generation: 0,
+          runtime_failure_code: "local_asr_model_sidecar_http_500",
+          runtime_failure_terminal: true,
+        }),
+        2,
+        () => true,
+        5_000,
+      ).catch((cause: unknown) => cause);
+      expect(explicitTerminal).toBeInstanceOf(VoiceAsrFailureError);
+      expect((explicitTerminal as VoiceAsrFailureError).terminal).toBe(true);
+
+      // Absent runtime_failure_terminal falls back to isTerminalVoiceAsrFailureCode.
+      const absentTerminal = await waitForVoiceInputReady(
+        async () => ({
+          input_ready_generation: 0,
+          runtime_failure_code: "local_asr_model_sidecar_http_500",
+        }),
+        2,
+        () => true,
+        5_000,
+      ).catch((cause: unknown) => cause);
+      expect(absentTerminal).toBeInstanceOf(VoiceAsrFailureError);
+      expect((absentTerminal as VoiceAsrFailureError).terminal).toBe(true);
     } finally {
       vi.useRealTimers();
     }

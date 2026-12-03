@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
@@ -157,7 +158,7 @@ func (d *Daemon) executeSessionCompact(ctx context.Context, runtimeType, instruc
 	var prepare func(ctx context.Context, modelID string) error
 	if runtimeType == "pi" {
 		prepare = func(prepareCtx context.Context, modelID string) error {
-			_, err := d.ensureModelGateway(prepareCtx, "pi", false)
+			_, err := d.ensureModelGateway(prepareCtx, "pi", modelID, false)
 			if err == nil && modelID != "" {
 				if releaseLocalModel != nil {
 					releaseLocalModel()
@@ -238,6 +239,17 @@ func (d *Daemon) sendSessionCompacted(ctx context.Context, stream transport.Stre
 	if result.PreTokens != nil && *result.PreTokens >= 0 {
 		preTokens := uint64(*result.PreTokens)
 		payload.PreTokens = &preTokens
+	}
+	if d.sessionCompactUsage.Load() {
+		if model := strings.TrimSpace(result.Model); model != "" && reportedModelPattern.MatchString(model) {
+			payload.Model = model
+		}
+		if result.Usage != nil {
+			payload.Usage = wireRunTokenCounts(*result.Usage)
+		}
+		if entries := wireSessionCompactedUsageEntries(result.UsageByModel); len(entries) > 0 {
+			payload.UsageEntries = entries
+		}
 	}
 	slog.Info("runner.session.compact", "phase", result.Outcome, "compact_id", compactID,
 		"execution_context_key", command.ExecutionContextKey, "duration_ms", duration.Milliseconds())

@@ -1,10 +1,12 @@
-import { fileURLToPath } from "node:url";
-
 import {
   WorkerDocumentNormalizer,
   type DocumentNormalizer,
 } from "./document-normalizer/document-normalizer.js";
-import { createJsonLogger, type JsonLogger } from "@linger/service-kit/node";
+import {
+  createJsonLogger,
+  isDirectEntrypoint,
+  type JsonLogger,
+} from "@linger/service-kit/node";
 
 import type { Flashback } from "./flashback.js";
 import type { ModelCall } from "./runtime-model-call.js";
@@ -345,6 +347,6 @@ export async function main(overrides: MainOverrides = {}): Promise<void> {
   }, SHUTDOWN_TIMEOUT_MS);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isDirectEntrypoint(process.argv[1], import.meta.url)) {
   void main({ waitForTeamHub: process.argv.includes("--wait-teamhub") });
 }

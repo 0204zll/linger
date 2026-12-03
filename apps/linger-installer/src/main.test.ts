@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -310,6 +310,121 @@ it("tells the desktop client by code why a refused folder kept the keys unsaved"
   }
 });
 
+it("parses --switch-release with optional --services and requires --instance", async () => {
+  const { parseInstallerArguments } = await import("./main.js");
+  expect(
+    parseInstallerArguments([
+      "--home",
+      "/tmp/linger-home",
+      "--instance",
+      "desktop",
+      "--switch-release",
+      "0.1.10-v2test.2",
+      "--services",
+      "web,teamhub",
+    ]),
+  ).toMatchObject({
+    home: path.resolve("/tmp/linger-home"),
+    instanceName: "desktop",
+    switchRelease: "0.1.10-v2test.2",
+    switchServices: ["web", "teamhub"],
+  });
+  expect(() =>
+    parseInstallerArguments(["--switch-release", "0.1.10-v2test.2"]),
+  ).toThrow(/instance/i);
+  expect(() =>
+    parseInstallerArguments([
+      "--instance",
+      "desktop",
+      "--switch-release",
+      "0.1.10-v2test.2",
+      "--services",
+      "postgres",
+    ]),
+  ).toThrow(/services/i);
+  expect(() =>
+    parseInstallerArguments([
+      "--source-repo",
+      "/tmp/repo",
+      "--services",
+      "web",
+    ]),
+  ).toThrow(/--switch-release/i);
+  expect(
+    parseInstallerArguments([
+      "--home",
+      "/tmp/linger-home",
+      "--instance",
+      "desktop",
+      "--switch-release",
+      "baseline",
+      "--services",
+      "teamhub,node-services,web",
+    ]),
+  ).toMatchObject({
+    switchRelease: "baseline",
+    switchServices: ["teamhub", "node-services", "web"],
+  });
+});
+
+it("routes --switch-release baseline to restoreBaselineNativeRelease", async () => {
+  const loadInstance = vi.fn().mockResolvedValue({ name: "desktop" });
+  const restoreBaselineNativeRelease = vi.fn().mockResolvedValue({
+    appVersion: "baseline",
+    restarted: ["teamhub", "node-services", "web"],
+  });
+  const switchNativeRelease = vi.fn();
+  vi.doMock("@linger/local-installation/instance", () => ({
+    loadInstance,
+  }));
+  vi.doMock("@linger/local-installation/native-source", () => ({
+    restoreBaselineNativeRelease,
+    switchNativeRelease,
+  }));
+  const argv = process.argv;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    process.argv = [
+      process.execPath,
+      fileURLToPath(new URL("./main.ts", import.meta.url)),
+      "--home",
+      "/tmp/linger-baseline-home",
+      "--instance",
+      "desktop",
+      "--switch-release",
+      "baseline",
+      "--services",
+      "teamhub,node-services,web",
+    ];
+    vi.resetModules();
+    await import("./main.js");
+    expect(switchNativeRelease).not.toHaveBeenCalled();
+    expect(restoreBaselineNativeRelease).toHaveBeenCalledWith(
+      { name: "desktop" },
+      expect.objectContaining({
+        home: path.resolve("/tmp/linger-baseline-home"),
+        services: ["teamhub", "node-services", "web"],
+      }),
+    );
+    expect(stdout).toHaveBeenCalledWith(
+      `${JSON.stringify({
+        ok: true,
+        appVersion: "baseline",
+        restarted: ["teamhub", "node-services", "web"],
+      })}\n`,
+      expect.any(Function),
+    );
+  } finally {
+    process.argv = argv;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    vi.doUnmock("@linger/local-installation/instance");
+    vi.doUnmock("@linger/local-installation/native-source");
+    vi.resetModules();
+  }
+});
+
 it("surfaces a Windows private path refusal on stdout and stderr during --inspect", async () => {
   const inspect = vi.fn().mockRejectedValue(refused());
   vi.doMock("@linger/local-installation/setup-plan", () => ({
@@ -402,6 +517,7 @@ it("writes null on stdout when --inspect fails without a Windows private path re
 });
 
 it("includes resumeTimings in the --resume stdout JSON line alongside runtime fields", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "installer-resume-home-"));
   const migrate = vi.fn().mockResolvedValue([]);
   const resumeTimings = {
     path: "warm" as const,
@@ -423,7 +539,11 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
   }));
   vi.doMock("./server/resume.js", () => ({
     resumeSourceInstance: vi.fn(
-      async (opts: { onTimings?: (t: typeof resumeTimings) => void }) => {
+      async (opts: {
+        log?: (message: string) => void;
+        onTimings?: (t: typeof resumeTimings) => void;
+      }) => {
+        opts.log?.("Restoring local models\n");
         opts.onTimings?.(resumeTimings);
         return {
           code: 0,
@@ -456,7 +576,7 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
       process.execPath,
       fileURLToPath(new URL("./main.ts", import.meta.url)),
       "--home",
-      "resume-home",
+      home,
       "--source-repo",
       "resume-repo",
       "--instance",
@@ -476,6 +596,14 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
       runtimeLookupTimings,
       resumeTimings,
     });
+    const resumeLog = readFileSync(
+      path.join(home, "installer", "resume.log"),
+      "utf8",
+    );
+    expect(resumeLog).toContain("Restoring local models");
+    expect(resumeLog).toContain(
+      "outcome code=0 state=ready: Services are already running.",
+    );
     const done = stdout.mock.calls.at(-1)?.[1] as unknown;
     if (typeof done === "function") done();
     expect(exit).toHaveBeenCalledWith(0);
@@ -488,6 +616,7 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
     vi.doUnmock("./server/resume.js");
     vi.doUnmock("./server/instance-runtime.js");
     vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
@@ -684,180 +813,51 @@ it("runs --prepare-voice-tools without legacy migration and exits 0 even on erro
     vi.resetModules();
   }
 });
-
-it("parses --prefetch-bifrost without requiring --source-repo", async () => {
+it("parses and validates --stop-services options without requiring --source-repo", async () => {
   const { parseInstallerArguments } = await import("./main.js");
-  const home = path.join(os.tmpdir(), "linger-prefetch-home");
   expect(
     parseInstallerArguments([
       "--home",
-      home,
-      "--prefetch-bifrost",
-      "--abort-on-stdin-close",
+      "/tmp/linger-home",
+      "--instance",
+      "desktop",
+      "--stop-services",
+      "teamhub,node-services",
     ]),
   ).toMatchObject({
-    home: path.resolve(home),
-    prefetchBifrost: true,
-    abortOnStdinClose: true,
+    home: path.resolve("/tmp/linger-home"),
+    instanceName: "desktop",
+    stopServices: ["teamhub", "node-services"],
   });
+  expect(() => parseInstallerArguments(["--stop-services", "teamhub"])).toThrow(
+    "Stop services needs an instance.",
+  );
   expect(() =>
     parseInstallerArguments([
-      "--source-repo",
-      "checkout",
-      "--abort-on-stdin-close",
+      "--instance",
+      "desktop",
+      "--stop-services",
+      "postgres",
     ]),
-  ).toThrow("--abort-on-stdin-close requires --prefetch-bifrost.");
+  ).toThrow("Invalid stop-services list.");
 });
 
-it("runs --prefetch-bifrost without legacy migration and aborts cleanly on SIGTERM", async () => {
-  const migrate = vi.fn().mockResolvedValue([]);
-  let prefetchSignal: AbortSignal | undefined;
-  let started!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const prefetch = vi.fn(
-    (_home: string, opts?: { signal?: AbortSignal }) =>
-      new Promise<never>((_resolve, reject) => {
-        prefetchSignal = opts?.signal;
-        started();
-        opts?.signal?.addEventListener(
-          "abort",
-          () => reject(new DOMException("Interrupted", "AbortError")),
-          { once: true },
-        );
-      }),
-  );
-  vi.doMock("@linger/local-installation/legacy-migration", () => ({
-    migrateLegacyInstallation: migrate,
-  }));
-  vi.doMock("@linger/local-installation/localmodels-tool", () => ({
-    readPublishedTool: vi.fn().mockResolvedValue(undefined),
-    bundledToolArchivePath: vi.fn(),
-    prefetchLocalmodelsBifrost: prefetch,
-  }));
-  const argv = process.argv;
-  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  const once = vi.spyOn(process, "once");
-  const off = vi.spyOn(process, "off");
-  const exit = vi
-    .spyOn(process, "exit")
-    .mockImplementation((() => undefined) as never);
-  try {
-    process.argv = [
-      process.execPath,
-      fileURLToPath(new URL("./main.ts", import.meta.url)),
+it("parses and validates --start-database without requiring --source-repo", async () => {
+  const { parseInstallerArguments } = await import("./main.js");
+  expect(
+    parseInstallerArguments([
       "--home",
-      "prefetch-home",
-      "--prefetch-bifrost",
-    ];
-    vi.resetModules();
-    const running = import("./main.js");
-    await ready;
-    expect(migrate).not.toHaveBeenCalled();
-    expect(prefetch).toHaveBeenCalledWith(
-      path.resolve("prefetch-home"),
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
-    const registered = once.mock.calls.find(
-      ([event]) => event === "SIGTERM",
-    )?.[1];
-    expect(typeof registered).toBe("function");
-    process.emit("SIGTERM");
-    await running;
-    expect(prefetchSignal?.aborted).toBe(true);
-    expect(off).toHaveBeenCalledWith("SIGTERM", registered);
-    const line = stdout.mock.calls.at(-1)?.[0];
-    expect(JSON.parse(String(line))).toEqual({
-      ok: false,
-      message: "Interrupted",
-    });
-    const done = stdout.mock.calls.at(-1)?.[1] as unknown;
-    if (typeof done === "function") done();
-    expect(exit).toHaveBeenCalledWith(1);
-  } finally {
-    process.argv = argv;
-    stdout.mockRestore();
-    stderr.mockRestore();
-    once.mockRestore();
-    off.mockRestore();
-    exit.mockRestore();
-    vi.doUnmock("@linger/local-installation/legacy-migration");
-    vi.doUnmock("@linger/local-installation/localmodels-tool");
-    vi.resetModules();
-  }
-});
-
-it("aborts --prefetch-bifrost --abort-on-stdin-close on stdin EOF and cleans up listeners", async () => {
-  const { EventEmitter } = await import("node:events");
-  const fakeStdin = Object.assign(new EventEmitter(), {
-    readableEnded: false,
-    destroyed: false,
-    resume: vi.fn(),
-    pause: vi.fn(),
+      "/tmp/linger-home",
+      "--instance",
+      "desktop",
+      "--start-database",
+    ]),
+  ).toMatchObject({
+    home: path.resolve("/tmp/linger-home"),
+    instanceName: "desktop",
+    startDatabase: true,
   });
-  const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin");
-  Object.defineProperty(process, "stdin", {
-    value: fakeStdin,
-    configurable: true,
-  });
-  let prefetchSignal: AbortSignal | undefined;
-  let started!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const prefetch = vi.fn(
-    (_home: string, opts?: { signal?: AbortSignal }) =>
-      new Promise<never>((_resolve, reject) => {
-        prefetchSignal = opts?.signal;
-        started();
-        opts?.signal?.addEventListener(
-          "abort",
-          () => reject(new DOMException("Interrupted", "AbortError")),
-          { once: true },
-        );
-      }),
+  expect(() => parseInstallerArguments(["--start-database"])).toThrow(
+    "Start database needs an instance.",
   );
-  vi.doMock("@linger/local-installation/localmodels-tool", () => ({
-    readPublishedTool: vi.fn().mockResolvedValue(undefined),
-    bundledToolArchivePath: vi.fn(),
-    prefetchLocalmodelsBifrost: prefetch,
-  }));
-  const argv = process.argv;
-  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-  const exit = vi
-    .spyOn(process, "exit")
-    .mockImplementation((() => undefined) as never);
-  try {
-    process.argv = [
-      process.execPath,
-      fileURLToPath(new URL("./main.ts", import.meta.url)),
-      "--home",
-      "stdin-eof-home",
-      "--prefetch-bifrost",
-      "--abort-on-stdin-close",
-    ];
-    vi.resetModules();
-    const running = import("./main.js");
-    await ready;
-    expect(fakeStdin.resume).toHaveBeenCalledOnce();
-    expect(prefetchSignal?.aborted).toBe(false);
-    fakeStdin.emit("end");
-    await running;
-    expect(prefetchSignal?.aborted).toBe(true);
-    expect(fakeStdin.pause).toHaveBeenCalledOnce();
-    expect(fakeStdin.listenerCount("end")).toBe(0);
-    expect(fakeStdin.listenerCount("close")).toBe(0);
-    const done = stdout.mock.calls.at(-1)?.[1] as unknown;
-    if (typeof done === "function") done();
-    expect(exit).toHaveBeenCalledWith(1);
-  } finally {
-    if (originalStdin) Object.defineProperty(process, "stdin", originalStdin);
-    process.argv = argv;
-    stdout.mockRestore();
-    exit.mockRestore();
-    vi.doUnmock("@linger/local-installation/localmodels-tool");
-    vi.resetModules();
-  }
 });

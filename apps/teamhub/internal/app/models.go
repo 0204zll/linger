@@ -51,9 +51,10 @@ func (a *App) sessionModel(ctx context.Context, session store.GetActiveSessionRo
 	if err != nil {
 		return httpapi.Session{}, err
 	}
+	mobileEnabled := a.mobileEnabled
 	return httpapi.Session{
 		Id: session.ID, AccountId: session.AccountID, CreatedAt: session.CreatedAt.Time,
-		ExpiresAt: session.ExpiresAt.Time, Identity: identity,
+		ExpiresAt: session.ExpiresAt.Time, Identity: identity, MobileEnabled: &mobileEnabled,
 	}, nil
 }
 

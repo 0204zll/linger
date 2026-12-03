@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ const state = vi.hoisted(() => {
     readonly reload = vi.fn();
     readonly focus = vi.fn();
     readonly send = vi.fn();
+    readonly executeJavaScript = vi.fn(async (_script: string) => undefined);
     readonly close = vi.fn(() => {
       this.destroyed = true;
     });
@@ -229,6 +231,12 @@ vi.mock("electron", () => ({
 vi.mock("../../resources/icon.png", () => ({
   default: new Uint8Array([1, 2]),
 }));
+vi.mock(
+  "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2",
+  () => ({
+    default: new Uint8Array([1, 2]),
+  }),
+);
 vi.mock("../shell/offline.html", () => ({
   default: '<html lang="en"><script>/* offline */</script></html>',
 }));
@@ -264,6 +272,8 @@ function setup(
     background?: boolean;
     localServerResumable?: (serverUrl: string) => Promise<boolean>;
     microphoneAccess?: MicrophoneAccessApi;
+    hideOnClose?: () => boolean | Promise<boolean>;
+    requestQuit?: () => void | Promise<void>;
   } = {},
 ) {
   const logs: Array<{
@@ -288,6 +298,8 @@ function setup(
     preload: "/preload.cjs",
     shellPreload: "/shell.cjs",
     background: options.background ?? false,
+    ...(options.hideOnClose ? { hideOnClose: options.hideOnClose } : {}),
+    ...(options.requestQuit ? { requestQuit: options.requestQuit } : {}),
     ...(options.localServerResumable
       ? { localServerResumable: options.localServerResumable }
       : {}),
@@ -815,10 +827,73 @@ describe("WindowManagerModule", () => {
       expect(await page("app://offline/")).toContain(
         zhCN.offline.unreachableTitle,
       );
+      const fontResponse = await serve(
+        new Request("app://offline/geist.woff2") as never,
+      );
+      expect(fontResponse.status).toBe(200);
+      expect(fontResponse.headers.get("content-type")).toBe("font/woff2");
       await host.stop("quit");
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
+  });
+
+  it("loads minimal updating page once and pushes subsequent stage progress without reloading", async () => {
+    const { host, manager } = setup({ serverUrl: "http://localhost:3000" });
+    await host.start();
+    const content = state.views.at(-1)!.webContents;
+    content.loadURL.mockClear();
+
+    manager.showUpdatingProgress({
+      title: "Updating services",
+      detail: "Preparing service update…",
+      percent: 10,
+      tone: "normal",
+    });
+    expect(content.loadURL).toHaveBeenCalledTimes(1);
+    const firstUrl = new URL(content.loadURL.mock.calls[0]![0] as string);
+    expect(`${firstUrl.protocol}//${firstUrl.host}`).toBe("app://offline");
+    expect(firstUrl.searchParams.get("updating")).toBe("1");
+    expect(firstUrl.searchParams.get("percent")).toBe("10");
+    expect(firstUrl.searchParams.get("title")).toBe("Updating services");
+
+    // Once the app://offline updating page finishes loading, subsequent updates
+    // push directly via executeJavaScript without reloading the view.
+    content.emit("did-finish-load");
+    expect(content.executeJavaScript).toHaveBeenCalledTimes(1);
+
+    manager.showUpdatingProgress({
+      title: "Updating services",
+      detail: "Starting services and verifying health…",
+      percent: 75,
+      tone: "normal",
+    });
+    manager.showUpdatingProgress({
+      title: "Updating services",
+      detail: "Health check failed, rolling back automatically…",
+      percent: 55,
+      tone: "rollback",
+    });
+    expect(content.loadURL).toHaveBeenCalledTimes(1);
+    expect(content.executeJavaScript).toHaveBeenCalledTimes(3);
+    expect(content.executeJavaScript.mock.calls[1]![0]).toContain(
+      '"percent":75',
+    );
+    expect(content.executeJavaScript.mock.calls[2]![0]).toContain(
+      '"tone":"rollback"',
+    );
+
+    // Verify the real offline.html ships the minimal centered updating design.
+    const realOfflineHtml = readFileSync(
+      path.join(import.meta.dirname, "../shell/offline.html"),
+      "utf8",
+    );
+    expect(realOfflineHtml).toContain('body[data-mode="updating"]');
+    expect(realOfflineHtml).toContain("radial-gradient(");
+    expect(realOfflineHtml).toContain("window.__lingerSetUpdateProgress");
+    expect(realOfflineHtml).toContain("#b5320a");
+
+    await host.stop("quit");
   });
 
   it("hide() cancels a pending startup reveal so a subsequent offline load stays hidden", async () => {
@@ -1325,18 +1400,403 @@ describe("WindowManagerModule", () => {
 
   it("forwards IPC.voiceWindowClosed with frameName on direct voice-window close and suppresses it on replacement or teardown", async () => {
     const { EventEmitter } = await import("node:events");
-    const { host } = setup({ serverUrl: "http://localhost:3000" });
-    await host.start();
-    const content = contentView().webContents;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      const { host } = setup({ serverUrl: "http://localhost:3000" });
+      await host.start();
+      const content = contentView().webContents;
 
-    const makeVoiceChild = () => {
+      const makeVoiceChild = () => {
+        const childContents = Object.assign(new EventEmitter(), {
+          opener: content.mainFrame,
+          setWindowOpenHandler: vi.fn(),
+          isDestroyed: vi.fn(() => false),
+          close: vi.fn(() => {
+            childContents.isDestroyed.mockReturnValue(true);
+          }),
+        });
+        const child = Object.assign(new EventEmitter(), {
+          webContents: childContents,
+          setAlwaysOnTop: vi.fn(),
+          setVisibleOnAllWorkspaces: vi.fn(),
+          setMenuBarVisibility: vi.fn(),
+          setTitle: vi.fn(),
+          setPosition: vi.fn(),
+          getBounds: vi.fn(() => ({ x: 0, y: 0, width: 360, height: 96 })),
+          isDestroyed: vi.fn(() => false),
+          destroy: vi.fn(() => {
+            child.isDestroyed.mockReturnValue(true);
+            child.emit("closed");
+          }),
+        });
+        return { child, childContents };
+      };
+
+      // On Linux, direct user/WM `close` prevents Electron's default unload
+      // wait, destroys the child window, and emits IPC.voiceWindowClosed once
+      // with the exact frameName.
+      const first = makeVoiceChild();
+      content.emit("did-create-window", first.child, {
+        frameName: "linger-voice-window-1",
+      });
+      const wmCloseEvent = { preventDefault: vi.fn() };
+      first.child.emit("close", wmCloseEvent);
+      expect(wmCloseEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(first.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).toHaveBeenCalledTimes(1);
+      expect(content.send).toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        "linger-voice-window-1",
+      );
+
+      // On macOS/Windows, `close` is not intercepted so older Web releases keep
+      // normal DOM `pagehide`, while `closed` still emits IPC.voiceWindowClosed.
+      content.send.mockClear();
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      const macVoice = makeVoiceChild();
+      content.emit("did-create-window", macVoice.child, {
+        frameName: "linger-voice-window-mac",
+      });
+      const macCloseEvent = { preventDefault: vi.fn() };
+      macVoice.child.emit("close", macCloseEvent);
+      expect(macCloseEvent.preventDefault).not.toHaveBeenCalled();
+      expect(macVoice.child.destroy).not.toHaveBeenCalled();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
+      macVoice.child.emit("closed");
+      expect(content.send).toHaveBeenCalledTimes(1);
+      expect(content.send).toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        "linger-voice-window-mac",
+      );
+
+      // Replacing a floating window destroys the old one without sending IPC.
+      content.send.mockClear();
+      Object.defineProperty(process, "platform", { value: "linux" });
+      const second = makeVoiceChild();
+      const third = makeVoiceChild();
+      content.emit("did-create-window", second.child, {
+        frameName: "linger-voice-window-2",
+      });
+      content.emit("did-create-window", third.child, {
+        frameName: "linger-voice-window-3",
+      });
+      expect(second.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
+
+      // Main-window teardown destroys the active voice window without sending IPC.
+      state.windows.at(-1)!.emit("closed");
+      expect(third.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("opens Voice Mode islands frameless on macOS and Windows, negotiates inset per window, clamps narrow workAreas, and verifies applied bounds", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    for (const os of ["darwin", "win32"] as const) {
+      Object.defineProperty(process, "platform", { value: os });
+      try {
+        state.windows.length = 0;
+        state.views.length = 0;
+        const { EventEmitter } = await import("node:events");
+        const { host, manager: windows } = setup({
+          serverUrl: "http://localhost:3000",
+        });
+        await host.start();
+        const content = contentView().webContents;
+        content.url = "http://localhost:3000/t/1/rooms/2/chat";
+
+        const openHandler = content.setWindowOpenHandler.mock.calls.at(
+          -1,
+        )![0] as (details: { url: string; frameName: string }) => {
+          action: string;
+          overrideBrowserWindowOptions?: Record<string, unknown>;
+        };
+
+        const pad = 32;
+        const islandDecision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-island-inset-1",
+        });
+        expect(islandDecision.action).toBe("allow");
+        expect(islandDecision.overrideBrowserWindowOptions).toMatchObject({
+          width: 360 + pad,
+          height: 48 + pad,
+          frame: false,
+          transparent: true,
+          backgroundColor: "#00000000",
+          hasShadow: false,
+          roundedCorners: false,
+          ...(os === "win32" ? { thickFrame: false } : {}),
+          resizable: false,
+          minWidth: 360 + pad,
+          minHeight: 48 + pad,
+        });
+
+        // Legacy Web builds opening `-island-` without `-inset` keep tight 360x48 geometry.
+        const legacyIslandDecision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-island-legacy",
+        });
+        expect(legacyIslandDecision.action).toBe("allow");
+        expect(legacyIslandDecision.overrideBrowserWindowOptions).toMatchObject(
+          {
+            width: 360,
+            height: 48,
+            minWidth: 360,
+            minHeight: 48,
+            frame: false,
+            transparent: true,
+          },
+        );
+
+        const recordingDecision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-2",
+        });
+        expect(recordingDecision.action).toBe("allow");
+        expect(
+          recordingDecision.overrideBrowserWindowOptions,
+        ).not.toHaveProperty("frame", false);
+
+        const makeChild = (
+          initialBounds: {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+          },
+          options: { readonly ignoreResize?: boolean } = {},
+        ) => {
+          let current = { ...initialBounds };
+          const childContents = Object.assign(new EventEmitter(), {
+            opener: content.mainFrame,
+            setWindowOpenHandler: vi.fn(),
+            isDestroyed: vi.fn(() => false),
+            close: vi.fn(),
+          });
+          const child = Object.assign(new EventEmitter(), {
+            webContents: childContents,
+            setAlwaysOnTop: vi.fn(),
+            setVisibleOnAllWorkspaces: vi.fn(),
+            setMenuBarVisibility: vi.fn(),
+            setTitle: vi.fn(),
+            setPosition: vi.fn((x: number, y: number) => {
+              current = { ...current, x, y };
+            }),
+            setBounds: vi.fn(
+              (next: {
+                x: number;
+                y: number;
+                width: number;
+                height: number;
+              }) => {
+                if (!options.ignoreResize) current = { ...next };
+              },
+            ),
+            setMinimumSize: vi.fn(),
+            setResizable: vi.fn(),
+            getBounds: vi.fn(() => ({ ...current })),
+            getContentBounds: vi.fn(() => ({ ...current })),
+            isDestroyed: vi.fn(() => false),
+            destroy: vi.fn(() => {
+              child.isDestroyed.mockReturnValue(true);
+              child.emit("closed");
+            }),
+          });
+          return child;
+        };
+
+        const child = makeChild({
+          x: 1000,
+          y: 800,
+          width: 360 + pad,
+          height: 48 + pad,
+        });
+        content.emit("did-create-window", child, {
+          frameName: "linger-voice-window-island-inset-1",
+        });
+
+        // Stale frame name returns applied: false without mutating bounds.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-stale", {
+            expanded: true,
+            width: 360 + pad,
+            height: 480 + pad,
+          }),
+        ).toEqual({ applied: false });
+        expect(child.setBounds).not.toHaveBeenCalled();
+
+        // Expanding updates minimum size and bounds while keeping resizable untouched.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+            expanded: true,
+            width: 360 + pad,
+            height: 480 + pad,
+          }),
+        ).toEqual({
+          applied: true,
+          bounds: { width: 360 + pad, height: 480 + pad },
+        });
+        expect(child.setMinimumSize).toHaveBeenLastCalledWith(
+          360 + pad,
+          200 + pad,
+        );
+        expect(child.setBounds).toHaveBeenCalledWith(
+          expect.objectContaining({ width: 360 + pad, height: 480 + pad }),
+        );
+        expect(child.setResizable).not.toHaveBeenCalled();
+
+        // Collapsing snaps back to 360x48 (+ shadow buffer) even if a wider
+        // width is requested, and never toggles native resizability.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+            expanded: false,
+            width: 640,
+            height: 48 + pad,
+          }),
+        ).toEqual({
+          applied: true,
+          bounds: { width: 360 + pad, height: 48 + pad },
+        });
+        expect(child.setMinimumSize).toHaveBeenLastCalledWith(
+          360 + pad,
+          48 + pad,
+        );
+        expect(child.setBounds).toHaveBeenLastCalledWith(
+          expect.objectContaining({ width: 360 + pad, height: 48 + pad }),
+        );
+        expect(child.setResizable).not.toHaveBeenCalled();
+
+        // Narrow workArea (375x150) clamps initial creation, setMinimumSize, and bounds together.
+        const savedDisplays = [...state.screen.displays];
+        state.screen.displays = [
+          { workArea: { x: 0, y: 0, width: 375, height: 150 } },
+        ];
+        try {
+          const narrowDecision = openHandler({
+            url: "about:blank",
+            frameName: "linger-voice-window-island-inset-narrow",
+          });
+          expect(narrowDecision.overrideBrowserWindowOptions).toMatchObject({
+            width: 375,
+            height: 80,
+            minWidth: 375,
+            minHeight: 80,
+          });
+          expect(
+            windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+              expanded: true,
+              width: 392,
+              height: 512,
+            }),
+          ).toEqual({
+            applied: true,
+            bounds: { width: 375, height: 150 },
+          });
+          expect(child.setMinimumSize).toHaveBeenLastCalledWith(375, 150);
+          expect(child.setBounds).toHaveBeenLastCalledWith({
+            x: 0,
+            y: 0,
+            width: 375,
+            height: 150,
+          });
+        } finally {
+          state.screen.displays = savedDisplays;
+        }
+
+        // Legacy Web window without `-inset` keeps inset=0 on subsequent bounds updates.
+        const legacyChild = makeChild({
+          x: 1000,
+          y: 800,
+          width: 360,
+          height: 48,
+        });
+        content.emit("did-create-window", legacyChild, {
+          frameName: "linger-voice-window-island-legacy",
+        });
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-legacy", {
+            expanded: false,
+            width: 360,
+            height: 48,
+          }),
+        ).toEqual({ applied: true, bounds: { width: 360, height: 48 } });
+        expect(legacyChild.setMinimumSize).toHaveBeenLastCalledWith(360, 48);
+
+        // If the OS ignores setBounds, applied is false with actual measured bounds.
+        const stuckChild = makeChild(
+          { x: 1000, y: 800, width: 392, height: 80 },
+          { ignoreResize: true },
+        );
+        content.emit("did-create-window", stuckChild, {
+          frameName: "linger-voice-window-island-inset-stuck",
+        });
+        expect(
+          windows.setVoiceWindowBounds(
+            "linger-voice-window-island-inset-stuck",
+            { expanded: true, width: 392, height: 512 },
+          ),
+        ).toEqual({ applied: false, bounds: { width: 392, height: 80 } });
+
+        await host.stop("quit");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    }
+  });
+
+  it("keeps Voice Mode islands on the framed path on Linux", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      state.windows.length = 0;
+      state.views.length = 0;
+      const { EventEmitter } = await import("node:events");
+      const { host, manager: windows } = setup({
+        serverUrl: "http://localhost:3000",
+      });
+      await host.start();
+      const content = contentView().webContents;
+      content.url = "http://localhost:3000/t/1/rooms/2/chat";
+
+      const openHandler = content.setWindowOpenHandler.mock.calls.at(
+        -1,
+      )![0] as (details: { url: string; frameName: string }) => {
+        action: string;
+        overrideBrowserWindowOptions?: Record<string, unknown>;
+      };
+      const decision = openHandler({
+        url: "about:blank",
+        frameName: "linger-voice-window-island-1",
+      });
+      expect(decision.action).toBe("allow");
+      expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+        "frame",
+        false,
+      );
+      expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+        "transparent",
+        true,
+      );
+
       const childContents = Object.assign(new EventEmitter(), {
         opener: content.mainFrame,
         setWindowOpenHandler: vi.fn(),
         isDestroyed: vi.fn(() => false),
-        close: vi.fn(() => {
-          childContents.isDestroyed.mockReturnValue(true);
-        }),
+        close: vi.fn(),
       });
       const child = Object.assign(new EventEmitter(), {
         webContents: childContents,
@@ -1345,51 +1805,166 @@ describe("WindowManagerModule", () => {
         setMenuBarVisibility: vi.fn(),
         setTitle: vi.fn(),
         setPosition: vi.fn(),
-        getBounds: vi.fn(() => ({ x: 0, y: 0, width: 360, height: 96 })),
+        setBounds: vi.fn(),
+        setMinimumSize: vi.fn(),
+        setResizable: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 96 })),
         isDestroyed: vi.fn(() => false),
         destroy: vi.fn(() => {
           child.isDestroyed.mockReturnValue(true);
           child.emit("closed");
         }),
       });
-      return { child, childContents };
-    };
+      content.emit("did-create-window", child, {
+        frameName: "linger-voice-window-island-1",
+      });
+      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
+        expanded: true,
+        width: 360,
+        height: 480,
+      });
+      expect(child.setBounds).not.toHaveBeenCalled();
+      expect(child.setResizable).not.toHaveBeenCalled();
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
 
-    // Direct user/WM close emits IPC.voiceWindowClosed with the exact frameName.
-    const first = makeVoiceChild();
-    content.emit("did-create-window", first.child, {
-      frameName: "linger-voice-window-1",
-    });
-    first.child.emit("closed");
-    expect(content.send).toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      "linger-voice-window-1",
+  it("requests quit instead of hiding when hideOnClose returns false (e.g. Linux without tray)", async () => {
+    let hideOnClose = false;
+    const requestQuit = vi.fn();
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      {
+        hideOnClose: () => hideOnClose,
+        requestQuit,
+      },
     );
-    expect(first.childContents.close).toHaveBeenCalledOnce();
+    await host.start();
+    const win = state.windows.at(-1)!;
 
-    // Replacing a floating window destroys the old one without sending IPC.
-    content.send.mockClear();
-    const second = makeVoiceChild();
-    const third = makeVoiceChild();
-    content.emit("did-create-window", second.child, {
-      frameName: "linger-voice-window-2",
-    });
-    content.emit("did-create-window", third.child, {
-      frameName: "linger-voice-window-3",
-    });
-    expect(second.child.destroy).toHaveBeenCalledOnce();
-    expect(content.send).not.toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      expect.anything(),
-    );
+    const noTrayClose = { preventDefault: vi.fn() };
+    win.emit("close", noTrayClose);
+    expect(noTrayClose.preventDefault).toHaveBeenCalledOnce();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+    expect(win.hide).not.toHaveBeenCalled();
 
-    // Main-window teardown destroys the active voice window without sending IPC.
-    state.windows.at(-1)!.emit("closed");
-    expect(third.child.destroy).toHaveBeenCalledOnce();
-    expect(content.send).not.toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      expect.anything(),
+    hideOnClose = true;
+    const trayClose = { preventDefault: vi.fn() };
+    win.emit("close", trayClose);
+    expect(trayClose.preventDefault).toHaveBeenCalledOnce();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("handles async hideOnClose probes and ignores re-entrant closes while probing or confirming quit", async () => {
+    let resolveProbe!: (value: boolean) => void;
+    let resolveQuit!: () => void;
+    const hideOnClose = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveProbe = resolve;
+        }),
     );
+    const requestQuit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveQuit = resolve;
+        }),
+    );
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      { hideOnClose, requestQuit },
+    );
+    await host.start();
+    const win = state.windows.at(-1)!;
+
+    const firstClose = { preventDefault: vi.fn() };
+    const duplicateDuringProbe = { preventDefault: vi.fn() };
+    win.emit("close", firstClose);
+    win.emit("close", duplicateDuringProbe);
+    expect(firstClose.preventDefault).toHaveBeenCalledOnce();
+    expect(duplicateDuringProbe.preventDefault).toHaveBeenCalledOnce();
+    expect(hideOnClose).toHaveBeenCalledTimes(1);
+
+    resolveProbe(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+
+    // Re-entrant close while quit confirmation dialog is still open must be ignored.
+    const duplicateDuringQuit = { preventDefault: vi.fn() };
+    win.emit("close", duplicateDuringQuit);
+    expect(duplicateDuringQuit.preventDefault).toHaveBeenCalledOnce();
+    expect(hideOnClose).toHaveBeenCalledTimes(1);
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+
+    // Once quit prompt cancels/finishes, a later close probes again and can hide.
+    resolveQuit();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const laterClose = { preventDefault: vi.fn() };
+    win.emit("close", laterClose);
+    expect(hideOnClose).toHaveBeenCalledTimes(2);
+    resolveProbe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("hides the window, closes floating voice window, and blocks show() on prepareQuit while still hiding to tray on normal close", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { host, manager } = setup({ serverUrl: "http://localhost:3000" });
+    await host.start();
+    const win = state.windows.at(-1)!;
+    const content = state.views.at(-1)!.webContents;
+    const childContents = Object.assign(new EventEmitter(), {
+      opener: content.mainFrame,
+      setWindowOpenHandler: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      close: vi.fn(),
+    });
+    const voiceChild = Object.assign(new EventEmitter(), {
+      webContents: childContents,
+      setAlwaysOnTop: vi.fn(),
+      setVisibleOnAllWorkspaces: vi.fn(),
+      setMenuBarVisibility: vi.fn(),
+      setTitle: vi.fn(),
+      setPosition: vi.fn(),
+      setBounds: vi.fn(),
+      setMinimumSize: vi.fn(),
+      setResizable: vi.fn(),
+      getBounds: vi.fn(() => ({ x: 100, y: 100, width: 360, height: 96 })),
+      isDestroyed: vi.fn(() => false),
+      destroy: vi.fn(() => {
+        voiceChild.isDestroyed.mockReturnValue(true);
+        voiceChild.emit("closed");
+      }),
+    });
+    content.emit("did-create-window", voiceChild, {
+      frameName: "linger-voice-window-island-quit",
+    });
+
+    const normalClose = { preventDefault: vi.fn() };
+    win.emit("close", normalClose);
+    expect(normalClose.preventDefault).toHaveBeenCalledOnce();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+
+    win.hide.mockClear();
+    win.show.mockClear();
+    manager.prepareQuit();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    expect(voiceChild.destroy).toHaveBeenCalledOnce();
+
+    // Dock activate / second-instance must not re-open the window mid-quit.
+    manager.show();
+    expect(win.show).not.toHaveBeenCalled();
+
+    const quitClose = { preventDefault: vi.fn() };
+    win.emit("close", quitClose);
+    expect(quitClose.preventDefault).not.toHaveBeenCalled();
     await host.stop("quit");
   });
 });

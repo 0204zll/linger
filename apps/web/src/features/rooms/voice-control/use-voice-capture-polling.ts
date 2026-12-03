@@ -76,7 +76,12 @@ export function useVoiceCapturePolling(
           if (resyncTarget && refs.captureResyncRef.current === resyncTarget)
             refs.captureResyncRef.current = undefined;
           consecutiveFailures = 0;
-          if (capture.status === "finalized" || capture.status === "failed")
+          if (
+            capture.status === "finalized" ||
+            capture.status === "failed" ||
+            (capture.status === "recovering" &&
+              capture.transcript_recovery_status === "failed")
+          )
             return;
         } catch {
           if (
@@ -96,7 +101,9 @@ export function useVoiceCapturePolling(
   );
 
   const finalizingCaptureId =
-    captureState.status === "finalizing" || captureState.status === "recovering"
+    captureState.status === "finalizing" ||
+    (captureState.status === "recovering" &&
+      captureState.capture.transcript_recovery_status !== "failed")
       ? captureState.capture.id
       : undefined;
   const activeCaptureId =

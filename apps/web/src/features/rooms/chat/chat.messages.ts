@@ -14,6 +14,8 @@ export const chatMessages = defineMessages("chat", {
   replyToThread: "Reply to thread",
   addReaction: "Add reaction",
   copyMessage: "Copy message",
+  readAloudMessage: "Read aloud",
+  stopReadingAloud: "Stop reading aloud",
   moreMessageActions: "More message actions",
   sending: "Sending...",
   notSent: "Not sent",

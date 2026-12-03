@@ -47,6 +47,20 @@ runs:
         go_ver=$(sed -n 's/^toolchain go//p' apps/teamhub/go.mod | head -n 1)
         [ -n "$go_ver" ] || go_ver=$(sed -n 's/^go //p' apps/teamhub/go.mod | head -n 1)
         echo "go=$go_ver" >>"$GITHUB_OUTPUT"
+        if [ -n "${XDG_CACHE_HOME:-}" ]; then
+          pnpm_cache_dir="$XDG_CACHE_HOME/pnpm"
+        elif [ "$RUNNER_OS" = macOS ]; then
+          pnpm_cache_dir="$HOME/Library/Caches/pnpm"
+        elif [ "$RUNNER_OS" = Windows ]; then
+          if [ -n "${LOCALAPPDATA:-}" ]; then
+            pnpm_cache_dir="$LOCALAPPDATA/pnpm-cache"
+          else
+            pnpm_cache_dir="$HOME/.pnpm-cache"
+          fi
+        else
+          pnpm_cache_dir="$HOME/.cache/pnpm"
+        fi
+        echo "pnpm-verified=$pnpm_cache_dir/lockfile-verified.jsonl" >>"$GITHUB_OUTPUT"
     - uses: actions/cache@v6
       if: inputs.node == 'true'
       with:
@@ -72,6 +86,17 @@ runs:
           packages/*/node_modules
           contracts/generated/typescript/node_modules
         key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.node }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'patches/**', 'package.json', 'apps/*/package.json', 'packages/*/package.json', 'contracts/generated/typescript/package.json') }}
+    # pnpm records supply-chain verification results keyed by lockfile hash and
+    # active policy. Restoring on an exact key of the lockfile and policy files
+    # avoids repeating full registry packument queries across parallel CI jobs
+    # while running full online verification whenever any lockfile or policy
+    # input changes.
+    - id: pnpm-verified
+      uses: actions/cache/restore@v6
+      if: inputs.install == 'true'
+      with:
+        path: ${{ steps.versions.outputs.pnpm-verified }}
+        key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'package.json') }}
     # Reads the version from packageManager in package.json.
     - uses: pnpm/action-setup@v6
       if: inputs.install == 'true'
@@ -90,10 +115,23 @@ runs:
         go-version-file: apps/teamhub/go.mod
         cache: false
     # No install scripts: none of the checks that run here loads a native addon.
-    # On a restored tree this only verifies it against the lockfile.
-    - shell: bash
+    # On a restored tree this only verifies it against the lockfile; generous
+    # fetch timeout and retries absorb transient npm registry slowdowns without
+    # weakening supply-chain verification.
+    - id: pnpm-install
+      shell: bash
       if: inputs.install == 'true'
-      run: pnpm install --frozen-lockfile --ignore-scripts
+      env:
+        PNPM_VERIFIED: ${{ steps.versions.outputs.pnpm-verified }}
+      run: |
+        pnpm install --frozen-lockfile --ignore-scripts \
+          --fetch-retries=5 \
+          --fetch-timeout=120000 \
+          --fetch-retry-mintimeout=5000 \
+          --fetch-retry-maxtimeout=60000
+        if [ -f "$PNPM_VERIFIED" ]; then
+          echo "has-pnpm-verified=true" >>"$GITHUB_OUTPUT"
+        fi
     # Saved before any check runs, so tool caches such as node_modules/.vite
     # never enter the entry.
     - uses: actions/cache/save@v6
@@ -105,3 +143,8 @@ runs:
           packages/*/node_modules
           contracts/generated/typescript/node_modules
         key: ${{ steps.node-modules.outputs.cache-primary-key }}
+    - uses: actions/cache/save@v6
+      if: inputs.install == 'true' && inputs.save-node-modules == 'true' && steps.pnpm-verified.outputs.cache-hit != 'true' && steps.pnpm-install.outputs.has-pnpm-verified == 'true'
+      with:
+        path: ${{ steps.versions.outputs.pnpm-verified }}
+        key: ${{ steps.pnpm-verified.outputs.cache-primary-key }}

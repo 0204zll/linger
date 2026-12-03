@@ -142,3 +142,32 @@ ON CONFLICT(session_id,stream_id) DO UPDATE SET end_offset_ms=EXCLUDED.end_offse
 
 -- name: GetVoiceSourceAudio :one
 SELECT * FROM capture_media_outputs WHERE capture_session_id=$1 AND purpose='source' LIMIT 1;
+
+-- name: DeferVoiceTranscriptRecovery :exec
+-- Yields a running recovery attempt back to pending without spending a failure
+-- attempt (used when a local speech worker yields to a foreground recording).
+UPDATE capture_sessions
+SET transcript_recovery_status='pending',
+    transcript_recovery_retry_at=clock_timestamp()+sqlc.arg(retry_delay)::interval
+WHERE id=sqlc.arg(capture_session_id)::text AND transcript_recovery_status='running';
+
+-- name: HasForegroundLocalSpeechActivity :one
+SELECT (
+  EXISTS (
+    SELECT 1
+    FROM capture_sessions capture
+    JOIN voice_sessions voice ON voice.id=capture.voice_session_id
+    WHERE capture.status IN ('starting','recording')
+      AND capture.id<>sqlc.arg(exclude_capture_id)::text
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=sqlc.arg(computer_id)::text
+  )
+  OR EXISTS (
+    SELECT 1
+    FROM voice_sessions voice
+    WHERE voice.status='connected'
+      AND voice.purpose='chat_dictation'
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=sqlc.arg(computer_id)::text
+  )
+)::boolean AS busy;

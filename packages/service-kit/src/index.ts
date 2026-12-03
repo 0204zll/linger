@@ -107,3 +107,18 @@ export function orderByRegion<T extends string | URL>(
     ...sources.filter((source) => sourceRegion(source) !== region),
   ];
 }
+
+// Win32 reserves these DOS device and console names regardless of extension or
+// letter case, including superscript digits (COM¹-COM³, LPT¹-LPT³) and ASCII
+// spaces immediately preceding the first dot or end of the segment.
+const WINDOWS_RESERVED_NAME =
+  /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/iu;
+
+/**
+ * Reports whether a single path segment names a Windows reserved device (such
+ * as `CON`, `nul.txt`, `COM¹`, or `CONIN$`), ignoring letter case and ASCII
+ * spaces before the first dot or end of the segment.
+ */
+export function isWindowsReservedName(segment: string): boolean {
+  return WINDOWS_RESERVED_NAME.test(segment);
+}

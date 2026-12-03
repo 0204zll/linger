@@ -6,6 +6,7 @@ import {
   renderDirectMessagePreviews,
   renderInboxNotificationPrompt,
   type InboxResourceReference,
+  type TeamProtocolSnapshot,
 } from "./inbox-notification.js";
 
 interface AcceptedNotification {
@@ -22,6 +23,7 @@ interface AcceptedNotification {
     contextMessageIds?: readonly string[];
     resourceReferences?: readonly InboxResourceReference[];
     teamProtocol?: string;
+    teamProtocolSnapshot?: TeamProtocolSnapshot;
   }[];
 }
 

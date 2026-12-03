@@ -121,10 +121,11 @@ func (s *Service) CreateSponsorAgent(ctx context.Context, accountID, tenantID, c
 		return "", collaboration.ErrAgentSponsorRequired
 	}
 	agentType, visibility := httpapi.CreatableAgentTypeGeneral, httpapi.AgentVisibilityScopeSponsor
-	result, err := s.ExecuteTenantAgentRegistration(ctx, accountID, tenantID, httpapi.TenantAgentCreateRequest{
+	followsAnotherMeRuntime := caller.AgentType == "anotherme" || caller.FollowsAnotherMeRuntime
+	result, err := s.executeTenantAgentRegistration(ctx, accountID, tenantID, httpapi.TenantAgentCreateRequest{
 		Name: *change.Name, Description: change.Description, Instructions: *change.Instructions,
 		Runtime: agentRuntimeConfig(agentRegistrationFromRow(caller)), AgentType: &agentType, VisibilityScope: &visibility,
-	}, key)
+	}, key, followsAnotherMeRuntime)
 	if err != nil {
 		return "", err
 	}

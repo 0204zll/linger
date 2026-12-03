@@ -1,12 +1,13 @@
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Download01Icon,
   InformationCircleIcon,
   LinkSquare02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -37,6 +38,13 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { ModelLicenseDialog } from "./model-license-dialog";
+import {
+  requestedVoiceModelSnapshot,
+  type RequestedVoiceModelSnapshot,
+  useVoiceModelActionState,
+  voiceModelRowKey,
+} from "./use-voice-model-action-state";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -53,6 +61,7 @@ import {
 } from "./voice-settings-queries";
 import {
   fallbackReasonCopy,
+  formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
   formatSpeechDownloadStats,
@@ -64,6 +73,8 @@ import {
   speechModelDetailsMeta,
   speechModelDisplayName,
   speechUnavailableMessage,
+  steadyModelDownload,
+  type SteadyModelDownload,
 } from "./voice-speech-copy";
 
 export interface VoiceLocalModelsSectionProps {
@@ -86,61 +97,29 @@ export interface VoiceLocalModelsSectionProps {
   trailingRow?: ReactNode;
 }
 
-const activeDownloadPollMs = 1_500;
-// A Computer that accepted an action but never reports its effect stops
-// holding the row's pending state after this long.
-const unreportedActionLimitMs = 60_000;
-
-/**
- * A library action TeamHub accepted, with the snapshot shown when it was
- * requested. Until the Computer reports a newer snapshot or the model's state
- * moves, the list cannot show the action's effect, so the row keeps the
- * action's pending state and the list polls instead of waiting for a realtime
- * hint, which a hidden or reconnecting page never receives. The state check
- * covers a report that lands within the same observed_at second. A download
- * waits for the model itself to move: the Computer may report snapshots
- * before its download job starts, and those must not flip the row back to
- * Not downloaded.
- */
-interface AcceptedSpeechAction {
-  action: TeamHubLocalSpeechActionRequest["action"];
-  modelId: string;
-  requestedFrom: RequestedSpeechSnapshot;
-  /** The Computer missed the answer deadline; say so if nothing moves. */
-  unconfirmed?: boolean;
+interface LocalSpeechActionVariables {
+  clearSelectedModelOnSuccess?: boolean;
+  computerId: string;
+  request: TeamHubLocalSpeechActionRequest;
 }
 
-interface RequestedSpeechSnapshot {
-  modelError: string | undefined;
-  modelState: TeamHubLocalSpeechModel["state"] | undefined;
-  observedAt: string | undefined;
+interface LocalSpeechActionContext {
+  requestedFrom: RequestedVoiceModelSnapshot;
+  seq?: number;
 }
 
-function requestedSpeechSnapshot(
-  view: TeamHubLocalSpeechView | undefined,
-  modelId: string | undefined,
-): RequestedSpeechSnapshot {
-  const model = view?.models.find((item) => item.id === modelId);
-  return {
-    modelError: model?.error?.message,
-    modelState: model?.state,
-    observedAt: view?.observed_at,
-  };
+interface UseLocalSpeechModelVariables {
+  computerId: string;
+  model: TeamHubLocalSpeechModel;
 }
 
-function unreportedSpeechAction(
-  accepted: AcceptedSpeechAction | null,
-  view: TeamHubLocalSpeechView | undefined,
-) {
-  if (!accepted) return undefined;
-  const now = requestedSpeechSnapshot(view, accepted.modelId);
-  const unmoved =
-    now.modelState === accepted.requestedFrom.modelState &&
-    now.modelError === accepted.requestedFrom.modelError;
-  if (accepted.action === "download") return unmoved ? accepted : undefined;
-  return unmoved && now.observedAt === accepted.requestedFrom.observedAt
-    ? accepted
-    : undefined;
+interface UseLocalSpeechModelContext {
+  seq: number;
+}
+
+interface ScopedSpeechModelTarget {
+  computerId: string;
+  model: TeamHubLocalSpeechModel;
 }
 
 /**
@@ -166,17 +145,69 @@ export function VoiceLocalModelsSection({
   const queryClient = useQueryClient();
   const policy = useVoiceMediaPolicy(tenantId, true);
 
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionErrorByComputer, setActionErrorByComputer] = useState<
+    Record<string, string>
+  >({});
   const [deleteTarget, setDeleteTarget] =
-    useState<TeamHubLocalSpeechModel | null>(null);
+    useState<ScopedSpeechModelTarget | null>(null);
   const [licenseTarget, setLicenseTarget] =
-    useState<TeamHubLocalSpeechModel | null>(null);
-  const [pendingByModel, setPendingByModel] = useState<{
-    action: TeamHubLocalSpeechActionRequest["action"] | "use";
-    modelId: string;
-  } | null>(null);
-  const [acceptedAction, setAcceptedAction] =
-    useState<AcceptedSpeechAction | null>(null);
+    useState<ScopedSpeechModelTarget | null>(null);
+  const [dialogComputerId, setDialogComputerId] = useState(computerId);
+  if (dialogComputerId !== computerId) {
+    setDialogComputerId(computerId);
+    if (deleteTarget !== null) setDeleteTarget(null);
+    if (licenseTarget !== null) setLicenseTarget(null);
+  }
+  const [refreshingByComputer, setRefreshingByComputer] = useState<
+    Record<string, number>
+  >({});
+
+  const actionError = computerId
+    ? (actionErrorByComputer[computerId] ?? null)
+    : null;
+  const activeDeleteTarget =
+    deleteTarget && deleteTarget.computerId === computerId
+      ? deleteTarget
+      : null;
+  const activeLicenseTarget =
+    licenseTarget && licenseTarget.computerId === computerId
+      ? licenseTarget
+      : null;
+
+  function setComputerActionError(targetComputerId: string, message: string) {
+    if (!targetComputerId) return;
+    setActionErrorByComputer((current) =>
+      current[targetComputerId] === message
+        ? current
+        : { ...current, [targetComputerId]: message },
+    );
+  }
+
+  function clearComputerActionError(targetComputerId: string) {
+    if (!targetComputerId) return;
+    setActionErrorByComputer((current) => {
+      if (!(targetComputerId in current)) return current;
+      const { [targetComputerId]: _cleared, ...rest } = current;
+      return rest;
+    });
+  }
+
+  const actionState = useVoiceModelActionState<
+    TeamHubLocalSpeechActionRequest["action"] | "use",
+    TeamHubLocalSpeechActionRequest["action"]
+  >({
+    computerId,
+    getLatestView: (targetComputerId) =>
+      queryClient.getQueryData<TeamHubLocalSpeechView>(
+        localSpeechQueryKey(tenantId, targetComputerId),
+      ),
+    onUnconfirmedTimeout: (targetComputerId) => {
+      setComputerActionError(
+        targetComputerId,
+        speechActionErrorCopy("LOCAL_SPEECH_ACTION_UNCONFIRMED", t),
+      );
+    },
+  });
 
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings: TeamHubVoiceSettings =
@@ -185,41 +216,10 @@ export function VoiceLocalModelsSection({
   const speechQuery = useQuery({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
     enabled: Boolean(computerId),
-    refetchInterval: (query) => {
-      if (unreportedSpeechAction(acceptedAction, query.state.data)) {
-        return activeDownloadPollMs;
-      }
-      const models = query.state.data?.models;
-      if (
-        models?.some(
-          (model) => model.state === "downloading" || model.state === "loading",
-        )
-      ) {
-        return activeDownloadPollMs;
-      }
-      return false;
-    },
+    refetchInterval: (query) => actionState.pollInterval(query.state.data),
   });
 
   const view = speechQuery.data;
-  const unreportedAction = unreportedSpeechAction(acceptedAction, view);
-
-  useEffect(() => {
-    if (!acceptedAction) return;
-    const timer = setTimeout(() => {
-      setAcceptedAction(null);
-      if (!acceptedAction.unconfirmed || !computerId) return;
-      const latest = queryClient.getQueryData<TeamHubLocalSpeechView>(
-        localSpeechQueryKey(tenantId, computerId),
-      );
-      if (unreportedSpeechAction(acceptedAction, latest)) {
-        setActionError(
-          speechActionErrorCopy("LOCAL_SPEECH_ACTION_UNCONFIRMED", t),
-        );
-      }
-    }, unreportedActionLimitMs);
-    return () => clearTimeout(timer);
-  }, [acceptedAction, computerId, queryClient, t, tenantId]);
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
@@ -229,15 +229,30 @@ export function VoiceLocalModelsSection({
   const actionMutation = useMutation<
     unknown,
     Error,
-    TeamHubLocalSpeechActionRequest,
-    { requestedFrom: RequestedSpeechSnapshot }
+    LocalSpeechActionVariables,
+    LocalSpeechActionContext
   >({
-    mutationFn: async (request: TeamHubLocalSpeechActionRequest) => {
-      if (!computerId) throw new Error("No computer selected");
-      return actOnLocalComputerSpeech(client, tenantId, computerId, request);
+    mutationFn: async ({ computerId: targetComputerId, request }) => {
+      if (!targetComputerId) throw new Error("No computer selected");
+      return actOnLocalComputerSpeech(
+        client,
+        tenantId,
+        targetComputerId,
+        request,
+      );
     },
     mutationKey: localSpeechActionMutationKey(tenantId, computerId ?? ""),
-    onError: (error, request, context) => {
+    onError: (error, { computerId: targetComputerId, request }, context) => {
+      if (
+        request.model_id &&
+        !actionState.isLatestSeq(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        )
+      ) {
+        return;
+      }
       const code = error instanceof TeamHubError ? error.code : undefined;
       if (
         code === "LOCAL_SPEECH_ACTION_UNCONFIRMED" &&
@@ -247,152 +262,68 @@ export function VoiceLocalModelsSection({
       ) {
         // A slow kit start misses the answer deadline but keeps running, so
         // the row waits for the Computer's snapshot like an accepted action.
-        setAcceptedAction({
+        actionState.recordAccepted({
           action: request.action,
+          computerId: targetComputerId,
           modelId: request.model_id,
           requestedFrom: context.requestedFrom,
+          seq: context.seq,
           unconfirmed: true,
         });
         return;
       }
-      setActionError(speechActionErrorCopy(code, t));
+      setComputerActionError(targetComputerId, speechActionErrorCopy(code, t));
     },
-    onMutate: (request) => {
-      setActionError(null);
-      if (request.model_id) {
-        setPendingByModel({
-          action: request.action,
-          modelId: request.model_id,
-        });
-      }
-      return { requestedFrom: requestedSpeechSnapshot(view, request.model_id) };
+    onMutate: ({ computerId: targetComputerId, request }) => {
+      clearComputerActionError(targetComputerId);
+      const seq = request.model_id
+        ? actionState.beginAction(
+            targetComputerId,
+            request.model_id,
+            request.action,
+          )
+        : undefined;
+      const targetView = queryClient.getQueryData<TeamHubLocalSpeechView>(
+        localSpeechQueryKey(tenantId, targetComputerId),
+      );
+      return {
+        requestedFrom: requestedVoiceModelSnapshot(
+          targetView ?? (targetComputerId === computerId ? view : undefined),
+          request.model_id,
+        ),
+        seq,
+      };
     },
-    onSuccess: (_accepted, request, context) => {
+    onSuccess: (
+      _accepted,
+      { clearSelectedModelOnSuccess, computerId: targetComputerId, request },
+      context,
+    ) => {
       if (request.model_id) {
-        setAcceptedAction({
+        actionState.recordAccepted({
           action: request.action,
+          computerId: targetComputerId,
           modelId: request.model_id,
           requestedFrom: context.requestedFrom,
+          seq: context.seq,
         });
       }
-    },
-    onSettled: () => {
-      setPendingByModel(null);
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
-      void refreshVoiceMediaPolicy(client, tenantId);
-    },
-  });
-
-  const useModelMutation = useMutation({
-    mutationFn: async (model: TeamHubLocalSpeechModel) => {
-      if (!computerId) throw new Error("No computer selected");
-      return activateLocalSpeechModel(
-        client,
-        tenantId,
-        computerId,
-        model.id,
-        queryClient,
-      );
-    },
-    onError: (error) => {
-      const code = error instanceof TeamHubError ? error.code : undefined;
-      setActionError(
-        code ? speechActionErrorCopy(code, t) : t(m.errorSettingsSave),
-      );
-    },
-    onMutate: (model) => {
-      setActionError(null);
-      setPendingByModel({ action: "use", modelId: model.id });
-    },
-    onSettled: () => {
-      setPendingByModel(null);
-      void queryClient.invalidateQueries({
-        queryKey: voiceSettingsQueryKey(tenantId),
-      });
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
-    },
-  });
-
-  const refreshMutation = useMutation({
-    mutationFn: async () => {
-      if (!computerId) throw new Error("No computer selected");
-      return refreshLocalComputerSpeech(client, tenantId, computerId);
-    },
-    onError: (error) => {
-      const code = error instanceof TeamHubError ? error.code : undefined;
-      setActionError(speechActionErrorCopy(code, t));
-    },
-    onMutate: () => setActionError(null),
-    onSettled: () => {
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
-    },
-  });
-
-  function startDownload(model: TeamHubLocalSpeechModel) {
-    actionMutation.mutate({
-      action: "download",
-      include_gpu_engine: settings.use_gpu && model.gpu_supported,
-      model_id: model.id,
-    });
-  }
-
-  function handleDownload(model: TeamHubLocalSpeechModel) {
-    if (requiresLicenseDisclosure(model) && model.state === "absent") {
-      setLicenseTarget(model);
-      return;
-    }
-    startDownload(model);
-  }
-
-  function handleConfirmLicenseDownload() {
-    if (!licenseTarget) return;
-    const target = licenseTarget;
-    setLicenseTarget(null);
-    startDownload(target);
-  }
-
-  function handleCancel(model: TeamHubLocalSpeechModel) {
-    actionMutation.mutate({ action: "cancel", model_id: model.id });
-  }
-
-  function handleUse(model: TeamHubLocalSpeechModel) {
-    useModelMutation.mutate(model);
-  }
-
-  function handleRetryLoad(model: TeamHubLocalSpeechModel) {
-    actionMutation.mutate({ action: "load", model_id: model.id });
-  }
-
-  function handleConfirmDelete() {
-    if (!deleteTarget) return;
-    const target = deleteTarget;
-    setDeleteTarget(null);
-    const matchesConfiguredComputer =
-      !settings.local_computer_id || settings.local_computer_id === computerId;
-    const removingSelectedModel =
-      matchesConfiguredComputer &&
-      (settings.local_model_id === target.id ||
-        (!settings.local_model_id && target.active));
-    actionMutation.mutate(
-      { action: "remove", model_id: target.id },
-      {
-        onSuccess: () => {
-          if (!removingSelectedModel) return;
+      if (clearSelectedModelOnSuccess) {
+        const latestSettings =
+          queryClient.getQueryData<TeamHubVoiceSettings>(
+            voiceSettingsQueryKey(tenantId),
+          ) ?? settings;
+        const matchesConfiguredComputer =
+          !latestSettings.local_computer_id ||
+          latestSettings.local_computer_id === targetComputerId;
+        const stillTargetsRemovedModel =
+          matchesConfiguredComputer &&
+          (!latestSettings.local_model_id ||
+            latestSettings.local_model_id === request.model_id);
+        if (stillTargetsRemovedModel) {
           void updateVoiceSettings(client, tenantId, {
             local_model_id: "",
-            ...(settings.speech_provider === "local"
+            ...(latestSettings.speech_provider === "local"
               ? { speech_provider: "auto" }
               : {}),
           })
@@ -404,9 +335,186 @@ export function VoiceLocalModelsSection({
               return refreshVoiceMediaPolicy(client, tenantId);
             })
             .catch(() => undefined);
-        },
+        }
+      }
+    },
+    onSettled: (
+      _accepted,
+      _error,
+      { computerId: targetComputerId, request },
+      context,
+    ) => {
+      if (request.model_id) {
+        actionState.clearPending(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        );
+      }
+      if (targetComputerId) {
+        void queryClient.invalidateQueries({
+          queryKey: localSpeechQueryKey(tenantId, targetComputerId),
+        });
+      }
+      void refreshVoiceMediaPolicy(client, tenantId);
+    },
+  });
+
+  const useModelMutation = useMutation<
+    Awaited<ReturnType<typeof activateLocalSpeechModel>>,
+    Error,
+    UseLocalSpeechModelVariables,
+    UseLocalSpeechModelContext
+  >({
+    mutationFn: async ({ computerId: targetComputerId, model }) => {
+      if (!targetComputerId) throw new Error("No computer selected");
+      return activateLocalSpeechModel(
+        client,
+        tenantId,
+        targetComputerId,
+        model.id,
+        queryClient,
+      );
+    },
+    onError: (error, { computerId: targetComputerId, model }, context) => {
+      if (!actionState.isLatestSeq(targetComputerId, model.id, context?.seq)) {
+        return;
+      }
+      const code = error instanceof TeamHubError ? error.code : undefined;
+      setComputerActionError(
+        targetComputerId,
+        code ? speechActionErrorCopy(code, t) : t(m.errorSettingsSave),
+      );
+    },
+    onMutate: ({ computerId: targetComputerId, model }) => {
+      clearComputerActionError(targetComputerId);
+      const seq = actionState.beginAction(targetComputerId, model.id, "use");
+      return { seq };
+    },
+    onSettled: (
+      _accepted,
+      _error,
+      { computerId: targetComputerId, model },
+      context,
+    ) => {
+      actionState.clearPending(targetComputerId, model.id, context?.seq);
+      void queryClient.invalidateQueries({
+        queryKey: voiceSettingsQueryKey(tenantId),
+      });
+      if (targetComputerId) {
+        void queryClient.invalidateQueries({
+          queryKey: localSpeechQueryKey(tenantId, targetComputerId),
+        });
+      }
+    },
+  });
+
+  const refreshMutation = useMutation<unknown, Error, string>({
+    mutationFn: async (targetComputerId) => {
+      if (!targetComputerId) throw new Error("No computer selected");
+      return refreshLocalComputerSpeech(client, tenantId, targetComputerId);
+    },
+    onError: (error, targetComputerId) => {
+      const code = error instanceof TeamHubError ? error.code : undefined;
+      setComputerActionError(targetComputerId, speechActionErrorCopy(code, t));
+    },
+    onMutate: (targetComputerId) => {
+      clearComputerActionError(targetComputerId);
+      if (targetComputerId) {
+        setRefreshingByComputer((current) => ({
+          ...current,
+          [targetComputerId]: (current[targetComputerId] ?? 0) + 1,
+        }));
+      }
+    },
+    onSettled: (_data, _error, targetComputerId) => {
+      if (targetComputerId) {
+        setRefreshingByComputer((current) => {
+          const remaining = (current[targetComputerId] ?? 0) - 1;
+          if (remaining > 0) {
+            return { ...current, [targetComputerId]: remaining };
+          }
+          if (!(targetComputerId in current)) return current;
+          const { [targetComputerId]: _done, ...rest } = current;
+          return rest;
+        });
+        void queryClient.invalidateQueries({
+          queryKey: localSpeechQueryKey(tenantId, targetComputerId),
+        });
+      }
+    },
+  });
+  const isRefreshing = Boolean(
+    computerId && (refreshingByComputer[computerId] ?? 0) > 0,
+  );
+
+  function startDownload(
+    targetComputerId: string,
+    model: TeamHubLocalSpeechModel,
+  ) {
+    actionMutation.mutate({
+      computerId: targetComputerId,
+      request: {
+        action: "download",
+        include_gpu_engine: settings.use_gpu && model.gpu_supported,
+        model_id: model.id,
       },
-    );
+    });
+  }
+
+  function handleDownload(model: TeamHubLocalSpeechModel) {
+    if (!computerId) return;
+    if (requiresLicenseDisclosure(model) && model.state === "absent") {
+      setLicenseTarget({ computerId, model });
+      return;
+    }
+    startDownload(computerId, model);
+  }
+
+  function handleConfirmLicenseDownload() {
+    if (!activeLicenseTarget) return;
+    const { computerId: targetComputerId, model: target } = activeLicenseTarget;
+    setLicenseTarget(null);
+    startDownload(targetComputerId, target);
+  }
+
+  function handleCancel(model: TeamHubLocalSpeechModel) {
+    if (!computerId) return;
+    actionMutation.mutate({
+      computerId,
+      request: { action: "cancel", model_id: model.id },
+    });
+  }
+
+  function handleUse(model: TeamHubLocalSpeechModel) {
+    if (!computerId) return;
+    useModelMutation.mutate({ computerId, model });
+  }
+
+  function handleRetryLoad(model: TeamHubLocalSpeechModel) {
+    if (!computerId) return;
+    actionMutation.mutate({
+      computerId,
+      request: { action: "load", model_id: model.id },
+    });
+  }
+
+  function handleConfirmDelete() {
+    if (!activeDeleteTarget) return;
+    const { computerId: targetComputerId, model: target } = activeDeleteTarget;
+    setDeleteTarget(null);
+    const matchesConfiguredComputer =
+      !settings.local_computer_id ||
+      settings.local_computer_id === targetComputerId;
+    const removingSelectedModel =
+      matchesConfiguredComputer &&
+      (settings.local_model_id === target.id ||
+        (!settings.local_model_id && target.active));
+    actionMutation.mutate({
+      clearSelectedModelOnSuccess: removingSelectedModel,
+      computerId: targetComputerId,
+      request: { action: "remove", model_id: target.id },
+    });
   }
 
   const runtime = view?.runtime;
@@ -473,19 +581,22 @@ export function VoiceLocalModelsSection({
     </div>
   ) : null;
 
-  const fallbackCloudCard =
-    leadingRow || trailingRow ? (
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-        {leadingRow}
-        {trailingRow}
-      </div>
-    ) : null;
+  const fallbackLeadingCard = leadingRow ? (
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+      {leadingRow}
+    </div>
+  ) : null;
+  const fallbackTrailingCard = trailingRow ? (
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
+      {trailingRow}
+    </div>
+  ) : null;
 
   if (!computerId) {
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -502,6 +613,7 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -510,16 +622,17 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <div
           aria-busy="true"
-          className="space-y-2.5 rounded-xl border border-border bg-card p-4"
+          className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4 shadow-xs"
           role="status"
         >
           <Skeleton className="h-5 w-44" />
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-14 w-full" />
         </div>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -532,7 +645,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             <Button onClick={() => void speechQuery.refetch()} size="compact">
@@ -545,6 +658,7 @@ export function VoiceLocalModelsSection({
         >
           {speechActionErrorCopy(errorCode, t)}
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -553,7 +667,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -573,6 +687,7 @@ export function VoiceLocalModelsSection({
             values={{ name: resolvedComputerName || t(m.tabLocal) }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -582,18 +697,16 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             canAct ? (
               <Button
-                loading={refreshMutation.isPending}
-                onClick={() => refreshMutation.mutate()}
+                loading={isRefreshing}
+                onClick={() => refreshMutation.mutate(computerId)}
                 size="compact"
               >
-                {refreshMutation.isPending ? null : (
-                  <Icon icon={RefreshIcon} size={14} />
-                )}
+                {isRefreshing ? null : <Icon icon={RefreshIcon} size={14} />}
                 {t(m.actionRefresh)}
               </Button>
             ) : null
@@ -613,6 +726,7 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -643,14 +757,12 @@ export function VoiceLocalModelsSection({
           </div>
           {canAct && !hideRefreshButton ? (
             <Button
-              loading={refreshMutation.isPending}
-              onClick={() => refreshMutation.mutate()}
+              loading={isRefreshing}
+              onClick={() => refreshMutation.mutate(computerId)}
               size="compact"
               tone="ghost"
             >
-              {refreshMutation.isPending ? null : (
-                <Icon icon={RefreshIcon} size={14} />
-              )}
+              {isRefreshing ? null : <Icon icon={RefreshIcon} size={14} />}
               {t(m.actionRefresh)}
             </Button>
           ) : null}
@@ -696,14 +808,13 @@ export function VoiceLocalModelsSection({
           onSwitchToCloud={onSwitchToCloud}
           onUse={handleUse}
           retrying={
-            (pendingByModel?.action === "load" ||
-              unreportedAction?.action === "load") &&
-            failedModel !== undefined
+            failedModel !== undefined &&
+            actionState.getRowPendingAction(failedModel.id, view) === "load"
           }
         />
       ) : null}
 
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         {leadingRow}
         {models.map((model) => {
           const downloaded =
@@ -717,21 +828,16 @@ export function VoiceLocalModelsSection({
             settings.local_model_id !== undefined
               ? settings.local_model_id === model.id
               : model.active);
-          const pendingAction =
-            pendingByModel?.modelId === model.id
-              ? pendingByModel.action
-              : unreportedAction?.modelId === model.id
-                ? unreportedAction.action
-                : undefined;
+          const pendingAction = actionState.getRowPendingAction(model.id, view);
           return (
             <SpeechModelRow
               canAct={canAct}
               isSelected={isSelected}
-              key={model.id}
+              key={voiceModelRowKey(computerId, model.id)}
               loadFailed={runtimeFailed && model.id === failedModelId}
               model={model}
               onCancel={() => handleCancel(model)}
-              onDelete={() => setDeleteTarget(model)}
+              onDelete={() => setDeleteTarget({ computerId, model })}
               onDownload={() => handleDownload(model)}
               onUse={() => handleUse(model)}
               pendingAction={pendingAction}
@@ -742,56 +848,17 @@ export function VoiceLocalModelsSection({
         {trailingRow}
       </div>
 
-      {licenseTarget ? (
-        <ModalDialog
-          closeOnBackdrop
-          footer={
-            <div className="flex justify-end gap-2">
-              <Button
-                onClick={() => setLicenseTarget(null)}
-                size="compact"
-                tone="secondary"
-              >
-                {t(commonMessages.cancel)}
-              </Button>
-              <Button
-                onClick={handleConfirmLicenseDownload}
-                size="compact"
-                tone="primary"
-              >
-                {t(m.licenseDialogConfirm)}
-              </Button>
-            </div>
-          }
+      {activeLicenseTarget ? (
+        <ModelLicenseDialog
+          license={activeLicenseTarget.model.license}
+          licenseUrl={activeLicenseTarget.model.license_url}
+          modelName={activeLicenseTarget.model.name}
           onClose={() => setLicenseTarget(null)}
-          size="sm"
-          title={t(m.licenseDialogTitle)}
-        >
-          <div className="space-y-3 px-5 py-4 text-sm text-muted-foreground">
-            <p>
-              {t(m.licenseDialogBody, {
-                license: formatLicenseDisplayName(licenseTarget.license),
-                name: speechModelDisplayName(licenseTarget.name),
-              })}
-            </p>
-            <a
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              href={licenseTarget.license_url}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              <span>
-                {t(m.licenseDialogViewLink, {
-                  license: formatLicenseDisplayName(licenseTarget.license),
-                })}
-              </span>
-              <Icon icon={LinkSquare02Icon} size={12} />
-            </a>
-          </div>
-        </ModalDialog>
+          onConfirm={handleConfirmLicenseDownload}
+        />
       ) : null}
 
-      {deleteTarget ? (
+      {activeDeleteTarget ? (
         <ModalDialog
           closeOnBackdrop
           footer={
@@ -819,8 +886,11 @@ export function VoiceLocalModelsSection({
         >
           <p className="px-5 py-4 text-sm text-muted-foreground">
             {t(m.deleteDialogBody, {
-              name: speechModelDisplayName(deleteTarget.name),
-              size: formatSpeechSize(deleteTarget.disk_size_bytes, t),
+              name: speechModelDisplayName(activeDeleteTarget.model.name),
+              size: formatSpeechSize(
+                activeDeleteTarget.model.disk_size_bytes,
+                t,
+              ),
             })}
           </p>
         </ModalDialog>
@@ -874,8 +944,8 @@ function SpeechModelRow({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
-  const [steady, setSteady] = useState<SteadyDownload | null>(null);
-  const nextSteady = steadyDownload(steady, model);
+  const [steady, setSteady] = useState<SteadyModelDownload | null>(null);
+  const nextSteady = steadyModelDownload(steady, model.state, model.download);
   if (nextSteady !== steady) setSteady(nextSteady);
   const download: TeamHubLocalSpeechModel["download"] =
     model.download && nextSteady
@@ -964,6 +1034,15 @@ function SpeechModelRow({
                     ? t(m.statusFailed)
                     : undefined;
 
+  const liveAnnouncement = formatDownloadLiveAnnouncement({
+    displayName,
+    download,
+    isDownloading,
+    progressPercent,
+    statusDownloadingText: t(m.statusDownloading),
+    t,
+  });
+
   const rowClasses = cn(
     "overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
     isFailed || isLoadFailed
@@ -1003,30 +1082,49 @@ function SpeechModelRow({
                 </span>
               </Hint>
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
-              {statusDotClass ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    statusDotClass,
-                  )}
-                />
-              ) : null}
-              {statusLabel ? (
-                <span
-                  className={cn(
-                    isInUse && "font-medium text-app-success",
-                    (isFailed || isLoadFailed) && "text-app-danger",
-                    (isDownloading || isLoading) && "town-shimmer-text",
-                  )}
-                >
-                  {statusLabel}
-                </span>
-              ) : null}
-              {statusLabel ? <span>{"·"}</span> : null}
-              <span>{sizeLabel}</span>
-            </span>
+            {isDownloading ? (
+              <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
+                {statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "mt-1.5 size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {statusLabel ? (
+                  <span className="min-w-0 town-shimmer-text">
+                    {statusLabel}
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
+                {statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {statusLabel ? (
+                  <span
+                    className={cn(
+                      isInUse && "font-medium text-app-success",
+                      (isFailed || isLoadFailed) && "text-app-danger",
+                      isLoading && "town-shimmer-text",
+                    )}
+                  >
+                    {statusLabel}
+                  </span>
+                ) : null}
+                {statusLabel ? <span>{"·"}</span> : null}
+                <span>{sizeLabel}</span>
+              </span>
+            )}
           </span>
         </button>
 
@@ -1039,7 +1137,8 @@ function SpeechModelRow({
               size="compact"
               tone="subtle"
             >
-              {t(m.actionDownload)}
+              <Icon icon={Download01Icon} size={13} />
+              <span>{t(m.actionDownload)}</span>
             </Button>
           ) : null}
 
@@ -1070,7 +1169,7 @@ function SpeechModelRow({
           ) : null}
 
           {isInUse && deviceBadge ? (
-            <span className="inline-flex h-6 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
+            <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
               {deviceBadge}
             </span>
           ) : null}
@@ -1096,7 +1195,7 @@ function SpeechModelRow({
           >
             <Icon
               className={cn(
-                "transition-transform duration-150",
+                "transition-transform duration-150 motion-reduce:transition-none",
                 expanded ? "rotate-0" : "-rotate-90",
               )}
               icon={ArrowDown01Icon}
@@ -1118,13 +1217,16 @@ function SpeechModelRow({
           >
             <div
               className={cn(
-                "h-full rounded-full bg-app-info transition-[width] duration-200",
-                isVerifying && "animate-pulse",
+                "h-full rounded-full bg-app-info transition-[width] duration-200 motion-reduce:transition-none",
+                isVerifying && "animate-pulse motion-reduce:animate-none",
               )}
               data-download-step={download?.step}
               style={{ width: `${progressPercent}%` }}
             />
           </div>
+          <span aria-live="polite" className="sr-only">
+            {liveAnnouncement}
+          </span>
         </div>
       ) : null}
 
@@ -1170,14 +1272,13 @@ function SpeechModelRow({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-3">
               {detailsMeta.publisher ? (
                 <MetaItem
                   label={t(m.factPublisher)}
                   value={detailsMeta.publisher}
                 />
               ) : null}
-              <MetaItem label={t(m.factEngine)} value={model.engine} />
               <MetaItem
                 label={t(m.factDevice)}
                 value={t(
@@ -1261,43 +1362,6 @@ function SpeechModelRow({
   );
 }
 
-/**
- * What a downloading row last showed, so progress never runs backwards: the
- * kit restarts a file's byte count when it starts hashing it, and some kits
- * report those bytes as download progress.
- */
-interface SteadyDownload {
-  /** The last measured speed; a report between measurements carries 0. */
-  bytesPerSecond: number;
-  doneBytes: number;
-  verifying: boolean;
-}
-
-function steadyDownload(
-  previous: SteadyDownload | null,
-  model: TeamHubLocalSpeechModel,
-): SteadyDownload | null {
-  const download = model.download;
-  if (model.state !== "downloading" || !download) return null;
-  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
-  const verifying =
-    download.step === "verify" ||
-    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
-  const bytesPerSecond =
-    download.bytes_per_second > 0
-      ? download.bytes_per_second
-      : (previous?.bytesPerSecond ?? 0);
-  if (
-    previous &&
-    previous.doneBytes === doneBytes &&
-    previous.verifying === verifying &&
-    previous.bytesPerSecond === bytesPerSecond
-  ) {
-    return previous;
-  }
-  return { bytesPerSecond, doneBytes, verifying };
-}
-
 function RuntimeFailureCard({
   alternative,
   canAct,
@@ -1319,7 +1383,7 @@ function RuntimeFailureCard({
   const detail = model?.error?.message;
   return (
     <div
-      className="rounded-xl border border-[var(--app-status-danger-border)] bg-card p-4"
+      className="rounded-2xl border border-[var(--app-status-danger-border)] bg-card p-5 shadow-xs"
       data-speech-runtime-error=""
       role="alert"
     >
@@ -1397,7 +1461,7 @@ function UnavailableCard({
   const t = useT();
   return (
     <div
-      className="rounded-xl border border-border bg-card p-5"
+      className="rounded-2xl border border-border/60 bg-card p-5 shadow-xs"
       data-tenant-id={tenantId}
     >
       <h3 className="text-sm font-medium text-foreground">{title}</h3>

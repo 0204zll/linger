@@ -197,13 +197,38 @@
 }
 
 .message-code-block:hover .message-code-copy,
-.message-code-copy:focus-visible {
+.message-code-copy:focus-visible,
+.message-code-copy[data-copied="true"] {
   opacity: 1;
+}
+
+.message-code-copy[data-copied="true"] {
+  color: var(--app-ink);
 }
 
 .message-code-copy:hover {
   background: hsl(var(--town-foreground) / 0.08);
   color: var(--app-ink);
+}
+
+/* On the sender's own dark message bubble, keep copy controls high-contrast. */
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy {
+  color: rgb(255 255 255 / 72%);
+}
+
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy:hover {
+  background: rgb(255 255 255 / 14%);
+  color: inherit;
+}
+
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy[data-copied="true"] {
+  color: inherit;
 }
 
 @media (hover: none) {

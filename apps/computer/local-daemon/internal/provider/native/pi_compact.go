@@ -60,9 +60,9 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 		s.retirePi()
 		return CompactResult{Outcome: "failed", Reason: err.Error()}
 	}
-	if p.compactionSettingsStale(p.modelID()) {
+	if p.compactionSettingsStale(p.modelID()) || p.modelsConfigStale() {
 		s.retirePi()
-		return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
+		return CompactResult{Outcome: "no_process", Reason: "Pi settings or models changed after process launch"}
 	}
 	if state.MessageCount != nil && *state.MessageCount == 0 {
 		s.parkPiOrRetire()
@@ -89,9 +89,9 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 			s.parkPiOrRetire()
 			return CompactResult{Outcome: "failed", Reason: err.Error()}
 		}
-		if p.compactionSettingsStale(p.modelID()) {
+		if p.compactionSettingsStale(p.modelID()) || p.modelsConfigStale() {
 			s.retirePi()
-			return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
+			return CompactResult{Outcome: "no_process", Reason: "Pi settings or models changed after process launch"}
 		}
 	}
 	if ctx.Err() != nil {
@@ -133,9 +133,12 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	}
 
 	var data struct {
-		Summary          string `json:"summary"`
-		FirstKeptEntryID string `json:"firstKeptEntryId"`
-		TokensBefore     *int64 `json:"tokensBefore"`
+		Summary          string       `json:"summary"`
+		FirstKeptEntryID string       `json:"firstKeptEntryId"`
+		TokensBefore     *int64       `json:"tokensBefore"`
+		Provider         string       `json:"provider"`
+		Model            string       `json:"model"`
+		Usage            *piWireUsage `json:"usage"`
 	}
 	if len(reply.Data) > 0 {
 		if err := json.Unmarshal(reply.Data, &data); err != nil {
@@ -143,6 +146,21 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 			return CompactResult{Outcome: "failed", Reason: "Pi compact response invalid: " + err.Error()}
 		}
 	}
+	model := piQualifiedModel(data.Provider, data.Model)
+	currentModel := strings.TrimSpace(p.modelID())
+	if model == "" {
+		model = currentModel
+	} else if strings.TrimSpace(data.Provider) == "" && !strings.Contains(model, "/") && strings.HasSuffix(currentModel, "/"+model) {
+		model = currentModel
+	}
+	var usage *TokenCount
+	if data.Usage != nil {
+		count := data.Usage.count()
+		if count != (TokenCount{}) {
+			usage = &count
+		}
+	}
+	usageByModel := compactUsageByModel(model, usage)
 
 	postCtx, postCancel := context.WithTimeout(ctx, piProbeBudget)
 	err = p.probeIdle(postCtx)
@@ -150,12 +168,16 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	if err != nil {
 		s.retirePi()
 		if ctx.Err() != nil {
-			return compactContextResult(ctx)
+			res := compactContextResult(ctx)
+			res.Model = model
+			res.Usage = usage
+			res.UsageByModel = usageByModel
+			return res
 		}
-		return CompactResult{Outcome: "failed", Reason: err.Error()}
+		return CompactResult{Outcome: "failed", Reason: err.Error(), Model: model, Usage: usage, UsageByModel: usageByModel}
 	}
 	s.parkPiOrRetire()
-	return CompactResult{Outcome: "compacted", PreTokens: data.TokensBefore}
+	return CompactResult{Outcome: "compacted", PreTokens: data.TokensBefore, Model: model, Usage: usage, UsageByModel: usageByModel}
 }
 
 func (p *piProcess) compactionSettingsStale(modelID string) bool {
@@ -163,6 +185,17 @@ func (p *piProcess) compactionSettingsStale(modelID string) bool {
 		return false
 	}
 	return piResolveCompactionThresholds(p.compactionSettings, modelID) != piResolveCompactionThresholds(piLoadCompactionSettings(p.agentDir), modelID)
+}
+
+func (p *piProcess) modelsConfigStale() bool {
+	if p.agentDir == "" {
+		return false
+	}
+	current, err := piFileFingerprint(filepath.Join(p.agentDir, "models.json"))
+	if err != nil {
+		return true
+	}
+	return current != p.modelsDigest
 }
 
 // piCompactSessionFile validates the session transcript directory and prefers

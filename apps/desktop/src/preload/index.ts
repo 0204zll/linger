@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import {
   IPC,
+  framelessVoiceIslandInset,
+  supportsFramelessVoiceIsland,
   type ComputerStatus,
   type DesktopDriverInstallState,
   type DesktopSettings,
@@ -65,6 +67,13 @@ const api: LingerDesktopApi = {
     },
     install: () => ipcRenderer.invoke(IPC.updateInstall),
     check: () => ipcRenderer.invoke(IPC.updateCheck),
+    getInfo: () => ipcRenderer.invoke(IPC.updateInfo),
+    setChannel: (channel) => ipcRenderer.invoke(IPC.updateSetChannel, channel),
+    reloadPage: () => ipcRenderer.invoke(IPC.updateReloadPage),
+    dismissRollbackNotice: () => ipcRenderer.invoke(IPC.updateDismissRollback),
+    getChangelog: () => ipcRenderer.invoke(IPC.updateChangelog),
+    markChangelogSeen: (version) =>
+      ipcRenderer.invoke(IPC.updateMarkChangelogSeen, version),
   },
   connectorOAuth: {
     prepare: () => ipcRenderer.invoke(IPC.connectorOAuthPrepare),
@@ -102,12 +111,17 @@ const api: LingerDesktopApi = {
   },
   voiceWindow: {
     floats: true,
+    framelessIsland: supportsFramelessVoiceIsland(process.platform),
+    framelessIslandInset: framelessVoiceIslandInset(process.platform),
     onClosed: (callback) => {
       const listener = (_event: unknown, frameName: string): void =>
         callback(frameName);
       ipcRenderer.on(IPC.voiceWindowClosed, listener);
       return () => ipcRenderer.off(IPC.voiceWindowClosed, listener);
     },
+    setBounds: (frameName, bounds) =>
+      ipcRenderer.invoke(IPC.voiceWindowSetBounds, frameName, bounds),
+    showMainWindow: () => ipcRenderer.invoke(IPC.voiceWindowShowMain),
   },
   language: {
     set: (language) => ipcRenderer.invoke(IPC.languageSet, language),
@@ -140,6 +154,9 @@ const api: LingerDesktopApi = {
     openFolder: () => ipcRenderer.invoke(IPC.localModelsStorageOpenFolder),
     revealPath: (targetPath) =>
       ipcRenderer.invoke(IPC.localModelsStorageRevealPath, targetPath),
+  },
+  piRuntime: {
+    prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
   },
   ...(process.platform === "darwin"
     ? {

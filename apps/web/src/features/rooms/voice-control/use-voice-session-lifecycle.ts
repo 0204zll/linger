@@ -4,7 +4,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceSession } from "@/features/teamhub/teamhub-types";
 
-import { describeError, isActiveCapture } from "./voice-control-helpers";
+import { describeError, isForegroundCapture } from "./voice-control-helpers";
 import {
   deviceStorageKey,
   rememberVoiceListeningCapture,
@@ -29,6 +29,7 @@ export function useVoiceSessionLifecycle(
   const {
     refs,
     requests,
+    setAsrFailure,
     setBoundDevice,
     setCapture,
     setListenerError,
@@ -64,6 +65,7 @@ export function useVoiceSessionLifecycle(
     refs.publisherLeaseRef.current = undefined;
     if (refs.mountedRef.current) {
       setVoiceSessionId(undefined);
+      setAsrFailure(undefined);
       setListenerStatus("disabled");
       setPartialTranscript(undefined);
       // Only a session to release sends Stop; without one the recording is
@@ -128,6 +130,7 @@ export function useVoiceSessionLifecycle(
     refs,
     requests,
     runtime.client,
+    setAsrFailure,
     setCapture,
     setListenerStatus,
     setPartialTranscript,
@@ -148,7 +151,10 @@ export function useVoiceSessionLifecycle(
   }, [refs]);
 
   const disconnectDevice = useCallback(async () => {
-    if (refs.captureRef.current && isActiveCapture(refs.captureRef.current)) {
+    if (
+      refs.captureRef.current &&
+      isForegroundCapture(refs.captureRef.current)
+    ) {
       throw new Error(translate(m.stopBeforeDisconnect));
     }
     const session = refs.voiceSessionRef.current;
@@ -159,6 +165,7 @@ export function useVoiceSessionLifecycle(
     setCapture(undefined);
     setTranscriptItems([]);
     setPartialTranscript(undefined);
+    setAsrFailure(undefined);
     setListenerError(undefined);
     await disable();
     if (session) {
@@ -176,6 +183,7 @@ export function useVoiceSessionLifecycle(
     disable,
     refs,
     runtime.client,
+    setAsrFailure,
     setBoundDevice,
     setCapture,
     setListenerError,

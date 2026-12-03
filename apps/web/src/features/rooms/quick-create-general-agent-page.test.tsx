@@ -37,7 +37,7 @@ import { QuickCreateLocalAgentDialog } from "./quick-create-local-agent-dialog";
 import {
   GENERAL_AGENT_DEFAULT_NAME,
   GENERAL_AGENT_INSTRUCTIONS,
-} from "./general-agent-defaults";
+} from "@linger/service-kit/agent-defaults";
 
 const LOCAL_TARGET: LocalAgentTarget = {
   computerId: "computer-jenny-mac",
@@ -667,6 +667,40 @@ describe("quick Local Agent creation", () => {
     });
   });
 
+  it("preselects the model the Runtime marks as its default", async () => {
+    const runtime = await testRuntime();
+    const inventory =
+      await runtime.client.listTenantLocalComputers("tenant-northstar");
+    const computer = inventory.items[0]!;
+    vi.spyOn(runtime.client, "listTenantLocalComputers").mockResolvedValue({
+      items: [
+        {
+          ...computer,
+          runtimes: [
+            {
+              ...computer.runtimes[0]!,
+              models: [
+                { id: "first", label: "First" },
+                { id: "marked", label: "Marked", is_default: true },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const create = agentCreations(runtime);
+    renderCreation(runtime, "local");
+    await waitFor(() => expect(setting("Model")).toHaveTextContent("Marked"));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Agent chat ready");
+    expect(await create.call(0)).toEqual({
+      tenantId: "tenant-northstar",
+      body: expect.objectContaining({
+        runtime: expect.objectContaining({ model: "marked" }),
+      }),
+    });
+  });
+
   it("preselects the first Computer when every one is offline", async () => {
     const runtime = await testRuntime();
     const inventory =
@@ -1142,6 +1176,84 @@ describe("quick Local Agent creation", () => {
       screen.getByText("Using the standalone Pi CLI instead?"),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+  });
+
+  it("marks downloaded unloaded Pi local models as Standby in Create local agent", async () => {
+    const runtime = await testRuntime();
+    const computer = runtime.seed.localComputers[0]!;
+    runtime.seed.localComputers = [
+      {
+        ...computer,
+        platform: "darwin",
+        runtimes: [
+          {
+            models: [
+              {
+                id: "localmodels-byok/deepseek/deepseek-v4.1-flash-1017",
+                label: "deepseek/deepseek-v4.1-flash-1017",
+              },
+              {
+                id: "localmodels-lib-spark-x2-6-4b-q4km-q4-k-m/Spark-X2.6-4B-Q4_K_M",
+                label: "Spark-X2.6 4B (Q4_K_M)",
+              },
+            ],
+            status: "ready",
+            type: "pi",
+          },
+        ],
+      },
+    ];
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () => ({
+        available: true,
+        computer: {
+          computer_id: computer.computer_id,
+          display_name: computer.display_name,
+          status: "online",
+        },
+        models: [
+          {
+            model: {
+              availability: { downloadable: true },
+              context_tokens: 65_536,
+              description: "",
+              download_bytes: 3_500_000_000,
+              fit: "unified",
+              id: "spark-x2.6-4b-q4km:Q4_K_M",
+              memory_bytes: 7_200_000_000,
+              name: "Spark-X2.6 4B (Q4_K_M)",
+              pi_model:
+                "localmodels-lib-spark-x2-6-4b-q4km-q4-k-m/Spark-X2.6-4B-Q4_K_M",
+              pool: "unified",
+              quant: "Q4_K_M",
+              recommended: false,
+              state: "idle",
+              vision: false,
+            },
+            used_by: [],
+          },
+        ],
+        pools: [],
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderCreation(runtime, "local");
+    await choose("Local Computer", "Jenny's Mac", "Online");
+
+    const list = await openSetting("Model");
+    expect(
+      await within(list).findByRole("option", {
+        name: /^Spark-X2\.6 4B \(Q4_K_M\)\s*Standby$/u,
+      }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("option", {
+        name: "deepseek/deepseek-v4.1-flash-1017",
+      }),
+    ).toBeVisible();
   });
 
   describe("in the desktop app", () => {

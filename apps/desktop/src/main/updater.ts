@@ -18,6 +18,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 import type { ComputerDaemonModule } from "./computer-daemon.js";
+import { configuredUpdateFeedUrl } from "./config.js";
 import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { updateFetch } from "./update-fetch.js";
@@ -309,6 +310,16 @@ export class UpdaterModule implements Module {
     if (!settled) return this.#checking ?? Promise.resolve();
     this.#checking = this.#check().finally(() => (this.#checking = undefined));
     return this.#checking;
+  }
+
+  // Opens the Shell download page for `minShellVersion` when the V2
+  // BundleUpdater reports a newer Shell is required and the Shell updater
+  // does not yet have an actionable installer available/staged.
+  async openDownloadPage(minShellVersion: string): Promise<void> {
+    const feed =
+      configuredUpdateFeedUrl(this.#ctx?.config.get() ?? {}) ??
+      DEFAULT_FEED_URL;
+    await this.#options.openExternal(releasePageUrl(feed, minShellVersion));
   }
 
   // "Restart to Update" or "Download". With tasks running, the restart

@@ -995,6 +995,24 @@ func (e EditNativeDocumentSemanticOperationCommand) Valid() bool {
 	}
 }
 
+// Defines values for PersonalProfileTimelineEntryKind.
+const (
+	Education  PersonalProfileTimelineEntryKind = "education"
+	Employment PersonalProfileTimelineEntryKind = "employment"
+)
+
+// Valid indicates whether the value is a known member of the PersonalProfileTimelineEntryKind enum.
+func (e PersonalProfileTimelineEntryKind) Valid() bool {
+	switch e {
+	case Education:
+		return true
+	case Employment:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReferenceSegmentTargetType.
 const (
 	ReferenceSegmentTargetTypeAgent ReferenceSegmentTargetType = "agent"
@@ -3246,15 +3264,21 @@ type PersonalProfilePoint struct {
 	Title string   `json:"title"`
 }
 
-// PersonalProfileTimelineEntry One education or work entry; period and organization are required, and an empty place, role or description means the value is unknown.
+// PersonalProfileTimelineEntry One employment or education entry; period and organization are required, and an empty place, role or description means the value is unknown.
 type PersonalProfileTimelineEntry struct {
-	Description  string   `json:"description"`
-	Details      []string `json:"details"`
-	Organization string   `json:"organization"`
-	Period       string   `json:"period"`
-	Place        string   `json:"place"`
-	Role         string   `json:"role"`
+	Description string   `json:"description"`
+	Details     []string `json:"details"`
+
+	// Kind Whether a timeline entry represents formal employment (jobs, internships, founding or running a company, faculty or research appointments, or ongoing consulting/independent practice — never individual papers, projects, or conference reviewing/submissions) or education (schools, degrees, academic programs).
+	Kind         *PersonalProfileTimelineEntryKind `json:"kind,omitempty"`
+	Organization string                            `json:"organization"`
+	Period       string                            `json:"period"`
+	Place        string                            `json:"place"`
+	Role         string                            `json:"role"`
 }
+
+// PersonalProfileTimelineEntryKind Whether a timeline entry represents formal employment (jobs, internships, founding or running a company, faculty or research appointments, or ongoing consulting/independent practice — never individual papers, projects, or conference reviewing/submissions) or education (schools, degrees, academic programs).
+type PersonalProfileTimelineEntryKind string
 
 // ReferenceSegment defines model for ReferenceSegment.
 type ReferenceSegment struct {

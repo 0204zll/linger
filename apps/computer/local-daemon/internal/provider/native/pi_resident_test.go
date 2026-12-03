@@ -807,3 +807,27 @@ func TestPiContextWindowTierSwitchRespawnsResident(t *testing.T) {
 		t.Fatalf("spawns after tier downgrade = %d, want 3", h.lines("spawn"))
 	}
 }
+
+func TestPiContextWindowSamePlateauChangeRespawnsResident(t *testing.T) {
+	h := piNewResidentHome(t, nil)
+	h.createParked("window-session", RunSpec{ContextWindow: 262144})
+	if h.lines("spawn") != 1 {
+		t.Fatalf("initial spawns = %d, want 1", h.lines("spawn"))
+	}
+
+	// Same window reuses the parked process.
+	if _, outcome := h.turn("same window", RunSpec{ResumeID: "window-session", ContextWindow: 262144}); outcome.Status != statusCompleted {
+		t.Fatalf("same window resume = %+v", outcome)
+	}
+	if h.lines("spawn") != 1 {
+		t.Fatalf("spawns after same-window resume = %d, want 1", h.lines("spawn"))
+	}
+
+	// Shrinking the context window within the same compaction plateau must still respawn.
+	if _, outcome := h.turn("smaller window", RunSpec{ResumeID: "window-session", ContextWindow: 131072}); outcome.Status != statusCompleted {
+		t.Fatalf("smaller window resume = %+v", outcome)
+	}
+	if h.lines("spawn") != 2 {
+		t.Fatalf("spawns after context window shrink = %d, want 2", h.lines("spawn"))
+	}
+}

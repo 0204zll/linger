@@ -8,8 +8,10 @@ import {
   MoreHorizontalIcon,
   SentIcon,
   SmilePlusIcon,
+  StopIcon,
   Tick02Icon,
   Undo03Icon,
+  VolumeHighIcon,
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "motion/react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
@@ -89,10 +91,9 @@ import type { PendingMessageFailure } from "./pending-message-failure";
 import { ReplyContext } from "./reply-context";
 import { RoomNoticeRow } from "./room-notice-row";
 import { ThreadReplyPreview } from "./thread-reply-preview";
-import { ownSendStartedAt } from "./recent-own-sends";
+import { OWN_ENTRANCE_MS, ownSendStartedAt } from "./recent-own-sends";
+import { isVoiceTurnIdempotencyKey } from "./voice-mode/voice-turn-key";
 
-// Matches --chat-pop-duration.
-const OWN_ENTRANCE_MS = 450;
 const SENDING_NOTICE_DELAY_MS = 1000;
 const EMPTY_ACTOR_KINDS: Readonly<Record<string, "human" | "agent">> = {};
 
@@ -149,6 +150,8 @@ interface MessageRowProps {
     message: TeamHubMessage,
     reactionId: TeamHubMessageReactionId,
   ) => Promise<void>;
+  onToggleReadAloud?: (message: TeamHubMessage) => void;
+  readingAloud?: boolean;
   actorKinds?: Readonly<Record<string, "human" | "agent">>;
   presentation?: TeamHubMessagePresentation;
   tenantId: string;
@@ -245,6 +248,8 @@ function ConversationMessageRow({
   onForwardMessage,
   onReply,
   onToggleReaction,
+  onToggleReadAloud,
+  readingAloud = false,
   actorKinds = EMPTY_ACTOR_KINDS,
   presentation,
   tenantId,
@@ -345,6 +350,8 @@ function ConversationMessageRow({
       hasCardPayload={hasCardPayload}
       message={message}
       onToggleReaction={toggleReaction}
+      onToggleReadAloud={onToggleReadAloud}
+      readingAloud={readingAloud}
       onOpenThread={onOpenThread}
       onForwardMessage={onForwardMessage}
       onReply={onReply}
@@ -811,9 +818,17 @@ function ConversationMessageActions({
   onForwardMessage,
   onReply,
   onToggleReaction,
+  onToggleReadAloud,
+  readingAloud = false,
 }: Pick<
   MessageRowProps,
-  "message" | "currentActorId" | "onOpenThread" | "onForwardMessage" | "onReply"
+  | "message"
+  | "currentActorId"
+  | "onOpenThread"
+  | "onForwardMessage"
+  | "onReply"
+  | "onToggleReadAloud"
+  | "readingAloud"
 > & {
   hasCardPayload: boolean;
   onToggleReaction?: (reactionId: TeamHubMessageReactionId) => void;
@@ -882,6 +897,30 @@ function ConversationMessageActions({
           }
           onSelect={onToggleReaction}
         />
+      ) : null}
+      {onToggleReadAloud &&
+      message.author.kind === "agent" &&
+      message.raw_message.trim().length > 0 ? (
+        <MessageActionButton
+          aria-label={
+            readingAloud
+              ? t(chatMessages.stopReadingAloud)
+              : t(chatMessages.readAloudMessage)
+          }
+          aria-pressed={readingAloud}
+          onClick={() => onToggleReadAloud(message)}
+          tooltip={
+            readingAloud
+              ? t(chatMessages.stopReadingAloud)
+              : t(chatMessages.readAloudMessage)
+          }
+        >
+          {readingAloud ? (
+            <Icon icon={StopIcon} size={16} />
+          ) : (
+            <Icon icon={VolumeHighIcon} size={16} />
+          )}
+        </MessageActionButton>
       ) : null}
       <MessageActionButton
         aria-label={t(chatMessages.copyMessage)}
@@ -989,7 +1028,11 @@ export function PendingMessageRow({
       className="room-message-card"
       data-author-kind="human"
       data-current-actor="true"
-      data-entering={message.voiceLiveTurn ? undefined : "true"}
+      data-entering={
+        message.voiceLiveTurn || isVoiceTurnIdempotencyKey(message.clientId)
+          ? undefined
+          : "true"
+      }
       data-group-start={startsGroup}
     >
       <div className="room-message-avatar">

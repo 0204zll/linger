@@ -81,6 +81,7 @@ type claudeProcess struct {
 	turn       *claudeTurn
 	lastLogger *slog.Logger
 	sessionID  string
+	lastModel  string
 	// prestartCreated marks a pre-start spawned for a new conversation
 	// (--session-id) rather than a resume.
 	prestartCreated bool

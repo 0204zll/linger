@@ -5,6 +5,8 @@ import {
   createBuiltinAgentFeatures,
   type BuiltinFeatureServices,
 } from "../../../src/agent/agent-features/builtin.js";
+import { CONTEXT_COMPACTED_NOTICE } from "../../../src/agent/agent-features/context-restart/prompt.js";
+import type { ContextCompactionState } from "../../../src/agent/executor/context-ref.js";
 import {
   composeContextFeatures,
   type ComposedContextFeatures,
@@ -93,6 +95,7 @@ import {
 interface TestRuntime {
   readonly model: string;
   readonly computerId?: string;
+  readonly placement?: { readonly runtimeType?: string };
 }
 
 /**
@@ -447,6 +450,7 @@ interface HarnessOptions {
   readonly runWakes?: RunWakeTargetRegistrar;
   readonly flashback?: BuiltinFeatureServices["flashback"];
   readonly agentMemory?: BuiltinFeatureServices["agentMemory"];
+  readonly contextRestart?: BuiltinFeatureServices["contextRestart"];
   readonly maintenance?: MaintenanceProbe;
   readonly canRunMaintenance?: ExecutorRegistryDependencies<TestRuntime>["canRunMaintenance"];
   readonly createRuntime?: (ref: ExecutionContextRef) => FakeRuntime;
@@ -503,6 +507,9 @@ const createHarness = (options: HarnessOptions = {}) => {
       ...(options.runWakes ? { runWakes: options.runWakes } : {}),
       ...(options.flashback ? { flashback: options.flashback } : {}),
       ...(options.agentMemory ? { agentMemory: options.agentMemory } : {}),
+      ...(options.contextRestart
+        ? { contextRestart: options.contextRestart }
+        : {}),
     },
   });
   const manager = new ExecutorRegistry<TestRuntime>({
@@ -4247,6 +4254,226 @@ describe("Execution Context AgentManager", () => {
     expect(maintenance.fired).toHaveLength(1);
   });
 
+  it("persists context-restart compaction cycle and notice across idle_suspend executor replacement", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    await seedGhost(ghostStore, "agent-1", {
+      runtime: {
+        model: "test-model",
+        placement: { runtimeType: "codex" },
+      },
+    });
+    const ref = metaRef();
+    const baseStore = createInMemoryExecutionContextStore();
+    await baseStore.ensure(ref, "suspended");
+    let storedCompaction: ContextCompactionState | undefined;
+    const withCompaction = (
+      record: ExecutionContextRecord,
+    ): ExecutionContextRecord =>
+      storedCompaction
+        ? Object.freeze({ ...record, compactionState: storedCompaction })
+        : record;
+    const unbindListeners = new Set<
+      (target: Readonly<ExecutionContextRef>) => void
+    >();
+    const releaseIfIdle = vi.fn(
+      async (target: Readonly<ExecutionContextRef>) => {
+        for (const listener of unbindListeners) listener(target);
+        return true;
+      },
+    );
+    const contextStore: ExecutionContextStore & {
+      releaseIfIdle: typeof releaseIfIdle;
+    } = {
+      ensure: async (target, initial) => {
+        const result = await baseStore.ensure(target, initial);
+        return {
+          created: result.created,
+          record: withCompaction(result.record),
+        };
+      },
+      get: async (target) => {
+        const found = await baseStore.get(target);
+        return found ? withCompaction(found) : null;
+      },
+      list: async () => (await baseStore.list()).map(withCompaction),
+      listByAgent: async (agentId) =>
+        (await baseStore.listByAgent(agentId)).map(withCompaction),
+      setTargetResidency: (target, residency) =>
+        baseStore.setTargetResidency(target, residency),
+      remove: (target) => baseStore.remove(target),
+      removeByAgent: (agentId) => baseStore.removeByAgent(agentId),
+      subscribeUnbind: (listener) => {
+        unbindListeners.add(listener);
+        return () => unbindListeners.delete(listener);
+      },
+      releaseIfIdle,
+      close: () => baseStore.close(),
+    };
+    const createdRuntimes: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      canRunMaintenance: () => true,
+      contextRestart: {
+        persistState: async (_target, state) => {
+          storedCompaction = state ? { ...state } : undefined;
+        },
+      },
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.databasePath = "durable-context-restart-test";
+        fake.persistedSession = { threadId: "thread-persisted" };
+        createdRuntimes.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[0]?.inputs).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    expect(storedCompaction).toMatchObject({
+      succeededRuns: 1,
+      noticePending: false,
+    });
+
+    // Advance past 12h so the next Run triggers compaction on the following suspend.
+    await vi.advanceTimersByTimeAsync(13 * 60 * 60 * 1_000);
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-2")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[1]?.inputs).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+    expect(storedCompaction).toMatchObject({
+      succeededRuns: 0,
+      noticePending: true,
+    });
+
+    // Post-compaction idle_suspend destroyed executor 2; executor 3 must still deliver notice once.
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-3")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[2]?.inputs).toHaveLength(1);
+    expect(createdRuntimes[2]!.inputs[0]!.text).toContain(
+      CONTEXT_COMPACTED_NOTICE,
+    );
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-4")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[2]?.inputs).toHaveLength(2);
+    expect(createdRuntimes[2]!.inputs[1]!.text).not.toContain(
+      CONTEXT_COMPACTED_NOTICE,
+    );
+    expect(storedCompaction?.noticePending).toBe(false);
+  });
+
+  it("flushes late Run compaction persistence on close before closing contextStore", async () => {
+    const events: string[] = [];
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    await seedGhost(ghostStore, "agent-1", {
+      runtime: {
+        model: "test-model",
+        placement: { runtimeType: "codex" },
+      },
+    });
+    const ref = metaRef();
+    const baseStore = createInMemoryExecutionContextStore();
+    await baseStore.ensure(ref, "suspended");
+    const sources = new RecordingSourceProbe(events);
+    const contextStore: ExecutionContextStore = {
+      ensure: (target, initial) => baseStore.ensure(target, initial),
+      get: (target) => baseStore.get(target),
+      list: () => baseStore.list(),
+      listByAgent: (agentId) => baseStore.listByAgent(agentId),
+      setTargetResidency: (target, residency) =>
+        baseStore.setTargetResidency(target, residency),
+      remove: (target) => baseStore.remove(target),
+      removeByAgent: (agentId) => baseStore.removeByAgent(agentId),
+      close: async () => {
+        events.push("contexts:close");
+        await baseStore.close();
+      },
+    };
+    let storedCompaction: ContextCompactionState | undefined;
+    const persistEntered = new Deferred();
+    const persistGate = new Deferred();
+    let fakeRuntime: FakeRuntime | undefined;
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      sources,
+      canRunMaintenance: () => true,
+      contextRestart: {
+        persistState: async (_target, state) => {
+          persistEntered.resolve();
+          await persistGate.promise;
+          events.push("persist:compaction");
+          storedCompaction = state ? { ...state } : undefined;
+        },
+      },
+      createRuntime: () => {
+        const fake = new FakeRuntime(events);
+        fake.holdRuns = true;
+        fake.persistedSession = { threadId: "thread-persisted" };
+        fakeRuntime = fake;
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-shutdown")],
+    });
+    await vi.waitFor(() => expect(fakeRuntime?.runs).toHaveLength(1));
+
+    const closing = harness.manager.close({ runGracePeriodMs: 1_000 });
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.startsWith("behavior:stop:"))).toBe(
+        true,
+      ),
+    );
+    // Finish the Run after feature release started so shutdown close must still flush it.
+    fakeRuntime!.currentRun!.succeed();
+    await persistEntered.promise;
+    expect(events).not.toContain("contexts:close");
+    persistGate.resolve();
+    await closing;
+
+    expect(storedCompaction).toMatchObject({
+      succeededRuns: 1,
+      noticePending: false,
+    });
+    const persistIndex = events.indexOf("persist:compaction");
+    const closeIndex = events.indexOf("contexts:close");
+    expect(persistIndex).toBeGreaterThanOrEqual(0);
+    expect(persistIndex).toBeLessThan(closeIndex);
+  });
+
   it("idle-suspends meta and alterEgo after the Local Computer idle window", async () => {
     vi.useFakeTimers();
     const ghostStore = createInMemoryGhostStore<TestRuntime>();
@@ -5321,8 +5548,10 @@ describe("Execution Context AgentManager", () => {
     fake.createGate.resolve();
 
     await expect(restoring).resolves.toBeUndefined();
-    await vi.waitFor(() => expect(fake.calls).toContain("stop"));
-    await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+    await vi.waitFor(async () => {
+      expect(fake.calls).toContain("stop");
+      await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+    });
     expect(fake.calls).not.toContain("start");
   });
 

@@ -3,11 +3,12 @@ import { portFree } from "./ports.js";
 import { prepareModelGateway, stopModelGateway } from "./model-gateway.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, realpath, statfs } from "node:fs/promises";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { lstat, open, readdir, realpath, statfs } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseEnv } from "node:util";
 import {
   canBuildNativeServicesFromSource,
   canCompileTeamhubFromSource,
@@ -26,6 +27,7 @@ import {
   readLocalIdentityKey,
   withInstanceLock,
   type Instance,
+  type InstanceLockOptions,
 } from "./instance.js";
 import {
   prepareNativeDependencies,
@@ -34,13 +36,28 @@ import {
 } from "./native-dependencies.js";
 import { linuxNodeFdHygieneArgs } from "./native-process-fds.js";
 import { readLiveKitSettings, startNativeLiveKit } from "./native-livekit.js";
-import { checkNativeRuntime } from "./native-runtime.js";
+import {
+  checkNativeRuntime,
+  resolveBundleRuntimeEnv,
+  resolveV2EsmResolveHookPath,
+  toNodeImportSpecifier,
+} from "./native-runtime.js";
+import {
+  parseLocalReleaseDescriptor,
+  parseReleasePointer,
+  readJsonIfExists,
+  resolveSafeHomePath,
+  type LocalReleaseDescriptor,
+} from "./release-descriptor.js";
+import { readPrivate } from "./private-files.js";
+import { readUserEnvironment } from "./user-environment.js";
 import { checkTeamhubBinaries } from "./teamhub-binaries.js";
 import { sourceRegion } from "@linger/service-kit";
 import { npmRegistryEnvironment } from "./npm-registry.js";
 import {
   cachedRegion,
   formatRegionResolution,
+  readCachedRegion,
   recordRegionFallback,
   resolveRegion,
   type Region,
@@ -70,7 +87,11 @@ import {
   configureManagedCodex,
   managedRuntimeEnvironment,
 } from "./managed-codex.js";
-import { prepareRuntime, runtimeVersionFailure } from "./managed-runtimes.js";
+import {
+  prepareRuntime,
+  runtimeVersionFailure,
+  type RuntimeDescriptor,
+} from "./managed-runtimes.js";
 import {
   applyNativeSource,
   prepareByokNativeRuntime,
@@ -89,20 +110,27 @@ import {
 import {
   hasPendingLibraryModelsToRestore,
   isLocalRuntimeModel,
+  LOCAL_MODELS_LOCK_WAIT_MS,
   localModelsDegradedFromError,
   localModelsDegradedFromOutcome,
   prepareLocalModels,
+  readSavedLocalModelId,
   restoreByokSource,
   restoreLocalModels,
   type LocalModelsDegraded,
 } from "./local-models.js";
 import { clearResumeLocalModels } from "./localmodels-tool.js";
+import { resolveSourceDaemonExecutable } from "./daemon-executable.js";
 import { prepareSourceComputer } from "./source-computer.js";
 import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
 import { excerptLine, lineRedactor, redact } from "./redaction.js";
 import { runProcess } from "./process.js";
-import { DEFAULT_NO_PROXY, systemProxyEnvironment } from "./service-proxy.js";
+import {
+  DEFAULT_NO_PROXY,
+  noProxyValue,
+  systemProxyEnvironment,
+} from "./service-proxy.js";
 import {
   installAppleDeveloperTools,
   needsAppleDeveloperTools,
@@ -116,6 +144,251 @@ export const nativeServices = [
   "livekit",
   "postgres",
 ] as const;
+
+export type BundleNativeOperation =
+  | "web"
+  | "node-services"
+  | "teamhub"
+  | "migrate"
+  | "account";
+
+export interface PlannedBundleCommand {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/**
+ * Resolves the launch command for a local service directly from a V2
+ * LocalReleaseDescriptor under `<LINGER_HOME>`, eliminating any runtime
+ * dependency on the legacy 45 MB source archive checkout.
+ */
+export function planBundleNativeCommand(
+  operation: BundleNativeOperation,
+  home: string,
+  release: LocalReleaseDescriptor,
+  options: {
+    readonly platform?: NodeJS.Platform;
+    readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+    readonly webControlToken?: string;
+    readonly esmResolveHookPath?: string;
+    readonly fallbackNodeDepsDir?: string;
+  } = {},
+): PlannedBundleCommand {
+  const platform = options.platform ?? process.platform;
+  const exe = (name: string) => (platform === "win32" ? `${name}.exe` : name);
+  const nodeBin = path.join(
+    resolveSafeHomePath(home, release.infra.node),
+    "bin",
+    exe("node"),
+  );
+  const nodeDepsDir = resolveSafeHomePath(home, release.infra.nodeDeps);
+  const webDir = resolveSafeHomePath(home, release.modules.web.path);
+  const backendDir = resolveSafeHomePath(home, release.modules.backend.path);
+  const nodeServicesDir = path.join(backendDir, "node-services");
+  const teamhubDir = path.join(backendDir, "teamhub");
+
+  switch (operation) {
+    case "web":
+      return {
+        command: nodeBin,
+        args: [path.join(webDir, "static-host.mjs")],
+        cwd: webDir,
+        env: {
+          LINGER_WEB_ROOT: path.join(webDir, "dist"),
+          LINGER_ALLOWED_WEB_ROOT: path.join(
+            path.resolve(home),
+            "store",
+            "web",
+          ),
+          LINGER_WEB_ARTIFACT_ID: release.modules.web.artifactId,
+          ...(options.webControlToken
+            ? { LINGER_WEB_CONTROL_TOKEN: options.webControlToken }
+            : {}),
+        },
+      };
+    case "node-services": {
+      const voiceRuntimeDir = path.join(nodeServicesDir, "voice-runtime");
+      const esmResolveHookPath =
+        options.esmResolveHookPath ??
+        resolveV2EsmResolveHookPath(nodeServicesDir);
+      const esmResolveHookUrl = toNodeImportSpecifier(esmResolveHookPath);
+      return {
+        command: nodeBin,
+        args: [
+          "--import",
+          esmResolveHookUrl,
+          "--conditions=linger-production",
+          path.join(nodeServicesDir, "dist", "supervisor.js"),
+          "--compiled",
+        ],
+        cwd: path.resolve(home),
+        env: resolveBundleRuntimeEnv({
+          nodeDepsDir,
+          ...(options.fallbackNodeDepsDir
+            ? { fallbackNodeDepsDir: options.fallbackNodeDepsDir }
+            : {}),
+          voiceRuntimeDir,
+          esmResolveHookPath,
+          baseEnv: options.baseEnv,
+        }),
+      };
+    }
+    case "teamhub":
+      return {
+        command: path.join(teamhubDir, exe("teamhub")),
+        args: [],
+        cwd: teamhubDir,
+        env: {
+          GIN_MODE: "release",
+        },
+      };
+    case "migrate":
+      return {
+        command: path.join(teamhubDir, exe("migrate")),
+        args: [],
+        cwd: teamhubDir,
+        env: {},
+      };
+    case "account":
+      return {
+        command: path.join(teamhubDir, exe("account")),
+        args: [],
+        cwd: teamhubDir,
+        env: {},
+      };
+  }
+}
+
+/**
+ * Resolves a V2 LocalReleaseDescriptor from `<home>/releases/<appVersion>/release.json`
+ * or `<home>/state/current.json` when omitted.
+ */
+export async function resolveBundleReleaseDescriptor(
+  home: string,
+  appVersion?: string,
+): Promise<LocalReleaseDescriptor | undefined> {
+  if (appVersion) {
+    return readJsonIfExists(
+      path.join(home, "releases", appVersion, "release.json"),
+      parseLocalReleaseDescriptor,
+    );
+  }
+  const pointer = await readJsonIfExists(
+    path.join(home, "state", "current.json"),
+    parseReleasePointer,
+  );
+  if (!pointer) return undefined;
+  return readJsonIfExists(
+    resolveSafeHomePath(home, pointer.releaseFile),
+    parseLocalReleaseDescriptor,
+  );
+}
+
+function resolveFallbackNodeDepsDir(repoDir?: string): string | undefined {
+  if (!repoDir) return undefined;
+  const candidate = path.join(
+    repoDir,
+    ".simplexai-runtime",
+    "offline",
+    "node-services",
+  );
+  return existsSync(candidate) ? candidate : undefined;
+}
+
+function resolveBaselineTeamhubBinary(
+  repoDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const prebuiltDir = path.join(repoDir, ".simplexai-runtime", "prebuilt");
+  const manifestPath = path.join(prebuiltDir, "manifest.json");
+  if (existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        binaries?: { teamhub?: { file?: unknown } };
+      };
+      const file = manifest.binaries?.teamhub?.file;
+      if (typeof file === "string" && /^[\w-]+(?:\.exe)?$/.test(file)) {
+        const candidate = path.join(prebuiltDir, file);
+        if (existsSync(candidate)) return candidate;
+      }
+    } catch {
+      // Fall through to direct binary check.
+    }
+  }
+  const direct = path.join(
+    prebuiltDir,
+    platform === "win32" ? "teamhub.exe" : "teamhub",
+  );
+  return existsSync(direct) ? direct : undefined;
+}
+
+function resolveWebHostScript(
+  webDir: string,
+  repoDir?: string,
+): { readonly script: string; readonly cwd: string } | undefined {
+  const bundleHost = path.join(webDir, "static-host.mjs");
+  const offlineHost = repoDir
+    ? path.join(
+        repoDir,
+        ".simplexai-runtime",
+        "offline",
+        "web",
+        "static-host.mjs",
+      )
+    : undefined;
+  if (existsSync(bundleHost)) {
+    // An unbundled static-host.mjs imports "negotiator"/"sirv" which are absent
+    // from `<home>/store/web/<id>/`; prefer the esbuild-bundled offline host
+    // when available while always serving `LINGER_WEB_ROOT=<webDir>/dist`.
+    let needsExternalDeps = false;
+    if (!existsSync(path.join(webDir, "node_modules", "sirv"))) {
+      try {
+        const head = readFileSync(bundleHost, "utf8").slice(0, 1024);
+        needsExternalDeps = /\bfrom\s+["'](?:sirv|negotiator)["']/.test(head);
+      } catch {
+        needsExternalDeps = false;
+      }
+    }
+    if (!needsExternalDeps) {
+      return { script: bundleHost, cwd: webDir };
+    }
+    if (offlineHost && existsSync(offlineHost)) {
+      return { script: offlineHost, cwd: path.dirname(offlineHost) };
+    }
+    return { script: bundleHost, cwd: webDir };
+  }
+  if (offlineHost && existsSync(offlineHost)) {
+    return { script: offlineHost, cwd: path.dirname(offlineHost) };
+  }
+  return undefined;
+}
+
+function hasBundleServiceArtifacts(
+  home: string,
+  release: LocalReleaseDescriptor,
+  service: "teamhub" | "node-services" | "web",
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const exe = (name: string) => (platform === "win32" ? `${name}.exe` : name);
+  if (service === "web") {
+    if (release.modules.web.source === "shell") return false;
+    const webDir = resolveSafeHomePath(home, release.modules.web.path);
+    return (
+      existsSync(path.join(webDir, "static-host.mjs")) ||
+      existsSync(path.join(webDir, "dist", "index.html"))
+    );
+  }
+  if (release.modules.backend.source === "shell") return false;
+  const backendDir = resolveSafeHomePath(home, release.modules.backend.path);
+  if (service === "teamhub") {
+    return existsSync(path.join(backendDir, "teamhub", exe("teamhub")));
+  }
+  return existsSync(
+    path.join(backendDir, "node-services", "dist", "supervisor.js"),
+  );
+}
 /** Marks a native service whose stop failed without a more specific code. */
 export const NATIVE_SERVICE_STOP_FAILED = "NATIVE_SERVICE_STOP_FAILED";
 
@@ -484,6 +757,7 @@ export async function prepareNativeConfiguration(
     computerName?: string;
     externalComputer?: boolean;
     rebindSource?: boolean;
+    lock?: InstanceLockOptions;
   } = {},
 ) {
   const repo = await validateSourceRepository(repository);
@@ -1057,10 +1331,7 @@ async function runNativeSource(
     if (options.byok?.apiKey) secrets.push(options.byok.apiKey);
     if (options.setupChoice) validateSetupChoice(options.setupChoice);
     const choice = options.byok
-      ? (options.byok.runtime ??
-        (options.setupChoice && options.setupChoice !== "local-models"
-          ? options.setupChoice
-          : "claude"))
+      ? "pi"
       : (options.setupChoice ?? (await readSetupChoice(options)));
     if (!choice)
       return {
@@ -1071,9 +1342,21 @@ async function runNativeSource(
       };
     // The desktop owns its instance and ships a new source package with
     // each update, so its instance follows the bundled checkout.
+    const lockWaitMs =
+      options.lockWaitMs ??
+      (options.resume || options.reuseInstalledIfCompatible ? 30_000 : 0);
+    const lockOptions: InstanceLockOptions | undefined =
+      lockWaitMs > 0
+        ? {
+            deadline: Date.now() + lockWaitMs,
+            retryMs: 200,
+            signal: options.signal,
+          }
+        : undefined;
     const configured = await prepareNativeConfiguration(options.repo, {
       ...options,
       rebindSource: options.externalComputer,
+      ...(lockOptions ? { lock: lockOptions } : {}),
     });
     instance = configured.instance;
     for (const [key, value] of Object.entries(configured.env))
@@ -1089,7 +1372,9 @@ async function runNativeSource(
     for (const message of configured.warnings)
       emit({ kind: "log", stage, message });
     const current = instance;
-    return await withInstanceLock(current, async () => {
+    const runLocked = (fn: () => Promise<InstallOutcome>) =>
+      withInstanceLock(current, fn, lockOptions);
+    return await runLocked(async () => {
       const home = path.resolve(current.root, "../..");
       const explicitLocal =
         options.setupChoice === "local-models" ||
@@ -1261,19 +1546,65 @@ async function runNativeSource(
           message: `${degraded.message} (${degraded.code}) Linger is starting without local models; open the Models page to manage local models or switch to another AI runtime.\n`,
         });
       };
-      const restoreSavedLocalModel = async () => {
+      const initialDaemonExecutable = resolveSourceDaemonExecutable(current);
+      const isMissingDaemonOutcome = (
+        outcome: InstallOutcome | undefined,
+      ): boolean =>
+        (outcome?.details as { code?: string } | undefined)?.code ===
+        "MODEL_SOURCE_UNAVAILABLE";
+      let deferredSourceApply:
+        | ((daemonExecutable: string | undefined) => Promise<void>)
+        | undefined;
+      const callApplyNativeSource = (
+        mode: "local" | "subscription",
+        runtimeName: "claude" | "codex" | "pi",
+        applyOptions: Parameters<typeof applyNativeSource>[3],
+        daemonExecutable: string | undefined,
+      ) =>
+        daemonExecutable
+          ? applyNativeSource(home, mode, runtimeName, applyOptions, {
+              daemonExecutable,
+            })
+          : applyNativeSource(home, mode, runtimeName, applyOptions);
+      const callRestoreByokSource = (daemonExecutable: string | undefined) =>
+        daemonExecutable
+          ? restoreByokSource(
+              home,
+              { signal, onEvent: emit },
+              { daemonExecutable },
+            )
+          : restoreByokSource(home, { signal, onEvent: emit });
+      const restoreSavedLocalModel = async (
+        daemonExecutable = initialDaemonExecutable,
+        allowDefer = true,
+      ) => {
         try {
           signal.throwIfAborted();
-          const restored = await restoreLocalModels(current, {
+          const restoreOptions = {
             signal,
             onEvent: emit,
-            onRestored: (models) => {
+            onRestored: (models: string[]) => {
               localModelsRestored = true;
               for (const id of models) restoredLocalModels.add(id);
             },
-          });
+          };
+          const restored = daemonExecutable
+            ? await restoreLocalModels(current, restoreOptions, {
+                daemonExecutable,
+              })
+            : await restoreLocalModels(current, restoreOptions);
           signal.throwIfAborted();
           if (restored) {
+            if (
+              !options.externalComputer &&
+              isMissingDaemonOutcome(restored) &&
+              allowDefer
+            ) {
+              deferredSourceApply = async (installedDaemon) => {
+                await restoreSavedLocalModel(installedDaemon, false);
+              };
+              return;
+            }
             localModelsDegraded = localModelsDegradedFromOutcome(restored);
             logLocalModelsDegraded(localModelsDegraded);
           }
@@ -1296,49 +1627,66 @@ async function runNativeSource(
       const runtime = (async () => {
         try {
           if (restoredByok) {
-            runtimeOutcome = await prepareByokNativeRuntime(
-              restoredByok.runtime,
-              {
-                home,
-                signal,
-                onEvent: emit,
-                ...reuseOptions,
-                onDescriptor: (descriptor) =>
-                  options.onRuntimeDescriptors?.([descriptor]),
-              },
-            );
-            // A gateway that does not come back leaves the services usable,
-            // so start mounting it eagerly in the background without blocking
-            // migrations, then restore any previously loaded library models
-            // afterwards because `source apply --mode byok` unloads local models
-            // before mounting BYOK.
+            runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              home,
+              signal,
+              onEvent: emit,
+              ...reuseOptions,
+              onDescriptor: (descriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+            });
+            // A failed BYOK reconciliation still leaves the services usable,
+            // so reconcile in the background without blocking migrations and
+            // restore any previously loaded library models afterwards.
             if (!runtimeOutcome) {
               startRuntimeRecovery(async () => {
-                byokGateway = await restoreByokSource(home, {
-                  signal,
-                  onEvent: emit,
-                });
+                byokGateway = await callRestoreByokSource(
+                  initialDaemonExecutable,
+                );
+                if (
+                  !options.externalComputer &&
+                  byokGateway?.code === "MODEL_SOURCE_UNAVAILABLE"
+                ) {
+                  byokGateway = undefined;
+                  deferredSourceApply = async (installedDaemon) => {
+                    byokGateway = await callRestoreByokSource(installedDaemon);
+                    signal.throwIfAborted();
+                    if (await hasPendingLibraryModelsToRestore(home))
+                      await restoreSavedLocalModel(installedDaemon, false);
+                  };
+                  return;
+                }
                 signal.throwIfAborted();
                 if (await hasPendingLibraryModelsToRestore(home))
                   await restoreSavedLocalModel();
               });
             }
           } else if (options.byok) {
-            const byokRuntime =
-              choice === "local-models"
-                ? (options.byok.runtime ?? "claude")
-                : choice;
-            runtimeOutcome = await prepareByokRuntime(
-              { ...options.byok, runtime: byokRuntime },
-              {
-                onDescriptor: (descriptor) =>
-                  options.onRuntimeDescriptors?.([descriptor]),
-                home,
-                signal,
-                onEvent: emit,
-                resolveEnv: lazyManagedRuntimeEnv,
-              },
-            );
+            const byokConfig = { ...options.byok, runtime: "pi" as const };
+            const byokOptions = {
+              onDescriptor: (descriptor: RuntimeDescriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+              home,
+              signal,
+              onEvent: emit,
+              resolveEnv: lazyManagedRuntimeEnv,
+            };
+            const runByokPrep = (daemonExecutable: string | undefined) =>
+              daemonExecutable
+                ? prepareByokRuntime(byokConfig, byokOptions, {
+                    daemonExecutable,
+                  })
+                : prepareByokRuntime(byokConfig, byokOptions);
+            runtimeOutcome = await runByokPrep(initialDaemonExecutable);
+            if (
+              !options.externalComputer &&
+              isMissingDaemonOutcome(runtimeOutcome)
+            ) {
+              runtimeOutcome = undefined;
+              deferredSourceApply = async (installedDaemon) => {
+                runtimeOutcome = await runByokPrep(installedDaemon);
+              };
+            }
           } else if (restoredSubscription) {
             // Keep the saved subscription source without re-running
             // `source apply --mode subscription` (which unloads loaded local
@@ -1374,89 +1722,117 @@ async function runNativeSource(
             const switchedAway =
               !explicitLocal && (saved?.mode ?? "local") !== "local";
             if (!switchedAway) {
-              const runLocalModelsPrep = async () => {
-                let prepared: InstallOutcome | undefined;
-                try {
-                  prepared = await prepareLocalModels(current, {
-                    shareGpu: options.shareGpu,
-                    signal,
-                    onEvent: emit,
-                    ...(options.localModel
-                      ? { localModel: options.localModel }
-                      : {}),
-                    localModelsApproval: options.localModelsApproval,
-                    localModelsReplan: options.localModelsReplan,
-                  });
-                  signal.throwIfAborted();
-                } catch (error) {
-                  if (!resumeLocalModels || signal.aborted) throw error;
-                  localModelsDegraded = localModelsDegradedFromError(error);
-                }
-                if (prepared && resumeLocalModels) {
-                  // Failing a resume for local models would lock the person out
-                  // of the workspace and the Models page that switches runtimes.
-                  localModelsDegraded =
-                    localModelsDegradedFromOutcome(prepared);
-                } else {
-                  runtimeOutcome = prepared;
-                }
-                if (localModelsDegraded) {
-                  logLocalModelsDegraded(localModelsDegraded);
-                }
-                // A person who chose local models just now makes them the
-                // source, replacing one an earlier setup left. A restart reads
-                // the choice from setup-choice.json and passes no approval, so a
-                // source the person switched since on the Models page stays.
-                if (
-                  !runtimeOutcome &&
-                  !localModelsDegraded &&
-                  (options.setupChoice === "local-models" ||
-                    options.localModelsApproval)
-                )
-                  runtimeOutcome = await applyNativeSource(
-                    home,
-                    "local",
-                    "pi",
-                    {
-                      signal,
-                      onEvent: emit,
-                    },
-                  );
-                else if (
-                  !runtimeOutcome &&
-                  !localModelsDegraded &&
-                  !options.localModelsReplan &&
-                  ((restoredLocal &&
-                    isLocalRuntimeModel(restoredLocal.runtimeModel)) ||
-                    (await hasPendingLibraryModelsToRestore(home)))
-                )
-                  await restoreSavedLocalModel();
-              };
-              // Degraded-tolerant resumes convert local-model failures into
-              // warnings rather than aborting migrations, so start them eagerly
-              // in the background without blocking migrations or service startup.
-              if (resumeLocalModels && !explicitLocal) {
-                startRuntimeRecovery(runLocalModelsPrep);
-              } else {
-                await runLocalModelsPrep();
-              }
-            }
-          } else if (restoredLocal) {
-            // Setup originally chose a subscription runtime, then the person
-            // switched to local mode on Settings -> Models. Preserve local mode
-            // and restore the saved local model instead of overwriting
-            // model-source.json back to subscription.
-            runtimeOutcome = await prepareByokNativeRuntime(
-              restoredLocal.runtime,
-              {
+              runtimeOutcome = await prepareByokNativeRuntime("pi", {
                 home,
                 signal,
                 onEvent: emit,
                 ...reuseOptions,
                 onDescriptor: (descriptor) =>
                   options.onRuntimeDescriptors?.([descriptor]),
-              },
-            );
+              });
+              if (!runtimeOutcome) {
+                const runLocalModelsPrep = async () => {
+                  let prepared: InstallOutcome | undefined;
+                  try {
+                    prepared = await prepareLocalModels(current, {
+                      shareGpu: options.shareGpu,
+                      signal,
+                      onEvent: emit,
+                      ...(options.localModel
+                        ? { localModel: options.localModel }
+                        : {}),
+                      ...(resumeLocalModels
+                        ? { lockWaitMs: LOCAL_MODELS_LOCK_WAIT_MS }
+                        : {}),
+                      localModelsApproval: options.localModelsApproval,
+                      localModelsReplan: options.localModelsReplan,
+                    });
+                    signal.throwIfAborted();
+                  } catch (error) {
+                    if (!resumeLocalModels || signal.aborted) throw error;
+                    localModelsDegraded = localModelsDegradedFromError(error);
+                  }
+                  if (prepared && resumeLocalModels) {
+                    // Failing a resume for local models would lock the person out
+                    // of the workspace and the Models page that switches runtimes.
+                    localModelsDegraded =
+                      localModelsDegradedFromOutcome(prepared);
+                  } else {
+                    runtimeOutcome = prepared;
+                  }
+                  if (localModelsDegraded) {
+                    logLocalModelsDegraded(localModelsDegraded);
+                  }
+                  // A person who chose local models just now makes them the
+                  // source, replacing one an earlier setup left. A restart reads
+                  // the choice from setup-choice.json and passes no approval, so a
+                  // source the person switched since on the Models page stays.
+                  if (
+                    !runtimeOutcome &&
+                    !localModelsDegraded &&
+                    (options.setupChoice === "local-models" ||
+                      options.localModelsApproval)
+                  ) {
+                    const localModelTarget =
+                      options.localModel ?? (await readSavedLocalModelId(home));
+                    const localApplyOptions = {
+                      signal,
+                      onEvent: emit,
+                      ...(localModelTarget ? { model: localModelTarget } : {}),
+                    };
+                    runtimeOutcome = await callApplyNativeSource(
+                      "local",
+                      "pi",
+                      localApplyOptions,
+                      initialDaemonExecutable,
+                    );
+                    if (
+                      !options.externalComputer &&
+                      isMissingDaemonOutcome(runtimeOutcome)
+                    ) {
+                      runtimeOutcome = undefined;
+                      deferredSourceApply = async (installedDaemon) => {
+                        runtimeOutcome = await callApplyNativeSource(
+                          "local",
+                          "pi",
+                          localApplyOptions,
+                          installedDaemon,
+                        );
+                      };
+                    }
+                  } else if (
+                    !runtimeOutcome &&
+                    !localModelsDegraded &&
+                    !options.localModelsReplan &&
+                    ((restoredLocal &&
+                      isLocalRuntimeModel(restoredLocal.runtimeModel)) ||
+                      (await hasPendingLibraryModelsToRestore(home)))
+                  )
+                    await restoreSavedLocalModel();
+                };
+                // Degraded-tolerant resumes convert local-model failures into
+                // warnings rather than aborting migrations, so start them eagerly
+                // in the background without blocking migrations or service startup.
+                if (resumeLocalModels && !explicitLocal) {
+                  startRuntimeRecovery(runLocalModelsPrep);
+                } else {
+                  await runLocalModelsPrep();
+                }
+              }
+            }
+          } else if (restoredLocal) {
+            // Setup originally chose a subscription runtime, then the person
+            // switched to local mode on Settings -> Models. Local models always
+            // run directly on Pi regardless of any legacy runtime recorded in
+            // pre-direct-Pi state.
+            runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              home,
+              signal,
+              onEvent: emit,
+              ...reuseOptions,
+              onDescriptor: (descriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+            });
             if (!runtimeOutcome) {
               startRuntimeRecovery(async () => {
                 await restoreSavedLocalModel();
@@ -1477,21 +1853,51 @@ async function runNativeSource(
                 (runtimeOutcome.details as { code?: string } | undefined)
                   ?.code === "RUNTIME_AUTH_REQUIRED")
             ) {
-              if (options.setupChoice !== undefined) {
-                runtimeOutcome =
-                  (await applyNativeSource(home, "subscription", choice, {
+              const preparedRuntimeOutcome = runtimeOutcome;
+              const applySubscriptionSource = async (
+                daemonExecutable: string | undefined,
+              ) => {
+                const applied = await callApplyNativeSource(
+                  "subscription",
+                  choice,
+                  {
                     signal,
                     onEvent: emit,
-                  })) ?? runtimeOutcome;
+                  },
+                  daemonExecutable,
+                );
+                if (
+                  !options.externalComputer &&
+                  isMissingDaemonOutcome(applied) &&
+                  daemonExecutable === initialDaemonExecutable
+                ) {
+                  deferredSourceApply = async (installedDaemon) => {
+                    runtimeOutcome =
+                      (await callApplyNativeSource(
+                        "subscription",
+                        choice,
+                        {
+                          signal,
+                          onEvent: emit,
+                        },
+                        installedDaemon,
+                      )) ?? preparedRuntimeOutcome;
+                  };
+                  return preparedRuntimeOutcome;
+                }
+                return applied ?? preparedRuntimeOutcome;
+              };
+              if (options.setupChoice !== undefined) {
+                runtimeOutcome = await applySubscriptionSource(
+                  initialDaemonExecutable,
+                );
               } else {
                 const hasPendingLocal =
                   await hasPendingLibraryModelsToRestore(home);
                 if (!hasPendingLocal) {
-                  runtimeOutcome =
-                    (await applyNativeSource(home, "subscription", choice, {
-                      signal,
-                      onEvent: emit,
-                    })) ?? runtimeOutcome;
+                  runtimeOutcome = await applySubscriptionSource(
+                    initialDaemonExecutable,
+                  );
                 } else {
                   startRuntimeRecovery(async () => {
                     await restoreSavedLocalModel();
@@ -1556,10 +1962,18 @@ async function runNativeSource(
         // The desktop puts the TeamHub binaries it ships into the checkout,
         // and unpacks the services it built into the checkout.
         let checked = "";
+        let binariesRejection = "";
+        let runtimeRejection = "";
         const [binaries, bundled] = await Promise.all([
           timed(
             "Checking the bundled TeamHub binaries",
-            () => checkTeamhubBinaries(current.source!.repo),
+            () =>
+              checkTeamhubBinaries(current.source!.repo, {
+                signal,
+                rejected: (reason) => {
+                  binariesRejection = reason;
+                },
+              }),
             { detail: (state) => ` (${state})` },
           ),
           options.externalComputer
@@ -1571,12 +1985,27 @@ async function runNativeSource(
                     checked: (how, files) => {
                       checked = `, ${files} files by ${how === "sizes" ? "size" : "sha256"}`;
                     },
+                    rejected: (reason) => {
+                      runtimeRejection = reason;
+                    },
                   }),
                 { detail: (state) => ` (${state}${checked})` },
               )
             : Promise.resolve(false as const),
         ]);
         signal.throwIfAborted();
+        if (binariesRejection)
+          emit({
+            kind: "log",
+            stage,
+            message: `Could not verify the bundled TeamHub binaries. ${binariesRejection}\n`,
+          });
+        if (runtimeRejection)
+          emit({
+            kind: "log",
+            stage,
+            message: `Could not verify the bundled Native services. ${runtimeRejection}\n`,
+          });
         const offline = bundled === "verified";
         if (
           binaries !== "verified" &&
@@ -1584,7 +2013,7 @@ async function runNativeSource(
         ) {
           throw new Error(
             binaries === "removed"
-              ? "The bundled TeamHub binaries are damaged and could not be verified. Reinstall Linger to restore them."
+              ? `The bundled TeamHub binaries are damaged and could not be verified.${binariesRejection ? ` ${binariesRejection}` : ""} Reinstall Linger to restore them.`
               : "The bundled TeamHub binaries are missing and this release does not include Go source files to compile them. Reinstall Linger to restore them.",
           );
         }
@@ -1595,7 +2024,7 @@ async function runNativeSource(
         ) {
           throw new Error(
             bundled === "removed"
-              ? "The bundled offline Linger services are damaged and could not be verified. Reinstall Linger to restore them."
+              ? `The bundled offline Linger services are damaged and could not be verified.${runtimeRejection ? ` ${runtimeRejection}` : ""} Reinstall Linger to restore them.`
               : "The bundled offline Linger services are unavailable (for example due to an incomplete install or Linux older than glibc 2.35) and this release does not include source files to build them. Reinstall Linger to restore them.",
           );
         }
@@ -1958,7 +2387,7 @@ async function runNativeSource(
         // them. Without one their settings stay as they were, so nothing
         // restarts for it.
         const proxyEnv = systemProxyEnvironment(env);
-        const noProxy = proxyEnv.NO_PROXY ?? proxyEnv.no_proxy;
+        const noProxy = noProxyValue(proxyEnv);
         const proxied = proxyEnv.HTTPS_PROXY
           ? {
               proxy: proxyEnv.HTTPS_PROXY,
@@ -2082,43 +2511,142 @@ async function runNativeSource(
         const startAndAwaitServices = async (
           ends: Awaited<ReturnType<typeof logEnds>>,
         ) => {
+          const activeBundleRelease = existsSync(
+            path.join(home, "state", "current.json"),
+          )
+            ? await resolveBundleReleaseDescriptor(home).catch(() => undefined)
+            : undefined;
+          const webControlToken =
+            env.LINGER_WEB_CONTROL_TOKEN?.trim() ||
+            process.env.LINGER_WEB_CONTROL_TOKEN?.trim();
+          const webControlEnv: Record<string, string> = {
+            LINGER_ALLOWED_WEB_ROOT: path.join(
+              path.resolve(home),
+              "store",
+              "web",
+            ),
+            ...(webControlToken
+              ? { LINGER_WEB_CONTROL_TOKEN: webControlToken }
+              : {}),
+          };
+          const webSettings = webControlToken
+            ? JSON.stringify({
+                base: settings,
+                webControlTokenHash: createHash("sha256")
+                  .update(webControlToken)
+                  .digest("hex")
+                  .slice(0, 16),
+              })
+            : settings;
           const serviceOptions = (
             name: "teamhub" | "node-services" | "web",
-          ) => ({
-            root: current.root,
-            name,
-            executable: process.execPath,
-            args: [
-              path.join(current.source!.repo, "scripts/source-native.mjs"),
-              name,
-            ],
-            cwd: current.source!.repo,
-            env:
+          ) => {
+            const baseServiceEnv: NodeJS.ProcessEnv =
               name === "teamhub"
                 ? {
                     ...env,
                     ...proxyEnv,
                     TEAMHUB_LOCAL_IDENTITY_KEY: identityKey,
+                    TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
                     ...(voice ? { TEAMHUB_VOICE_TOOLS_BIN: voice.bin } : {}),
                   }
                 : name === "node-services"
                   ? { ...env, ...proxyEnv }
-                  : env,
-            signal,
-            redactions: secrets,
-            // A changed user.env, port, credential, voice tool or system
-            // proxy restarts it.
-            settings:
+                  : { ...env, ...webControlEnv };
+            const baseSettings =
               name === "teamhub"
                 ? teamhubSettings
                 : name === "node-services"
                   ? nodeServicesSettings
-                  : settings,
-            restartOnConfigurationChange: true,
-            // Its supervisor brings it back when it exits unasked, so the
-            // window does not wait on a dead port until the next launch.
-            restartOnExit: SERVICE_RESTART_POLICY,
-          });
+                  : webSettings;
+            if (
+              activeBundleRelease &&
+              hasBundleServiceArtifacts(home, activeBundleRelease, name)
+            ) {
+              const fallbackNodeDepsDir =
+                name === "node-services"
+                  ? resolveFallbackNodeDepsDir(current.source?.repo)
+                  : undefined;
+              const planned = planBundleNativeCommand(
+                name,
+                home,
+                activeBundleRelease,
+                {
+                  baseEnv: baseServiceEnv,
+                  ...(fallbackNodeDepsDir ? { fallbackNodeDepsDir } : {}),
+                  ...(name === "web" && webControlToken
+                    ? { webControlToken }
+                    : {}),
+                },
+              );
+              const executable =
+                name === "teamhub"
+                  ? planned.command
+                  : existsSync(planned.command)
+                    ? planned.command
+                    : process.execPath;
+              const webHost =
+                name === "web"
+                  ? resolveWebHostScript(
+                      resolveSafeHomePath(
+                        home,
+                        activeBundleRelease.modules.web.path,
+                      ),
+                      current.source?.repo,
+                    )
+                  : undefined;
+              const args =
+                name === "web" && webHost
+                  ? [webHost.script]
+                  : [...planned.args];
+              const cwd = name === "web" && webHost ? webHost.cwd : planned.cwd;
+              return {
+                root: current.root,
+                name,
+                executable,
+                args,
+                cwd,
+                env: { ...baseServiceEnv, ...planned.env },
+                signal,
+                redactions: secrets,
+                settings: JSON.stringify({
+                  base: baseSettings,
+                  release: activeBundleRelease.appVersion,
+                  artifactId:
+                    name === "web"
+                      ? activeBundleRelease.modules.web.artifactId
+                      : activeBundleRelease.modules.backend.artifactId,
+                  nodeDeps: activeBundleRelease.infra.nodeDeps,
+                }),
+                restartOnConfigurationChange: true,
+                // Its supervisor brings it back when it exits unasked, so the
+                // window does not wait on a dead port until the next launch.
+                restartOnExit: SERVICE_RESTART_POLICY,
+                releaseVersion: activeBundleRelease.appVersion,
+              };
+            }
+            return {
+              root: current.root,
+              name,
+              executable: process.execPath,
+              args: [
+                path.join(current.source!.repo, "scripts/source-native.mjs"),
+                name,
+              ],
+              cwd: current.source!.repo,
+              env: baseServiceEnv,
+              signal,
+              redactions: secrets,
+              // A changed user.env, port, credential, voice tool or system
+              // proxy restarts it.
+              settings: baseSettings,
+              restartOnConfigurationChange: true,
+              // Its supervisor brings it back when it exits unasked, so the
+              // window does not wait on a dead port until the next launch.
+              restartOnExit: SERVICE_RESTART_POLICY,
+              releaseVersion: activeBundleRelease?.appVersion ?? "baseline",
+            };
+          };
           // Stop the Agent Service before TeamHub restarts for a changed
           // configuration, so it can requeue in-flight Runs while TeamHub is
           // still up. When web's configuration also changed, stop it
@@ -2271,19 +2799,11 @@ async function runNativeSource(
               // A restored BYOK or subscription source keeps its own gateway
               // choice whatever setup-choice.json recorded: a local-models
               // choice would require the local stack.
-              restoredByok
-                ? { runtime: restoredByok.runtime, modelSource: "byok" }
-                : options.byok
-                  ? {
-                      runtime:
-                        choice === "local-models"
-                          ? (options.byok.runtime ?? "claude")
-                          : choice,
-                      modelSource: "byok",
-                    }
-                  : restoredSubscription
-                    ? restoredSubscription.runtime
-                    : choice,
+              restoredByok || options.byok
+                ? { runtime: "pi", modelSource: "byok" }
+                : restoredSubscription
+                  ? restoredSubscription.runtime
+                  : choice,
               {
                 home,
                 signal,
@@ -2522,6 +3042,40 @@ async function runNativeSource(
           await prepareSourceComputer(current, signal, (value) =>
             output.write(value),
           );
+          if (deferredSourceApply) {
+            const installedDaemon = resolveSourceDaemonExecutable(current);
+            await deferredSourceApply(installedDaemon);
+            deferredSourceApply = undefined;
+            if (
+              runtimeOutcome &&
+              runtimeOutcome.code !== 0 &&
+              (runtimeOutcome.details as { code?: string } | undefined)
+                ?.code !== "RUNTIME_AUTH_REQUIRED"
+            ) {
+              const message = safe(runtimeOutcome.message);
+              if (
+                runtimeOutcome.state === "failed" ||
+                runtimeOutcome.state === "prerequisite_unavailable"
+              )
+                emit({
+                  kind: "stage",
+                  stage: "runtime",
+                  state: "failed",
+                  message,
+                });
+              await finalizeBackgroundVoice();
+              return {
+                ...runtimeOutcome,
+                message,
+                details: {
+                  ...(typeof runtimeOutcome.details === "object"
+                    ? runtimeOutcome.details
+                    : {}),
+                  stage: "runtime",
+                },
+              };
+            }
+          }
           const computer = await connectComputer(current, {
             signal,
             interactive: false,
@@ -2729,10 +3283,12 @@ async function reclaimEarlierProcesses(
 export async function stopNativeSource(
   instance: Instance,
   signal?: AbortSignal,
-  options: { log?: (message: string) => void } = {},
+  options: { log?: (message: string) => void; lock?: InstanceLockOptions } = {},
 ) {
   requireNative(instance);
-  await withInstanceLock(instance, async () => {
+  const runLocked = (fn: () => Promise<void>) =>
+    withInstanceLock(instance, fn, options.lock);
+  await runLocked(async () => {
     const timings: [string, string][] = [];
     const seconds = (ms: number) => (ms / 1000).toFixed(1);
     const timedStep = async (
@@ -2810,6 +3366,784 @@ export async function stopNativeSource(
         );
       }
     }
+  });
+}
+
+export type SwitchableReleaseService = "teamhub" | "node-services" | "web";
+
+/**
+ * Deterministic path of the V2 upgrade write-fence file passed to TeamHub via
+ * `TEAMHUB_WRITE_FENCE_FILE`. While this file exists on disk, TeamHub rejects
+ * non-probe HTTP requests with `503 Service Unavailable` + `Retry-After` and
+ * defers background DB writers until the upgrade commits or rolls back.
+ */
+export function upgradeWriteFencePath(home: string): string {
+  return path.join(path.resolve(home), "state", "upgrade-write-fence");
+}
+
+export interface StopNativeReleaseServicesOptions {
+  readonly services: readonly SwitchableReleaseService[];
+  readonly signal?: AbortSignal;
+  readonly log?: (message: string) => void;
+  readonly lock?: InstanceLockOptions;
+}
+
+export interface StopNativeReleaseServicesResult {
+  readonly stopped: readonly SwitchableReleaseService[];
+}
+
+const RELEASE_SERVICE_STOP_ORDER: readonly SwitchableReleaseService[] = [
+  "web",
+  "node-services",
+  "teamhub",
+];
+
+const V2_INSTANCE_LOCK_WAIT_MS = 30_000;
+
+function v2InstanceLockOptions(options: {
+  readonly signal?: AbortSignal;
+  readonly lock?: InstanceLockOptions;
+}): InstanceLockOptions {
+  return (
+    options.lock ?? {
+      waitMs: V2_INSTANCE_LOCK_WAIT_MS,
+      retryMs: 200,
+      ...(options.signal ? { signal: options.signal } : {}),
+    }
+  );
+}
+
+/**
+ * Stops only the requested switchable application services (`teamhub`,
+ * `node-services`, and/or `web`) under `withInstanceLock` while leaving
+ * `postgres` and `livekit` running. Used before `pg_dump` and `pg_restore`
+ * during non-rollbackSafe V2 backend upgrades to eliminate write-loss windows.
+ */
+export async function stopNativeReleaseServices(
+  instance: Instance,
+  options: StopNativeReleaseServicesOptions,
+): Promise<StopNativeReleaseServicesResult> {
+  requireNative(instance);
+  const requested = new Set<SwitchableReleaseService>(options.services);
+  const ordered = RELEASE_SERVICE_STOP_ORDER.filter((service) =>
+    requested.has(service),
+  );
+  const runLocked = (fn: () => Promise<StopNativeReleaseServicesResult>) =>
+    withInstanceLock(instance, fn, v2InstanceLockOptions(options));
+  return runLocked(async () => {
+    const stopped: SwitchableReleaseService[] = [];
+    for (const service of ordered) {
+      options.signal?.throwIfAborted();
+      options.log?.(`Stopping native ${service} for release transition.`);
+      await stopNativeProcess(instance.root, service);
+      stopped.push(service);
+    }
+    return { stopped };
+  });
+}
+
+export interface SwitchNativeReleaseOptions {
+  readonly home: string;
+  readonly appVersion: string;
+  /**
+   * Application services to stop and restart on the target release. Defaults to
+   * all switchable services (`teamhub`, `node-services`, `web`). PostgreSQL and
+   * LiveKit are never restarted by release switching.
+   */
+  readonly services?: readonly SwitchableReleaseService[];
+  readonly signal?: AbortSignal;
+  readonly log?: (message: string) => void;
+  readonly lock?: InstanceLockOptions;
+}
+
+export interface SwitchNativeReleaseResult {
+  readonly appVersion: string;
+  readonly backendArtifactId: string;
+  readonly webArtifactId: string;
+  readonly restarted: readonly SwitchableReleaseService[];
+}
+
+/**
+ * Resolves the cached private voice-tools `bin/` directory (containing `ffmpeg`
+ * and `ffprobe`) without performing network downloads, so V2 service switches
+ * and baseline rollbacks keep voice media tooling on `PATH`.
+ */
+async function resolveCachedVoiceToolsBin(
+  home: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (process.env.LINGER_NATIVE_VOICE_TOOLS_JSON) {
+    const prepared = await prepareNativeVoiceTools({
+      home,
+      signal: signal ?? AbortSignal.timeout(30_000),
+    }).catch(() => undefined);
+    if (prepared?.bin) return prepared.bin;
+  }
+  const componentsDir = path.join(
+    path.resolve(home),
+    "tools",
+    "native",
+    "components",
+  );
+  const entries = await readdir(componentsDir, { withFileTypes: true }).catch(
+    () => [],
+  );
+  const exe = process.platform === "win32" ? ".exe" : "";
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith("pending-")) continue;
+    const binDir = path.join(componentsDir, entry.name, "bin");
+    if (
+      existsSync(path.join(binDir, `ffmpeg${exe}`)) &&
+      existsSync(path.join(binDir, `ffprobe${exe}`))
+    ) {
+      return binDir;
+    }
+  }
+  return undefined;
+}
+
+async function loadSwitchServiceEnvironment(
+  instance: Instance,
+  home: string,
+  signal?: AbortSignal,
+): Promise<{
+  readonly baseEnv: NodeJS.ProcessEnv;
+  readonly proxyEnv: Record<string, string>;
+  readonly identityKey: string | undefined;
+  readonly voiceBin: string | undefined;
+}> {
+  const [rawNativeEnv, userEnv, identityKey, liveKit, voiceBin] =
+    await Promise.all([
+      readPrivate(path.join(instance.root, "native.env")).catch(
+        () => undefined,
+      ),
+      readUserEnvironment(instance.root).catch(() => ({})),
+      readLocalIdentityKey(instance.root).catch(() => undefined),
+      readLiveKitSettings(instance.root).catch(() => undefined),
+      resolveCachedVoiceToolsBin(home, signal),
+    ]);
+  const parsedNativeEnv: Record<string, string> = rawNativeEnv
+    ? Object.fromEntries(
+        Object.entries(parseEnv(rawNativeEnv)).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      )
+    : {};
+  const region =
+    parsedNativeEnv.SIMPLEX_REGION ||
+    process.env.SIMPLEX_REGION ||
+    (await readCachedRegion(home).catch(() => undefined));
+  const documentPreviewOrigin =
+    parsedNativeEnv.TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN ||
+    parsedNativeEnv.WEB_PUBLIC_ORIGIN ||
+    instance.origin;
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...parsedNativeEnv,
+    ...userEnv,
+    TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN: documentPreviewOrigin,
+    ...(region ? { SIMPLEX_REGION: region } : {}),
+    ...(liveKit && voiceBin
+      ? {
+          PATH: [voiceBin, process.env.PATH]
+            .filter(Boolean)
+            .join(path.delimiter),
+        }
+      : {}),
+  };
+  delete baseEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
+  const proxyEnv = systemProxyEnvironment(baseEnv);
+  return { baseEnv, proxyEnv, identityKey, voiceBin };
+}
+
+/**
+ * Atomically switches the instance's selected application services (`teamhub`,
+ * `node-services`, and/or `web`) to a staged V2 LocalReleaseDescriptor while
+ * keeping `postgres` and `livekit` running. Reuses `withInstanceLock` and
+ * `native/state` process tracking so `installer.js --stop` on uninstall or
+ * upgrade terminates every managed process with zero orphans.
+ */
+export async function switchNativeRelease(
+  instance: Instance,
+  options: SwitchNativeReleaseOptions,
+): Promise<SwitchNativeReleaseResult> {
+  requireNative(instance);
+  const { home, appVersion, signal, log } = options;
+  const targetServices = new Set<SwitchableReleaseService>(
+    options.services && options.services.length > 0
+      ? options.services
+      : ["teamhub", "node-services", "web"],
+  );
+  const runLocked = (fn: () => Promise<SwitchNativeReleaseResult>) =>
+    withInstanceLock(instance, fn, v2InstanceLockOptions(options));
+  return runLocked(async () => {
+    const release = await resolveBundleReleaseDescriptor(home, appVersion);
+    if (!release) {
+      throw new Error(
+        `Release descriptor not found for appVersion ${appVersion} under ${home}.`,
+      );
+    }
+
+    const { baseEnv, proxyEnv, identityKey, voiceBin } =
+      await loadSwitchServiceEnvironment(instance, home, signal);
+
+    const switchTeamhub = targetServices.has("teamhub");
+    const switchNodeServices = targetServices.has("node-services");
+    const switchBackend = switchTeamhub || switchNodeServices;
+    const switchWeb = targetServices.has("web");
+    const backendIsShell = release.modules.backend.source === "shell";
+    const webIsShell = release.modules.web.source === "shell";
+
+    const restarted: SwitchableReleaseService[] = [];
+    const baselineFallbackServices: SwitchableReleaseService[] = [];
+
+    if (switchBackend && backendIsShell) {
+      if (switchTeamhub) baselineFallbackServices.push("teamhub");
+      if (switchNodeServices) baselineFallbackServices.push("node-services");
+    } else if (switchBackend) {
+      const teamhubCmd = switchTeamhub
+        ? planBundleNativeCommand("teamhub", home, release, { baseEnv })
+        : undefined;
+      if (teamhubCmd && !existsSync(teamhubCmd.command)) {
+        throw new Error(
+          `Release ${appVersion} is missing teamhub binary: ${teamhubCmd.command}`,
+        );
+      }
+      const fallbackNodeDepsDir = resolveFallbackNodeDepsDir(
+        instance.source?.repo,
+      );
+      const nsCmd = switchNodeServices
+        ? planBundleNativeCommand("node-services", home, release, {
+            baseEnv,
+            ...(fallbackNodeDepsDir ? { fallbackNodeDepsDir } : {}),
+          })
+        : undefined;
+      const nsEntry = nsCmd?.args.find((arg) => arg.endsWith("supervisor.js"));
+      if (nsCmd && (!nsEntry || !existsSync(nsEntry))) {
+        throw new Error(
+          `Release ${appVersion} is missing node-services supervisor entry.`,
+        );
+      }
+
+      // Stop node-services first so in-flight runs requeue cleanly while TeamHub
+      // is still up, then stop TeamHub. PostgreSQL and LiveKit remain running.
+      log?.(`Stopping backend services for release ${appVersion}.`);
+      if (switchNodeServices) {
+        await stopNativeProcess(instance.root, "node-services");
+      }
+      if (switchTeamhub) {
+        await stopNativeProcess(instance.root, "teamhub");
+      }
+
+      // Run database migration from the target backend bundle before starting
+      // the new TeamHub process.
+      const migrateCmd = planBundleNativeCommand("migrate", home, release, {
+        baseEnv,
+      });
+      if (switchTeamhub && existsSync(migrateCmd.command)) {
+        log?.(`Running migrate for release ${appVersion}.`);
+        const { code, stderr } = await runProcess(
+          migrateCmd.command,
+          [...migrateCmd.args],
+          {
+            cwd: migrateCmd.cwd,
+            env: { ...baseEnv, ...migrateCmd.env },
+            signal,
+            timeoutMs: 10 * 60_000,
+          },
+        );
+        if (code !== 0) {
+          throw new Error(
+            `Release ${appVersion} database migration failed (exit ${code}): ${stderr.trim().slice(-500)}`,
+          );
+        }
+      }
+
+      if (teamhubCmd) {
+        log?.(`Starting teamhub (${release.modules.backend.artifactId}).`);
+        await startNativeProcess({
+          root: instance.root,
+          name: "teamhub",
+          executable: teamhubCmd.command,
+          args: [...teamhubCmd.args],
+          cwd: teamhubCmd.cwd,
+          env: {
+            ...baseEnv,
+            ...proxyEnv,
+            ...teamhubCmd.env,
+            TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
+            ...(identityKey ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey } : {}),
+            ...(voiceBin ? { TEAMHUB_VOICE_TOOLS_BIN: voiceBin } : {}),
+          },
+          redactions: identityKey ? [identityKey] : [],
+          signal,
+          settings: JSON.stringify({
+            release: release.appVersion,
+            artifactId: release.modules.backend.artifactId,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion: release.appVersion,
+        });
+        restarted.push("teamhub");
+      }
+
+      if (nsCmd) {
+        const nodeExecutable = existsSync(nsCmd.command)
+          ? nsCmd.command
+          : process.execPath;
+        log?.(
+          `Starting node-services (${release.modules.backend.artifactId}).`,
+        );
+        await startNativeProcess({
+          root: instance.root,
+          name: "node-services",
+          executable: nodeExecutable,
+          args: [...nsCmd.args],
+          cwd: nsCmd.cwd,
+          env: {
+            ...baseEnv,
+            ...proxyEnv,
+            ...nsCmd.env,
+          },
+          redactions: identityKey ? [identityKey] : [],
+          signal,
+          settings: JSON.stringify({
+            release: release.appVersion,
+            artifactId: release.modules.backend.artifactId,
+            nodeDeps: release.infra.nodeDeps,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion: release.appVersion,
+        });
+        restarted.push("node-services");
+      }
+    }
+
+    if (switchWeb && webIsShell) {
+      baselineFallbackServices.push("web");
+    } else if (switchWeb) {
+      const webDir = resolveSafeHomePath(home, release.modules.web.path);
+      const webHost = resolveWebHostScript(webDir, instance.source?.repo);
+      if (!webHost) {
+        throw new Error(
+          `Release ${appVersion} is missing web static-host entrypoint under ${webDir}.`,
+        );
+      }
+      log?.(`Stopping web for release ${appVersion}.`);
+      await stopNativeProcess(instance.root, "web");
+      const webCmd = planBundleNativeCommand("web", home, release, {
+        baseEnv,
+      });
+      const nodeExecutable = existsSync(webCmd.command)
+        ? webCmd.command
+        : process.execPath;
+      log?.(`Starting web (${release.modules.web.artifactId}).`);
+      await startNativeProcess({
+        root: instance.root,
+        name: "web",
+        executable: nodeExecutable,
+        args: [webHost.script],
+        cwd: webHost.cwd,
+        env: {
+          ...baseEnv,
+          ...webCmd.env,
+          HOST: "127.0.0.1,::1",
+        },
+        redactions: identityKey ? [identityKey] : [],
+        signal,
+        settings: JSON.stringify({
+          release: release.appVersion,
+          artifactId: release.modules.web.artifactId,
+        }),
+        restartOnConfigurationChange: true,
+        restartOnExit: SERVICE_RESTART_POLICY,
+        releaseVersion: release.appVersion,
+      });
+      restarted.push("web");
+    }
+
+    if (baselineFallbackServices.length > 0) {
+      const restoredBaseline = await restoreBaselineServicesLocked(
+        instance,
+        requireNative(instance),
+        { home, signal, log, releaseVersion: release.appVersion },
+        new Set(baselineFallbackServices),
+      );
+      restarted.push(...restoredBaseline);
+    }
+
+    return {
+      appVersion: release.appVersion,
+      backendArtifactId: release.modules.backend.artifactId,
+      webArtifactId: release.modules.web.artifactId,
+      restarted,
+    };
+  });
+}
+
+export interface StartNativeDatabaseOptions {
+  readonly home: string;
+  readonly signal?: AbortSignal;
+  readonly log?: (message: string) => void;
+  /** Optional override for tests providing a stubbed PostgreSQL bin directory. */
+  readonly postgresBin?: string;
+  readonly postgresConfigurationExecutable?: string;
+  readonly lock?: InstanceLockOptions;
+}
+
+export interface StartNativeDatabaseResult {
+  readonly alreadyRunning: boolean;
+}
+
+/**
+ * Starts only the native instance's private PostgreSQL cluster (never
+ * TeamHub, node-services, web, or LiveKit) and waits until it accepts
+ * connections on the `simplexai` database. Used during post-reboot V2
+ * pre-commit crash recovery so `restoreDatabase` can restore a pre-upgrade
+ * dump before any application service boots.
+ */
+export async function startNativeDatabaseOnly(
+  instance: Instance,
+  options: StartNativeDatabaseOptions,
+): Promise<StartNativeDatabaseResult> {
+  const source = requireNative(instance);
+  const { home, signal, log } = options;
+  const runLocked = (fn: () => Promise<StartNativeDatabaseResult>) =>
+    withInstanceLock(instance, fn, v2InstanceLockOptions(options));
+  return runLocked(async () => {
+    const [postgresState] = await inspectNativeProcesses(instance.root, [
+      "postgres",
+    ]);
+    if (postgresState?.running) {
+      return { alreadyRunning: true };
+    }
+    const effectiveSignal = signal ?? new AbortController().signal;
+    let postgresBin = options.postgresBin;
+    let postgresConfigurationExecutable =
+      options.postgresConfigurationExecutable;
+    let toolsEnv: NodeJS.ProcessEnv = {};
+    if (!postgresBin) {
+      const tools = await prepareNativeDependencies({
+        repo: source.repo,
+        home,
+        signal: effectiveSignal,
+        onEvent: (event) => {
+          if (event.kind === "log" && event.message) log?.(event.message);
+        },
+        go: false,
+        packages: false,
+      });
+      postgresBin = tools.postgresBin;
+      postgresConfigurationExecutable = tools.postgresConfigurationExecutable;
+      toolsEnv = tools.env;
+    }
+    const { baseEnv } = await loadSwitchServiceEnvironment(
+      instance,
+      home,
+      effectiveSignal,
+    );
+    log?.("Starting private PostgreSQL for pre-commit database recovery.");
+    await prepareNativeDatabase({
+      instance,
+      postgresBin,
+      ...(postgresConfigurationExecutable
+        ? { postgresConfigurationExecutable }
+        : {}),
+      env: { ...baseEnv, ...toolsEnv },
+      signal: effectiveSignal,
+      onOutput: (chunk) => log?.(chunk),
+    });
+    return { alreadyRunning: false };
+  });
+}
+
+export interface RestoreBaselineNativeReleaseOptions {
+  readonly home: string;
+  readonly services?: readonly SwitchableReleaseService[];
+  readonly signal?: AbortSignal;
+  readonly log?: (message: string) => void;
+  readonly lock?: InstanceLockOptions;
+}
+
+export interface RestoreBaselineNativeReleaseResult {
+  readonly appVersion: "baseline";
+  readonly restarted: readonly SwitchableReleaseService[];
+}
+
+async function restoreBaselineServicesLocked(
+  instance: Instance,
+  source: NonNullable<Instance["source"]>,
+  options: {
+    readonly home: string;
+    readonly signal?: AbortSignal;
+    readonly log?: (message: string) => void;
+    readonly releaseVersion?: string;
+  },
+  targetServices: ReadonlySet<SwitchableReleaseService>,
+): Promise<SwitchableReleaseService[]> {
+  const { home, signal, log } = options;
+  const releaseVersion = options.releaseVersion ?? "baseline";
+  const {
+    baseEnv: loadedEnv,
+    proxyEnv,
+    identityKey,
+    voiceBin,
+  } = await loadSwitchServiceEnvironment(instance, home, signal);
+  const baselineEnv: NodeJS.ProcessEnv = { ...loadedEnv };
+  // Strip any V2-specific overrides so restored baseline services run cleanly
+  // against the Shell's built-in `.simplexai-runtime` layout.
+  delete baselineEnv.TEAMHUB_LOCAL_IDENTITY_KEY;
+  delete baselineEnv.LINGER_NODE_DEPS_DIR;
+  delete baselineEnv.LINGER_FALLBACK_NODE_DEPS_DIR;
+  delete baselineEnv.LINGER_VOICE_RUNTIME_DIR;
+  delete baselineEnv.LINGER_WEB_ROOT;
+  delete baselineEnv.LINGER_WEB_ARTIFACT_ID;
+
+  const repo = source.repo;
+  const sourceNativeScript = path.join(repo, "scripts", "source-native.mjs");
+  const hasSourceNativeScript = existsSync(sourceNativeScript);
+  const offlineDir = path.join(repo, ".simplexai-runtime", "offline");
+
+  const restoreTeamhub = targetServices.has("teamhub");
+  const restoreNodeServices = targetServices.has("node-services");
+  const restoreBackend = restoreTeamhub || restoreNodeServices;
+  const restoreWeb = targetServices.has("web");
+
+  const prebuiltTeamhub = restoreTeamhub
+    ? resolveBaselineTeamhubBinary(repo)
+    : undefined;
+  const offlineSupervisor = path.join(
+    offlineDir,
+    "node-services",
+    "dist",
+    "supervisor.js",
+  );
+  const offlineWebHost = path.join(offlineDir, "web", "static-host.mjs");
+
+  if (restoreTeamhub && !prebuiltTeamhub && !hasSourceNativeScript) {
+    throw new Error(
+      `Cannot restore baseline teamhub: missing prebuilt binary and ${sourceNativeScript}.`,
+    );
+  }
+  if (
+    restoreNodeServices &&
+    !existsSync(offlineSupervisor) &&
+    !hasSourceNativeScript
+  ) {
+    throw new Error(
+      `Cannot restore baseline node-services: missing ${offlineSupervisor} and ${sourceNativeScript}.`,
+    );
+  }
+  if (restoreWeb && !existsSync(offlineWebHost) && !hasSourceNativeScript) {
+    throw new Error(
+      `Cannot restore baseline web: missing ${offlineWebHost} and ${sourceNativeScript}.`,
+    );
+  }
+
+  const restarted: SwitchableReleaseService[] = [];
+  const redactions = identityKey ? [identityKey] : [];
+
+  if (restoreBackend) {
+    log?.("Stopping V2 backend services to restore Shell baseline.");
+    if (restoreNodeServices) {
+      await stopNativeProcess(instance.root, "node-services");
+    }
+    if (restoreTeamhub) {
+      await stopNativeProcess(instance.root, "teamhub");
+    }
+
+    if (restoreTeamhub) {
+      const teamhubEnv: NodeJS.ProcessEnv = {
+        ...baselineEnv,
+        ...proxyEnv,
+        GIN_MODE: "release",
+        TEAMHUB_WRITE_FENCE_FILE: upgradeWriteFencePath(home),
+        ...(identityKey ? { TEAMHUB_LOCAL_IDENTITY_KEY: identityKey } : {}),
+        ...(voiceBin ? { TEAMHUB_VOICE_TOOLS_BIN: voiceBin } : {}),
+      };
+      if (prebuiltTeamhub) {
+        const teamhubCwd = existsSync(path.join(repo, "apps", "teamhub"))
+          ? path.join(repo, "apps", "teamhub")
+          : repo;
+        log?.("Restoring baseline teamhub from .simplexai-runtime/prebuilt.");
+        await startNativeProcess({
+          root: instance.root,
+          name: "teamhub",
+          executable: prebuiltTeamhub,
+          args: [],
+          cwd: teamhubCwd,
+          env: teamhubEnv,
+          redactions,
+          signal,
+          settings: JSON.stringify({
+            release: releaseVersion,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion,
+        });
+        restarted.push("teamhub");
+      } else {
+        log?.("Restoring baseline teamhub via source-native.mjs.");
+        await startNativeProcess({
+          root: instance.root,
+          name: "teamhub",
+          executable: process.execPath,
+          args: [sourceNativeScript, "teamhub"],
+          cwd: repo,
+          env: teamhubEnv,
+          redactions,
+          signal,
+          settings: JSON.stringify({
+            release: releaseVersion,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion,
+        });
+        restarted.push("teamhub");
+      }
+    }
+
+    if (restoreNodeServices) {
+      const nsEnv: NodeJS.ProcessEnv = {
+        ...baselineEnv,
+        ...proxyEnv,
+      };
+      if (existsSync(offlineSupervisor)) {
+        log?.(
+          "Restoring baseline node-services from .simplexai-runtime/offline.",
+        );
+        await startNativeProcess({
+          root: instance.root,
+          name: "node-services",
+          executable: process.execPath,
+          args: [
+            "--conditions=linger-production",
+            offlineSupervisor,
+            "--compiled",
+          ],
+          cwd: repo,
+          env: nsEnv,
+          redactions,
+          signal,
+          settings: JSON.stringify({
+            release: releaseVersion,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion,
+        });
+        restarted.push("node-services");
+      } else {
+        log?.("Restoring baseline node-services via source-native.mjs.");
+        await startNativeProcess({
+          root: instance.root,
+          name: "node-services",
+          executable: process.execPath,
+          args: [sourceNativeScript, "node-services"],
+          cwd: repo,
+          env: nsEnv,
+          redactions,
+          signal,
+          settings: JSON.stringify({
+            release: releaseVersion,
+            proxy: proxyEnv.HTTPS_PROXY ?? "",
+          }),
+          restartOnConfigurationChange: true,
+          restartOnExit: SERVICE_RESTART_POLICY,
+          releaseVersion,
+        });
+        restarted.push("node-services");
+      }
+    }
+  }
+
+  if (restoreWeb) {
+    const webBaselineEnv: NodeJS.ProcessEnv = {
+      ...baselineEnv,
+      HOST: "127.0.0.1,::1",
+    };
+    if (existsSync(offlineWebHost)) {
+      log?.("Stopping V2 web to restore Shell baseline.");
+      await stopNativeProcess(instance.root, "web");
+      log?.("Restoring baseline web from .simplexai-runtime/offline.");
+      await startNativeProcess({
+        root: instance.root,
+        name: "web",
+        executable: process.execPath,
+        args: [offlineWebHost],
+        cwd: path.join(offlineDir, "web"),
+        env: webBaselineEnv,
+        redactions,
+        signal,
+        settings: JSON.stringify({ release: releaseVersion }),
+        restartOnConfigurationChange: true,
+        restartOnExit: SERVICE_RESTART_POLICY,
+        releaseVersion,
+      });
+      restarted.push("web");
+    } else {
+      log?.("Stopping V2 web to restore Shell baseline via source-native.mjs.");
+      await stopNativeProcess(instance.root, "web");
+      await startNativeProcess({
+        root: instance.root,
+        name: "web",
+        executable: process.execPath,
+        args: [sourceNativeScript, "web"],
+        cwd: repo,
+        env: webBaselineEnv,
+        redactions,
+        signal,
+        settings: JSON.stringify({ release: releaseVersion }),
+        restartOnConfigurationChange: true,
+        restartOnExit: SERVICE_RESTART_POLICY,
+        releaseVersion,
+      });
+      restarted.push("web");
+    }
+  }
+
+  return restarted;
+}
+
+/**
+ * Restores selected application services (`teamhub`, `node-services`, and/or
+ * `web`) back to the Shell's baseline runtime under
+ * `<instance.source.repo>/.simplexai-runtime/...` (or `scripts/source-native.mjs`
+ * in developer checkouts) while keeping `postgres` and `livekit` running.
+ * Used when the very first V2 upgrade from Shell baseline fails and rolls back.
+ */
+export async function restoreBaselineNativeRelease(
+  instance: Instance,
+  options: RestoreBaselineNativeReleaseOptions,
+): Promise<RestoreBaselineNativeReleaseResult> {
+  const source = requireNative(instance);
+  const targetServices = new Set<SwitchableReleaseService>(
+    options.services && options.services.length > 0
+      ? options.services
+      : ["teamhub", "node-services", "web"],
+  );
+  const runLocked = (fn: () => Promise<RestoreBaselineNativeReleaseResult>) =>
+    withInstanceLock(instance, fn, v2InstanceLockOptions(options));
+  return runLocked(async () => {
+    const restarted = await restoreBaselineServicesLocked(
+      instance,
+      source,
+      options,
+      targetServices,
+    );
+    return {
+      appVersion: "baseline",
+      restarted,
+    };
   });
 }
 export async function nativeSourceLogs(

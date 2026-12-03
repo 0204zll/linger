@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -900,4 +901,76 @@ func TestVoiceLiveTaskChangesAreHintedAtOnce(t *testing.T) {
 		}
 	}
 	t.Fatalf("no change hint: %v", lines.Err())
+}
+
+// TestVoiceLiveAlertsExcludeDeferredPendingWakes verifies that future-scheduled
+// quiet-hours wakes neither alert during live voice calls nor saturate the
+// 20-row alert query ahead of due or immediate wakes.
+func TestVoiceLiveAlertsExcludeDeferredPendingWakes(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, _, roomID, sessionID := newVoiceLiveRoom(t)
+	ctx := t.Context()
+
+	for _, statement := range []string{
+		`INSERT INTO external_connection_upstreams(upstream_id,account_id,user_id,toolkit_slug,auth_config_id) VALUES('ca_voice_alert','account_alice','linger:test:account:account_alice','slack','ac_slack')`,
+		`INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,revision,remote_principal_key,identity_label,toolkit_slug,auth_config_id,auto_reminders) VALUES('conn_voice_alert','account_alice','slack','ca_voice_alert','active',1,'slack:alice@example.com','alice@example.com','slack','ac_slack',false)`,
+		`INSERT INTO external_connection_agent_grants(id,connection_id,tenant_id,agent_actor_id,represented_human_actor_id,status) VALUES('grant_voice_alert','conn_voice_alert','tenant_acme','actor_acme_official','actor_acme_alice','active')`,
+	} {
+		if _, err := env.pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grantJSON, err := json.Marshal(reminder.GrantReference{
+		ID: "grant_voice_alert", Revision: 1, ConnectionID: "conn_voice_alert",
+		AgentActorID: "actor_acme_official", TenantID: acmeTenant,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	notifyPrefix := reminder.Prompt(reminder.EventData, nil)
+	// Insert 25 older deferred wakes so any regression that filters in Go after
+	// LIMIT 20 would crowd out the due alerts inserted afterwards.
+	for i := range 25 {
+		body := notifyPrefix + "\n<event>\nApp: Slack\nDeferred item " + strconv.Itoa(i) + "\n</event>"
+		if _, err := env.pool.Exec(ctx, `INSERT INTO proactive_pending_wakes(
+				id,tenant_id,room_id,author_actor_id,agent_actor_id,body,source,connection_grant,created_at,deliver_at
+			) VALUES($1,'tenant_acme',$2,'actor_acme_alice','actor_acme_official',$3,'event',$4,now()-interval '1 hour',now()+interval '6 hours')`,
+			"pwake_deferred_"+strconv.Itoa(i), roomID, body, grantJSON); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, wake := range []struct {
+		id        string
+		body      string
+		createdAt string
+		deliverAt *time.Time
+	}{
+		{
+			id:        "pwake_due",
+			body:      notifyPrefix + "\n<event>\nApp: Slack\nMorning briefing due\n</event>",
+			createdAt: "now()-interval '2 minutes'",
+			deliverAt: func() *time.Time { at := time.Now().Add(-time.Minute); return &at }(),
+		},
+		{
+			id:        "pwake_immediate",
+			body:      notifyPrefix + "\n<event>\nApp: Slack\nUrgent alert\n</event>",
+			createdAt: "now()-interval '1 minute'",
+			deliverAt: nil,
+		},
+	} {
+		if _, err := env.pool.Exec(ctx, `INSERT INTO proactive_pending_wakes(
+				id,tenant_id,room_id,author_actor_id,agent_actor_id,body,source,connection_grant,created_at,deliver_at
+			) VALUES($1,'tenant_acme',$2,'actor_acme_alice','actor_acme_official',$3,'event',$4,`+wake.createdAt+`,$5)`,
+			wake.id, roomID, wake.body, grantJSON, wake.deliverAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var tasks teamhubinternal.VoiceLiveTaskList
+	decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-tasks", nil, http.StatusOK), &tasks)
+	if tasks.Alerts == nil || len(*tasks.Alerts) != 2 ||
+		(*tasks.Alerts)[0].AlertId != "pwake_due" || (*tasks.Alerts)[1].AlertId != "pwake_immediate" {
+		t.Fatalf("live alerts=%+v, want [pwake_due, pwake_immediate]", tasks.Alerts)
+	}
 }

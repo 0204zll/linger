@@ -67,6 +67,16 @@ export function MeetingReader({
         ? "summary"
         : "transcript";
   const when = meetingWhen(entry.path);
+  const whenLabel = when
+    ? formatMeetingWhen(when.date, when.time, t)
+    : undefined;
+  const generatedTitle = meeting.title?.trim() || undefined;
+  const heading =
+    generatedTitle ??
+    (whenLabel ? t(m.meetingHeading, { when: whenLabel }) : entry.title);
+  const displayName =
+    generatedTitle ??
+    (whenLabel ? t(m.meetingNamed, { when: whenLabel }) : entry.title);
   // The Session page's H1 is a generated recording ID, not a reader title.
   const summaryMarkdown = useMemo(
     () => entry.content.replace(/^#[ \t]+[^\n]*\n?/mu, ""),
@@ -98,14 +108,12 @@ export function MeetingReader({
     >
       <header className="mb-4 flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="break-words text-xl text-app-ink">
-            {when
-              ? t(m.meetingHeading, {
-                  when: formatMeetingWhen(when.date, when.time, t),
-                })
-              : entry.title}
-          </h2>
-          <p className="mt-1 text-xs text-app-muted">{t(m.readOnly)}</p>
+          <h2 className="break-words text-xl text-app-ink">{heading}</h2>
+          <p className="mt-1 text-xs text-app-muted">
+            {generatedTitle && whenLabel
+              ? `${whenLabel} · ${t(m.readOnly)}`
+              : t(m.readOnly)}
+          </p>
         </div>
         <Button
           data-voice-risk="never"
@@ -119,13 +127,7 @@ export function MeetingReader({
       {deleting ? (
         <HideMeetingDialog
           captureId={meeting.capture_id}
-          name={
-            when
-              ? t(m.meetingNamed, {
-                  when: formatMeetingWhen(when.date, when.time, t),
-                })
-              : entry.title
-          }
+          name={displayName}
           onClose={() => setDeleting(false)}
           onHidden={onHidden}
           tenantId={tenantId}

@@ -38,6 +38,11 @@ components:
         summary_path:
           type: string
           description: Reader-facing Markdown path under timeline/meetings in the personal memory tree.
+        title:
+          type: string
+          minLength: 1
+          maxLength: 240
+          description: Generated meeting title from ready quick notes when available.
     MemoryEntry:
       type: object
       additionalProperties: false

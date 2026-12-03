@@ -23,6 +23,8 @@ type HTTPGateway struct {
 	toolClient    *agentapi.ClientWithResponses
 	// localModelsClient waits out a local-models action acknowledgement.
 	localModelsClient *agentapi.ClientWithResponses
+	// localTtsSynthesizeClient covers Node Services' 60s local TTS synthesis budget.
+	localTtsSynthesizeClient *agentapi.ClientWithResponses
 	// modelSourceClient waits out a model-source switch.
 	modelSourceClient *agentapi.ClientWithResponses
 }
@@ -32,6 +34,10 @@ const agentManagementRequestTimeout = 15 * time.Second
 // localBrowserConnectionRequestTimeout covers the Computer's one-minute
 // browser verification at the Gateway.
 const localBrowserConnectionRequestTimeout = 65 * time.Second
+
+// localTtsSynthesizeRequestTimeout covers Node Services' 60-second local TTS
+// cold-start load and synthesis budget at the Gateway.
+const localTtsSynthesizeRequestTimeout = 65 * time.Second
 
 // localComputerToolRequestTimeout covers the longest deadline a Computer tool
 // call may name, two minutes, at the Gateway.
@@ -65,13 +71,26 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 	if err != nil {
 		return nil, fmt.Errorf("create local models contract client: %w", err)
 	}
+	localTtsSynthesizeHTTPClient := *client
+	localTtsSynthesizeHTTPClient.Timeout = localTtsSynthesizeRequestTimeout
+	localTtsSynthesizeClient, err := NewAgentManagementClient(baseURL, token, &localTtsSynthesizeHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("create local TTS synthesize contract client: %w", err)
+	}
 	modelSourceHTTPClient := *client
 	modelSourceHTTPClient.Timeout = localModelSourceRequestTimeout
 	modelSourceClient, err := NewAgentManagementClient(baseURL, token, &modelSourceHTTPClient)
 	if err != nil {
 		return nil, fmt.Errorf("create model source contract client: %w", err)
 	}
-	return &HTTPGateway{client: generatedClient, browserClient: browserClient, toolClient: toolClient, localModelsClient: localModelsClient, modelSourceClient: modelSourceClient}, nil
+	return &HTTPGateway{
+		client:                   generatedClient,
+		browserClient:            browserClient,
+		toolClient:               toolClient,
+		localModelsClient:        localModelsClient,
+		localTtsSynthesizeClient: localTtsSynthesizeClient,
+		modelSourceClient:        modelSourceClient,
+	}, nil
 }
 
 // NewAgentManagementClient validates the Agent Service origin and creates a

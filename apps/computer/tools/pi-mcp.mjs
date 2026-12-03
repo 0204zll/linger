@@ -21,10 +21,14 @@ delete process.env.LINGER_PI_STRATA_PIN;
 // An installed Pi may alias bare package imports to its own version. Resolve
 // the pinned public entry by URL so this adapter keeps its shipped API.
 const {
+  SettingsManager,
+  compact,
+  convertToLlm,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
   getPowerShellConfig,
+  serializeConversation,
 } = await import(
   new URL(
     "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/index.js",
@@ -390,7 +394,7 @@ const MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3;
 const MCP_UI_TOTAL_WARN_THRESHOLD = 4;
 const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
 const PURE_UI_HELP_PATTERN =
-  /^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$/u;
+  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
 
 function isPureUiHelpCall(input) {
   return (
@@ -949,6 +953,1546 @@ export function registerProviderRequestTelemetry(pi) {
   return true;
 }
 
+export const COMPACTION_FAILURE_STATUS_KEY = "linger.compaction_failure";
+
+const COMPACTION_SUMMARIZATION_OVERHEAD_CHARS = 3600;
+const COMPACTION_TURN_PREFIX_OVERHEAD_CHARS = 1600;
+
+const COMPACTION_CLIP_PROFILES = [
+  {
+    toolCallArgChars: 1500,
+    toolResultChars: 1000,
+    messageTextChars: 3000,
+    dropOldest: false,
+  },
+  {
+    toolCallArgChars: 400,
+    toolResultChars: 400,
+    messageTextChars: 1200,
+    dropOldest: true,
+  },
+];
+
+const TOO_LONG_ERROR_CODES = new Set([
+  "exceed_context_size_error",
+  "context_length_exceeded",
+  "context_window_exceeded",
+  "contextWindowExceeded",
+  "prompt_too_long",
+  "request_too_large",
+]);
+
+const FATAL_ERROR_CODES = new Set([
+  "invalid_api_key",
+  "authentication_error",
+  "authentication_failed",
+  "unauthorized",
+  "UNAUTHENTICATED",
+  "PERMISSION_DENIED",
+  "model_not_found",
+  "model_not_loaded",
+  "insufficient_quota",
+  "billing",
+  "permission_error",
+]);
+
+const RETRYABLE_ERROR_CODES = new Set([
+  "provider_transport_failure",
+  "server_error",
+  "overloaded_error",
+  "service_unavailable",
+  "unavailable_error",
+  "rate_limit_exceeded",
+  "rate_limit",
+  "rate_limit_error",
+  "too_many_requests",
+  "RESOURCE_EXHAUSTED",
+  "UNAVAILABLE",
+  "INTERNAL",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ECONNABORTED",
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "TimeoutError",
+]);
+
+const DEFAULT_COMPACTION_RETRY_DELAY_MS = 1000;
+const MAX_COMPACTION_RETRY_DELAY_MS = 10_000;
+const MAX_SSE_EVENT_BUFFER_CHARS = 64 * 1024;
+const NO_CUSTOM_FETCH_APIS = new Set([
+  "google-vertex",
+  "google-generative-ai",
+  "google-gemini-cli",
+  "bedrock-converse-stream",
+]);
+
+const FATAL_HTTP_STATUSES = new Set([401, 403, 404]);
+const RETRYABLE_HTTP_STATUSES = new Set([
+  408, 429, 500, 502, 503, 504, 520, 524,
+]);
+const STRUCTURED_HTTP_STATUS_KEYS = [
+  "status",
+  "statusCode",
+  "httpStatusCode",
+  "http_status_code",
+];
+const STRUCTURED_HTTP_PREFIX_PATTERNS = [
+  /^([45][0-9]{2})(?::\s|\s+\{|\s+status code\b)/,
+  /^[A-Za-z][A-Za-z0-9._ -]{0,63}\(([45][0-9]{2})\):\s/,
+];
+
+/**
+ * Estimates tokens from UTF-8 byte length so multi-byte non-ASCII text does
+ * not undercount compared to UTF-16 code-unit length.
+ */
+export function estimateUtf8Tokens(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return 0;
+  }
+  return Math.ceil(Buffer.byteLength(text, "utf8") / 4);
+}
+
+/**
+ * Computes the safety buffer reserved for summarization output tokens and
+ * tokenizer/overhead variance inside `contextWindow`.
+ */
+export function compactionBufferTokens(contextWindow) {
+  if (!positiveInt(contextWindow)) {
+    return 0;
+  }
+  const outputReserve = Math.min(4096, Math.floor(contextWindow / 4));
+  const safetyMargin = Math.max(2048, Math.floor(contextWindow * 0.15));
+  return Math.min(
+    Math.floor(contextWindow * 0.4),
+    outputReserve + safetyMargin,
+  );
+}
+
+/**
+ * Estimates the outbound summarization request tokens for `preparation` across
+ * both main history summarization and split-turn prefix summarization.
+ */
+export function estimateCompactionTokens(preparation, customInstructions) {
+  const messagesToSummarize = Array.isArray(preparation?.messagesToSummarize)
+    ? preparation.messagesToSummarize
+    : [];
+  const turnPrefixMessages = Array.isArray(preparation?.turnPrefixMessages)
+    ? preparation.turnPrefixMessages
+    : [];
+  const previousSummary =
+    typeof preparation?.previousSummary === "string"
+      ? preparation.previousSummary
+      : "";
+  const customText =
+    typeof customInstructions === "string" ? customInstructions : "";
+
+  let historyTokens = 0;
+  if (messagesToSummarize.length > 0) {
+    const serializedHistory = serializeConversation(
+      convertToLlm(messagesToSummarize),
+    );
+    historyTokens =
+      estimateUtf8Tokens(serializedHistory) +
+      estimateUtf8Tokens(previousSummary) +
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_SUMMARIZATION_OVERHEAD_CHARS / 4);
+  }
+
+  let turnPrefixTokens = 0;
+  if (preparation?.isSplitTurn && turnPrefixMessages.length > 0) {
+    const serializedTurnPrefix = serializeConversation(
+      convertToLlm(turnPrefixMessages),
+    );
+    turnPrefixTokens =
+      estimateUtf8Tokens(serializedTurnPrefix) +
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_TURN_PREFIX_OVERHEAD_CHARS / 4);
+  }
+
+  return {
+    maxRequestTokens: Math.max(historyTokens, turnPrefixTokens),
+    historyTokens,
+    turnPrefixTokens,
+  };
+}
+
+function safeSlicePrefix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const code = text.charCodeAt(len - 1);
+  return code >= 0xd800 && code <= 0xdbff
+    ? text.slice(0, len - 1)
+    : text.slice(0, len);
+}
+
+function safeSliceSuffix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const start = text.length - len;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff
+    ? text.slice(start + 1)
+    : text.slice(start);
+}
+
+function truncateHeadTail(text, maxChars) {
+  if (typeof text !== "string" || text.length <= maxChars) {
+    return text;
+  }
+  const omitted = text.length - maxChars;
+  const marker = `\n[... ${omitted} chars omitted for compaction]\n`;
+  if (maxChars <= 64) {
+    return `${safeSlicePrefix(text, maxChars)}${marker}`;
+  }
+  const headLen = Math.ceil(maxChars * 0.6);
+  const tailLen = maxChars - headLen;
+  return `${safeSlicePrefix(text, headLen)}${marker}${safeSliceSuffix(text, tailLen)}`;
+}
+
+function clipContentArray(content, maxChars) {
+  if (!Array.isArray(content)) {
+    return typeof content === "string"
+      ? truncateHeadTail(content, maxChars)
+      : content;
+  }
+  return content.map((block) => {
+    if (
+      block &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof block.text === "string"
+    ) {
+      return { ...block, text: truncateHeadTail(block.text, maxChars) };
+    }
+    return block;
+  });
+}
+
+function clipToolCallArguments(args, maxChars) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return args;
+  }
+  const clipped = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string") {
+      clipped[key] = truncateHeadTail(value, maxChars);
+    } else if (value !== null && typeof value === "object") {
+      const json = JSON.stringify(value);
+      clipped[key] =
+        typeof json === "string" && json.length > maxChars
+          ? truncateHeadTail(json, maxChars)
+          : value;
+    } else {
+      clipped[key] = value;
+    }
+  }
+  return clipped;
+}
+
+function clipCompactionMessage(message, profile) {
+  if (!message || typeof message !== "object") {
+    return message;
+  }
+  switch (message.role) {
+    case "user":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.messageTextChars),
+      };
+    case "toolResult":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.toolResultChars),
+      };
+    case "assistant": {
+      if (!Array.isArray(message.content)) {
+        return { ...message };
+      }
+      const nextContent = [];
+      for (const block of message.content) {
+        if (!block || typeof block !== "object") {
+          nextContent.push(block);
+          continue;
+        }
+        if (block.type === "text" && typeof block.text === "string") {
+          nextContent.push({
+            ...block,
+            text: truncateHeadTail(block.text, profile.messageTextChars),
+          });
+          continue;
+        }
+        if (block.type === "toolCall") {
+          nextContent.push({
+            ...block,
+            arguments: clipToolCallArguments(
+              block.arguments,
+              profile.toolCallArgChars,
+            ),
+          });
+          continue;
+        }
+        nextContent.push(block);
+      }
+      return { ...message, content: nextContent };
+    }
+    case "bashExecution":
+      return {
+        ...message,
+        ...(typeof message.output === "string"
+          ? {
+              output: truncateHeadTail(message.output, profile.toolResultChars),
+            }
+          : {}),
+      };
+    case "custom":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.messageTextChars),
+      };
+    case "branchSummary":
+    case "compactionSummary":
+      return {
+        ...message,
+        ...(typeof message.summary === "string"
+          ? {
+              summary: truncateHeadTail(
+                message.summary,
+                profile.messageTextChars,
+              ),
+            }
+          : {}),
+      };
+    default:
+      return { ...message };
+  }
+}
+
+function estimateSerializedMessagesTokens(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return 0;
+  }
+  return estimateUtf8Tokens(serializeConversation(convertToLlm(messages)));
+}
+
+function trimOldestMessagesToTarget(messages, fixedTokens, targetTokens) {
+  if (messages.length <= 1 || !positiveInt(targetTokens)) {
+    return messages;
+  }
+  if (
+    estimateSerializedMessagesTokens(messages) + fixedTokens <=
+    targetTokens
+  ) {
+    return messages;
+  }
+  if (
+    estimateSerializedMessagesTokens(messages.slice(messages.length - 1)) +
+      fixedTokens >
+    targetTokens
+  ) {
+    return messages.slice(messages.length - 1);
+  }
+  let lo = 0;
+  let hi = messages.length - 1;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (
+      estimateSerializedMessagesTokens(messages.slice(mid)) + fixedTokens <=
+      targetTokens
+    ) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return messages.slice(hi);
+}
+
+/**
+ * Returns a non-mutating clipped copy of `preparation`, or `null` when
+ * nothing remains or aggressive clipping still cannot fit `targetTokens`.
+ */
+export function clipCompactionPreparation(
+  preparation,
+  level,
+  targetTokens,
+  customInstructions,
+) {
+  if (!preparation || typeof preparation !== "object") {
+    return null;
+  }
+  const profile = COMPACTION_CLIP_PROFILES[level >= 1 ? 1 : 0];
+  let messagesToSummarize = Array.isArray(preparation.messagesToSummarize)
+    ? preparation.messagesToSummarize.map((msg) =>
+        clipCompactionMessage(msg, profile),
+      )
+    : [];
+  let turnPrefixMessages = Array.isArray(preparation.turnPrefixMessages)
+    ? preparation.turnPrefixMessages.map((msg) =>
+        clipCompactionMessage(msg, profile),
+      )
+    : [];
+
+  if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
+    return null;
+  }
+
+  let clipped = {
+    ...preparation,
+    messagesToSummarize,
+    turnPrefixMessages,
+  };
+
+  if (!profile.dropOldest) {
+    return clipped;
+  }
+
+  const previousSummary =
+    typeof clipped.previousSummary === "string" ? clipped.previousSummary : "";
+  const customText =
+    typeof customInstructions === "string" ? customInstructions : "";
+  const historyFixedTokens =
+    estimateUtf8Tokens(previousSummary) +
+    estimateUtf8Tokens(customText) +
+    Math.ceil(COMPACTION_SUMMARIZATION_OVERHEAD_CHARS / 4);
+  messagesToSummarize = trimOldestMessagesToTarget(
+    messagesToSummarize,
+    historyFixedTokens,
+    targetTokens,
+  );
+
+  if (clipped.isSplitTurn) {
+    const turnPrefixFixedTokens =
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_TURN_PREFIX_OVERHEAD_CHARS / 4);
+    turnPrefixMessages = trimOldestMessagesToTarget(
+      turnPrefixMessages,
+      turnPrefixFixedTokens,
+      targetTokens,
+    );
+  }
+
+  clipped = {
+    ...clipped,
+    messagesToSummarize,
+    turnPrefixMessages,
+  };
+
+  const finalTokens = estimateCompactionTokens(
+    clipped,
+    customInstructions,
+  ).maxRequestTokens;
+  if (positiveInt(targetTokens) && finalTokens > targetTokens) {
+    return null;
+  }
+  return clipped;
+}
+
+/**
+ * Applies the 3-tier pre-compaction admission check:
+ * Tier 1 (> contextWindow): unexecutable;
+ * Tier 2 (> contextWindow - buffer): soft-clip and re-check;
+ * Tier 3 (<= contextWindow - buffer): executable.
+ */
+export function evaluateCompactionAdmission(
+  preparation,
+  contextWindow,
+  customInstructions,
+) {
+  if (!preparation || !positiveInt(contextWindow)) {
+    return {
+      executable: false,
+      tier: 1,
+      estimatedTokens: 0,
+      contextWindow: contextWindow ?? 0,
+      safeLimit: 0,
+    };
+  }
+  const buffer = compactionBufferTokens(contextWindow);
+  const safeLimit = contextWindow - buffer;
+  const estimated = estimateCompactionTokens(
+    preparation,
+    customInstructions,
+  ).maxRequestTokens;
+
+  if (estimated > contextWindow) {
+    return {
+      executable: false,
+      tier: 1,
+      estimatedTokens: estimated,
+      contextWindow,
+      safeLimit,
+    };
+  }
+
+  if (estimated > safeLimit) {
+    const clipped = clipCompactionPreparation(
+      preparation,
+      0,
+      safeLimit,
+      customInstructions,
+    );
+    const clippedTokens = clipped
+      ? estimateCompactionTokens(clipped, customInstructions).maxRequestTokens
+      : Number.POSITIVE_INFINITY;
+    if (!clipped || clippedTokens > safeLimit) {
+      return {
+        executable: false,
+        tier: 2,
+        estimatedTokens: estimated,
+        clippedTokens,
+        contextWindow,
+        safeLimit,
+      };
+    }
+    return {
+      executable: true,
+      tier: 2,
+      preparation: clipped,
+      estimatedTokens: clippedTokens,
+      contextWindow,
+      safeLimit,
+    };
+  }
+
+  return {
+    executable: true,
+    tier: 3,
+    preparation,
+    estimatedTokens: estimated,
+    contextWindow,
+    safeLimit,
+  };
+}
+
+function isHttpErrorStatus(value) {
+  return Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
+function extractBalancedJsonObject(text, startIndex) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return undefined;
+}
+
+function collectStructuredFieldsFromObject(obj, state) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return;
+  }
+  for (const key of STRUCTURED_HTTP_STATUS_KEYS) {
+    if (isHttpErrorStatus(obj[key]) && state.statusCode === undefined) {
+      state.statusCode = obj[key];
+    }
+  }
+  if (isHttpErrorStatus(obj.code) && state.statusCode === undefined) {
+    state.statusCode = obj.code;
+  }
+  for (const key of ["code", "errorCode", "error_code", "type", "reason"]) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) {
+      state.tokens.add(value.trim());
+    } else if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      !isHttpErrorStatus(value)
+    ) {
+      state.tokens.add(String(value));
+    }
+  }
+}
+
+function extractStructuredFieldsFromText(text, state) {
+  if (typeof text !== "string" || !text.trim()) {
+    return;
+  }
+  const trimmed = text.trim();
+  if (state.statusCode === undefined) {
+    for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
+      const match = trimmed.match(pattern);
+      if (match) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (isHttpErrorStatus(parsed)) {
+          state.statusCode = parsed;
+          break;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== "{") {
+      continue;
+    }
+    const candidate = extractBalancedJsonObject(trimmed, i);
+    if (!candidate) {
+      break;
+    }
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (
+          parsed.error &&
+          typeof parsed.error === "object" &&
+          !Array.isArray(parsed.error)
+        ) {
+          collectStructuredFieldsFromObject(parsed.error, state);
+        }
+        collectStructuredFieldsFromObject(parsed, state);
+        return;
+      }
+    } catch {
+      // Keep scanning in case a non-JSON brace precedes an embedded JSON object.
+    }
+  }
+}
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function extractProviderStreamErrorEvent(streamEvent) {
+  if (!isPlainRecord(streamEvent)) {
+    return undefined;
+  }
+  if (streamEvent.type === "error") {
+    return isPlainRecord(streamEvent.error) ? streamEvent.error : streamEvent;
+  }
+  if (streamEvent.type === "response.failed") {
+    return isPlainRecord(streamEvent.response?.error)
+      ? streamEvent.response.error
+      : undefined;
+  }
+  return undefined;
+}
+
+function finiteNonNegative(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function collectDiagnosticsStructuredFields(diagnostics, state) {
+  if (!Array.isArray(diagnostics)) {
+    return;
+  }
+  for (const entry of diagnostics) {
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+    if (
+      entry.type === "provider_transport_failure" &&
+      typeof entry.details?.fallbackTransport === "string" &&
+      entry.details.fallbackTransport.trim() !== ""
+    ) {
+      continue;
+    }
+    collectStructuredFieldsFromObject(entry.details, state);
+    collectStructuredFieldsFromObject(entry.error, state);
+    if (entry.type === "provider_transport_failure") {
+      state.tokens.add(entry.type);
+    }
+  }
+}
+
+function collectErrorChainStructuredFields(
+  root,
+  state,
+  { treatAbortAsAborted = true } = {},
+) {
+  let current = root;
+  const visited = new Set();
+  for (
+    let depth = 0;
+    depth < 6 &&
+    current &&
+    typeof current === "object" &&
+    !visited.has(current);
+    depth += 1
+  ) {
+    visited.add(current);
+    if (current.name === "TimeoutError") {
+      state.tokens.add("TimeoutError");
+    } else if (current.name === "AbortError") {
+      if (treatAbortAsAborted) {
+        state.aborted = true;
+      } else {
+        state.tokens.add("TimeoutError");
+      }
+    }
+    if (state.statusCode === undefined) {
+      if (isHttpErrorStatus(current.status)) {
+        state.statusCode = current.status;
+      } else if (isHttpErrorStatus(current.statusCode)) {
+        state.statusCode = current.statusCode;
+      }
+    }
+    for (const candidate of [current.code, current.errno]) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        state.tokens.add(candidate.trim());
+      } else if (typeof candidate === "number" && Number.isInteger(candidate)) {
+        state.tokens.add(String(candidate));
+      }
+    }
+    if (typeof current.message === "string") {
+      extractStructuredFieldsFromText(current.message, state);
+    }
+    current = current.cause;
+  }
+}
+
+function lengthIndicatesContextOverflow(response, lengthContext = {}) {
+  const state = {
+    statusCode: undefined,
+    tokens: new Set(),
+  };
+  collectDiagnosticsStructuredFields(response?.diagnostics, state);
+  extractStructuredFieldsFromText(response?.errorMessage, state);
+  if ([...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))) {
+    return true;
+  }
+  const modelMaxTokens = positiveInt(lengthContext.modelMaxTokens);
+  const requestMaxTokens = positiveInt(lengthContext.requestMaxTokens);
+  if (
+    requestMaxTokens !== undefined &&
+    modelMaxTokens !== undefined &&
+    requestMaxTokens < modelMaxTokens
+  ) {
+    return true;
+  }
+  const contextWindow = positiveInt(lengthContext.contextWindow);
+  if (contextWindow === undefined || !isPlainRecord(response?.usage)) {
+    return false;
+  }
+  const input = finiteNonNegative(response.usage.input);
+  const output = finiteNonNegative(response.usage.output);
+  const cacheRead = finiteNonNegative(response.usage.cacheRead);
+  const cacheWrite = finiteNonNegative(response.usage.cacheWrite);
+  if (modelMaxTokens !== undefined && output >= modelMaxTokens) {
+    return false;
+  }
+  const total =
+    finiteNonNegative(response.usage.totalTokens) ||
+    input + output + cacheRead + cacheWrite;
+  if (total >= contextWindow) {
+    return true;
+  }
+  return (
+    output === 0 && input + cacheRead >= Math.floor((contextWindow * 99) / 100)
+  );
+}
+
+/**
+ * Classifies a compaction failure strictly from structured fields (stopReason,
+ * HTTP status codes, and API/runtime/transport error codes) without matching error prose.
+ */
+export function classifyCompactionError(
+  response,
+  error,
+  signal,
+  streamError,
+  context = {},
+) {
+  const state = {
+    statusCode: isHttpErrorStatus(context?.httpStatus)
+      ? context.httpStatus
+      : undefined,
+    tokens: new Set(),
+    aborted: false,
+  };
+  const callerAborted = Boolean(
+    signal?.aborted || response?.stopReason === "aborted",
+  );
+  collectErrorChainStructuredFields(error, state, {
+    treatAbortAsAborted: true,
+  });
+  collectErrorChainStructuredFields(context?.transportError, state, {
+    treatAbortAsAborted: callerAborted,
+  });
+
+  if (callerAborted || state.aborted) {
+    return { kind: "aborted" };
+  }
+  if (response?.stopReason === "length") {
+    return lengthIndicatesContextOverflow(response, context)
+      ? { kind: "too_long" }
+      : { kind: "length_exhausted" };
+  }
+
+  collectDiagnosticsStructuredFields(response?.diagnostics, state);
+
+  if (isPlainRecord(streamError)) {
+    if (isPlainRecord(streamError.error)) {
+      collectStructuredFieldsFromObject(streamError.error, state);
+    }
+    collectStructuredFieldsFromObject(streamError, state);
+  }
+
+  extractStructuredFieldsFromText(response?.errorMessage, state);
+  if (typeof error === "string") {
+    extractStructuredFieldsFromText(error, state);
+  }
+
+  if (
+    state.statusCode === 413 ||
+    [...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))
+  ) {
+    return { kind: "too_long" };
+  }
+  if (
+    FATAL_HTTP_STATUSES.has(state.statusCode) ||
+    [...state.tokens].some((token) => FATAL_ERROR_CODES.has(token))
+  ) {
+    return { kind: "fatal" };
+  }
+  if (
+    RETRYABLE_HTTP_STATUSES.has(state.statusCode) ||
+    [...state.tokens].some((token) => RETRYABLE_ERROR_CODES.has(token))
+  ) {
+    return { kind: "retryable" };
+  }
+  return { kind: "fatal" };
+}
+
+export function parseRetryAfterHeaderMs(headers) {
+  if (!headers || typeof headers.get !== "function") {
+    return undefined;
+  }
+  const retryAfterMs = headers.get("retry-after-ms");
+  if (retryAfterMs) {
+    const parsedMs = Number.parseFloat(retryAfterMs);
+    if (Number.isFinite(parsedMs) && parsedMs >= 0) {
+      return parsedMs;
+    }
+  }
+  const retryAfter = headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number.parseFloat(retryAfter);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return seconds * 1000;
+    }
+    const parsedDate = Date.parse(retryAfter);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(0, parsedDate - Date.now());
+    }
+  }
+  return undefined;
+}
+
+function abortableCompactionSleep(ms, signal) {
+  if (signal?.aborted) {
+    const abortErr = new Error("Request aborted");
+    abortErr.name = "AbortError";
+    return Promise.reject(abortErr);
+  }
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error("Request aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Runs 3-tier compaction admission followed by at most 2 compression attempts:
+ * one retry with aggressive clipping on `too_long`/`length_exhausted`, or one
+ * backed-off retry on a transient retryable error.
+ */
+export async function runGuardedCompaction({
+  preparation,
+  contextWindow,
+  modelMaxTokens,
+  customInstructions,
+  signal,
+  conductCompress,
+  sleepFn = abortableCompactionSleep,
+  retryDelayMs = DEFAULT_COMPACTION_RETRY_DELAY_MS,
+}) {
+  const admission = evaluateCompactionAdmission(
+    preparation,
+    contextWindow,
+    customInstructions,
+  );
+  if (!admission.executable) {
+    return {
+      status: "unexecutable",
+      detail: `Compaction input (${admission.estimatedTokens} estimated tokens) cannot fit within context window (${admission.contextWindow})`,
+      admission,
+    };
+  }
+
+  let currentPrep = admission.preparation;
+  const aggressiveTarget = Math.max(
+    1024,
+    Math.floor(admission.safeLimit * 0.65),
+  );
+  let lastKind = "fatal";
+  let lastDetail = "Pi compaction failed";
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const outcome = await conductCompress(currentPrep, attempt);
+    if (outcome?.ok) {
+      return {
+        status: "compacted",
+        compaction: outcome.compaction,
+        attempts: attempt + 1,
+      };
+    }
+    const classified = classifyCompactionError(
+      outcome?.response,
+      outcome?.error,
+      signal,
+      outcome?.streamError,
+      {
+        contextWindow,
+        modelMaxTokens,
+        requestMaxTokens: outcome?.requestMaxTokens,
+        transportError: outcome?.transportError,
+        httpStatus: outcome?.httpStatus,
+      },
+    );
+    lastKind = classified.kind;
+    if (typeof outcome?.detail === "string" && outcome.detail.trim()) {
+      lastDetail = outcome.detail.trim();
+    }
+    if (classified.kind === "aborted") {
+      return { status: "aborted", attempts: attempt + 1 };
+    }
+    if (attempt === 1) {
+      break;
+    }
+    if (
+      classified.kind === "too_long" ||
+      classified.kind === "length_exhausted"
+    ) {
+      const clipped = clipCompactionPreparation(
+        currentPrep,
+        1,
+        aggressiveTarget,
+        customInstructions,
+      );
+      if (!clipped) {
+        break;
+      }
+      currentPrep = clipped;
+      continue;
+    }
+    if (classified.kind === "retryable") {
+      const delayMs =
+        Number.isFinite(outcome?.retryAfterMs) && outcome.retryAfterMs >= 0
+          ? Math.min(outcome.retryAfterMs, MAX_COMPACTION_RETRY_DELAY_MS)
+          : Math.min(Math.max(0, retryDelayMs), MAX_COMPACTION_RETRY_DELAY_MS);
+      try {
+        await sleepFn(delayMs, signal);
+      } catch (sleepError) {
+        if (signal?.aborted || sleepError?.name === "AbortError") {
+          return { status: "aborted", attempts: attempt + 1 };
+        }
+      }
+      if (signal?.aborted) {
+        return { status: "aborted", attempts: attempt + 1 };
+      }
+      continue;
+    }
+    break;
+  }
+
+  return lastKind === "too_long"
+    ? { status: "unexecutable", detail: lastDetail, admission }
+    : { status: "failed", detail: lastDetail, admission };
+}
+
+function isEventStreamContentType(headers) {
+  if (!headers || typeof headers.get !== "function") {
+    return false;
+  }
+  return (headers.get("content-type") ?? "")
+    .toLowerCase()
+    .includes("text/event-stream");
+}
+
+function createSseBlockObserver(onObservation) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let tailForDiscard = "";
+  let discardingOversized = false;
+
+  const processBlock = (block) => {
+    let eventName = "";
+    const dataLines = [];
+    for (const line of block.split(/\r?\n/u)) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) {
+      return;
+    }
+    const data = dataLines.join("\n").trim();
+    if (!data || data === "[DONE]") {
+      return;
+    }
+    if (
+      eventName !== "error" &&
+      eventName !== "response.failed" &&
+      !data.includes('"error"') &&
+      !data.includes('"response.failed"')
+    ) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(data);
+      if (!isPlainRecord(parsed)) {
+        return;
+      }
+      const extracted =
+        extractProviderStreamErrorEvent(parsed) ??
+        (isPlainRecord(parsed.error)
+          ? parsed.error
+          : eventName === "error"
+            ? parsed
+            : undefined);
+      if (extracted) {
+        onObservation?.({ streamError: extracted });
+      }
+    } catch {
+      // Non-JSON SSE data is forwarded unchanged.
+    }
+  };
+
+  return {
+    push(chunk) {
+      const text =
+        typeof chunk === "string"
+          ? chunk
+          : decoder.decode(chunk, { stream: true });
+      if (!text) {
+        return;
+      }
+      if (discardingOversized) {
+        const combined = tailForDiscard + text;
+        const match = /\r?\n\r?\n/u.exec(combined);
+        if (!match) {
+          tailForDiscard = combined.slice(-4);
+          return;
+        }
+        discardingOversized = false;
+        tailForDiscard = "";
+        buffer = combined.slice(match.index + match[0].length);
+      } else {
+        buffer += text;
+      }
+      for (;;) {
+        const match = /\r?\n\r?\n/u.exec(buffer);
+        if (!match) {
+          break;
+        }
+        const block = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        processBlock(block);
+      }
+      if (buffer.length > MAX_SSE_EVENT_BUFFER_CHARS) {
+        discardingOversized = true;
+        tailForDiscard = buffer.slice(-4);
+        buffer = "";
+      }
+    },
+    flush() {
+      const tail = decoder.decode();
+      if (tail && !discardingOversized) {
+        buffer += tail;
+      }
+      if (!discardingOversized && buffer.trim()) {
+        processBlock(buffer);
+      }
+      buffer = "";
+    },
+  };
+}
+
+/**
+ * Wraps fetch to capture Retry-After headers, pre-yield SSE error payloads,
+ * and transport/socket errors before the provider SDK flattens or drops them.
+ */
+export function createObservingCompactionFetch(baseFetch, onObservation) {
+  return async (input, init) => {
+    let response;
+    try {
+      response = await baseFetch(input, init);
+    } catch (error) {
+      onObservation?.({ transportError: error });
+      throw error;
+    }
+    if (isHttpErrorStatus(response?.status)) {
+      onObservation?.({ httpStatus: response.status });
+    }
+    const retryAfterMs = parseRetryAfterHeaderMs(response?.headers);
+    if (retryAfterMs !== undefined) {
+      onObservation?.({ retryAfterMs });
+    }
+    if (
+      !response?.ok ||
+      !response?.body ||
+      typeof response.body.getReader !== "function" ||
+      !isEventStreamContentType(response.headers)
+    ) {
+      return response;
+    }
+    const observer = createSseBlockObserver(onObservation);
+    let reader;
+    let cancelled = false;
+    const observedBody = new ReadableStream({
+      start() {
+        reader = response.body.getReader();
+      },
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            observer.flush();
+            controller.close();
+            return;
+          }
+          if (value !== undefined) {
+            observer.push(value);
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          if (!cancelled && error?.name !== "AbortError") {
+            onObservation?.({ transportError: error });
+          }
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        cancelled = true;
+        return reader?.cancel?.(reason);
+      },
+    });
+    return new Response(observedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+}
+
+/**
+ * Resolves Pi's effective provider timeout from in-memory session settings
+ * (provider retry timeout override or HTTP idle timeout) without touching disk.
+ */
+export function resolveCompactionRequestTimeoutMs(pi) {
+  try {
+    if (typeof pi?.getSettings !== "function") {
+      return undefined;
+    }
+    const rawSettings = pi.getSettings();
+    if (!isPlainRecord(rawSettings)) {
+      return undefined;
+    }
+    const settingsManager = SettingsManager.inMemory(rawSettings);
+    const providerRetry = settingsManager.getProviderRetrySettings();
+    const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
+    const effectiveTimeoutMs =
+      httpIdleTimeoutMs === 0 ? 2147483647 : httpIdleTimeoutMs;
+    return providerRetry.timeoutMs ?? effectiveTimeoutMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Carries forward readFiles/modifiedFiles from the newest managed (fromHook)
+ * compaction checkpoint without mutating `preparation`.
+ */
+export function carryManagedCompactionFileOps(preparation, branchEntries) {
+  if (!isPlainRecord(preparation) || !Array.isArray(branchEntries)) {
+    return preparation;
+  }
+  let latestCompaction;
+  for (let i = branchEntries.length - 1; i >= 0; i -= 1) {
+    const entry = branchEntries[i];
+    if (entry?.type === "compaction") {
+      latestCompaction = entry;
+      break;
+    }
+  }
+  if (
+    !latestCompaction ||
+    latestCompaction.fromHook !== true ||
+    !isPlainRecord(latestCompaction.details)
+  ) {
+    return preparation;
+  }
+  const read = new Set(
+    preparation.fileOps?.read instanceof Set ? preparation.fileOps.read : [],
+  );
+  const written = new Set(
+    preparation.fileOps?.written instanceof Set
+      ? preparation.fileOps.written
+      : [],
+  );
+  const edited = new Set(
+    preparation.fileOps?.edited instanceof Set
+      ? preparation.fileOps.edited
+      : [],
+  );
+  if (Array.isArray(latestCompaction.details.readFiles)) {
+    for (const filePath of latestCompaction.details.readFiles) {
+      if (typeof filePath === "string" && filePath) {
+        read.add(filePath);
+      }
+    }
+  }
+  if (Array.isArray(latestCompaction.details.modifiedFiles)) {
+    for (const filePath of latestCompaction.details.modifiedFiles) {
+      if (typeof filePath === "string" && filePath) {
+        edited.add(filePath);
+      }
+    }
+  }
+  return {
+    ...preparation,
+    fileOps: { read, written, edited },
+  };
+}
+
+function isCleanAgentEndReply(messages) {
+  if (!Array.isArray(messages)) {
+    return false;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "assistant") {
+      return msg.stopReason === "stop";
+    }
+  }
+  return false;
+}
+
+/**
+ * Registers the 3-tier compaction admission guard and phase-aware fail-fast
+ * short-circuit for automatic compactions that cannot fit within context.
+ */
+export function registerCompactionGuard(
+  pi,
+  { compactFn = compact, sleepFn, retryDelayMs } = {},
+) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  let runPhase = "idle";
+  let pendingPreRunOverflow = null;
+  let lastAgentEndCleanReply = false;
+
+  pi.on("session_start", () => {
+    runPhase = "idle";
+    pendingPreRunOverflow = null;
+    lastAgentEndCleanReply = false;
+    return undefined;
+  });
+
+  pi.on("agent_settled", () => {
+    runPhase = "idle";
+    pendingPreRunOverflow = null;
+    lastAgentEndCleanReply = false;
+    return undefined;
+  });
+
+  pi.on("session_before_compact", async (event, ctx) => {
+    pendingPreRunOverflow = null;
+    if (event?.reason === "manual") {
+      return undefined;
+    }
+    const phaseAtStart = runPhase;
+    const contextWindow = positiveInt(ctx?.model?.contextWindow);
+    if (
+      !event?.preparation ||
+      !ctx?.model ||
+      contextWindow === undefined ||
+      typeof ctx?.modelRegistry?.streamSimple !== "function"
+    ) {
+      return undefined;
+    }
+
+    const preparation = carryManagedCompactionFileOps(
+      event.preparation,
+      event.branchEntries,
+    );
+    const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
+    const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
+
+    let lastResponse;
+    let lastStreamError;
+    let lastTransportError;
+    let lastHttpStatus;
+    let lastRetryAfterMs;
+    let lastRequestMaxTokens;
+
+    const resetAttemptObservations = () => {
+      lastResponse = undefined;
+      lastStreamError = undefined;
+      lastTransportError = undefined;
+      lastHttpStatus = undefined;
+      lastRetryAfterMs = undefined;
+      lastRequestMaxTokens = undefined;
+    };
+
+    const recordTransportObservation = (observation) => {
+      if (!observation || typeof observation !== "object") {
+        return;
+      }
+      if (observation.streamError !== undefined) {
+        lastStreamError = observation.streamError;
+      }
+      if (observation.transportError !== undefined) {
+        lastTransportError = observation.transportError;
+      }
+      if (isHttpErrorStatus(observation.httpStatus)) {
+        lastHttpStatus = observation.httpStatus;
+      }
+      if (observation.retryAfterMs !== undefined) {
+        lastRetryAfterMs = observation.retryAfterMs;
+      }
+    };
+
+    const wrappedStreamFn = async (model, context, options) => {
+      resetAttemptObservations();
+      const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
+      const priorOnPayload = options?.onPayload;
+      const effectiveTimeoutMs = options?.timeoutMs ?? configuredTimeoutMs;
+      const rawFetch = options?.fetch ?? globalThis.fetch;
+      const canWrapFetch =
+        !NO_CUSTOM_FETCH_APIS.has(model?.api) && typeof rawFetch === "function";
+      const wrappedOptions = {
+        ...options,
+        ...(effectiveTimeoutMs !== undefined
+          ? { timeoutMs: effectiveTimeoutMs }
+          : {}),
+        maxRetries: 0,
+        ...(canWrapFetch
+          ? {
+              fetch: createObservingCompactionFetch(
+                rawFetch,
+                recordTransportObservation,
+              ),
+            }
+          : {}),
+        onPayload: async (payload, payloadModel) => {
+          const nextPayload =
+            typeof priorOnPayload === "function"
+              ? await priorOnPayload(payload, payloadModel)
+              : undefined;
+          const effectivePayload =
+            nextPayload !== undefined ? nextPayload : payload;
+          const requestCap = extractRequestMaxTokens(effectivePayload);
+          if (requestCap !== undefined) {
+            lastRequestMaxTokens = requestCap;
+          }
+          return nextPayload;
+        },
+        onProviderStreamEvent: async (streamEvent, streamModel) => {
+          const extracted = extractProviderStreamErrorEvent(streamEvent);
+          if (extracted) {
+            lastStreamError = extracted;
+          }
+          if (typeof priorOnProviderStreamEvent === "function") {
+            await priorOnProviderStreamEvent(streamEvent, streamModel);
+          }
+        },
+      };
+      const stream = await ctx.modelRegistry.streamSimple(
+        model,
+        context,
+        wrappedOptions,
+      );
+      return {
+        [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
+        result: async () => {
+          const response = await stream.result();
+          lastResponse = response;
+          return response;
+        },
+      };
+    };
+
+    const conductCompress = async (prep) => {
+      resetAttemptObservations();
+      try {
+        const result = await compactFn(
+          prep,
+          ctx.model,
+          undefined,
+          undefined,
+          event.customInstructions,
+          event.signal,
+          ctx.thinkingLevel,
+          wrappedStreamFn,
+          undefined,
+          { enabled: false, maxRetries: 0 },
+          undefined,
+          undefined,
+        );
+        if (event.signal?.aborted || lastResponse?.stopReason === "aborted") {
+          return {
+            ok: false,
+            response: lastResponse,
+            streamError: lastStreamError,
+            transportError: lastTransportError,
+            httpStatus: lastHttpStatus,
+            retryAfterMs: lastRetryAfterMs,
+            requestMaxTokens: lastRequestMaxTokens,
+            detail: "Compaction aborted",
+          };
+        }
+        return { ok: true, compaction: result };
+      } catch (error) {
+        const detail =
+          lastResponse?.errorMessage ||
+          (error instanceof Error ? error.message : String(error));
+        return {
+          ok: false,
+          response: lastResponse,
+          streamError: lastStreamError,
+          transportError: lastTransportError,
+          httpStatus: lastHttpStatus,
+          retryAfterMs: lastRetryAfterMs,
+          requestMaxTokens: lastRequestMaxTokens,
+          error,
+          detail,
+        };
+      }
+    };
+
+    const result = await runGuardedCompaction({
+      preparation,
+      contextWindow,
+      modelMaxTokens,
+      customInstructions: event.customInstructions,
+      signal: event.signal,
+      conductCompress,
+      ...(typeof sleepFn === "function" ? { sleepFn } : {}),
+      ...(retryDelayMs !== undefined ? { retryDelayMs } : {}),
+    });
+
+    if (result.status === "compacted") {
+      return { compaction: result.compaction };
+    }
+    if (result.status === "aborted") {
+      return { cancel: true };
+    }
+    const isPreOrMidRun = phaseAtStart !== "post_run";
+    if (isPreOrMidRun) {
+      if (result.status !== "unexecutable") {
+        return { cancel: true };
+      }
+      ctx?.ui?.setStatus?.(
+        COMPACTION_FAILURE_STATUS_KEY,
+        JSON.stringify({
+          code: "context_too_long",
+          status: result.status,
+          reason: event.reason,
+          abortRequested: true,
+          detail: result.detail,
+        }),
+      );
+      if (phaseAtStart === "running" || phaseAtStart === "starting") {
+        ctx?.abort?.();
+      } else {
+        pendingPreRunOverflow = { detail: result.detail };
+      }
+      return { cancel: true };
+    }
+
+    if (event.reason !== "overflow" || lastAgentEndCleanReply) {
+      return { cancel: true };
+    }
+    if (result.status === "unexecutable" || result.status === "failed") {
+      ctx?.ui?.setStatus?.(
+        COMPACTION_FAILURE_STATUS_KEY,
+        JSON.stringify({
+          code: "context_too_long",
+          status: result.status,
+          reason: event.reason,
+          abortRequested: false,
+          detail: result.detail,
+        }),
+      );
+    }
+    return { cancel: true };
+  });
+
+  pi.on("before_agent_start", (_event, ctx) => {
+    runPhase = "starting";
+    lastAgentEndCleanReply = false;
+    if (!pendingPreRunOverflow) {
+      return undefined;
+    }
+    pendingPreRunOverflow = null;
+    ctx?.abort?.();
+    return undefined;
+  });
+
+  pi.on("agent_start", () => {
+    runPhase = "running";
+    lastAgentEndCleanReply = false;
+    pendingPreRunOverflow = null;
+    return undefined;
+  });
+
+  pi.on("agent_end", (event) => {
+    runPhase = "post_run";
+    pendingPreRunOverflow = null;
+    lastAgentEndCleanReply = isCleanAgentEndReply(event?.messages);
+    return undefined;
+  });
+
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -959,6 +2503,7 @@ export function registerProviderRequestTelemetry(pi) {
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
   registerProviderRequestTelemetry(pi);
+  registerCompactionGuard(pi);
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);

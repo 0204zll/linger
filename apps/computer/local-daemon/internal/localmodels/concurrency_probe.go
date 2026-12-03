@@ -81,6 +81,8 @@ type probeFingerprint struct {
 	EngineLabel           string `json:"engine_label"`
 	Pool                  string `json:"pool"`
 	ContextTokens         uint64 `json:"context_tokens"`
+	EffectiveSlots        uint64 `json:"effective_slots,omitempty"`
+	KvCacheQuant          string `json:"kv_cache_quant,omitempty"`
 	ConfiguredConcurrency uint64 `json:"configured_concurrency"`
 	ToolVersion           string `json:"tool_version"`
 	ProbeVersion          uint64 `json:"probe_version,omitempty"`
@@ -91,12 +93,20 @@ func probeFingerprintFor(toolVersion string, model wire.LocalModel) probeFingerp
 	if model.Concurrency != nil {
 		configured = *model.Concurrency
 	}
+	var slots uint64
+	var kvCacheQuant string
+	if model.State == "loaded" && model.EffectivePosture != nil {
+		slots = model.EffectivePosture.Slots
+		kvCacheQuant = model.EffectivePosture.KvCacheQuant
+	}
 	return probeFingerprint{
 		ModelID:               model.ID,
 		Engine:                model.Engine,
 		EngineLabel:           model.EngineLabel,
 		Pool:                  model.Pool,
-		ContextTokens:         model.ContextTokens,
+		ContextTokens:         effectiveContextTokens(model),
+		EffectiveSlots:        slots,
+		KvCacheQuant:          kvCacheQuant,
 		ConfiguredConcurrency: configured,
 		ToolVersion:           toolVersion,
 		ProbeVersion:          concurrencyProbeVersion,
@@ -250,6 +260,7 @@ type concurrencyProber struct {
 	toolStateDir string
 	client       *http.Client
 	cfg          probeConfig
+	now          func() time.Time
 }
 
 func newConcurrencyProber(cacheDir, toolStateDir string) *concurrencyProber {
@@ -261,7 +272,15 @@ func newConcurrencyProber(cacheDir, toolStateDir string) *concurrencyProber {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		cfg: defaultProbeConfig(),
+		now: time.Now,
 	}
+}
+
+func (p *concurrencyProber) currentTime() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 type deployRecord struct {
@@ -660,14 +679,14 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	started := time.Now()
+	started := p.currentTime()
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
-	elapsed := time.Since(started)
+	elapsed := p.currentTime().Sub(started)
 	if err != nil {
 		return elapsed, err
 	}

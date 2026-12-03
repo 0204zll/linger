@@ -181,4 +181,12 @@
   --composer-shadow-color: rgba(0, 0, 0, 0.06);
   --composer-shadow-focus-color: rgba(0, 0, 0, 0.07);
   --app-scrollbar: hsl(var(--town-muted-foreground) / 0.4);
+  /* Sculptural mark & halo tokens for the unreachable connection surface. */
+  --app-brand-amber: #f5a64b;
+  --app-sculpt-stroke-start: #b0ada3;
+  --app-sculpt-stroke-mid: #c8c4ba;
+  --app-sculpt-stroke-end: #e2dfd6;
+  --app-sculpt-orb-stroke: #bebbb0;
+  --app-sculpt-orb-local-stroke: rgba(217, 146, 59, 0.65);
+  --app-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
 }

@@ -12,6 +12,11 @@
       "linger-production": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./agent-defaults": {
+      "types": "./src/agent-defaults.ts",
+      "linger-production": "./dist/agent-defaults.js",
+      "default": "./src/agent-defaults.ts"
+    },
     "./byok-endpoint": {
       "types": "./src/byok-endpoint.ts",
       "linger-production": "./dist/byok-endpoint.js",
@@ -21,6 +26,11 @@
       "types": "./src/featured-models.ts",
       "linger-production": "./dist/featured-models.js",
       "default": "./src/featured-models.ts"
+    },
+    "./local-pi-model": {
+      "types": "./src/local-pi-model.ts",
+      "linger-production": "./dist/local-pi-model.js",
+      "default": "./src/local-pi-model.ts"
     },
     "./messages": {
       "types": "./src/messages.ts",

@@ -45,16 +45,16 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
   });
   await test.step("Browse connector categories", async () => {
     await page.goto(tenantAppsUrl(page));
-    const categories = page.getByRole("tablist", {
+    const categories = page.getByRole("group", {
       name: "Connector categories",
     });
-    const connectedOnly = page.getByRole("button", {
+    const connectedOnly = page.getByRole("switch", {
       name: "Connected only",
       exact: true,
     });
     await expect(
-      categories.getByRole("tab", { name: "All", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
+      categories.getByRole("button", { name: "All", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
     await expect(
       page.getByRole("heading", { name: "Productivity", exact: true }),
     ).toBeVisible();
@@ -64,7 +64,7 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
     await page.mouse.move(0, 0);
     await page.screenshot({ path: info.outputPath("connectors.png") });
     await categories
-      .getByRole("tab", { name: "Productivity", exact: true })
+      .getByRole("button", { name: "Productivity", exact: true })
       .click();
     await expect(
       page.getByRole("button", { name: "Linear", exact: true }),
@@ -73,13 +73,14 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
       page.getByRole("button", { name: "Gmail", exact: true }),
     ).toHaveCount(0);
     await connectedOnly.click();
-    await expect(connectedOnly).toHaveAttribute("aria-pressed", "true");
+    await expect(connectedOnly).toBeChecked();
     await expect(
       page.getByText("No connected apps yet.", { exact: true }),
     ).toBeVisible();
     await connectedOnly.click();
+    await expect(connectedOnly).not.toBeChecked();
     await page.setViewportSize({ width: 390, height: 844 });
-    await categories.getByRole("tab", { name: "All", exact: true }).click();
+    await categories.getByRole("button", { name: "All", exact: true }).click();
     await expect(
       page.getByRole("button", { name: "Linear", exact: true }),
     ).toBeVisible();
@@ -117,7 +118,7 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
       await login(fresh);
       await fresh.goto(tenantAppsUrl(fresh));
       await fresh
-        .getByRole("button", { name: "Connected only", exact: true })
+        .getByRole("switch", { name: "Connected only", exact: true })
         .click();
       await fresh.getByRole("button", { name: "Linear", exact: true }).click();
       const manage = fresh.getByRole("dialog", { name: "Linear", exact: true });
@@ -130,11 +131,11 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
       await dialog
         .getByRole("button", { name: "Disconnect", exact: true })
         .click();
-      const closeConfirmation = dialog.getByRole("button", {
+      const closeConfirmation = dialog.locator("footer").getByRole("button", {
         name: "Close",
         exact: true,
       });
-      await expect(closeConfirmation).toBeVisible();
+      await expect(closeConfirmation).toBeEnabled();
       await closeConfirmation.click();
       await fresh.goto(tenantAppsUrl(fresh, "?app=linear"));
       await expect(

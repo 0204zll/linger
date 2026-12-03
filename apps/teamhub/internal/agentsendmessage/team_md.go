@@ -198,10 +198,15 @@ func (s *Service) CreateTeamMd(
 		}
 		return TeamMdResult{}, err
 	}
-	// The Agent Notification Manager renders the collaboration-mode reminder
-	// from this pattern. It travels in canonical messages.json only.
+	protocolSnapshot, err := json.Marshal(teammd.BuildProtocolSnapshot(document, resolved.author.ID, displayNames))
+	if err != nil {
+		return TeamMdResult{}, err
+	}
+	// The Agent Notification Manager renders the role-aware collaboration-mode
+	// reminder from this pattern and compact topology snapshot.
 	if err := queries.MarkMessageTeamProtocol(ctx, store.MarkMessageTeamProtocolParams{
 		CollaboratePattern: string(document.Pattern),
+		ProtocolSnapshot:   protocolSnapshot,
 		MessageID:          created.Message.ID, TenantID: resolved.tenantID,
 	}); err != nil {
 		return TeamMdResult{}, err

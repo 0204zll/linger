@@ -114,32 +114,32 @@ func TestAgentRuntimeClaimAttachesRecentMessagesOnlyWithoutSession(t *testing.T)
 		t.Helper()
 		var roomSeq int64
 		if err := env.pool.QueryRow(t.Context(),
-			`SELECT COALESCE(MAX(room_seq), 0) + 1 FROM room_events WHERE tenant_id=$1 AND room_id=$2`,
+			`UPDATE rooms SET next_room_seq=next_room_seq+1 WHERE tenant_id=$1 AND id=$2 RETURNING next_room_seq`,
 			acmeTenant, roomID,
 		).Scan(&roomSeq); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := env.pool.Exec(t.Context(), `
-			INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, created_at)
-			VALUES ($1, $2, $3, $4, $5, '[]'::jsonb, 'conversation', $6)
-		`, id, acmeTenant, roomID, authorActorID, body, createdAt); err != nil {
+			INSERT INTO room_events (tenant_id, room_id, room_seq, event_type, resource_id, payload, occurred_at, event_id, actor_id)
+			VALUES ($1, $2, $3, 'message.created', $4, '{}'::jsonb, $5, $4::text||'-created', $6)
+		`, acmeTenant, roomID, roomSeq, id, createdAt, authorActorID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := env.pool.Exec(t.Context(), `
-			INSERT INTO room_events (tenant_id, room_id, room_seq, event_type, resource_id, payload, created_at)
-			VALUES ($1, $2, $3, 'message.created', $4, '{}'::jsonb, $5)
-		`, acmeTenant, roomID, roomSeq, id, createdAt); err != nil {
+			INSERT INTO messages (id, tenant_id, room_id, author_actor_id, body, segments, message_kind, created_at, room_seq)
+			VALUES ($1, $2, $3, $4, $5, jsonb_build_array(jsonb_build_object('type','text','content',$5::text)), 'conversation', $6, $7)
+		`, id, acmeTenant, roomID, authorActorID, body, createdAt, roomSeq); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	baseTime := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
 	for i := 1; i <= 7; i++ {
-		insertRoomMsg(fmt.Sprintf("msg_hist_%d", i), "actor_alice", fmt.Sprintf("History %d", i), baseTime.Add(time.Duration(i)*time.Minute))
+		insertRoomMsg(fmt.Sprintf("msg_hist_%d", i), "actor_acme_alice", fmt.Sprintf("History %d", i), baseTime.Add(time.Duration(i)*time.Minute))
 	}
-	insertRoomMsg("msg_current_8", "actor_alice", "Current request", baseTime.Add(8*time.Minute))
+	insertRoomMsg("msg_current_8", "actor_acme_alice", "Current request", baseTime.Add(8*time.Minute))
 	insertRoomMsg("msg_agent_mid_9", agentActorID, "Mid-turn agent progress", baseTime.Add(9*time.Minute))
-	insertRoomMsg("msg_future_user_10", "actor_alice", "Later user message", baseTime.Add(10*time.Minute))
+	insertRoomMsg("msg_future_user_10", "actor_acme_alice", "Later user message", baseTime.Add(10*time.Minute))
 
 	// First input establishes prior Context history.
 	first, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{

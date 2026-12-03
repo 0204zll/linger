@@ -392,21 +392,29 @@ function MeetingLink({
   useEffect(() => {
     if (current) ref.current?.scrollIntoView?.({ block: "nearest" });
   }, [current]);
+  const label =
+    meeting.title ??
+    t(m.meetingWhen, {
+      when: formatMeetingWhen(meeting.date, meeting.time, t),
+    });
   return (
     <Link
       aria-current={current ? "page" : undefined}
-      aria-label={t(m.meetingLabel, { date: meeting.date, time: meeting.time })}
+      aria-label={
+        meeting.title ??
+        t(m.meetingLabel, { date: meeting.date, time: meeting.time })
+      }
       className={`flex h-[33px] w-full min-w-0 items-center gap-2 rounded-md pl-[26px] pr-2 text-left text-[14px] leading-[18px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-focus ${current ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-app-hover"}`}
       onClick={onOpen}
       ref={ref}
-      title={t(m.meetingTitle, { date: meeting.date, time: meeting.time })}
+      title={
+        meeting.title
+          ? `${meeting.title} · ${meeting.date} ${meeting.time}`
+          : t(m.meetingTitle, { date: meeting.date, time: meeting.time })
+      }
       to={to}
     >
-      <span className="min-w-0 flex-1 truncate">
-        {t(m.meetingWhen, {
-          when: formatMeetingWhen(meeting.date, meeting.time, t),
-        })}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
     </Link>
   );
 }

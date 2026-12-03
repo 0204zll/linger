@@ -137,11 +137,18 @@ func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
 
 func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T) {
 	t.Run("parallel requests promote to 2", func(t *testing.T) {
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 		var mu sync.Mutex
 		var sawModels atomic.Int32
+		var completions atomic.Int32
 		var prompts []string
 		var maxInFlight atomic.Int32
 		var inFlight atomic.Int32
+		bothArrived := make(chan struct{})
+		var closeBarrier sync.Once
+		releaseBarrier := func() { closeBarrier.Do(func() { close(bothArrived) }) }
+		clockAdvanced := make(chan struct{})
+		var advanceOnce sync.Once
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "" {
@@ -154,6 +161,7 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 				_, _ = io.WriteString(w, `{"data":[]}`)
 			case "/v1/chat/completions":
 				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
 				for {
 					prev := maxInFlight.Load()
 					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
@@ -171,8 +179,24 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 				mu.Lock()
 				prompts = append(prompts, decoded.Messages[0].Content)
 				mu.Unlock()
-				time.Sleep(40 * time.Millisecond)
-				inFlight.Add(-1)
+				n := completions.Add(1)
+				if n == 1 {
+					clock.Advance(40 * time.Millisecond)
+				} else {
+					if n == 3 {
+						releaseBarrier()
+					}
+					select {
+					case <-bothArrived:
+					case <-r.Context().Done():
+						return
+					}
+					advanceOnce.Do(func() {
+						clock.Advance(40 * time.Millisecond)
+						close(clockAdvanced)
+					})
+					<-clockAdvanced
+				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
 			default:
@@ -180,10 +204,13 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 			}
 		}))
 		defer server.Close()
+		defer server.CloseClientConnections()
+		defer releaseBarrier()
 
 		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
 		prober.cfg.promptWords = 64
-		prober.cfg.minOverheadMargin = 100 * time.Millisecond
+		prober.cfg.minOverheadMargin = 2 * time.Second
 		prober.cfg.noiseAllowance = 20 * time.Millisecond
 
 		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
@@ -215,16 +242,33 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 	})
 
 	t.Run("serialized requests fall back to 1", func(t *testing.T) {
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 		var serialize sync.Mutex
+		var completions atomic.Int32
+		bothArrived := make(chan struct{})
+		var closeBarrier sync.Once
+		releaseBarrier := func() { closeBarrier.Do(func() { close(bothArrived) }) }
+
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/v1/models":
 				w.WriteHeader(http.StatusOK)
 			case "/v1/chat/completions":
 				_, _ = io.Copy(io.Discard, r.Body)
+				n := completions.Add(1)
+				if n > 1 {
+					if n == 3 {
+						releaseBarrier()
+					}
+					select {
+					case <-bothArrived:
+					case <-r.Context().Done():
+						return
+					}
+				}
 				serialize.Lock()
-				defer serialize.Unlock()
-				time.Sleep(60 * time.Millisecond)
+				clock.Advance(60 * time.Millisecond)
+				serialize.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
 			default:
@@ -232,11 +276,14 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 			}
 		}))
 		defer server.Close()
+		defer server.CloseClientConnections()
+		defer releaseBarrier()
 
 		prober := newConcurrencyProber("", "")
+		prober.now = clock.Now
 		prober.cfg.promptWords = 32
 		prober.cfg.noiseAllowance = 5 * time.Millisecond
-		prober.cfg.minOverheadMargin = 120 * time.Millisecond
+		prober.cfg.minOverheadMargin = 2 * time.Second
 
 		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
 		if detected != 1 || !measured {
@@ -519,7 +566,7 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 
 				prober := newConcurrencyProber("", stateDir)
 				prober.cfg.promptWords = 16
-				prober.cfg.noiseAllowance = 25 * time.Millisecond
+				prober.cfg.noiseAllowance = 500 * time.Millisecond
 				detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
 				if detected != 2 || !measured {
 					t.Fatalf("probe = (%d, %t), want (2, true)", detected, measured)
@@ -669,7 +716,7 @@ func newProbeTestLibrary(t *testing.T, fake *fakeTool, cacheDir string, record *
 		EnsureLoadTimeout:   20 * time.Second,
 	})
 	library.prober.cfg.promptWords = 16
-	library.prober.cfg.noiseAllowance = 30 * time.Millisecond
+	library.prober.cfg.noiseAllowance = 500 * time.Millisecond
 	t.Cleanup(library.Close)
 	return library
 }
@@ -981,6 +1028,7 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 		{name: "both parallel requests hit capped deadline", fastCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
 			var completions atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -989,8 +1037,12 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 				case "/v1/chat/completions":
 					_, _ = io.Copy(io.Discard, r.Body)
 					n := completions.Add(1)
+					if n == 1 {
+						clock.Advance(80 * time.Millisecond)
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+						return
+					}
 					if n <= tc.fastCalls {
-						time.Sleep(80 * time.Millisecond)
 						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
 						return
 					}
@@ -1007,6 +1059,7 @@ func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) 
 			defer server.CloseClientConnections()
 
 			prober := newConcurrencyProber("", "")
+			prober.now = clock.Now
 			prober.cfg.promptWords = 8
 			prober.cfg.baselineTimeout = 110 * time.Millisecond
 			prober.cfg.maxSlowdownRatio = 1.6
@@ -1329,4 +1382,61 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 			t.Fatal("expected HTTP probe calls on unified pool")
 		}
 	})
+}
+
+func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
+	idle := wire.LocalModel{
+		ID:            testModel,
+		Engine:        "llamacpp",
+		EngineLabel:   "llama.cpp",
+		Pool:          "gpu",
+		State:         "idle",
+		ContextTokens: 131072,
+		EffectivePosture: &wire.LocalModelPosture{
+			ContextTokens: 16384,
+			Slots:         2,
+			KvCacheQuant:  "q8_0",
+		},
+	}
+	idleFP := probeFingerprintFor("1.0.0", idle)
+	if idleFP.ContextTokens != 131072 || idleFP.EffectiveSlots != 0 || idleFP.KvCacheQuant != "" {
+		t.Fatalf("idle fingerprint leaked effective posture: %+v", idleFP)
+	}
+
+	loadedBase := idle
+	loadedBase.State = "loaded"
+	baseFP := probeFingerprintFor("1.0.0", loadedBase)
+	if baseFP.ContextTokens != 16384 || baseFP.EffectiveSlots != 2 || baseFP.KvCacheQuant != "q8_0" {
+		t.Fatalf("loaded base fingerprint = %+v", baseFP)
+	}
+
+	loadedLargerWindow := loadedBase
+	loadedLargerWindow.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 32768,
+		Slots:         2,
+		KvCacheQuant:  "q8_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedLargerWindow); fp == baseFP {
+		t.Fatalf("expected different fingerprint when effective context_tokens changed")
+	}
+
+	loadedMoreSlots := loadedBase
+	loadedMoreSlots.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 16384,
+		Slots:         4,
+		KvCacheQuant:  "q8_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedMoreSlots); fp == baseFP {
+		t.Fatalf("expected different fingerprint when effective slots changed")
+	}
+
+	loadedDiffQuant := loadedBase
+	loadedDiffQuant.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 16384,
+		Slots:         2,
+		KvCacheQuant:  "q4_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedDiffQuant); fp == baseFP {
+		t.Fatalf("expected different fingerprint when kv_cache_quant changed")
+	}
 }

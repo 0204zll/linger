@@ -1,8 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { installVitePreloadRecovery } from "./vite-preload-recovery";
+import {
+  installVitePreloadRecovery,
+  withVitePreloadRecoverySuppressed,
+} from "./vite-preload-recovery";
 
 describe("Vite preload recovery", () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+
+  afterEach(() => {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, "navigator", originalNavigator);
+    }
+  });
   it("reloads once when the current build loses a lazy chunk", () => {
     const eventTarget = new EventTarget();
     const reload = vi.fn();
@@ -78,6 +91,66 @@ describe("Vite preload recovery", () => {
 
     expect(failure.defaultPrevented).toBe(false);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("skips reload when the browser is offline", () => {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { onLine: false },
+    });
+    const eventTarget = new EventTarget();
+    const reload = vi.fn();
+    const storage = createStorage();
+    const stop = installVitePreloadRecovery({
+      buildId: "https://web.example/assets/index-build-a.js",
+      eventTarget,
+      reload,
+      storage,
+    });
+
+    const failure = createPreloadError(
+      "Failed to fetch dynamically imported module: https://web.example/assets/full-page-route-error-view.js",
+    );
+    eventTarget.dispatchEvent(failure);
+
+    expect(failure.defaultPrevented).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    expect(storage.getItem("linger.web.vite-preload-recovery.v1")).toBeNull();
+    stop();
+  });
+
+  it("skips reload while error-surface chunk loads are suppressed and resumes afterward", async () => {
+    const eventTarget = new EventTarget();
+    const reload = vi.fn();
+    const storage = createStorage();
+    const stop = installVitePreloadRecovery({
+      buildId: "https://web.example/assets/index-build-a.js",
+      eventTarget,
+      reload,
+      storage,
+    });
+
+    await expect(
+      withVitePreloadRecoverySuppressed(async () => {
+        const suppressedFailure = createPreloadError(
+          "Failed to fetch dynamically imported module: https://web.example/assets/full-page-route-error-view.js",
+        );
+        eventTarget.dispatchEvent(suppressedFailure);
+        expect(suppressedFailure.defaultPrevented).toBe(false);
+        expect(reload).not.toHaveBeenCalled();
+        throw new Error("chunk offline");
+      }),
+    ).rejects.toThrow("chunk offline");
+
+    expect(storage.getItem("linger.web.vite-preload-recovery.v1")).toBeNull();
+
+    const regularFailure = createPreloadError(
+      "Failed to fetch dynamically imported module: https://web.example/assets/wiki-build-a.js",
+    );
+    eventTarget.dispatchEvent(regularFailure);
+    expect(regularFailure.defaultPrevented).toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+    stop();
   });
 });
 

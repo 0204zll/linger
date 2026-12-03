@@ -89,6 +89,9 @@ export function composeExecutorFeatures(input: {
     agent: ghost.agent,
     ...(record.roomKind !== undefined ? { roomKind: record.roomKind } : {}),
     capabilities: ghost.permissionReview ? ["permissionReview"] : [],
+    ...(record.compactionState !== undefined
+      ? { compactionState: record.compactionState }
+      : {}),
     signal: binding.signal,
     activeRunId: () => binding.activeRunId(),
     steer: (runId, message, options) => binding.steer(runId, message, options),

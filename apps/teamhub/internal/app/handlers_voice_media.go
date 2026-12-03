@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
@@ -50,6 +51,24 @@ func (a *App) createVoiceSession(c *gin.Context) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_PURPOSE", "Voice session purpose is invalid")
 		return
 	}
+	client := voicemedia.ClientWeb
+	if request.Client != nil {
+		client = string(*request.Client)
+	}
+	if client != voicemedia.ClientWeb && client != voicemedia.ClientMobile {
+		a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_CLIENT", "Voice session client is invalid")
+		return
+	}
+	if client == voicemedia.ClientMobile {
+		a.requireMobileEnabled(c)
+		if c.IsAborted() {
+			return
+		}
+		if _, ok := mobilegateway.PhoneSession(c.Request.Context()); !ok {
+			a.writeError(c, http.StatusForbidden, "MOBILE_SESSION_REQUIRED", "Mobile voice sessions require a paired phone session")
+			return
+		}
+	}
 	roomID := c.Param("roomId")
 	var speechConfig json.RawMessage
 	if purpose == voicemedia.PurposeChatLive {
@@ -86,7 +105,7 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	principal := currentPrincipal(c)
 	session, err := a.voiceMedia.CreateVoiceSession(c.Request.Context(), voicemedia.CreateVoiceSessionRequest{
 		AccountID: principal.Session.AccountID, AuthSessionID: principal.Session.ID,
-		RoomID: roomID, Purpose: purpose, SpeechConfig: speechConfig,
+		RoomID: roomID, Purpose: purpose, Client: client, SpeechConfig: speechConfig,
 	})
 	if a.writeVoiceMediaError(c, "create VoiceSession", err) {
 		return
@@ -179,8 +198,12 @@ func (a *App) createVoiceSessionCredential(c *gin.Context) {
 	if !a.requireVoiceMedia(c) || !a.ownVoiceSession(c, c.Param("voiceSessionId")) {
 		return
 	}
+	ctx := c.Request.Context()
+	if phoneID, ok := mobilegateway.PhoneID(ctx); ok {
+		ctx = voicemedia.WithPublisherPhoneID(ctx, phoneID)
+	}
 	grant, err := a.voiceMedia.IssuePublisherGrant(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("voiceSessionId"),
+		ctx, currentPrincipal(c).Session.AccountID, c.Param("voiceSessionId"),
 	)
 	if a.writeVoiceMediaError(c, "issue VoiceSession credential", err) {
 		return
@@ -294,6 +317,8 @@ func (a *App) writeVoiceMediaError(c *gin.Context, operation string, err error) 
 		a.writeError(c, http.StatusConflict, "VOICE_SESSION_CLOSED", "VoiceSession is closed")
 	case errors.Is(err, voicemedia.ErrLiveUnavailable):
 		a.writeError(c, http.StatusConflict, "LIVE_UNAVAILABLE", "Live requires an active Room Agent")
+	case errors.Is(err, voicemedia.ErrLiveSessionActive):
+		a.writeError(c, http.StatusConflict, "LIVE_SESSION_ACTIVE", "Live is already active in this Room")
 	case errors.Is(err, voicemedia.ErrCaptureConflict):
 		a.writeError(c, http.StatusConflict, "VOICE_CAPTURE_CONFLICT", "Voice Capture state conflicts with the request")
 	case errors.Is(err, voicemedia.ErrTranscriptIntegrityLost):

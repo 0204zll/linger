@@ -251,6 +251,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
         },
         {
           runtimeType,
+          ...(this.#runtime.model
+            ? { fallbackModel: this.#runtime.model }
+            : {}),
           ...(options.instructions
             ? { instructions: options.instructions }
             : {}),

@@ -152,6 +152,25 @@ func (q *Queries) ClaimVoiceTranscriptRecovery(ctx context.Context, captureSessi
 	return i, err
 }
 
+const deferVoiceTranscriptRecovery = `-- name: DeferVoiceTranscriptRecovery :exec
+UPDATE capture_sessions
+SET transcript_recovery_status='pending',
+    transcript_recovery_retry_at=clock_timestamp()+$1::interval
+WHERE id=$2::text AND transcript_recovery_status='running'
+`
+
+type DeferVoiceTranscriptRecoveryParams struct {
+	RetryDelay       pgtype.Interval `json:"retry_delay"`
+	CaptureSessionID string          `json:"capture_session_id"`
+}
+
+// Yields a running recovery attempt back to pending without spending a failure
+// attempt (used when a local speech worker yields to a foreground recording).
+func (q *Queries) DeferVoiceTranscriptRecovery(ctx context.Context, arg DeferVoiceTranscriptRecoveryParams) error {
+	_, err := q.db.Exec(ctx, deferVoiceTranscriptRecovery, arg.RetryDelay, arg.CaptureSessionID)
+	return err
+}
+
 const getVoiceSourceAudio = `-- name: GetVoiceSourceAudio :one
 SELECT id, capture_session_id, purpose, range_digest, object_key, filename, media_type, duration_ms, size_bytes, sha256, document_id, document_version_id, created_at FROM capture_media_outputs WHERE capture_session_id=$1 AND purpose='source' LIMIT 1
 `
@@ -193,6 +212,40 @@ func (q *Queries) GetVoiceTranscriptStreamStart(ctx context.Context, arg GetVoic
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const hasForegroundLocalSpeechActivity = `-- name: HasForegroundLocalSpeechActivity :one
+SELECT (
+  EXISTS (
+    SELECT 1
+    FROM capture_sessions capture
+    JOIN voice_sessions voice ON voice.id=capture.voice_session_id
+    WHERE capture.status IN ('starting','recording')
+      AND capture.id<>$1::text
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=$2::text
+  )
+  OR EXISTS (
+    SELECT 1
+    FROM voice_sessions voice
+    WHERE voice.status='connected'
+      AND voice.purpose='chat_dictation'
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=$2::text
+  )
+)::boolean AS busy
+`
+
+type HasForegroundLocalSpeechActivityParams struct {
+	ExcludeCaptureID string `json:"exclude_capture_id"`
+	ComputerID       string `json:"computer_id"`
+}
+
+func (q *Queries) HasForegroundLocalSpeechActivity(ctx context.Context, arg HasForegroundLocalSpeechActivityParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasForegroundLocalSpeechActivity, arg.ExcludeCaptureID, arg.ComputerID)
+	var busy bool
+	err := row.Scan(&busy)
+	return busy, err
 }
 
 const insertRecoveredVoiceTranscriptSegment = `-- name: InsertRecoveredVoiceTranscriptSegment :exec

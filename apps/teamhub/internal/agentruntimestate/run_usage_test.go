@@ -64,6 +64,14 @@ func TestFilterLocalRunUsageSkipsInvalidEntriesWithoutRejectingReceipt(t *testin
 			t.Fatalf("usages=%+v", usages)
 		}
 	})
+	t.Run("malformed element does not drop valid siblings", func(t *testing.T) {
+		raw := json.RawMessage(`[{"model":"m","unexpected":1},` + valid + `,{"model":123}]`)
+		usages, rejected := filterLocalRunUsage(raw, "claude")
+		if len(usages) != 1 || usages[0].Model != "claude-sonnet" || len(rejected) != 2 ||
+			rejected[0].reason != runUsageRejectedMalformed || rejected[1].reason != runUsageRejectedMalformed {
+			t.Fatalf("usages=%+v rejected=%+v", usages, rejected)
+		}
+	})
 }
 
 func TestFilterLocalRunUsageAcceptsAntigravityAndLegacyUnknownProvider(t *testing.T) {
@@ -93,6 +101,27 @@ func TestFilterLocalRunUsageAcceptsAntigravityAndLegacyUnknownProvider(t *testin
 		]`)
 		usages, rejected := filterLocalRunUsage(raw, "antigravity")
 		if len(usages) != 0 || len(rejected) != 2 {
+			t.Fatalf("usages=%+v rejected=%+v", usages, rejected)
+		}
+	})
+}
+
+func TestFilterLocalRunUsageAcceptsPiAndCompactionZeroTokenEntry(t *testing.T) {
+	t.Run("accepts pi provider and legacy unknown provider", func(t *testing.T) {
+		raw := json.RawMessage(`[
+			{"provider":"pi","model":"qwen3-4b","input":50,"cache_read":10,"cache_write":0,"output":25,"reasoning":8,"compaction_count":1},
+			{"provider":"unknown","model":"llama-3","input":10,"cache_read":0,"cache_write":0,"output":5}
+		]`)
+		usages, rejected := filterLocalRunUsage(raw, "pi")
+		if len(rejected) != 0 || len(usages) != 2 || usages[0].Provider != "unknown" || usages[1].Provider != "pi" {
+			t.Fatalf("usages=%+v rejected=%+v", usages, rejected)
+		}
+	})
+
+	t.Run("accepts zero-token compaction entry", func(t *testing.T) {
+		raw := json.RawMessage(`[{"provider":"anthropic","model":"claude-sonnet-4-6","input":0,"cache_read":0,"cache_write":0,"output":0,"compaction_count":1}]`)
+		usages, rejected := filterLocalRunUsage(raw, "claude")
+		if len(rejected) != 0 || len(usages) != 1 || usages[0].CompactionCount == nil || *usages[0].CompactionCount != 1 {
 			t.Fatalf("usages=%+v rejected=%+v", usages, rejected)
 		}
 	})

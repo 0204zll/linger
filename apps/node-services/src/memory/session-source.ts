@@ -6,6 +6,24 @@ import { assertDateString } from "./date.js";
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 export const SESSION_PATH_PATTERN =
   /^evidence\/(\d{4}-\d{2}-\d{2})\/sessions\/((?:recordings\/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63})\.md$/u;
+const GENERATED_RECORDING_ID_TITLE =
+  /^(?:recording\s+)?(?:capture|recording)_[A-Za-z0-9_-]+$/iu;
+
+/**
+ * Returns a published Session page's title when it is human-readable, ignoring
+ * legacy titles that only carry a recording or capture ID.
+ */
+export function readableMeetingSummaryTitle(
+  rawTitle: unknown,
+  captureId: string,
+): string | undefined {
+  if (typeof rawTitle !== "string") return undefined;
+  const normalized = rawTitle.replace(/\s+/gu, " ").trim();
+  if (!normalized) return undefined;
+  if (captureId && normalized.includes(captureId)) return undefined;
+  if (GENERATED_RECORDING_ID_TITLE.test(normalized)) return undefined;
+  return normalized;
+}
 
 /** A Human's Pocket Note page for one day; a Daily and Tracking source, never a Wiki Session. */
 export const POCKET_NOTE_SESSION_ID = "pocket-note";

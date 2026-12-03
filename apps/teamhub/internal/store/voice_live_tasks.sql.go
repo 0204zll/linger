@@ -354,6 +354,7 @@ func (q *Queries) ListVoiceLivePendingApprovals(ctx context.Context, arg ListVoi
 const listVoiceLiveRoomPendingWakes = `-- name: ListVoiceLiveRoomPendingWakes :many
 SELECT id,source,body,connection_grant,agent_actor_id,tenant_id FROM proactive_pending_wakes
 WHERE room_id=$1::text AND delivered_at IS NULL
+  AND (deliver_at IS NULL OR deliver_at<=clock_timestamp())
 ORDER BY created_at
 LIMIT 20
 `
@@ -367,7 +368,7 @@ type ListVoiceLiveRoomPendingWakesRow struct {
 	TenantID        string `json:"tenant_id"`
 }
 
-// Proactive wakes still waiting for the call in this Room to end, oldest first.
+// Proactive wakes ready to tell during a live call in this Room, oldest first.
 func (q *Queries) ListVoiceLiveRoomPendingWakes(ctx context.Context, roomID string) ([]ListVoiceLiveRoomPendingWakesRow, error) {
 	rows, err := q.db.Query(ctx, listVoiceLiveRoomPendingWakes, roomID)
 	if err != nil {

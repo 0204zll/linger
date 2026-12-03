@@ -98,7 +98,9 @@ take precedence.
   so the model can still send a visible reply in the same turn. A Run woken
   only by a Task report is blocked once too when it sent no visible message,
   since the report is private. TeamHub does not count a message sent with
-  `--continuing` as the reply. When the Stop
+  `--continuing` as the reply, unless the Run also delegated or messaged a
+  background Task for this Context (so a visible handoff message satisfies the
+  check instead of failing with `reply_not_sent`). When the Stop
   hook confirms delivery (`replyConfirmed`), the Run loop skips both
   `reply_undelivered` and `reply_not_sent` and avoids a redundant post-hoc check.
   Otherwise (for instance, when a Stop hook blocked once, its check failed, or
@@ -126,8 +128,9 @@ take precedence.
   credential.
 - Fixed Context activation prepares the Context workspace, publishes the
   Context View, configures CLI, and creates or resumes the Provider Runtime.
-  When the Computer does not offer the Agent's model or reasoning effort,
-  activation finishes every queued Run as failed with `model_not_offered`, so
+  When the Computer does not offer the Agent's model or reasoning effort, or
+  the Runtime requires authentication, activation finishes every queued Run as
+  failed with `model_not_offered` or `authentication_required`, so
   the Room shows the cause; the next input activates again. Ordinary
   resource reads do not repeat activation or replace filesystem policy. Keep
   this a fixed pipeline, not a dynamic hook registry.
@@ -264,12 +267,25 @@ take precedence.
   seven-value set so older Agent Services accept it, and publishes the full
   model-advertised efforts in `runner.runtime_diagnostics` once welcome names
   `dynamic_reasoning_efforts`.
-- `antigravity_usage_provider` in `runner.welcome`'s `service_features` is
-  advertised to every Computer (a Daemon ignores an unknown feature); a Daemon
-  that sees it reports `provider: "antigravity"` on Antigravity terminal
-  `RunUsage` entries, and downgrades to `"unknown"` (including on retained
-  event replay) when talking to an older Agent Service. TeamHub accepts both
-  `"antigravity"` and `"unknown"` for `antigravity` runs.
+- `antigravity_usage_provider` and `pi_usage_provider` in `runner.welcome`'s
+  `service_features` are advertised to every Computer (a Daemon ignores an
+  unknown feature); a Daemon that sees them reports `provider: "antigravity"`
+  / `"pi"` on Antigravity / Pi terminal `RunUsage` entries, and downgrades to
+  `"unknown"` (including on retained event replay) when talking to an older
+  Agent Service. TeamHub accepts both `"antigravity"` and `"unknown"` for
+  `antigravity` runs, and both `"pi"` and `"unknown"` for `pi` runs.
+- `model_invoke_usage_details` and `session_compact_usage` in
+  `runner.welcome`'s `service_features` are advertised to every Computer:
+  `model_invoke_usage_details` unlocks optional `input_includes_cached`,
+  `cache_write_input_tokens`, and `reasoning_tokens` on `ModelInvoked.usage`
+  (with `input_tokens` as total input including cached reads and cache writes,
+  falling back cleanly to uncached `input_tokens` for older Daemons without
+  `input_includes_cached` on Claude and Pi), and `session_compact_usage` unlocks
+  optional `model`, `usage`, and per-model `usage_entries` on `SessionCompacted`.
+  Matched `model_invoke` and `session.compact` receipts (including yielded and
+  caller-aborted calls that spent tokens or compacted) report usage to
+  TeamHub's standalone `POST /v0/agent-runtime/usage-totals` route
+  (`agent_usage_totals`).
 - Explicit model selection on `execute` `model_invoke` (`model`) is sent only
   to Computer 0.62.0 or later (`FIRST_MODEL_INVOKE_MODEL_COMPUTER_VERSION`),
   because an older Computer rejects unknown envelope fields and closes the
@@ -287,13 +303,51 @@ take precedence.
   `wake_local_model: true` and receive extra cold-load wait grace
   (`MODEL_INVOKE_LOCAL_LOAD_GRACE_MS`) when targeting an unloaded local Pi
   model.
+- Reasoning effort `"none"` on `execute` `model_invoke` goes only to Computer
+  0.72.0 or later (`FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION`), because
+  older Computers reject `"none"` and fail or close the connection; Agent
+  Service downgrades `"none"` to `"low"` for older releases, while `0.72.0`+
+  Daemons clamp `"none"` per model against discovered reasoning efforts (or pass
+  `--thinking disabled` on Claude when the model omits effort options).
+- For local Pi Run selection and prompt sizing:
+  `runtimeModelCatalogForComputer()` overlays `runner.local_models`
+  `effective_posture.context_tokens` when `state === "loaded"` and restores
+  nominal `context_tokens` when a model returns to standby. Foreground
+  Context activations (`queued_input`, `trusted_turn`,
+  `preparation_input_recovery`, pending-work recovery, and `prepareNextRun`)
+  call `RunnerGateway.ensureLocalModelLoaded()` (`DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS`,
+  10 minutes matching Daemon `defaultEnsureLoadTimeout`) before resolving
+  `instructionTier` so standby local Pi models load and report their real
+  posture before prompts are rendered (raising `LocalModelUnavailableError` /
+  `local_model_unavailable` if loading fails), while background, presence, and
+  empty restore activations skip model wake. `ensureLocalModelLoaded()` retries
+  downloaded `"failed"` rows (failing fast only on `absent`, `downloading`, and
+  stopped-download error codes `DOWNLOAD_FAILED`, `NETWORK_UNAVAILABLE`,
+  `DISK_INSUFFICIENT`), ignores unchanged pre-retry `"failed"` rows from
+  unrelated snapshot revisions, grants a bounded reset-unload grace window
+  (`UNCONFIRMED_RESET_UNLOAD_GRACE_MS`) after ack timeout when recovering
+  `HEALTH_CHECK_FAILED` (and the full 10-minute budget once `"loading"` starts)
+  while keeping `UNCONFIRMED_LOAD_GRACE_MS` for normal loads, continues awaiting snapshot transitions after
+  `LocalModelsActionTimeoutError`, and scopes `#pendingLoads` and waiters to the
+  active `connectionEpoch`. When `preflight` or `prepareNextRun` blocks on an
+  unloaded model, `ContextExecutor` and `RunLoop` peek the next queued Run and
+  open its Room status early with `status: "queued", stage: "loading_local_model"`
+  off the activation handoff and `claimLocalRun` critical path (reverting to
+  plain `"queued"` if activation aborts, goes offline, or recycles before
+  claiming, while dropping stale `next_queued_run` previews on overlapping wakes),
+  and `RunLoop` reuses that status session and serializes pre-start status
+  before transitioning to `working`.
+  `ActivatedContextRuntime.prepareNextRun()` re-checks `instructionTier` across
+  `meta`, `alter_ego`, and `document` Contexts and recycles the Runtime if the
+  active tier shifts.
 - `previous_session` on `operation.start` goes only to Computer 0.63.0 or later
   (`FIRST_PREVIOUS_SESSION_COMPUTER_VERSION`), because older Computers reject
   unknown envelope fields and close the connection. On `session_not_found` or
   `context_too_long`, `RunLoop` requeues the Run once, clears the persisted
   Runtime Session with `recovery_reason`, and reactivates in a fresh native
-  session so the Run resumes with inlined recent messages and (on Computer
-  0.63.0+) an exported `./playground/.previous-context.md` transcript.
+  session so the Run resumes with inlined recent messages and an exported
+  transcript referenced in `<system-reminder>` (wire field gated on Computer
+  0.63.0+; current Daemon builds write `./playground/.previous-context/<idx>.md`).
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers
@@ -304,6 +358,19 @@ take precedence.
   (`FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION`), because Computers
   on 0.65.0 and earlier reject `"antigravity"` in `SessionCompact.runtime_type`
   and close the connection.
+- `context-restart` durable compaction lifecycle: `succeeded_runs`,
+  `period_started_at_ms`, `last_run_at_ms`, `notice_pending`, and
+  `notice_message_id` persist on TeamHub `agent_execution_contexts.compaction_state`
+  without bumping `state_revision`, hydrating synchronously from the already-loaded
+  Context record so `user message -> provider_ready` adds zero network round
+  trips. State survives 20-minute `idle_suspend` and Agent Service restarts
+  (`IDLE_TIMER` restores remaining future delay on Context bind), retries a
+  failed write on `flush()` before maintenance suspend, idle teardown (which
+  rechecks ownership and pending activations after `flush()`), shutdown close
+  (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears
+  (`onBeforeClear` / `onBeforeSessionClear`, only when clearing), fences compaction
+  writes with `epoch` and Meta `expected_session_revision`, and resets atomically
+  when the native Runtime Session is cleared.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent

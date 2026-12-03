@@ -1,5 +1,21 @@
 const recoveredBuildStorageKey = "linger.web.vite-preload-recovery.v1";
 
+let preloadRecoverySuppressionDepth = 0;
+
+export async function withVitePreloadRecoverySuppressed<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  preloadRecoverySuppressionDepth += 1;
+  try {
+    return await operation();
+  } finally {
+    preloadRecoverySuppressionDepth = Math.max(
+      0,
+      preloadRecoverySuppressionDepth - 1,
+    );
+  }
+}
+
 interface VitePreloadRecoveryOptions {
   buildId: string;
   eventTarget?: EventTarget;
@@ -14,6 +30,12 @@ export function installVitePreloadRecovery({
   storage = globalThis.sessionStorage,
 }: VitePreloadRecoveryOptions) {
   const handlePreloadError = (event: Event) => {
+    if (
+      preloadRecoverySuppressionDepth > 0 ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
+      return;
+    }
     try {
       if (storage.getItem(recoveredBuildStorageKey) === buildId) {
         return;

@@ -69,8 +69,14 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		if res.Outcome != ModelInvokeCompleted || res.Text != "Antigravity answer: hello" || res.Model != "gemini-flash" || res.RuntimeVersion != "1.5.18" {
 			t.Fatalf("text result = %+v", res)
 		}
-		if res.Usage == nil || res.Usage.InputTokens != 20 || res.Usage.CachedInputTokens != 5 || res.Usage.OutputTokens != 8 {
-			t.Fatalf("usage = %+v", res.Usage)
+		wantUsage := ModelInvokeUsage{
+			InputTokens:           28,
+			CachedInputTokens:     5,
+			CacheWriteInputTokens: 3,
+			OutputTokens:          8,
+		}
+		if res.Usage == nil || *res.Usage != wantUsage {
+			t.Fatalf("usage = %+v, want %+v", res.Usage, wantUsage)
 		}
 	})
 
@@ -218,5 +224,58 @@ func TestClassifyAntigravityModelInvokeFailure(t *testing.T) {
 				t.Fatalf("got %+v, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAttachNativeModelInvokeOutcomeUnifiedAndFailureUsage(t *testing.T) {
+	completed := attachNativeModelInvokeOutcome(
+		ModelInvokeResult{Outcome: ModelInvokeCompleted},
+		"gemini-2.5-pro",
+		map[string]native.TokenCount{
+			"gemini-2.5-pro": {
+				Input:      500,
+				CacheRead:  100000,
+				CacheWrite: 2500,
+				Output:     100,
+				Reasoning:  20,
+			},
+		},
+	)
+	wantCompleted := ModelInvokeUsage{
+		InputTokens:           103000,
+		CachedInputTokens:     100000,
+		CacheWriteInputTokens: 2500,
+		OutputTokens:          100,
+		ReasoningTokens:       20,
+	}
+	if completed.Model != "gemini-2.5-pro" || completed.Usage == nil || *completed.Usage != wantCompleted {
+		t.Fatalf("completed = %+v (usage=%+v), want usage=%+v", completed, completed.Usage, wantCompleted)
+	}
+
+	failed := attachNativeModelInvokeOutcome(
+		ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "aborted after partial"},
+		"anthropic/claude-sonnet-4",
+		map[string]native.TokenCount{
+			"anthropic/claude-sonnet-4": {Input: 40, CacheRead: 10, CacheWrite: 5, Output: 12, Reasoning: 4},
+		},
+	)
+	wantFailed := ModelInvokeUsage{
+		InputTokens:           55,
+		CachedInputTokens:     10,
+		CacheWriteInputTokens: 5,
+		OutputTokens:          12,
+		ReasoningTokens:       4,
+	}
+	if failed.Model != "anthropic/claude-sonnet-4" || failed.Usage == nil || *failed.Usage != wantFailed {
+		t.Fatalf("failed = %+v (usage=%+v), want usage=%+v", failed, failed.Usage, wantFailed)
+	}
+
+	zeroFailed := attachNativeModelInvokeOutcome(
+		ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "no usage"},
+		"anthropic/claude-sonnet-4",
+		map[string]native.TokenCount{"anthropic/claude-sonnet-4": {}},
+	)
+	if zeroFailed.Usage != nil || zeroFailed.Model != "anthropic/claude-sonnet-4" {
+		t.Fatalf("zeroFailed = %+v, want nil usage with preserved model", zeroFailed)
 	}
 }

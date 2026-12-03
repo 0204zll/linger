@@ -36,7 +36,7 @@ export function AccountSettingsPage() {
         <div
           aria-busy="true"
           aria-label={t(accountSettingsMessages.loadingAccountProfile)}
-          className="rounded-2xl border border-border p-6"
+          className="rounded-2xl border border-border/60 bg-card p-6 shadow-xs"
           role="status"
         >
           <span className="sr-only">
@@ -60,9 +60,9 @@ export function AccountSettingsPage() {
         />
       )}
 
-      <section className="rounded-2xl border border-border bg-background p-6">
+      <section className="rounded-2xl border border-border/60 bg-card p-6 shadow-xs">
         <div className="flex flex-col justify-center gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-foreground">
+          <p className="text-sm font-medium text-foreground">
             {t(accountSettingsMessages.password)}
           </p>
           <Button

@@ -165,4 +165,35 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 			t.Fatalf("expected dispatch keep_loaded_seconds=%d, got %+v", DefaultVoiceKeepLoadedSeconds, res.Dispatch)
 		}
 	})
+
+	t.Run("normalizes zero/invalid TTS columns to safe defaults while preserving explicit values", func(t *testing.T) {
+		legacy := settingsFromRow(store.VoiceSetting{
+			SpeechProvider: SpeechProviderAuto,
+			Language:       "auto",
+			UseGpu:         true,
+		})
+		if legacy.TtsEngine != TtsEngineLocal || legacy.TtsSpeed != DefaultTtsSpeed || legacy.TtsCoexistPolicy != TtsCoexistYieldToLlm {
+			t.Fatalf("expected safe TTS defaults on zero row, got %+v", legacy)
+		}
+
+		explicit := settingsFromRow(store.VoiceSetting{
+			SpeechProvider:    SpeechProviderLocal,
+			Language:          "zh",
+			UseGpu:            true,
+			TtsShowReadButton: true,
+			TtsAutoReadReply:  true,
+			TtsEngine:         TtsEngineSystem,
+			TtsModelID:        pgtype.Text{String: "kokoro-v1.1-zh", Valid: true},
+			TtsVoice:          pgtype.Text{String: "zf_001", Valid: true},
+			TtsSpeed:          1.25,
+			TtsVolume:         80,
+			TtsCoexistPolicy:  TtsCoexistKeepBoth,
+		})
+		if !explicit.TtsShowReadButton || !explicit.TtsAutoReadReply || explicit.TtsEngine != TtsEngineSystem ||
+			explicit.TtsModelID == nil || *explicit.TtsModelID != "kokoro-v1.1-zh" ||
+			explicit.TtsVoice == nil || *explicit.TtsVoice != "zf_001" ||
+			explicit.TtsSpeed != 1.25 || explicit.TtsVolume != 80 || explicit.TtsCoexistPolicy != TtsCoexistKeepBoth {
+			t.Fatalf("expected explicit TTS settings preserved, got %+v", explicit)
+		}
+	})
 }

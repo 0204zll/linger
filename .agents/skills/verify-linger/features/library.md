@@ -2,7 +2,7 @@
 
 Verify that users can organize and find the same authorized Document across product surfaces.
 Use the [shared execution and evidence rules](README.md).
-The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings` and `?folder=<placementId>`, rendered without a sidebar), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar`), `/t/{tenantId}/library/meetings?entry=<id>` (without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview`. Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
+The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings`, `?meetings=today|7d|all`, and `?folder=<placementId>`, rendered without a sidebar), `/t/{tenantId}/library/wiki/:collection?` (without sidebar), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar`), `/t/{tenantId}/library/meetings?entry=<id>` (`&file=summary|transcript`, with `LibrarySidebar`; without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview`. Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
 
 ## Create, import and organize
 
@@ -39,17 +39,19 @@ Label the API restoration separately from UI actions. Delete only this recipe's
 owned copies during cleanup; do not infer that Trash is immediate physical erasure.
 
 **Evidence:** Keep the source filename/content, Document ID, visible tree, resulting metadata and fresh read.
-Current UI hints include `Create in My pages` and `Actions for <title>` on the Library home, `Create in Owned by Me`, `Actions for <filename>`, and `Actions for <folder>` in the Document sidebar, `Actions for shared document <filename>` / `Actions for shared folder <name>` in the Shared with me tree, and `More Document actions` in the Document header.
+Current UI hints include `Create in My pages` and `Actions for <title>` on the Library home, `Create in Owned by Me`, `Actions for <filename>`, and `Actions for <folder>` in the Document sidebar, `Actions for shared document <filename>` / `Actions for shared folder <name>` in the Shared with me tree, and `More Document actions` (on the byline row below the title for editable native Documents, and in the top header for versioned previews/HTML/mail canvases; omitted on Wiki pages).
 Verify current labels before driving a refactored build.
 
 ## Cross-entry reading and previews
 
 **Journey:** Attach an authorized Document to a Room and open it from the message, Room sidebar `Documents` launcher (`Files` tab) and **Library**.
+For chat attachments, also confirm images open in the full-screen `MessageImageViewer` lightbox (`Download {name}` + `Close`) rather than a side-panel tab, and non-image cards expose direct `Download {name}` alongside `Open`/`Preview`.
+When an Agent delivers a live previewable file, document card, canvas, or `artifact_tree` in an open Room, confirm it auto-opens in a side-panel `file` tab (preserving earlier tabs), while Human uploads, download-only binaries, `html_fragment` cards, `meeting_notes` completions, and cached Room replays do not auto-open (`auto-open-message-file.test.ts`).
 Use representative supported text, image and Office files when those preview paths change.
 For download-only formats, download and inspect the expected bytes.
 
 **Pass:** Entry paths resolve the intended Document and content under their actual permissions.
-A visible breadcrumb is not proof of preview support.
+A visible filename header (document breadcrumbs are screen-reader-only; visible folder breadcrumbs appear on Library home `?folder=...`) is not proof of preview support.
 ZIP and unknown binaries can remain download-only when that is the supported behavior.
 Loading or failure states remain distinguishable from an empty file.
 
@@ -77,7 +79,7 @@ For a denial comparison, inspect result identities and types. Every Human in the
 ## Meetings and personal visibility
 
 **Journey:** Open an authorized archived meeting in the **Meetings** tab (`/t/{tenantId}/library?tab=meetings`, supporting `Past 7 days` default 7-day strip, `All meetings` year heatmap, and `Today` list-only view) with distinct participants and a unique transcript marker.
-Inspect its recording and transcript (`Transcript` / `Summary` tabs on `/t/{tenantId}/library/meetings?entry=<id>`), attribution and source Document identity.
+Inspect its recording and transcript (`Transcript` / `Summary` tabs on `/t/{tenantId}/library/meetings?entry=<id>&file=summary|transcript`, with the audio player rendered at the bottom of `Summary`), attribution and source Document identity.
 Delete it from Meetings (`HideMeetingDialog`), then reopen the list and calendar.
 For a fresh recording, `summary.md` appears only after the meeting's Wiki refresh publishes. The meeting page has no refresh action.
 
@@ -99,7 +101,7 @@ Seeded archived media proves browsing and hiding, not real recording or transcri
 
 ## Organization and representative formats
 
-Use a disposable folder tree and uniquely marked files to create, rename, move, copy (`Copy to My Documents`), share and delete through available UI controls (folder rename/move/delete via `LibrarySidebar`).
+Use a disposable folder tree and uniquely marked files to create, rename, move, copy (`Copy to My Documents`), and delete through available UI controls (folder rename/move/delete via `LibrarySidebar`; Document sharing was removed).
 Check the same Document from `My pages` (`Owned by Me`), `Shared with me`, Room and Task bindings.
 Distinguish a new copy from another binding to the same Document; compare IDs and fresh content.
 Test a denied destination and a deleted source; failed operations must not leave an apparent success or an orphaned visible entry.
@@ -114,4 +116,4 @@ Record unavailable viewers, uncalculated spreadsheet formulas and unsupported re
 ## Meeting archive separation
 
 Run [Meetings and personal visibility](#meetings-and-personal-visibility) to confirm hiding removes the meeting from Meetings views while leaving the underlying archive Documents and published Wiki summary intact.
-A seeded archive validates browsing and hiding only; actual recording, transcription and recovery use the [Voice recipe](README.md#voice-input-and-recording).
+A seeded archive validates browsing and hiding only; actual recording, transcription and recovery use the [Voice recipe](voice.md).

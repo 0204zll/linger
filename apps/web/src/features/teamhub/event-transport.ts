@@ -62,6 +62,7 @@ const invalidationResources = {
   "document-access": true,
   "local-models": true,
   "local-speech": true,
+  "local-tts": true,
   room: true,
   "room-run-status": true,
   "work-items": true,

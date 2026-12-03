@@ -173,6 +173,7 @@ func personalMemoryEntryModel(entry memoryclient.MemoryEntry) httpapi.MemoryEntr
 			TranscriptVersionId:  entry.Meeting.TranscriptVersionId,
 			SummaryReady:         entry.Meeting.SummaryReady,
 			SummaryPath:          entry.Meeting.SummaryPath,
+			Title:                entry.Meeting.Title,
 		}
 	}
 	return model

@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/net/http/httpproxy"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
@@ -57,15 +58,21 @@ func (d *Daemon) networkUnavailableModelInvoke(ctx context.Context, invokeID, ru
 // vendor's hosts), nor the proxy the environment chooses for each, accepts a
 // connection; a Runtime whose endpoints are unknown falls back to the route.
 func (d *Daemon) modelNetworkUnavailable(ctx context.Context, runtimeType, model string) bool {
-	mode := ""
-	if d.modelSource != nil {
-		mode = d.modelSource.GatewayMode(runtimeType)
+	if runtimeType == "pi" && model != "" {
+		if localmodels.IsLocalRuntimeModel(model) {
+			return false
+		}
+		if localmodels.IsByokRuntimeModel(model) {
+			return !d.routeAvailable(ctx)
+		}
 	}
-	switch mode {
-	case "local":
-		return false
-	case "byok":
-		return !d.routeAvailable(ctx)
+	if model == "" && d.modelSource != nil {
+		switch d.modelSource.GatewayMode(runtimeType) {
+		case "local":
+			return false
+		case "byok":
+			return !d.routeAvailable(ctx)
+		}
 	}
 	var endpoints []*url.URL
 	if resolver, ok := d.modelInvoker.(modelEndpointResolver); ok {

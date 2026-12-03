@@ -1,8 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { MessageMarkdown } from "./message-markdown";
 import type { TeamHubMessageSegment } from "@/features/teamhub/teamhub-types";
+import { defineGlobalProperty } from "@/test/global-properties";
 
 describe("Message Markdown", () => {
   it("uses the same presentation class for Human and Agent messages", () => {
@@ -554,6 +561,40 @@ describe("Message Markdown", () => {
     expect(screen.getByRole("cell", { name: "2" })).toBeVisible();
   });
 
+  it.each([
+    "Forecast 13~23℃, takes 1~2 hours",
+    "Range 1~2 and 3~4 stay literal",
+    "~approx~",
+  ])(
+    "keeps single-tilde text out of strikethrough for Agent and Human messages: %s",
+    (body) => {
+      for (const authorKind of ["agent", "human"] as const) {
+        const { container, unmount } = render(
+          <MessageMarkdown authorKind={authorKind} body={body} />,
+        );
+        expect(container.querySelector("del")).toBeNull();
+        expect(container.querySelector("p")?.textContent).toBe(body);
+        unmount();
+      }
+    },
+  );
+
+  it("renders double-tilde GFM strikethrough alongside single-tilde ranges in Agent messages", () => {
+    const { container } = render(
+      <MessageMarkdown
+        authorKind="agent"
+        body="Keep 13~23℃ and 1~2 hours, drop ~~deprecated~~."
+      />,
+    );
+
+    const deleted = container.querySelectorAll("del");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).toHaveTextContent("deprecated");
+    expect(container.querySelector("p")?.textContent).toBe(
+      "Keep 13~23℃ and 1~2 hours, drop deprecated.",
+    );
+  });
+
   it("separates adjacent mention references whose whitespace the sender dropped", () => {
     const segments: TeamHubMessageSegment[] = [
       { type: "text", content: "See " },
@@ -666,5 +707,116 @@ describe("Message Markdown", () => {
     fireEvent.click(link, { metaKey: true });
     fireEvent.click(link, { ctrlKey: true });
     expect(onOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it("copies fenced code blocks via Clipboard API and shows temporary copied feedback", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    defineGlobalProperty(Navigator.prototype, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      render(
+        <MessageMarkdown
+          authorKind="agent"
+          body={"```bash\necho hello\n```"}
+        />,
+      );
+      const copyButton = screen.getByRole("button", { name: "Copy code" });
+      await act(async () => {
+        fireEvent.click(copyButton);
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledWith("echo hello\n");
+      expect(copyButton).toHaveAttribute("aria-label", "Copied");
+      expect(copyButton).toHaveAttribute("data-copied", "true");
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      expect(copyButton).toHaveAttribute("aria-label", "Copy code");
+      expect(copyButton).not.toHaveAttribute("data-copied");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to execCommand copy when navigator.clipboard is unavailable or rejected", async () => {
+    const originalExecCommand = document.execCommand;
+    const copiedValues: string[] = [];
+    document.execCommand = vi.fn(() => {
+      const textarea = document.querySelector("textarea");
+      copiedValues.push(textarea?.value ?? "");
+      return true;
+    });
+    try {
+      defineGlobalProperty(Navigator.prototype, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+      const { unmount } = render(
+        <MessageMarkdown
+          authorKind="agent"
+          body={"```ts\nconst answer = 42;\n```"}
+        />,
+      );
+      const button = screen.getByRole("button", { name: "Copy code" });
+      fireEvent.click(button);
+
+      await waitFor(() => {
+        expect(button).toHaveAttribute("aria-label", "Copied");
+      });
+      expect(copiedValues).toEqual(["const answer = 42;\n"]);
+      unmount();
+
+      const writeText = vi
+        .fn()
+        .mockRejectedValue(new Error("Clipboard permission denied"));
+      defineGlobalProperty(Navigator.prototype, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      render(
+        <MessageMarkdown authorKind="agent" body={"```sh\nwhoami\n```"} />,
+      );
+      const secondButton = screen.getByRole("button", { name: "Copy code" });
+      fireEvent.click(secondButton);
+
+      await waitFor(() => {
+        expect(secondButton).toHaveAttribute("aria-label", "Copied");
+      });
+      expect(writeText).toHaveBeenCalledWith("whoami\n");
+      expect(copiedValues).toEqual(["const answer = 42;\n", "whoami\n"]);
+    } finally {
+      document.execCommand = originalExecCommand;
+    }
+  });
+
+  it("keeps copy button idle without unhandled rejection when all clipboard paths fail", async () => {
+    const originalExecCommand = document.execCommand;
+    document.execCommand = vi.fn(() => false);
+    defineGlobalProperty(Navigator.prototype, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error("Denied")),
+      },
+    });
+    try {
+      render(
+        <MessageMarkdown authorKind="agent" body={"```txt\nsecret\n```"} />,
+      );
+      const button = screen.getByRole("button", { name: "Copy code" });
+      await act(async () => {
+        fireEvent.click(button);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button).toHaveAttribute("aria-label", "Copy code");
+      expect(button).not.toHaveAttribute("data-copied");
+    } finally {
+      document.execCommand = originalExecCommand;
+    }
   });
 });

@@ -8,6 +8,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import {
+  agentInstructions,
+  agentStepSchema,
   estimateTokens,
   taskTokens,
   runAgentTask,
@@ -16,6 +18,7 @@ import {
   type AgentTask,
 } from "../memory-agent.js";
 import {
+  DAILY_ATTEMPT_TIMEOUT_MS,
   applyCheckedDaily,
   checkDailyReport,
   dailyPrompt,
@@ -46,9 +49,6 @@ import {
 import { projectUserMemory, syncDailyMemory } from "./user-memory-sync.js";
 
 const LIMITS = { steps: 3, actions: 4, output: 12_000, result: 3_000 };
-// A step normally answers within about a minute; a stalled Runtime turn is
-// cut here and retried within the Memory kind's attempts.
-const STEP_TIMEOUT_MS = 5 * 60_000;
 
 export interface DayReadResult {
   /** The Daily file, when one was written. */
@@ -102,12 +102,13 @@ export async function runDayRead(
   });
   const loopTokens = taskTokens(await memoryContextWindow(owner));
   if (
-    estimateTokens(task.instructions) +
+    estimateTokens(agentInstructions(task)) +
+      estimateTokens(JSON.stringify(agentStepSchema(task))) +
       estimateTokens(input) +
       LIMITS.steps * (LIMITS.output + LIMITS.result) >
     loopTokens
   )
-    return separate(options, collection);
+    return separate(options, collection, store);
 
   const staged: {
     memory?: {
@@ -298,6 +299,7 @@ export async function runDayRead(
 async function separate(
   options: DailyOptions,
   collection: DailyCollection,
+  store: UserMemoryStore,
 ): Promise<DayReadResult> {
   const dailyPath = await writeDailyReport(options, collection);
   await syncDailyMemory(
@@ -305,6 +307,7 @@ async function separate(
     options.subject,
     options.date,
     collection.sessionFiles,
+    store,
   );
   return {
     dailyPath,
@@ -343,7 +346,7 @@ function dayReadTask(
     maxSteps: LIMITS.steps,
     maxActions: LIMITS.actions,
     maxResultChars: LIMITS.result * 3,
-    effort: "medium",
-    timeoutMs: STEP_TIMEOUT_MS,
+    effort: "low",
+    timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS,
   };
 }

@@ -6,7 +6,38 @@ import { createJsonLogger, type JsonLogger } from "@linger/service-kit/node";
 export type MemorySubjectFailure = {
   readonly error: string;
   readonly memory_subject_key: string;
+  readonly daily_evidence_bytes?: number | null;
 };
+
+/** A Daily model call ran out of time. Its diagnostic includes only a size. */
+export class DailyModelDeadlineError extends Error {
+  override readonly name = "DailyModelDeadlineError";
+
+  constructor(
+    readonly evidenceBytes: number | null,
+    cause?: unknown,
+  ) {
+    super(
+      evidenceBytes === null
+        ? "Daily model call exceeded its deadline"
+        : `Daily model call exceeded its deadline (${evidenceBytes} bytes of collected evidence)`,
+      { cause },
+    );
+  }
+}
+
+export function describeSubjectFailure(
+  subject: string,
+  error: unknown,
+): MemorySubjectFailure {
+  return {
+    memory_subject_key: subject,
+    error: error instanceof Error ? error.message : String(error),
+    ...(error instanceof DailyModelDeadlineError
+      ? { daily_evidence_bytes: error.evidenceBytes }
+      : {}),
+  };
+}
 
 export interface MemoryWikiRefresh {
   readonly id?: string;

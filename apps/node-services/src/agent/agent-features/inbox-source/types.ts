@@ -15,8 +15,9 @@ export interface CanonicalInboxMessage {
   readonly contextMessageIds?: readonly string[];
   readonly resourceReferences?: readonly import("../../prompt/inbox-notification.js").InboxResourceReference[];
   // Set by TeamHub on the Message that announces a team.md publication: the
-  // declared collaborate pattern.
+  // declared collaborate pattern and optional resolved topology snapshot.
   readonly teamProtocol?: string;
+  readonly teamProtocolSnapshot?: import("../../prompt/inbox-notification.js").TeamProtocolSnapshot;
   readonly sender: {
     readonly actorId: string;
     readonly displayName?: string;
@@ -28,11 +29,13 @@ export interface CanonicalInboxMessage {
 /** Canonical message fields consumed by notification-context contributors. */
 export interface NotificationContextMessage {
   readonly teamProtocol?: string;
+  readonly teamProtocolSnapshot?: import("../../prompt/inbox-notification.js").TeamProtocolSnapshot;
 }
 
 export interface NotificationContextInput {
   readonly inboxId: InboxId;
   readonly messages: readonly NotificationContextMessage[];
+  readonly initiatorActorId?: string;
 }
 
 /** Contributes extra prompt sections to one notification render. */

@@ -14,6 +14,7 @@ import type {
   VoiceEventTransport,
 } from "@/features/teamhub/voice-event-transport";
 import { openVoiceMode } from "./voice-mode-transport";
+import { VoiceModeFailureError } from "./voice-mode-errors";
 import { smoothVoiceLevel } from "./voice-media-room";
 
 const media = vi.hoisted(() => ({
@@ -35,6 +36,7 @@ const media = vi.hoisted(() => ({
   failBeforeReady: false,
   // Absent models a Runtime that predates the failure code attribute.
   failureCode: undefined as string | undefined,
+  failBeforeReadyAttributes: undefined as Record<string, string> | undefined,
   hiddenRuntime: false,
   asrLoading: "",
   attributes: undefined as undefined | ((...args: unknown[]) => void),
@@ -73,7 +75,12 @@ vi.mock("livekit-client", () => ({
       if (name === "attributes") media.attributes = listener;
     }
     async connect() {
-      if (media.failBeforeReady)
+      if (media.failBeforeReadyAttributes)
+        this.listeners.get("attributes")?.(
+          media.failBeforeReadyAttributes,
+          this.runtime,
+        );
+      else if (media.failBeforeReady)
         this.listeners.get("attributes")?.(
           {
             "linger.voice_dictation_failure": "transcript_unconfirmed",
@@ -229,6 +236,7 @@ beforeEach(() => {
   media.autoDrain = true;
   media.failBeforeReady = false;
   media.failureCode = undefined;
+  media.failBeforeReadyAttributes = undefined;
   media.hiddenRuntime = false;
   media.asrLoading = "";
   vi.stubGlobal("AudioContext", undefined);
@@ -418,19 +426,25 @@ describe("Voice Mode transport boundaries", () => {
       input_ready_generation: 0,
     });
     await expect(openVoiceMode(f.options)).rejects.toThrow(
-      "Voice Runtime stopped before readiness",
+      "Live speech recognition stopped.",
     );
     expect(f.routes.closeVoiceSession).toHaveBeenCalledOnce();
   });
   it.each([
-    ["asr_auth_rejected", "Soniox rejected the API key."],
-    ["asr_permission_denied", "cannot use real-time transcription"],
+    [
+      "asr_auth_rejected",
+      "Soniox rejected the API key. Replace it in Settings › Voice, then try again.",
+    ],
+    [
+      "asr_permission_denied",
+      "This Soniox API key cannot use real-time transcription. Replace it in Settings › Voice with one that can, then try again.",
+    ],
     ["asr_balance_exhausted", "Soniox balance or usage limit is used up"],
-    ["network_dns", "Cannot reach the voice service"],
-    ["network_refused", "Cannot reach the voice service"],
-    ["network_tls", "Cannot reach the voice service"],
-    ["asr_connect_timeout", "Cannot reach the voice service"],
-    ["asr_provider_503", "Voice Runtime stopped before readiness"],
+    ["network_dns", "Cannot reach the speech service"],
+    ["network_refused", "Cannot reach the speech service"],
+    ["network_tls", "Cannot reach the speech service"],
+    ["asr_connect_timeout", "Cannot reach the speech service"],
+    ["asr_provider_503", "Live speech recognition failed (asr_provider_503)."],
     [
       "local_asr_model_sidecar_http_500",
       "The speech model on this computer failed to load.",
@@ -442,7 +456,7 @@ describe("Voice Mode transport boundaries", () => {
     ["local_asr_timeout", "is not responding"],
     ["local_asr_http_502", "is not responding"],
     ["local_asr_local_computer_offline", "This computer is offline"],
-    ["", "Voice Runtime stopped before readiness"],
+    ["", "Live speech recognition stopped."],
   ])(
     "explains the Runtime failure code %j to the person",
     async (code, message) => {
@@ -454,9 +468,129 @@ describe("Voice Mode transport boundaries", () => {
         purpose: "chat_dictation",
         input_ready_generation: 0,
       });
-      await expect(openVoiceMode(f.options)).rejects.toThrow(message);
+      const rejection = await openVoiceMode(f.options).catch(
+        (cause: unknown) => cause,
+      );
+      expect(rejection).toBeInstanceOf(VoiceModeFailureError);
+      expect((rejection as VoiceModeFailureError).message).toContain(message);
+      expect((rejection as VoiceModeFailureError).code).toBe(code || undefined);
     },
   );
+  it("preserves runtime_not_ready and terminal runtime_failure_code structurally", async () => {
+    const f = fixture();
+    f.routes.getVoiceSession.mockReturnValue({
+      id: "chat-session",
+      purpose: "chat_dictation",
+      input_ready_generation: 0,
+      runtime_failure_code: "asr_balance_exhausted",
+      runtime_failure_terminal: true,
+    });
+    const terminalRejection = await openVoiceMode(f.options).catch(
+      (cause: unknown) => cause,
+    );
+    expect(terminalRejection).toBeInstanceOf(VoiceModeFailureError);
+    expect((terminalRejection as VoiceModeFailureError).code).toBe(
+      "asr_balance_exhausted",
+    );
+
+    const timeoutFixture = fixture();
+    timeoutFixture.routes.getVoiceSession.mockReturnValue({
+      id: "chat-session",
+      purpose: "chat_dictation",
+      input_ready_generation: 0,
+    });
+    const pendingTimeout = openVoiceMode(timeoutFixture.options).catch(
+      (cause: unknown) => cause,
+    );
+    await vi.advanceTimersByTimeAsync(15_200);
+    const timeoutRejection = await pendingTimeout;
+    expect(timeoutRejection).toBeInstanceOf(VoiceModeFailureError);
+    expect((timeoutRejection as VoiceModeFailureError).code).toBe(
+      "runtime_not_ready",
+    );
+  });
+
+  it("scopes dictation and unified ASR failure codes to their matching generation", async () => {
+    // Stale generation-1 dictation failure code must not override a current
+    // generation-2 unified ASR failure code.
+    const asrFixture = fixture();
+    media.failBeforeReadyAttributes = {
+      "linger.voice_dictation_failure": "transcript_unconfirmed",
+      "linger.voice_dictation_failure_code": "local_asr_model_failed",
+      "linger.voice_dictation_failure_generation": "1",
+      "linger.voice_asr_failure_code": "asr_balance_exhausted",
+      "linger.voice_asr_failure_generation": "2",
+      "linger.voice_asr_failure_terminal": "true",
+    };
+    asrFixture.routes.getVoiceSession.mockReturnValue({
+      id: "chat-session",
+      purpose: "chat_dictation",
+      input_ready_generation: 0,
+    });
+    const asrRejection = await openVoiceMode(asrFixture.options).catch(
+      (cause: unknown) => cause,
+    );
+    expect(asrRejection).toBeInstanceOf(VoiceModeFailureError);
+    expect((asrRejection as VoiceModeFailureError).code).toBe(
+      "asr_balance_exhausted",
+    );
+    expect((asrRejection as VoiceModeFailureError).message).toContain(
+      "Soniox balance or usage limit is used up",
+    );
+
+    // Stale generation-1 unified ASR failure code must not override a current
+    // generation-2 dictation failure code.
+    const dictationFixture = fixture();
+    media.failBeforeReadyAttributes = {
+      "linger.voice_asr_failure_code": "local_asr_model_failed",
+      "linger.voice_asr_failure_generation": "1",
+      "linger.voice_asr_failure_terminal": "true",
+      "linger.voice_dictation_failure": "transcript_unconfirmed",
+      "linger.voice_dictation_failure_code": "asr_auth_rejected",
+      "linger.voice_dictation_failure_generation": "2",
+    };
+    dictationFixture.routes.getVoiceSession.mockReturnValue({
+      id: "chat-session",
+      purpose: "chat_dictation",
+      input_ready_generation: 0,
+    });
+    const dictationRejection = await openVoiceMode(
+      dictationFixture.options,
+    ).catch((cause: unknown) => cause);
+    expect(dictationRejection).toBeInstanceOf(VoiceModeFailureError);
+    expect((dictationRejection as VoiceModeFailureError).code).toBe(
+      "asr_auth_rejected",
+    );
+    expect((dictationRejection as VoiceModeFailureError).message).toContain(
+      "Soniox rejected the API key",
+    );
+  });
+
+  it("prefers terminal runtime_failure_code over generic last_failure_code during readiness polling", async () => {
+    for (const runtimeFailureTerminal of [true, undefined] as const) {
+      const f = fixture();
+      f.routes.getVoiceSession.mockReturnValue({
+        id: "chat-session",
+        purpose: "chat_dictation",
+        input_ready_generation: 0,
+        last_failure_code: "runtime_dispatch_unavailable",
+        runtime_failure_code: "asr_balance_exhausted",
+        ...(runtimeFailureTerminal === undefined
+          ? {}
+          : { runtime_failure_terminal: runtimeFailureTerminal }),
+      });
+      const rejection = await openVoiceMode(f.options).catch(
+        (cause: unknown) => cause,
+      );
+      expect(rejection).toBeInstanceOf(VoiceModeFailureError);
+      expect((rejection as VoiceModeFailureError).code).toBe(
+        "asr_balance_exhausted",
+      );
+      expect((rejection as VoiceModeFailureError).message).toContain(
+        "Soniox balance or usage limit is used up",
+      );
+    }
+  });
   it("reports while the Runtime's speech model loads and when it is ready", async () => {
     media.asrLoading = "1";
     const f = fixture();

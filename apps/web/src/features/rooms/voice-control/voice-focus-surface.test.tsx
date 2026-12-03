@@ -1,13 +1,18 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { StrictMode } from "react";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineGlobalProperty } from "@/test/global-properties";
 
 import {
+  VoiceCapabilitiesContext,
   VoiceControlContext,
   type VoiceControlContextValue,
 } from "./voice-control-context";
+import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import { VoiceMicrophoneError } from "./microphone-devices";
+import { VoiceAsrFailureError } from "./voice-asr-failure";
 import { RecordingEntry } from "./recording-entry";
 import { VoiceFocusSurface } from "./voice-focus-surface";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -321,6 +326,39 @@ describe("VoiceFocusSurface", () => {
     await vi.waitFor(() => expect(startCapture).toHaveBeenCalledTimes(2));
     expect(discoverDevices).toHaveBeenCalledOnce();
     expect(selectDevice).toHaveBeenCalledWith(microphone.deviceId);
+  });
+
+  it("does not re-prompt the microphone or retry twice on non-microphone readiness or connection timeouts", async () => {
+    for (const failure of [
+      new Error(
+        "Voice connection timed out. Check your network and try again.",
+      ),
+      new VoiceAsrFailureError("asr_balance_exhausted", true),
+    ]) {
+      const discoverDevices = vi.fn(async () => [microphone]);
+      const startCapture = vi.fn(async () => {
+        throw failure;
+      });
+      const view = render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            discoverDevices,
+            listenerStatus: "disabled",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Recording did not start" }),
+      ).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(failure.message);
+      expect(startCapture).toHaveBeenCalledTimes(1);
+      expect(discoverDevices).not.toHaveBeenCalled();
+      view.unmount();
+    }
   });
 
   it("explains an unbound microphone from its code", async () => {
@@ -817,9 +855,85 @@ describe("VoiceFocusSurface", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Generating recording and transcript files",
     );
+    expect(
+      screen.getByRole("button", { name: "Start new recording" }),
+    ).toBeEnabled();
     clickStop();
     await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
     expect(stopCapture).not.toHaveBeenCalled();
+  });
+
+  it("offers Start new recording during active recovery attempts and background finalizing, but not when Stop failed", async () => {
+    const startNewCapture = vi.fn(async () => undefined);
+    const runtime = createTestTeamHubRuntime();
+    const { rerender } = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: {
+                ...capture(),
+                status: "recovering",
+                transcript_recovery_status: "running",
+                transcript_recovery_attempt: 2,
+                transcript_recovery_max_attempts: 8,
+              },
+              status: "recovering",
+            },
+            listenerStatus: "disabled",
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start new recording" }),
+    );
+    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledOnce());
+
+    rerender(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: { ...capture(), status: "finalizing" },
+              status: "finalizing",
+            },
+            listenerStatus: "disabled",
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start new recording" }),
+    );
+    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledTimes(2));
+
+    rerender(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: { ...capture(), status: "finalizing" },
+              status: "finalizing",
+            },
+            listenerStatus: "disabled",
+            retryStop: vi.fn(async () => undefined),
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Start new recording" }),
+    ).not.toBeInTheDocument();
   });
 
   describe("microphone permission while starting", () => {
@@ -896,6 +1010,181 @@ describe("VoiceFocusSurface", () => {
       renderArming();
       expect(await screen.findByText(allowAccess)).toBeVisible();
     });
+
+    it("distinguishes microphone connection from speech recognition startup", async () => {
+      stubMicrophonePermission(Promise.resolve(permissionStatus("granted")));
+      const startCapture = vi.fn(() => new Promise<void>(() => undefined));
+      const view = render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            connectingPhase: "microphone",
+            listenerStatus: "enabling",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        await screen.findByText("Connecting the microphone…"),
+      ).toBeVisible();
+      view.rerender(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            connectingPhase: "speech_recognition",
+            listenerStatus: "enabling",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(screen.getByText("Starting speech recognition…")).toBeVisible();
+      expect(
+        screen.queryByText("Connecting the microphone…"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("live ASR failure surfacing while recording", () => {
+    it.each([
+      [
+        "asr_balance_exhausted",
+        /Your Soniox balance or usage limit is used up/,
+      ],
+      ["asr_auth_rejected", /Soniox rejected the API key/],
+      ["asr_permission_denied", /cannot use real-time transcription/],
+      [
+        "local_asr_model_sidecar_http_500",
+        /speech model on this computer failed to load/,
+      ],
+    ] as const)(
+      "shows terminal %s notice during active recording and reassures that audio continues",
+      (code, expected) => {
+        render(
+          <VoiceControlContext.Provider
+            value={voiceValue({
+              asrFailure: { code, terminal: true },
+            })}
+          >
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </VoiceControlContext.Provider>,
+        );
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveAttribute("data-voice-asr-failure", "terminal");
+        expect(alert).toHaveTextContent(expected);
+        expect(alert).toHaveTextContent(
+          "Live transcription stopped, but meeting audio is still being recorded.",
+        );
+        expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+        expect(
+          screen.getByText("No transcript is available yet."),
+        ).toBeVisible();
+      },
+    );
+
+    it("shows transient network failure as a retrying status while recording continues", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrFailure: { code: "network_timeout", terminal: false },
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      const notice = screen.getByRole("status");
+      expect(notice).toHaveAttribute("data-voice-asr-failure", "retrying");
+      expect(notice).toHaveTextContent(/Cannot reach the speech service/);
+      expect(notice).toHaveTextContent(
+        "Retrying live transcription. Meeting audio is still being recorded.",
+      );
+      expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+    });
+
+    it("shows loading speech model status while local speech warms up during recording", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrLoading: true,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Loading speech model…",
+      );
+      expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+    });
+
+    it("omits asrFailureNotice when microphone input is interrupted during capture", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrFailure: { code: "asr_balance_exhausted", terminal: true },
+            listenerStatus: "device_disconnected",
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        screen.getByRole("heading", {
+          name: "Recording input was interrupted",
+        }),
+      ).toBeVisible();
+      expect(
+        screen.queryByText(/meeting audio is still being recorded/i),
+      ).not.toBeInTheDocument();
+      expect(
+        document.querySelector("[data-voice-asr-failure]"),
+      ).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [true, undefined],
+      [false, "Retrying speech recognition…"],
+    ] as const)(
+      "does not claim meeting audio is being recorded when audioNotSaved is true (terminal=%s)",
+      (terminal, expectedDetail) => {
+        render(
+          <VoiceControlContext.Provider
+            value={voiceValue({
+              asrFailure: {
+                code: terminal ? "asr_balance_exhausted" : "network_timeout",
+                terminal,
+              },
+              captureState: {
+                status: "starting",
+                capture: {
+                  ...capture(),
+                  status: "starting",
+                  last_failure_code: "audio_unavailable",
+                },
+              },
+            })}
+          >
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </VoiceControlContext.Provider>,
+        );
+        expect(
+          screen.getByText(
+            "Audio is not being saved yet; only the transcript is. Retrying the recording.",
+          ),
+        ).toBeVisible();
+        const notice = document.querySelector("[data-voice-asr-failure]");
+        expect(notice).toBeInTheDocument();
+        expect(
+          screen.queryByText(/meeting audio is still being recorded/i),
+        ).not.toBeInTheDocument();
+        if (expectedDetail) {
+          expect(notice).toHaveTextContent(expectedDetail);
+        }
+      },
+    );
   });
 
   describe("sustained silent microphone warning", () => {
@@ -957,6 +1246,261 @@ describe("VoiceFocusSurface", () => {
       await vi.waitFor(() => {
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       });
+    });
+  });
+
+  describe("Switch to Local Speech Model CTA", () => {
+    function LocationProbe() {
+      const location = useLocation();
+      return (
+        <span data-testid="location-full">
+          {location.pathname}
+          {location.search}
+        </span>
+      );
+    }
+
+    const desktopCloudPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+
+    it("navigates main window to ?tab=local during active recording in PiP without interrupting capture or closing window", () => {
+      const showMainWindow = vi.fn(async () => undefined);
+      const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+      defineGlobalProperty(window, "lingerDesktop", {
+        configurable: true,
+        value: {
+          voiceWindow: { floats: true, showMainWindow },
+        },
+      });
+      const onExit = vi.fn();
+      const voice = voiceValue({
+        asrFailure: { code: "asr_balance_exhausted", terminal: true },
+        tenantId: "tenant-1",
+      });
+      try {
+        render(
+          <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+            <VoiceCapabilitiesContext
+              value={{
+                policy: desktopCloudPolicy,
+                voiceAvailable: true,
+                voiceMedia: true,
+              }}
+            >
+              <VoiceControlContext value={voice}>
+                <VoiceFocusSurface floating="pip" onExit={onExit} />
+              </VoiceControlContext>
+            </VoiceCapabilitiesContext>
+            <LocationProbe />
+          </MemoryRouter>,
+        );
+
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveAttribute("data-voice-asr-failure", "terminal");
+        const cta = within(alert).getByRole("button", {
+          name: "Switch to Local Speech Model",
+        });
+        fireEvent.click(cta);
+
+        expect(screen.getByTestId("location-full")).toHaveTextContent(
+          "/t/tenant-1/settings/voice?tab=local",
+        );
+        expect(showMainWindow).toHaveBeenCalledOnce();
+        expect(focusSpy).toHaveBeenCalledOnce();
+        expect(onExit).not.toHaveBeenCalled();
+        expect(voice.stopCapture).not.toHaveBeenCalled();
+        expect(voice.setMicrophoneMuted).not.toHaveBeenCalled();
+      } finally {
+        focusSpy.mockRestore();
+      }
+    });
+
+    it("uses shorter Switch to Local Speech label when a local model is already ready", () => {
+      render(
+        <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+          <VoiceCapabilitiesContext
+            value={{
+              policy: { ...desktopCloudPolicy, local_speech_ready: true },
+              voiceAvailable: true,
+              voiceMedia: true,
+            }}
+          >
+            <VoiceControlContext
+              value={voiceValue({
+                asrFailure: { code: "asr_auth_rejected", terminal: true },
+                tenantId: "tenant-1",
+              })}
+            >
+              <VoiceFocusSurface onExit={vi.fn()} />
+            </VoiceControlContext>
+          </VoiceCapabilitiesContext>
+        </MemoryRouter>,
+      );
+
+      expect(
+        screen.getByRole("button", { name: "Switch to Local Speech" }),
+      ).toBeVisible();
+    });
+
+    it("opens VoiceKeyDialog with LocalQuickSetupPanel when startup fails outside an active recording", async () => {
+      const runtime = createTestTeamHubRuntime();
+      const computerId = runtime.seed.localComputers[0]!.computer_id;
+      runtime.server
+        .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          silence_timeout_seconds: 0,
+          speech_provider: "auto" as const,
+          use_gpu: true,
+        }))
+        .on(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+          () => ({
+            available: true,
+            computer: {
+              computer_id: computerId,
+              display_name: "Studio Mac",
+              status: "online" as const,
+            },
+            models: [],
+            observed_at: "2026-12-01T10:00:00Z",
+            viewer_is_owner: true,
+          }),
+        );
+
+      const startCapture = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new VoiceAsrFailureError("asr_balance_exhausted", true),
+        );
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+              <VoiceCapabilitiesContext
+                value={{
+                  policy: desktopCloudPolicy,
+                  voiceAvailable: true,
+                  voiceMedia: true,
+                }}
+              >
+                <VoiceControlContext
+                  value={voiceValue({
+                    captureState: { status: "idle" },
+                    listenerStatus: "error",
+                    startCapture,
+                    tenantId: "tenant-1",
+                  })}
+                >
+                  <VoiceFocusSurface autoStart onExit={vi.fn()} />
+                </VoiceControlContext>
+              </VoiceCapabilitiesContext>
+            </MemoryRouter>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("Recording did not start");
+      const cta = screen.getByRole("button", {
+        name: "Switch to Local Speech Model",
+      });
+      fireEvent.click(cta);
+
+      expect(
+        await screen.findByRole("radio", { name: /On this computer/ }),
+      ).toHaveAttribute("aria-checked", "true");
+    });
+
+    it.each([
+      [
+        "SaaS deployment",
+        { ...desktopCloudPolicy, local_speech_enabled: false },
+        { code: "asr_balance_exhausted", terminal: true },
+      ],
+      [
+        "no online local speech Computer",
+        { ...desktopCloudPolicy, local_speech_available: false },
+        { code: "asr_balance_exhausted", terminal: true },
+      ],
+      [
+        "already on local speech",
+        { ...desktopCloudPolicy, active_speech_provider: "local" as const },
+        { code: "asr_balance_exhausted", terminal: true },
+      ],
+      [
+        "local ASR failure",
+        desktopCloudPolicy,
+        { code: "local_asr_model_sidecar_http_500", terminal: true },
+      ],
+    ] as const)("omits the CTA for %s", (_label, policy, asrFailure) => {
+      render(
+        <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+          <VoiceCapabilitiesContext
+            value={{ policy, voiceAvailable: true, voiceMedia: true }}
+          >
+            <VoiceControlContext
+              value={voiceValue({ asrFailure, tenantId: "tenant-1" })}
+            >
+              <VoiceFocusSurface onExit={vi.fn()} />
+            </VoiceControlContext>
+          </VoiceCapabilitiesContext>
+        </MemoryRouter>,
+      );
+      expect(
+        screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+      ).toBeNull();
+    });
+
+    it("does not leak a stale voice.asrFailure onto a non-ASR armError", async () => {
+      const discoverDevices = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new DOMException("Permission denied", "NotAllowedError"),
+        );
+
+      render(
+        <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+          <VoiceCapabilitiesContext
+            value={{
+              policy: desktopCloudPolicy,
+              voiceAvailable: true,
+              voiceMedia: true,
+            }}
+          >
+            <VoiceControlContext
+              value={voiceValue({
+                asrFailure: { code: "asr_balance_exhausted", terminal: true },
+                boundDevice: undefined,
+                captureState: { status: "idle" },
+                discoverDevices,
+                listenerStatus: "error",
+                tenantId: "tenant-1",
+              })}
+            >
+              <VoiceFocusSurface autoStart onExit={vi.fn()} />
+            </VoiceControlContext>
+          </VoiceCapabilitiesContext>
+        </MemoryRouter>,
+      );
+
+      await screen.findByText("Recording did not start");
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Microphone access was blocked. Allow it in the browser, then start recording again.",
+      );
+      expect(
+        screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+      ).toBeNull();
     });
   });
 });

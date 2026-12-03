@@ -18,12 +18,30 @@ const productionStartupProof =
   process.env.VERIFY_ROOM_STARTUP_PRODUCTION === "1";
 const connectorProof = process.env.VERIFY_CONNECTOR_CLI === "1";
 const appsProof = process.env.VERIFY_CONNECTED_APPS === "1" || connectorProof;
+const voiceProof = process.env.VERIFY_VOICE === "1";
 const providerPort = process.env.VERIFY_COMPOSIO_PORT ?? "28087";
 const backendEnv = {
   COMPOSIO_API_KEY: "disposable-provider-key",
   TEAMHUB_COMPOSIO_ENVIRONMENT_KEY: "browser-proof",
   WEB_PUBLIC_ORIGIN: `http://127.0.0.1:${process.env.PLAYWRIGHT_ROOM_DOCUMENT_WEB_PORT ?? "23008"}`,
 };
+// Isolate TeamHub from ambient voice, encryption, or mobile env vars while
+// leaving LINGER_LOCAL_SPEECH inherited so LINGER_LOCAL_SPEECH=off works.
+const voiceEnv = {
+  SONIOX_API_KEY: "",
+  XAI_API_KEY: "",
+  TEAMHUB_SECRET_ENCRYPTION_KEY: "",
+  VOICE_LOCAL_ASR_URL: "",
+  TEAMHUB_MOBILE_ENABLED: "",
+  TEAMHUB_VOICE_MEDIA: "on",
+};
+const webServerEnv =
+  appsProof || voiceProof
+    ? {
+        ...(appsProof ? backendEnv : {}),
+        ...(voiceProof ? voiceEnv : {}),
+      }
+    : undefined;
 
 export default defineConfig({
   ...base,
@@ -40,8 +58,8 @@ export default defineConfig({
             ]
           : []),
         ...base.webServer.map((server, index) => ({
-          ...(appsProof ? { env: backendEnv } : {}),
           ...server,
+          ...(webServerEnv ? { env: { ...server.env, ...webServerEnv } } : {}),
           // TeamHub reaches the disposable provider through the harness.
           ...(appsProof && index === 1
             ? {
@@ -71,7 +89,9 @@ export default defineConfig({
         ? "connector-cli.spec.ts"
         : appsProof
           ? "apps.spec.ts"
-          : "document.spec.ts",
+          : voiceProof
+            ? "voice.spec.ts"
+            : "document.spec.ts",
   timeout: 120_000,
   workers: 1,
   retries: 0,

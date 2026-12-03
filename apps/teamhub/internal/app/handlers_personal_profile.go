@@ -118,7 +118,19 @@ func profileRevisionModel(value personalprofile.Revision) httpapi.PersonalProfil
 func profileDocumentModel(value personalprofile.Document) httpapi.PersonalProfileDocument {
 	timeline := make([]httpapi.PersonalProfileTimelineEntry, 0, len(value.Background.Timeline))
 	for _, entry := range value.Background.Timeline {
-		timeline = append(timeline, httpapi.PersonalProfileTimelineEntry(entry))
+		modelEntry := httpapi.PersonalProfileTimelineEntry{
+			Description:  entry.Description,
+			Details:      entry.Details,
+			Organization: entry.Organization,
+			Period:       entry.Period,
+			Place:        entry.Place,
+			Role:         entry.Role,
+		}
+		if entry.Kind != "" {
+			kind := httpapi.PersonalProfileTimelineEntryKind(entry.Kind)
+			modelEntry.Kind = &kind
+		}
+		timeline = append(timeline, modelEntry)
 	}
 	points := func(values []personalprofile.Point) []httpapi.PersonalProfilePoint {
 		out := make([]httpapi.PersonalProfilePoint, 0, len(values))

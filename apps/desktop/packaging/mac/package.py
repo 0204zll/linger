@@ -62,7 +62,7 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256, tar_gz  # noqa: E402
 import computer_tools  # noqa: E402
-from native_bundle import check_runtime, check_teamhub, refresh  # noqa: E402
+from native_bundle import check_runtime, check_seed_manifest, check_teamhub, refresh  # noqa: E402
 BUNDLE_ID = "com.simplexai.linger.desktop.preview"
 # Prompt text for the privacy permissions tasks and voice need. Without
 # NSAppleEventsUsageDescription macOS refuses Apple Events without asking.
@@ -741,6 +741,7 @@ def main():
         if f"darwin-{arch}" in NATIVE_TARGETS:
             check_teamhub(f"darwin-{arch}")
             check_runtime(f"darwin-{arch}")
+            check_seed_manifest(f"darwin-{arch}")
     os.makedirs(args.out, exist_ok=True)
     for arch in arches:
         workdir = tempfile.mkdtemp(prefix=f"linger-dmg-{arch}-")

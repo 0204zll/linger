@@ -129,7 +129,14 @@ describe("Settings surfaces", () => {
       within(settingsNav)
         .getAllByRole("link")
         .map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual(["Account", "Computers", "Models", "Voice", "Language"]);
+    ).toEqual([
+      "Account",
+      "Computers",
+      "Models",
+      "Phones",
+      "Voice",
+      "Language",
+    ]);
     expect(
       screen.getByRole("heading", { level: 1, name: "Account" }),
     ).toBeVisible();
@@ -211,7 +218,14 @@ describe("Settings surfaces", () => {
     const links = within(nav).getAllByRole("link");
     expect(
       links.map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual(["Account", "Computers", "Models", "Voice", "Language"]);
+    ).toEqual([
+      "Account",
+      "Computers",
+      "Models",
+      "Phones",
+      "Voice",
+      "Language",
+    ]);
     for (const link of links) {
       expect(link).toHaveClass("shrink-0");
     }
@@ -243,10 +257,15 @@ describe("Voice API keys", () => {
       name: "Add Soniox key",
     });
     expect(
-      screen.getByText(/Turns Voice Mode into a live conversation/u),
+      screen.getByText(/Enables real-time two-way Live Voice conversations/u),
     ).toHaveTextContent("Set with XAI_API_KEY on the server.");
     expect(screen.getByText("Set by your server")).toBeVisible();
     expect(screen.queryByRole("button", { name: /xAI key/u })).toBeNull();
+    const voiceLinks = screen.getAllByRole("link", { name: "Voice settings" });
+    expect(voiceLinks.map((link) => link.getAttribute("href"))).toEqual([
+      "/t/tenant-northstar/settings/voice#dictation",
+      "/t/tenant-northstar/settings/voice#live-voice",
+    ]);
 
     fireEvent.click(addSoniox);
     const dialog = await screen.findByRole("dialog", { name: "Soniox key" });

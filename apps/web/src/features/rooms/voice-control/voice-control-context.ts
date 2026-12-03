@@ -6,6 +6,10 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 
 import type { VoiceMicrophoneDevice } from "./microphone-devices";
+import type { VoiceAsrFailure } from "./voice-asr-failure";
+
+export type { VoiceAsrFailure } from "./voice-asr-failure";
+export type VoiceConnectingPhase = "microphone" | "speech_recognition";
 
 export type VoiceListenerStatus =
   | "disabled"
@@ -69,10 +73,18 @@ export interface VoiceControlContextValue {
   }): Promise<() => Promise<void>>;
   /** Binds the microphone a voice input actually opened. */
   adoptMicrophone?(deviceId: string | undefined): Promise<void>;
+  /** Applies an updated Capture returned by an out-of-band action such as recovery retry. */
+  applyCapture?(capture: TeamHubVoiceCapture): void;
+  /** Live ASR failure reported by the Voice Runtime for the active session. */
+  asrFailure?: VoiceAsrFailure;
+  /** True while the local speech engine is loading its model for this session. */
+  asrLoading?: boolean;
   boundDevice?: VoiceMicrophoneDevice;
   captureSyncStatus: VoiceCaptureSyncStatus;
   captureState: VoiceCaptureState;
   composerMicrophoneActive: boolean;
+  /** Which startup phase is running while `listenerStatus === "enabling"`. */
+  connectingPhase?: VoiceConnectingPhase;
   connectDevice(deviceId: string): Promise<void>;
   devices: VoiceMicrophoneDevice[];
   discoverDevices(): Promise<VoiceMicrophoneDevice[]>;
@@ -97,6 +109,7 @@ export interface VoiceControlContextValue {
   stopCapture(): Promise<unknown>;
   targetAgentName?: string;
   targetRoomId?: string;
+  tenantId?: string;
   transcriptItems: VoiceTranscriptItem[];
   transcriptStatus: VoiceTranscriptStatus;
 }

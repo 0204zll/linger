@@ -147,10 +147,12 @@ func (cache *windowFrame) prepare(part json.RawMessage) (json.RawMessage, frameF
 	return part, frame, true
 }
 
-// The Windows driver can substitute a desktop crop without identifying its
-// source. Keep its window tree, including when the driver also supplied pixels.
+// visualRead captures a post-click screenshot on macOS and Windows when the
+// driver supplies a valid frame (withWindowState strips pixels if
+// screenshot_frame_valid is explicitly false), and drops pixels on platforms
+// without window-bound visual readback.
 func (cache *windowFrame) visualRead(platform string, read func(map[string]any) []json.RawMessage, merged map[string]json.RawMessage) []json.RawMessage {
-	capture := platform == "darwin"
+	capture := platform == "darwin" || platform == "windows"
 	parts := read(map[string]any{"include_screenshot": capture})
 	merged["visual_status"] = json.RawMessage(`"unavailable"`)
 	if !capture {
@@ -272,20 +274,24 @@ func downscaleImage(src image.Image, dstW, dstH int) *image.RGBA {
 	return dst
 }
 
-// normalizeMacWindowScreenshot downscales Retina macOS window screenshots to
-// match the window's logical window_bounds so bounds, size=WxH, image pixels,
-// and click({x, y}) coordinates share one unified 1:1 coordinate space.
-// Returns the updated result, the scale factor needed to map logical click
-// coordinates back to cua-driver's screenshot pixels, and whether an image was
-// observed.
-func normalizeMacWindowScreenshot(result json.RawMessage) (json.RawMessage, windowCoordScale, bool) {
+// normalizeWindowScreenshot downscales Retina macOS and HiDPI Windows window
+// screenshots to match the window's logical window_bounds so bounds, size=WxH,
+// image pixels, and click({x, y}) coordinates share one unified 1:1 coordinate
+// space. Returns the updated result, the scale factor needed to map logical
+// click coordinates back to cua-driver's screenshot pixels, and whether an
+// image was observed.
+func normalizeWindowScreenshot(result json.RawMessage) (json.RawMessage, windowCoordScale, bool) {
 	var meta struct {
 		IsError    bool `json:"isError"`
 		Structured struct {
-			WindowBounds *cuaWindowBounds `json:"window_bounds"`
+			WindowBounds         *cuaWindowBounds `json:"window_bounds"`
+			ScreenshotFrameValid *bool            `json:"screenshot_frame_valid"`
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(result, &meta) != nil || meta.IsError || meta.Structured.WindowBounds == nil {
+		return result, windowCoordScale{1, 1}, false
+	}
+	if meta.Structured.ScreenshotFrameValid != nil && !*meta.Structured.ScreenshotFrameValid {
 		return result, windowCoordScale{1, 1}, false
 	}
 	logicalW := int(math.Round(meta.Structured.WindowBounds.Width))

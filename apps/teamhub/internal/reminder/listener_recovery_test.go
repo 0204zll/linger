@@ -227,6 +227,24 @@ func TestCalendarMinimalCancellationStillReachesJudgement(t *testing.T) {
 	}
 }
 
+func TestCalendarRecurringCancellationUsesOriginalStartTime(t *testing.T) {
+	const originalStart = "2026-10-27T07:30:00+08:00"
+	provider := pollTestProvider(t, func(_ string, _ map[string]string) (int, any) {
+		return 200, map[string]any{
+			"items": []any{map[string]any{
+				"id":                "recurring_20261026T233000Z",
+				"status":            "cancelled",
+				"summary":           "Morning standup",
+				"originalStartTime": map[string]string{"dateTime": originalStart},
+			}},
+		}
+	})
+	read, err := fetchGCal(t.Context(), provider, "ca", ListenerSpec{}, pollCursor{V: "2026-10-26T00:00:00Z"})
+	if err != nil || len(read.events) != 1 || read.events[0].EventKind != "cancelled" || read.events[0].Start != originalStart {
+		t.Fatalf("read %+v error %v", read, err)
+	}
+}
+
 func TestSlackContentSubtypesReachMentionMatching(t *testing.T) {
 	provider := pollTestProvider(t, func(endpoint string, _ map[string]string) (int, any) {
 		switch endpoint {

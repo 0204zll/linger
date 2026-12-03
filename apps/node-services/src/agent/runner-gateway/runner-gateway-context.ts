@@ -12,8 +12,15 @@ import type {
   DebugHistoryInspectionResult,
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
+  LocalTtsSnapshot,
+  ModelInvoke,
+  ModelInvoked,
+  RunTokenCounts,
   RunnerCapability,
   RunnerHello,
+  SessionCompact,
+  SessionCompacted,
+  SessionCompactedUsageEntry,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { randomUUID } from "node:crypto";
 import type {
@@ -49,6 +56,7 @@ import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
+import type { RunnerLocalTts } from "./runner-local-tts.js";
 import type { ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
@@ -163,6 +171,22 @@ export interface RunnerRunOperationRecord {
   readonly usage?: readonly Record<string, unknown>[];
 }
 
+export interface RunnerModelInvokeUsageEvent {
+  readonly kind: string;
+  readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly model?: string;
+  readonly outcome: ModelInvoked["outcome"];
+  readonly usage: NonNullable<ModelInvoked["usage"]>;
+}
+
+export interface RunnerSessionCompactUsageEvent {
+  readonly runtimeType: SessionCompact["runtime_type"];
+  readonly outcome: SessionCompacted["outcome"];
+  readonly model?: string;
+  readonly usage?: RunTokenCounts;
+  readonly usageEntries?: readonly SessionCompactedUsageEntry[];
+}
+
 export interface RunnerGatewayOptions {
   /**
    * Refuses Computers until openConnections: a new process opens its epoch
@@ -179,6 +203,8 @@ export interface RunnerGatewayOptions {
    * its Computer has not confirmed the stop. */
   readonly stoppedTaskGraceMs?: number;
   readonly createId?: () => string;
+  /** Clock in milliseconds used by ModelQueue occupancy and probe windows. */
+  readonly now?: () => number;
   readonly runtimeModels?: LocalRuntimeModelCatalog;
   /**
    * Turns on Context View content for Computers: the welcome names the URL
@@ -206,6 +232,19 @@ export interface RunnerGatewayOptions {
    * a Computer reports no speech status and refuses every speech command.
    */
   readonly localSpeech?: boolean;
+  /**
+   * Hears every matched `model_invoke` receipt carrying token usage before the
+   * call resolves, yields, or drops an aborted caller. Must not throw or block.
+   */
+  readonly onModelInvokeUsage?: (event: RunnerModelInvokeUsageEvent) => void;
+  /**
+   * Hears every matched `session_compact` receipt when `outcome === "compacted"`
+   * or token usage was reported, including late receipts after caller abort.
+   * Must not throw or block.
+   */
+  readonly onSessionCompactUsage?: (
+    event: RunnerSessionCompactUsageEvent,
+  ) => void;
 }
 
 export interface LocalAgentRunnerOptions {
@@ -252,6 +291,10 @@ export interface ConnectedRunner {
   localSpeechRevision: number;
   /** The latest runner.local_speech snapshot reported on this connection. */
   localSpeechSnapshot?: LocalSpeechSnapshot;
+  /** The last runner.local_tts revision; 0 until the connection sends one. */
+  localTtsRevision: number;
+  /** The latest runner.local_tts snapshot reported on this connection. */
+  localTtsSnapshot?: LocalTtsSnapshot;
 }
 
 export interface AgentRunnerStateWaiter {
@@ -367,6 +410,7 @@ export interface RunnerGatewayControllers {
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
   readonly localSpeech: () => RunnerLocalSpeech;
+  readonly localTts: () => RunnerLocalTts;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;

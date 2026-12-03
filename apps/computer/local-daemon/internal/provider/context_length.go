@@ -17,6 +17,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -250,11 +251,21 @@ func piGatewayProviders(environment map[string]string) map[string]gatewayEndpoin
 		var provider struct {
 			BaseURL string `json:"baseUrl"`
 			APIKey  string `json:"apiKey"`
+			API     string `json:"api"`
 		}
 		if json.Unmarshal(raw, &provider) != nil || strings.TrimSpace(provider.BaseURL) == "" {
 			continue
 		}
-		providers[name] = gatewayEndpoint{baseURL: provider.BaseURL, token: piConfigValue(provider.APIKey, environment)}
+		resolvedKey := piConfigValue(provider.APIKey, environment)
+		if provider.API == "anthropic-messages" {
+			base := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+			if !strings.HasSuffix(base, "/v1") {
+				base += "/v1"
+			}
+			providers[name] = gatewayEndpoint{baseURL: base, apiKey: resolvedKey}
+			continue
+		}
+		providers[name] = gatewayEndpoint{baseURL: provider.BaseURL, token: resolvedKey}
 	}
 	return providers
 }
@@ -409,6 +420,18 @@ func readRuntimeConfig(path string) ([]byte, error) {
 	return data, nil
 }
 
+func gatewayHTTPClient(base *url.URL) (*http.Client, error) {
+	privateHost, err := netguard.ClassifyHost(base.Hostname())
+	if err != nil {
+		return nil, fmt.Errorf("model gateway host rejected: %w", err)
+	}
+	requirePrivate := strings.EqualFold(base.Scheme, "http")
+	if requirePrivate && !privateHost {
+		return nil, netguard.ErrPlainHTTPPublic
+	}
+	return netguard.NewHTTPClient(privateHost, requirePrivate, gatewayModelsTimeout), nil
+}
+
 // gatewayContextWindows lists the gateway's models and returns every listed
 // id with the context window it states, zero when it states none. Gateways
 // name the field differently: Magpie sends context_window, Bifrost
@@ -418,6 +441,11 @@ func gatewayContextWindows(ctx context.Context, endpoint gatewayEndpoint) (map[s
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, errors.New("model gateway base URL is invalid")
 	}
+	client, err := gatewayHTTPClient(base)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, gatewayModelsTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String()+"/models", nil)
@@ -432,7 +460,7 @@ func gatewayContextWindows(ctx context.Context, endpoint gatewayEndpoint) (map[s
 		request.Header.Set("X-Api-Key", endpoint.apiKey)
 		request.Header.Set("Anthropic-Version", anthropicAPIVersion)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}

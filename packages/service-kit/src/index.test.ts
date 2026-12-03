@@ -5,6 +5,7 @@ import {
   displayText,
   isNodeError,
   isRecord,
+  isWindowsReservedName,
   orderByRegion,
   requestBodyText,
   requestUrlText,
@@ -128,5 +129,64 @@ describe("download regions", () => {
       sources[0],
       sources[1],
     ]);
+  });
+});
+
+describe("isWindowsReservedName", () => {
+  it.each([
+    "CON",
+    "con",
+    "PRN",
+    "AUX",
+    "NUL",
+    "nul.txt",
+    "NUL.tar.gz",
+    "CON.",
+    "CON ",
+    "CON .txt",
+    "COM1",
+    "com9.log",
+    "LPT1",
+    "lpt9.md",
+    "COM\u00b9",
+    "com\u00b2.txt",
+    "COM\u00b3",
+    "LPT\u00b9",
+    "lpt\u00b2",
+    "LPT\u00b3.md",
+    "CONIN$",
+    "conin$.txt",
+    "CONOUT$",
+    "conout$ .md",
+  ])("flags reserved Windows device segment %s", (segment) => {
+    expect(isWindowsReservedName(segment)).toBe(true);
+  });
+
+  it.each([
+    "",
+    ".",
+    "..",
+    ".con",
+    "_CON",
+    " CON",
+    "console",
+    "com0",
+    "lpt0.txt",
+    "COM10",
+    "company notes",
+    "Auxiliary report",
+    "lpt\u00b3 plan",
+    "CONIN$extra",
+    "CON a",
+  ])("allows non-reserved segment %s", (segment) => {
+    expect(isWindowsReservedName(segment)).toBe(false);
+  });
+
+  it("handles long runs of ASCII spaces in linear time without backtracking", () => {
+    const start = performance.now();
+    expect(isWindowsReservedName(`${" ".repeat(200_000)}a`)).toBe(false);
+    expect(isWindowsReservedName(`CON${" ".repeat(200_000)}a`)).toBe(false);
+    expect(isWindowsReservedName(`CON${" ".repeat(200_000)}.txt`)).toBe(true);
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });

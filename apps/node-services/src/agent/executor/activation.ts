@@ -38,7 +38,9 @@ import type {
 import type { InstructionTier } from "../prompt/instruction-tier.js";
 import {
   isLocalComputerOfflineError,
+  localComputerRunFailure,
   LocalRuntimeAdmissionUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
 } from "../runner-gateway/local-computer-management.js";
 import type {
   AgentEffectiveResources,
@@ -97,6 +99,10 @@ export interface ContextRuntimeBackendPreflightRequest<TRuntimeSettings> {
   readonly ref: ExecutionContextRef;
   readonly runtime: TRuntimeSettings;
   readonly signal: AbortSignal;
+  /** Wake a standby library-managed Pi model when preparing foreground work. */
+  readonly wakeLocalModel?: boolean;
+  /** Called if preflight blocks on loading an unloaded local Pi model. */
+  readonly onLoadingLocalModel?: () => void;
 }
 
 /** What preflight learned about the placed Runtime model. */
@@ -109,6 +115,11 @@ export interface ContextRuntimeBackendActivation {
   readonly provider: AgentProvider;
   readonly runtimeName: string;
   readonly sessionSpec: ProviderSessionOptions;
+  /** Re-resolves prompt sizing before starting a new Run when model posture may have changed. */
+  resolveInstructionTier?(
+    signal: AbortSignal,
+    options?: { readonly onLoadingLocalModel?: () => void },
+  ): Promise<InstructionTier | undefined>;
   setActiveRunContext(context: ToolRunContext | null): void;
   /** Installs the Agent CLI credential and attaches the per-Run CLI context. */
   prepareRunInput?(input: AgentInput, signal: AbortSignal): Promise<AgentInput>;
@@ -220,6 +231,10 @@ export interface ContextRuntimeActivationRequest<TRuntimeSettings> {
   ) => string | undefined;
   /** Correlates all activation, provider, and native-session timing events. */
   readonly activationId?: string;
+  /** Wake a standby library-managed Pi model during preflight for foreground work. */
+  readonly wakeLocalModel?: boolean;
+  /** Called if preflight blocks on loading an unloaded local Pi model. */
+  readonly onLoadingLocalModel?: () => void;
   readonly mode: "start" | "resume";
   readonly previousSession?: RuntimeSession;
   /**
@@ -245,17 +260,24 @@ export interface ActivatedContextRuntime {
   readonly sessionSpec: ProviderSessionOptions;
   readonly executionResources?: ExecutionResources;
   /** Called only before claiming a new ordinary Run, never during steer. */
-  prepareNextRun?(signal: AbortSignal): Promise<boolean>;
+  prepareNextRun?(
+    signal: AbortSignal,
+    options?: { readonly onLoadingLocalModel?: () => void },
+  ): Promise<boolean>;
   setActiveRunContext(context: ToolRunContext | null): void;
   deactivate(): Promise<void>;
 }
 
 /** What a caller names when it runs backend preflight ahead of activation. */
-interface ContextRuntimePreflightRequest<TRuntimeSettings> {
+export interface ContextRuntimePreflightRequest<TRuntimeSettings> {
   readonly ref: ExecutionContextRef;
   readonly runtime: TRuntimeSettings;
   readonly signal: AbortSignal;
   readonly activationId?: string;
+  /** Wake a standby library-managed Pi model while preflight resolves posture. */
+  readonly wakeLocalModel?: boolean;
+  /** Called if preflight blocks on loading an unloaded local Pi model. */
+  readonly onLoadingLocalModel?: () => void;
 }
 
 export interface ContextRuntimeActivator<TRuntimeSettings> {
@@ -326,6 +348,10 @@ async function preflightContextRuntime<TRuntimeSettings>(
     ref: request.ref,
     runtime: request.runtime,
     signal: request.signal,
+    ...(request.wakeLocalModel ? { wakeLocalModel: true } : {}),
+    ...(request.onLoadingLocalModel
+      ? { onLoadingLocalModel: request.onLoadingLocalModel }
+      : {}),
   });
   logger.log("info", "context_activation.preflight_finished", {
     durationMs: Math.round(performance.now() - startedAt),
@@ -401,6 +427,10 @@ async function activateContextRuntime<TRuntimeSettings>(
       ref: request.ref,
       runtime: request.runtime,
       signal,
+      ...(request.wakeLocalModel ? { wakeLocalModel: true } : {}),
+      ...(request.onLoadingLocalModel
+        ? { onLoadingLocalModel: request.onLoadingLocalModel }
+        : {}),
     });
     const instructionTier: InstructionTier =
       preflight?.instructionTier ?? "full";
@@ -518,6 +548,7 @@ async function activateContextRuntime<TRuntimeSettings>(
       ordinaryMeta,
       activationView,
       backend: backendActivation,
+      instructionTier,
       activationFeatures: acquired.activationFeatures,
       featureChecks: featurePreparation.checks,
       viewSession: acquired.viewSession!,
@@ -807,6 +838,7 @@ interface ActiveContextRuntimeScope<TRuntimeSettings> {
   readonly ordinaryMeta: boolean;
   readonly activationView: ActivationFeatureView;
   readonly backend: ContextRuntimeBackendActivation;
+  readonly instructionTier: InstructionTier;
   readonly activationFeatures: ComposedActivationFeatures | null;
   readonly featureChecks: readonly ((
     signal: AbortSignal,
@@ -876,6 +908,10 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     logger,
     (input, runSignal) => runFeatures.prepareRunInput(input, runSignal),
   );
+  const checksExecutionResources = Boolean(
+    agentResourcesResolver && ordinaryMeta && executionResources,
+  );
+  const checksInstructionTier = backend.resolveInstructionTier !== undefined;
   return Object.freeze({
     ref: request.ref,
     provider,
@@ -883,9 +919,31 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     runtimeSession: scope.runtimeSession,
     sessionSpec: backend.sessionSpec,
     ...(executionResources ? { executionResources } : {}),
-    ...(agentResourcesResolver && ordinaryMeta && executionResources
+    ...(checksExecutionResources || checksInstructionTier
       ? {
-          async prepareNextRun(nextSignal: AbortSignal): Promise<boolean> {
+          async prepareNextRun(
+            nextSignal: AbortSignal,
+            nextOptions?: { readonly onLoadingLocalModel?: () => void },
+          ): Promise<boolean> {
+            if (backend.resolveInstructionTier) {
+              const nextTier = await backend.resolveInstructionTier(
+                nextSignal,
+                nextOptions,
+              );
+              if (
+                nextTier !== undefined &&
+                nextTier !== scope.instructionTier
+              ) {
+                return false;
+              }
+            }
+            if (
+              !agentResourcesResolver ||
+              !ordinaryMeta ||
+              !executionResources
+            ) {
+              return true;
+            }
             const current = await agentResourcesResolver.resolve({
               agentId: request.ref.agentId,
               signal: nextSignal,
@@ -1267,10 +1325,19 @@ const contextActivationFailureCode = (stage: ContextActivationStage): string =>
 class SteerAdmissionDeferredError extends Error {
   readonly effect = "definitely_not_applied";
 
-  constructor(cause: LocalRuntimeAdmissionUnavailableError) {
-    super("Local Runtime admission diagnostic is unavailable during steer", {
-      cause,
-    });
+  constructor(
+    cause:
+      | LocalRuntimeAdmissionUnavailableError
+      | LocalRuntimeAuthenticationRequiredError,
+  ) {
+    super(
+      cause instanceof LocalRuntimeAuthenticationRequiredError
+        ? "Local Runtime authentication is required during steer"
+        : "Local Runtime admission diagnostic is unavailable during steer",
+      {
+        cause,
+      },
+    );
     this.name = "SteerAdmissionDeferredError";
   }
 }
@@ -1400,6 +1467,9 @@ class SynchronizedContextProvider implements AgentProvider {
       ) {
         throw new ProviderRunAdmissionUnavailableError({ cause: error });
       }
+      if (localComputerRunFailure(error) && !this.#healthSignal.aborted) {
+        throw error;
+      }
       throw new ProviderRunStartError(
         "definitely_not_started",
         error instanceof Error ? error.message : String(error),
@@ -1469,12 +1539,14 @@ class SynchronizedContextProvider implements AgentProvider {
           options.signal?.throwIfAborted();
           this.#healthSignal.throwIfAborted();
         } catch (error) {
-          // The daemon's new-Run diagnostic can fail while this Turn remains
-          // healthy. The input has not reached the Provider yet: defer it,
-          // without cancelling the active Run. Real fences and other
-          // synchronization errors still interrupt as before.
+          // The daemon's new-Run diagnostics (runtime unavailable or
+          // authentication_required) can fail while this Turn remains healthy.
+          // The input has not reached the Provider yet: defer it, without
+          // cancelling the active Run. Real fences and other synchronization
+          // errors still interrupt as before.
           if (
-            error instanceof LocalRuntimeAdmissionUnavailableError &&
+            (error instanceof LocalRuntimeAdmissionUnavailableError ||
+              error instanceof LocalRuntimeAuthenticationRequiredError) &&
             runGuard &&
             !this.#healthSignal.aborted &&
             !options.signal?.aborted

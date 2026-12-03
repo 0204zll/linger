@@ -2855,9 +2855,15 @@ export class ExecutorRegistry<
     }
 
     await Promise.all(stops);
-    for (const context of this.#contexts.values()) {
+    for (const context of stoppingContexts) {
       context.stopForwardingTurnTerminals();
     }
+    await Promise.allSettled(
+      [...stoppingContexts].map((context) =>
+        invokeClose(() => context.features.flush()),
+      ),
+    );
+    await Promise.allSettled([...this.#operations]);
 
     const storesClosed = await Promise.allSettled([
       this.#contextStore.close(),

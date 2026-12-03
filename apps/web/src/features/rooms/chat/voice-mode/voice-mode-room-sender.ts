@@ -37,6 +37,7 @@ export interface VoiceTurnPrefix {
 export async function sendVoiceTurnToRoom({
   composition,
   eventId,
+  onCommitted,
   prefix,
   queryClient,
   target,
@@ -45,6 +46,7 @@ export async function sendVoiceTurnToRoom({
 }: {
   composition: RoomMessageSender;
   eventId: string;
+  onCommitted?: (messageId: string) => void;
   prefix: VoiceTurnPrefix;
   queryClient: QueryClient | undefined;
   target: VoiceModeSessionTarget;
@@ -101,6 +103,7 @@ export async function sendVoiceTurnToRoom({
       queryKey: tenantRoomActivityQueryKey(target.tenantId),
     });
   }
+  onCommitted?.(message.id);
   // Selected material belongs to the one message it was sent with.
   if (materials.length) {
     const sent = new Set(materials.map((item) => item.id));

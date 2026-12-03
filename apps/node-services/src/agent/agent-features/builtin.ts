@@ -96,7 +96,10 @@ export interface BuiltinFeatureServices {
    * composition root supplies it only when Agent Memory maintenance runs,
    * so compacted detail is still absorbed into memory.
    */
-  readonly contextRestart?: Pick<ContextRestartFeatureDeps, "periodMs">;
+  readonly contextRestart?: Pick<
+    ContextRestartFeatureDeps,
+    "periodMs" | "persistState" | "readSessionRevision"
+  >;
   /** Reads the represented Human's memory.md; absent disables user-memory. */
   readonly resolveUserMemory?: UserMemoryResolver;
   /**
@@ -208,6 +211,8 @@ const MODULE_ASSEMBLY: Record<AgentFeatureModuleName, BuiltinModuleAssembly> = {
         ? createContextRestartFeature({
             ...services.contextRestart,
             timers: host.timers,
+            trackBackground: host.trackBackground,
+            logger: services.logger,
           })
         : undefined,
   },

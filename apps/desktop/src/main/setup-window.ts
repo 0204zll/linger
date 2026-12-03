@@ -42,6 +42,7 @@ import {
   type SetupState,
 } from "../shared/setup.js";
 import { appWindow } from "./app-window.js";
+import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
 import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
@@ -75,6 +76,10 @@ export interface SetupWindowOptions {
   // macOS only.
   readonly permissions?: MacPermissions;
   readonly driverUpdater?: DriverUpdaterHost;
+  readonly piPrewarmer?: BundledPiPrewarmHost;
+  // Called when the user closes the first-run setup window before installing
+  // or opening the main app window, so the app quits instead of idling hidden.
+  readonly onClosedWithoutApp?: () => void;
 }
 
 const SETUP_URL = "app://setup/";
@@ -103,6 +108,7 @@ export class SetupWindowModule implements Module {
   #ctx: ModuleContext | undefined;
   #window: BrowserWindow | undefined;
   #windowShown = false;
+  #stopping = false;
   #signedIn = false;
   // The runtime's sign-in was waiting on the browser.
   #runtimeSigningIn = false;
@@ -121,6 +127,7 @@ export class SetupWindowModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
+    this.#stopping = false;
     const local = ctx.get<LocalServerModule>("LocalServer");
     this.#account = new SetupAccount({
       read: () => local.account(),
@@ -196,6 +203,7 @@ export class SetupWindowModule implements Module {
   }
 
   async stop(): Promise<void> {
+    this.#stopping = true;
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#window?.destroy();
     this.#window = undefined;
@@ -217,8 +225,12 @@ export class SetupWindowModule implements Module {
 
   show(): void {
     if (this.#window && !this.#window.isDestroyed()) {
-      this.#window.show();
-      this.#window.focus();
+      if (process.env.LINGER_NO_FOCUS === "1") {
+        this.#window.showInactive();
+      } else {
+        this.#window.show();
+        this.#window.focus();
+      }
       return;
     }
     const window = new BrowserWindow({
@@ -256,7 +268,13 @@ export class SetupWindowModule implements Module {
       this.#windowShown = true;
       this.#push();
     });
-    window.once("ready-to-show", () => window.show());
+    window.once("ready-to-show", () => {
+      if (process.env.LINGER_NO_FOCUS === "1") {
+        window.showInactive();
+      } else {
+        window.show();
+      }
+    });
     // Back from System Settings, a driver updater, or freeing disk space:
     // show what changed there.
     window.on("focus", () => {
@@ -270,18 +288,57 @@ export class SetupWindowModule implements Module {
         this.#windowShown = false;
       }
       this.#account?.hide();
-      // Idle background pre-staging and Bifrost pre-fetch stop when setup
-      // closes before Install is started.
+      // Idle background pre-staging stops when setup closes before Install is
+      // started.
       this.#ctx?.get<LocalServerModule>("LocalServer").cancelPrestage();
       // A report waiting on this page's consent would block other sends.
       const sender = this.#ctx?.get<DiagnosticsModule>("Diagnostics").sender;
       if (sender?.state().phase === "confirm") void sender.cancel();
+      if (this.#shouldQuitOnClose()) {
+        this.#options.onClosedWithoutApp?.();
+      }
     });
     this.#window = window;
     void window.loadURL(SETUP_URL).catch(() => undefined);
     // Whether this computer can serve a local model, found out while the
     // page is read; the option appears once it can.
     this.#ctx?.get<LocalServerModule>("LocalServer").inspect();
+  }
+
+  #shouldQuitOnClose(): boolean {
+    if (this.#stopping) return false;
+    const ctx = this.#ctx;
+    if (!ctx) return false;
+    if (ctx.config.get().computerId) return false;
+    const localStatus = ctx.get<LocalServerModule>("LocalServer").status();
+    if (
+      localStatus.phase === "preparing" ||
+      localStatus.phase === "installing" ||
+      localStatus.phase === "ready"
+    ) {
+      return false;
+    }
+    if (
+      localStatus.runtimes?.some(
+        (runtime) =>
+          runtime.state === "installing" || runtime.state === "signing_in",
+      )
+    ) {
+      return false;
+    }
+    const driverPhase = this.#options.driverUpdater?.installState().phase;
+    if (
+      driverPhase === "downloading" ||
+      driverPhase === "verifying" ||
+      driverPhase === "installing"
+    ) {
+      return false;
+    }
+    const mainWindow = ctx.get<WindowManagerModule>("WindowManager").window?.();
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      return false;
+    }
+    return true;
   }
 
   get #t() {
@@ -351,10 +408,16 @@ export class SetupWindowModule implements Module {
         void local.beginSetup(request).catch(() => undefined);
         return;
       }
+      case "local.pi.prewarm":
+        this.#options.piPrewarmer?.prewarm(`setup:${command.source}`);
+        return;
       case "local.runtimes.check":
         await ctx.get<LocalServerModule>("LocalServer").setupRuntimes().check();
         return;
       case "local.runtime.install":
+        if (command.runtime === "pi") {
+          this.#options.piPrewarmer?.prewarm("setup:pi");
+        }
         // Followed through state, like an installation.
         void ctx
           .get<LocalServerModule>("LocalServer")
@@ -399,15 +462,18 @@ export class SetupWindowModule implements Module {
         await ctx.get<LocalServerModule>("LocalServer").leaveLocalModel();
         return;
       case "local.model.check":
+        this.#options.piPrewarmer?.prewarm("setup:local");
         // The answer arrives through state as modelCheck.
         await ctx
           .get<LocalServerModule>("LocalServer")
           .checkModel(command.model);
         return;
       case "local.byok.check":
+        this.#options.piPrewarmer?.prewarm("setup:byok");
         await ctx.get<LocalServerModule>("LocalServer").checkByok(command.byok);
         return;
       case "local.byok.models":
+        this.#options.piPrewarmer?.prewarm("setup:byok");
         await ctx
           .get<LocalServerModule>("LocalServer")
           .listByokModels(command.byok);
@@ -452,6 +518,9 @@ export class SetupWindowModule implements Module {
         await ctx.get<LocalServerModule>("LocalServer").cancelSignIn();
         return;
       case "local.signin.switch":
+        if (command.runtime === "pi") {
+          this.#options.piPrewarmer?.prewarm("setup:pi");
+        }
         ctx
           .get<LocalServerModule>("LocalServer")
           .switchRuntime(command.runtime);
@@ -730,6 +799,7 @@ const localServerState = (
     legacyBackup,
     refusal,
     failure,
+    gpuMemory,
     runtimes,
     backgroundModel,
     source,
@@ -766,6 +836,7 @@ const localServerState = (
     ...(legacyBackup ? { legacyBackup: shown(legacyBackup) } : {}),
     ...(refusal ? { refusal } : {}),
     ...(failure ? { failure } : {}),
+    ...(gpuMemory ? { gpuMemory } : {}),
     ...(account ? { account } : {}),
     ...(runtimes ? { runtimes } : {}),
     ...(backgroundModel ? { backgroundModel } : {}),

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
@@ -1469,5 +1470,224 @@ func TestUIAppStaleCachedPIDRediscoversWithoutPermissionPrompt(t *testing.T) {
 	// A live process (pid 903) whose app identity is unknown must still fail closed (return nil -> TeamHub review).
 	if target := op.resolveAppTarget(t.Context(), "get_window_state", json.RawMessage(`{"pid":903,"window_id":99}`)); target != nil {
 		t.Fatalf("live unidentifiable PID must return nil for TeamHub review, got %+v", target)
+	}
+}
+
+func TestUnifiedUIOutputBudgetAndCompactHelp(t *testing.T) {
+	hugeLines := "### Page\n- Page URL: https://news.ycombinator.com/item?id=1\n- Page Title: Huge\n### Snapshot\n```yaml\n" +
+		strings.Repeat("- paragraph: comment body line for testing output budget\n", 600) + "```"
+	f := newUIRuntimeFixture(t, false, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "browser_snapshot" {
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": hugeLines}}})
+		}
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// Inside QuickJS guest, v.text keeps the full snapshot (>30 KB).
+	lenRes := f.execute(t, `const p = await ui.page(); return p.text.length;`)
+	if strings.Contains(string(lenRes), `"isError":true`) || !strings.Contains(string(lenRes), fmt.Sprintf(`"value":%d`, len(hugeLines))) {
+		t.Fatalf("guest v.text was unexpectedly truncated: %s", lenRes)
+	}
+
+	// Returned observation to the model is capped at maxReturnedTextBytes in both content and structuredContent.
+	obsRes := f.execute(t, `return await ui.page();`)
+	if strings.Contains(string(obsRes), `"isError":true`) {
+		t.Fatalf("returning huge page failed: %s", obsRes)
+	}
+	if !strings.Contains(string(obsRes), "...(truncated ") || len(obsRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("huge returned observation was not capped (total len=%d): %.260s", len(obsRes), obsRes)
+	}
+
+	// Returning a huge plain string directly is also capped at maxReturnedTextBytes.
+	strRes := f.execute(t, `const p = await ui.page(); return p.text;`)
+	if strings.Contains(string(strRes), `"isError":true`) || !strings.Contains(string(strRes), "...(truncated ") || len(strRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("huge returned string was not capped (total len=%d): %.260s", len(strRes), strRes)
+	}
+
+	// capReturnedText preserves UTF-8 validity across multi-byte rune boundaries.
+	multiByte := strings.Repeat("\U0001f680", 30)
+	cappedMB := capReturnedText(multiByte, 25)
+	if cappedMB == multiByte || !utf8.ValidString(cappedMB) || !strings.Contains(cappedMB, "...(truncated ") {
+		t.Fatalf("capReturnedText broke multi-byte UTF-8 boundary: valid=%v got=%q", utf8.ValidString(cappedMB), cappedMB)
+	}
+
+	// Failed script after reading a huge page must cap last_results instead of leaking 40K+ tokens.
+	errRes := f.execute(t, `const p = await ui.page(); throw new Error("boom");`)
+	if !strings.Contains(string(errRes), `"isError":true`) || !strings.Contains(string(errRes), "...(truncated ") || len(errRes) > maxLastResultTextBytes*6 {
+		t.Fatalf("failed script leaked uncapped last_results (len=%d): %.260s", len(errRes), errRes)
+	}
+
+	// compactHelpMethods trims nested schema prose while preserving method name,
+	// parameter keys named title/description/additionalProperties, schema-valued
+	// additionalProperties, $defs, and literal default/example objects.
+	longDesc := "First concise sentence. Second verbose paragraph explaining internal details.\nAnother paragraph with lots of extra prose that wastes local-model context."
+	rawSchema := json.RawMessage(`{"type":"object","title":"RootTitle","additionalProperties":false,"required":["pid","title","description"],"properties":{"pid":{"type":"integer","description":"Process ID of target app. Extra verbose explanation about WindowServer internals."},"title":{"type":"string","description":"Window title filter."},"description":{"type":"string","default":{"title":"keep","description":"keep"}},"additionalProperties":{"type":"object","additionalProperties":{"type":"string","description":"Drop nested schema prose."}},"actions":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string","description":"Nested verbose prose."}}}}},"$defs":{"title":{"type":"string","description":"Drop def prose."}}}`)
+	compacted := compactHelpMethods("browser", []tool{{Name: "browser_click", Description: longDesc, InputSchema: rawSchema}})
+	if len(compacted) != 1 || compacted[0].Name != "click" || compacted[0].Description != "First concise sentence." {
+		t.Fatalf("unexpected compacted tool: %+v", compacted)
+	}
+	gotSchema := string(compacted[0].InputSchema)
+	for _, mustKeep := range []string{
+		`"required":["pid","title","description"]`,
+		`"title":{"type":"string"}`,
+		`"description":{"default":{"description":"keep","title":"keep"},"type":"string"}`,
+		`"additionalProperties":{"additionalProperties":{"type":"string"},"type":"object"}`,
+		`"$defs":{"title":{"type":"string"}}`,
+	} {
+		if !strings.Contains(gotSchema, mustKeep) {
+			t.Fatalf("schema lost required field %s: %s", mustKeep, gotSchema)
+		}
+	}
+	for _, mustDrop := range []string{"RootTitle", "WindowServer internals", "Nested verbose prose", "Drop nested schema prose", "Drop def prose", `"additionalProperties":false`} {
+		if strings.Contains(gotSchema, mustDrop) {
+			t.Fatalf("schema failed to drop %s: %s", mustDrop, gotSchema)
+		}
+	}
+}
+
+func TestIsPureUIHelpScriptAndCatalogMissLoopGuard(t *testing.T) {
+	for _, accepted := range []string{
+		`return await ui.help('guide');`,
+		`return ui.help("computer")`,
+		`await ui.help('computer');`,
+		`await ui.help('computer'); return;`,
+		`const h = await ui.help('computer'); return h;`,
+		`let h = await ui.help();`,
+	} {
+		if !isPureUIHelpScript(accepted) {
+			t.Errorf("isPureUIHelpScript(%q) = false, want true", accepted)
+		}
+	}
+	for _, rejected := range []string{
+		`ui.help('computer');`,
+		`ui.help('computer'); return;`,
+		`const h = ui.help('computer');`,
+		`const h = await ui.help('computer'); return other;`,
+		`const h = await ui.help('computer'); console.log(h);`,
+	} {
+		if isPureUIHelpScript(rejected) {
+			t.Errorf("isPureUIHelpScript(%q) = true, want false", rejected)
+		}
+	}
+
+	// A caught catalog miss (unavailable method probe) must NOT latch u.driverFailed
+	// and disable UI_LOOP_GUARD / JS fix hint on a subsequent deterministic JS throw.
+	f := newUIRuntimeDriverFixture(t, false, "computer", []string{"list_windows", "get_window_state"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+	script := `try { await ui.computer.bring_to_front({pid: 1, window_id: 2}); } catch {} throw new Error("deterministic js bug");`
+	res1 := f.execute(t, script)
+	if !strings.Contains(string(res1), `"hint":"The script threw a JS error`) {
+		t.Fatalf("expected JS fix hint when only error was caught catalog miss + JS throw, got %s", res1)
+	}
+	res2 := f.execute(t, script)
+	if !strings.Contains(string(res2), `"loop_warning"`) {
+		t.Fatalf("expected UI_LOOP_GUARD warning on repeated JS throw after caught catalog miss, got %s", res2)
+	}
+	res3 := f.execute(t, script)
+	if !strings.Contains(string(res3), "UI_LOOP_GUARD") {
+		t.Fatalf("expected UI_LOOP_GUARD block on 3rd identical JS throw after caught catalog miss, got %s", res3)
+	}
+}
+
+func TestUIRuntimeDispatchNormalizationHelpPatternAndMethodHints(t *testing.T) {
+	// 1. isPureUIHelpScript accepts assigned-and-returned ui.help() and await ui.help(); return;
+	//    while rejecting mismatched identifiers and multi-action/extra-statement scripts.
+	for _, valid := range []string{
+		`await ui.help('computer')`,
+		`return await ui.help("guide");`,
+		`await ui.help('computer'); return;`,
+		`const h = await ui.help('computer'); return h;`,
+		"let help = await ui.help(\"browser\");\nreturn help;",
+		`var out = await ui.help(); return out`,
+	} {
+		if !isPureUIHelpScript(valid) {
+			t.Fatalf("expected isPureUIHelpScript(%q) == true", valid)
+		}
+	}
+	for _, invalid := range []string{
+		`const h = await ui.help('computer'); return other;`,
+		`await ui.help('guide'); ui.emit("plain text"); return "still no action";`,
+		`return await ui.help('computer'); return;`,
+		"// ui.help('computer')\nreturn 1;",
+	} {
+		if isPureUIHelpScript(invalid) {
+			t.Fatalf("expected isPureUIHelpScript(%q) == false", invalid)
+		}
+	}
+
+	// 2. computer.press_key({pid, keys}) redirects to hotkey (and is reviewed under mcp__computer__hotkey!),
+	//    list_windows({app_name}) normalizes to {app}, computer.observe returns targeted hint,
+	//    and assigned pure ui.help bypasses the zero-action loop guard.
+	var lastMethod string
+	var lastArgs string
+	f := newUIRuntimeDriverFixture(t, false, "computer", []string{"list_windows", "get_window_state", "press_key", "hotkey"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		lastMethod = name
+		lastArgs = string(args)
+		return uiTextResult(map[string]any{"method": name}), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	resHotkey := f.execute(t, `return await ui.computer.press_key({pid: 42, keys: ["cmd", "a"]});`)
+	if strings.Contains(string(resHotkey), `"isError":true`) || lastMethod != "hotkey" || !strings.Contains(lastArgs, `"keys":["cmd","a"]`) {
+		t.Fatalf("press_key({pid, keys}) did not normalize to hotkey: method=%q args=%s res=%s", lastMethod, lastArgs, resHotkey)
+	}
+
+	resList := f.execute(t, `return await ui.computer.list_windows({app_name: "TextEdit"});`)
+	if strings.Contains(string(resList), `"isError":true`) || lastMethod != "list_windows" || !strings.Contains(lastArgs, `"app":"TextEdit"`) || strings.Contains(lastArgs, `"app_name"`) {
+		t.Fatalf("list_windows({app_name}) did not normalize to app: method=%q args=%s res=%s", lastMethod, lastArgs, resList)
+	}
+
+	resObserve := f.execute(t, `return await ui.computer.observe({screenshot: true});`)
+	if !strings.Contains(string(resObserve), `"isError":true`) || !strings.Contains(string(resObserve), "computer.observe") || !strings.Contains(string(resObserve), "app.observe({screenshot: true})") || !strings.Contains(string(resObserve), "get_window_state") {
+		t.Fatalf("computer.observe missing targeted recovery hint: %s", resObserve)
+	}
+
+	// Non-object args passed to a nonexistent method still return the targeted method hint.
+	resObserveScalar := f.execute(t, `return await ui.computer.observe(42);`)
+	if !strings.Contains(string(resObserveScalar), `"isError":true`) || !strings.Contains(string(resObserveScalar), "computer.observe") {
+		t.Fatalf("computer.observe(42) should return targeted method hint, got: %s", resObserveScalar)
+	}
+
+	// Verify permission review sees the normalized mcp__computer__hotkey tool name.
+	var reviewedDispatched atomic.Int32
+	fRev := newUIRuntimeDriverFixture(t, true, "computer", []string{"press_key", "hotkey"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		reviewedDispatched.Add(1)
+		return uiTextResult("ok"), nil
+	})
+	requester := &denyUIRequester{}
+	clearRev, err := fRev.set.RegisterToolReviewer(&permission.Reviewer{Requester: requester, LocalAllowed: fRev.set.LocalAllowed, LocalEvidence: fRev.set.LocalEvidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearRev()
+	denied := fRev.execute(t, `await ui.computer.press_key({pid: 42, keys: ["cmd", "a"]});`)
+	if !strings.Contains(string(denied), "fixture denied") || reviewedDispatched.Load() != 0 || requester.tool != "mcp__computer__hotkey" {
+		t.Fatalf("normalized press_key -> hotkey permission review mismatch: tool=%q dispatched=%d res=%s", requester.tool, reviewedDispatched.Load(), denied)
+	}
+
+	// Verify `const h = await ui.help('computer'); return h;` stays allowed after zero-action loop guard triggers.
+	_ = f.execute(t, `console.log("noop1");`)
+	_ = f.execute(t, `console.log("noop2");`)
+	_ = f.execute(t, `console.log("noop3");`)
+	_ = f.execute(t, `console.log("noop4");`)
+	_ = f.execute(t, `console.log("noop5");`)
+	helpRes := f.execute(t, `const h = await ui.help('computer'); return h;`)
+	if strings.Contains(string(helpRes), `"isError":true`) || !strings.Contains(string(helpRes), `"namespace":"computer"`) {
+		t.Fatalf("assigned pure ui.help script was unexpectedly blocked by loop guard: %s", helpRes)
 	}
 }

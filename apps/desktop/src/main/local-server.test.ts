@@ -71,6 +71,7 @@ import {
   signInFailure,
   signInWithLocalIdentity,
   signInWithPassword,
+  unpackArchive,
   type LocalServerIdentity,
   type LocalServerOptions,
 } from "./local-server.js";
@@ -152,11 +153,26 @@ if (args.includes("--user-keys")) {
   process.stdout.write(JSON.stringify({ saved: names }) + "\n");
   process.exit(0);
 }
-if (args.includes("--stop-local-models")) {
-  // The quit's stop of the local models; its output goes to a log file.
-  fs.writeFileSync(path.join(home, "stop-local-models.json"), JSON.stringify({ args, runAsNode: process.env.ELECTRON_RUN_AS_NODE }));
-  process.stdout.write(JSON.stringify({ failed: [] }) + "\n");
-  process.exit(0);
+if (args.includes("--stop")) {
+  // Explicit quit stops every local background service and local model via
+  // --stop --instance desktop; its output goes to installer/quit-stop.log.
+  if (fs.existsSync(path.join(home, "resume-trap-sigterm"))) {
+    fs.appendFileSync(path.join(home, "quit-order.log"), "stop-started\n");
+  }
+  const slowMs = fs.existsSync(path.join(home, "stop-slow"))
+    ? Number(fs.readFileSync(path.join(home, "stop-slow"), "utf8").trim()) || 500
+    : 0;
+  const finishStop = () => {
+    fs.writeFileSync(
+      path.join(home, "stop-services.json"),
+      JSON.stringify({ args, runAsNode: process.env.ELECTRON_RUN_AS_NODE }),
+    );
+    process.stdout.write(JSON.stringify({ failed: [] }) + "\n");
+    process.exit(0);
+  };
+  if (slowMs > 0) setTimeout(finishStop, slowMs);
+  else finishStop();
+  return;
 }
 if (args.includes("--migrate")) {
   // Converts every legacy instance record, except a "desktop" that
@@ -188,6 +204,7 @@ if (args.includes("--check-byok")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   process.stdout.write(JSON.stringify({ ok: true, protocol: "openai-responses", url: "https://byok.example/v1/responses", modelId: "m" }) + "\n");
@@ -243,6 +260,7 @@ if (args.includes("--prefetch-bifrost")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   const hardware = { totalMemoryBytes: 64 * 1024 ** 3, diskFreeBytes: 200 * 1024 ** 3, gpus: [{ name: "RTX 4090" }] };
@@ -316,6 +334,20 @@ if (args.includes("--prefetch-bifrost")) {
 fs.mkdirSync(path.join(home, "installer"), { recursive: true });
 fs.writeFileSync(path.join(home, "installer", "args.json"), JSON.stringify(args));
 if (args.includes("--resume")) {
+  if (fs.existsSync(path.join(home, "resume-trap-sigterm"))) {
+    const delayMs =
+      Number(fs.readFileSync(path.join(home, "resume-trap-sigterm"), "utf8").trim()) ||
+      200;
+    process.on("SIGTERM", () => {
+      setTimeout(() => {
+        fs.appendFileSync(path.join(home, "quit-order.log"), "resume-exited\n");
+        process.exit(143);
+      }, delayMs);
+    });
+    fs.writeFileSync(path.join(home, "resume-started"), String(process.pid));
+    setInterval(() => {}, 1000);
+    return;
+  }
   fs.writeFileSync(
     path.join(home, "installer", "resume-env.json"),
     JSON.stringify({
@@ -324,6 +356,7 @@ if (args.includes("--resume")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   const code = fs.existsSync(path.join(home, "resume-fails")) ? 1 : 0;
@@ -1450,6 +1483,40 @@ describe("LocalServerModule", () => {
     expect(during).toEqual(["running"]);
     expect(readdirSync(sources)).toEqual([current]);
     await f.host.stop("quit");
+  });
+
+  it("keeps edits in a retired source folder until its marker is removed", async () => {
+    const archive = sourceArchive(tempDirectory());
+    const f = fixture({
+      sourceArchive: {
+        url: "https://cdn.example/linger.tar.gz",
+        sha256: archive.sha256,
+      },
+      fetch: async () => new Response(archive.bytes),
+    });
+    const sources = path.join(f.home, "desktop", "source");
+    const marked = path.join(sources, "marked");
+    const unmarked = path.join(sources, "unmarked");
+    mkdirSync(marked, { recursive: true });
+    mkdirSync(unmarked);
+    const marker = path.join(marked, ".linger-keep");
+    const edit = path.join(marked, "local-edit.txt");
+    writeFileSync(marker, "");
+    writeFileSync(edit, "local changes");
+
+    await f.host.start();
+    try {
+      await f.module.begin();
+      expect(f.module.status().phase).toBe("ready");
+      expect(existsSync(unmarked)).toBe(false);
+      expect(readFileSync(edit, "utf8")).toBe("local changes");
+      rmSync(marker);
+      await f.module.begin();
+      expect(f.module.status().phase).toBe("ready");
+      expect(existsSync(marked)).toBe(false);
+    } finally {
+      await f.host.stop("quit");
+    }
   });
 
   it("opens the app once the Another Me and the starter agents are there", async () => {
@@ -2748,6 +2815,69 @@ describe("LocalServerModule", () => {
     expect(seenServer.XAI_API_KEY).not.toBe("shell-xai-secret");
     expect(seenServer.NODE_OPTIONS).not.toBe("--max-old-space-size=9999");
     expect(seenServer.PGHOST).not.toBe("shell-pg.invalid");
+
+    // 2. --check-byok resolves OS system proxy against input.baseUrl.
+    const resolvedProxyUrls: string[] = [];
+    const proxyFixture = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        daemonExecutable: daemonPath,
+        resolveProxy: async (url) => {
+          resolvedProxyUrls.push(url);
+          return url.startsWith("http://127.0.0.1")
+            ? "DIRECT"
+            : "PROXY 127.0.0.1:7890";
+        },
+      }),
+      {},
+      checkout,
+      installerApi(),
+    );
+    await proxyFixture.host.start();
+    vi.stubEnv("HTTPS_PROXY", "");
+    vi.stubEnv("https_proxy", "");
+    try {
+      await proxyFixture.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        apiKey: "test-key",
+        modelId: "m",
+        protocol: "openai-chat",
+      });
+      const remoteByokEnv = JSON.parse(
+        readFileSync(
+          path.join(proxyFixture.home, "installer", "byok-env.json"),
+          "utf8",
+        ),
+      ) as Record<string, string | undefined>;
+      expect(remoteByokEnv.LINGER_SYSTEM_HTTPS_PROXY).toBe(
+        "http://127.0.0.1:7890",
+      );
+
+      await proxyFixture.module.checkByok({
+        runtime: "pi",
+        baseUrl: "http://127.0.0.1:11434",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "m",
+        protocol: "openai-chat",
+      });
+      const localByokEnv = JSON.parse(
+        readFileSync(
+          path.join(proxyFixture.home, "installer", "byok-env.json"),
+          "utf8",
+        ),
+      ) as Record<string, string | undefined>;
+      expect(localByokEnv.LINGER_SYSTEM_HTTPS_PROXY).toBeUndefined();
+      expect(resolvedProxyUrls).toEqual([
+        "https://byok.example/",
+        "http://127.0.0.1:11434/",
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(seenServer.ANTHROPIC_BASE_URL).not.toBe(
       "https://shell-profile.example",
     );
@@ -2791,6 +2921,38 @@ describe("LocalServerModule", () => {
     await resumeFixture.host.stop("quit");
   });
 
+  it("re-resolves dynamic V2 daemonExecutable on every setup inspection", async () => {
+    let activeDaemon = "/app/resources/computer/linger-computer-daemon";
+    const f = fixture({
+      checkout: "/src",
+      daemonExecutable: async () => activeDaemon,
+    });
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        eligible: true,
+      }),
+    );
+    const first = JSON.parse(
+      readFileSync(path.join(f.home, "runtime", "inspect-env.json"), "utf8"),
+    ) as { LINGER_COMPUTER_DAEMON?: string };
+    expect(first.LINGER_COMPUTER_DAEMON).toBe(
+      "/app/resources/computer/linger-computer-daemon",
+    );
+
+    // Simulate a V2 backend hot-reload promoting a newer daemon binary.
+    activeDaemon =
+      "/home/user/.linger/store/backend/backend-abc123/computer-daemon/linger-computer-daemon";
+    f.module.recheck();
+    await waitForInstaller(() => {
+      const updated = JSON.parse(
+        readFileSync(path.join(f.home, "runtime", "inspect-env.json"), "utf8"),
+      ) as { LINGER_COMPUTER_DAEMON?: string };
+      expect(updated.LINGER_COMPUTER_DAEMON).toBe(activeDaemon);
+    });
+  });
   it("forwards validated CUDA driver versions without leaking tool prose", async () => {
     const info = vi.spyOn(silentLog, "info");
     const f = fixture({ checkout: "/src" }, {}, (home) => {
@@ -3118,6 +3280,106 @@ describe("LocalServerModule", () => {
     );
   });
 
+  it("blames GPU memory for the localmodels STACK_VRAM_INSUFFICIENT cause and never folder permissions", () => {
+    const message =
+      "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model. Close programs that use the GPU and try again. Existing resources were preserved.";
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        message,
+      }),
+    ).toBe(
+      `The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. Details (STACK_VRAM_INSUFFICIENT): ${message}`,
+    );
+    // An unknown cause keeps the generic advice without guessing a reason.
+    const unknown = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_SOMETHING_NEW",
+      message: "Applying the local model plan did not finish.",
+    });
+    expect(unknown).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details (STACK_SOMETHING_NEW): Applying the local model plan did not finish.",
+    );
+    expect(unknown).not.toMatch(/folder permissions|graphics card|GPU/);
+  });
+
+  it("says how much GPU memory was free and needed when the installer gives the counts", () => {
+    const gpuMemory = {
+      freeBytes: 8_268_000_000,
+      requiredBytes: 6_442_450_944,
+    };
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: gpuMemory,
+      }),
+    ).toBe(
+      "The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime. Details: STACK_VRAM_INSUFFICIENT",
+    );
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: gpuMemory,
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime.",
+    );
+    // Counts that are not plain non-negative integers are left out.
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+        errorGpuMemory: { freeBytes: -1, requiredBytes: 6_442_450_944 },
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.",
+    );
+  });
+
+  it("blames GPU memory for a library refusal on a GPU pool, and only with its counts", () => {
+    const message =
+      "Could not reload local model qwen:Q4_K_M: not enough free memory to load the model.";
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "LOAD_NO_ROOM",
+        errorGpuMemory: {
+          freeBytes: 8_268_000_000,
+          requiredBytes: 6_442_450_944,
+        },
+        message,
+      }),
+    ).toBe(
+      `The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime. Details (LOAD_NO_ROOM): ${message}`,
+    );
+    // Without GPU counts (system or unified memory) it keeps the generic advice.
+    const generic = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "LOAD_NO_ROOM",
+      message,
+    });
+    expect(generic).toBe(
+      `The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details (LOAD_NO_ROOM): ${message}`,
+    );
+    expect(generic).not.toMatch(/graphics card|GPU/);
+    // A download left idle for room carries the counts of the load after it.
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "NO_ROOM_TO_LOAD",
+        errorGpuMemory: {
+          freeBytes: 8_268_000_000,
+          requiredBytes: 6_442_450_944,
+        },
+      }),
+    ).toBe(
+      "The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again, or choose another AI runtime. Details: NO_ROOM_TO_LOAD",
+    );
+  });
+
   it("asks to free memory only when no local model fits", async () => {
     const f = fixture(
       withCheckout,
@@ -3328,6 +3590,110 @@ describe("LocalServerModule", () => {
       { localModelsApproval: replannedPlan },
     ]);
     expect(f.module.status().phase).toBe("ready");
+    await f.host.stop("quit");
+  });
+
+  it("replans once when the GPU lacks free memory, then names it for the setup page", async () => {
+    const firstPlan = "a".repeat(64);
+    const secondPlan = "b".repeat(64);
+    const vram = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+      errorGpuMemory: {
+        freeBytes: 8_268_000_000,
+        requiredBytes: 6_442_450_944,
+      },
+      message:
+        "Local model installation or verification did not finish: The graphics card doesn't have enough free memory to start the local model (7.7 GB free, 6.0 GB needed). Close programs that use the GPU and try again. Existing resources were preserved.",
+    } as const;
+    const f = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi(
+        [],
+        [
+          {
+            state: "waiting_user",
+            errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+            localModelsPlan: { planId: firstPlan },
+          },
+          vram,
+          {
+            state: "waiting_user",
+            errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+            localModelsPlan: { planId: secondPlan },
+          },
+          vram,
+        ],
+      ),
+    );
+    await f.host.start();
+    const failure = f.module.begin({ runtime: "local" });
+    await expect(failure).rejects.toMatchObject({
+      code: "local_model_gpu_memory",
+      message: expect.stringContaining(
+        "The graphics card doesn't have enough free memory for this local model (7.7 GB free, 6.0 GB needed).",
+      ),
+    });
+    await expect(failure).rejects.not.toThrow(/folder permissions|interrupted/);
+    // Re-applying the same plan at once finds the GPU just as busy; a new
+    // plan can fit what is free now.
+    expect(f.api.retried).toEqual([
+      { localModelsApproval: firstPlan },
+      { localModelsReplan: true },
+      { localModelsApproval: secondPlan },
+    ]);
+    expect(f.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "local_model_gpu_memory",
+      gpuMemory: { freeBytes: 8_268_000_000, requiredBytes: 6_442_450_944 },
+    });
+    await f.host.stop("quit");
+  });
+
+  it("keeps a library GPU refusal as the failure when the replan offers the plan that just failed", async () => {
+    const planId = "a".repeat(64);
+    const vram = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "LOAD_NO_ROOM",
+      errorGpuMemory: {
+        freeBytes: 8_268_000_000,
+        requiredBytes: 6_442_450_944,
+      },
+      message:
+        "Could not reload local model qwen:Q4_K_M: not enough free memory to load the model.",
+    } as const;
+    const approval = {
+      state: "waiting_user",
+      errorCode: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: { planId },
+      message: "Review the upstream local model plan before installing.",
+    } as const;
+    const f = fixture(
+      withCheckout,
+      {},
+      checkout,
+      installerApi([], [approval, vram, approval]),
+    );
+    await f.host.start();
+    const failure = f.module.begin({ runtime: "local" });
+    await expect(failure).rejects.toMatchObject({
+      code: "local_model_gpu_memory",
+      message: expect.stringContaining("(7.7 GB free, 6.0 GB needed)"),
+    });
+    await expect(failure).rejects.not.toThrow(/Review the upstream/);
+    expect(f.api.retried).toEqual([
+      { localModelsApproval: planId },
+      { localModelsReplan: true },
+    ]);
+    expect(f.module.status()).toMatchObject({
+      phase: "failed",
+      failure: "local_model_gpu_memory",
+      gpuMemory: vram.errorGpuMemory,
+    });
     await f.host.stop("quit");
   });
 
@@ -4081,39 +4447,28 @@ describe("LocalServerModule", () => {
     }
   });
 
-  it("preserves the Windows private-path refusal when home preflight fails", async () => {
-    const winCheckout = (home: string) => {
-      checkout(home);
-      writeFileSync(
-        path.join(path.dirname(home), "installer", "distribution.json"),
-        JSON.stringify({
-          platform: "win32",
-          arch: "x64",
-          nativeSources: [{ target: "win32-x64" }],
-        }),
-      );
-    };
-    const f = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        platform: "win32",
-        arch: "x64",
-        daemonDirectory: "C:\\Users\\me\\AppData\\Roaming\\Linger\\computer",
-        checkPrivateLocation: async () => {
-          throw Object.assign(
-            new Error(
-              "Windows private path validation failed: home is inside a folder other accounts on this computer can rename or replace (ancestor: C:\\Users\\me, sid: S-1-5-21-1-2-3-1007).",
-            ),
-            {
-              code: "WINDOWS_PRIVATE_PATH_UNSAFE",
-              reason: "UNSAFE_PARENT_ACCESS",
-            },
-          );
-        },
-      }),
-      {},
-      winCheckout,
-    );
+  it("preserves the Windows private-path refusal and keeps existing sources when home preflight fails", async () => {
+    const f = fixture({
+      platform: "win32",
+      arch: "x64",
+      sourceArchive: { file: "source/linger.tar.gz", sha256: "a".repeat(64) },
+      daemonDirectory: "C:\\Users\\me\\AppData\\Roaming\\Linger\\computer",
+      checkPrivateLocation: async () => {
+        throw Object.assign(
+          new Error(
+            "Windows private path validation failed: home is inside a folder other accounts on this computer can rename or replace (ancestor: C:\\Users\\me, sid: S-1-5-21-1-2-3-1007).",
+          ),
+          {
+            code: "WINDOWS_PRIVATE_PATH_UNSAFE",
+            reason: "UNSAFE_PARENT_ACCESS",
+          },
+        );
+      },
+    });
+    const oldSource = path.join(f.home, "desktop", "source", "old");
+    mkdirSync(oldSource, { recursive: true });
+    const oldSettings = path.join(oldSource, ".env");
+    writeFileSync(oldSettings, "TZ=UTC\n");
     await f.host.start();
     try {
       await expect(f.module.begin()).rejects.toThrow(
@@ -4127,6 +4482,10 @@ describe("LocalServerModule", () => {
           reason: "UNSAFE_PARENT_ACCESS",
         },
       });
+      expect(readFileSync(oldSettings, "utf8")).toBe("TZ=UTC\n");
+      expect(
+        existsSync(path.join(f.home, "instances", LOCAL_INSTANCE, "user.env")),
+      ).toBe(false);
     } finally {
       await f.host.stop("quit");
     }
@@ -4482,6 +4841,7 @@ describe("LocalServerModule install location", () => {
       checkout: "/src",
       platform: "win32",
       freeBytes: Number.MAX_SAFE_INTEGER,
+      checkPrivateLocation: async () => {},
     });
     await f.host.start();
     try {
@@ -4495,22 +4855,76 @@ describe("LocalServerModule install location", () => {
     }
   });
 
-  it("reports an unsafe Windows folder without selecting it", async () => {
+  it("blocks installation after an unsafe Windows selection until the location is reset", async () => {
+    const checkPrivateLocation = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("This folder has shared access."));
     const f = fixture({
+      checkout: "/src",
       platform: "win32",
-      checkPrivateLocation: async () => {
-        throw new Error("This folder has shared access.");
-      },
+      checkPrivateLocation,
     });
     const picked = path.join(f.root, "shared");
-    await f.module.chooseLocation(picked);
-    expect(f.module.status().location).toEqual({
-      path: f.home,
-      custom: false,
-      error: "This folder has shared access.",
-      rejectedPath: picked,
-    });
+    await f.host.start();
+    try {
+      await f.module.chooseLocation(picked);
+      expect(f.module.status().location).toEqual({
+        path: f.home,
+        custom: false,
+        error: "This folder has shared access.",
+        rejectedPath: picked,
+      });
+      await expect(f.module.begin()).rejects.toThrow(
+        "This folder has shared access.",
+      );
+      expect(checkPrivateLocation.mock.calls).toEqual([[picked]]);
+      expect(existsSync(path.join(f.home, "installer", "args.json"))).toBe(
+        false,
+      );
+      await f.module.chooseLocation(null);
+      const resetLocation = f.module.status().location;
+      expect(resetLocation).toMatchObject({
+        path: f.home,
+        custom: false,
+      });
+      expect(resetLocation.error).toBeUndefined();
+      expect(resetLocation.rejectedPath).toBeUndefined();
+    } finally {
+      await f.host.stop("quit");
+    }
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps existing sources when the target location is not writable before cleanup",
+    async () => {
+      const f = fixture({
+        sourceArchive: { file: "source/linger.tar.gz", sha256: "a".repeat(64) },
+      });
+      const oldSource = path.join(f.home, "desktop", "source", "old");
+      mkdirSync(oldSource, { recursive: true });
+      const oldSettings = path.join(oldSource, ".env");
+      writeFileSync(oldSettings, "TZ=UTC\n");
+      // Pre-create instances/<id> so reverting checkLocationWritable would
+      // actually migrate old/.env into user.env and prune oldSource.
+      mkdirSync(path.join(f.home, "instances", LOCAL_INSTANCE), {
+        recursive: true,
+      });
+      chmodSync(f.home, 0o500);
+      await f.host.start();
+      try {
+        await expect(f.module.begin()).rejects.toThrow("can't write");
+        expect(readFileSync(oldSettings, "utf8")).toBe("TZ=UTC\n");
+        expect(
+          existsSync(
+            path.join(f.home, "instances", LOCAL_INSTANCE, "user.env"),
+          ),
+        ).toBe(false);
+      } finally {
+        chmodSync(f.home, 0o700);
+        await f.host.stop("quit");
+      }
+    },
+  );
 
   it("reads freeDiskBytes read-only without creating missing folders or probe files", async () => {
     const root = tempDirectory();
@@ -5056,28 +5470,99 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
-  it("stops the local models when the person quits, without waiting for them", async () => {
-    const stopped = (home: string) => path.join(home, "stop-local-models.json");
+  it("stops all local background services when the person explicitly quits and waits for completion", async () => {
+    const stopped = (home: string) => path.join(home, "stop-services.json");
     const f = fixture({}, enrolled, record);
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     await f.host.stop("quit");
-    // It runs on after the app is gone; its outcome goes to the log.
-    await waitForInstaller(() =>
-      expect(
-        readFileSync(
-          path.join(f.home, "installer", "local-models-stop.log"),
-          "utf8",
-        ),
-      ).toBe('{"failed":[]}\n'),
-    );
+    // ModuleHost.stop() finishes fast without spawning --stop inside the 5 s module timeout.
+    expect(existsSync(stopped(f.home))).toBe(false);
+    await f.module.stopLocalServicesOnQuit();
+    // Explicit quit waits for the stop helper to exit so services and ports are
+    // already released before app.exit(0).
+    expect(
+      readFileSync(path.join(f.home, "installer", "quit-stop.log"), "utf8"),
+    ).toBe('{"failed":[]}\n');
     expect(JSON.parse(readFileSync(stopped(f.home), "utf8"))).toEqual({
-      args: ["--home", f.home, "--stop-local-models"],
+      args: ["--home", f.home, "--stop", "--instance", LOCAL_INSTANCE],
       runAsNode: "1",
     });
   });
 
-  it("leaves the local models running for an update, and stops none without an installation", async () => {
+  it("allows stopLocalServicesOnQuit waits longer than ModuleHost's 5 s stop timeout", async () => {
+    const restoreClock = fakeClock();
+    try {
+      const f = fixture({ quitStopWaitMs: 12_000 }, enrolled, (home) => {
+        record(home);
+        writeFileSync(path.join(home, "stop-slow"), "120");
+      });
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await f.host.stop("quit");
+      // Advance virtual time well past ModuleHost's 5 s timeout while the
+      // helper finishes under the real 12 s quitStopWaitMs budget.
+      const stopPromise = f.module.stopLocalServicesOnQuit();
+      await vi.advanceTimersByTimeAsync(7_000);
+      await stopPromise;
+      expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true);
+      expect(
+        readFileSync(path.join(f.home, "installer", "quit-stop.log"), "utf8"),
+      ).toBe('{"failed":[]}\n');
+    } finally {
+      restoreClock();
+    }
+  });
+
+  it.skipIf(isWindowsHost)(
+    "waits for an aborted --resume child trapping SIGTERM to exit before spawning --stop",
+    async () => {
+      const f = fixture(
+        {
+          fetch: (async () => {
+            throw new Error("cold");
+          }) as typeof fetch,
+        },
+        enrolled,
+        (home) => {
+          record(home);
+          writeFileSync(path.join(home, "resume-trap-sigterm"), "200");
+        },
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(existsSync(path.join(f.home, "resume-started"))).toBe(true),
+      );
+      await f.host.stop("quit");
+      await f.module.stopLocalServicesOnQuit();
+      expect(
+        readFileSync(path.join(f.home, "quit-order.log"), "utf8")
+          .trim()
+          .split("\n"),
+      ).toEqual(["resume-exited", "stop-started"]);
+    },
+  );
+
+  it("detaches and resolves quit when stopping local services exceeds quitStopWaitMs", async () => {
+    const f = fixture({ quitStopWaitMs: 80 }, enrolled, (home) => {
+      record(home);
+      writeFileSync(path.join(home, "stop-slow"), "400");
+    });
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    const startedAt = Date.now();
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    expect(Date.now() - startedAt).toBeLessThan(350);
+    // The detached stop helper still completes in the background.
+    await waitForInstaller(() =>
+      expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true),
+    );
+  });
+
+  it("leaves local services running for an update, and stops none without an installation", async () => {
     const update = fixture({}, enrolled, record);
     await update.host.start();
     await waitForInstaller(() =>
@@ -5087,9 +5572,97 @@ describe("LocalServerModule after a restart", () => {
     const none = fixture();
     await none.host.start();
     await none.host.stop("quit");
+    await none.module.stopLocalServicesOnQuit();
     await delay(300);
     for (const home of [update.home, none.home])
-      expect(existsSync(path.join(home, "stop-local-models.json"))).toBe(false);
+      expect(existsSync(path.join(home, "stop-services.json"))).toBe(false);
+  });
+
+  it("passes --extra-home when quitting mid-install into a custom folder before local-server.json exists", async () => {
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        fetch: ((_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          })) as typeof fetch,
+      }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "other-home");
+    await f.host.start();
+    await f.module.chooseLocation(otherHome);
+    const chosenHome = f.module.status().location.path;
+    expect(f.module.status().location.error).toBeUndefined();
+    expect(path.resolve(chosenHome)).not.toBe(path.resolve(f.home));
+    // Simulate an in-flight install before desktop/local-server.json is written.
+    const installPromise = f.module.begin().catch(() => undefined);
+    await waitForInstaller(() =>
+      expect(["preparing", "installing"]).toContain(f.module.status().phase),
+    );
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    await installPromise;
+    expect(
+      JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
+    ).toEqual({
+      args: [
+        "--home",
+        f.home,
+        "--extra-home",
+        path.resolve(chosenHome),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+  });
+
+  it("still runs --stop with --extra-home on quit after a failed first install before local-server.json is written", async () => {
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        signIn: async () => {
+          throw new Error("sign-in failed after services started");
+        },
+      }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "failed-install-home");
+    await f.host.start();
+    await f.module.chooseLocation(otherHome);
+    const chosenHome = f.module.status().location.path;
+    await f.module.begin().catch(() => undefined);
+    expect(f.module.status().phase).toBe("failed");
+    expect(existsSync(path.join(f.home, "desktop", "local-server.json"))).toBe(
+      false,
+    );
+
+    // Even after #running has settled and no local-server.json exists, quitting
+    // must still invoke --stop for the home where the installer manager ran.
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    expect(
+      JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
+    ).toEqual({
+      args: [
+        "--home",
+        f.home,
+        "--extra-home",
+        path.resolve(chosenHome),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
   });
 
   it("moves the keys of the unpacked source's .env into the instance's user.env once", async () => {
@@ -5887,6 +6460,31 @@ describe("LocalServerModule after a restart", () => {
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     expect(f.showStarting).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("shows Starting when retrying from failed even if the saved origin still answers", async () => {
+    const f = fixture(
+      {
+        fetch: (async () =>
+          new Response(null, { status: 200 })) as typeof fetch,
+      },
+      enrolled,
+      (home) => {
+        record(home);
+        writeFileSync(path.join(home, "resume-fails"), "");
+      },
+    );
+    await f.host.start();
+    await waitForInstaller(() =>
+      expect(f.module.status().phase).toBe("failed"),
+    );
+    expect(f.showStarting).not.toHaveBeenCalled();
+
+    rmSync(path.join(f.home, "resume-fails"));
+    f.bus.emit("local-server.retry");
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    expect(f.showStarting).toHaveBeenCalledOnce();
     await f.host.stop("quit");
   });
 
@@ -9752,6 +10350,36 @@ describe("InstallerApi polling", () => {
     ).rejects.toThrow();
     expect(fake.reads()).toBe(1);
   });
+});
+
+describe("unpackArchive", () => {
+  it.skipIf(process.platform === "win32")(
+    "unpacks a tar.gz archive when the target path traverses a depth-changing symlink",
+    async () => {
+      const root = tempDirectory();
+      const archiveRoot = path.join(root, "app-bundle");
+      mkdirSync(archiveRoot, { recursive: true });
+      const { bytes } = sourceArchive(archiveRoot);
+      const archiveFile = path.join(archiveRoot, "linger.tar.gz");
+      writeFileSync(archiveFile, bytes);
+
+      // Reproduces macOS /tmp -> /private/tmp where the symlink path is
+      // shallower than its realpath, breaking naive path.relative(unpacked, file).
+      const realHome = path.join(root, "private", "tmp", "home");
+      mkdirSync(realHome, { recursive: true });
+      const symlinkHome = path.join(root, "tmp-link");
+      symlinkSync(realHome, symlinkHome);
+
+      const unpacked = path.join(symlinkHome, "unpacked");
+      await unpackArchive(archiveFile, unpacked, new AbortController().signal);
+      expect(
+        existsSync(path.join(unpacked, "scripts", "source-native.mjs")),
+      ).toBe(true);
+      expect(
+        JSON.parse(readFileSync(path.join(unpacked, "package.json"), "utf8")),
+      ).toEqual({ name: "linger" });
+    },
+  );
 });
 
 describe("pollDelayMs", () => {

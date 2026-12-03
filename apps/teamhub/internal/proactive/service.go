@@ -79,8 +79,8 @@ type Outcome struct {
 // ErrNoDirectRoom means the Human has no ready AnotherMe direct Room.
 var ErrNoDirectRoom = errors.New("AnotherMe direct Room is unavailable")
 
-// record notes today's judgment of a source item, for dedupe and the daily
-// limit; reminded marks a reminder wake.
+// record notes today's judgment of a source item, for dedupe; reminded marks a
+// reminder wake.
 func record(ctx context.Context, queries *store.Queries, owner Owner, candidate Candidate, reminded bool) error {
 	suffix := make([]byte, 16)
 	if _, err := rand.Read(suffix); err != nil {

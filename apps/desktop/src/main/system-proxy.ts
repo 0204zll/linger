@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   SYSTEM_NO_PROXY_VARIABLE,
   SYSTEM_PROXY_VARIABLE,
+  childProcessProxyEnv,
   httpProxyUrl,
   noProxyEntries,
   normalizeNoProxy,
@@ -91,15 +92,27 @@ export interface SystemProxyOptions {
   readonly loginShellEnv?: Promise<
     Readonly<Record<string, string>> | undefined
   >;
+  /** Target URL evaluated against system proxy / PAC rules (defaults to Soniox). */
+  readonly targetUrl?: string;
   /** Maximum wait for Chromium's `resolveProxy`. */
   readonly timeoutMs?: number;
   /** Maximum wait for `loginShellEnv` before falling back to Chromium. */
   readonly loginShellTimeoutMs?: number;
 }
 
+function hasEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  upperName: string,
+): boolean {
+  return Object.entries(env).some(
+    ([key, value]) => key.toUpperCase() === upperName && Boolean(value?.trim()),
+  );
+}
+
 /**
  * The proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY` (and optional
- * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub and node-services.
+ * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub, node-services,
+ * and daemon model-source calls.
  * Precedence: app environment (`process.env`) -> login shell HTTP(S) proxy ->
  * Chromium system proxy -> none.
  */
@@ -108,7 +121,7 @@ export async function systemProxy(
   resolveProxy: ((url: string) => Promise<string>) | undefined,
   options?: SystemProxyOptions,
 ): Promise<SystemProxy> {
-  if (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim())
+  if (hasEnvValue(env, "HTTPS_PROXY"))
     return { env: {}, source: "environment" };
 
   const timeoutMs = options?.timeoutMs ?? RESOLVE_TIMEOUT_MS;
@@ -141,7 +154,7 @@ export async function systemProxy(
   if (!resolveProxy) return { env: {}, source: "none" };
   let resolutionPromise: Promise<string>;
   try {
-    resolutionPromise = resolveProxy(SONIOX_URL);
+    resolutionPromise = resolveProxy(options?.targetUrl ?? SONIOX_URL);
   } catch {
     return { env: {}, source: "unavailable" };
   }
@@ -158,6 +171,107 @@ export async function systemProxy(
         source: "system",
       }
     : { env: {}, source: "none" };
+}
+
+export interface ProcessProxyOptions extends SystemProxyOptions {
+  /**
+   * URLs (e.g. a LAN/corporate Linger gateway or server) that must stay direct
+   * when OS proxy resolution marks them `DIRECT`, merging their hosts into
+   * `NO_PROXY`. Loopback hosts are already bypassed and skipped without probing.
+   */
+  readonly directUrls?: readonly string[];
+}
+
+function isDirectResolution(resolution: string): boolean {
+  return (resolution.split(";")[0] ?? "").trim().toUpperCase() === "DIRECT";
+}
+
+function nonLoopbackProxyHost(rawUrl: string):
+  | {
+      readonly url: string;
+      readonly host: string;
+    }
+  | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.protocol !== "http:" &&
+    parsed.protocol !== "https:" &&
+    parsed.protocol !== "ws:" &&
+    parsed.protocol !== "wss:"
+  )
+    return undefined;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1")
+    return undefined;
+  return { url: parsed.href, host };
+}
+
+/**
+ * Resolves standard `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` overrides for a
+ * child process (such as `linger-computer-daemon`) from the OS system proxy
+ * when the process environment does not already configure an HTTPS proxy.
+ * Loopback addresses and any `directUrls` hosts that resolve to `DIRECT` under
+ * the OS proxy are merged into `NO_PROXY`.
+ */
+export async function processProxyEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  resolveProxy: ((url: string) => Promise<string>) | undefined,
+  options?: ProcessProxyOptions,
+): Promise<SystemProxy> {
+  const resolved = await systemProxy(env, resolveProxy, options);
+  const proxyUrl = resolved.env[SYSTEM_PROXY_VARIABLE];
+  if (!proxyUrl) return { env: {}, source: resolved.source };
+
+  const extraNoProxy: string[] = [];
+  if (
+    resolved.source === "system" &&
+    resolveProxy &&
+    options?.directUrls?.length
+  ) {
+    const timeoutMs = options.timeoutMs ?? RESOLVE_TIMEOUT_MS;
+    const targetsByHost = new Map<string, string>();
+    for (const raw of options.directUrls) {
+      const target = nonLoopbackProxyHost(raw);
+      if (target && !targetsByHost.has(target.host)) {
+        targetsByHost.set(target.host, target.url);
+      }
+    }
+    const checks = await Promise.all(
+      [...targetsByHost.entries()].map(async ([host, url]) => {
+        let promise: Promise<string>;
+        try {
+          promise = resolveProxy(url);
+        } catch {
+          return undefined;
+        }
+        const outcome = await awaitBounded(promise, timeoutMs);
+        return outcome.status === "resolved" &&
+          isDirectResolution(outcome.value)
+          ? host
+          : undefined;
+      }),
+    );
+    for (const host of checks) {
+      if (host) extraNoProxy.push(host);
+    }
+  }
+
+  // Pass only the freshly resolved LINGER_SYSTEM_* values so a stale ambient
+  // LINGER_SYSTEM_NO_PROXY on `env` cannot leak into the child.
+  const proxyInput: NodeJS.ProcessEnv = {
+    ...env,
+    [SYSTEM_PROXY_VARIABLE]: proxyUrl,
+    [SYSTEM_NO_PROXY_VARIABLE]: resolved.env[SYSTEM_NO_PROXY_VARIABLE],
+  };
+  return {
+    env: childProcessProxyEnv(proxyInput, extraNoProxy),
+    source: resolved.source,
+  };
 }
 
 function chromiumProxyServer(value: string | undefined): string | undefined {

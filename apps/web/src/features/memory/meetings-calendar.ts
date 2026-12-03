@@ -8,6 +8,7 @@ export interface CalendarMeeting {
   captureId: string;
   date: string;
   time: string;
+  title?: string;
   recordingFilename: string;
   summaryReady: boolean;
 }
@@ -55,11 +56,13 @@ export function meetingsByDate(
     const [, year, month, day, hour, minute, second] = match;
     const date = `${year}-${month}-${day}`;
     const meetings = days.get(date) ?? [];
+    const title = entry.meeting.title?.trim() || undefined;
     meetings.push({
       id: entry.id,
       captureId: entry.meeting.capture_id,
       date,
       time: `${hour}:${minute}:${second}`,
+      ...(title ? { title } : {}),
       recordingFilename: entry.meeting.recording_filename,
       summaryReady: entry.meeting.summary_ready,
     });

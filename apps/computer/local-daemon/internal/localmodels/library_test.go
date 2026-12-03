@@ -3,8 +3,10 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -157,6 +159,41 @@ func TestRefreshDerivesModelsDirFallbackWhenToolOmitsIt(t *testing.T) {
 	if snapshot.Host == nil || snapshot.Host.ModelsDir != "/custom/models/root" ||
 		snapshot.Host.ModelsDirExists == nil || *snapshot.Host.ModelsDirExists {
 		t.Fatalf("explicit host = %+v, want /custom/models/root exists=false", snapshot.Host)
+	}
+}
+
+func TestRefreshDerivesModelsDirFallbackPreservesSymlinkBaseDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+	fake := newFakeTool(t)
+	outer := t.TempDir()
+	realBase := filepath.Join(outer, "private-var", "linger", "models")
+	if err := os.MkdirAll(realBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	varAlias := filepath.Join(outer, "var-alias")
+	if err := os.Symlink(filepath.Join(outer, "private-var"), varAlias); err != nil {
+		t.Fatal(err)
+	}
+	symlinkBase := filepath.Join(varAlias, "linger", "models")
+	fake.tool.BaseDirectory = symlinkBase
+	fake.write("status.json", status(model(testModel, "absent")))
+
+	wantDir := filepath.Join(symlinkBase, "models")
+	snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+	if snapshot.Host == nil || snapshot.Host.ModelsDir != wantDir ||
+		snapshot.Host.ModelsDirExists == nil || *snapshot.Host.ModelsDirExists {
+		t.Fatalf("symlink fallback (missing) host = %+v, want models_dir=%q exists=false", snapshot.Host, wantDir)
+	}
+
+	if err := os.MkdirAll(filepath.Join(realBase, "models"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+	if snapshot.Host == nil || snapshot.Host.ModelsDir != wantDir ||
+		snapshot.Host.ModelsDirExists == nil || !*snapshot.Host.ModelsDirExists {
+		t.Fatalf("symlink fallback (present) host = %+v, want models_dir=%q exists=true", snapshot.Host, wantDir)
 	}
 }
 
@@ -895,40 +932,6 @@ func TestAFailedLoadKeepsTheGatewayCauseOnItsRow(t *testing.T) {
 	})
 }
 
-func TestLoadRotatesUnownedBifrostAddrOnlyOnCauseFreeGatewayFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		code    string
-		extra   string
-		rotates bool
-	}{
-		{name: "gateway registration", code: "GATEWAY_REGISTRATION_FAILED", rotates: true},
-		{name: "private home", code: "GATEWAY_REGISTRATION_FAILED", extra: `,"cause":"GATEWAY_HOME_NOT_PRIVATE","path":"/gateway-home"`},
-		{name: "unrecognized cause", code: "GATEWAY_REGISTRATION_FAILED", extra: `,"cause":"GATEWAY_OTHER_CAUSE"`},
-		{name: "other failure", code: "MODEL_UNKNOWN"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := newFakeTool(t)
-			addr := seedFreeBifrostAddr(t, fake.state)
-			fake.write("status.json", status(model(testModel, "idle")))
-			fake.script("load", fakeScript{
-				Lines: []fakeLine{
-					{Line: progressLine(testModel, "load", 0, 2)},
-					{Line: errorLine(testModel, tc.code, tc.extra)},
-				},
-				Exit: 1,
-			})
-			record := &recorder{}
-			library := newLibrary(t, fake, record, time.Second)
-			if refusal, answered := library.Act(t.Context(), Action{Name: ActionLoad, Model: testModel}, soon()); !answered || refusal != nil {
-				t.Fatalf("load answered=%t, refusal=%+v, want accepted", answered, refusal)
-			}
-			waitFor(t, "the Runtime refresh after load exits", func() bool { return record.changes() > 0 })
-			assertBifrostAddrRotation(t, fake.state, addr, tc.rotates)
-		})
-	}
-}
-
 func TestDownloadPublishesDownloadingBeforeSlowPhaseStatusReturns(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "absent")))
@@ -977,97 +980,215 @@ func TestDownloadPublishesDownloadingBeforeSlowPhaseStatusReturns(t *testing.T) 
 	})
 }
 
-func TestLibrarySetHarnessDirectoryTriggersEnsurePiWhenModelAlreadyLoaded(t *testing.T) {
-	t.Run("triggers_after_loaded_refresh", func(t *testing.T) {
-		fake := newFakeTool(t)
-		fake.write("status.json", status(model(testModel, "loaded")))
-		harnessDir := filepath.Join(filepath.Dir(fake.state), "harness")
-		record := &recorder{}
-		library := New(Options{
-			Tool:             &fake.tool,
-			Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "HOME": t.TempDir(), "PATH": os.Getenv("PATH")},
-			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
-			HarnessDirectory: "",
-			Publish:          record.publish,
-			RuntimeChanged:   record.runtimeChanged,
-		})
-		t.Cleanup(library.Close)
+func TestLibraryRefreshSyncsDirectLocalPiProfile(t *testing.T) {
+	fake := newFakeTool(t)
+	keyFile := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyFile, []byte("local-secret-$key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := model(testModel, "loaded")
+	loaded["pi_model"] = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B"
+	loaded["pi_spec"] = map[string]any{
+		"provider":       "localmodels-lib-qwen3-4b-q4-k-m",
+		"model":          "Qwen3-4B",
+		"pi_model":       "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B",
+		"name":           "Qwen3 4B",
+		"api":            "openai-completions",
+		"base_url":       "http://127.0.0.1:18100/v1",
+		"context_tokens": 32768,
+		"vision":         true,
+		"efforts":        []string{"low", "high"},
+		"default_effort": "low",
+		"api_key_file":   keyFile,
+	}
+	fake.write("status.json", status(loaded))
 
-		library.Refresh(t.Context())
-		if library.PiExecutable() != "" {
-			t.Fatalf("empty harness directory unexpectedly provisioned Pi: %q", library.PiExecutable())
-		}
-		if slices.ContainsFunc(fake.calls(), func(c string) bool { return strings.HasPrefix(c, "harness ") }) {
-			t.Fatalf("expected no harness calls before SetHarnessDirectory, got %v", fake.calls())
-		}
+	library := newLibrary(t, fake, &recorder{}, time.Second)
+	snap := library.Refresh(t.Context())
+	if !snap.Available {
+		t.Fatalf("expected available snapshot, got %+v", snap)
+	}
+	modelsPath := filepath.Join(ManagedPiDir(fake.state), "models.json")
+	raw, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatalf("expected synced local Pi models.json: %v", err)
+	}
+	var doc piModelsFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode models.json: %v", err)
+	}
+	entry, ok := doc.Providers["localmodels-lib-qwen3-4b-q4-k-m"]
+	if !ok {
+		t.Fatalf("missing provider in models.json: %+v", doc.Providers)
+	}
+	if entry.BaseURL != "http://127.0.0.1:18100/v1" || entry.API != "openai-completions" {
+		t.Fatalf("unexpected provider entry: %+v", entry)
+	}
+	if entry.Headers["Connection"] != "close" {
+		t.Fatalf("expected Connection: close header, got %+v", entry.Headers)
+	}
+	if entry.APIKey != "local-secret-$$key" {
+		t.Fatalf("APIKey = %q, want escaped local-secret-$$key", entry.APIKey)
+	}
+	if len(entry.Models) != 1 || entry.Models[0].ID != "Qwen3-4B" || !slices.Equal(entry.Models[0].Input, []string{"text", "image"}) {
+		t.Fatalf("unexpected models: %+v", entry.Models)
+	}
 
-		library.SetHarnessDirectory(harnessDir)
-		want := filepath.Join(harnessDir, "tools", "pi", "1.3.0", "pi")
-		waitFor(t, "Pi provisioned after SetHarnessDirectory", func() bool {
-			return library.PiExecutable() == want && record.changes() > 0
-		})
+	// Unloading clears providers in models.json cleanly.
+	fake.write("status.json", status(model(testModel, "idle")))
+	library.Refresh(t.Context())
+	raw, err = os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var afterDoc piModelsFile
+	if err := json.Unmarshal(raw, &afterDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(afterDoc.Providers) != 0 {
+		t.Fatalf("expected empty providers after unload, got %+v", afterDoc.Providers)
+	}
+}
+
+func TestLibraryEmitsRuntimeChangedWhenEffectiveContextTokensChange(t *testing.T) {
+	fake := newFakeTool(t)
+	first := model(testModel, "loaded")
+	first["context_tokens"] = 131072
+	first["effective_posture"] = map[string]any{"context_tokens": 131072, "slots": 1}
+	fake.write("status.json", status(first))
+
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(t.Context())
+	record.mu.Lock()
+	initialChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if initialChanges != 0 {
+		t.Fatalf("initial runtimeChanges = %d, want 0", initialChanges)
+	}
+
+	degraded := model(testModel, "loaded")
+	degraded["context_tokens"] = 131072
+	degraded["effective_posture"] = map[string]any{"context_tokens": 16384, "slots": 1}
+	fake.write("status.json", status(degraded))
+	library.Refresh(t.Context())
+
+	record.mu.Lock()
+	afterChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if afterChanges != 1 {
+		t.Fatalf("runtimeChanges after posture change = %d, want 1", afterChanges)
+	}
+}
+
+func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "idle")))
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: 10 * time.Second,
+	})
+	t.Cleanup(library.Close)
+	library.Refresh(t.Context())
+
+	// Seed a recent progress publish within ProgressInterval so any throttled
+	// publish would be delayed until after the fast failure below finishes.
+	library.publishMu.Lock()
+	library.mu.Lock()
+	library.publishProgressLocked()
+	library.mu.Unlock()
+	library.publishMu.Unlock()
+
+	failed := model(testModel, "failed")
+	failed["error"] = map[string]any{"code": "OUT_OF_MEMORY"}
+	fake.script("load", fakeScript{
+		Lines: []fakeLine{
+			{Line: progressLine(testModel, "load", 0, 2)},
+			{Line: errorLine(testModel, "OUT_OF_MEMORY", ""), DelayMS: 20},
+		},
+		Exit:        1,
+		StatusAfter: statusJSON(failed),
 	})
 
-	t.Run("does_not_trigger_when_cleared_to_empty", func(t *testing.T) {
-		fake := newFakeTool(t)
-		fake.write("status.json", status(model(testModel, "loaded")))
-		harnessDir := filepath.Join(filepath.Dir(fake.state), "harness")
-		record := &recorder{}
-		library := New(Options{
-			Tool:             &fake.tool,
-			Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "HOME": t.TempDir(), "PATH": os.Getenv("PATH")},
-			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
-			HarnessDirectory: harnessDir,
-			Publish:          record.publish,
-			RuntimeChanged:   record.runtimeChanged,
-		})
-		t.Cleanup(library.Close)
+	if refusal, answered := library.Act(t.Context(), Action{Name: ActionLoad, Model: testModel}, soon()); !answered || refusal != nil {
+		t.Fatalf("Act returned answered=%v refusal=%+v, want accepted", answered, refusal)
+	}
 
-		library.SetHarnessDirectory("")
-		library.Refresh(t.Context())
-		if library.PiExecutable() != "" {
-			t.Fatalf("cleared harness directory unexpectedly provisioned Pi: %q", library.PiExecutable())
-		}
-		if slices.ContainsFunc(fake.calls(), func(c string) bool { return strings.HasPrefix(c, "harness ") }) {
-			t.Fatalf("expected no harness calls after clearing harness directory, got %v", fake.calls())
-		}
-	})
-
-	t.Run("concurrent_set_and_refresh_race_free", func(t *testing.T) {
-		fake := newFakeTool(t)
-		fake.write("status.json", status(model(testModel, "loaded")))
-		harnessDir := filepath.Join(filepath.Dir(fake.state), "harness")
-		record := &recorder{}
-		library := New(Options{
-			Tool:             &fake.tool,
-			Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "HOME": t.TempDir(), "PATH": os.Getenv("PATH")},
-			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
-			HarnessDirectory: "",
-			Publish:          record.publish,
-			RuntimeChanged:   record.runtimeChanged,
-		})
-		t.Cleanup(library.Close)
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			for range 8 {
-				library.SetHarnessDirectory(harnessDir)
-				library.SetHarnessDirectory("")
+	waitFor(t, "both loading and post-exit failed snapshots published", func() bool {
+		record.mu.Lock()
+		defer record.mu.Unlock()
+		sawLoading := false
+		sawFailedAfterLoading := false
+		for _, snap := range record.snapshots {
+			row := modelState(snap, testModel)
+			if row == nil {
+				continue
 			}
-			library.SetHarnessDirectory(harnessDir)
-		}()
-		go func() {
-			defer wg.Done()
-			for range 4 {
-				library.Refresh(t.Context())
+			if row.State == "loading" {
+				sawLoading = true
+			} else if sawLoading && row.State == "failed" {
+				sawFailedAfterLoading = true
 			}
-		}()
-		wg.Wait()
-		want := filepath.Join(harnessDir, "tools", "pi", "1.3.0", "pi")
-		waitFor(t, "Pi provisioned after concurrent updates", func() bool {
-			return library.PiExecutable() == want
-		})
+		}
+		return sawLoading && sawFailedAfterLoading
 	})
+}
+
+func TestRetiredInvalidStateModelIsExcludedFromCatalogStandbyAndFailsFast(t *testing.T) {
+	fake := newFakeTool(t)
+	retired := model(testModel, "failed")
+	retired["error"] = map[string]any{
+		"code":   "INVALID_STATE",
+		"detail": "Model is no longer in the catalog. Remove it to free disk space.",
+	}
+	fake.write("status.json", status(retired))
+
+	catalogChanges := 0
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		CatalogChanged:   func() { catalogChanges++ },
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	snap := library.Refresh(t.Context())
+	row := modelState(snap, testModel)
+	if row == nil {
+		t.Fatal("retired model missing from snapshot")
+	}
+	if InPiCatalog(*row) {
+		t.Fatal("retired INVALID_STATE model should not be in Pi catalog")
+	}
+	if library.IsStandbyModel(testPiModel) {
+		t.Fatal("retired INVALID_STATE model should not be treated as standby")
+	}
+	if catalogChanges != 1 {
+		t.Fatalf("catalogChanges = %d, want 1 so stale pi-catalog.json entries are pruned", catalogChanges)
+	}
+	err := library.EnsureLoaded(t.Context(), testPiModel)
+	var loadErr *LocalModelLoadError
+	if !errors.As(err, &loadErr) || loadErr.Code != "INVALID_STATE" {
+		t.Fatalf("EnsureLoaded error = %v, want LocalModelLoadError{Code: INVALID_STATE}", err)
+	}
+	for _, call := range fake.calls() {
+		if strings.Contains(call, "library load") {
+			t.Fatalf("EnsureLoaded invoked load for retired INVALID_STATE model: %q", call)
+		}
+	}
 }

@@ -41,6 +41,7 @@ interface GateOptions {
   advancedTarget?: boolean;
   // Run check-changed-files.sh --worktree on an uncommitted change instead.
   worktree?: boolean;
+  staleReleaseLock?: boolean;
 }
 
 // Runs the gate in a temporary repository whose pnpm and make are stubs that
@@ -99,6 +100,9 @@ function runGate(options: GateOptions = {}) {
       join(bin, "pnpm"),
       `#!/usr/bin/env bash
 printf 'pnpm %s\\n' "$*" >> "$COMMAND_LOG"
+if [[ "$1" == "release-lockfiles:check" && "$STALE_RELEASE_LOCK" == "1" ]]; then
+  exit 1
+fi
 if [[ "$1 $2" == "exec eslint" ]]; then
   shift 2
   ! grep -q LINT_ERROR "$@"
@@ -127,6 +131,7 @@ exit 0
         PATH: `${bin}:${process.env.PATH}`,
         COMMAND_LOG: log,
         BASE: baseInput,
+        STALE_RELEASE_LOCK: options.staleReleaseLock ? "1" : "0",
       },
     });
     // A failing step can exit before any stub runs, so the log may not exist.
@@ -154,14 +159,26 @@ describe("local repository gate", { timeout: 60_000 }, () => {
     expect(result.stderr).toContain("Usage: BASE=<target-ref>");
   });
 
-  it("runs commitlint, the env inventory, changed-file format and lint, and skips script tests when scripts are untouched", () => {
-    const result = runGate();
+  it("skips the release lock check for unrelated changes", () => {
+    const result = runGate({ staleReleaseLock: true });
     expect(result.status).toBe(0);
     expect(result.commands).toEqual([
       expect.stringMatching(/^pnpm exec commitlint --from \S+ --to \S+/),
       "pnpm env:inventory:check",
       "pnpm exec prettier --check apps/web/src/example.ts",
       "make check-docs",
+    ]);
+  });
+
+  it("stops the gate when the Computer release lock is stale", () => {
+    const result = runGate({
+      changedPath: "pnpm-lock.yaml",
+      staleReleaseLock: true,
+    });
+    expect(result.status).toBe(1);
+    expect(result.commands).toEqual([
+      expect.stringMatching(/^pnpm exec commitlint --from \S+ --to \S+/),
+      "pnpm release-lockfiles:check",
     ]);
   });
 
@@ -195,11 +212,12 @@ describe("local repository gate", { timeout: 60_000 }, () => {
     expect(kana.status).toBe(0);
   });
 
-  it("allows CJK ideographs only in the translation catalogs", () => {
+  it("allows CJK ideographs only in the translation catalogs and release changelog", () => {
     const changedContent = '{ "greeting": "\u4f60\u597d" }\n';
     for (const changedPath of [
       "apps/web/src/i18n/locales/zh-CN.json",
       "apps/desktop/src/i18n/locales/zh-CN.json",
+      "docs/changelog/releases.json",
     ]) {
       const catalog = runGate({ changedPath, changedContent });
       expect(catalog.status).toBe(0);
@@ -215,6 +233,8 @@ describe("local repository gate", { timeout: 60_000 }, () => {
       "apps/desktop/src/i18n/locales.json",
       "apps/desktop/src/shell/setup.html",
       "apps/desktop/locales/zh-CN.json",
+      "docs/changelog/notes.json",
+      "docs/desktop-release.md",
     ]) {
       const elsewhere = runGate({ changedPath, changedContent });
       expect(elsewhere.status).not.toBe(0);

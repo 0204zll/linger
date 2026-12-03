@@ -429,29 +429,9 @@ func loadedRowWithBaseURL(baseURL string) map[string]any {
 	return row
 }
 
-func writeLocalSourceOverlay(t *testing.T, stateDir, gatewayURL string) {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"schema":        "localmodels.model-source/v1",
-		"mode":          "local",
-		"runtime":       "pi",
-		"runtime_model": testPiModel,
-		"gateway_url":   gatewayURL,
-		"environment":   map[string]string{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stateDir, "model-source.json"), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestEnsureLoadedProbesLoopbackHealthAndReturnsAtOnceWhenHealthy(t *testing.T) {
 	engine := startHealthServer(t)
-	gateway := startHealthServer(t)
 	fake := newFakeTool(t)
-	writeLocalSourceOverlay(t, fake.state, gateway.URL)
 	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
 	library := newEnsureLibrary(t, fake, 0)
 	library.healthCheck = gatewayAnswers
@@ -471,9 +451,7 @@ func TestEnsureLoadedProbesLoopbackHealthAndReturnsAtOnceWhenHealthy(t *testing.
 
 func TestEnsureLoadedRecoversWhenACachedLoadedServerDies(t *testing.T) {
 	engine := startHealthServer(t)
-	gateway := startHealthServer(t)
 	fake := newFakeTool(t)
-	writeLocalSourceOverlay(t, fake.state, gateway.URL)
 	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
 	library := newEnsureLibrary(t, fake, 0)
 	library.healthCheck = gatewayAnswers
@@ -499,41 +477,6 @@ func TestEnsureLoadedRecoversWhenACachedLoadedServerDies(t *testing.T) {
 	fake.script("load", fakeScript{
 		Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
 		StatusAfter: statusJSON(loadedRowWithBaseURL(recoveredEngine.URL + "/v1")),
-	})
-
-	if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
-		t.Fatal(err)
-	}
-	unloads := callsWithPrefix(fake, "unload ")
-	loads := callsWithPrefix(fake, "load ")
-	if len(unloads) != 1 || len(loads) != 1 {
-		t.Fatalf("unloads = %v, loads = %v", unloads, loads)
-	}
-}
-
-func TestEnsureLoadedReloadsWhenLocalGatewayDiesWhileEngineAnswers(t *testing.T) {
-	engine := startHealthServer(t)
-	gateway := startHealthServer(t)
-	fake := newFakeTool(t)
-	writeLocalSourceOverlay(t, fake.state, gateway.URL)
-	fake.write("status.json", status(loadedRowWithBaseURL(engine.URL+"/v1")))
-	library := newEnsureLibrary(t, fake, 0)
-	library.healthCheck = gatewayAnswers
-	library.progressInterval = time.Hour
-	library.Refresh(context.Background())
-	if err := library.awaitSettled(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
-	// Engine still answers /health, but the local Bifrost gateway stopped.
-	gateway.Close()
-	fake.script("unload", fakeScript{
-		Lines:       []fakeLine{{Line: resultLine(testModel)}},
-		StatusAfter: statusJSON(model(testModel, "idle")),
-	})
-	fake.script("load", fakeScript{
-		Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
-		StatusAfter: statusJSON(loadedRowWithBaseURL(engine.URL + "/v1")),
 	})
 
 	if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
@@ -631,9 +574,7 @@ func TestActLoadUnloadsHealthCheckFailedModelFirst(t *testing.T) {
 }
 
 func TestEnsureLoadedTrustsRefreshedLoadedRowWhenCachedEngineProbeMisses(t *testing.T) {
-	gateway := startHealthServer(t)
 	fake := newFakeTool(t)
-	writeLocalSourceOverlay(t, fake.state, gateway.URL)
 	// Point the engine at a closed port so the fast-path engine probe misses,
 	// while library status still reports the model loaded (e.g. engine slow
 	// under heavy generation). EnsureLoaded must refresh and NOT unload it.

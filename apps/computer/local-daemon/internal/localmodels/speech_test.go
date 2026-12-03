@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -373,4 +375,204 @@ func TestParseSpeechRefusalMatchesKitErrorEvents(t *testing.T) {
 			t.Fatalf("expected no refusal for %q, got %+v", stdout, refusal)
 		}
 	}
+}
+
+func TestMapSpeechStatusAcceptsObjectAndStringFallbackDetail(t *testing.T) {
+	rawObj := `{
+		"schema": "localmodels.speech-status/v1",
+		"tool_version": "0.1.0.dev62",
+		"observed_at": "2026-11-28T10:00:00Z",
+		"runtime": {
+			"running": true,
+			"state": "loaded",
+			"requested_device": "gpu",
+			"effective_device": "cpu",
+			"fallback_reason": "gpu_init_failed",
+			"fallback_detail": {"previous_device": "cuda", "error": "CUDA init failed"},
+			"keep_loaded_seconds": 900
+		},
+		"models": []
+	}`
+	snap, _, _, err := mapSpeechStatus(rawObj, time.Now())
+	if err != nil {
+		t.Fatalf("mapSpeechStatus with object fallback_detail failed: %v", err)
+	}
+	if snap.Runtime == nil || snap.Runtime.FallbackReason != "gpu_init_failed" ||
+		snap.Runtime.FallbackDetail != `{"previous_device":"cuda","error":"CUDA init failed"}` {
+		t.Fatalf("unexpected runtime: %+v", snap.Runtime)
+	}
+
+	rawStr := strings.Replace(rawObj, `{"previous_device": "cuda", "error": "CUDA init failed"}`, `"plain reason"`, 1)
+	snap, _, _, err = mapSpeechStatus(rawStr, time.Now())
+	if err != nil {
+		t.Fatalf("mapSpeechStatus with string fallback_detail failed: %v", err)
+	}
+	if snap.Runtime == nil || snap.Runtime.FallbackDetail != "plain reason" {
+		t.Fatalf("unexpected string fallback_detail: %+v", snap.Runtime)
+	}
+}
+
+func TestSpeechLibraryLoopbackClientDisablesProxyAndReconcilesAdoptedDownload(t *testing.T) {
+	fake := newFakeTool(t)
+	downloadingDoc := map[string]any{
+		"schema":       "localmodels.speech-status/v1",
+		"tool_version": "0.1.0.dev62",
+		"observed_at":  "2026-11-28T10:00:00Z",
+		"models": []any{map[string]any{
+			"id":                  "sensevoice-small",
+			"name":                "SenseVoice Small (INT8)",
+			"engine":              "sherpa-onnx",
+			"languages":           []string{"en"},
+			"language_count":      1,
+			"quality_rating":      "fast-cjk",
+			"license":             "MIT",
+			"license_url":         "https://example.com/license",
+			"disk_size_bytes":     100,
+			"vram_estimate_bytes": 0,
+			"ram_estimate_bytes":  100,
+			"gpu_supported":       false,
+			"state":               "downloading",
+			"active":              false,
+		}},
+	}
+	fake.write("speech-status.json", downloadingDoc)
+
+	var pubMu sync.Mutex
+	var published []wire.LocalSpeechSnapshot
+	lib := NewSpeech(SpeechOptions{
+		Tool:             &fake.tool,
+		Environment:      fakeSpeechEnv(),
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		ProgressInterval: 40 * time.Millisecond,
+		Publish: func(s wire.LocalSpeechSnapshot) {
+			pubMu.Lock()
+			published = append(published, s)
+			pubMu.Unlock()
+		},
+	})
+	defer lib.Close()
+
+	tr, ok := lib.httpClient.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatalf("expected loopback speech HTTP client transport with Proxy == nil, got %T (%+v)", lib.httpClient.Transport, tr)
+	}
+
+	snap := lib.Refresh(context.Background())
+	if !snap.Available || len(snap.Models) != 1 || snap.Models[0].State != "downloading" {
+		t.Fatalf("unexpected initial snapshot: %+v", snap)
+	}
+
+	// Transition the on-disk fixture to idle; reconcile should observe and publish it automatically.
+	downloadingDoc["models"].([]any)[0].(map[string]any)["state"] = "idle"
+	fake.write("speech-status.json", downloadingDoc)
+
+	waitFor(t, "reconciled idle speech snapshot", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		return len(published) >= 2 && len(published[len(published)-1].Models) == 1 &&
+			published[len(published)-1].Models[0].State == "idle"
+	})
+
+	// A caller-cancelled Refresh must not overwrite the last healthy snapshot with TOOL_FAILED.
+	pubMu.Lock()
+	publishedBeforeCancel := len(published)
+	pubMu.Unlock()
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	kept := lib.Refresh(cancelledCtx)
+	if !kept.Available || len(kept.Models) != 1 || kept.Models[0].State != "idle" {
+		t.Fatalf("cancelled Refresh should preserve cached healthy snapshot, got %+v", kept)
+	}
+	pubMu.Lock()
+	publishedAfterCancel := len(published)
+	pubMu.Unlock()
+	if publishedAfterCancel != publishedBeforeCancel {
+		t.Fatalf("cancelled Refresh must not publish TOOL_FAILED: before=%d after=%d", publishedBeforeCancel, publishedAfterCancel)
+	}
+}
+
+func TestSpeechLibraryWindowsORTPreload(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific onnxruntime preload")
+	}
+	fake := newFakeTool(t)
+	sitePackages := filepath.Join(fake.tool.BaseDirectory, "frontends", "speech-sv", "Lib", "site-packages")
+	if err := os.MkdirAll(sitePackages, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lib := NewSpeech(SpeechOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+	})
+	defer lib.Close()
+
+	cmd := exec.Command(fake.tool.Python)
+	cmd.Env = []string{"PYTHONPATH=" + fake.tool.ModuleDirectory}
+	lib.prepareSpeechCommand(cmd)
+
+	siteCustomize := filepath.Join(fake.tool.StateDirectory, "speech-preload", "sitecustomize.py")
+	if _, err := os.Stat(siteCustomize); err != nil {
+		t.Fatalf("expected sitecustomize.py at %s: %v", siteCustomize, err)
+	}
+	pthFile := filepath.Join(sitePackages, "_linger_sherpa_ort_preload.pth")
+	if _, err := os.Stat(pthFile); err != nil {
+		t.Fatalf("expected venv preload .pth at %s: %v", pthFile, err)
+	}
+	expectedPrefix := "PYTHONPATH=" + filepath.Join(fake.tool.StateDirectory, "speech-preload") + string(os.PathListSeparator)
+	if len(cmd.Env) != 1 || !strings.HasPrefix(cmd.Env[0], expectedPrefix) {
+		t.Fatalf("expected PYTHONPATH to prepend preload dir, got %v", cmd.Env)
+	}
+}
+
+func TestSpeechActAnswersBeforeDeadlineWhenRefreshMuContended(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("speech-status.json", map[string]any{
+		"schema":       "localmodels.speech-status/v1",
+		"tool_version": "0.1.0",
+		"observed_at":  "2026-12-01T00:00:00Z",
+		"models": []any{
+			map[string]any{
+				"id":     "sensevoice-small-int8",
+				"name":   "SenseVoice Small",
+				"engine": "sensevoice",
+				"state":  "idle",
+			},
+		},
+	})
+	var pubMu sync.Mutex
+	var published []wire.LocalSpeechSnapshot
+	lib := NewSpeech(SpeechOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		Publish: func(s wire.LocalSpeechSnapshot) {
+			pubMu.Lock()
+			published = append(published, s)
+			pubMu.Unlock()
+		},
+	})
+	defer lib.Close()
+
+	// Hold refreshMu across Act's deadline to simulate a slow background Refresh.
+	lib.refreshMu.Lock()
+	deadline := time.Now().Add(2300 * time.Millisecond)
+	refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionUnload}, deadline)
+	returnedAt := time.Now()
+	if refusal != nil || !answered {
+		lib.refreshMu.Unlock()
+		t.Fatalf("Act with contended refreshMu = (%+v, %v), want (nil, true)", refusal, answered)
+	}
+	if !returnedAt.Before(deadline) {
+		lib.refreshMu.Unlock()
+		t.Fatalf("Act answered at %v after deadline %v despite refreshMu contention", returnedAt, deadline)
+	}
+
+	// Releasing refreshMu lets the async post-action Refresh finish and publish.
+	lib.refreshMu.Unlock()
+	waitFor(t, "post-action speech snapshot after refreshMu release", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		return len(published) >= 1 && published[len(published)-1].Available
+	})
 }

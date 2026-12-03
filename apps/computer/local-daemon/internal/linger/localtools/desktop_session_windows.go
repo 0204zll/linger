@@ -2,6 +2,7 @@ package localtools
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -61,4 +62,4 @@ func desktopReady() error {
 	return nil
 }
 
-var errDesktopLocked = errors.New("COMPUTER_DESKTOP_LOCKED: Windows shows the lock screen or a secure desktop; ask the user to unlock it, then retry. No input was sent")
+var errDesktopLocked = fmt.Errorf("COMPUTER_DESKTOP_LOCKED: Windows shows the lock screen or a secure desktop; ask the user to unlock it, then retry: %w", errNotSent)

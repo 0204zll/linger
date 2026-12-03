@@ -139,6 +139,7 @@ func (t *claudeTurn) flushResponse(agent string) {
 			total.Output += response.Usage.Output
 			total.CacheRead += response.Usage.CacheRead
 			total.CacheWrite += response.Usage.CacheWrite
+			total.Reasoning += response.Usage.Reasoning
 			t.usage[pending.model] = total
 			if agent == "" {
 				t.lastUsage[pending.model] = response.Usage
@@ -200,22 +201,63 @@ func (t *claudeTurn) emit(event Event) {
 	}
 }
 
+func normalizeClaudeTokenCount(input, output, cacheRead, cacheWrite int64, reasoning, thinking *int64) (TokenCount, bool) {
+	out := max(output, 0)
+	count := TokenCount{
+		Input:      max(input, 0),
+		Output:     out,
+		CacheRead:  max(cacheRead, 0),
+		CacheWrite: max(cacheWrite, 0),
+	}
+	hasReasoning := reasoning != nil || thinking != nil
+	if hasReasoning {
+		var raw int64
+		if reasoning != nil {
+			raw = max(*reasoning, 0)
+		}
+		if thinking != nil {
+			raw = max(raw, max(*thinking, 0))
+		}
+		count.Reasoning = min(raw, out)
+	}
+	return count, hasReasoning
+}
+
 type claudeTokenTally struct {
-	InputTokens              int64 `json:"input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	InputTokens              int64  `json:"input_tokens"`
+	OutputTokens             int64  `json:"output_tokens"`
+	CacheReadInputTokens     int64  `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64  `json:"cache_creation_input_tokens"`
+	ReasoningTokens          *int64 `json:"reasoning_tokens"`
+	ThinkingTokens           *int64 `json:"thinking_tokens"`
 }
 
 func (u claudeTokenTally) count() TokenCount {
-	return TokenCount{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens}
+	count, _ := u.countWithPresence()
+	return count
+}
+
+func (u claudeTokenTally) countWithPresence() (TokenCount, bool) {
+	return normalizeClaudeTokenCount(
+		u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
+		u.ReasoningTokens, u.ThinkingTokens,
+	)
 }
 
 type claudePerModelTokens struct {
-	InputTokens              int64 `json:"inputTokens"`
-	OutputTokens             int64 `json:"outputTokens"`
-	CacheReadInputTokens     int64 `json:"cacheReadInputTokens"`
-	CacheCreationInputTokens int64 `json:"cacheCreationInputTokens"`
+	InputTokens              int64  `json:"inputTokens"`
+	OutputTokens             int64  `json:"outputTokens"`
+	CacheReadInputTokens     int64  `json:"cacheReadInputTokens"`
+	CacheCreationInputTokens int64  `json:"cacheCreationInputTokens"`
+	ReasoningTokens          *int64 `json:"reasoningTokens"`
+	ThinkingTokens           *int64 `json:"thinkingTokens"`
+}
+
+func (u claudePerModelTokens) countWithPresence() (TokenCount, bool) {
+	return normalizeClaudeTokenCount(
+		u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens,
+		u.ReasoningTokens, u.ThinkingTokens,
+	)
 }
 
 type claudeFrame struct {
@@ -493,7 +535,7 @@ func (t *claudeTurn) handleResult(frame claudeFrame, observed time.Time) {
 	if frame.SessionID != "" {
 		t.observedSession = frame.SessionID
 	}
-	if totals := claudeResultTotals(frame, t.spec.Model); len(totals) > 0 {
+	if totals := claudeResultTotalsWithStreamed(frame, t.spec.Model, t.usage); len(totals) > 0 {
 		t.usage = totals
 	}
 	code := "succeeded"
@@ -507,9 +549,20 @@ func (t *claudeTurn) handleResult(frame claudeFrame, observed time.Time) {
 }
 
 func claudeResultTotals(frame claudeFrame, fallbackModel string) map[string]TokenCount {
+	return claudeResultTotalsWithStreamed(frame, fallbackModel, nil)
+}
+
+// claudeResultTotalsWithStreamed prefers terminal per-model counts while
+// preserving streamed reasoning tokens when the terminal frame omits reasoning.
+func claudeResultTotalsWithStreamed(frame claudeFrame, fallbackModel string, streamed map[string]TokenCount) map[string]TokenCount {
 	totals := map[string]TokenCount{}
 	for model, usage := range frame.ModelUsage {
-		count := TokenCount{Input: usage.InputTokens, Output: usage.OutputTokens, CacheRead: usage.CacheReadInputTokens, CacheWrite: usage.CacheCreationInputTokens}
+		count, hasReasoning := usage.countWithPresence()
+		if !hasReasoning {
+			if prev, ok := streamed[model]; ok && prev.Reasoning > 0 {
+				count.Reasoning = min(prev.Reasoning, count.Output)
+			}
+		}
 		if model == "" || count == (TokenCount{}) {
 			continue
 		}
@@ -522,10 +575,53 @@ func claudeResultTotals(frame claudeFrame, fallbackModel string) map[string]Toke
 	if model == "" {
 		model = fallbackModel
 	}
-	if count := frame.Usage.count(); model != "" && (count.Input > 0 || count.Output > 0 || count.CacheRead > 0 || count.CacheWrite > 0) {
+	count, hasReasoning := frame.Usage.countWithPresence()
+	if !hasReasoning {
+		if prev, ok := streamed[model]; ok && prev.Reasoning > 0 {
+			count.Reasoning = min(prev.Reasoning, count.Output)
+		}
+	}
+	if model != "" && count != (TokenCount{}) {
 		totals[model] = count
 	}
 	return totals
+}
+
+func claudeTurnPrimaryModel(specModel string, terminal *claudeFrame, lastUsage, totalUsage map[string]TokenCount, shape *claudeShape) string {
+	spec := strings.TrimSpace(specModel)
+	if spec != "" {
+		if _, ok := lastUsage[spec]; ok {
+			return spec
+		}
+	}
+	if main := sortedNamedUsageModel(lastUsage); main != "" {
+		return main
+	}
+	if terminal != nil {
+		if model := strings.TrimSpace(terminal.Model); model != "" && model != claudeSyntheticModel && model != "unknown" {
+			return model
+		}
+	}
+	if spec != "" {
+		return spec
+	}
+	if shapeModel := claudeShapeModel(shape); shapeModel != "" {
+		return shapeModel
+	}
+	return sortedNamedUsageModel(totalUsage)
+}
+
+func sortedNamedUsageModel(usageMap map[string]TokenCount) string {
+	var best string
+	for model := range usageMap {
+		if model == "" || model == claudeSyntheticModel || model == "unknown" {
+			continue
+		}
+		if best == "" || model < best {
+			best = model
+		}
+	}
+	return best
 }
 
 func (t *claudeTurn) cancelReview(id string) {

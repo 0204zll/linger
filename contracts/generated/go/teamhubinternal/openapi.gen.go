@@ -1610,6 +1610,99 @@ func (e LocalSpeechUnavailableCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalTtsFallbackReason.
+const (
+	LocalTtsFallbackCpuOptimalForInt8         LocalTtsFallbackReason = "cpu_optimal_for_int8"
+	LocalTtsFallbackDriverUpdateRequired      LocalTtsFallbackReason = "driver_update_required"
+	LocalTtsFallbackGpuEngineUnavailable      LocalTtsFallbackReason = "gpu_engine_unavailable"
+	LocalTtsFallbackGpuInitFailed             LocalTtsFallbackReason = "gpu_init_failed"
+	LocalTtsFallbackGpuUnsupportedPlatform    LocalTtsFallbackReason = "gpu_unsupported_platform"
+	LocalTtsFallbackInsufficientUnifiedMemory LocalTtsFallbackReason = "insufficient_unified_memory"
+	LocalTtsFallbackInsufficientVram          LocalTtsFallbackReason = "insufficient_vram"
+	LocalTtsFallbackMemoryPressureCritical    LocalTtsFallbackReason = "memory_pressure_critical"
+	LocalTtsFallbackMemoryPressureWarn        LocalTtsFallbackReason = "memory_pressure_warn"
+	LocalTtsFallbackNoSupportedGpu            LocalTtsFallbackReason = "no_supported_gpu"
+	LocalTtsFallbackRuntimeOomFallback        LocalTtsFallbackReason = "runtime_oom_fallback"
+	LocalTtsFallbackVulkanUnavailable         LocalTtsFallbackReason = "vulkan_unavailable"
+	LocalTtsFallbackYieldedToLlm              LocalTtsFallbackReason = "yielded_to_llm"
+	LocalTtsFallbackYieldedToStt              LocalTtsFallbackReason = "yielded_to_stt"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsFallbackReason enum.
+func (e LocalTtsFallbackReason) Valid() bool {
+	switch e {
+	case LocalTtsFallbackCpuOptimalForInt8:
+		return true
+	case LocalTtsFallbackDriverUpdateRequired:
+		return true
+	case LocalTtsFallbackGpuEngineUnavailable:
+		return true
+	case LocalTtsFallbackGpuInitFailed:
+		return true
+	case LocalTtsFallbackGpuUnsupportedPlatform:
+		return true
+	case LocalTtsFallbackInsufficientUnifiedMemory:
+		return true
+	case LocalTtsFallbackInsufficientVram:
+		return true
+	case LocalTtsFallbackMemoryPressureCritical:
+		return true
+	case LocalTtsFallbackMemoryPressureWarn:
+		return true
+	case LocalTtsFallbackNoSupportedGpu:
+		return true
+	case LocalTtsFallbackRuntimeOomFallback:
+		return true
+	case LocalTtsFallbackVulkanUnavailable:
+		return true
+	case LocalTtsFallbackYieldedToLlm:
+		return true
+	case LocalTtsFallbackYieldedToStt:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsResponseFormat.
+const (
+	LocalTtsResponseFormatPcm LocalTtsResponseFormat = "pcm"
+	LocalTtsResponseFormatWav LocalTtsResponseFormat = "wav"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsResponseFormat enum.
+func (e LocalTtsResponseFormat) Valid() bool {
+	switch e {
+	case LocalTtsResponseFormatPcm:
+		return true
+	case LocalTtsResponseFormatWav:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsUnavailableCode.
+const (
+	LocalTtsUnavailableToolFailed       LocalTtsUnavailableCode = "TOOL_FAILED"
+	LocalTtsUnavailableToolNotInstalled LocalTtsUnavailableCode = "TOOL_NOT_INSTALLED"
+	LocalTtsUnavailableTtsUnsupported   LocalTtsUnavailableCode = "TTS_UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsUnavailableCode enum.
+func (e LocalTtsUnavailableCode) Valid() bool {
+	switch e {
+	case LocalTtsUnavailableToolFailed:
+		return true
+	case LocalTtsUnavailableToolNotInstalled:
+		return true
+	case LocalTtsUnavailableTtsUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for McpContextErrorCode.
 const (
 	McpContextErrorCodeContextIdentityInvalid McpContextErrorCode = "context_identity_invalid"
@@ -2348,6 +2441,24 @@ func (e TrackingItemUpdateStatus) Valid() bool {
 	}
 }
 
+// Defines values for VoiceLiveContextClient.
+const (
+	VoiceLiveContextClientMobile VoiceLiveContextClient = "mobile"
+	VoiceLiveContextClientWeb    VoiceLiveContextClient = "web"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveContextClient enum.
+func (e VoiceLiveContextClient) Valid() bool {
+	switch e {
+	case VoiceLiveContextClientMobile:
+		return true
+	case VoiceLiveContextClientWeb:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceLiveContextMessageRole.
 const (
 	VoiceLiveContextMessageRoleAssistant VoiceLiveContextMessageRole = "assistant"
@@ -2437,22 +2548,22 @@ func (e VoiceLiveTaskState) Valid() bool {
 
 // Defines values for VoiceLiveTaskSurface.
 const (
-	VoiceLiveTaskSurfaceApps      VoiceLiveTaskSurface = "apps"
-	VoiceLiveTaskSurfaceDesktop   VoiceLiveTaskSurface = "desktop"
-	VoiceLiveTaskSurfaceWeb       VoiceLiveTaskSurface = "web"
-	VoiceLiveTaskSurfaceWorkspace VoiceLiveTaskSurface = "workspace"
+	Apps      VoiceLiveTaskSurface = "apps"
+	Desktop   VoiceLiveTaskSurface = "desktop"
+	Web       VoiceLiveTaskSurface = "web"
+	Workspace VoiceLiveTaskSurface = "workspace"
 )
 
 // Valid indicates whether the value is a known member of the VoiceLiveTaskSurface enum.
 func (e VoiceLiveTaskSurface) Valid() bool {
 	switch e {
-	case VoiceLiveTaskSurfaceApps:
+	case Apps:
 		return true
-	case VoiceLiveTaskSurfaceDesktop:
+	case Desktop:
 		return true
-	case VoiceLiveTaskSurfaceWeb:
+	case Web:
 		return true
-	case VoiceLiveTaskSurfaceWorkspace:
+	case Workspace:
 		return true
 	default:
 		return false
@@ -2664,8 +2775,9 @@ type AgentEffectiveSkillSource string
 // AgentExecutionContext defines model for AgentExecutionContext.
 type AgentExecutionContext struct {
 	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId Id                     `json:"agent_actor_id"`
-	ContextKey   AgentRuntimeContextKey `json:"context_key"`
+	AgentActorId    Id                           `json:"agent_actor_id"`
+	CompactionState *AgentRuntimeCompactionState `json:"compaction_state,omitempty"`
+	ContextKey      AgentRuntimeContextKey       `json:"context_key"`
 
 	// MembershipEpochId The Room membership a Room-bound Meta Context is bound to. A new membership rebinds the Context; the Agent Service restarts what it prepared under the previous one.
 	MembershipEpochId *string                `json:"membership_epoch_id,omitempty"`
@@ -2890,6 +3002,15 @@ type AgentRuntimeActivityUpdatedEvent struct {
 // AgentRuntimeCommandId defines model for AgentRuntimeCommandId.
 type AgentRuntimeCommandId = string
 
+// AgentRuntimeCompactionState defines model for AgentRuntimeCompactionState.
+type AgentRuntimeCompactionState struct {
+	LastRunAtMs       *int64  `json:"last_run_at_ms,omitempty"`
+	NoticeMessageId   *string `json:"notice_message_id,omitempty"`
+	NoticePending     bool    `json:"notice_pending"`
+	PeriodStartedAtMs *int64  `json:"period_started_at_ms,omitempty"`
+	SucceededRuns     int     `json:"succeeded_runs"`
+}
+
 // AgentRuntimeComputerDaemonId defines model for AgentRuntimeComputerDaemonId.
 type AgentRuntimeComputerDaemonId = string
 
@@ -3085,6 +3206,12 @@ type AgentRuntimePlanUpdatedEvent struct {
 // AgentRuntimePositiveInt64 defines model for AgentRuntimePositiveInt64.
 type AgentRuntimePositiveInt64 = string
 
+// AgentRuntimeQueuedRunPreview defines model for AgentRuntimeQueuedRunPreview.
+type AgentRuntimeQueuedRunPreview struct {
+	InitialSourceIds []string `json:"initial_source_ids"`
+	RunId            string   `json:"run_id"`
+}
+
 // AgentRuntimeResourceSnapshot defines model for AgentRuntimeResourceSnapshot.
 type AgentRuntimeResourceSnapshot struct {
 	McpServers []struct {
@@ -3221,7 +3348,8 @@ type AgentRuntimeWorkState struct {
 	HasQueuedRuns  bool `json:"has_queued_runs"`
 
 	// MessageSteers Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it.
-	MessageSteers *[]StoredAgentRuntimeInput `json:"message_steers,omitempty"`
+	MessageSteers *[]StoredAgentRuntimeInput    `json:"message_steers,omitempty"`
+	NextQueuedRun *AgentRuntimeQueuedRunPreview `json:"next_queued_run,omitempty"`
 }
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
@@ -4261,6 +4389,123 @@ type LocalSpeechUnavailableReason struct {
 	Detail *string                    `json:"detail,omitempty"`
 }
 
+// LocalTtsConfig defines model for LocalTtsConfig.
+type LocalTtsConfig struct {
+	// KeepLoadedSeconds -1 never unloads while the sidecar runs; 0 unloads immediately after synthesis; positive values set idle TTL seconds (default 600).
+	KeepLoadedSeconds int `json:"keep_loaded_seconds"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language LocalSpeechLanguage `json:"language"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
+	ModelId        *LocalTtsModelId       `json:"model_id,omitempty"`
+	ResponseFormat LocalTtsResponseFormat `json:"response_format"`
+	Speed          float32                `json:"speed"`
+	UseGpu         bool                   `json:"use_gpu"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsFallbackReason defines model for LocalTtsFallbackReason.
+type LocalTtsFallbackReason string
+
+// LocalTtsModel defines model for LocalTtsModel.
+type LocalTtsModel struct {
+	Active           bool    `json:"active"`
+	CommercialNotice *string `json:"commercial_notice,omitempty"`
+
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
+	DefaultVoice  *LocalTtsVoiceId             `json:"default_voice,omitempty"`
+	DiskSizeBytes int64                        `json:"disk_size_bytes"`
+	Download      *LocalSpeechDownloadProgress `json:"download,omitempty"`
+	Engine        string                       `json:"engine"`
+	Error         *LocalSpeechModelError       `json:"error,omitempty"`
+	GpuSupported  bool                         `json:"gpu_supported"`
+
+	// Id Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
+	Id            LocalTtsModelId `json:"id"`
+	LanguageCount int             `json:"language_count"`
+	Languages     []string        `json:"languages"`
+	License       string          `json:"license"`
+	LicenseUrl    string          `json:"license_url"`
+	Name          string          `json:"name"`
+
+	// OptInOnly Whether downloading this model requires an explicit pre-download license/terms confirmation (for example moss-tts-nano-100m).
+	OptInOnly         *bool                 `json:"opt_in_only,omitempty"`
+	RamEstimateBytes  int64                 `json:"ram_estimate_bytes"`
+	SampleRate        *int                  `json:"sample_rate,omitempty"`
+	State             LocalSpeechModelState `json:"state"`
+	Streaming         *bool                 `json:"streaming,omitempty"`
+	SupportsClone     *bool                 `json:"supports_clone,omitempty"`
+	VoiceCount        *int                  `json:"voice_count,omitempty"`
+	Voices            *[]LocalTtsVoice      `json:"voices,omitempty"`
+	VramEstimateBytes int64                 `json:"vram_estimate_bytes"`
+}
+
+// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
+type LocalTtsModelId = string
+
+// LocalTtsResponseFormat defines model for LocalTtsResponseFormat.
+type LocalTtsResponseFormat string
+
+// LocalTtsRuntime defines model for LocalTtsRuntime.
+type LocalTtsRuntime struct {
+	// ActiveModel Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
+	ActiveModel    *LocalTtsModelId `json:"active_model,omitempty"`
+	ActiveSessions int              `json:"active_sessions"`
+
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
+	DefaultVoice         *LocalTtsVoiceId            `json:"default_voice,omitempty"`
+	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	Engine               *string                     `json:"engine,omitempty"`
+	FallbackDetail       *string                     `json:"fallback_detail,omitempty"`
+	FallbackReason       *LocalTtsFallbackReason     `json:"fallback_reason,omitempty"`
+	IdleRemainingSeconds *int                        `json:"idle_remaining_seconds,omitempty"`
+	KeepLoadedSeconds    int                         `json:"keep_loaded_seconds"`
+	RamUsedBytes         int64                       `json:"ram_used_bytes"`
+	RequestedDevice      LocalSpeechRequestedDevice  `json:"requested_device"`
+	Running              bool                        `json:"running"`
+	State                LocalSpeechRuntimeState     `json:"state"`
+	VramUsedBytes        int64                       `json:"vram_used_bytes"`
+}
+
+// LocalTtsSnapshot defines model for LocalTtsSnapshot.
+type LocalTtsSnapshot struct {
+	Available bool            `json:"available"`
+	Config    *LocalTtsConfig `json:"config,omitempty"`
+	Models    []LocalTtsModel `json:"models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt  Timestamp                  `json:"observed_at"`
+	Reason      *LocalTtsUnavailableReason `json:"reason,omitempty"`
+	Runtime     *LocalTtsRuntime           `json:"runtime,omitempty"`
+	ToolVersion *string                    `json:"tool_version,omitempty"`
+}
+
+// LocalTtsUnavailableCode defines model for LocalTtsUnavailableCode.
+type LocalTtsUnavailableCode string
+
+// LocalTtsUnavailableReason defines model for LocalTtsUnavailableReason.
+type LocalTtsUnavailableReason struct {
+	Code   LocalTtsUnavailableCode `json:"code"`
+	Detail *string                 `json:"detail,omitempty"`
+}
+
+// LocalTtsVoice defines model for LocalTtsVoice.
+type LocalTtsVoice struct {
+	Gender *string `json:"gender,omitempty"`
+
+	// Id Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
+	Id       LocalTtsVoiceId `json:"id"`
+	IsClone  *bool           `json:"is_clone,omitempty"`
+	Language *string         `json:"language,omitempty"`
+	Name     string          `json:"name"`
+}
+
+// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
+type LocalTtsVoiceId = string
+
 // ManagedAgentAccessCredentialRequest defines model for ManagedAgentAccessCredentialRequest.
 type ManagedAgentAccessCredentialRequest struct {
 	// ComputerId The Local Computer the Runner Gateway installs this credential on. Together with workspace_grant_id it must match the Agent's current placement; a Computer the Agent moved away from is refused. The credential does not expire: it ends when the Agent's placement changes, when the Agent is deleted, or when the next credential for the Agent is issued.
@@ -4554,6 +4799,14 @@ type RecordAgentLocalRunOperationRequest struct {
 	Usage *[]map[string]interface{} `json:"usage,omitempty"`
 }
 
+// RecordAgentRuntimeUsageTotalsRequest defines model for RecordAgentRuntimeUsageTotalsRequest.
+type RecordAgentRuntimeUsageTotalsRequest struct {
+	RuntimeType LocalRuntimeType `json:"runtime_type"`
+
+	// Usage Token and compaction usage entries to add to agent_usage_totals.
+	Usage []map[string]interface{} `json:"usage"`
+}
+
 // RecordAnotherMeBackgroundCallRequest defines model for RecordAnotherMeBackgroundCallRequest.
 type RecordAnotherMeBackgroundCallRequest struct {
 	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -4584,6 +4837,13 @@ type RecordLocalSpeechRequest struct {
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ComputerId Id                  `json:"computer_id"`
 	Snapshot   LocalSpeechSnapshot `json:"snapshot"`
+}
+
+// RecordLocalTtsRequest defines model for RecordLocalTtsRequest.
+type RecordLocalTtsRequest struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id               `json:"computer_id"`
+	Snapshot   LocalTtsSnapshot `json:"snapshot"`
 }
 
 // RequeueAgentLocalRunRequest defines model for RequeueAgentLocalRunRequest.
@@ -4708,6 +4968,16 @@ type RuntimePermissionTranscriptEntry struct {
 
 // RuntimePermissionTranscriptEntryKind defines model for RuntimePermissionTranscriptEntry.Kind.
 type RuntimePermissionTranscriptEntryKind string
+
+// SetAgentExecutionContextCompactionStateRequest defines model for SetAgentExecutionContextCompactionStateRequest.
+type SetAgentExecutionContextCompactionStateRequest struct {
+	CompactionState *AgentRuntimeCompactionState `json:"compaction_state,omitempty"`
+	ContextKey      AgentRuntimeContextKey       `json:"context_key"`
+
+	// Epoch The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED.
+	Epoch                   AgentServiceEpoch  `json:"epoch"`
+	ExpectedSessionRevision *AgentRuntimeInt64 `json:"expected_session_revision,omitempty"`
+}
 
 // SetAgentExecutionContextResidencyRequest defines model for SetAgentExecutionContextResidencyRequest.
 type SetAgentExecutionContextResidencyRequest struct {
@@ -5148,12 +5418,18 @@ type VoiceLiveAlert struct {
 
 // VoiceLiveContext defines model for VoiceLiveContext.
 type VoiceLiveContext struct {
-	AgentName    string                    `json:"agent_name"`
+	AgentName string `json:"agent_name"`
+
+	// Client The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web; absent means web.
+	Client       *VoiceLiveContextClient   `json:"client,omitempty"`
 	History      []VoiceLiveContextMessage `json:"history"`
 	Instructions string                    `json:"instructions"`
 	RoomId       VoiceId                   `json:"room_id"`
 	Tools        []VoiceLiveTool           `json:"tools"`
 }
+
+// VoiceLiveContextClient The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web; absent means web.
+type VoiceLiveContextClient string
 
 // VoiceLiveContextMessage defines model for VoiceLiveContextMessage.
 type VoiceLiveContextMessage struct {
@@ -5664,6 +5940,9 @@ type RecordAnotherMeBackgroundCallJSONRequestBody = RecordAnotherMeBackgroundCal
 // EnsureAgentExecutionContextJSONRequestBody defines body for EnsureAgentExecutionContext for application/json ContentType.
 type EnsureAgentExecutionContextJSONRequestBody = EnsureAgentExecutionContextRequest
 
+// SetAgentExecutionContextCompactionStateJSONRequestBody defines body for SetAgentExecutionContextCompactionState for application/json ContentType.
+type SetAgentExecutionContextCompactionStateJSONRequestBody = SetAgentExecutionContextCompactionStateRequest
+
 // DeleteAgentExecutionContextJSONRequestBody defines body for DeleteAgentExecutionContext for application/json ContentType.
 type DeleteAgentExecutionContextJSONRequestBody = DeleteAgentExecutionContextRequest
 
@@ -5690,6 +5969,9 @@ type RecordAgentRuntimeLocalModelsJSONRequestBody = RecordLocalModelsRequest
 
 // RecordAgentRuntimeLocalSpeechJSONRequestBody defines body for RecordAgentRuntimeLocalSpeech for application/json ContentType.
 type RecordAgentRuntimeLocalSpeechJSONRequestBody = RecordLocalSpeechRequest
+
+// RecordAgentRuntimeLocalTtsJSONRequestBody defines body for RecordAgentRuntimeLocalTts for application/json ContentType.
+type RecordAgentRuntimeLocalTtsJSONRequestBody = RecordLocalTtsRequest
 
 // RemoveAgentRuntimeLocalComputerJSONRequestBody defines body for RemoveAgentRuntimeLocalComputer for application/json ContentType.
 type RemoveAgentRuntimeLocalComputerJSONRequestBody = AgentRuntimeLocalComputerCredentialRequest
@@ -5738,6 +6020,9 @@ type EnqueueAgentRuntimeSteerJSONRequestBody = EnqueueAgentSteerRequest
 
 // SubmitAgentRuntimeTrustedTurnJSONRequestBody defines body for SubmitAgentRuntimeTrustedTurn for application/json ContentType.
 type SubmitAgentRuntimeTrustedTurnJSONRequestBody = SubmitAgentTrustedTurnRequest
+
+// RecordAgentRuntimeUsageTotalsJSONRequestBody defines body for RecordAgentRuntimeUsageTotals for application/json ContentType.
+type RecordAgentRuntimeUsageTotalsJSONRequestBody = RecordAgentRuntimeUsageTotalsRequest
 
 // CreateAgentWorkItemJSONRequestBody defines body for CreateAgentWorkItem for application/json ContentType.
 type CreateAgentWorkItemJSONRequestBody = AgentWorkItemCreateRequest

@@ -17,6 +17,8 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalModelsExecute
   | CapabilityLocalSpeechActionExecute
   | CapabilityLocalAsrTranscribeExecute
+  | CapabilityLocalTtsActionExecute
+  | CapabilityLocalTtsSynthesizeExecute
   | CapabilityModelSource
   | OperationPrepare
   | ProviderPrepare
@@ -49,11 +51,16 @@ export type ServiceFeature =
   | "dynamic_reasoning_efforts"
   | "antigravity_history"
   | "antigravity_usage_provider"
+  | "pi_usage_provider"
+  | "model_invoke_usage_details"
+  | "session_compact_usage"
   | "local_voice_asr"
+  | "local_voice_tts"
   | "local_models_storage"
   | "local_models_admission_v2"
   | "local_model_loading_status"
-  | "browser_pairing";
+  | "browser_pairing"
+  | "direct_pi_model_source";
 export type JsonValue =
   | null
   | boolean
@@ -181,6 +188,47 @@ export type CapabilityLocalAsrTranscribeExecute = LocalSkillCommandIdentity & {
   keep_loaded_seconds?: number;
   audio_wav_base64: string;
 };
+/**
+ * Ask the Computer to act on its localmodels tts library or runtime configuration.
+ */
+export type CapabilityLocalTtsActionExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed?: number;
+  response_format?: LocalTtsResponseFormat;
+  use_gpu?: boolean;
+  keep_loaded_seconds?: number;
+  language?: LocalSpeechLanguage;
+  include_gpu_engine?: boolean;
+};
+export type LocalTtsModelId = string;
+export type LocalTtsVoiceId = string;
+export type LocalTtsResponseFormat = "wav" | "pcm";
+/**
+ * Relay one text synthesis request to the Computer's localmodels tts sidecar.
+ */
+export type CapabilityLocalTtsSynthesizeExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_tts_synthesize";
+  input: string;
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed?: number;
+  response_format?: LocalTtsResponseFormat;
+  use_gpu?: boolean;
+  keep_loaded_seconds?: number;
+  instructions?: string;
+};
 export type CapabilityModelSource = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "model_source";
@@ -275,6 +323,7 @@ export type DaemonToAgentEnvelope =
   | RunnerRuntimeDiagnostics
   | RunnerLocalModels
   | RunnerLocalSpeech
+  | RunnerLocalTts
   | RuntimeRegistrationObserved
   | AgentRunnerReady
   | AgentRunnerRemoved
@@ -294,6 +343,10 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalSpeechActionRefused
   | CapabilityLocalAsrTranscribeSucceeded
   | CapabilityLocalAsrTranscribeFailed
+  | CapabilityLocalTtsActionAccepted
+  | CapabilityLocalTtsActionRefused
+  | CapabilityLocalTtsSynthesizeSucceeded
+  | CapabilityLocalTtsSynthesizeFailed
   | CapabilityModelSourceSucceeded
   | CapabilityModelSourceFailed
   | OperationPrepared
@@ -489,6 +542,21 @@ export type LocalSpeechModelState =
   | "loading"
   | "loaded"
   | "failed";
+export type LocalTtsFallbackReason =
+  | "insufficient_vram"
+  | "insufficient_unified_memory"
+  | "memory_pressure_warn"
+  | "memory_pressure_critical"
+  | "driver_update_required"
+  | "vulkan_unavailable"
+  | "gpu_engine_unavailable"
+  | "gpu_unsupported_platform"
+  | "cpu_optimal_for_int8"
+  | "gpu_init_failed"
+  | "runtime_oom_fallback"
+  | "yielded_to_llm"
+  | "yielded_to_stt"
+  | "no_supported_gpu";
 export type AgentRunnerReady = AgentRunnerWireIdentity & {
   type: "agent_runner.state";
   runner_pid: PositiveInteger;
@@ -716,6 +784,88 @@ export type CapabilityLocalAsrTranscribeFailed = LocalSkillCommandIdentity & {
   error_message?: string;
   retryable?: boolean;
 };
+/**
+ * The Computer started the local TTS action or queued a refresh.
+ */
+export type CapabilityLocalTtsActionAccepted = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  outcome: "accepted";
+};
+/**
+ * The Computer refused the local TTS action.
+ */
+export type CapabilityLocalTtsActionRefused = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  refusal: LocalTtsActionRefusal;
+  outcome: "refused";
+};
+export type LocalTtsActionRefusalCode =
+  | "MODEL_UNKNOWN"
+  | "VOICE_UNKNOWN"
+  | "INVALID_STATE"
+  | "JOB_RUNNING"
+  | "DISK_INSUFFICIENT"
+  | "MEMORY_INSUFFICIENT"
+  | "PLATFORM_UNSUPPORTED"
+  | "DOWNLOAD_FAILED"
+  | "CHECKSUM_MISMATCH"
+  | "NETWORK_UNAVAILABLE"
+  | "ENGINE_START_FAILED"
+  | "MODEL_FILES_MISSING"
+  | "CANCELLED"
+  | "TTS_UNSUPPORTED"
+  | "TOOL_NOT_INSTALLED"
+  | "TOOL_FAILED"
+  | "UNKNOWN_ERROR";
+/**
+ * Synthesized speech audio returned from the Computer's local TTS sidecar.
+ */
+export type CapabilityLocalTtsSynthesizeSucceeded =
+  LocalSkillCommandIdentity & {
+    type: "executed";
+    kind: "local_tts_synthesize";
+    outcome: "succeeded";
+    audio_wav_base64: string;
+    content_type: string;
+    sample_rate: number;
+    duration_seconds: number;
+    model: string;
+    voice: string;
+    requested_device: LocalSpeechRequestedDevice;
+    effective_device?: LocalSpeechEffectiveDevice;
+    fallback_reason?: LocalTtsFallbackReason;
+  };
+/**
+ * Local TTS synthesis failed on the Computer.
+ */
+export type CapabilityLocalTtsSynthesizeFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_synthesize";
+  outcome: "failed";
+  error_code: string;
+  error_message?: string;
+  retryable?: boolean;
+};
 export type CapabilityModelSourceSucceeded = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "model_source";
@@ -916,7 +1066,7 @@ export type RunEvent =
       granularity: "item" | "block" | "delta";
       model?: string;
       message_id?: Id;
-      usage: RunTokenCounts;
+      usage: RunTokenCounts1;
       /**
        * Present for a sub-agent's request; absent for the Run's own agent.
        */
@@ -1001,8 +1151,8 @@ export type RunUsage = [
     output: NonNegativeInteger;
     reasoning?: NonNegativeInteger;
     model: string;
-    provider: "openai" | "anthropic" | "antigravity" | "unknown";
-    last?: RunTokenCounts;
+    provider: "openai" | "anthropic" | "antigravity" | "pi" | "unknown";
+    last?: RunTokenCounts1;
     compaction_count?: NonNegativeInteger;
   },
   ...{
@@ -1012,8 +1162,8 @@ export type RunUsage = [
     output: NonNegativeInteger;
     reasoning?: NonNegativeInteger;
     model: string;
-    provider: "openai" | "anthropic" | "antigravity" | "unknown";
-    last?: RunTokenCounts;
+    provider: "openai" | "anthropic" | "antigravity" | "pi" | "unknown";
+    last?: RunTokenCounts1;
     compaction_count?: NonNegativeInteger;
   }[],
 ];
@@ -1270,7 +1420,7 @@ export interface ModelInvoke {
    */
   model?: string;
   mode: "structured" | "text" | "workspace";
-  reasoning_effort: "low" | "medium" | "high";
+  reasoning_effort: "none" | "low" | "medium" | "high";
   instructions?: string;
   input: string;
   output_schema?: OpaqueObject;
@@ -1309,7 +1459,7 @@ export interface ContextRunStartRequest {
   run_resources: LocalRunResources;
 }
 /**
- * Identifies the superseded native session of this Context so a fresh run.start can export its local transcript into ./playground/.previous-context.md.
+ * Identifies the superseded native session of this Context so a fresh run.start can export its local transcript (current Daemon builds write ./playground/.previous-context/<idx>.md) and inject the exported path into the turn's <system-reminder>.
  */
 export interface PreviousRuntimeSession {
   provider_type: "codex" | "claude" | "pi" | "antigravity";
@@ -2131,6 +2281,96 @@ export interface LocalSpeechError {
   code: string;
   message: string;
 }
+/**
+ * The Computer's local TTS status. Sent after a runner.welcome whose service_features names local_voice_tts, after every TTS change, and at most every 2 seconds while a download or load runs.
+ */
+export interface RunnerLocalTts {
+  type: "runner.local_tts";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  local_tts: LocalTtsSnapshot;
+}
+export interface LocalTtsSnapshot {
+  available: boolean;
+  reason?: LocalTtsUnavailableReason;
+  observed_at: Timestamp;
+  tool_version?: string;
+  config?: LocalTtsConfig;
+  runtime?: LocalTtsRuntime;
+  /**
+   * @maxItems 64
+   */
+  models: LocalTtsModel[];
+}
+export interface LocalTtsUnavailableReason {
+  code: "TOOL_NOT_INSTALLED" | "TTS_UNSUPPORTED" | "TOOL_FAILED";
+  detail?: string;
+}
+export interface LocalTtsConfig {
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed: number;
+  response_format: LocalTtsResponseFormat;
+  use_gpu: boolean;
+  keep_loaded_seconds: number;
+  language: LocalSpeechLanguage;
+}
+export interface LocalTtsRuntime {
+  running: boolean;
+  state: LocalSpeechRuntimeState;
+  active_model?: LocalTtsModelId;
+  default_voice?: LocalTtsVoiceId;
+  engine?: string;
+  requested_device: LocalSpeechRequestedDevice;
+  effective_device?: LocalSpeechEffectiveDevice;
+  fallback_reason?: LocalTtsFallbackReason;
+  fallback_detail?: string;
+  vram_used_bytes: NonNegativeInteger;
+  ram_used_bytes: NonNegativeInteger;
+  keep_loaded_seconds: number;
+  idle_remaining_seconds?: number;
+  active_sessions: NonNegativeInteger;
+}
+export interface LocalTtsModel {
+  id: LocalTtsModelId;
+  name: string;
+  engine: string;
+  /**
+   * @maxItems 256
+   */
+  languages: string[];
+  language_count: number;
+  license: string;
+  license_url: string;
+  commercial_notice?: string;
+  opt_in_only?: boolean;
+  disk_size_bytes: NonNegativeInteger;
+  vram_estimate_bytes: NonNegativeInteger;
+  ram_estimate_bytes: NonNegativeInteger;
+  gpu_supported: boolean;
+  streaming?: boolean;
+  sample_rate?: number;
+  supports_clone?: boolean;
+  default_voice?: LocalTtsVoiceId;
+  voice_count?: number;
+  /**
+   * @maxItems 256
+   */
+  voices?: LocalTtsVoice[];
+  state: LocalSpeechModelState;
+  active: boolean;
+  download?: LocalSpeechDownloadProgress;
+  error?: LocalSpeechError;
+}
+export interface LocalTtsVoice {
+  id: LocalTtsVoiceId;
+  name: string;
+  language?: string;
+  gender?: string;
+  is_clone?: boolean;
+}
 export interface RuntimeRegistrationObserved {
   type: "runtime.registration.observed";
   protocol_version: ProtocolVersion;
@@ -2572,6 +2812,10 @@ export interface LocalAsrTranscribeSegment {
   end: number;
   text: string;
 }
+export interface LocalTtsActionRefusal {
+  code: LocalTtsActionRefusalCode;
+  detail?: string;
+}
 export interface ModelSourceStatus {
   mode: "local" | "subscription" | "byok";
   runtime: "claude" | "codex" | "pi";
@@ -2584,6 +2828,10 @@ export interface ModelSourceStatus {
    */
   reasoning_effort?: string;
   gateway_url?: string;
+  /**
+   * True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
+   */
+  direct_pi?: boolean;
   byok: ByokSummary;
 }
 /**
@@ -2645,9 +2893,39 @@ export interface SessionCompacted {
     | "canceled"
     | "failed";
   pre_tokens?: NonNegativeInteger;
+  /**
+   * Primary session model identifier reported during compaction. Sent only after a runner.welcome whose service_features names session_compact_usage.
+   */
+  model?: string;
+  usage?: RunTokenCounts;
+  /**
+   * Per-model token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.
+   *
+   * @minItems 1
+   * @maxItems 32
+   */
+  usage_entries?: [SessionCompactedUsageEntry, ...SessionCompactedUsageEntry[]];
   reason?: string;
   duration_ms: NonNegativeInteger;
   kind: "session_compact";
+}
+/**
+ * Token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.
+ */
+export interface RunTokenCounts {
+  input: NonNegativeInteger;
+  cache_read: NonNegativeInteger;
+  cache_write: NonNegativeInteger;
+  output: NonNegativeInteger;
+  reasoning?: NonNegativeInteger;
+}
+export interface SessionCompactedUsageEntry {
+  model: string;
+  input: NonNegativeInteger;
+  cache_read: NonNegativeInteger;
+  cache_write: NonNegativeInteger;
+  output: NonNegativeInteger;
+  reasoning?: NonNegativeInteger;
 }
 /**
  * Advisory outcome of one model.invoke. An outcome nobody waits for is ignored.
@@ -2682,10 +2960,16 @@ export interface ModelInvoked {
   workspace_files?: ModelInvokeFile[];
   model?: string;
   runtime_version?: string;
+  /**
+   * Token counts reported for the call across any outcome that produced usage. When input_includes_cached is true (or on codex/antigravity), input_tokens includes cached_input_tokens and cache_write_input_tokens; when input_includes_cached is absent on claude/pi, input_tokens comes from an older Daemon where cached tokens were excluded. output_tokens includes reasoning_tokens when present. Optional fields input_includes_cached, cache_write_input_tokens, and reasoning_tokens are sent only after a runner.welcome whose service_features names model_invoke_usage_details.
+   */
   usage?: {
     input_tokens: NonNegativeInteger;
     cached_input_tokens: NonNegativeInteger;
+    cache_write_input_tokens?: NonNegativeInteger;
+    input_includes_cached?: boolean;
     output_tokens: NonNegativeInteger;
+    reasoning_tokens?: NonNegativeInteger;
   };
   reason?: string;
   duration_ms: NonNegativeInteger;
@@ -2700,7 +2984,7 @@ export interface RunActivityContentBlock {
   label?: string;
   content: string;
 }
-export interface RunTokenCounts {
+export interface RunTokenCounts1 {
   input: NonNegativeInteger;
   cache_read: NonNegativeInteger;
   cache_write: NonNegativeInteger;

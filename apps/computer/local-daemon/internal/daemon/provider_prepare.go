@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -195,6 +196,12 @@ func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Co
 		(spec.Model == "" && d.modelInvokeUnready != nil && d.modelInvokeUnready("pi"))) {
 		return "not_eligible", "Local model is on standby"
 	}
+	if command.RuntimeType == "pi" && localmodels.IsByokRuntimeModel(spec.Model) {
+		if _, err := d.ensureModelGateway(ctx, spec.Provider, spec.Model, false); err != nil {
+			return "not_eligible", redact.Text(err.Error())
+		}
+	}
+	d.applyLocalModelPiProfile(&spec)
 	spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 	d.executor.SyncPiCompactionSettings(spec)
 	result, err := d.executor.PrepareProvider(ctx, spec)

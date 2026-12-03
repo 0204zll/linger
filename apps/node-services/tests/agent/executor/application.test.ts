@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   allowsPresencePreparation,
+  createSessionRevisionTracker,
   supportsRoomContextPreparation,
 } from "../../../src/agent/executor/application.js";
 import type { LocalRuntimeSettings } from "../../../src/agent/runtime-settings.js";
@@ -82,5 +83,42 @@ describe("Room preparation Runtime eligibility", () => {
     expect(allowsPresencePreparation({ ref: meta, runtime: claude })).toBe(
       false,
     );
+  });
+
+  it("tracks session revisions only for Meta Contexts with owner-checked cleanup", () => {
+    const tracker = createSessionRevisionTracker();
+    const meta = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-1",
+    } as const;
+    const alterEgo = {
+      kind: "alter_ego",
+      agentId: "agent-1",
+      taskId: "task-1",
+    } as const;
+
+    const nonMetaBinding = tracker.bindOwner(alterEgo);
+    nonMetaBinding.update("9");
+    expect(tracker.read(alterEgo)).toBeUndefined();
+    nonMetaBinding.release();
+
+    const first = tracker.bindOwner(meta);
+    first.update("1");
+    expect(tracker.read(meta)).toBe("1");
+
+    // Rebinding the key transfers ownership; closing the older instance must not evict it.
+    const second = tracker.bindOwner(meta);
+    second.update("2");
+    first.release();
+    expect(tracker.read(meta)).toBe("2");
+
+    second.release();
+    expect(tracker.read(meta)).toBeUndefined();
+
+    const third = tracker.bindOwner(meta);
+    third.update("3");
+    tracker.clear();
+    expect(tracker.read(meta)).toBeUndefined();
   });
 });

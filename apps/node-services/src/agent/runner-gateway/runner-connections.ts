@@ -23,9 +23,11 @@ import {
   LocalComputerOfflineError,
   LocalComputerPlacementError,
   LocalRuntimeAdmissionUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_CANCEL_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_MODEL_COMPUTER_VERSION,
+  FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION,
   FIRST_PI_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
@@ -37,6 +39,7 @@ import {
   FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION,
   FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
+  FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
   FIRST_SERVICE_FEATURES_COMPUTER_VERSION,
   resolveSupportedReasoningEffort,
   type LocalPlacementRequirement,
@@ -65,6 +68,10 @@ import {
   isLocalAsrTranscribeOutcome,
   isLocalSpeechActionOutcome,
 } from "./runner-local-speech.js";
+import {
+  isLocalTtsActionOutcome,
+  isLocalTtsSynthesizeOutcome,
+} from "./runner-local-tts.js";
 import {
   RunnerGatewayError,
   RunnerGatewayProtocolError,
@@ -105,6 +112,7 @@ export class RunnerConnections {
       | "computerTools"
       | "localModels"
       | "localSpeech"
+      | "localTts"
       | "operations"
       | "preparation"
       | "queue"
@@ -443,12 +451,14 @@ export class RunnerConnections {
       runtimeDiagnosticsRevision: 0,
       localModelsRevision: 0,
       localSpeechRevision: 0,
+      localTtsRevision: 0,
     };
     this.#connections.set(hello.runner_id, connection);
     if (previous?.connected) {
       this.owners.capabilities().rejectConnectionWaiters(previous);
       this.owners.localModels().disconnected(previous);
       this.owners.localSpeech().disconnected(previous);
+      this.owners.localTts().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
       previous.peer.close(1012, "Runner connection replaced");
@@ -528,6 +538,13 @@ export class RunnerConnections {
               )
                 ? (["local_voice_asr"] as const)
                 : []),
+              ...(this.context.options.localSpeech &&
+              isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION,
+              )
+                ? (["local_voice_tts"] as const)
+                : []),
               // A Computer ignores a feature it does not know, so these
               // need no release gate.
               "local_model_unavailable",
@@ -539,9 +556,13 @@ export class RunnerConnections {
               "dynamic_reasoning_efforts",
               "antigravity_history",
               "antigravity_usage_provider",
+              "pi_usage_provider",
+              "model_invoke_usage_details",
+              "session_compact_usage",
               "local_models_admission_v2",
               "local_model_loading_status",
               "browser_pairing",
+              "direct_pi_model_source",
             ],
           }
         : {}),
@@ -833,6 +854,18 @@ export class RunnerConnections {
       this.owners.localSpeech().receiveTranscribeOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "runner.local_tts") {
+      this.owners.localTts().receiveSnapshot(connection, envelope);
+      return;
+    }
+    if (isLocalTtsActionOutcome(envelope)) {
+      this.owners.localTts().receiveActionOutcome(connection, envelope);
+      return;
+    }
+    if (isLocalTtsSynthesizeOutcome(envelope)) {
+      this.owners.localTts().receiveSynthesizeOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "prepared" && envelope.target === "provider") {
       // Advisory: a prepare outcome carries no Operation identity or state.
       logAgentEvent("info", "runner.provider.prepared", {
@@ -992,6 +1025,22 @@ export class RunnerConnections {
     );
   }
 
+  /** Whether the Computer on this connection decodes `"none"` on `model_invoke.reasoning_effort`. */
+  supportsModelInvokeNoneEffort(
+    runnerId: string,
+    connectionEpoch: number,
+  ): boolean {
+    const connection = this.#connections.get(runnerId);
+    return (
+      isServingConnection(connection) &&
+      connection.connectionEpoch === connectionEpoch &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION,
+      )
+    );
+  }
+
   /** Whether the Computer can run a model invocation on this Runtime now. */
   supportsModelInvoke(
     runnerId: string,
@@ -1111,6 +1160,14 @@ export class RunnerConnections {
     if (!connection.hello.runtimes.includes(requirement.runtimeType)) {
       throw new LocalRuntimeAdmissionUnavailableError();
     }
+    const runtimeDiagnostic = connection.hello.runtime_diagnostics.find(
+      ({ type }) => type === requirement.runtimeType,
+    );
+    if (runtimeDiagnostic?.status === "authentication_required") {
+      throw new LocalRuntimeAuthenticationRequiredError(
+        requirement.runtimeType,
+      );
+    }
     const model = findRuntimeModel(
       this.owners
         .preparation()
@@ -1145,6 +1202,7 @@ export class RunnerConnections {
     this.owners.capabilities().rejectConnectionWaiters(connection);
     this.owners.localModels().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
+    this.owners.localTts().disconnected(connection);
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();

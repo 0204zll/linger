@@ -40,7 +40,7 @@ interface RoomTimelineScrollOptions {
   pendingMessageCount: number;
   progressVersion?: string;
   scope?: RoomDraftScope;
-  /** Glide smoothly on auto-follow updates (enabled only during Live voice). */
+  /** Glide smoothly on auto-follow updates (enabled during active Voice Mode). */
   smoothAutoFollow?: boolean;
 }
 

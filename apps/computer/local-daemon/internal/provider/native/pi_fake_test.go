@@ -20,6 +20,8 @@ const (
 	piFakeEnv       = "NATIVE_PI_FAKE"
 	piFakeRecordEnv = "PI_FAKE_RECORD"
 	piFakeArgvEnv   = "PI_FAKE_ARGV"
+	piFakeAuthEnv   = "PI_FAKE_AUTH_COMMANDS"
+	piFakeStatusEnv = "PI_FAKE_AUTH_STATUS"
 	piFakeChildEnv  = "PI_FAKE_CHILD_PID"
 	piFakeLogEnv    = "PI_FAKE_COMMANDS"
 	// piFakeDialogEnv names the file the review mode appends each
@@ -122,6 +124,9 @@ func (f *piFakeProcess) tool(id, name string, isError bool) {
 }
 
 func piFake(mode string, args []string) int {
+	if len(args) >= 5 && args[0] == "auth" && args[1] == "check" && args[2] == "--model" && args[4] == "--json" {
+		return piAuthCheckFake(args)
+	}
 	f := &piFakeProcess{mode: mode, thinking: "medium"}
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
@@ -179,6 +184,40 @@ func piFake(mode string, args []string) int {
 			return code
 		}
 	}
+}
+
+func piAuthCheckFake(args []string) int {
+	if os.Getenv("PI_FAKE_AUTH_HANG") != "" {
+		time.Sleep(time.Minute)
+	}
+	if path := os.Getenv(piFakeAuthEnv); path != "" {
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, _ = f.WriteString(strings.Join(args, "\n") + "\n")
+			_ = f.Close()
+		}
+		_ = os.WriteFile(path+".child_env", []byte(os.Getenv("PI_AUTH_PREFLIGHT_MARKER")), 0o600)
+	}
+	switch status := os.Getenv(piFakeStatusEnv); status {
+	case "", "ready":
+		fmt.Println(`{"status":"ready"}`)
+	case "not_ready":
+		fmt.Println(`{"status":"not_ready"}`)
+		return 1
+	case "provider_not_found":
+		fmt.Println(`{"status":"not_ready","reason":"provider_not_found"}`)
+		return 1
+	case "invalid":
+		// Pi exits 2 for invalid, its own bad-state verdict.
+		fmt.Println(`{"status":"invalid"}`)
+		return 2
+	case "not-json":
+		fmt.Println("not json")
+		return 7
+	default:
+		fmt.Fprintf(os.Stderr, "unexpected auth status %q\n", status)
+		return 2
+	}
+	return 0
 }
 
 // handle returns an exit code, or -1 to keep reading.
@@ -295,7 +334,7 @@ func (f *piFakeProcess) handle(id, kind, message, level string) int {
 		if f.mode == "missing-settle" {
 			return -1
 		}
-		if f.mode == "slow-settle" || f.mode == "slow-idle-settle" {
+		if f.mode == "slow-settle" || f.mode == "slow-settle-compaction-failure" || f.mode == "slow-idle-settle" {
 			time.Sleep(500 * time.Millisecond)
 		}
 		// Pi also accepts abort on an idle session. Its settle identifies
@@ -316,6 +355,14 @@ func (f *piFakeProcess) act() int {
 	switch f.mode {
 	case "steer", "steer-race", "steer-unconsumed", "complete-on-abort", "abort-during-clear", "abort-rejected",
 		"abort-after-settle", "exit-during-clear", "slow-abort", "slow-settle", "slow-idle-settle", "missing-settle":
+	case "slow-settle-compaction-failure":
+		f.send(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "status-" + piRandomHex(6),
+			"method":     "setStatus",
+			"statusKey":  piCompactionFailureStatusKey,
+			"statusText": `{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input too large"}`,
+		})
 	case "model-aborted", "model-aborted-exit", "model-aborted-hold", "model-aborted-crash":
 		f.assistantEnd("", "aborted", "Request was aborted")
 		if f.mode == "model-aborted-crash" {
@@ -640,16 +687,20 @@ func piFakeInvokeClamp(args []string) int {
 		}
 		switch command.Type {
 		case "get_state":
+			thinkingMap := map[string]any{
+				"minimal": nil,
+				"low":     "low",
+				"medium":  nil,
+				"high":    "high",
+			}
+			if os.Getenv("PI_FAKE_DISABLE_OFF") == "1" {
+				thinkingMap["off"] = nil
+			}
 			modelData := map[string]any{
-				"provider":  "localmodels",
-				"id":        "Spark-X2.6-4B-Q8_0",
-				"reasoning": true,
-				"thinkingLevelMap": map[string]any{
-					"minimal": nil,
-					"low":     "low",
-					"medium":  nil,
-					"high":    "high",
-				},
+				"provider":         "localmodels",
+				"id":               "Spark-X2.6-4B-Q8_0",
+				"reasoning":        true,
+				"thinkingLevelMap": thinkingMap,
 			}
 			if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
 				if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {

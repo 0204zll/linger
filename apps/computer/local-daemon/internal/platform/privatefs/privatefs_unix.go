@@ -123,3 +123,8 @@ func openWrite(path string, exclusive bool) (*os.File, error) {
 	return file, nil
 }
 func OpenLog(path string) (*os.File, error) { return openWrite(path, false) }
+
+// ReplaceFile atomically moves source onto destination.
+func ReplaceFile(source, destination string) error {
+	return os.Rename(source, destination)
+}

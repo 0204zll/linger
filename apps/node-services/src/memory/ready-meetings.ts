@@ -11,6 +11,7 @@ export interface MeetingRow {
   transcript_version_id: string;
   transcript_sha256: string;
   transcript_created_at: Date;
+  title?: string | null;
 }
 
 // Use the same Document access boundary as Workspace. A Room membership alone
@@ -25,7 +26,7 @@ export async function queryReadyMeetings(
   return sql<MeetingRow[]>`
     SELECT id, room_id, started_at, updated_at, recording_document_id,
       recording_version_id, recording_filename, transcript_document_id,
-      transcript_version_id, transcript_sha256, transcript_created_at
+      transcript_version_id, transcript_sha256, transcript_created_at, title
     FROM memory_source.finalized_meetings
     WHERE tenant_id = ${tenantId}
       AND (${captureIds}::text[] IS NULL OR id = ANY(${captureIds}::text[]))

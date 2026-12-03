@@ -3,6 +3,7 @@ import { createAgentLogger } from "../observability/agent-log.js";
 import type { ExecutionContextRef } from "./context-ref.js";
 import {
   encodeExecutionContextRef,
+  type ContextCompactionState,
   type ContextTargetResidency,
   type EnsureExecutionContextResult,
   type ExecutionContextRecord,
@@ -70,6 +71,13 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   #observationSequence = 0;
   readonly #observations = new Set<number>();
   readonly #invalidations = new Map<string, number>();
+  readonly #compactionMutations = new Map<
+    string,
+    {
+      readonly sequence: number;
+      readonly state: ContextCompactionState | undefined;
+    }
+  >();
   #started = false;
   #starting: Promise<TeamHubContextStoreStartup> | null = null;
   #refreshing: Promise<void> | null = null;
@@ -212,10 +220,10 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
         mode !== "changed" ||
         isUnusedRoomContext(context);
       if (context.terminal_reason !== undefined || !bind) {
-        this.#remember(context, false);
+        this.#remember(context, false, observation);
         return null;
       }
-      return this.#remember(context, true);
+      return this.#remember(context, true, observation);
     } finally {
       this.#endObservation(observation);
     }
@@ -252,7 +260,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       if (result.context.terminal_reason !== undefined)
         throw new Error(`Execution Context ${key} is terminal`);
       const record = this.#isCurrentObservation(key, observation)
-        ? this.#remember(result.context, true)
+        ? this.#remember(result.context, true, observation)
         : (this.#records.get(key) ??
           (await this.claimByKey(key, true, "ensure")));
       if (!record) throw new Error(`Execution Context ${key} was not bound`);
@@ -310,6 +318,38 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   }
 
   /**
+   * Keeps the cached Context compaction snapshot aligned with direct TeamHub
+   * writes from context-restart without triggering a residency or revision wake.
+   */
+  observeCompactionState(
+    ref: ExecutionContextRef,
+    compactionState: ContextCompactionState | undefined,
+  ): void {
+    if (this.#closed) return;
+    const key = encodeExecutionContextRef(ref);
+    const frozenState = compactionState
+      ? freezeCompactionState(compactionState)
+      : undefined;
+    if (this.#observations.size > 0) {
+      this.#compactionMutations.set(key, {
+        sequence: ++this.#observationSequence,
+        state: frozenState,
+      });
+    }
+    const remembered = this.#contexts.get(key);
+    if (!remembered) return;
+    const wireState = toWireCompactionState(frozenState);
+    const nextContext = { ...remembered };
+    if (wireState) {
+      nextContext.compaction_state = wireState;
+    } else {
+      delete nextContext.compaction_state;
+    }
+    this.#contexts.set(key, nextContext);
+    this.#records.set(key, contextRecord(nextContext));
+  }
+
+  /**
    * A Run claim or Session checkpoint advances state_revision by one but
    * returns no Context state. Call before the write and invoke the result
    * after it commits: when nothing else was observed meanwhile, the held
@@ -348,7 +388,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       const context = await this.#client.getContext(key);
       if (this.#closed || !this.#isCurrentObservation(key, observation))
         return this.#records.get(key) ?? null;
-      return this.#remember(context, this.#held.has(key));
+      return this.#remember(context, this.#held.has(key), observation);
     } catch (error) {
       if (isTeamHubNotFound(error)) return null;
       throw error;
@@ -377,8 +417,15 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#assertOpen();
     if (!agentId.trim()) throw new TypeError("agentId must not be empty");
     // Deletion and configuration enumerate every Context, held or not.
-    const contexts = await this.#client.listContexts(agentId);
-    return contexts.map(contextRecord);
+    const observation = this.#beginObservation();
+    try {
+      const contexts = await this.#client.listContexts(agentId);
+      return contexts.map((context) =>
+        contextRecord(this.#mergeObservedCompactionState(context, observation)),
+      );
+    } finally {
+      this.#endObservation(observation);
+    }
   }
 
   async setTargetResidency(
@@ -393,22 +440,28 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     const revision = this.#contexts.get(contextKey)?.state_revision;
     if (!revision)
       throw new Error("Execution Context CAS revision was not retained");
-    let updated: RuntimeContext;
+    const observation = this.#beginObservation();
     try {
-      updated = await this.#client.setContextResidency({
-        context_key: contextKey,
-        expected_revision: revision,
-        target_residency: targetResidency,
-      });
-    } catch (error) {
-      if (isTeamHubNotFound(error)) return "not_found";
-      throw error;
+      let updated: RuntimeContext;
+      try {
+        updated = await this.#client.setContextResidency({
+          context_key: contextKey,
+          expected_revision: revision,
+          target_residency: targetResidency,
+        });
+      } catch (error) {
+        if (isTeamHubNotFound(error)) return "not_found";
+        throw error;
+      }
+      this.#remember(
+        updated,
+        this.#held.has(contextKey) || targetResidency === "active",
+        observation,
+      );
+      return "updated";
+    } finally {
+      this.#endObservation(observation);
     }
-    this.#remember(
-      updated,
-      this.#held.has(contextKey) || targetResidency === "active",
-    );
-    return "updated";
   }
 
   async remove(ref: ExecutionContextRef): Promise<"removed" | "not_found"> {
@@ -478,6 +531,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#held.clear();
     this.#records.clear();
     this.#contexts.clear();
+    this.#compactionMutations.clear();
     this.#listeners.clear();
     this.#unbindListeners.clear();
   }
@@ -524,7 +578,11 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
    * Context or a new Room membership unbinds the Context: what this process
    * prepared for it must stop before the new record applies.
    */
-  #remember(context: RuntimeContext, hold: boolean): ExecutionContextRecord {
+  #remember(
+    context: RuntimeContext,
+    hold: boolean,
+    observation?: number,
+  ): ExecutionContextRecord {
     const key = context.context_key;
     const remembered = this.#contexts.get(key);
     // An older read can arrive after a newer one; revisions never go back.
@@ -534,16 +592,20 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     ) {
       return this.#records.get(key)!;
     }
-    const record = contextRecord(context);
+    const mergedContext = this.#mergeObservedCompactionState(
+      context,
+      observation,
+    );
+    const record = contextRecord(mergedContext);
     const previous = this.#records.get(key);
     const wasHeld = this.#held.has(key);
     const rebound =
       wasHeld &&
       remembered !== undefined &&
-      remembered.membership_epoch_id !== context.membership_epoch_id;
+      remembered.membership_epoch_id !== mergedContext.membership_epoch_id;
     this.#records.set(key, record);
-    this.#contexts.set(key, context);
-    const terminal = context.terminal_reason !== undefined;
+    this.#contexts.set(key, mergedContext);
+    const terminal = mergedContext.terminal_reason !== undefined;
     if (hold && !terminal) this.#held.add(key);
     else this.#held.delete(key);
     if (rebound && !terminal) {
@@ -556,7 +618,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
         !previous ||
         previous.targetResidency !== record.targetResidency ||
         previous.terminalReason !== record.terminalReason ||
-        remembered?.state_revision !== context.state_revision)
+        remembered?.state_revision !== mergedContext.state_revision)
     ) {
       for (const listener of this.#listeners) listener(record);
     }
@@ -571,6 +633,23 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     return record;
   }
 
+  #mergeObservedCompactionState(
+    context: RuntimeContext,
+    observation?: number,
+  ): RuntimeContext {
+    if (observation === undefined) return context;
+    const mutation = this.#compactionMutations.get(context.context_key);
+    if (!mutation || mutation.sequence <= observation) return context;
+    const wireState = toWireCompactionState(mutation.state);
+    const merged = { ...context };
+    if (wireState) {
+      merged.compaction_state = wireState;
+    } else {
+      delete merged.compaction_state;
+    }
+    return merged;
+  }
+
   #unbind(key: string, ref: Readonly<ExecutionContextRef>): void {
     this.#held.delete(key);
     this.#invalidate(key);
@@ -581,6 +660,7 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   #forget(key: string): void {
     this.#held.delete(key);
     this.#invalidate(key);
+    this.#compactionMutations.delete(key);
     this.#records.delete(key);
     this.#contexts.delete(key);
   }
@@ -612,6 +692,8 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       : Infinity;
     for (const [key, sequence] of this.#invalidations)
       if (sequence <= oldest) this.#invalidations.delete(key);
+    for (const [key, mutation] of this.#compactionMutations)
+      if (mutation.sequence <= oldest) this.#compactionMutations.delete(key);
   }
 
   #assertOpen(): void {
@@ -637,6 +719,7 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
   } else if (roomKind !== undefined)
     throw new Error("Room kind is allowed only for a Meta Context");
   const sharedTaskScope = contextSharedTaskScope(ref, context);
+  const compactionState = contextCompactionState(context.compaction_state);
   return Object.freeze({
     ref: Object.freeze({ ...ref }),
     ...(roomKind === undefined ? {} : { roomKind }),
@@ -645,7 +728,72 @@ function contextRecord(context: RuntimeContext): ExecutionContextRecord {
     ...(context.terminal_reason !== undefined
       ? { terminalReason: context.terminal_reason }
       : {}),
+    ...(compactionState ? { compactionState } : {}),
   });
+}
+
+function freezeCompactionState(
+  state: ContextCompactionState,
+): ContextCompactionState {
+  return Object.freeze({
+    succeededRuns: state.succeededRuns,
+    ...(state.periodStartedAtMs !== undefined
+      ? { periodStartedAtMs: state.periodStartedAtMs }
+      : {}),
+    ...(state.lastRunAtMs !== undefined
+      ? { lastRunAtMs: state.lastRunAtMs }
+      : {}),
+    noticePending: state.noticePending,
+    ...(state.noticeMessageId !== undefined
+      ? { noticeMessageId: state.noticeMessageId }
+      : {}),
+  });
+}
+
+function contextCompactionState(
+  state: RuntimeContext["compaction_state"],
+): ContextCompactionState | undefined {
+  if (!state) return undefined;
+  return freezeCompactionState({
+    succeededRuns: state.succeeded_runs,
+    ...(state.period_started_at_ms !== undefined
+      ? { periodStartedAtMs: state.period_started_at_ms }
+      : {}),
+    ...(state.last_run_at_ms !== undefined
+      ? { lastRunAtMs: state.last_run_at_ms }
+      : {}),
+    noticePending: state.notice_pending,
+    ...(state.notice_message_id !== undefined
+      ? { noticeMessageId: state.notice_message_id }
+      : {}),
+  });
+}
+
+/** The TeamHub wire shape of a Context periodic compaction snapshot. */
+export function toWireCompactionState(
+  state: ContextCompactionState,
+): NonNullable<RuntimeContext["compaction_state"]>;
+export function toWireCompactionState(state: undefined): undefined;
+export function toWireCompactionState(
+  state: ContextCompactionState | undefined,
+): RuntimeContext["compaction_state"] | undefined;
+export function toWireCompactionState(
+  state: ContextCompactionState | undefined,
+): RuntimeContext["compaction_state"] | undefined {
+  if (!state) return undefined;
+  return {
+    succeeded_runs: state.succeededRuns,
+    ...(state.periodStartedAtMs !== undefined
+      ? { period_started_at_ms: state.periodStartedAtMs }
+      : {}),
+    ...(state.lastRunAtMs !== undefined
+      ? { last_run_at_ms: state.lastRunAtMs }
+      : {}),
+    notice_pending: state.noticePending,
+    ...(state.noticeMessageId !== undefined
+      ? { notice_message_id: state.noticeMessageId }
+      : {}),
+  };
 }
 
 function contextSharedTaskScope(

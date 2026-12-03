@@ -52,58 +52,28 @@ func loopbackHealthURL(rawURL string, stripV1 bool) string {
 	return parsed.Scheme + "://" + parsed.Host + path + "/health"
 }
 
-// localGatewayHealthURL returns the saved local Bifrost gateway's loopback
-// /health URL when stateDir's model-source.json is in local mode, else "".
-func localGatewayHealthURL(stateDir string) string {
-	if stateDir == "" {
-		return ""
+// cachedLoadedHealthy probes a cached loaded model's loopback engine endpoint.
+// Used only on the cached fast path to decide whether to run library status;
+// the tool's own status decides whether the engine itself failed.
+func (l *Library) cachedLoadedHealthy(ctx context.Context, row wire.LocalModel) bool {
+	if row.Endpoint == nil || row.Endpoint.BaseURL == "" {
+		return false
 	}
-	overlay := ReadOverlay(stateDir)
-	if overlay == nil || overlay.Mode != "local" {
-		return ""
-	}
-	return loopbackHealthURL(overlay.GatewayURL, false)
-}
-
-// localGatewayHealthy reports whether the saved local Bifrost gateway answers
-// /health on loopback. Returns true when no local loopback gateway is saved.
-func (l *Library) localGatewayHealthy(ctx context.Context) bool {
-	if l.tool == nil {
-		return true
-	}
-	healthURL := localGatewayHealthURL(l.tool.StateDirectory)
+	healthURL := loopbackHealthURL(row.Endpoint.BaseURL, true)
 	if healthURL == "" {
-		return true
+		return false
 	}
 	return l.healthCheck(ctx, healthURL)
 }
 
-// cachedLoadedHealthy probes a cached loaded model's loopback engine endpoint
-// and, when model-source.json names a local loopback gateway, that gateway as
-// well. Used only on the cached fast path to decide whether to run library
-// status; the tool's own status decides whether the engine itself failed.
-func (l *Library) cachedLoadedHealthy(ctx context.Context, row wire.LocalModel) bool {
-	if row.Endpoint != nil && row.Endpoint.BaseURL != "" {
-		if healthURL := loopbackHealthURL(row.Endpoint.BaseURL, true); healthURL != "" && !l.healthCheck(ctx, healthURL) {
-			return false
-		}
-	}
-	return l.localGatewayHealthy(ctx)
-}
-
-// needsUnloadBeforeLoad reports whether modelID holds a stale loaded record
-// that must be reset to idle before loading: a server that library status
-// reported as HEALTH_CHECK_FAILED, or a loaded server whose local Bifrost
-// gateway stopped answering.
-func (l *Library) needsUnloadBeforeLoad(ctx context.Context, modelID string) bool {
+// needsUnloadBeforeLoad reports whether modelID holds a stale failed record
+// whose engine health check failed and must be reset to idle before reloading.
+func (l *Library) needsUnloadBeforeLoad(_ context.Context, modelID string) bool {
 	l.mu.Lock()
 	row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == modelID })
 	l.mu.Unlock()
 	if row == nil {
 		return false
 	}
-	if row.State == "failed" && row.Error != nil && row.Error.Code == "HEALTH_CHECK_FAILED" {
-		return true
-	}
-	return row.State == "loaded" && !l.localGatewayHealthy(ctx)
+	return row.State == "failed" && row.Error != nil && row.Error.Code == "HEALTH_CHECK_FAILED"
 }

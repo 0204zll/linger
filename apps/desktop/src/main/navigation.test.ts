@@ -8,6 +8,8 @@ import {
   permissionAllowed,
   serverSwitch,
   windowLoadDecision,
+  isVoiceIslandFrameName,
+  isVoiceIslandInsetFrameName,
   voiceWindowRequest,
 } from "./navigation.js";
 
@@ -81,6 +83,16 @@ describe("window policy", () => {
   it("grants only notifications and audio to the server origin", () => {
     const from = { requestingUrl: `${server}/rooms` };
     expect(permissionAllowed("notifications", from, server)).toBe(true);
+    expect(permissionAllowed("clipboard-sanitized-write", from, server)).toBe(
+      true,
+    );
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "https://evil.example.com/" },
+        server,
+      ),
+    ).toBe(false);
     expect(
       permissionAllowed("media", { ...from, mediaTypes: ["audio"] }, server),
     ).toBe(true);
@@ -96,6 +108,58 @@ describe("window policy", () => {
       permissionAllowed(
         "notifications",
         { requestingUrl: "https://evil.example.com/" },
+        server,
+      ),
+    ).toBe(false);
+  });
+
+  it("grants only clipboard-sanitized-write to app://offline", () => {
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline/?failed=boom" },
+        server,
+      ),
+    ).toBe(true);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline" },
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://shell/titlebar" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline.evil.com/" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "foo://bar" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "notifications",
+        { requestingUrl: "app://offline/?failed=boom" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "media",
+        { requestingUrl: "app://offline/?failed=boom", mediaTypes: ["audio"] },
         server,
       ),
     ).toBe(false);
@@ -353,6 +417,34 @@ describe("voiceWindowRequest", () => {
 
   it("allows the server's page to open its empty voice window", () => {
     expect(voiceWindowRequest(open, server, page)).toBe(true);
+    expect(
+      voiceWindowRequest(
+        { url: "about:blank", frameName: "linger-voice-window-island-1" },
+        server,
+        page,
+      ),
+    ).toBe(true);
+    expect(
+      voiceWindowRequest(
+        {
+          url: "about:blank",
+          frameName: "linger-voice-window-island-inset-1",
+        },
+        server,
+        page,
+      ),
+    ).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-island-1")).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-island-inset-1")).toBe(
+      true,
+    );
+    expect(isVoiceIslandInsetFrameName("linger-voice-window-island-1")).toBe(
+      false,
+    );
+    expect(
+      isVoiceIslandInsetFrameName("linger-voice-window-island-inset-1"),
+    ).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-3")).toBe(false);
   });
 
   it("denies any other window the page opens", () => {

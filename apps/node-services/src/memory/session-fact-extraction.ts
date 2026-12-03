@@ -9,7 +9,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@linger/service-kit";
 import {
-  isComputerOffline,
   ModelCallError,
   type ModelOwner,
   type ModelChain,
@@ -23,25 +22,6 @@ import type { SourceChunk } from "./search/chunks.js";
 export const FACT_WINDOW_CHARS = 3_000;
 /** Contract limit for one entity name. */
 const MAX_ENTITY_CHARS = 80;
-/**
- * Minimum share of a fact's words that occur in its window. Facts that keep the
- * window's language reuse its names and words (median 0.76 on LoCoMo); facts
- * the model translated despite the prompt's LANGUAGE rule share almost none.
- */
-const MIN_SOURCE_WORD_SHARE = 0.35;
-const SCRIPTS = [
-  "Latin",
-  "Cyrillic",
-  "Greek",
-  "Han",
-  "Hiragana",
-  "Katakana",
-  "Hangul",
-  "Arabic",
-  "Hebrew",
-  "Thai",
-  "Devanagari",
-].map((name) => [name, new RegExp(`\\p{Script=${name}}`, "u")] as const);
 
 export interface ExtractedFact {
   what: string;
@@ -210,39 +190,6 @@ export function normalizeExtractedFacts(output: unknown): ExtractedFact[] {
   });
 }
 
-function dominantScript(text: string): string | undefined {
-  const counts = new Map<string, number>();
-  for (const letter of text.match(/\p{L}/gu) ?? []) {
-    const script = SCRIPTS.find(([, pattern]) => pattern.test(letter))?.[0];
-    if (script) counts.set(script, (counts.get(script) ?? 0) + 1);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
-}
-
-/** Words of three or more letters; unspaced Han and kana runs become character pairs. */
-function words(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []).flatMap((run) => {
-    const chars = [...run];
-    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(run))
-      return chars.slice(1).map((char, index) => chars[index] + char);
-    return chars.length >= 3 ? [run] : [];
-  });
-}
-
-/** Whether a fact keeps its window's language instead of translating it. */
-export function writtenLikeSource(fact: string, source: string): boolean {
-  const script = dominantScript(fact);
-  if (script && script !== dominantScript(source)) return false;
-  const factWords = words(fact);
-  if (factWords.length < 4) return true;
-  const vocabulary = new Set(words(source));
-  return (
-    factWords.filter((word) => vocabulary.has(word)).length /
-      factWords.length >=
-    MIN_SOURCE_WORD_SHARE
-  );
-}
-
 /** A window with what its user message names besides its text. */
 export interface FactBatchWindow {
   readonly window: FactWindow;
@@ -327,11 +274,10 @@ async function requestBatchFacts(
 
 /**
  * Extract a batch of windows as one Memory chain keyed by its windows, one
- * call per step. Windows whose facts drift into another language are
- * extracted once more together, and facts still translated after that are
- * dropped. A batch whose answer stays invalid is retried as two halves. A
- * window the answer leaves out is absent from the result, so the next sync
- * extracts it again.
+ * call per step. Language preservation is enforced by the prompt (as in
+ * Hindsight) rather than post-hoc heuristic filtering. A batch whose answer
+ * stays invalid is retried as two halves. A window the answer leaves out is
+ * absent from the result, so the next sync extracts it again.
  */
 export async function extractWindowBatch(
   batch: readonly FactBatchWindow[],
@@ -355,9 +301,8 @@ async function extractInChain(
   chain: ModelChain,
   step: string,
 ): Promise<Map<string, ExtractedFact[]>> {
-  let facts: Map<string, ExtractedFact[]>;
   try {
-    facts = await requestBatchFacts(batch, chain, step);
+    return await requestBatchFacts(batch, chain, step);
   } catch (error) {
     if (
       batch.length < 2 ||
@@ -380,24 +325,4 @@ async function extractInChain(
         halves.set(...entry);
     return halves;
   }
-  const kept = (item: FactBatchWindow, extracted: readonly ExtractedFact[]) =>
-    extracted.filter(({ what }) => writtenLikeSource(what, item.window.text));
-  const drifted = batch.filter((item) => {
-    const extracted = facts.get(item.window.sha256);
-    return extracted && kept(item, extracted).length !== extracted.length;
-  });
-  if (drifted.length === 0) return facts;
-  let retried = new Map<string, ExtractedFact[]>();
-  try {
-    retried = await requestBatchFacts(drifted, chain, `${step}-drift`);
-  } catch (error) {
-    // Waiting for the Computer keeps every window for the next sync; any other
-    // failure keeps the first answer's facts that stayed in their language.
-    if (isComputerOffline(error)) throw error;
-  }
-  for (const item of drifted) {
-    const sha = item.window.sha256;
-    facts.set(sha, kept(item, retried.get(sha) ?? facts.get(sha)!));
-  }
-  return facts;
 }

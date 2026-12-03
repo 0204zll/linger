@@ -397,6 +397,9 @@ func (s *Service) GetLocalRunReplyStatus(ctx context.Context, contextKey, runID 
 	if err != nil {
 		return LocalRunReplyStatus{}, err
 	}
+	if !replied {
+		return LocalRunReplyStatus{Replied: false, RepliedInboxIDs: []string{}}, nil
+	}
 	inboxIDs, err := queries.ListAgentLocalRunReplyInboxes(ctx, store.ListAgentLocalRunReplyInboxesParams{
 		ContextKey: contextKey, RunID: runID,
 	})

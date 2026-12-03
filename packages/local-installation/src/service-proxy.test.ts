@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 
 import {
+  childProcessProxyEnv,
   httpProxyUrl,
+  mergeCaseInsensitiveEnv,
+  noProxyValue,
   normalizeNoProxy,
   parseProxyUrl,
   systemProxyEnvironment,
@@ -130,4 +133,33 @@ it("adds nothing for invalid/non-HTTP system proxies or when the person set HTTP
       https_proxy: "http://mine:2",
     }),
   ).toEqual({});
+});
+
+it("reads mixed-case NO_PROXY, builds child-process proxy env with extra hosts, and merges case-insensitively", () => {
+  const mapped = childProcessProxyEnv(
+    {
+      LINGER_SYSTEM_HTTPS_PROXY: "http://127.0.0.1:7890",
+      No_Proxy: "corp.example",
+    },
+    ["192.168.1.2", "corp.example"],
+  );
+  expect(mapped).toEqual({
+    HTTP_PROXY: "http://127.0.0.1:7890",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    No_Proxy: "corp.example,localhost,127.0.0.1,::1,192.168.1.2",
+  });
+  expect(noProxyValue(mapped)).toBe(
+    "corp.example,localhost,127.0.0.1,::1,192.168.1.2",
+  );
+  expect(
+    mergeCaseInsensitiveEnv(
+      { PATH: "/bin", No_Proxy: "old", Http_Proxy: "" },
+      mapped,
+    ),
+  ).toEqual({
+    PATH: "/bin",
+    HTTP_PROXY: "http://127.0.0.1:7890",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    No_Proxy: "corp.example,localhost,127.0.0.1,::1,192.168.1.2",
+  });
 });

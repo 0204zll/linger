@@ -14,7 +14,7 @@ Reuse those assertions before adding manual variants.
 Wait for Saved, then read the same Document in a fresh browser context.
 When entry paths are affected, also open it from a Room attachment, the Room sidebar `Documents` launcher (`Files` tab; `UnifiedDocumentSidebar` hides `Comments` and `Table of contents`), and `Library`.
 Use two browser sessions of the Space's Human account for concurrent-edit and comment visibility checks (each Space has one Human).
-Exercise read-only and denied boundaries on Wiki pages, sent Gmail canvases, trashed Documents, revoked Agent credentials, or foreign Spaces.
+Exercise read-only and denied boundaries on Wiki pages, sent Mail canvases, trashed Documents, revoked Agent credentials, or foreign Spaces.
 
 **Pass:** Both sessions read the intended persisted content under the same Document identity.
 Comments attach to the intended selection and appear in the other session.
@@ -109,18 +109,19 @@ Reuse `TestAgentCommentMentionsHumanWithoutRecursivelyInvokingAgent`, `TestHuman
 
 ## Canvas and Human edits
 
-**Setup:** Use an authorized Room Document and the current supported canvas target.
-In Linger the canvas target is a Gmail canvas (`skills/builtin/canvas/1.0.4/targets/gmail.md`). Read the [Documents AGENTS.md](../../../../apps/web/src/features/rooms/documents/AGENTS.md) before selecting the destination.
+**Setup:** Use an authorized Room Document and a supported Mail canvas target.
+Linger ships Mail canvas targets for Gmail, Outlook, and Feishu Mail (`skills/builtin/canvas/1.0.7/SKILL.md`, `targets/{gmail,outlook,feishu_mail}.md`). Read the [Documents AGENTS.md](../../../../apps/web/src/features/rooms/documents/AGENTS.md) before selecting the destination.
 
-**Journey:** Ask the Agent to create a Gmail canvas, then edit fields/body as the Human (either inline on `MessageMailCanvas` or in the Mail side panel).
+**Journey:** Ask the Agent to create a Mail canvas (`gmail`, `outlook`, or `feishu_mail`), then edit header fields (`To`, `Cc`, `Subject`) and body as the Human (either inline on `MessageMailCanvas` or in the Mail side panel).
+Verify Mail header edits auto-save after a 300 ms debounce without requiring blur (deferring while IME composition is active, flushing on blur/Enter/unmount, and re-reading the live canvas block so concurrent or sent updates are not clobbered; reuse `apps/web/src/features/rooms/documents/canvas/canvas-header.test.tsx`).
 Verify the Mail side panel header shows `Mail` with `Drafting`/`Saved`/`Sent` status (without Document title, author row, `Document mode`, or `Table of contents`) and supports attachments up to 15 MiB via the dashed `+` tile below the body.
-Ask the Agent to revise a different part and preserve the Human change; the Agent edits only the Linger canvas and must not call `gmail draft` or `gmail send`.
+Ask the Agent to revise a different part and preserve the Human change; the Agent edits only the Linger canvas and must not call `teamhub <gmail|outlook|feishu-mail> canvas-draft|draft|send`.
 Close and reopen the canvas; refresh the page and inspect persisted content.
-For delivery or decline, use the Human's `Send` (`POST /v0/documents/{documentId}/mail` with `source_digest` CAS) or `Don't send` (`POST .../mail/decline`) controls on the chat card with an authorized Gmail connection ([Connected Apps](tasks.md#connected-apps-and-external-tools)).
+For delivery or decline, use the Human's `Send` (`POST /v0/documents/{documentId}/mail` with `source_digest` CAS), `Send again` (when delivery status is `unknown`), `Send from` (when multiple active accounts exist for that target), or `Don't send` (`POST .../mail/decline`) controls on the chat card with an authorized provider connection ([Connected Apps](tasks.md#connected-apps-and-external-tools)).
 
 **Pass:** The intended new canvas opens without repeatedly reopening after the user closes it.
 Human edits survive the Agent's subsequent revision and a fresh read.
-Clicking `Send` delivers through Gmail (`TestHumanSendsAGmailCanvasOnlyWhenSendIsClicked`), turns the canvas read-only once `status: sent` syncs (suppressing `Agent is editing…`), and corresponds to an actual provider object with the expected content.
+Clicking `Send` delivers through the selected provider (`TestHumanSendsAGmailCanvasOnlyWhenSendIsClicked`, `TestHumanSendsAnOutlookCanvasOnlyWhenSendIsClicked`, `TestOutlookCanvasPartialUpdateInvalidatesThePreviousDraft`, `TestFeishuMailCanvasIsWrittenByVoiceAndSentFromTheCard`), turns the canvas read-only once `status: sent` syncs (suppressing `Agent is editing…`), and corresponds to an actual provider object with the expected content.
 Setting a status field or showing a link alone is insufficient.
 
 **Evidence:** Preserve Document versions, visible edits, `source_digest` conflict/retry outcomes and the provider read when delivery was exercised.

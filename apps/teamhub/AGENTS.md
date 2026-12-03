@@ -25,6 +25,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio.
   TeamHub verifies connection status independently under the signed-in Account.
+- Google Calendar imports group events by their start day. A recurring
+  instance without a current start uses its original start, including the
+  date of an all-day occurrence.
 - Feishu Mail is the one connected app TeamHub runs itself
   (`internal/feishu`, `externalsource/feishu.go`): Composio has no Feishu
   toolkit. Every call runs through the owner's own lark-cli on the online
@@ -90,6 +93,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   every address the name resolves to before asking; the proxy resolves the
   name again, so only certificates guard https against a name that changes
   its answer in between.
+- Slack imports with thread replies enabled expand history messages with
+  replies when their thread ID is absent or matches their message ID.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
@@ -118,6 +123,19 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   The instruction template describes the delegate's role without overriding
   its display name. Template migrations preserve custom instructions and
   advance only the profile configuration revision.
+- Starter Agents (`insertStarterAgent`) and General Agents spawned from Another
+  Me or another follower (`CreateSponsorAgent`) set
+  `agent_registrations.follows_another_me_runtime = true` while Web-created
+  Agents default to `false`. An in-place Runtime update to Another Me
+  (`ExecuteTenantAgentUpdate` on the same Computer and workspace grant) syncs
+  its idle followers on that placement in the same transaction (skipping busy
+  followers without failing Another Me's update, and keeping their follower
+  flag so they catch up on a later update). A Computer-wide model-source switch
+  (`SwitchComputerRuntime`) preserves the flag and locks Another Me before
+  General Agents in `actor_id` order to match `ExecuteTenantAgentUpdate`. An
+  explicit Runtime `PATCH` on a follower clears the flag; a stale runtime-only
+  `PATCH` whose target Runtime already matches the synced row settles as a
+  no-op so concurrent multi-Agent switches do not fail with a revision conflict.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a
@@ -377,9 +395,27 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   reconciliation of an epoch whose recorder sent its terminal receipt spends
   the epoch's `stop_reconcile_failures` budget with the shared `voiceRetryDelay`
   backoff; an exhausted budget fails the Capture with that epoch so its voice
-  session can close. Never fail an epoch whose recorder may still write its
-  staging: it keeps its owed stop. A shutdown or not-yet-due deferral spends
-  nothing.
+  session can close. Never fail an epoch whose recorder recently reported active
+  writing: it keeps its owed stop. A stopped Capture whose non-terminal recorder
+  (`recorder_state IS NULL` or `'active'`) went silent past the silent drain TTL
+  (5 minutes) falls back to failing only after normal `ObserveCapture`, HLS
+  salvage, and recovery fail to settle (terminal `'available'`/`'failed'`
+  recorders keep their settle retry budget so completed audio is never wiped);
+  an unconfirmed zero-media `starting` Capture past its startup TTL (60 seconds)
+  fails unconditionally, and late staging uploads to `'failed'`/`'available'`
+  epochs are rejected. A shutdown or not-yet-due deferral spends nothing.
+  Foreground login-session exclusivity (`voice_sessions_active_auth_session_idx`)
+  covers only `provisioning`, `connected`, and `reconnecting`; entering
+  `closing` releases the foreground slot immediately while keeping the LiveKit
+  Room alive (human publisher removed) until any `finalizing` Capture leaves
+  LiveKit-dependent drain. Recording lookup and policy queries exclude sessions
+  owning a `finalizing` Capture, and `CreateVoiceSession` atomically closes a
+  failed initial `provisioning` attempt and detaches a stale/reconnecting or
+  finalizing-drain session (including same-Room `chat_live` retries) with no
+  `starting`/`recording` Capture; idle `provisioning`/`reconnecting` sessions
+  without active recording expire after 2 minutes regardless of failure code,
+  and `closing` sessions force-close after 5 minutes measured after no
+  `finalizing` Capture remains even if LiveKit remains unreachable.
 - A stopped Capture whose recorder saved no audio is not failed outright: its
   epoch fails with `audio_unavailable` and materialization finalizes the
   Capture from its live transcript, without an audio Document, once that
@@ -406,15 +442,26 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   seconds at most), and Soniox's HTTP status gives a refusal its code
   (`VOICE_KEY_REJECTED`, `VOICE_KEY_NO_BALANCE`,
   `VOICE_KEY_NO_REALTIME_PERMISSION`, else `VOICE_PROVIDER_UNAVAILABLE`).
-  Per-account voice transcription preferences live in `voice_settings`
-  (`GET/PUT /v0/tenants/{tenantId}/voice-settings`) and per-Computer local
-  speech snapshots live in `local_computer_speech_snapshots`
+  Per-account voice transcription and read-aloud preferences live in
+  `voice_settings` (`GET/PUT /v0/tenants/{tenantId}/voice-settings`),
+  per-Computer local speech snapshots live in `local_computer_speech_snapshots`
   (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-speech`,
   `POST .../local-speech/actions`, and internal
   `POST /v0/agent-runtime/local-computers/local-speech` publishing
-  `local-speech` invalidations). `voice_sessions.speech_config` persists the
+  `local-speech` invalidations), and per-Computer local TTS snapshots live in
+  `local_computer_tts_snapshots`
+  (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts`,
+  `POST .../local-tts/actions`, `POST .../local-tts/synthesize`, and internal
+  `POST /v0/agent-runtime/local-computers/local-tts` publishing `local-tts`
+  invalidations). `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
-  stays identical across reconnects and reconciles. `VoiceMediaPolicy` keeps
+  stays identical across reconnects and reconciles, and archive transcript
+  recovery routes `provider: "local"` sessions back to local ASR (via Node
+  Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
+  serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
+  key, yielding 15 s without spending a failure attempt whenever the same
+  Computer has a foreground local recording or connected dictation) while cloud
+  sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
   and `local_speech_ready`.
@@ -465,8 +512,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   detail entry in `internal/app/handlers_model_source.go`).
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
-  A switch checks for running work, runs `apply` on the Computer, then moves
-  the owner's Agents on it in one transaction
+  On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
+  local model switches target `pi` Agents plus any legacy BYOK sentinel Agents
+  (`localmodels-byok` / `*/localmodels-byok`) via `OnlyRuntimeType: "pi"` in
+  `agentregistry.SwitchComputerRuntime` and `BusyComputerAgents`, leaving
+  external subscription Agents (`codex`, `claude`, `antigravity`) untouched
+  even while they have running work; legacy Daemons without `direct_pi` retain
+  previous unscoped switching semantics.
+  A switch checks for running work on targeted Agents, runs `apply` on the
+  Computer, then moves the owner's targeted Agents on it in one transaction
   (`agentregistry.SwitchComputerRuntime`). Both `apply` and the Agent switch run
   under a context detached from the HTTP client's cancellation (bounded by
   `modelSourceApplyLifetime`, 190 s) so navigating away mid-switch cannot leave
@@ -481,6 +535,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   refusals return generic `MODEL_SOURCE_FAILED` (HTTP 502), and timeouts,
   `MODEL_SOURCE_EXPIRED`, or client disconnects return `MODEL_SOURCE_UNCONFIRMED`
   (HTTP 504).
+- Mobile Gateway (`internal/mobilegateway`) is gated by `TEAMHUB_MOBILE_ENABLED`
+  (default `false`). When off, TeamHub starts no LAN listener, Relay links, or
+  mobile push worker, reports `mobile_enabled: false` on `GET /v0/session`, and
+  answers `503 MOBILE_NOT_AVAILABLE` on `/v0/me/phone*` and `/v0/mobile/relays*`.
+  When enabled, it keeps one Relay control link per
+  enabled node in `mobile_relay_nodes` (`internal/mobilerelay`): the official
+  nodes TeamHub adds at start, a node `TEAMHUB_MOBILE_RELAY_URL` adds, and
+  custom nodes from `/v0/mobile/relays`. After any list change call
+  `syncMobileRelays`, which hands the enabled nodes to `Gateway.SetRelays`;
+  unchanged links stay up. `TEAMHUB_MOBILE_RELAY_URL` set empty keeps no
+  Relay link. docs/mobile.md and docs/adr/0005 describe the protocol.
 - Permission cards store the owner selected from the Computer's status before
   creation. Embedded Computer Use cards target Linger. Cards settle on grants
   for their stored subject. The request response returns the permission groups
@@ -513,3 +578,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.
+- V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
+  file exists on disk, TeamHub rejects non-health mutating HTTP requests with
+  `503 Service Unavailable`, error code `service_upgrading`, and a `Retry-After`
+  header, and defers River background workers until the fence file is cleared so
+  pre-commit rollbacks can restore a consistent database snapshot with zero
+  lost writes.
+- Temporary legacy Personal Profile timeline backfill
+  (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
+  online Another Me owners whose current revision has untyped timeline entries
+  (excluding human-edited `human-edit-v1` revisions), classifies each entry by
+  immutable input index (`keep`/`remove`/`defer`), reconstructs kept entries
+  verbatim in Go, and publishes via revision CAS without enqueueing a new
+  `personal_profile.memory_sync` job.

@@ -145,6 +145,30 @@ export interface MessageComposition {
   files: File[];
   mentions: TeamHubActorRef[];
   skillReferences?: TeamHubMessageSkillReference[];
+  /** Runs once the server message is appended to the Room message query. */
+  onCommitted?: (messageId: string) => void;
+}
+
+/**
+ * Whether the composer should say that this draft wakes no Agent. A Direct
+ * Room wakes its peer without a mention; Voice Mode owns its own send path.
+ */
+export function showsNoAgentMentionHint(input: {
+  documentContextCount: number;
+  fileCount: number;
+  hasAgentMembers?: boolean;
+  body: string;
+  mentions: readonly { kind: string }[];
+  voiceModeEntered: boolean;
+}): boolean {
+  return (
+    Boolean(input.hasAgentMembers) &&
+    !input.voiceModeEntered &&
+    (input.body.trim() !== "" ||
+      input.fileCount > 0 ||
+      input.documentContextCount > 0) &&
+    !input.mentions.some((mention) => mention.kind === "agent")
+  );
 }
 
 export interface MessageComposerDraft {
@@ -177,6 +201,8 @@ export interface MessageComposerProps {
   documentOptionsReady?: boolean;
   /** Where sent messages are kept for ArrowUp and ArrowDown to bring back. */
   historyScope?: RoomDraftScope;
+  /** A collaboration Room with Agents; warns before sending without one. */
+  hasAgentMembers?: boolean;
   initialDocumentReferences?: RoomComposerDocumentReference[];
   initialDocumentContexts?: RoomComposerDocumentContext[];
   initialMentions?: TeamHubActorRef[];
@@ -257,6 +283,7 @@ const MessageComposerContent = forwardRef<
     <MessageComposerView
       agentPeek={props.agentPeek}
       controller={useMessageComposer(props, ref)}
+      hasAgentMembers={props.hasAgentMembers}
       modelSwitch={props.modelSwitch}
     />
   );
@@ -464,11 +491,13 @@ type MessageComposerController = ReturnType<typeof useMessageComposer>;
 
 function MessageComposerView({
   agentPeek,
+  hasAgentMembers,
   modelSwitch,
   controller,
 }: {
   agentPeek?: MessageComposerProps["agentPeek"];
   controller: MessageComposerController;
+  hasAgentMembers?: boolean;
   modelSwitch?: ReactNode;
 }) {
   const {
@@ -568,6 +597,21 @@ function MessageComposerView({
           </p>
         ) : null}
         <ComposerEditor controller={controller} peek={peek} />
+        {showsNoAgentMentionHint({
+          body,
+          documentContextCount: documentContexts.length,
+          fileCount: selectedFiles.length,
+          hasAgentMembers,
+          mentions,
+          voiceModeEntered: voiceMode.entered,
+        }) ? (
+          <p
+            className="message-composer-agent-hint px-2 text-[12px] leading-4 text-app-muted"
+            role="status"
+          >
+            {t(composerMessages.noAgentMentioned)}
+          </p>
+        ) : null}
         <MessageLengthStatus
           bodyLength={body.length}
           error={messageError}

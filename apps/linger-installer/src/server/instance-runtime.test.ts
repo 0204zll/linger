@@ -24,6 +24,8 @@ vi.mock("@linger/local-installation/localmodels-computer", () => ({
   localmodelsToolEnvironment: vi.fn(() => ({})),
 }));
 vi.mock("@linger/local-installation/localmodels-tool", () => ({
+  localmodelsStateDirectory: (home: string) =>
+    `${home}/runtime/localmodels/state`,
   pinnedToolSource: vi.fn(() => undefined),
 }));
 

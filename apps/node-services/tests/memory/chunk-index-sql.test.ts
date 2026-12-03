@@ -18,8 +18,10 @@ import {
   contentHash,
   listRawSourcesForAgent,
   storePocketNoteSource,
+  storeSessionSource,
   wikiPageRawSource,
 } from "../../src/memory/search/source-store.js";
+import type { SessionlyCollection } from "../../src/memory/types.js";
 
 // Explicit opt-in to a disposable database that TeamHub migrations created;
 // never reads TEAMHUB_DATABASE_URL or the application's .env.
@@ -500,6 +502,109 @@ describe.runIf(Boolean(databaseUrl))(
         await sql`SELECT content FROM memory_index.source_versions`,
       ).toHaveLength(1);
       await expect(fs.stat(raw)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("updates resolveRawSources and title keyword search when a recording title changes at the same contentHash", async () => {
+      const collection = (title?: string): SessionlyCollection => ({
+        schemaVersion: 1,
+        date: "2026-09-29",
+        timeZone: "UTC",
+        generatedAt: "2026-09-29T10:05:00.000Z",
+        source: { teamhubDatabaseUrlSet: false, memoryRoot: root },
+        subjects: [
+          {
+            tenantId: identity.tenant_id,
+            agentActorId: "actor_agent_1",
+            agentManagementId: identity.agent_id,
+            agentDisplayName: "Another Me",
+            memorySubjectKey: identity.agent_id,
+            representedHumanActorId: identity.user_artifact_owner_actor_id,
+            representedHumanDisplayName: "Alice",
+            representedHumanAccountId: "account_1",
+          },
+        ],
+        rooms: [
+          {
+            tenantId: identity.tenant_id,
+            agentActorId: "actor_agent_1",
+            agentManagementId: identity.agent_id,
+            memorySubjectKey: identity.agent_id,
+            representedHumanActorId: identity.user_artifact_owner_actor_id,
+            roomId: "room_1",
+            roomName: "Direct",
+            relation: {
+              agentIsMember: true,
+              representedHumanIsMember: true,
+              agentIsCreator: false,
+              representedHumanIsCreator: true,
+              includedBecause: ["agent_member", "represented_human_member"],
+            },
+            messages: [
+              {
+                id: "ver_transcript",
+                roomId: "room_1",
+                authorActorId: identity.user_artifact_owner_actor_id,
+                authorDisplayName: "Alice",
+                authorKind: "human",
+                messageKind: "recording_transcript",
+                body: "We decided to ship on Friday.",
+                createdAt: "2026-09-29T10:05:00.000Z",
+                attachments: [],
+              },
+            ],
+          },
+        ],
+        recording: {
+          captureId: "capture_title_sync",
+          documentId: "doc_transcript",
+          documentVersionId: "ver_transcript",
+          sha256: "b".repeat(64),
+          startedAt: "2026-09-29T10:00:00.000Z",
+          endedAt: "2026-09-29T10:05:00.000Z",
+          readyAt: "2026-09-29T10:05:00.000Z",
+          ...(title ? { title } : {}),
+        },
+        sourceCursor: {
+          after: {
+            messageId: "ver_transcript",
+            createdAt: "2026-09-29T10:05:00.000Z",
+          },
+        },
+      });
+      const evidencePath = path.join(
+        root,
+        identity.agent_id,
+        "memory-state/evidence/2026-09-29/sessions/recordings/capture_title_sync.md",
+      );
+      await fs.mkdir(path.dirname(evidencePath), { recursive: true });
+      await fs.writeFile(evidencePath, "# Recording capture_title_sync\n");
+      await storeSessionSource(root, collection());
+      const [first] = await listRawSourcesForAgent(
+        path.join(root, identity.agent_id),
+        identity.agent_id,
+      );
+      expect(await index.syncRawSources(identity.agent_id)).toBe(1);
+
+      await fs.writeFile(evidencePath, "# Orion Launch Review\n");
+      await storeSessionSource(root, collection("Orion Launch Review"));
+      const [second] = await listRawSourcesForAgent(
+        path.join(root, identity.agent_id),
+        identity.agent_id,
+      );
+      expect(second!.contentHash).toBe(first!.contentHash);
+      expect(await index.syncRawSources(identity.agent_id)).toBe(1);
+      // A second sync with the same title and hash is a no-op.
+      expect(await index.syncRawSources(identity.agent_id)).toBe(0);
+
+      const resolved = await index.resolveRawSources(identity, [
+        { sourceId: second!.id, anchorPath: second!.anchorPath },
+      ]);
+      expect(resolved[0]?.title).toBe("2026-09-29 Orion Launch Review");
+      const matches = await index.search({
+        ...identity,
+        query: "Orion",
+      });
+      expect(matches.map((item) => item.sourceId)).toContain(second!.id);
     });
   },
 );

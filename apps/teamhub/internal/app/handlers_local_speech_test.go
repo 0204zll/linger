@@ -289,3 +289,58 @@ func TestRegisterVoiceDisablesLocalSpeechWhenMediaOff(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalSpeechViewRedactsHostStoragePathsForNonOwners(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 30, 0, time.UTC)
+	seen := now.Add(-15 * time.Second)
+	const modelsDir = "/Users/alice/.simplexai/runtime/localmodels/models/models"
+	hostJSON := `{"platform":"darwin","arch":"arm64","os_label":"macOS 15","engine_label":"llama.cpp","ram_total_bytes":1,"disk_free_bytes":1,"models_dir":"` + modelsDir + `","models_dir_exists":true,"gpus":[]}`
+
+	for _, tc := range []struct {
+		name       string
+		status     string
+		lastSeenAt *time.Time
+		wantStatus httpapi.LocalModelsComputerStatus
+	}{
+		{name: "online", status: "online", lastSeenAt: &seen, wantStatus: httpapi.LocalModelsComputerOnline},
+		{name: "offline", status: "offline", lastSeenAt: nil, wantStatus: httpapi.LocalModelsComputerOffline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := agentruntimestate.LocalSpeechRecord{
+				ComputerID:  "computer_1",
+				DisplayName: "Studio",
+				Status:      tc.status,
+				LastSeenAt:  tc.lastSeenAt,
+				Owner:       agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+				Host:        json.RawMessage(hostJSON),
+			}
+
+			ownerView, err := localSpeechView(record, "actor_owner", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ownerView.ViewerIsOwner || ownerView.Computer.Status != tc.wantStatus ||
+				ownerView.Computer.Host == nil || ownerView.Computer.Host.ModelsDir == nil ||
+				*ownerView.Computer.Host.ModelsDir != modelsDir ||
+				ownerView.Computer.Host.ModelsDirExists == nil || !*ownerView.Computer.Host.ModelsDirExists {
+				t.Fatalf("owner view lost host storage fields: %+v", ownerView.Computer.Host)
+			}
+
+			memberView, err := localSpeechView(record, "actor_member", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if memberView.ViewerIsOwner || memberView.Computer.Host == nil ||
+				memberView.Computer.Host.ModelsDir != nil || memberView.Computer.Host.ModelsDirExists != nil {
+				t.Fatalf("non-owner view leaked host storage fields: %+v", memberView.Computer.Host)
+			}
+			encoded, err := json.Marshal(memberView)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(encoded), modelsDir) || strings.Contains(string(encoded), "models_dir") {
+				t.Fatalf("non-owner serialized localSpeechView leaked host path: %s", encoded)
+			}
+		})
+	}
+}

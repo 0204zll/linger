@@ -1,3 +1,4 @@
+import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
 import { useState } from "react";
 
 import type {
@@ -52,12 +53,15 @@ export function useAgentMoveTarget(
   const modelOptions = runtime?.status === "ready" ? runtime.models : [];
   // A Runtime chosen before it was ready has no model yet; once the Computer
   // reports it ready, it gets the model it would have had if chosen then.
-  const model =
+  const rawModel =
     requestedModel ||
     (runtime?.status === "ready"
       ? resolveModelOnRuntime(registration, runtime).model
       : "");
-  const selectedModel = modelOptions.find((item) => item.id === model);
+  const selectedModel = runtimeType
+    ? findRuntimeModelMatch(modelOptions, runtimeType, rawModel)
+    : undefined;
+  const model = selectedModel?.id ?? rawModel;
   // The Runtime as the Computer last reported it; an offline Computer runs
   // the Agent once it connects.
   const localReady = runtime?.status === "ready" && !computer?.upgrade_required;
@@ -71,9 +75,15 @@ export function useAgentMoveTarget(
       return requestedReasoningEffort;
     }
     const saved = registration.runtime.reasoning_effort;
+    const savedMatchesSelected =
+      registration.runtime.model === model ||
+      (runtimeType === "pi" &&
+        selectedModel !== undefined &&
+        findRuntimeModelMatch(modelOptions, "pi", registration.runtime.model)
+          ?.id === selectedModel.id);
     if (
       current?.runtime_type === runtimeType &&
-      registration.runtime.model === model &&
+      savedMatchesSelected &&
       saved &&
       allowed.includes(saved)
     ) {
@@ -126,11 +136,14 @@ export function useAgentMoveTarget(
   function selectRuntime(next: TeamHubLocalRuntimeType) {
     if (next === runtimeType) return;
     const nextRuntime = computer?.runtimes.find((item) => item.type === next);
-    const options = nextRuntime?.status === "ready" ? nextRuntime.models : [];
     setRuntimeType(next);
-    setModel(
-      options.find((item) => item.id === model)?.id ?? options[0]?.id ?? "",
-    );
+    if (nextRuntime?.status === "ready") {
+      const selection = resolveModelOnRuntime(registration, nextRuntime);
+      setModel(selection.model);
+      setRequestedReasoningEffort(selection.reasoningEffort ?? "");
+      return;
+    }
+    setModel("");
     setRequestedReasoningEffort("");
   }
 

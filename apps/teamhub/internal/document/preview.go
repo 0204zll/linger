@@ -279,7 +279,7 @@ func (s *PreviewService) verifyObject(ctx context.Context, file File) error {
 
 func canonicalRequestPath(requestPath string) (string, error) {
 	trimmed := strings.TrimPrefix(requestPath, "/")
-	if trimmed == "" || strings.ContainsAny(trimmed, "\\\x00%") {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\\\x00") || hasPercentEncodedSequence(trimmed) {
 		return "", ErrInvalidPath
 	}
 	segments := strings.Split(trimmed, "/")
@@ -289,4 +289,20 @@ func canonicalRequestPath(requestPath string) (string, error) {
 		}
 	}
 	return trimmed, nil
+}
+
+// hasPercentEncodedSequence detects percent-encoded residue such as %2e or %2f
+// after single URL decoding while allowing ordinary filenames containing a
+// literal percent sign (for example "Q3-100%-report.html").
+func hasPercentEncodedSequence(value string) bool {
+	for i := 0; i+2 < len(value); i++ {
+		if value[i] == '%' && isASCIIHex(value[i+1]) && isASCIIHex(value[i+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIHex(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }

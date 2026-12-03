@@ -1371,16 +1371,25 @@ describe("RunnerGateway", () => {
     const memory = { priority: 40, kind: "memory", key: "memory:test" };
 
     const connectApi = async () => {
+      let now = 10_000;
       const gateway = createTestRunnerGateway({
         heartbeatIntervalMs: 60_000,
         createId: sequenceIds(),
+        now: () => now,
       });
       const peer = new RecordingPeer();
       const connection = await acceptReadyConnection(gateway, peer, {
         ...hello(),
         runtime_diagnostics: runtimeDiagnostics({ link: "api" }),
       });
-      return { gateway, peer, connection };
+      return {
+        gateway,
+        peer,
+        connection,
+        advance: (ms: number) => {
+          now += ms;
+        },
+      };
     };
 
     /** Promotes an API endpoint to confirmed limit two via a fast background probe. */
@@ -1388,6 +1397,7 @@ describe("RunnerGateway", () => {
       gateway: RunnerGateway,
       peer: RecordingPeer,
       connection: RunnerGatewayConnection,
+      advance: (ms: number) => void,
     ) => {
       const usage = {
         input_tokens: 4_000,
@@ -1436,6 +1446,15 @@ describe("RunnerGateway", () => {
         });
       for (let i = 0; i < 3; i++) {
         const call = invokeMemory(`base ${i}`);
+        await vi.waitFor(() =>
+          expect(
+            peer.sent.filter(
+              (envelope) =>
+                envelope.type === "execute" && envelope.kind === "model_invoke",
+            ).length,
+          ).toBeGreaterThanOrEqual(i + 1),
+        );
+        advance(900);
         await answer(i);
         await call;
       }
@@ -1449,6 +1468,7 @@ describe("RunnerGateway", () => {
           ),
         ).toHaveLength(5),
       );
+      advance(900);
       await answer(3);
       await answer(4);
       await Promise.all([p1, p2]);
@@ -1549,6 +1569,7 @@ describe("RunnerGateway", () => {
           promoted.gateway,
           promoted.peer,
           promoted.connection,
+          promoted.advance,
         );
         const { start } = await startRun(
           promoted.gateway,
@@ -1556,15 +1577,17 @@ describe("RunnerGateway", () => {
           promoted.connection,
         );
         // Three lone Run responses set the Run baseline at 2 ms.
-        for (let seq = 2; seq <= 4; seq++)
+        for (let seq = 2; seq <= 4; seq++) {
+          promoted.advance(2);
           await respond(promoted.connection, start, seq, 2);
+        }
         const alongside = await promoted.gateway.acquireModelCall(
           codex,
           approval,
           new AbortController().signal,
         );
-        // Hold concurrency 2 longer than each 8 ms response so every sample runs at 2.
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        // Advance clock past each 8 ms response so every sample runs at concurrency 2.
+        promoted.advance(15);
         for (let seq = 5; seq <= 8; seq++)
           await respond(promoted.connection, start, seq, 8);
         alongside.release({ outcome: "completed" });
@@ -1584,9 +1607,9 @@ describe("RunnerGateway", () => {
     });
 
     it("halves a confirmed limit when the Run fails rate limited", async () => {
-      const { gateway, peer, connection } = await connectApi();
+      const { gateway, peer, connection, advance } = await connectApi();
       try {
-        await promoteToTwo(gateway, peer, connection);
+        await promoteToTwo(gateway, peer, connection, advance);
         const { start } = await startRun(gateway, peer, connection);
         const lease = await gateway.acquireModelCall(
           codex,

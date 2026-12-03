@@ -33,8 +33,10 @@ const (
 	agyFakeCompactModeEnv         = "AGY_FAKE_COMPACT_MODE"
 	agyFakeCompactGateEnv         = "AGY_FAKE_COMPACT_GATE"
 	agyFakeCompactPermOutEnv      = "AGY_FAKE_COMPACT_PERM_OUT"
+	agyFakeCompactUsageEnv        = "AGY_FAKE_COMPACT_USAGE"
 	agyFakeUsageWindowsEnv        = "AGY_FAKE_USAGE_WINDOWS"
 	agyFakeExtraModelsEnv         = "AGY_FAKE_EXTRA_MODELS"
+	agyFakeExtraPairsEnv          = "AGY_FAKE_EXTRA_PAIRS"
 	agyFakeFailModelEnv           = "AGY_FAKE_FAIL_MODEL"
 	agyFakeSilentModelEnv         = "AGY_FAKE_SILENT_MODEL"
 	agyFakeInitialUsageDelayEnv   = "AGY_FAKE_INITIAL_USAGE_DELAY_MS"
@@ -127,15 +129,23 @@ func agyFakeSession(id string) map[string]any {
 	if os.Getenv(agyFakeNoDefaultsEnv) == "1" {
 		configOptions = []any{}
 	}
+	availableModels := []any{
+		map[string]any{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"},
+		map[string]any{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
+		map[string]any{"modelId": "gemini-flash-medium", "name": "Gemini Flash (Medium)"},
+	}
+	if extraPairs := strings.TrimSpace(os.Getenv(agyFakeExtraPairsEnv)); extraPairs != "" {
+		for _, pair := range strings.Split(extraPairs, ",") {
+			if modelID := strings.TrimSpace(pair); modelID != "" {
+				availableModels = append(availableModels, map[string]any{"modelId": modelID, "name": modelID})
+			}
+		}
+	}
 	return map[string]any{
 		"sessionId": id,
 		"models": map[string]any{
-			"availableModels": []any{
-				map[string]any{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"},
-				map[string]any{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
-				map[string]any{"modelId": "gemini-flash-medium", "name": "Gemini Flash (Medium)"},
-			},
-			"currentModelId": "gemini-pro-low",
+			"availableModels": availableModels,
+			"currentModelId":  "gemini-pro-low",
 		},
 		"configOptions": configOptions,
 	}
@@ -1115,12 +1125,12 @@ func (f *agyFakeProcess) promptCompactMode(id json.RawMessage, sessionID, prompt
 	}
 
 	switch compactMode {
-	case "empty", "no-hook-on-normal-empty", "no-transcript":
+	case "empty", "no-hook-on-normal-empty", "no-transcript", "max_tokens":
 	default:
 		agyFakeAppendJSONL(compactTranscript, map[string]any{"step_index": initialSteps, "type": "CHECKPOINT"})
 	}
 
-	if compactTranscript != "" && compactMode != "no-transcript" {
+	if compactTranscript != "" && compactMode != "no-transcript" && compactMode != "max_tokens" {
 		f.callHook(map[string]any{
 			"hookEventName":  "Stop",
 			"conversationId": sessionID,
@@ -1128,7 +1138,17 @@ func (f *agyFakeProcess) promptCompactMode(id json.RawMessage, sessionID, prompt
 			"transcriptPath": compactTranscript,
 		})
 	}
-	f.result(id, map[string]any{"stopReason": "end_turn"})
+	payload := map[string]any{"stopReason": "end_turn"}
+	if compactMode == "max_tokens" {
+		payload["stopReason"] = "max_tokens"
+	}
+	if rawUsage := strings.TrimSpace(os.Getenv(agyFakeCompactUsageEnv)); rawUsage != "" {
+		var compactUsage map[string]any
+		if json.Unmarshal([]byte(rawUsage), &compactUsage) == nil && len(compactUsage) > 0 {
+			payload["usage"] = compactUsage
+		}
+	}
+	f.result(id, payload)
 }
 
 func agyFakeModelDelay(model string) time.Duration {

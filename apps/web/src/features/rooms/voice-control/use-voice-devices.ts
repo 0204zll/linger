@@ -27,6 +27,7 @@ export function useVoiceDevices(
   const {
     devices,
     refs,
+    setAsrFailure,
     setBoundDevice,
     setDevices,
     setListenerStatus,
@@ -121,8 +122,9 @@ export function useVoiceDevices(
     await cleanupMedia();
     refs.publisherLeaseRef.current?.();
     refs.publisherLeaseRef.current = undefined;
+    setAsrFailure(undefined);
     setListenerStatus("disabled");
-  }, [cleanupMedia, refs, setListenerStatus]);
+  }, [cleanupMedia, refs, setAsrFailure, setListenerStatus]);
 
   return {
     discoverDevices,

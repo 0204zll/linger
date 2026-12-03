@@ -27,11 +27,12 @@ var markdownModules = map[string]string{
 }
 
 // ParseProfileMarkdown reads a Human's edit of the Markdown renderProfileMarkdown
-// writes back into a Document named name: "## " starts a module, "### Timeline"
-// under Background lists "- years · organization · place" entries with an
-// indented "role | description" line and indented "- " highlights, and any
-// other "### " starts a point whose "- " lines are its items. The leading
-// "# " name line is optional and ignored; the name comes from the account.
+// writes back into a Document named name: "## " starts a module, "### Employment",
+// "### Education" and "### Timeline" under Background list
+// "- years · organization · place" entries with an indented "role | description"
+// line and indented "- " highlights, and any other "### " starts a point whose
+// "- " lines are its items. The leading "# " name line is optional and ignored;
+// the name comes from the account.
 func ParseProfileMarkdown(markdown, name string) (Document, error) {
 	doc := Document{Name: name}
 	modules := map[string]*Module{
@@ -48,6 +49,7 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 		moduleID string
 		point    *Point
 		inTL     bool
+		tlKind   string
 		entry    *TimelineEntry
 		para     []string
 	)
@@ -97,7 +99,7 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 		case strings.HasPrefix(trimmed, "## "):
 			closePoint()
 			closeEntry()
-			inTL = false
+			inTL, tlKind = false, ""
 			title := strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
 			id, ok := markdownModules[strings.ToLower(title)]
 			if !ok {
@@ -116,7 +118,20 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 			closePoint()
 			closeEntry()
 			title := strings.TrimSpace(strings.TrimPrefix(trimmed, "### "))
-			inTL = moduleID == "background" && strings.EqualFold(title, headingTimeline)
+			if moduleID == "background" {
+				switch strings.ToLower(title) {
+				case strings.ToLower(headingEmployment):
+					inTL, tlKind = true, TimelineKindEmployment
+				case strings.ToLower(headingEducation):
+					inTL, tlKind = true, TimelineKindEducation
+				case strings.ToLower(headingTimeline):
+					inTL, tlKind = true, ""
+				default:
+					inTL, tlKind = false, ""
+				}
+			} else {
+				inTL, tlKind = false, ""
+			}
 			if !inTL {
 				point = &Point{Title: title, Items: []string{}}
 			}
@@ -133,6 +148,7 @@ func ParseProfileMarkdown(markdown, name string) (Document, error) {
 					return Document{}, &MarkdownError{Line: line, Reason: "a timeline entry reads \"- years · organization\", optionally followed by \" · place\""}
 				}
 				entry = &TimelineEntry{
+					Kind:         tlKind,
 					Period:       strings.TrimSpace(fields[0]),
 					Organization: strings.TrimSpace(fields[1]),
 					Place:        strings.TrimSpace(strings.Join(fields[2:], " · ")),

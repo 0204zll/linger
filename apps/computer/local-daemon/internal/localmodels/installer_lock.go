@@ -70,14 +70,20 @@ func (l *Library) startSettle() {
 // has ended. Every caller shares one probe, which runs on the Library's
 // lifetime: a caller that stops waiting does not stop it.
 func (l *Library) awaitSettled(ctx context.Context) error {
+	if l.ctx.Err() != nil {
+		return errLibraryClosed
+	}
 	l.startSettle()
 	select {
+	case <-l.ctx.Done():
+		return errLibraryClosed
 	case <-l.settledCh:
+		if l.ctx.Err() != nil {
+			return errLibraryClosed
+		}
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-l.ctx.Done():
-		return errLibraryClosed
 	}
 }
 
@@ -147,8 +153,9 @@ func (l *Library) installerLockBusy(ctx context.Context, path string) bool {
 		slog.Warn("local_models.installer_lock", "phase", "skipped", "reason", "path")
 		return false
 	}
-	// mode=rw never creates the file.
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=rw&_pragma=busy_timeout(0)")
+	// mode=rw never creates the file. Escape "%" so SQLite URI decoding preserves literal percent signs.
+	uriPath := strings.ReplaceAll(filepath.ToSlash(path), "%", "%25")
+	db, err := sql.Open("sqlite", "file:"+uriPath+"?mode=rw&_pragma=busy_timeout(0)")
 	if err != nil {
 		slog.Warn("local_models.installer_lock", "phase", "skipped", "reason", "open", "error", err)
 		return false

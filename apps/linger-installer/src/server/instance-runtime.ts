@@ -8,7 +8,10 @@ import {
   localmodelsComputerTool,
   localmodelsToolEnvironment,
 } from "@linger/local-installation/localmodels-computer";
-import { pinnedToolSource } from "@linger/local-installation/localmodels-tool";
+import {
+  localmodelsStateDirectory,
+  pinnedToolSource,
+} from "@linger/local-installation/localmodels-tool";
 import {
   runtimeEnvironmentFromDescriptors,
   type RuntimeDescriptor,
@@ -101,6 +104,7 @@ export async function instanceRuntime(
       ...managedEnv,
       ...modelsEnv,
       ...(byok?.mode === "byok" ? byok.environment : {}),
+      LINGER_LOCALMODELS_STATE: localmodelsStateDirectory(home),
       ...localmodelsToolEnvironment(tool),
     };
     const environment: Record<string, string> = {};

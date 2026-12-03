@@ -27,7 +27,7 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	env, alice, root := newHardwareVoiceCaptureEnvWithStorageAndLimitsAndConfig(t, 16<<20, 1<<30, nil)
 	q := store.New(env.pool)
 	roomID := env.createRoom(alice, acmeTenant, "Archive recovery", "archive-recovery")
-	voice, err := q.CreateVoiceSession(t.Context(), store.CreateVoiceSessionParams{ID: "voice_archive", AccountID: "account_alice", AuthSessionID: loginSessionOf(t, env, "account_alice"), RoomID: roomID, ProviderRoomName: "voice-archive", ParticipantIdentity: "archive", Purpose: "hardware_control"})
+	voice, err := q.CreateVoiceSession(t.Context(), store.CreateVoiceSessionParams{Client: "web", ID: "voice_archive", AccountID: "account_alice", AuthSessionID: loginSessionOf(t, env, "account_alice"), RoomID: roomID, ProviderRoomName: "voice-archive", ParticipantIdentity: "archive", Purpose: "hardware_control"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,14 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The recorder uploads while the epoch records; Put refuses uploads
+	// once the epoch is available or failed.
+	input := filepath.Join(t.TempDir(), "archive.m4a")
+	if output, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "90", "-c:a", "aac", input).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, output)
+	}
+	recorder := newVoiceRecorderRoom(t, env.pool)
+	recorder.record(epoch.StagingPrefix, input, true)
 	if _, err = q.SealVoiceMediaEpochAtBoundary(t.Context(), store.SealVoiceMediaEpochAtBoundaryParams{ID: epoch.ID, PlaylistObjectKey: textForVoiceTest(epoch.StagingPrefix + ".m3u8"), ArchivedThroughMs: pgtype.Int8{Int64: 90000, Valid: true}, FinalEndMs: pgtype.Int8{Int64: 90000, Valid: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -102,16 +110,10 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	if err = q.RequestVoiceCaptureMaterialization(t.Context(), capture.ID); err != nil {
 		t.Fatal(err)
 	}
-	input := filepath.Join(t.TempDir(), "archive.m4a")
-	if output, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "90", "-c:a", "aac", input).CombinedOutput(); err != nil {
-		t.Fatalf("fixture: %v %s", err, output)
-	}
 	objects, err := artifactstore.NewLocalStore(root, 16<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := newVoiceRecorderRoom(t, env.pool)
-	recorder.record(epoch.StagingPrefix, input, true)
 	materializer, err := voicemedia.NewHLSMaterializer(env.pool, objects, recorder.staging)
 	if err != nil {
 		t.Fatal(err)

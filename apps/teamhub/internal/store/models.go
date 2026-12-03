@@ -145,6 +145,7 @@ type AgentExecutionContext struct {
 	SessionProfileRevision       pgtype.Int8        `json:"session_profile_revision"`
 	SessionRevision              int64              `json:"session_revision"`
 	SessionUpdatedAt             pgtype.Timestamptz `json:"session_updated_at"`
+	CompactionState              []byte             `json:"compaction_state"`
 }
 
 type AgentHistoryMessage struct {
@@ -257,6 +258,7 @@ type AgentRegistration struct {
 	AvatarUpdatedAt              pgtype.Timestamptz `json:"avatar_updated_at"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
 	ReceivesAllMessages          bool               `json:"receives_all_messages"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 type AgentRuntimeInput struct {
@@ -893,6 +895,13 @@ type LocalComputerSpeechSnapshot struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type LocalComputerTtsSnapshot struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MailCanvasDelivery struct {
 	DocumentID   string             `json:"document_id"`
 	ID           string             `json:"id"`
@@ -1070,6 +1079,7 @@ type MemorySourceFinalizedMeeting struct {
 	TranscriptVersionID  string             `json:"transcript_version_id"`
 	TranscriptSha256     string             `json:"transcript_sha256"`
 	TranscriptCreatedAt  pgtype.Timestamptz `json:"transcript_created_at"`
+	Title                string             `json:"title"`
 }
 
 type MemorySourceHiddenMeeting struct {
@@ -1145,6 +1155,7 @@ type MemorySourceSubjectRecording struct {
 	RecordingStartOffsetMs int64              `json:"recording_start_offset_ms"`
 	PrivateQuestions       []byte             `json:"private_questions"`
 	PrivateChangedAt       pgtype.Timestamptz `json:"private_changed_at"`
+	Title                  string             `json:"title"`
 }
 
 type MemorySourceSubjectRoom struct {
@@ -1192,6 +1203,7 @@ type Message struct {
 	CardKind                pgtype.Text        `json:"card_kind"`
 	HumanWaiting            bool               `json:"human_waiting"`
 	Continues               bool               `json:"continues"`
+	TeamProtocolSnapshot    []byte             `json:"team_protocol_snapshot"`
 }
 
 type MessageCard struct {
@@ -1214,6 +1226,45 @@ type MessageReaction struct {
 	ActorID    string             `json:"actor_id"`
 	ReactionID string             `json:"reaction_id"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type MobilePairingInvite struct {
+	ID         string             `json:"id"`
+	AccountID  string             `json:"account_id"`
+	TokenHash  []byte             `json:"token_hash"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	ConsumedAt pgtype.Timestamptz `json:"consumed_at"`
+}
+
+type MobileRelayNode struct {
+	ID         string             `json:"id"`
+	Url        string             `json:"url"`
+	Label      string             `json:"label"`
+	Kind       string             `json:"kind"`
+	Enabled    bool               `json:"enabled"`
+	Position   int32              `json:"position"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	PublicOnly bool               `json:"public_only"`
+}
+
+type PairedPhone struct {
+	ID               string             `json:"id"`
+	AccountID        string             `json:"account_id"`
+	PublicKey        []byte             `json:"public_key"`
+	Name             string             `json:"name"`
+	Platform         string             `json:"platform"`
+	ConfirmationCode string             `json:"confirmation_code"`
+	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
+	SessionID        pgtype.Text        `json:"session_id"`
+	PushGrant        pgtype.Text        `json:"push_grant"`
+	PushServiceUrl   pgtype.Text        `json:"push_service_url"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	LastSeenAt       pgtype.Timestamptz `json:"last_seen_at"`
+	RemovedAt        pgtype.Timestamptz `json:"removed_at"`
+	PushReplies      bool               `json:"push_replies"`
+	PushDecisions    bool               `json:"push_decisions"`
+	PushWhenActive   bool               `json:"push_when_active"`
 }
 
 type PersonalInsight struct {
@@ -1342,6 +1393,8 @@ type ProactivePendingWake struct {
 	ConnectionGrant         []byte             `json:"connection_grant"`
 	FiredRoutineID          pgtype.Text        `json:"fired_routine_id"`
 	FiredRoutineInstruction pgtype.Text        `json:"fired_routine_instruction"`
+	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
+	Urgent                  bool               `json:"urgent"`
 }
 
 type ProactivePotentialItem struct {
@@ -1977,6 +2030,8 @@ type VoiceSession struct {
 	LiveLeaseUntil             pgtype.Timestamptz `json:"live_lease_until"`
 	NextMediaEpoch             int32              `json:"next_media_epoch"`
 	SpeechConfig               []byte             `json:"speech_config"`
+	Client                     string             `json:"client"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
 }
 
 type VoiceSetting struct {
@@ -1990,6 +2045,14 @@ type VoiceSetting struct {
 	UseGpu                bool               `json:"use_gpu"`
 	KeepLoadedSeconds     int32              `json:"keep_loaded_seconds"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	TtsShowReadButton     bool               `json:"tts_show_read_button"`
+	TtsAutoReadReply      bool               `json:"tts_auto_read_reply"`
+	TtsEngine             string             `json:"tts_engine"`
+	TtsModelID            pgtype.Text        `json:"tts_model_id"`
+	TtsVoice              pgtype.Text        `json:"tts_voice"`
+	TtsSpeed              float64            `json:"tts_speed"`
+	TtsVolume             int32              `json:"tts_volume"`
+	TtsCoexistPolicy      string             `json:"tts_coexist_policy"`
 }
 
 type VoiceTranscriptSegment struct {

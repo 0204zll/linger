@@ -9,6 +9,7 @@ import {
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import {
+  use,
   useEffect,
   useRef,
   useState,
@@ -25,12 +26,18 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import { desktopPermissions } from "@/features/local-computer/desktop-computer";
+import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { focusMainWindowFromVoicePip } from "../chat/voice-mode/voice-pip";
+import { LazyVoiceKeyDialog } from "./lazy-voice-key-dialog";
 import {
   isTranscriptRecoveryPaused,
   useOptionalVoiceControl,
+  VoiceCapabilitiesContext,
   type VoiceCaptureState,
   type VoiceTranscriptItem,
 } from "./voice-control-context";
+import { VoiceLocalSpeechCtaButton } from "./voice-local-speech-cta";
+import { canOfferSwitchToLocalSpeech } from "./voice-speech-switch";
 import { VoiceRecoveryPanel } from "./voice-recovery-panel";
 import { VoiceRecordingTime } from "./voice-recording-time";
 import { VoiceTranscriptViewport } from "./voice-transcript-viewport";
@@ -43,6 +50,7 @@ import {
   useVoiceArming,
 } from "./voice-focus-state";
 import { recordingMessages as m } from "./recording.messages";
+import { describeVoiceAsrFailure } from "./voice-asr-failure";
 
 export type RecordingView = "transcript" | "ask";
 
@@ -67,6 +75,7 @@ export function VoiceFocusSurface({
   onMoveStart,
   onViewChange,
   panels,
+  tenantId,
   view,
 }: {
   autoStart?: boolean;
@@ -80,10 +89,13 @@ export function VoiceFocusSurface({
   onViewChange?: (view: RecordingView | undefined) => void;
   /** Present once a recording runs; before that only the transcript shows. */
   panels?: RecordingPanels;
+  tenantId?: string;
   /** The open view; undefined minimizes the window to its top row. */
   view?: RecordingView;
 }) {
   const t = useT();
+  const runtime = useOptionalTeamHubRuntime();
+  const policy = use(VoiceCapabilitiesContext)?.policy;
   const livekit = useOptionalVoiceControl();
   const voice = livekit;
   const { actionError, actionPending, run } = useSurfaceAction();
@@ -96,11 +108,13 @@ export function VoiceFocusSurface({
     arm,
     autoArming,
     error: armError,
+    errorCode: armErrorCode,
     reconnect,
     status: armStatus,
     supersede: supersedeArming,
   } = useVoiceArming({ autoStart, captureStatus, voice });
   const microphonePermission = useMicrophonePermission();
+  const [localDialogTenantId, setLocalDialogTenantId] = useState<string>();
   // Pausing mutes the microphone and stops the clock; the recording itself
   // keeps running, so resuming continues the same Capture.
   const [pause, setPause] = useState<{
@@ -168,15 +182,17 @@ export function VoiceFocusSurface({
   const connected =
     voice.listenerStatus === "listening" ||
     voice.listenerStatus === "transcribing";
+  const backgroundDraining =
+    (finalizing && !stopFailed) || captureStatus === "recovering";
   const canStart =
     !captureActive &&
-    !finalizing &&
+    !stopFailed &&
     !standby &&
     armStatus !== "arming" &&
     !autoArming &&
     (idle ||
       captureFailed ||
-      recoveryFailed ||
+      backgroundDraining ||
       connected ||
       armStatus === "blocked" ||
       !voice.boundDevice);
@@ -201,7 +217,7 @@ export function VoiceFocusSurface({
       : inputInterrupted
         ? m.subtitleInputInterrupted
         : idle
-          ? armSubtitle(armStatus, microphonePermission)
+          ? armSubtitle(armStatus, microphonePermission, voice.connectingPhase)
           : focusSubtitle(captureStatus);
   const subtitle = subtitleMessage && t(subtitleMessage);
   const statusMessage =
@@ -217,19 +233,43 @@ export function VoiceFocusSurface({
             ? t(m.statusAudioNotSaved)
             : paused && captureActive
               ? t(m.statusMicrophoneMuted)
-              : transcriptIncomplete
-                ? inputInterrupted
-                  ? t(m.statusUnconfirmedAfterStop)
-                  : t(m.statusUnconfirmed)
-                : finalizing
-                  ? t(m.statusGeneratingFiles)
-                  : undefined);
+              : captureActive && voice.asrLoading && !voice.asrFailure
+                ? t(m.statusLoadingSpeechModel)
+                : transcriptIncomplete && !voice.asrFailure
+                  ? inputInterrupted
+                    ? t(m.statusUnconfirmedAfterStop)
+                    : t(m.statusUnconfirmed)
+                  : finalizing
+                    ? t(m.statusGeneratingFiles)
+                    : undefined);
   const surfaceError =
     (stopFailed ? t(m.stopFailed) : undefined) ??
     actionError ??
     armError ??
     captureError ??
     (autoArming || armStatus === "arming" ? undefined : voice.listenerError);
+  const recordingContinues =
+    captureActive && !inputInterrupted && !audioNotSaved;
+  const asrFailureNotice =
+    voice.asrFailure &&
+    !stopFailed &&
+    !captureError &&
+    ((captureActive && !inputInterrupted) ||
+      (armStatus === "arming" && !surfaceError))
+      ? {
+          message: describeVoiceAsrFailure(voice.asrFailure.code, t),
+          detail: recordingContinues
+            ? t(
+                voice.asrFailure.terminal
+                  ? m.asrFailureRecordingContinues
+                  : m.asrFailureRetryingRecordingContinues,
+              )
+            : voice.asrFailure.terminal
+              ? undefined
+              : t(m.asrFailureRetrying),
+          terminal: voice.asrFailure.terminal,
+        }
+      : undefined;
   // "Listening…" claims speech is being transcribed right now; a muted,
   // disconnected or failing microphone or transcript says none is available.
   const listeningForSpeech =
@@ -237,6 +277,8 @@ export function VoiceFocusSurface({
     connected &&
     !paused &&
     !transcriptIncomplete &&
+    !voice.asrFailure &&
+    !voice.asrLoading &&
     !surfaceError;
   const silentMicWarning =
     captureActive &&
@@ -262,6 +304,36 @@ export function VoiceFocusSurface({
   const shown = onViewChange || panels ? view : "transcript";
   const bodyView = panels ? (view ?? lastView) : "transcript";
   const pip = floating === "pip";
+  const resolvedTenantId = tenantId ?? voice.tenantId;
+  // Active recordings keep capturing without closing RecordingWindow: navigate
+  // the main window to Settings › Voice instead of opening a blocking modal.
+  const navigateOnLocalSwitch = captureActive || pip || !runtime;
+  const asrNoticeSwitchable = Boolean(
+    asrFailureNotice &&
+    canOfferSwitchToLocalSpeech(policy, voice.asrFailure?.code),
+  );
+  const surfaceErrorSwitchable = Boolean(
+    !asrFailureNotice &&
+    surfaceError &&
+    !stopFailed &&
+    !actionError &&
+    !captureError &&
+    canOfferSwitchToLocalSpeech(
+      policy,
+      armError ? armErrorCode : voice.asrFailure?.code,
+    ),
+  );
+  const switchToLocalControl =
+    asrNoticeSwitchable || surfaceErrorSwitchable ? (
+      <VoiceLocalSpeechCtaButton
+        onAfterNavigate={pip ? focusMainWindowFromVoicePip : undefined}
+        onOpenDialog={
+          navigateOnLocalSwitch ? undefined : (id) => setLocalDialogTenantId(id)
+        }
+        policy={policy}
+        tenantId={resolvedTenantId}
+      />
+    ) : undefined;
   // A minimized window is one row tall, in the page or floating, and a page
   // window can sit at the bottom of the viewport; Stop asks inside that row,
   // in place of Pause and Stop.
@@ -450,6 +522,10 @@ export function VoiceFocusSurface({
         </div>
       ) : null}
       <VoiceFocusNotices
+        asrFailureAction={
+          asrNoticeSwitchable ? switchToLocalControl : undefined
+        }
+        asrFailureNotice={asrFailureNotice}
         gapCount={capture?.gap_count ?? 0}
         gapDurationMs={capture?.gap_duration_ms ?? 0}
         finalizing={finalizing}
@@ -500,6 +576,9 @@ export function VoiceFocusSurface({
         statusMessage={statusMessage}
         subtitle={subtitle}
         surfaceError={surfaceError}
+        surfaceErrorAction={
+          surfaceErrorSwitchable ? switchToLocalControl : undefined
+        }
       />
       {/* Kept mounted behind the other views so its scroll position survives. */}
       <div
@@ -550,7 +629,7 @@ export function VoiceFocusSurface({
                   <Button onClick={() => void arm()} tone="primary">
                     <Icon icon={Mic01Icon} size={16} />
                     {t(
-                      captureFailed || recoveryFailed
+                      captureFailed || backgroundDraining
                         ? m.startNewRecording
                         : m.startRecording,
                     )}
@@ -675,12 +754,33 @@ export function VoiceFocusSurface({
         >
           {body}
         </AutoHeight>
+        {localDialogTenantId ? (
+          <LazyVoiceKeyDialog
+            onClose={() => setLocalDialogTenantId(undefined)}
+            onReady={() => {
+              setLocalDialogTenantId(undefined);
+              if (!captureActive && armStatus !== "arming") void arm();
+            }}
+            policy={policy}
+            preferLocal
+            providers={["soniox"]}
+            tenantId={localDialogTenantId}
+          />
+        ) : null}
       </section>
     </>
   );
 }
 
+interface VoiceAsrFailureNotice {
+  detail?: string;
+  message: string;
+  terminal: boolean;
+}
+
 function VoiceFocusNotices({
+  asrFailureAction,
+  asrFailureNotice,
   finalizing,
   gapCount,
   gapDurationMs,
@@ -695,7 +795,10 @@ function VoiceFocusNotices({
   statusMessage,
   subtitle,
   surfaceError,
+  surfaceErrorAction,
 }: {
+  asrFailureAction?: ReactNode;
+  asrFailureNotice?: VoiceAsrFailureNotice;
   finalizing: boolean;
   gapCount: number;
   gapDurationMs: number;
@@ -710,12 +813,14 @@ function VoiceFocusNotices({
   statusMessage: string | false | undefined;
   subtitle?: string;
   surfaceError?: string;
+  surfaceErrorAction?: ReactNode;
 }) {
   const t = useT();
   if (
     !notice &&
     !subtitle &&
     !statusMessage &&
+    !asrFailureNotice &&
     !silentMicrophoneMessage &&
     !surfaceError &&
     gapCount === 0 &&
@@ -741,6 +846,44 @@ function VoiceFocusNotices({
           />
           {statusMessage}
         </p>
+      ) : null}
+      {asrFailureNotice ? (
+        <div
+          className="flex flex-col gap-0.5"
+          data-voice-asr-failure={
+            asrFailureNotice.terminal ? "terminal" : "retrying"
+          }
+          role={asrFailureNotice.terminal ? "alert" : "status"}
+        >
+          <p
+            className={cn(
+              "flex items-start gap-1.5",
+              asrFailureNotice.terminal && "text-app-danger",
+            )}
+          >
+            <Icon
+              icon={AlertCircleIcon}
+              className={cn(
+                "mt-[3px] shrink-0",
+                asrFailureNotice.terminal
+                  ? "text-app-danger"
+                  : "text-app-warning",
+              )}
+              size={12}
+            />
+            <span>{asrFailureNotice.message}</span>
+          </p>
+          {asrFailureNotice.detail ? (
+            <p className="pl-[18px] text-app-muted">
+              {asrFailureNotice.detail}
+            </p>
+          ) : null}
+          {asrFailureAction ? (
+            <div className="flex flex-wrap items-center gap-2 pl-[18px]">
+              {asrFailureAction}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {silentMicrophoneMessage ? (
         <div
@@ -799,14 +942,21 @@ function VoiceFocusNotices({
         </p>
       ) : null}
       {surfaceError ? (
-        <p className="flex items-start gap-1.5 text-app-danger" role="alert">
-          <Icon
-            icon={AlertCircleIcon}
-            className="mt-[3px] shrink-0"
-            size={12}
-          />
-          {surfaceError}
-        </p>
+        <div className="flex flex-col gap-1">
+          <p className="flex items-start gap-1.5 text-app-danger" role="alert">
+            <Icon
+              icon={AlertCircleIcon}
+              className="mt-[3px] shrink-0"
+              size={12}
+            />
+            {surfaceError}
+          </p>
+          {surfaceErrorAction ? (
+            <div className="flex flex-wrap items-center gap-2 pl-[18px]">
+              {surfaceErrorAction}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {onRetryStop ? (
         <div>

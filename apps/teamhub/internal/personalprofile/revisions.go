@@ -138,7 +138,7 @@ func (s *Service) ReplaceRevision(ctx context.Context, accountID, tenantID, base
 	revisionID := currentID
 	if !bytes.Equal(CanonicalJSON(current.Profile), CanonicalJSON(doc)) {
 		var published bool
-		revisionID, published, err = publishRevision(ctx, tx, tenantID, actorID, baseRevisionID, doc, "", current.SourceApps)
+		revisionID, published, err = publishRevisionWithOptions(ctx, tx, tenantID, actorID, baseRevisionID, doc, HumanEditPromptVersion, "", current.SourceApps, true)
 		if err != nil {
 			return Revision{}, err
 		}
@@ -172,8 +172,12 @@ func lockCurrentRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID strin
 // false means it was not published. A published Revision schedules memory.md
 // to take it in.
 func publishRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevisionID string, doc Document, sourceProfileGenerationID string, sourceApps []string) (string, bool, error) {
+	return publishRevisionWithOptions(ctx, tx, tenantID, actorID, baseRevisionID, doc, PromptVersion, sourceProfileGenerationID, sourceApps, true)
+}
+
+func publishRevisionWithOptions(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevisionID string, doc Document, promptVersion, sourceProfileGenerationID string, sourceApps []string, syncMemory bool) (string, bool, error) {
 	revisionID := idgen.New("personal_profile_revision")
-	if _, err := tx.Exec(ctx, `INSERT INTO personal_profile_revisions(id,tenant_id,owner_actor_id,prompt_version,markdown,profile,source_profile_generation_id,source_apps) VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8)`, revisionID, tenantID, actorID, PromptVersion, renderProfileMarkdown(doc), CanonicalJSON(doc), sourceProfileGenerationID, sourceApps); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO personal_profile_revisions(id,tenant_id,owner_actor_id,prompt_version,markdown,profile,source_profile_generation_id,source_apps) VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8)`, revisionID, tenantID, actorID, promptVersion, renderProfileMarkdown(doc), CanonicalJSON(doc), sourceProfileGenerationID, sourceApps); err != nil {
 		return "", false, err
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO personal_profile_currents(tenant_id,owner_actor_id,revision_id) VALUES($1,$2,$3) ON CONFLICT (tenant_id, owner_actor_id) DO UPDATE SET revision_id=excluded.revision_id,updated_at=now() WHERE personal_profile_currents.revision_id=$4`, tenantID, actorID, revisionID, baseRevisionID)
@@ -183,15 +187,19 @@ func publishRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevi
 	if tag.RowsAffected() == 0 {
 		return revisionID, false, nil
 	}
-	if err := enqueueProfileMemorySyncTx(ctx, tx, tenantID, actorID); err != nil {
-		return "", false, err
+	if syncMemory {
+		if err := enqueueProfileMemorySyncTx(ctx, tx, tenantID, actorID); err != nil {
+			return "", false, err
+		}
 	}
 	return revisionID, true, nil
 }
 
-func loadRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID, revisionID string) (Revision, error) {
+func loadRevision(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, tenantID, actorID, revisionID string) (Revision, error) {
 	var revision Revision
-	err := tx.QueryRow(ctx, `SELECT id,tenant_id,owner_actor_id,coalesce(source_profile_generation_id,''),prompt_version,markdown,profile,source_apps,created_at FROM personal_profile_revisions WHERE id=$1 AND tenant_id=$2 AND owner_actor_id=$3`, revisionID, tenantID, actorID).Scan(&revision.ID, &revision.TenantID, &revision.OwnerActorID, &revision.SourceProfileGenerationID, &revision.PromptVersion, &revision.Markdown, &revision.Profile, &revision.SourceApps, &revision.CreatedAt)
+	err := db.QueryRow(ctx, `SELECT id,tenant_id,owner_actor_id,coalesce(source_profile_generation_id,''),prompt_version,markdown,profile,source_apps,created_at FROM personal_profile_revisions WHERE id=$1 AND tenant_id=$2 AND owner_actor_id=$3`, revisionID, tenantID, actorID).Scan(&revision.ID, &revision.TenantID, &revision.OwnerActorID, &revision.SourceProfileGenerationID, &revision.PromptVersion, &revision.Markdown, &revision.Profile, &revision.SourceApps, &revision.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Revision{}, ErrNotFound
 	}

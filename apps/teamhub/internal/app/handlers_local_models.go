@@ -23,7 +23,62 @@ import (
 // localModelActionLifetime bounds how long the Computer may take to accept
 // an action; it matches the Agent Service's 30-second ack budget and stays
 // inside HTTPGateway's local-models client timeout.
-const localModelActionLifetime = 30 * time.Second
+const (
+	localModelActionLifetime = 30 * time.Second
+	legacyLocalPiPrefix      = "localmodels-library/"
+	localPiProviderPrefix    = "localmodels-lib-"
+	legacyLocalAgentPiModel  = "localmodels/localmodels-agent"
+)
+
+func normalizeLocalPiModel(piModel string) string {
+	trimmed := strings.TrimSpace(piModel)
+	if rest, ok := strings.CutPrefix(trimmed, legacyLocalPiPrefix); ok && strings.HasPrefix(rest, localPiProviderPrefix) {
+		return rest
+	}
+	return trimmed
+}
+
+// legacyLocalAgentTargetIndex returns the single library model index that a
+// pre-direct-Pi `localmodels/localmodels-agent` Agent resolves to when the
+// snapshot no longer exposes a literal `localmodels/localmodels-agent` entry.
+func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
+	loadedIndex := -1
+	loadingIndex := -1
+	idleIndex := -1
+	for index, model := range models {
+		if model.PiModel == nil {
+			continue
+		}
+		normalized := normalizeLocalPiModel(*model.PiModel)
+		if normalized == legacyLocalAgentPiModel {
+			return -1
+		}
+		if !strings.HasPrefix(normalized, localPiProviderPrefix) {
+			continue
+		}
+		switch model.State {
+		case httpapi.LocalModelStateLoaded:
+			if loadedIndex < 0 {
+				loadedIndex = index
+			}
+		case httpapi.LocalModelStateLoading:
+			if loadingIndex < 0 {
+				loadingIndex = index
+			}
+		case httpapi.LocalModelStateIdle:
+			if idleIndex < 0 {
+				idleIndex = index
+			}
+		}
+	}
+	if loadedIndex >= 0 {
+		return loadedIndex
+	}
+	if loadingIndex >= 0 {
+		return loadingIndex
+	}
+	return idleIndex
+}
 
 var (
 	localModelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
@@ -128,17 +183,11 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 	if localComputerOnline(record.Status, record.LastSeenAt, now) {
 		view.Computer.Status = httpapi.LocalModelsComputerOnline
 	}
-	if len(record.Host) > 0 {
-		var host httpapi.LocalModelHost
-		if err := json.Unmarshal(record.Host, &host); err != nil {
-			return httpapi.LocalModelsView{}, err
-		}
-		if !view.ViewerIsOwner {
-			host.ModelsDir = nil
-			host.ModelsDirExists = nil
-		}
-		view.Computer.Host = &host
+	host, err := decodePublicLocalModelHost(record.Host, view.ViewerIsOwner)
+	if err != nil {
+		return httpapi.LocalModelsView{}, err
 	}
+	view.Computer.Host = host
 	if len(record.Snapshot) == 0 {
 		view.Reason = &httpapi.LocalModelsViewUnavailableReason{Code: httpapi.LocalModelsViewNotReported}
 		return view, nil
@@ -158,13 +207,16 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 	if snapshot.Pools != nil {
 		view.Pools = snapshot.Pools
 	}
-	for _, model := range snapshot.Models {
+	legacyAgentIndex := legacyLocalAgentTargetIndex(snapshot.Models)
+	for index, model := range snapshot.Models {
 		users := []httpapi.LocalModelUser{}
 		// An Agent on runtime pi stores the model's pi_model, which the model
 		// keeps while it is on the Computer, loaded or not.
 		if model.PiModel != nil {
+			targetModel := normalizeLocalPiModel(*model.PiModel)
 			for _, user := range record.Users {
-				if user.RuntimeModel == *model.PiModel {
+				normalizedUser := normalizeLocalPiModel(user.RuntimeModel)
+				if targetModel != "" && (normalizedUser == targetModel || (index == legacyAgentIndex && normalizedUser == legacyLocalAgentPiModel)) {
 					users = append(users, httpapi.LocalModelUser{AgentId: user.AgentID, Name: user.Name})
 				}
 			}
@@ -179,6 +231,24 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		view.Models = append(view.Models, httpapi.LocalModelView{Model: model, UsedBy: users})
 	}
 	return view, nil
+}
+
+// decodePublicLocalModelHost unmarshals a Computer's stored host snapshot for
+// public responses and strips owner-only host filesystem paths when the viewer
+// does not own the Computer.
+func decodePublicLocalModelHost(raw json.RawMessage, viewerIsOwner bool) (*httpapi.LocalModelHost, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var host httpapi.LocalModelHost
+	if err := json.Unmarshal(raw, &host); err != nil {
+		return nil, err
+	}
+	if !viewerIsOwner {
+		host.ModelsDir = nil
+		host.ModelsDirExists = nil
+	}
+	return &host, nil
 }
 
 // localComputerOnline applies the Computers page rule: online only while the
@@ -319,6 +389,11 @@ func localModelRefusalDetails(refusal *roomagent.LocalModelActionRefusal) []http
 	}
 	if refusal.CanForce != nil {
 		details = append(details, httpapi.ErrorDetail{Field: "can_force", Reason: strconv.FormatBool(*refusal.CanForce)})
+	}
+	if refusal.Code == "INVALID_STATE" {
+		if detail := strings.TrimSpace(refusal.Detail); detail != "" {
+			details = append(details, httpapi.ErrorDetail{Field: "detail", Reason: detail})
+		}
 	}
 	return details
 }

@@ -24,6 +24,7 @@ import {
   sourceVersionCoversTranscript,
 } from "../../src/memory/sessionly-checkpoint.js";
 import { runWikiSessionSources } from "../../src/memory/sync-runners.js";
+import { isSessionTrackingCompleted } from "../../src/memory/tracking-checkpoint.js";
 import type { AnotherMeSubject } from "../../src/memory/types.js";
 import { RawDatabaseFixture } from "./raw-database-fixture.js";
 
@@ -183,6 +184,46 @@ describe("independent Recording Wiki sources", () => {
     // An unchanged version is not staged, so it is not handed over again.
     await runWikiSessionSources(argv());
     expect(mocks.tracking).toHaveBeenCalledOnce();
+
+    // Wait for the fire-and-forget meeting tracking receipt to land on disk.
+    const stagedPath =
+      "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md";
+    const stagedContent = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    await vi.waitFor(async () => {
+      await expect(
+        isSessionTrackingCompleted(root, "agent_1", "2026-09-15", {
+          path: stagedPath,
+          content: stagedContent,
+        }),
+      ).resolves.toBe(true);
+    });
+  });
+
+  it("leaves no tracking receipt when daytime meeting tracking fails", async () => {
+    mocks.tracking.mockRejectedValueOnce(new Error("model busy"));
+    await runWikiSessionSources(argv());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const stagedContent = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    await expect(
+      isSessionTrackingCompleted(root, "agent_1", "2026-09-15", {
+        path: "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md",
+        content: stagedContent,
+      }),
+    ).resolves.toBe(false);
   });
 
   it("creates distinct files for two Captures in one Room, and skips unchanged versions", async () => {
@@ -489,5 +530,46 @@ describe("recorder's private questions and requests", () => {
     expect(
       await readRawSource(agentWorkspaceRoot(root, "agent_1"), restaged!),
     ).not.toContain("## Questions asked during the meeting");
+  });
+
+  it("writes the generated meeting title into Session Evidence and Raw Search and re-stages when it arrives", async () => {
+    mocks.recordings.mockResolvedValue([candidate()]);
+    const wikiArgv = argv();
+    await runWikiSessionSources(wikiArgv);
+    const [initialSource] = await listRawSourcesForAgent(
+      agentWorkspaceRoot(root, "agent_1"),
+      "agent_1",
+    );
+    expect(initialSource?.title).toBe("2026-09-15 Recording capture_1");
+
+    const titled = { ...candidate(), title: "Cobalt launch review" };
+    expect(recordingSourceVersion(titled)).not.toBe(
+      recordingSourceVersion(candidate()),
+    );
+    expect(
+      sourceVersionCoversTranscript(
+        recordingSourceVersion(titled),
+        titled.documentVersionId,
+        titled.sha256,
+      ),
+    ).toBe(true);
+
+    mocks.recordings.mockResolvedValue([titled]);
+    await runWikiSessionSources(wikiArgv);
+    const evidence = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    expect(evidence).toContain('title: "Cobalt launch review"');
+    expect(evidence).toContain("# Cobalt launch review\n");
+    const [updatedSource] = await listRawSourcesForAgent(
+      agentWorkspaceRoot(root, "agent_1"),
+      "agent_1",
+    );
+    expect(updatedSource?.title).toBe("2026-09-15 Cobalt launch review");
   });
 });

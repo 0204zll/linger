@@ -27,6 +27,7 @@ import {
 import { appendRoomMessage } from "./room-projection";
 import { rememberOwnSend } from "./recent-own-sends";
 import type { RoomMessageSender } from "./room-message-sender";
+import { isVoiceTurnIdempotencyKey } from "./voice-mode/voice-turn-key";
 import { roomDiagnostic } from "@/lib/room-diagnostics";
 
 type OutgoingMessage = PersistedRoomMessageIntent;
@@ -161,6 +162,7 @@ export function useRoomMessageDelivery({
   async function commitOutgoing(
     current: OutgoingMessage,
     onAccepted?: () => void,
+    onCommitted?: (messageId: string) => void,
   ) {
     if (abortControllersRef.current.has(current.clientId)) {
       return;
@@ -221,9 +223,13 @@ export function useRoomMessageDelivery({
       });
       networkStartedRef.current.delete(current.clientId);
       attemptsRef.current.delete(current.clientId);
-      // A live voice turn was already shown by VoiceLiveDraftRow, so committing
-      // it should settle in place without replaying the pop entrance.
-      if (!sending.voiceLiveTurn) {
+      // Voice Mode turns (Live or dictation) were already shown by
+      // VoiceLiveDraftRow, so committing them should settle in place without
+      // replaying the pop entrance.
+      if (
+        !sending.voiceLiveTurn &&
+        !isVoiceTurnIdempotencyKey(sending.idempotencyKey)
+      ) {
         rememberOwnSend(result.message.id, sending.createdAt);
       }
       // Attachments come back in upload order.
@@ -257,6 +263,7 @@ export function useRoomMessageDelivery({
         items.filter((item) => item.clientId !== sending.clientId),
       );
       appendRoomMessage(queryClient, messagesQueryKey, result.message);
+      onCommitted?.(result.message.id);
       onMessageCommitted?.({
         body: sending.body,
         contextMessageIds: sending.contextMessages.map((message) => message.id),
@@ -387,7 +394,7 @@ export function useRoomMessageDelivery({
       current,
     ]);
     try {
-      await commitOutgoing(current, onAccepted);
+      await commitOutgoing(current, onAccepted, value.onCommitted);
       return { ok: true as const };
     } catch (error) {
       return { error, ok: false as const };

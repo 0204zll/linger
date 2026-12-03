@@ -795,6 +795,11 @@ components:
           $ref: "./common.yaml#/components/schemas/Timestamp"
         identity:
           $ref: "#/components/schemas/CurrentIdentity"
+        mobile_enabled:
+          type: boolean
+          description: >-
+            Whether TEAMHUB_MOBILE_ENABLED is enabled on this deployment.
+            Older servers omit this field; clients treat absence as enabled.
     LoginRequest:
       type: object
       additionalProperties: false

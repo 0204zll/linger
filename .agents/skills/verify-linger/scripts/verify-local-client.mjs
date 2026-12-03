@@ -123,7 +123,7 @@ export function isForbiddenDiagnosticEntry(entryName) {
     name.startsWith(".env") ||
     name.endsWith(".env") ||
     name.endsWith(".input.json") ||
-    /\.(key|pem|p12|sqlite|sqlite-wal|sqlite-shm|db)$/.test(name) ||
+    /\.(key|pem|p12|sqlite|sqlite-wal|sqlite-shm|db|dump)$/.test(name) ||
     name.includes("credential") ||
     name.includes("secret")
   );
@@ -248,9 +248,13 @@ function countCanaryMatchesInBuffer(haystack, needles) {
 const EXCLUDED_HOME_DIR_PATTERNS = [
   /^instances\/[^/]+\/native\/postgres-data(?:\/|$)/,
   /^instances\/[^/]+\/data(?:\/|$)/,
+  /^instances\/[^/]+\/backups(?:\/|$)/,
   /^desktop\/source(?:\/|$)/,
   /^desktop\/node(?:\/|$)/,
   /^sources(?:\/|$)/,
+  /^store(?:\/|$)/,
+  /^infra(?:\/|$)/,
+  /^downloads(?:\/|$)/,
   /^cache(?:\/|$)/,
   /^tools(?:\/|$)/,
   /^runtime\/harness(?:\/|$)/,
@@ -1176,16 +1180,23 @@ async function main() {
     );
     results.push(
       await runStep(
-        "daemon-localmodels-and-model-source-go",
+        "daemon-localmodels-go",
+        "go",
+        ["test", "-count=1", "./internal/localmodels"],
+        { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
+      ),
+    );
+    results.push(
+      await runStep(
+        "daemon-model-source-and-local-speech-go",
         "go",
         [
           "test",
           "-count=1",
-          "./internal/localmodels",
           "./internal/daemon",
           "./internal/computerconfig",
           "-run",
-          "Test(Refresh|Download|Load|Unload|Cancel|Job|Answer|Following|AFailed|Restarted|PiModel|ChangeOf|ToolCommand|InitialRefresh|FailedPi|EnsurePi|Overlay|ModelSource|AgentRuntimeModel|MapStatus|LocalModels|HandleModelSource|LocalModelsConfig)",
+          "Test(ModelSource|AgentRuntimeModel|LocalModels|HandleModelSource|LocalModelsConfig|LocalSpeech|Speech|LocalTts)",
         ],
         { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
       ),

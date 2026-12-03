@@ -167,7 +167,8 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   failureInterrupted:
     "The run was interrupted. Check the result before asking again.",
   failureComputerUnavailable: "Its computer wasn't available.",
-  failureCleanupUnconfirmed: "Couldn't confirm it stopped on its computer.",
+  failureCleanupUnconfirmed:
+    "Couldn't confirm it stopped. Check what it did, then restart Linger on its computer before retrying.",
   failureResponseTooLarge:
     "The reply was too long. Ask for a shorter answer or a file.",
   failureUnclassified: "Something went wrong. Try again.",

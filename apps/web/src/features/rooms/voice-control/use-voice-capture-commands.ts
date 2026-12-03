@@ -17,17 +17,22 @@ import {
 import {
   elapsedSessionMS,
   isActiveCapture,
+  isForegroundCapture,
   isRetryableVoiceRequestError,
   voiceTargetRoomPath,
 } from "./voice-control-helpers";
 import { voicePollRetryDelay } from "./voice-poll-retry";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
 
+const captureStartMaxRetries = 4;
+const captureStartDeadlineMs = 20_000;
+
 interface VoiceCaptureCommandsInput {
   state: VoiceControlState;
   runtime: TeamHubRuntime;
   tenantId: string;
   navigate: NavigateFunction;
+  cleanupMedia: () => Promise<void>;
   enable: (automatic?: boolean) => Promise<void>;
   ensureTarget: (activeRoomOverride?: string) => Promise<VoiceTarget>;
   setMicrophoneMuted: (muted: boolean) => Promise<void>;
@@ -39,6 +44,7 @@ export function useVoiceCaptureCommands({
   runtime,
   tenantId,
   navigate,
+  cleanupMedia,
   enable,
   ensureTarget,
   setMicrophoneMuted,
@@ -46,11 +52,13 @@ export function useVoiceCaptureCommands({
   const {
     refs,
     requests,
+    setAsrFailure,
     setCapture,
     setCaptureSyncStatus,
     setListenerError,
     setPartialTranscript,
     setTranscriptItems,
+    setVoiceSessionId,
   } = state;
 
   const startCapture = useCallback(() => {
@@ -60,6 +68,34 @@ export function useVoiceCaptureCommands({
     const operation = (async () => {
       const target = await ensureTarget();
       controller.signal.throwIfAborted();
+      if (refs.enablePromiseRef.current) {
+        await refs.enablePromiseRef.current;
+      }
+      controller.signal.throwIfAborted();
+      const currentCapture = refs.captureRef.current;
+      const currentSession = refs.voiceSessionRef.current;
+      if (
+        currentCapture?.status === "finalizing" &&
+        currentSession &&
+        currentSession.id === currentCapture.voice_session_id
+      ) {
+        // Detach the draining session locally and on TeamHub before opening a
+        // fresh foreground session so the new recording cannot publish audio
+        // into the finalizing LiveKit Room or hit 409 VOICE_CAPTURE_CONFLICT.
+        refs.voiceSessionGenerationRef.current += 1;
+        refs.voiceSessionRef.current = undefined;
+        if (refs.mountedRef.current) setVoiceSessionId(undefined);
+        await cleanupMedia();
+        refs.publisherLeaseRef.current?.();
+        refs.publisherLeaseRef.current = undefined;
+        await teamHubData(
+          runtime.client.api.DELETE("/v0/voice-sessions/{voiceSessionId}", {
+            params: { path: { voiceSessionId: currentSession.id } },
+            keepalive: true,
+          }),
+        ).catch(() => undefined);
+        controller.signal.throwIfAborted();
+      }
       // Publishing the microphone precedes Runtime subscription and ASR input.
       // Wait for the current handshake even when the local track already exists,
       // so the recorder cannot start ahead of live transcript coverage.
@@ -71,7 +107,10 @@ export function useVoiceCaptureCommands({
       controller.signal.throwIfAborted();
       const session = refs.voiceSessionRef.current;
       if (!session) throw new Error("VoiceSession is unavailable");
-      if (refs.captureRef.current && isActiveCapture(refs.captureRef.current))
+      if (
+        refs.captureRef.current &&
+        isForegroundCapture(refs.captureRef.current)
+      )
         return refs.captureRef.current;
       // Pausing mutes the shared microphone, and that outlives the Capture it
       // paused; a new Capture starts with the microphone on, as its window shows.
@@ -113,7 +152,7 @@ export function useVoiceCaptureCommands({
         refs.startPromiseRef.current = undefined;
         if (
           refs.mountedRef.current &&
-          !isActiveCapture(refs.captureRef.current)
+          !isForegroundCapture(refs.captureRef.current)
         )
           setCaptureSyncStatus("idle");
       }
@@ -123,6 +162,7 @@ export function useVoiceCaptureCommands({
     void operation.then(clear, clear);
     return operation;
   }, [
+    cleanupMedia,
     enable,
     ensureTarget,
     navigate,
@@ -132,6 +172,7 @@ export function useVoiceCaptureCommands({
     setCapture,
     setCaptureSyncStatus,
     setMicrophoneMuted,
+    setVoiceSessionId,
     tenantId,
   ]);
 
@@ -139,7 +180,8 @@ export function useVoiceCaptureCommands({
     const previous = refs.captureRef.current;
     if (
       !previous ||
-      isActiveCapture(previous) ||
+      isForegroundCapture(previous) ||
+      previous.status === "finalizing" ||
       previous.status === "recovering"
     ) {
       await startCapture();
@@ -152,10 +194,12 @@ export function useVoiceCaptureCommands({
     setCapture(undefined);
     setTranscriptItems([]);
     setPartialTranscript(undefined);
+    setAsrFailure(undefined);
     setListenerError(undefined);
     await startCapture();
   }, [
     refs,
+    setAsrFailure,
     setCapture,
     setListenerError,
     setPartialTranscript,
@@ -165,11 +209,7 @@ export function useVoiceCaptureCommands({
 
   const stopCapture = useCallback(() => {
     const capture = refs.captureRef.current;
-    if (
-      !capture ||
-      !isActiveCapture(capture) ||
-      capture.status === "finalizing"
-    )
+    if (!capture || !isForegroundCapture(capture))
       return Promise.resolve(capture);
     if (refs.stopPromiseRef.current?.captureId === capture.id)
       return refs.stopPromiseRef.current.promise;
@@ -190,7 +230,7 @@ export function useVoiceCaptureCommands({
       } catch (error) {
         if (!refs.mountedRef.current) throw error;
         const current = refs.captureRef.current;
-        if (current?.id !== capture.id || !isActiveCapture(current))
+        if (current?.id !== capture.id || !isForegroundCapture(current))
           return current;
         try {
           stopped = await requests.run((signal) =>
@@ -210,7 +250,7 @@ export function useVoiceCaptureCommands({
       if (
         refs.mountedRef.current &&
         refs.captureRef.current?.id === capture.id &&
-        isActiveCapture(refs.captureRef.current)
+        isForegroundCapture(refs.captureRef.current)
       )
         setCapture(stopped);
       return refs.captureRef.current;
@@ -250,7 +290,16 @@ async function requestVoiceCaptureStart(
 ): Promise<{ capture: TeamHubVoiceCapture | undefined; superseded: boolean }> {
   const { client, previousCaptureId, session, signal, target } = request;
   let failures = 0;
+  const deadline = Date.now() + captureStartDeadlineMs;
   let capture: TeamHubVoiceCapture | undefined;
+  const waitForRetryOrThrow = async (error: unknown) => {
+    const remaining = deadline - Date.now();
+    if (failures >= captureStartMaxRetries || remaining <= 0) {
+      throw error;
+    }
+    const retryDelayMs = Math.min(voicePollRetryDelay(++failures), remaining);
+    await delay(retryDelayMs, signal);
+  };
   while (request.isCurrent()) {
     const currentBeforeRequest = request.currentCapture();
     if (currentBeforeRequest?.id !== previousCaptureId)
@@ -299,7 +348,7 @@ async function requestVoiceCaptureStart(
           !(readError instanceof TeamHubError && readError.status === 404)
         )
           throw readError;
-        await delay(voicePollRetryDelay(++failures), signal);
+        await waitForRetryOrThrow(error);
         continue;
       }
       // The room query also returns older recordings awaiting transcript
@@ -313,7 +362,7 @@ async function requestVoiceCaptureStart(
       ) {
         capture = undefined;
         if (!isRetryableVoiceRequestError(error)) throw error;
-        await delay(voicePollRetryDelay(++failures), signal);
+        await waitForRetryOrThrow(error);
         continue;
       }
     }

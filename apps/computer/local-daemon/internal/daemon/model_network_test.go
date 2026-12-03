@@ -193,6 +193,72 @@ func TestModelNetworkCheckFollowsWhatTheRuntimeReaches(t *testing.T) {
 	}
 }
 
+func TestModelNetworkUnavailableBranchesOnExplicitPiModelPrefix(t *testing.T) {
+	down := func(string, string) bool { return false }
+	up := func(string, string) bool { return true }
+	for _, tc := range []struct {
+		name            string
+		mode            string
+		model           string
+		reachable       func(string, string) bool
+		wantUnavailable bool
+		wantDials       []string
+	}{
+		{
+			name:            "local Pi model during byok mode needs no network",
+			mode:            "byok",
+			model:           "localmodels-lib-qwen3-4b/Qwen3-4B",
+			reachable:       down,
+			wantUnavailable: false,
+		},
+		{
+			name:            "legacy local Pi model during byok mode needs no network",
+			mode:            "byok",
+			model:           "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+			reachable:       down,
+			wantUnavailable: false,
+		},
+		{
+			name:            "BYOK Pi model during local mode checks network route when offline",
+			mode:            "local",
+			model:           "localmodels-byok/gpt-4o",
+			reachable:       down,
+			wantUnavailable: true,
+			wantDials:       []string{"udp 192.0.2.1:9", "udp [2001:db8::1]:9"},
+		},
+		{
+			name:            "BYOK Pi model during local mode succeeds when route is up",
+			mode:            "local",
+			model:           "localmodels-byok/gpt-4o",
+			reachable:       up,
+			wantUnavailable: false,
+			wantDials:       []string{"udp 192.0.2.1:9"},
+		},
+		{
+			name:            "empty Pi model falls back to saved local mode",
+			mode:            "local",
+			model:           "",
+			reachable:       down,
+			wantUnavailable: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dials := &recordedDials{reachable: tc.reachable}
+			d := &Daemon{
+				modelSource:  &fakeModelSourceManager{gatewayMode: tc.mode},
+				modelInvoker: endpointModelInvoker{endpoints: []string{"https://api.openai.com"}},
+				dialNetwork:  dials.dial,
+			}
+			if got := d.modelNetworkUnavailable(context.Background(), "pi", tc.model); got != tc.wantUnavailable {
+				t.Fatalf("modelNetworkUnavailable(pi, %q) = %v, want %v", tc.model, got, tc.wantUnavailable)
+			}
+			if got := dials.snapshot(); !slices.Equal(got, tc.wantDials) {
+				t.Fatalf("dials = %v, want %v", got, tc.wantDials)
+			}
+		})
+	}
+}
+
 // The check connects where a request to the endpoint would first connect: the
 // proxy the environment names for it, unless NO_PROXY exempts it.
 func TestModelNetworkCheckConnectsThroughTheConfiguredProxy(t *testing.T) {

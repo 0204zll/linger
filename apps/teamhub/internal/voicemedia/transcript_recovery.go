@@ -27,6 +27,7 @@ const (
 	transcriptRecoveryBaseTimeout     = 10 * time.Minute
 	transcriptRecoveryFailureBudget   = 8
 	transcriptRecoveryUnavailableCode = "asr_recovery_unavailable"
+	localRecoveryForegroundYieldDelay = 15 * time.Second
 )
 
 func transcriptRecoveryTimeout(sourceDurationMS int64) time.Duration {
@@ -36,6 +37,7 @@ func transcriptRecoveryTimeout(sourceDurationMS int64) time.Duration {
 var errRecoveryWordTimingRequired = errors.New("archive overlap needs word timing")
 var errRecoveryBlockDiscontinuous = errors.New("recovery block does not continue the source cursor")
 var errRecoverySpliceConflict = errors.New("archive overlap cannot be aligned")
+var errLocalSpeechYieldForeground = errors.New("local speech recovery yielded to foreground voice activity")
 
 func (s *Service) queueTranscriptRecovery(ctx context.Context, job store.GetVoiceMediaMaterializationContextRow, duration int64) error {
 	tx, err := s.pool.Begin(ctx)
@@ -83,9 +85,20 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 	if err == nil {
 		return JobDone, nil
 	}
+	if errors.Is(err, errLocalSpeechYieldForeground) {
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if deferErr := s.queries.DeferVoiceTranscriptRecovery(cleanupCtx, store.DeferVoiceTranscriptRecoveryParams{
+			CaptureSessionID: job.ID,
+			RetryDelay:       durationInterval(localRecoveryForegroundYieldDelay),
+		}); deferErr != nil {
+			return jobErrorWait, deferErr
+		}
+		return localRecoveryForegroundYieldDelay, nil
+	}
 	status, code := "pending", transcriptRecoveryUnavailableCode
 	var constraint *pgconn.PgError
-	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
+	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderPayload) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
 		status, code = "failed", "asr_recovery_rejected"
 	}
 	if errors.Is(err, errRecoverySpliceConflict) {
@@ -128,6 +141,33 @@ func (s *Service) recoverTranscript(ctx context.Context, provider recoveryAudioP
 	if err != nil {
 		return err
 	}
+	speechCfg, err := s.captureSpeechConfig(ctx, captureID)
+	if err != nil {
+		return err
+	}
+	asr, blockOpts, concurrency, ready, err := s.resolveArchiveRecoveryForSpeech(ctx, speechCfg)
+	if err != nil {
+		return err
+	}
+	if !ready || asr == nil {
+		return voicetranscription.ErrProviderNotConfigured
+	}
+	var shouldYield func(context.Context) error
+	if speechCfg.Provider == "local" && s.pool != nil {
+		shouldYield = func(checkCtx context.Context) error {
+			busy, busyErr := s.queries.HasForegroundLocalSpeechActivity(checkCtx, store.HasForegroundLocalSpeechActivityParams{
+				ComputerID:       speechCfg.ComputerID,
+				ExcludeCaptureID: captureID,
+			})
+			if busyErr == nil && busy {
+				return errLocalSpeechYieldForeground
+			}
+			return nil
+		}
+		if err := shouldYield(ctx); err != nil {
+			return err
+		}
+	}
 	if plan == nil {
 		if plan, err = s.planCaptureRecovery(ctx, capture, total); err != nil {
 			return err
@@ -164,7 +204,7 @@ func (s *Service) recoverTranscript(ctx context.Context, provider recoveryAudioP
 		if err := skip(span.Start); err != nil {
 			return err
 		}
-		local, err := s.transcribeRecoveryBlocks(ctx, audio.file, captureID, cursor, span.End, accountID)
+		local, err := s.transcribeRecoveryBlocks(ctx, audio.file, captureID, cursor, span.End, accountID, asr, blockOpts, concurrency, shouldYield)
 		if err != nil {
 			return err
 		}
@@ -184,17 +224,32 @@ func (s *Service) recoverTranscript(ctx context.Context, provider recoveryAudioP
 // block per worker; accepted blocks keep only their words. Every candidate is checked against the merged projection before
 // commitment; a splice conflict repairs only the two neighbouring blocks instead of
 // re-reading the whole recording.
-func (s *Service) transcribeRecoveryBlocks(ctx context.Context, audio io.ReaderAt, captureID string, start, end int64, accountID string) ([]recoveryBlock, error) {
+func (s *Service) transcribeRecoveryBlocks(
+	ctx context.Context,
+	audio io.ReaderAt,
+	captureID string,
+	start, end int64,
+	accountID string,
+	asr voicetranscription.ArchiveTranscriber,
+	blockOpts recoveryBlockOptions,
+	concurrency int,
+	shouldYield func(context.Context) error,
+) ([]recoveryBlock, error) {
 	var blocks []recoveryBlock
 	var merged []voicetranscription.StreamingResult
 	transcribe := func(ctx context.Context, cursor, _ int64) (recoveryBlock, error) {
+		if shouldYield != nil {
+			if err := shouldYield(ctx); err != nil {
+				return recoveryBlock{}, err
+			}
+		}
 		if _, err := s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{ID: captureID, AccountID: pgtype.Text{String: accountID, Valid: true}}); err != nil {
 			return recoveryBlock{}, err
 		}
 		// The worker re-reads its planned block from the source file; an
 		// inconsistent provider response shortens only this block and the
 		// pipeline replans the remaining audio from the actual end.
-		return transcribeNextRecoveryBlock(ctx, audio, s.archiveASR, cursor, end)
+		return transcribeNextRecoveryBlockWithOptions(ctx, audio, asr, cursor, end, blockOpts)
 	}
 	commit := func(ctx context.Context, block recoveryBlock) error {
 		next, err := mergeRecoveryBlocks(merged, []recoveryBlock{block})
@@ -207,7 +262,7 @@ func (s *Service) transcribeRecoveryBlocks(ctx context.Context, audio io.ReaderA
 				return prefixErr
 			}
 			left := blocks[len(blocks)-1]
-			replacement, repairErr := repairRecoveryBoundary(ctx, audio, s.archiveASR, prefix, left, block, errors.Is(err, errRecoveryWordTimingRequired))
+			replacement, repairErr := repairRecoveryBoundaryWithOptions(ctx, audio, asr, prefix, left, block, errors.Is(err, errRecoveryWordTimingRequired), blockOpts)
 			if repairErr != nil {
 				return repairErr
 			}
@@ -225,7 +280,7 @@ func (s *Service) transcribeRecoveryBlocks(ctx context.Context, audio io.ReaderA
 		merged = next
 		return nil
 	}
-	err := runRecoveryBlockPipeline(ctx, audio, start, end, s.archiveRecoveryConcurrency, transcribe, commit)
+	err := runRecoveryBlockPipelineWithOptions(ctx, audio, start, end, concurrency, blockOpts, transcribe, commit)
 	return blocks, err
 }
 
@@ -255,8 +310,20 @@ func runRecoveryBlockPipeline(
 	transcribe func(ctx context.Context, cursor, end int64) (recoveryBlock, error),
 	commit func(context.Context, recoveryBlock) error,
 ) error {
+	return runRecoveryBlockPipelineWithOptions(ctx, audio, cursor, total, concurrency, defaultRecoveryBlockOptions, transcribe, commit)
+}
+
+func runRecoveryBlockPipelineWithOptions(
+	ctx context.Context,
+	audio io.ReaderAt,
+	cursor, total int64,
+	concurrency int,
+	blockOpts recoveryBlockOptions,
+	transcribe func(ctx context.Context, cursor, end int64) (recoveryBlock, error),
+	commit func(context.Context, recoveryBlock) error,
+) error {
 	for cursor < total {
-		next, err := runRecoveryBlockPass(ctx, audio, cursor, total, concurrency, transcribe, commit)
+		next, err := runRecoveryBlockPass(ctx, audio, cursor, total, concurrency, blockOpts, transcribe, commit)
 		if err != nil {
 			return err
 		}
@@ -275,6 +342,7 @@ func runRecoveryBlockPass(
 	audio io.ReaderAt,
 	cursor, total int64,
 	concurrency int,
+	blockOpts recoveryBlockOptions,
 	transcribe func(ctx context.Context, cursor, end int64) (recoveryBlock, error),
 	commit func(context.Context, recoveryBlock) error,
 ) (int64, error) {
@@ -282,7 +350,7 @@ func runRecoveryBlockPass(
 	// Serial recovery has no overlap to gain from dispatching ahead. Keeping it
 	// synchronous also prevents a failed block from starting another provider call.
 	if limit == 1 {
-		_, _, end, err := readRecoveryBlock(audio, cursor, total)
+		_, _, end, err := readRecoveryBlockWithOptions(audio, cursor, total, blockOpts)
 		if err != nil {
 			return cursor, err
 		}
@@ -319,7 +387,7 @@ func runRecoveryBlockPass(
 		defer close(work)
 		defer close(ordered)
 		for at := cursor; at < total && ctx.Err() == nil; {
-			_, _, end, err := readRecoveryBlock(audio, at, total)
+			_, _, end, err := readRecoveryBlockWithOptions(audio, at, total, blockOpts)
 			if err != nil {
 				planned <- err
 				return
@@ -370,8 +438,15 @@ func runRecoveryBlockPass(
 // At most 57 seconds of PCM is resident, including two seconds of overlap.
 // Prefer a sustained quiet interval so an utterance is not cut in the middle.
 func readRecoveryBlock(reader io.ReaderAt, cursor, total int64) ([]byte, int64, int64, error) {
-	readStart := max(int64(0), cursor-2000)
-	end := min(total, cursor+55000)
+	return readRecoveryBlockWithOptions(reader, cursor, total, defaultRecoveryBlockOptions)
+}
+
+func readRecoveryBlockWithOptions(reader io.ReaderAt, cursor, total int64, opts recoveryBlockOptions) ([]byte, int64, int64, error) {
+	if opts.maxBlockMS <= 0 {
+		opts = defaultRecoveryBlockOptions
+	}
+	readStart := max(int64(0), cursor-opts.overlapMS)
+	end := min(total, cursor+opts.maxBlockMS)
 	pcm := make([]byte, (end-readStart)*32)
 	n, err := reader.ReadAt(pcm, readStart*32)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -381,16 +456,16 @@ func readRecoveryBlock(reader io.ReaderAt, cursor, total int64) ([]byte, int64, 
 		return nil, 0, 0, errors.New("recovery audio duration mismatch")
 	}
 	pcm = pcm[:n]
-	if end < total {
+	if end < total && opts.quietSamples > 0 {
 		quiet := 0
-		for offset := int((cursor + 30000 - readStart) * 32); offset+1 < len(pcm); offset += 2 {
+		for offset := int((cursor + opts.quietAfterMS - readStart) * 32); offset+1 < len(pcm); offset += 2 {
 			sample := int16(binary.LittleEndian.Uint16(pcm[offset : offset+2]))
 			if sample >= -192 && sample <= 192 {
 				quiet++
 			} else {
 				quiet = 0
 			}
-			if quiet >= 4800 {
+			if quiet >= opts.quietSamples {
 				end = readStart + int64(offset+2)/32
 				pcm = pcm[:(end-readStart)*32]
 				break
@@ -467,7 +542,10 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 	for index, segment := range recovered {
 		start := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.StartMS, true)
 		end := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.EndMS, false)
-		normalized := s.normalizeTranscript(segment.Text)
+		normalized := strings.TrimSpace(segment.Text)
+		if s.normalizeTranscript != nil {
+			normalized = s.normalizeTranscript(segment.Text)
+		}
 		if !recoveredTranscriptInsertable(segment.Text, normalized, start, end) {
 			continue
 		}

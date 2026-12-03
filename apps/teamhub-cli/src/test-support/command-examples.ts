@@ -12,6 +12,7 @@ export const personalProfileDocument = {
     points: [],
     timeline: [
       {
+        kind: "employment" as const,
         period: "2019–Present",
         organization: "Acme",
         place: "",

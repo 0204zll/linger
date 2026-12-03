@@ -306,6 +306,9 @@ func TestLaunchWindowsAgentBrowserIsolatedFallbackAndFirefoxProfile(t *testing.T
 		if err != nil {
 			t.Fatalf("launchWindowsAgentBrowser(%q): %v", selector, err)
 		}
+		if !c.hasWinKnown(555.0) || !c.winKnown[555][88] {
+			t.Fatalf("launchWindowsAgentBrowser(%q) must seed winKnown baseline for pid 555 window 88, got %+v", selector, c.winKnown)
+		}
 		if selector == "chrome" && len(seenEnv) == 0 {
 			t.Fatal("windowsEverydayBrowserPID did not receive manager env")
 		}

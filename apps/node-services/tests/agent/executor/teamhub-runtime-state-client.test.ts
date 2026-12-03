@@ -376,6 +376,112 @@ describe("TeamHubRuntimeStateClient retries", () => {
     });
     expect(interrupted).toHaveBeenCalledOnce();
   });
+
+  it("honors Retry-After on 503 service_upgrading and does not mark priorAttemptOutcomeUnknown", async () => {
+    const sleeps: Array<{ ms: number; signal: AbortSignal | undefined }> = [];
+    const fetchRequest = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "service_upgrading",
+              message: "Service upgrade in progress; please retry shortly",
+              retryable: true,
+            },
+          }),
+          {
+            status: 503,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "5",
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "service_upgrading",
+              message: "Service upgrade in progress; please retry shortly",
+              retryable: true,
+            },
+          }),
+          {
+            status: 503,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "12",
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "service_upgrading",
+              message: "Service upgrade in progress; please retry shortly",
+              retryable: true,
+            },
+          }),
+          {
+            status: 503,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "5",
+            },
+          },
+        ),
+      );
+    const callerController = new AbortController();
+    const client = createTeamHubRuntimeStateClient({
+      baseUrl: "https://teamhub.example.test",
+      serviceToken: "agent-service-token",
+      fetch: fetchRequest,
+      epoch: "agent-epoch-test",
+      requestTimeoutMs: 15,
+      sleep: async (ms, signal) => {
+        sleeps.push({ ms, signal });
+        if (signal?.aborted) throw signal.reason;
+        // Wait past requestTimeoutMs (15ms) to prove backoff uses the caller's
+        // signal rather than the per-attempt timeout signal.
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason);
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, 30);
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      },
+    });
+
+    await expect(
+      client.requeueRun(
+        {
+          context_key: "context",
+          epoch: client.epoch,
+          run_id: "run-1",
+        },
+        callerController.signal,
+      ),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: "service_upgrading",
+      retryable: true,
+      priorAttemptOutcomeUnknown: false,
+    });
+    expect(fetchRequest).toHaveBeenCalledTimes(3);
+    expect(sleeps.map((entry) => entry.ms)).toEqual([5_000, 5_000]);
+    expect(
+      sleeps.every((entry) => entry.signal === callerController.signal),
+    ).toBe(true);
+  });
 });
 
 const runtimeStateClient = (

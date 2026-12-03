@@ -64,7 +64,7 @@ const PATH_OPTIONS: ComboItem[] = [
 ];
 
 export const emptyByokDraft: ByokDraft = {
-  runtime: "claude",
+  runtime: "pi",
   baseUrl: "",
   path: DEFAULT_BYOK_PATH,
   endpoint: null,
@@ -304,29 +304,6 @@ export function ByokPanel({
 
   return (
     <div className="byok-panel">
-      <div className="byok-runtime">
-        <span id="byok-runtime-label">{"AI runtime"}</span>
-        <div
-          className="byok-segments"
-          role="radiogroup"
-          aria-labelledby="byok-runtime-label"
-        >
-          {(Object.keys(RUNTIME_LABELS) as ByokRuntime[]).map((runtime) => (
-            <label key={runtime}>
-              <input
-                type="radio"
-                name="byok-runtime"
-                value={runtime}
-                checked={draft.runtime === runtime}
-                onChange={() =>
-                  change("check", (current) => ({ ...current, runtime }))
-                }
-              />
-              <span>{RUNTIME_LABELS[runtime]}</span>
-            </label>
-          ))}
-        </div>
-      </div>
       <div className="byok-address">
         <span className="byok-base">
           <input

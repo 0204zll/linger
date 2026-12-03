@@ -11,6 +11,7 @@ import { LocalASRProvider } from "./local-asr.js";
 import { SonioxASRProvider } from "./soniox.js";
 import {
   localAsrFlushTimeoutMs,
+  localRecordingAsrFlushTimeoutMs,
   VoiceTrackWorker,
   voicePurposeFromMetadata,
   voiceSpeechFromMetadata,
@@ -70,7 +71,9 @@ export default defineAgent({
         directUrl: config.localAsrUrl,
         warmUp: true,
       });
-      flushTimeoutMs = localAsrFlushTimeoutMs;
+      flushTimeoutMs = dictation
+        ? localAsrFlushTimeoutMs
+        : localRecordingAsrFlushTimeoutMs;
     } else {
       if (!config.sonioxApiKey)
         throw new Error("Voice transcription requires SONIOX_API_KEY");

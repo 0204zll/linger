@@ -155,7 +155,18 @@ func (a *App) writeAgentProfileError(c *gin.Context, err error) bool {
 func agentProfileDocument(value teamhubagentapi.PersonalProfileDocument) personalprofile.Document {
 	timeline := make([]personalprofile.TimelineEntry, 0, len(value.Background.Timeline))
 	for _, entry := range value.Background.Timeline {
-		timeline = append(timeline, personalprofile.TimelineEntry(entry))
+		item := personalprofile.TimelineEntry{
+			Description:  entry.Description,
+			Details:      entry.Details,
+			Organization: entry.Organization,
+			Period:       entry.Period,
+			Place:        entry.Place,
+			Role:         entry.Role,
+		}
+		if entry.Kind != nil {
+			item.Kind = string(*entry.Kind)
+		}
+		timeline = append(timeline, item)
 	}
 	module := func(value teamhubagentapi.PersonalProfileModule) personalprofile.Module {
 		return personalprofile.Module{Overview: value.Overview, Points: agentProfilePoints(value.Points)}
@@ -181,7 +192,19 @@ func agentProfilePoints(values []teamhubagentapi.PersonalProfilePoint) []persona
 func agentProfileDocumentModel(value personalprofile.Document) teamhubagentapi.PersonalProfileDocument {
 	timeline := make([]teamhubagentapi.PersonalProfileTimelineEntry, 0, len(value.Background.Timeline))
 	for _, entry := range value.Background.Timeline {
-		timeline = append(timeline, teamhubagentapi.PersonalProfileTimelineEntry(entry))
+		item := teamhubagentapi.PersonalProfileTimelineEntry{
+			Description:  entry.Description,
+			Details:      entry.Details,
+			Organization: entry.Organization,
+			Period:       entry.Period,
+			Place:        entry.Place,
+			Role:         entry.Role,
+		}
+		if entry.Kind != "" {
+			kind := teamhubagentapi.PersonalProfileTimelineEntryKind(entry.Kind)
+			item.Kind = &kind
+		}
+		timeline = append(timeline, item)
 	}
 	points := func(values []personalprofile.Point) []teamhubagentapi.PersonalProfilePoint {
 		out := make([]teamhubagentapi.PersonalProfilePoint, 0, len(values))

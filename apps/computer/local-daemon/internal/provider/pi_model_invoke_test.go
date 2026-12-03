@@ -359,6 +359,33 @@ func TestModelInvokerPiLengthTruncationClassification(t *testing.T) {
 			if got.Outcome != tc.wantOutcome {
 				t.Fatalf("Invoke(%s) = %+v, want outcome=%q", tc.input, got, tc.wantOutcome)
 			}
+			if tc.input == "length-overflow" {
+				if got.Model != "localmodels/Spark-X2.6-4B-Q8_0" || got.Usage == nil || got.Usage.InputTokens != 16000 || got.Usage.OutputTokens != 400 {
+					t.Fatalf("Invoke(%s) lost model/usage: %+v (usage=%+v)", tc.input, got, got.Usage)
+				}
+			}
 		})
+	}
+}
+
+func TestPiModelInvokeUsageSumsCacheAndReasoning(t *testing.T) {
+	got := modelInvokeUsageFromMap(map[string]native.TokenCount{
+		"local-fixture/model": {
+			Input:      200,
+			CacheRead:  800,
+			CacheWrite: 150,
+			Output:     90,
+			Reasoning:  30,
+		},
+	})
+	want := ModelInvokeUsage{
+		InputTokens:           1150,
+		CachedInputTokens:     800,
+		CacheWriteInputTokens: 150,
+		OutputTokens:          90,
+		ReasoningTokens:       30,
+	}
+	if got == nil || *got != want {
+		t.Fatalf("usage = %+v, want %+v", got, want)
 	}
 }

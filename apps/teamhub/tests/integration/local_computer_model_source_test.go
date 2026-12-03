@@ -99,6 +99,16 @@ func newModelSourceEnv(t *testing.T, management roomagent.AgentManagement, compu
 	}
 	t.Cleanup(pool.Close)
 	seedReadyFixtureComputers(t, pool)
+	if _, err := pool.Exec(t.Context(), `
+UPDATE local_computers
+SET runtime_inventory = '["codex","pi"]'::jsonb,
+    runtime_diagnostics = jsonb_build_array(
+        jsonb_build_object('type','codex','status','ready','protocol','app-server','checked_at',to_jsonb(now())),
+        jsonb_build_object('type','pi','status','ready','protocol','rpc','checked_at',to_jsonb(now())),
+        jsonb_build_object('type','claude','status','not_installed','protocol','stream-json','checked_at',to_jsonb(now())))
+WHERE computer_id = $1`, fixtureComputerID); err != nil {
+		t.Fatal(err)
+	}
 	artifactRoot := integrationArtifactRoot(t)
 	application, err := newIntegrationApp(context.Background(), config.ForTest(func(c *config.Config) {
 		c.DatabaseURL = databaseURL
@@ -120,17 +130,26 @@ func newModelSourceEnv(t *testing.T, management roomagent.AgentManagement, compu
 	return env, env.login("alice", alicePassword)
 }
 
+func fixturePiRuntime(model string) map[string]any {
+	return map[string]any{"model": model, "placement": map[string]any{
+		"type": "local", "computer_id": fixtureComputerID, "runtime_type": "pi", "workspace_grant_id": "grant_files",
+	}}
+}
+
 // TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork covers what
-// needs PostgreSQL: the owner-only view, the refusal while an Agent works, and
-// the forced switch that ends the work and moves every Agent on the Computer
-// in one transaction, without TeamHub keeping the API key.
+// needs PostgreSQL: the owner-only view, Pi-only scoping for BYOK (leaving
+// Codex subscription Agents untouched even while busy), the refusal while a Pi
+// Agent works, and the forced switch that ends Pi work and moves Pi Agents in
+// one transaction, without TeamHub keeping the API key.
 func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	management := &runStoppingAgentManagement{recordingAgentManagement: &recordingAgentManagement{}}
 	effort := "high"
+	directPi := true
 	computers := &modelSourceComputers{status: nodeservicesinternal.ModelSourceStatus{
-		Mode: "byok", Runtime: "claude", RuntimeModel: "localmodels-byok", ReasoningEffort: &effort,
-		Byok: nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true},
+		Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/vendor/model", ReasoningEffort: &effort,
+		DirectPi: &directPi,
+		Byok:     nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true},
 	}}
 	env, alice := newModelSourceEnv(t, management, computers)
 	bob := seedPeerHuman(t, env)
@@ -138,7 +157,7 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 
 	agents := map[string]tenantAgentUpdateView{}
 	for _, name := range []string{"Worker", "Idler"} {
-		status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": name, "instructions": "Keep work", "runtime": fixtureRuntime("codex-default")}, "model-source-create-"+name)
+		status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": name, "instructions": "Keep work", "runtime": fixturePiRuntime("localmodels-lib-qwen/Qwen")}, "model-source-create-"+name)
 		if status != http.StatusCreated {
 			t.Fatalf("create %s: %d %s", name, status, body)
 		}
@@ -146,8 +165,26 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		decode(t, body, &created)
 		agents[name] = created
 	}
+	// A Codex subscription Agent on the same Computer (even with active work)
+	// must be completely unaffected by BYOK switches.
+	status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": "CodexSub", "instructions": "Keep subscription", "runtime": fixtureRuntime("codex-default")}, "model-source-create-CodexSub")
+	if status != http.StatusCreated {
+		t.Fatalf("create CodexSub: %d %s", status, body)
+	}
+	var codexSub tenantAgentUpdateView
+	decode(t, body, &codexSub)
+	insertRuntimeRoomMembershipForAgent(t, env.pool, "room_model_source_codex", codexSub.Actor.ID)
+	codexCtx, err := agentruntimestate.New(env.pool).EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: codexSub.AgentManagementID, RoomID: "room_model_source_codex"}, TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES('codex-sub-run',$1,'running',clock_timestamp())`, codexCtx.Context.ContextKey); err != nil {
+		t.Fatal(err)
+	}
 
-	status, _, body := env.request(alice, http.MethodGet, base, nil, "")
+	status, _, body = env.request(alice, http.MethodGet, base, nil, "")
 	if status != http.StatusOK || !containsJSONText(body, `"viewer_is_owner":true`) || !containsJSONText(body, `"mode":"byok"`) {
 		t.Fatalf("owner view: %d %s", status, body)
 	}
@@ -155,7 +192,7 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 	if status != http.StatusOK || !containsJSONText(body, `"viewer_is_owner":false`) || containsJSONText(body, `"status"`) {
 		t.Fatalf("member view: %d %s", status, body)
 	}
-	byokSwitch := map[string]any{"mode": "byok", "runtime": "claude", "byok": map[string]any{
+	byokSwitch := map[string]any{"mode": "byok", "runtime": "pi", "byok": map[string]any{
 		"base_url": "https://api.example.com", "path": "/api/v3", "endpoint": "/messages", "protocol": "anthropic",
 		"api_key": modelSourceTestAPIKey, "model_id": "vendor/model",
 	}}
@@ -208,16 +245,17 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Running work refuses the switch before the Computer changes.
+	// Running work on Pi refuses the switch before the Computer changes, and
+	// never lists the busy Codex subscription Agent.
 	status, _, body = env.request(alice, http.MethodPost, base, byokSwitch, "")
 	if status != http.StatusConflict || !containsJSONText(body, "AGENT_HAS_ACTIVE_RUNS") || !containsJSONText(body, `"reason":"Worker"`) ||
-		containsJSONText(body, "Idler") || len(computers.appliedSnapshot()) != 0 {
+		containsJSONText(body, "Idler") || containsJSONText(body, "CodexSub") || len(computers.appliedSnapshot()) != 0 {
 		t.Fatalf("busy switch: %d %s applied=%d", status, body, len(computers.appliedSnapshot()))
 	}
 
-	forced := map[string]any{"mode": "byok", "runtime": "claude", "byok": byokSwitch["byok"], "force_terminate": true}
+	forced := map[string]any{"mode": "byok", "runtime": "pi", "byok": byokSwitch["byok"], "force_terminate": true}
 	status, _, body = env.request(alice, http.MethodPost, base, forced, "")
-	if status != http.StatusOK || !containsJSONText(body, `"terminated_run_count":1`) || containsJSONText(body, modelSourceTestAPIKey) {
+	if status != http.StatusOK || !containsJSONText(body, `"terminated_run_count":1`) || !containsJSONText(body, `"updated_agent_count":2`) || containsJSONText(body, modelSourceTestAPIKey) {
 		t.Fatalf("forced switch: %d %s", status, body)
 	}
 	applied := computers.appliedSnapshot()
@@ -232,13 +270,21 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		t.Fatalf("ended run: %s/%s", runStatus, runReason)
 	}
 	for name, agent := range agents {
-		if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND computer_id=$2 AND local_runtime_type='claude'
-			AND runtime_model='localmodels-byok' AND runtime_reasoning_effort='high' AND configuration_revision=2`, agent.Actor.ID, fixtureComputerID) != 1 {
-			t.Fatalf("%s was not moved to the Computer's new Runtime", name)
+		if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND computer_id=$2 AND local_runtime_type='pi'
+			AND runtime_model='localmodels-byok/vendor/model' AND runtime_reasoning_effort='high' AND configuration_revision=2`, agent.Actor.ID, fixtureComputerID) != 1 {
+			t.Fatalf("%s was not moved to Pi's new BYOK model", name)
 		}
 	}
+	// CodexSub and its running work stay completely untouched.
+	if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND local_runtime_type='codex' AND runtime_model='codex-default' AND configuration_revision=1`, codexSub.Actor.ID) != 1 {
+		t.Fatal("Codex subscription Agent was unexpectedly modified by BYOK switch")
+	}
+	var codexRunStatus string
+	if err := env.pool.QueryRow(t.Context(), `SELECT status FROM agent_local_runs WHERE run_id='codex-sub-run'`).Scan(&codexRunStatus); err != nil || codexRunStatus != "running" {
+		t.Fatalf("Codex subscription run = %q (%v), want running", codexRunStatus, err)
+	}
 	notified := strings.Join(management.notifiedSnapshot(), ",")
-	if !strings.Contains(notified, worker.AgentManagementID) || !strings.Contains(notified, agents["Idler"].AgentManagementID) {
+	if !strings.Contains(notified, worker.AgentManagementID) || !strings.Contains(notified, agents["Idler"].AgentManagementID) || strings.Contains(notified, codexSub.AgentManagementID) {
 		t.Fatalf("Agent Service notifications: %s", notified)
 	}
 	management.mu.Lock()
@@ -251,7 +297,7 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		t.Fatal("TeamHub stored the API key")
 	}
 
-	// A repeated switch to the same target leaves the Agents alone.
+	// A repeated switch to the same target leaves the Agents alone (and succeeds even while CodexSub is still running).
 	status, _, body = env.request(alice, http.MethodPost, base, byokSwitch, "")
 	if status != http.StatusOK || !containsJSONText(body, `"updated_agent_count":0`) {
 		t.Fatalf("repeated switch: %d %s", status, body)
@@ -332,7 +378,7 @@ func TestLocalComputerModelSourceDetachesFromClientCancelAndRejectsInvalidStatus
 	env, alice := newModelSourceEnv(t, management, computers)
 	base := "/v0/tenants/" + acmeTenant + "/local-computers/" + fixtureComputerID + "/model-source"
 
-	status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": "SwitchAgent", "instructions": "Keep work", "runtime": fixtureRuntime("codex-default")}, "detach-create-agent")
+	status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", map[string]any{"name": "SwitchAgent", "instructions": "Keep work", "runtime": fixturePiRuntime("localmodels-byok/demo")}, "detach-create-agent")
 	if status != http.StatusCreated {
 		t.Fatalf("create agent: %d %s", status, body)
 	}
@@ -350,7 +396,7 @@ func TestLocalComputerModelSourceDetachesFromClientCancelAndRejectsInvalidStatus
 		if status != http.StatusBadGateway || !containsJSONText(body, "MODEL_SOURCE_FAILED") {
 			t.Fatalf("invalid status %+v -> %d %s", invalidStatus, status, body)
 		}
-		if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND local_runtime_type='codex' AND runtime_model='codex-default'`, agent.Actor.ID) != 1 {
+		if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND local_runtime_type='pi' AND runtime_model='localmodels-byok/demo'`, agent.Actor.ID) != 1 {
 			t.Fatalf("agent moved despite invalid status %+v", invalidStatus)
 		}
 	}

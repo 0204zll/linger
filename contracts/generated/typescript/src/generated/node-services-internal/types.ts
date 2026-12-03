@@ -151,6 +151,54 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-tts-actions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Send one local-tts action to an owned Local Computer
+     * @description Agent Service sends execute with kind local_tts_action and returns the Computer's immediate accepted or refused answer. Progress and outcomes arrive as runner.local_tts snapshots, which Agent Service records in TeamHub.
+     */
+    post: operations["actOnLocalComputerTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-tts-synthesize": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Synthesize speech audio on an owned Local Computer's localmodels tts sidecar
+     * @description Agent Service sends execute with kind local_tts_synthesize and returns the synthesized WAV audio and runtime metadata from the Computer's local TTS sidecar.
+     */
+    post: operations["synthesizeLocalComputerTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source": {
     parameters: {
       query?: never;
@@ -825,7 +873,7 @@ export interface components {
      * @description Reasoning effort for the Runtime's default model; omitted, low.
      * @enum {string}
      */
-    ModelCallEffort: "low" | "medium" | "high";
+    ModelCallEffort: "none" | "low" | "medium" | "high";
     /**
      * @description An approval borrows its Run's place on the same endpoint or queues first. Recording questions and notes go before chat, can use the reserved place and swap out a running Run of lower priority. All three calls stop waiting when their caller leaves and never answer pending.
      * @enum {string}
@@ -906,6 +954,8 @@ export interface components {
       summary_ready: boolean;
       /** @description Reader-facing Markdown path under timeline/meetings in the personal memory tree. */
       summary_path?: string;
+      /** @description Generated meeting title from ready quick notes when available. */
+      title?: string;
     };
     MemoryEntry: {
       id: string;
@@ -1728,6 +1778,111 @@ export interface components {
       outcome: "accepted" | "refused";
       refusal?: components["schemas"]["LocalSpeechActionRefusal"];
     };
+    /** @enum {string} */
+    LocalTtsActionKind:
+      | "download"
+      | "cancel"
+      | "remove"
+      | "load"
+      | "unload"
+      | "configure"
+      | "refresh";
+    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice. */
+    LocalTtsModelId: string;
+    /** @description Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian. */
+    LocalTtsVoiceId: string;
+    /** @enum {string} */
+    LocalTtsResponseFormat: "wav" | "pcm";
+    /** @description TeamHub asks Agent Service to send one execute local_tts_action frame to an owned Computer. */
+    LocalTtsActionCommand: {
+      request_id: components["schemas"]["Id"];
+      action: components["schemas"]["LocalTtsActionKind"];
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed?: number;
+      response_format?: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
+      language?: components["schemas"]["LocalSpeechLanguage"];
+      include_gpu_engine?: boolean;
+      expires_at: components["schemas"]["Timestamp"];
+    };
+    /** @enum {string} */
+    LocalTtsActionRefusalCode:
+      | "MODEL_UNKNOWN"
+      | "VOICE_UNKNOWN"
+      | "INVALID_STATE"
+      | "JOB_RUNNING"
+      | "DISK_INSUFFICIENT"
+      | "MEMORY_INSUFFICIENT"
+      | "PLATFORM_UNSUPPORTED"
+      | "DOWNLOAD_FAILED"
+      | "CHECKSUM_MISMATCH"
+      | "NETWORK_UNAVAILABLE"
+      | "ENGINE_START_FAILED"
+      | "MODEL_FILES_MISSING"
+      | "CANCELLED"
+      | "TTS_UNSUPPORTED"
+      | "TOOL_NOT_INSTALLED"
+      | "TOOL_FAILED"
+      | "UNKNOWN_ERROR";
+    LocalTtsActionRefusal: {
+      code: components["schemas"]["LocalTtsActionRefusalCode"];
+      detail?: string;
+    };
+    LocalTtsActionAck: {
+      request_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      outcome: "accepted" | "refused";
+      refusal?: components["schemas"]["LocalTtsActionRefusal"];
+    };
+    /** @description Internal request from TeamHub to Agent Service to synthesize text on an owned Local Computer's TTS sidecar. */
+    LocalTtsSynthesizeCommand: {
+      input: string;
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed?: number;
+      response_format?: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
+      instructions?: string;
+    };
+    /** @enum {string} */
+    LocalSpeechRequestedDevice: "gpu" | "cpu";
+    /** @enum {string} */
+    LocalSpeechEffectiveDevice:
+      | "cuda"
+      | "metal"
+      | "vulkan"
+      | "directml"
+      | "cpu";
+    /** @enum {string} */
+    LocalTtsFallbackReason:
+      | "insufficient_vram"
+      | "insufficient_unified_memory"
+      | "memory_pressure_warn"
+      | "memory_pressure_critical"
+      | "driver_update_required"
+      | "vulkan_unavailable"
+      | "gpu_engine_unavailable"
+      | "gpu_unsupported_platform"
+      | "cpu_optimal_for_int8"
+      | "gpu_init_failed"
+      | "runtime_oom_fallback"
+      | "yielded_to_llm"
+      | "yielded_to_stt"
+      | "no_supported_gpu";
+    LocalTtsSynthesizeResponse: {
+      audio_wav_base64: string;
+      content_type: string;
+      sample_rate: number;
+      duration_seconds: number;
+      model: string;
+      voice: string;
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
+    };
     /**
      * @description Active model source mode on a Local Computer.
      * @enum {string}
@@ -1765,6 +1920,8 @@ export interface components {
       runtime_model: string;
       reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
       gateway_url?: string;
+      /** @description True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated. */
+      direct_pi?: boolean;
       byok: components["schemas"]["ByokSummary"];
     };
     /** @description Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file. */
@@ -1916,7 +2073,7 @@ export interface components {
       host: "desktop" | "standalone";
       subjects: components["schemas"]["ComputerPermissionSubjectStatus"][];
     };
-    /** @description One step the owner takes on their own Mac. prompt raises the macOS prompt, open_settings opens the System Settings pane, and relaunch restarts the Linger desktop app so a new grant takes effect. */
+    /** @description One step the owner takes on their own Mac. prompt raises the macOS prompt, open_settings opens the System Settings pane, and relaunch restarts the Linger desktop app or CuaDriver service so a new grant takes effect. */
     ComputerPermissionAction: {
       /** @enum {string} */
       action: "prompt" | "open_settings" | "relaunch";
@@ -2262,15 +2419,6 @@ export interface components {
       keep_loaded_seconds?: number;
       audio_wav_base64: string;
     };
-    /** @enum {string} */
-    LocalSpeechRequestedDevice: "gpu" | "cpu";
-    /** @enum {string} */
-    LocalSpeechEffectiveDevice:
-      | "cuda"
-      | "metal"
-      | "vulkan"
-      | "directml"
-      | "cpu";
     /** @enum {string} */
     LocalSpeechFallbackReason:
       | "insufficient_vram"
@@ -2664,6 +2812,83 @@ export interface operations {
       409: components["responses"]["Conflict"];
       502: components["responses"]["BadGateway"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  actOnLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalTtsActionCommand"];
+      };
+    };
+    responses: {
+      /** @description The Computer's answer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsActionAck"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  synthesizeLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalTtsSynthesizeCommand"];
+      };
+    };
+    responses: {
+      /** @description Synthesized speech audio from the Computer's local TTS sidecar. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsSynthesizeResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+      /** @description Local TTS synthesis timed out waiting for the Computer. */
+      504: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
     };
   };
   getLocalComputerModelSource: {

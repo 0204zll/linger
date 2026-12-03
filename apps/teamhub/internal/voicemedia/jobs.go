@@ -342,10 +342,10 @@ func (s *Service) AddWorkers(workers *river.Workers, queues map[string]river.Que
 }
 
 // recoversTranscripts reports whether archive transcript recovery has both its
-// audio source and its transcriber.
+// audio source and at least one archive transcriber (cloud or local).
 func (s *Service) recoversTranscripts() bool {
 	_, ok := s.materializer.(recoveryAudioProvider)
-	return ok && s.archiveASR != nil
+	return ok && (s.archiveASR != nil || s.localArchiveResolver != nil)
 }
 
 // ResumeJobs prepares the voice jobs before TeamHub's River client starts.

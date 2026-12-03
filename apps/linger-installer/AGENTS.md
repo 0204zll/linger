@@ -48,7 +48,12 @@ the running login. A failed login carries its `reason`; a timeout stays
 
 `--resume` (native source with `--instance`) starts an installed instance's
 stopped services headless, reusing its saved choices; the desktop client runs it
-after a reboot and reads the outcome from the single JSON line on stdout. Cold
+after a reboot and reads the outcome from the single JSON line on stdout. The
+desktop does not read its stderr (detached services could hold a pipe open), so
+every `--resume` also writes its progress lines (logging repeated byte-progress
+stage ticks at most once per step per stage) and outcome, timestamped,
+redacted and capped at 512 KiB, to `<home>/installer/resume.log`, keeping the
+previous run as `resume.1.log`; Save Diagnostics collects both. Cold
 resumes on the same checkout pass `resume: true` so an already-installed runtime
 is reused after one status check, runtime/foundation preparation overlaps
 service startup, and inspected runtime descriptors are passed directly to
@@ -68,30 +73,25 @@ startup and is awaited before local-stack preparation), and a run that
 stops earlier leaves the running services and their schema as they were. A successful
 outcome's `details.source` names the checkout the services serve from, and
 `details.origin` the origin they serve at, which the run moves when another
-program took the web port. A local model stack whose saved binding is no longer ready and whose saved plan
-inputs still match starts in place with `stack up` first when the binding
-reports a stopped deployment or gateway (`deployment-unavailable` or
-`gateway-unavailable`), so upgrades across `localmodels` kits or retired
-catalog models keep the installed stack running without re-planning; it falls
-back to applying the approved plan again when `stack up` fails or another
-binding reason (such as `pi-extensions-unavailable` from a Pi an earlier
-localmodels installed without extension support) remains. Only a plan the
-person approved is ever applied, and a stack still not ready ends
-`LOCAL_MODELS_RECOVERY_REQUIRED` with the binding's reason codes in
-`details.reasons` (exposed on jobs as `errorReasons`) and any upstream stack
-guard or plan error code in `details.causeCode` (exposed on jobs as
-`errorCauseCode`). When the services already run, resume mounts a saved BYOK
-gateway first (`restoreByokSource`, since `source apply --mode byok` unloads
-local models before mounting BYOK) and then restores any local stack and
-previously loaded library models (`restoreLocalModels`), reporting any BYOK
-failure in `details.byokGateway`, any local-model failure in
-`details.localModelsDegraded`, and any reloaded models or revived stack in
-`details.localModelsRestored` / `details.restoredLocalModels` without failing
-the resume or letting a failure in one block restoring the other, so the person
-can still reach the workspace and the Models page. Resource-choice mismatches
-omit stale binding reason codes so Quick Install still triggers a replan. Both
-same-version resume and version upgrades from the saved setup choice leave the
-Quick Install stack stopped when `model-source.json` was switched to
+program took the web port. A local model install resolves its model directly
+from `localmodels library status` (building and saving an approved plan before
+downloading or loading the chosen library model; no separate Bifrost gateway or
+`stack up` step is used). Only a plan the person approved is ever applied, and a
+load or download failure ends `LOCAL_MODELS_RECOVERY_REQUIRED` with any upstream
+library error code in `details.causeCode` (exposed on jobs as `errorCauseCode`).
+When the services already run, resume reconciles any legacy
+BYOK state (`restoreByokSource`, which returns immediately with zero
+subprocesses for direct-Pi BYOK — including custom-path endpoints pointing at
+`pi-home/.pi/agent` — and migrates only legacy Bifrost or non-Pi BYOK
+state once) and restores previously loaded library models
+(`restoreLocalModels`), reporting any BYOK failure in `details.byokGateway`,
+any local-model failure in `details.localModelsDegraded`, and any reloaded
+models in `details.localModelsRestored` / `details.restoredLocalModels` without
+failing the resume or letting a failure in one block restoring the other, so
+the person can still reach the workspace and the Models page. Resource-choice
+mismatches omit stale binding reason codes so Quick Install still triggers a
+replan. Both same-version resume and version upgrades from the saved setup
+choice keep `model-source.json` untouched when it was switched to
 `subscription` or `byok` while still restoring any library models that were
 loaded before quit, crash, reboot, or upgrade stop (without switching
 `model-source.json`).
@@ -133,30 +133,26 @@ over. Starting or finishing an install, or saving a runtime key, forgets it.
 The runtime descriptors an install inspected answer the lookup in place of a
 second status probe, as on the resume path.
 
-`--stop` (with `--instance`) is the desktop uninstall's and Windows setup's: it stops the
+`--stop` (with `--instance`, plus optional repeatable `--extra-home`) is used
+by explicit Desktop Quit, Windows replacement setup, and uninstall: it stops the
 manager the desktop started for that instance (its `/api/stop` cancels a
-running job) and the instance's services, deletes nothing, and prints one
-JSON line with what failed. It needs nothing beside `installer.js`, so
-setup can run it from a copy on an earlier release's `Linger.exe`. It also
-stops what the pinned localmodels kit runs for each home: the model
-library's running loads (cancelled) and loaded models, the model controller, and the stack with its
-gateway (`stopLocalmodels`), forwards `options.log` into `stopNativeSource`,
-and logs durations for the `manager`, `services`, and `localmodels` stop stages.
-
-`--stop-local-models` is the desktop's quit: in the default home and the
-location `desktop/local-server.json` names, it cancels the model library's
-running loads, unloads its loaded models and stops the stack with the gateway the localmodels tool
-started, and keeps the services and the model controller running. It
-holds each home's local model lock (`withLocalModelsLock`) while it stops,
-so the next launch's restore waits for it; a home whose lock a deployment
-holds is skipped with a log line. Taking the lock retries a busy lock for up
-to 2 s, because the Computer Daemon probes it for a moment after it starts. A kit that is present but fails verification
-is a stop failure, so the helper logs the repair guidance, prints a JSON
-failure and exits nonzero without running or downloading that tool. This
-helper is detached: Linger quits and its log records that the models may
-still be running. The full `--stop` command reports the same failure. Windows
-uninstall aborts on that failure; replacement setup reports it and proceeds.
-A missing pinned kit has nothing to stop.
+running job), retries `INSTANCE_BUSY` briefly while stopping the instance's
+native services, and stops what the pinned localmodels kit runs for each home
+(cancelling running model loads, unloading loaded models via `stopLocalmodels`,
+and performing best-effort retirement of any legacy foundations controller from
+an earlier release). It holds each home's local-models lock (`withExistingLocalModelsLock`)
+when either `<home>/runtime/localmodels` or `<home>/runtime/model-services` exists so a
+quick reopen's restore or `ComputerDaemon`'s `awaitInstallerIdle`
+waits until teardown completes. It
+deletes nothing, prints one JSON line with what failed, forwards `options.log`
+into `stopNativeSource`, and logs durations for the `manager`, `services`, and
+`localmodels` stop stages. It needs nothing beside `installer.js`, so setup can
+run it from a copy on an earlier release's `Linger.exe`. A kit that is present
+but fails verification is a stop failure, so the helper logs the repair
+guidance, prints a JSON failure and exits nonzero without running or
+downloading that tool; Windows uninstall aborts on that failure, replacement
+setup reports it and proceeds, and Desktop explicit Quit logs it in
+`<home>/installer/quit-stop.log`. A missing pinned kit has nothing to stop.
 
 The desktop setup page's headless commands run before anything is installed
 (`src/server/setup-commands.ts`), each answering in JSON lines on stdout:
@@ -201,7 +197,7 @@ instance when they open it. Fresh native installs and same-checkout cold resumes
 overlap `migrate`, `services`, and `account` with `runtime` while holding
 `services`/`account` completion until both branches succeed; upgrades and live
 re-runs keep blocking `runtime` checks and `migrate` sequential first, then
-overlap foundation and gateway preparation with service startup after
+overlap legacy foundation/gateway retirement with service startup after
 `bindLiveKit()`, while degraded-tolerant local-model/BYOK recovery starts
 eagerly in the background alongside `release`, `migrate`, and `services` on both
 paths and is awaited before local-stack preparation (and drained on abort).
@@ -209,3 +205,18 @@ paths and is awaited before local-stack preparation (and drained on abort).
 Run `make check-installer`; verify UI process behavior with an isolated
 browser context and retain masked evidence. Never stop a user's existing stack
 or global Computer to run acceptance.
+
+## V2 Release Switching Flags
+
+- `--switch-release <appVersion|baseline> [--services teamhub,node-services,web]`
+  with `--home` and `--instance` runs headless V2 service release switching
+  (`switchNativeRelease` / `restoreBaselineNativeRelease`) under the instance
+  lock, printing one JSON outcome line on stdout while keeping PostgreSQL and
+  LiveKit running.
+- `--stop-services <teamhub,node-services,web>` with `--home` and `--instance`
+  stops only the selected application services (`stopNativeReleaseServices`)
+  before V2 database backup/restore while keeping PostgreSQL and LiveKit up.
+- `--start-database` with `--home` and `--instance` starts only the instance's
+  private PostgreSQL cluster (`startNativeDatabaseOnly`, never TeamHub,
+  node-services, web, or LiveKit) during post-reboot V2 pre-commit crash
+  recovery so atomic database restore can run before application services boot.

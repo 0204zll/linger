@@ -3,7 +3,9 @@ package externalsource
 import (
 	"context"
 	"errors"
+	"net/mail"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,26 @@ import (
 )
 
 type unusedFeishuComputer struct{}
+
+func TestFeishuImportPreservesRecipientNames(t *testing.T) {
+	recipients := []feishu.MailAddress{
+		{Name: "\u6797, \u660e", MailAddress: "lin@example.test"},
+		{Name: `Avery "AJ" Jones`, MailAddress: "aj@example.test"},
+	}
+	result := importedFeishuMail(feishu.MailMessage{To: recipients}, false)
+	if !strings.Contains(result.To, "\u6797, \u660e") || strings.Contains(result.To, "=?") {
+		t.Fatalf("imported recipients %q should keep readable UTF-8 without RFC 2047 encoding", result.To)
+	}
+	parsed, err := mail.ParseAddressList(result.To)
+	if err != nil || len(parsed) != len(recipients) {
+		t.Fatalf("imported recipients %q: %v", result.To, err)
+	}
+	for i, want := range recipients {
+		if parsed[i].Address != want.MailAddress || parsed[i].Name != want.Name {
+			t.Fatalf("recipient %d = %+v, want %+v", i, parsed[i], want)
+		}
+	}
+}
 
 func (unusedFeishuComputer) CallLocalComputerToolResult(context.Context, nodeapi.LocalComputerToolCall) (map[string]any, error) {
 	return nil, errors.New("not called")

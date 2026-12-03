@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -402,11 +403,16 @@ type piPrepareResolver struct {
 	model string
 }
 
-func (r piPrepareResolver) Resolve(context.Context, protocol.Command, json.RawMessage) (provider.OperationSpec, error) {
+func (r piPrepareResolver) Resolve(_ context.Context, command protocol.Command, _ json.RawMessage) (provider.OperationSpec, error) {
 	return provider.OperationSpec{
 		OperationKind:           "run.start",
 		Provider:                "pi",
+		ExecutablePath:          "/bin/pi",
 		Model:                   r.model,
+		TenantID:                command.TenantID,
+		OwnerActorID:            "owner-1",
+		AgentID:                 command.AgentID,
+		ScopeID:                 command.ExecutionContextKey,
 		CreateProviderSessionID: "pi-session-1",
 		WorkingDirectory:        "/tmp",
 	}, nil
@@ -433,5 +439,56 @@ func TestProviderPrepareSkipsStandbyLocalPiModelWithoutSpawning(t *testing.T) {
 	}
 	if got := len(backend.executions()); got != 0 {
 		t.Fatalf("provider executions=%d, want none", got)
+	}
+}
+
+func TestProviderPrepareAppliesLocalModelPiProfile(t *testing.T) {
+	backend := &providerPrepareBackend{}
+	stream := &fakeStream{}
+	var seenProfile native.Profile
+	d, err := newTestDaemon(t, Options{
+		ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+		OperationResolver: piPrepareResolver{model: localRunModel},
+		Executor: provider.Executor{
+			RuntimeHomeRoot: t.TempDir(),
+			TempBase:        t.TempDir(),
+			NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+				seenProfile = profile
+				return backend, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.localModels = &fakeLocalModels{managedPiDir: managedDir}
+
+	command := providerPrepareCommand("prepare-local-pi")
+	command.RuntimeType = "pi"
+	command.Payload = mustJSON(map[string]any{
+		"prepare_id": "prepare-local-pi",
+		"runtime":    map[string]any{"type": "pi", "model": localRunModel},
+	})
+	if err := d.handleProviderPrepare(context.Background(), stream, command); err != nil {
+		t.Fatal(err)
+	}
+	payload := waitForProviderPrepared(t, stream, "prepare-local-pi")
+	if payload["outcome"] != "ready" && payload["outcome"] != "already_ready" {
+		t.Fatalf("payload=%v, want ready or already_ready", payload)
+	}
+	execs := backend.executions()
+	if len(execs) != 1 {
+		t.Fatalf("provider executions=%d, want 1", len(execs))
+	}
+	const wantModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+	if execs[0].Model != wantModel {
+		t.Fatalf("prepare Model = %q, want normalized %q", execs[0].Model, wantModel)
+	}
+	if seenProfile.Env["PI_CODING_AGENT_DIR"] != managedDir {
+		t.Fatalf("prepare PI_CODING_AGENT_DIR = %q, want %q", seenProfile.Env["PI_CODING_AGENT_DIR"], managedDir)
 	}
 }

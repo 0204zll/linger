@@ -356,6 +356,7 @@ describe("AgentWikiBackend", () => {
       "route:1/1",
       "batch:1:write:0/1",
     ]);
+    expect(requests.map((entry) => entry.effort)).toEqual(["low", "low"]);
     expect(files).toEqual([
       "clients/acme-robotics.md",
       "clients/index.md",
@@ -579,7 +580,11 @@ describe("AgentWikiBackend", () => {
     ]);
     expect(
       requests.find((entry) => entry.step.startsWith("meeting:")),
-    ).toMatchObject({ timeoutMs: 15 * 60_000, maxOutputChars: 96_000 });
+    ).toMatchObject({
+      effort: "low",
+      timeoutMs: 15 * 60_000,
+      maxOutputChars: 96_000,
+    });
     expect(files).toEqual([
       "clients/acme-robotics.md",
       "clients/index.md",
@@ -973,6 +978,7 @@ ${filler}
     const consolidate = requests.find((entry) =>
       entry.step.startsWith("consolidate"),
     )!;
+    expect(consolidate.effort).toBe("low");
     expect(consolidate.input).toContain('client "AWS" (slug aws');
     expect(consolidate.input).toContain(
       'client "アマゾン ウェブ サービス" (slug amazon-web-services',

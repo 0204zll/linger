@@ -7,6 +7,9 @@ import {
   onVoicePipClosedByHuman,
   openVoicePip,
   resetVoicePipForTest,
+  setVoicePipBounds,
+  voicePipFramelessIsland,
+  voicePipFramelessIslandInset,
   voicePipSupported,
 } from "./voice-pip";
 
@@ -383,6 +386,152 @@ describe("Voice Mode picture-in-picture window", () => {
       expect(closedByHuman).toHaveBeenCalledOnce();
     } finally {
       stop();
+    }
+  });
+
+  it("opens Voice Mode as a 360x48 frameless transparent island when the desktop supports it", async () => {
+    const fake = installFakeDesktopVoiceWindow();
+    const setBounds = vi.fn(async () => undefined);
+    Object.defineProperty(window, "lingerDesktop", {
+      configurable: true,
+      value: {
+        voiceWindow: {
+          floats: true,
+          framelessIsland: true,
+          onClosed: () => () => undefined,
+          setBounds,
+        },
+      },
+      writable: true,
+    });
+
+    expect(voicePipFramelessIsland()).toBe(true);
+    await openVoicePip("voice-mode");
+    const [, targetName, features] = fake.open.mock.calls[0]!;
+    expect(targetName).toMatch(/^linger-voice-window-island-\d+$/);
+    expect(features).toBe("popup=yes,width=360,height=48");
+    expect(fake.voiceWindow.document.documentElement.style.background).toBe(
+      "transparent",
+    );
+    expect(fake.voiceWindow.document.body.style.background).toBe("transparent");
+
+    await expect(
+      setVoicePipBounds("voice-mode", {
+        expanded: true,
+        width: 360,
+        height: 480,
+      }),
+    ).resolves.toEqual({ applied: true });
+    expect(setBounds).toHaveBeenCalledExactlyOnceWith(targetName, {
+      expanded: true,
+      width: 360,
+      height: 480,
+    });
+
+    // Recording still opens the framed window target and size.
+    await openVoicePip("recording");
+    const [, recordingName, recordingFeatures] = fake.open.mock.calls[1]!;
+    expect(recordingName).toMatch(/^linger-voice-window-\d+$/);
+    expect(recordingFeatures).toBe("popup=yes,width=420,height=720");
+  });
+
+  it("negotiates the -inset target, returns measured bounds, and mirrors root CSS variables on both transparent and framed popups", async () => {
+    const fake = installFakeDesktopVoiceWindow();
+    const setBounds = vi.fn(async () => ({
+      applied: true,
+      bounds: { width: 392, height: 512 },
+    }));
+    Object.defineProperty(window, "lingerDesktop", {
+      configurable: true,
+      value: {
+        voiceWindow: {
+          floats: true,
+          framelessIsland: true,
+          framelessIslandInset: 16,
+          onClosed: () => () => undefined,
+          setBounds,
+        },
+      },
+      writable: true,
+    });
+
+    document.documentElement.style.setProperty("--test-theme-color", "blue");
+    try {
+      expect(voicePipFramelessIslandInset()).toBe(16);
+      await openVoicePip("voice-mode");
+      const [, targetName, features] = fake.open.mock.calls[0]!;
+      expect(targetName).toMatch(/^linger-voice-window-island-inset-\d+$/);
+      expect(features).toBe("popup=yes,width=392,height=80");
+      expect(
+        fake.voiceWindow.document.documentElement.style.getPropertyValue(
+          "--test-theme-color",
+        ),
+      ).toBe("blue");
+      expect(fake.voiceWindow.document.documentElement.style.background).toBe(
+        "transparent",
+      );
+
+      // Mutating root style after open updates CSS variables while keeping transparent background.
+      document.documentElement.style.setProperty("--test-theme-color", "green");
+      await Promise.resolve();
+      expect(
+        fake.voiceWindow.document.documentElement.style.getPropertyValue(
+          "--test-theme-color",
+        ),
+      ).toBe("green");
+      expect(fake.voiceWindow.document.documentElement.style.background).toBe(
+        "transparent",
+      );
+
+      await expect(
+        setVoicePipBounds("voice-mode", {
+          expanded: true,
+          width: 392,
+          height: 512,
+        }),
+      ).resolves.toEqual({
+        applied: true,
+        bounds: { width: 392, height: 512 },
+      });
+
+      // Recording (framed) also mirrors root style both before and after open.
+      await openVoicePip("recording");
+      expect(
+        fake.voiceWindow.document.documentElement.style.getPropertyValue(
+          "--test-theme-color",
+        ),
+      ).toBe("green");
+      document.documentElement.style.setProperty(
+        "--test-theme-color",
+        "purple",
+      );
+      await Promise.resolve();
+      expect(
+        fake.voiceWindow.document.documentElement.style.getPropertyValue(
+          "--test-theme-color",
+        ),
+      ).toBe("purple");
+    } finally {
+      document.documentElement.style.removeProperty("--test-theme-color");
+    }
+  });
+
+  it("focuses the main window via desktop IPC and window.focus from a floating voice window", async () => {
+    const { focusMainWindowFromVoicePip } = await import("./voice-pip");
+    const showMainWindow = vi.fn(async () => undefined);
+    const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+    const previousDesktop = (window as { lingerDesktop?: unknown })
+      .lingerDesktop;
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      voiceWindow: { floats: true, showMainWindow },
+    };
+    try {
+      focusMainWindowFromVoicePip();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      expect(focusSpy).toHaveBeenCalledOnce();
+    } finally {
+      focusSpy.mockRestore();
+      (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
     }
   });
 });

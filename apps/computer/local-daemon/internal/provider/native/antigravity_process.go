@@ -37,14 +37,15 @@ func antigravityTreeGone(cmd *exec.Cmd, budget time.Duration) bool {
 // acpProcess is one `agy acp` child and its ACP connection. Stderr is
 // discarded: a signed-out Antigravity prints its OAuth URL there.
 type acpProcess struct {
-	res     residency
-	cmd     *exec.Cmd
-	pid     int
-	stdin   *os.File
-	stdout  *os.File
-	conn    *acpConn
-	exited  chan struct{}
-	waitErr error
+	res        residency
+	cmd        *exec.Cmd
+	pid        int
+	stdin      *os.File
+	stdout     *os.File
+	pipeReader *acpPipeReader
+	conn       *acpConn
+	exited     chan struct{}
+	waitErr    error
 	// cancel ends the process context, which outlives every caller.
 	cancel      context.CancelFunc
 	caps        acpCapabilities
@@ -107,6 +108,7 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 		pid:         cmd.Process.Pid,
 		stdin:       stdinWrite,
 		stdout:      stdoutRead,
+		pipeReader:  newACPPipeReader(stdoutRead),
 		exited:      make(chan struct{}),
 		cancel:      cancel,
 		fixedHandle: handle,
@@ -116,8 +118,18 @@ func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFr
 		p.waitErr = cmd.Wait()
 		close(p.exited)
 	}()
-	go p.conn.serve(stdoutRead)
+	go func() {
+		p.conn.serve(p.pipeReader)
+		p.pipeReader.markClosed()
+	}()
 	return p, nil
+}
+
+func (p *acpProcess) drainStdout(ctx context.Context) {
+	if p == nil || p.pipeReader == nil {
+		return
+	}
+	p.pipeReader.Drain(ctx)
 }
 
 func (p *acpProcess) handleFrame(frame acpFrame) {

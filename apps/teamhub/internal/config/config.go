@@ -4,7 +4,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -75,11 +74,18 @@ type Config struct {
 	// LocalIdentityKey proves to the desktop app that this server is the
 	// Linger installed on this computer; set only on local installations.
 	LocalIdentityKey string
+	// WriteFenceFile is TEAMHUB_WRITE_FENCE_FILE: an optional path created by
+	// Desktop before switching to a non-rollbackSafe release and deleted once
+	// the switch commits or rolls back. While the file exists on disk, TeamHub
+	// rejects non-probe HTTP requests with 503 + Retry-After and defers
+	// background DB writers until the file is removed.
+	WriteFenceFile string
 	// The optional features: each is assembled from its own group, and one
 	// whose configuration is missing is not built.
 	ExternalApps     ExternalAppsConfig
 	PermissionReview PermissionReviewConfig
 	Voice            VoiceConfig
+	Mobile           MobileConfig
 	RoomDocument     RoomDocumentConfig
 	// Jobs paces background work. No environment variable sets it; tests
 	// shorten it.
@@ -148,6 +154,29 @@ type PermissionReviewConfig struct {
 }
 
 // VoiceConfig configures voice media.
+// MobileConfig configures the Mobile Gateway that Paired Phones reach.
+type MobileConfig struct {
+	// Enabled is TEAMHUB_MOBILE_ENABLED; unset or empty keeps mobile support off.
+	Enabled bool
+	// StaticKeySecret is the computer's X25519 private key, derived from
+	// LINGER_SECRET_SEED; the Gateway is off without it.
+	StaticKeySecret []byte
+	// RelayURL is TEAMHUB_MOBILE_RELAY_URL: a Relay node TeamHub adds to its
+	// stored node list at start, beside the official nodes.
+	RelayURL string
+	// RelayLinksOff is TEAMHUB_MOBILE_RELAY_URL set empty, or the public
+	// development seed: the Gateway keeps no Relay link, so phones reach it
+	// on the local network only.
+	RelayLinksOff bool
+	// PushServiceURL is the only Push Service a phone's grant may name;
+	// TeamHub posts the grant and alert handles there.
+	PushServiceURL string
+	// LANAddress is where the Gateway listens for phones on the local
+	// network; empty turns the listener off. A taken port falls back to a
+	// free one, because pairing codes carry the port in use.
+	LANAddress string
+}
+
 type VoiceConfig struct {
 	// MediaEnabled is TEAMHUB_VOICE_MEDIA: whether this deployment can run
 	// voice at all (LiveKit and the voice tools). Off keeps voice entirely
@@ -199,6 +228,9 @@ func Load() (Config, error) {
 	if err := applyPermissionReview(&cfg); err != nil {
 		return Config{}, err
 	}
+	if err := applyMobileEnabled(&cfg); err != nil {
+		return Config{}, err
+	}
 	if err := applyVoiceMedia(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -237,20 +269,6 @@ func applyLocalServiceDefaults(cfg *Config) {
 			*link.url = link.local
 		}
 	}
-	if cfg.DocumentPreviewPublicOrigin == "" {
-		cfg.DocumentPreviewPublicOrigin = LocalPreviewOrigin(cfg.HTTPAddress)
-	}
-}
-
-// LocalPreviewOrigin is the single-host Document preview origin: TeamHub
-// itself on its listening port. A deployment names a separate origin through
-// TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN.
-func LocalPreviewOrigin(httpAddress string) string {
-	_, port, err := net.SplitHostPort(httpAddress)
-	if err != nil || port == "" {
-		port = "8080"
-	}
-	return "http://localhost:" + port
 }
 
 // LoadMigration reads the migration runner's narrow environment contract.
@@ -293,7 +311,7 @@ const (
 func ForTest(edits ...func(*Config)) Config {
 	cfg := Default()
 	cfg.ArtifactStorageRoot = filepath.Join(os.TempDir(), "teamhub-artifacts")
-	cfg.DocumentPreviewPublicOrigin = LocalPreviewOrigin(cfg.HTTPAddress)
+	cfg.DocumentPreviewPublicOrigin = cfg.PublicWebURL
 	cfg.Jobs.PollInterval = 25 * time.Millisecond
 	// Building voice media needs LiveKit and ffmpeg; a voice test turns it on.
 	cfg.Voice.MediaEnabled = false
@@ -306,7 +324,8 @@ func ForTest(edits ...func(*Config)) Config {
 // Default returns the configuration Load starts from before reading the
 // environment.
 func Default() Config {
-	// CookieSecure and CORS origins are derived from WEB_PUBLIC_ORIGIN in validate.
+	// CookieSecure, CORS origins, and the default Document preview origin are
+	// derived from WEB_PUBLIC_ORIGIN in validate.
 	return Config{
 		HTTPAddress:                 "127.0.0.1:8080",
 		ShutdownTimeout:             20 * time.Second,
@@ -333,6 +352,7 @@ func Default() Config {
 			LiveKitAPIKey:      "devkey",
 			LiveKitAPISecret:   "devsecret-livekit-voice-local-only-32-bytes",
 		},
+		Mobile:       MobileConfig{LANAddress: "0.0.0.0:7787", PushServiceURL: "https://relay.heylinger.com"},
 		RoomDocument: defaultRoomDocumentConfig(),
 		Jobs: JobsConfig{
 			// Every job that becomes due is notified, so the fetch poll
@@ -361,10 +381,24 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.ExternalApps.ComposioAPIKey, "COMPOSIO_API_KEY")
 	setNonemptyEnvironment(&cfg.ExternalApps.SecretEncryptionKey, "TEAMHUB_SECRET_ENCRYPTION_KEY")
 	setNonemptyEnvironment(&cfg.LocalIdentityKey, "TEAMHUB_LOCAL_IDENTITY_KEY")
+	setNonemptyEnvironment(&cfg.WriteFenceFile, "TEAMHUB_WRITE_FENCE_FILE")
 	setNonemptyEnvironment(&cfg.Voice.SonioxAPIKey, "SONIOX_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.XaiAPIKey, "XAI_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
+	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_RELAY_URL"); ok {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" || strings.EqualFold(trimmed, "off") {
+			cfg.Mobile.RelayURL = ""
+			cfg.Mobile.RelayLinksOff = true
+		} else {
+			cfg.Mobile.RelayURL = trimmed
+		}
+	}
+	setNonemptyEnvironment(&cfg.Mobile.PushServiceURL, "TEAMHUB_MOBILE_PUSH_SERVICE_URL")
+	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {
+		cfg.Mobile.LANAddress = strings.TrimSpace(value)
+	}
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIURL, "LIVEKIT_API_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPIKey, "LIVEKIT_API_KEY")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitAPISecret, "LIVEKIT_API_SECRET")
@@ -378,6 +412,9 @@ func applyEnvironment(cfg *Config) {
 func validate(cfg *Config) error {
 	if err := validatePublicURL(cfg); err != nil {
 		return err
+	}
+	if cfg.DocumentPreviewPublicOrigin == "" {
+		cfg.DocumentPreviewPublicOrigin = cfg.PublicWebURL
 	}
 	for _, value := range cfg.TrustedProxies {
 		if _, err := netip.ParsePrefix(strings.TrimSpace(value)); err != nil {
@@ -514,6 +551,21 @@ func applyPermissionReview(cfg *Config) error {
 		return errors.New("TEAMHUB_PERMISSION_REVIEW must be true or false")
 	}
 	cfg.PermissionReview.Enabled = enabled
+	return nil
+}
+
+// applyMobileEnabled reads TEAMHUB_MOBILE_ENABLED; unset or empty keeps mobile
+// support off.
+func applyMobileEnabled(cfg *Config) error {
+	value := strings.TrimSpace(os.Getenv("TEAMHUB_MOBILE_ENABLED"))
+	if value == "" {
+		return nil
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return errors.New("TEAMHUB_MOBILE_ENABLED must be true or false")
+	}
+	cfg.Mobile.Enabled = enabled
 	return nil
 }
 

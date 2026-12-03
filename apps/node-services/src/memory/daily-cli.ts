@@ -25,8 +25,13 @@ import { dreamProactiveForSubject } from "./proactive-dreaming.js";
 import { renderSyncPolicyBoundary, type PromptArtifacts } from "./prompt.js";
 import { memoryOutputPrefixes } from "./sync-policy.js";
 import type { AnotherMeSubject, MemoryUpdateOutput } from "./types.js";
-import { writeMemoryLog } from "./run-telemetry.js";
+import {
+  DailyModelDeadlineError,
+  describeSubjectFailure,
+  writeMemoryLog,
+} from "./run-telemetry.js";
 import { runDayRead } from "./day-read.js";
+import { isSessionTrackingCompleted } from "./tracking-checkpoint.js";
 import { updateDailyTrackingItems } from "./tracking-items.js";
 import {
   POCKET_NOTE_SESSION_ID,
@@ -40,6 +45,8 @@ import {
   type DailyReportOutput,
 } from "./daily-report.js";
 import { parseReportOutput } from "./report-render.js";
+
+export const DAILY_ATTEMPT_TIMEOUT_MS = 15 * 60_000;
 
 export type DailyOptions = CliOptions & { subject: AnotherMeSubject };
 
@@ -97,17 +104,18 @@ export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
       if (await runDailyForSubject(action, subjectOptionsItem))
         processedSubjectCount += 1;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(`${subjectOptionsItem.memorySubjectKey}: ${message}`);
-      if (isComputerOffline(error)) offlineFailures += 1;
-      writeMemoryLog(
-        "memory_daily_subject_failed",
-        {
-          memory_subject_key: subjectOptionsItem.memorySubjectKey,
-          error: message,
-        },
-        "ERROR",
+      const failure = describeSubjectFailure(
+        subjectOptionsItem.subject.memorySubjectKey,
+        error,
       );
+      failures.push(`${failure.memory_subject_key}: ${failure.error}`);
+      if (isComputerOffline(error)) offlineFailures += 1;
+      writeMemoryLog("memory_daily_subject_failed", failure, "ERROR");
+      if (
+        subjectOptions.length === 1 &&
+        error instanceof DailyModelDeadlineError
+      )
+        throw error;
     }
   }
   // Subjects that only wait for their Computer are retried without spending
@@ -157,7 +165,14 @@ async function runDailyForSubject(
   }
 
   // memory.md and the Daily come from one read of the day's conversations.
-  const dayRead = await runDayRead(options, collection);
+  const dayRead = await runDayRead(options, collection).catch(
+    async (error: unknown) => {
+      if (!(error instanceof ModelCallError) || error.kind !== "timed_out")
+        throw error;
+      const stats = await fs.stat(collectionPath).catch(() => undefined);
+      throw new DailyModelDeadlineError(stats?.size ?? null, error);
+    },
+  );
   console.log(`Applied daily output: ${dayRead.dailyPath}`);
   await dreamDailyProactive(options.subject);
   await refreshDailyTracking(options);
@@ -185,6 +200,7 @@ export async function writeDailyReport(
     async (candidatePath) => {
       await prepareDailyOutput(options, evidence, candidatePath);
     },
+    { timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS },
   );
   await applyDailyOutput(options, evidence, outputPath);
   return outputPath;
@@ -209,11 +225,31 @@ async function refreshDailyTracking(options: DailyOptions): Promise<void> {
       });
   }
   if (files.length === 0) return;
-  await updateDailyTrackingItems(
-    subjectKey,
-    options.date,
-    files.sort((a, b) => a.path.localeCompare(b.path)),
-  );
+  const sorted = files.sort((a, b) => a.path.localeCompare(b.path));
+  // Only skip re-reading when the day's sole Session source is an unchanged
+  // meeting already reconciled during the day. When other Session sources exist
+  // (Rooms, Pocket Notes, or another meeting that may have completed out of
+  // order), reconcile the whole day together so cross-source completions stay visible.
+  if (
+    sorted.length === 1 &&
+    (await isSessionTrackingCompleted(
+      options.memoryRoot,
+      subjectKey,
+      options.date,
+      sorted[0]!,
+    ))
+  ) {
+    writeMemoryLog("memory.daily_tracking_sessions_skipped", {
+      memory_subject_key: subjectKey,
+      date: options.date,
+      skipped_count: 1,
+      pending_count: 0,
+    });
+    // Still invoke updateDailyTrackingItems with [] so nightly prune runs.
+    await updateDailyTrackingItems(subjectKey, options.date, []);
+    return;
+  }
+  await updateDailyTrackingItems(subjectKey, options.date, sorted);
 }
 
 /** Revises the subject's reminder guideline from today's proactive replies

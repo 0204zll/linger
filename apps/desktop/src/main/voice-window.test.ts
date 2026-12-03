@@ -2,8 +2,14 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  VOICE_ISLAND_EXPANDED_MIN,
+  VOICE_ISLAND_MIN,
   acceptVoiceWindow,
   adoptVoiceWindow,
+  voiceIslandBounds,
+  voiceIslandInset,
+  voiceIslandMinSize,
+  voiceIslandSupported,
   voiceWindowLevel,
   voiceWindowOptions,
   voiceWindowPosition,
@@ -237,7 +243,57 @@ describe("adoptVoiceWindow", () => {
     f.child.emit("page-title-updated", event, "  ");
     expect(f.child.setTitle).toHaveBeenCalledOnce();
   });
-  it("notifies onUserClose and closes lingering popup WebContents on direct close, never on teardown", () => {
+
+  it("intercepts WM/user close on Linux to destroy the window and notify opener once", () => {
+    const wmClosed = fakes();
+    const onUserClose = vi.fn();
+    adoptVoiceWindow(
+      wmClosed.child as never,
+      wmClosed.opener as never,
+      "linux",
+      [],
+      onUserClose,
+    );
+    const closeEvent = { preventDefault: vi.fn() };
+    wmClosed.child.emit("close", closeEvent);
+
+    expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(wmClosed.child.destroy).toHaveBeenCalledOnce();
+    expect(onUserClose).toHaveBeenCalledOnce();
+    expect(wmClosed.childContents.close).not.toHaveBeenCalled();
+    expect(wmClosed.opener.setBackgroundThrottling).toHaveBeenLastCalledWith(
+      true,
+    );
+  });
+
+  it.each(["darwin", "win32"] as const)(
+    "keeps default close and pagehide flow on %s while still notifying onUserClose on closed",
+    (platform) => {
+      const f = fakes();
+      const onUserClose = vi.fn();
+      adoptVoiceWindow(
+        f.child as never,
+        f.opener as never,
+        platform,
+        [],
+        onUserClose,
+      );
+      expect(f.child.listenerCount("close")).toBe(0);
+
+      const closeEvent = { preventDefault: vi.fn() };
+      f.child.emit("close", closeEvent);
+      expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+      expect(f.child.destroy).not.toHaveBeenCalled();
+      expect(onUserClose).not.toHaveBeenCalled();
+
+      f.child.emit("closed");
+      expect(onUserClose).toHaveBeenCalledOnce();
+      expect(f.childContents.close).not.toHaveBeenCalled();
+      expect(f.opener.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+    },
+  );
+
+  it("notifies onUserClose on direct closed, never on teardown", () => {
     const userClosed = fakes();
     const onUserClose = vi.fn();
     adoptVoiceWindow(
@@ -249,7 +305,7 @@ describe("adoptVoiceWindow", () => {
     );
     userClosed.child.emit("closed");
     expect(onUserClose).toHaveBeenCalledOnce();
-    expect(userClosed.childContents.close).toHaveBeenCalledOnce();
+    expect(userClosed.childContents.close).not.toHaveBeenCalled();
 
     // Direct close after opener is already destroyed does not notify opener.
     const openerGone = fakes();
@@ -373,6 +429,15 @@ describe("voiceWindowPosition", () => {
     });
   });
 
+  it("subtracts a transparent shadow inset from the edge margin so the visible pill stays 24px inside the screen", () => {
+    expect(
+      voiceWindowPosition({ width: 392, height: 80 }, workArea, 16),
+    ).toEqual({
+      x: 1470 - 392 - 8,
+      y: 25 + 931 - 80 - 8,
+    });
+  });
+
   it("keeps a window larger than the screen at its top left", () => {
     expect(
       voiceWindowPosition({ width: 2000, height: 1200 }, workArea),
@@ -386,5 +451,176 @@ describe("voiceWindowPosition", () => {
         { x: -2560, y: -400, width: 2560, height: 1415 },
       ),
     ).toEqual({ x: -344, y: 751 });
+  });
+});
+
+describe("voiceWindowOptions island and voiceIslandBounds", () => {
+  const workArea = { x: 0, y: 25, width: 1470, height: 931 };
+
+  it("opens the Voice Mode island frameless on macOS and Windows and keeps framed options on Linux", () => {
+    expect(voiceIslandSupported("darwin")).toBe(true);
+    expect(voiceIslandSupported("win32")).toBe(true);
+    expect(voiceIslandSupported("linux")).toBe(false);
+    expect(voiceIslandInset("darwin")).toBe(16);
+    expect(voiceIslandInset("win32")).toBe(16);
+    expect(voiceIslandInset("linux")).toBe(0);
+
+    const macOptions = voiceWindowOptions("darwin", "island");
+    expect(macOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: false,
+      roundedCorners: false,
+      resizable: false,
+      minWidth: VOICE_ISLAND_MIN.width + 32,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
+      movable: true,
+      minimizable: false,
+      skipTaskbar: false,
+    });
+
+    const winOptions = voiceWindowOptions("win32", "island");
+    expect(winOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: false,
+      thickFrame: false,
+      roundedCorners: false,
+      resizable: false,
+      minWidth: VOICE_ISLAND_MIN.width + 32,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
+      movable: true,
+      minimizable: false,
+      skipTaskbar: true,
+    });
+
+    const legacyMacOptions = voiceWindowOptions("darwin", "island", 0);
+    expect(legacyMacOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+      minWidth: VOICE_ISLAND_MIN.width,
+      minHeight: VOICE_ISLAND_MIN.height,
+      frame: false,
+      transparent: true,
+    });
+
+    const narrowWorkArea = { x: 0, y: 0, width: 375, height: 150 };
+    const narrowOptions = voiceWindowOptions(
+      "win32",
+      "island",
+      16,
+      narrowWorkArea,
+    );
+    expect(narrowOptions).toMatchObject({
+      width: 375,
+      height: VOICE_ISLAND_MIN.height + 32,
+      minWidth: 375,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
+    });
+    expect(voiceIslandMinSize(false, narrowWorkArea, 16)).toEqual({
+      width: 375,
+      height: 80,
+    });
+    expect(voiceIslandMinSize(true, narrowWorkArea, 16)).toEqual({
+      width: 375,
+      height: 150,
+    });
+
+    const linuxOptions = voiceWindowOptions("linux", "island");
+    expect(linuxOptions).not.toHaveProperty("frame", false);
+    expect(linuxOptions).not.toHaveProperty("transparent", true);
+    expect(linuxOptions).toMatchObject({
+      movable: true,
+      minimizable: false,
+      skipTaskbar: false,
+    });
+  });
+
+  it("shifts an expanding bottom-right capsule upward so it stays inside the display work area", () => {
+    const collapsed = { x: 1086, y: 884, width: 360, height: 48 };
+    expect(
+      voiceIslandBounds(
+        collapsed,
+        { expanded: true, width: 360, height: 480 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 1086,
+      y: 25 + 931 - 480,
+      width: 360,
+      height: 480,
+    });
+  });
+
+  it("enforces collapsed 360px pill width and expanded minimum dimensions", () => {
+    const current = { x: 100, y: 100, width: 640, height: 480 };
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 200, height: 20 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 640, height: 48 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: true, width: 300, height: 100 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_EXPANDED_MIN.width,
+      height: VOICE_ISLAND_EXPANDED_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 640, height: 48 },
+        workArea,
+        16,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: true, width: 300, height: 100 },
+        workArea,
+        16,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_EXPANDED_MIN.width + 32,
+      height: VOICE_ISLAND_EXPANDED_MIN.height + 32,
+    });
   });
 });

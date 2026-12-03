@@ -319,6 +319,20 @@ describe("AgentManager HTTP adapter", () => {
       expect.not.objectContaining({ timeoutMs: expect.anything() }),
     );
 
+    const noneEffort = await post(url, {
+      ...work,
+      effort: "none",
+      input: "Say none.",
+    });
+    expect(noneEffort.status).toBe(200);
+    expect(await noneEffort.json()).toEqual({
+      model: "claude",
+      text: "Hello.",
+    });
+    expect(modelCall.text).toHaveBeenLastCalledWith(
+      expect.objectContaining({ effort: "none" }),
+    );
+
     for (const invalid of [
       { ...work, input: "x", timeoutMs: 999 },
       { ...work, input: "x", effort: "xhigh" },
@@ -1066,6 +1080,7 @@ describe("AgentManager HTTP adapter", () => {
             mounted = undefined;
           };
         },
+        mountUpgrade: () => () => {},
         finishStartup() {},
         async close() {},
       };

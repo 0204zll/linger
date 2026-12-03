@@ -97,17 +97,21 @@ export function renderRecordingPrivateContext(
 
 /**
  * Transcript identity, extended with a fingerprint of the recorder's private
- * context so later question or request changes re-stage the Session.
+ * context and generated meeting title so later changes re-stage the Session.
  */
 export function recordingSourceVersion(
   source: Pick<RecordingCandidate, "documentVersionId" | "sha256"> & {
     privateContext?: string;
+    title?: string;
   },
 ): string {
   const base = `${source.documentVersionId}:${source.sha256}`;
-  return source.privateContext
-    ? `${base}:${crypto.createHash("sha256").update(source.privateContext).digest("hex").slice(0, 16)}`
-    : base;
+  const title = source.title?.trim();
+  if (!source.privateContext && !title) return base;
+  const suffix = title
+    ? `${source.privateContext ?? ""}\0title:${title}`
+    : source.privateContext!;
+  return `${base}:${crypto.createHash("sha256").update(suffix).digest("hex").slice(0, 16)}`;
 }
 
 /** Read metadata only. Transcript bytes remain behind the TeamHub workload API. */
@@ -147,12 +151,13 @@ export async function queryRecordingCandidates(
       human_is_member: boolean;
       recording_start_offset_ms: number | string;
       private_questions: RecordingPrivateRows["questions"] | null;
+      title?: string | null;
     }[]
   >`
     SELECT capture_id AS id, tenant_id, room_id, room_name, document_id,
       version_id, sha256, size_bytes, started_at, ready_at, source_date_at,
       duration_ms, creator_id, creator_name, agent_is_member, human_is_member,
-      recording_start_offset_ms, private_questions
+      recording_start_offset_ms, private_questions, title
     FROM memory_source.subject_recordings
     WHERE agent_management_id = ${subject.agentManagementId}
       AND (${captureId ?? null}::text IS NULL OR capture_id = ${captureId ?? null})
@@ -161,27 +166,31 @@ export async function queryRecordingCandidates(
         OR private_changed_at >= ${since}::timestamptz)
     ORDER BY ready_at, capture_id
   `;
-  return rows.map((row) => ({
-    captureId: row.id,
-    tenantId: row.tenant_id,
-    roomId: row.room_id,
-    roomName: row.room_name,
-    documentId: row.document_id,
-    documentVersionId: row.version_id,
-    sha256: row.sha256,
-    sizeBytes: Number(row.size_bytes),
-    startedAt: row.started_at.toISOString(),
-    endedAt: new Date(
-      row.started_at.getTime() + Number(row.duration_ms),
-    ).toISOString(),
-    readyAt: row.ready_at.toISOString(),
-    date: localDate(row.source_date_at),
-    creatorId: row.creator_id,
-    creatorName: row.creator_name,
-    agentIsMember: row.agent_is_member,
-    humanIsMember: row.human_is_member,
-    ...privateContextField(row),
-  }));
+  return rows.map((row) => {
+    const title = row.title?.trim();
+    return {
+      captureId: row.id,
+      tenantId: row.tenant_id,
+      roomId: row.room_id,
+      roomName: row.room_name,
+      documentId: row.document_id,
+      documentVersionId: row.version_id,
+      sha256: row.sha256,
+      sizeBytes: Number(row.size_bytes),
+      startedAt: row.started_at.toISOString(),
+      endedAt: new Date(
+        row.started_at.getTime() + Number(row.duration_ms),
+      ).toISOString(),
+      readyAt: row.ready_at.toISOString(),
+      date: localDate(row.source_date_at),
+      creatorId: row.creator_id,
+      creatorName: row.creator_name,
+      agentIsMember: row.agent_is_member,
+      humanIsMember: row.human_is_member,
+      ...(title ? { title } : {}),
+      ...privateContextField(row),
+    };
+  });
 }
 
 function privateContextField(row: {
@@ -276,8 +285,10 @@ export function recordingCollection(
     startedAt,
     endedAt,
     readyAt,
+    title,
     privateContext,
   } = candidate;
+  const normalizedTitle = title?.trim();
   return {
     schemaVersion: 1,
     date: candidate.date,
@@ -297,6 +308,7 @@ export function recordingCollection(
       startedAt,
       endedAt,
       readyAt,
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
       sourceVersion: recordingSourceVersion(candidate),
     },
     rooms: [

@@ -6,39 +6,117 @@
 
 import type { BrowserWindow, WebContents } from "electron";
 
+import {
+  framelessVoiceIslandInset,
+  supportsFramelessVoiceIsland,
+} from "../shared/api.js";
+
 export type VoiceWindowPlatform = NodeJS.Platform;
+
+export function voiceIslandSupported(platform: VoiceWindowPlatform): boolean {
+  return supportsFramelessVoiceIsland(platform);
+}
+
+export function voiceIslandInset(platform: VoiceWindowPlatform): number {
+  return framelessVoiceIslandInset(platform);
+}
 
 export interface VoiceWindowSize {
   readonly width: number;
   readonly height: number;
 }
 
-interface Area extends VoiceWindowSize {
+export interface VoiceWindowArea extends VoiceWindowSize {
   readonly x: number;
   readonly y: number;
 }
 
-// The smallest the window gets: the one-row minimized state still fits.
+export type VoiceWindowKind = "recording" | "island";
+
+// The smallest the framed Recording window gets: the one-row minimized state still fits.
 export const VOICE_WINDOW_MIN: VoiceWindowSize = { width: 240, height: 96 };
+// The frameless Voice Mode capsule matches the Web island (360x48 collapsed,
+// 360x200 minimum when the conversation drawer is open).
+export const VOICE_ISLAND_MIN: VoiceWindowSize = { width: 360, height: 48 };
+export const VOICE_ISLAND_EXPANDED_MIN: VoiceWindowSize = {
+  width: 360,
+  height: 200,
+};
 // The gap the window keeps from the screen's edges when it opens.
 const VOICE_WINDOW_MARGIN = 24;
 
 // Where the window opens: the bottom right of the main window's screen, as a
 // browser places its picture-in-picture window. A window larger than the
-// screen keeps its title bar on the screen.
+// screen keeps its title bar on the screen. When a transparent capsule carries
+// an outer shadow inset, subtract it from the screen margin so the visible pill
+// stays at the same visual offset from the screen edge and taskbar.
 export const voiceWindowPosition = (
   window: VoiceWindowSize,
-  workArea: Area,
-): { readonly x: number; readonly y: number } => ({
-  x: Math.max(
-    workArea.x,
-    workArea.x + workArea.width - window.width - VOICE_WINDOW_MARGIN,
-  ),
-  y: Math.max(
-    workArea.y,
-    workArea.y + workArea.height - window.height - VOICE_WINDOW_MARGIN,
-  ),
-});
+  workArea: VoiceWindowArea,
+  inset = 0,
+): { readonly x: number; readonly y: number } => {
+  const margin = Math.max(0, VOICE_WINDOW_MARGIN - Math.max(0, inset));
+  return {
+    x: Math.max(
+      workArea.x,
+      workArea.x + workArea.width - window.width - margin,
+    ),
+    y: Math.max(
+      workArea.y,
+      workArea.y + workArea.height - window.height - margin,
+    ),
+  };
+};
+
+// Minimum native dimensions for the frameless capsule, clamped to the target
+// display's workArea so narrow or short displays never override voiceIslandBounds.
+export const voiceIslandMinSize = (
+  expanded: boolean,
+  workArea: VoiceWindowArea,
+  inset = 0,
+): VoiceWindowSize => {
+  const pad = Math.max(0, Math.round(inset)) * 2;
+  const min = expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
+  return {
+    width: Math.min(workArea.width, min.width + pad),
+    height: Math.min(workArea.height, min.height + pad),
+  };
+};
+
+// Resizes the frameless Voice Mode capsule while keeping it inside the current
+// display's work area. Expanding near the bottom or right edge shifts the
+// window back onto screen instead of clipping below it.
+export const voiceIslandBounds = (
+  current: VoiceWindowArea,
+  request: {
+    readonly width: number;
+    readonly height: number;
+    readonly expanded: boolean;
+  },
+  workArea: VoiceWindowArea,
+  inset = 0,
+): VoiceWindowArea => {
+  const pad = Math.max(0, Math.round(inset)) * 2;
+  const min = voiceIslandMinSize(request.expanded, workArea, inset);
+  // Collapsed capsules always return to the fixed 360 px pill width plus any
+  // shadow buffer (clamped only when the display itself is narrower).
+  const requestedWidth = request.expanded
+    ? Math.max(min.width, Math.round(request.width))
+    : VOICE_ISLAND_MIN.width + pad;
+  const width = Math.min(workArea.width, requestedWidth);
+  const height = Math.min(
+    workArea.height,
+    Math.max(min.height, Math.round(request.height)),
+  );
+  const maxX = workArea.x + Math.max(0, workArea.width - width);
+  const maxY = workArea.y + Math.max(0, workArea.height - height);
+  return {
+    x: Math.min(maxX, Math.max(workArea.x, current.x)),
+    y: Math.min(maxY, Math.max(workArea.y, current.y)),
+    width,
+    height,
+  };
+};
 
 // How high the window floats: over the main window and every ordinary window.
 // Windows and Linux know only on top or not, but on Windows Electron moves a
@@ -53,24 +131,69 @@ export const voiceWindowLevel = (
 
 // The window the page's request opens. It has no parent, so it neither
 // minimizes nor hides with the main window and the main window never covers
-// it; it is moved by its native title bar and only closed, never minimized,
-// so it cannot get lost behind other windows. Windows lists every window in
-// the taskbar; this one belongs to the main window's session, so it is left
-// out there.
-export const voiceWindowOptions = (platform: VoiceWindowPlatform) =>
-  ({
+// it; Recording keeps its native title bar, while on macOS and Windows the
+// Voice Mode island is a frameless transparent capsule matching the in-page
+// pill and stays non-resizable throughout (Electron does not support resizable
+// transparent windows across platforms; expand/collapse resizes it
+// programmatically via setBounds). Disabling native shadow and OS corner
+// rounding on both macOS and Windows (plus thickFrame on Windows) prevents
+// macOS's 1 px dark NSWindow border line and Windows DWM rectangular frame or
+// focus-loss corner artifacts outside the CSS pill; CSS paints the soft drop
+// shadow inside the transparent outer inset instead. Linux stays on the framed
+// path because transparency depends on an active compositor. Windows lists
+// every window in the taskbar; this one belongs to the main window's session,
+// so it is left out there.
+export const voiceWindowOptions = (
+  platform: VoiceWindowPlatform,
+  kind: VoiceWindowKind = "recording",
+  inset?: number,
+  workArea?: VoiceWindowArea,
+) => {
+  const common = {
     title: "Linger",
     // The page asks for the size of its content, as in a browser.
     useContentSize: true,
-    minWidth: VOICE_WINDOW_MIN.width,
-    minHeight: VOICE_WINDOW_MIN.height,
     movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: platform === "win32",
     autoHideMenuBar: true,
-  }) as const;
+  } as const;
+  if (kind === "island" && voiceIslandSupported(platform)) {
+    const resolvedInset = Math.max(
+      0,
+      Math.round(inset ?? voiceIslandInset(platform)),
+    );
+    const pad = resolvedInset * 2;
+    const rawWidth = VOICE_ISLAND_MIN.width + pad;
+    const rawHeight = VOICE_ISLAND_MIN.height + pad;
+    const width = workArea ? Math.min(workArea.width, rawWidth) : rawWidth;
+    const height = workArea ? Math.min(workArea.height, rawHeight) : rawHeight;
+    return {
+      ...common,
+      // Explicit initial dimensions override Chromium's window.open popup
+      // minimum-height clamp so the 48px capsule (plus any negotiated shadow
+      // buffer) opens at pill height before bottom-right placement runs.
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: false,
+      roundedCorners: false,
+      ...(platform === "win32" ? { thickFrame: false } : {}),
+      resizable: false,
+      minWidth: width,
+      minHeight: height,
+    } as const;
+  }
+  return {
+    ...common,
+    minWidth: VOICE_WINDOW_MIN.width,
+    minHeight: VOICE_WINDOW_MIN.height,
+  } as const;
+};
 
 // Something whose events should put the window back on top.
 export interface VoiceWindowRaiser {
@@ -175,21 +298,28 @@ export function adoptVoiceWindow(
   };
   opener.on("did-start-navigation", onNavigate);
   opener.on("render-process-gone", close);
-  child.on("closed", () => {
+  // On Linux X11 (Electron 44), letting BrowserWindow's default close flow
+  // delegate to an unnavigated `window.open("about:blank")` popup WebContents
+  // can leave the popup WebContents alive in CDP while skipping `closed` and
+  // DOM `pagehide`. Intercept direct user/WM `close` on Linux only so macOS
+  // and Windows keep normal `pagehide` dispatch for older Web releases while
+  // `closed` still notifies `onUserClose`; `child.destroy()` synchronously
+  // emits `closed` and destroys the guest WebContents via BrowserWindow's
+  // destructor.
+  if (platform === "linux") {
+    child.on("close", (event) => {
+      if (closingByTeardown) return;
+      event.preventDefault();
+      if (!child.isDestroyed()) child.destroy();
+    });
+  }
+  child.once("closed", () => {
     for (const [source, events] of sources)
       for (const event of events) source.off(event, raise);
     opener.off("did-start-navigation", onNavigate);
     opener.off("render-process-gone", close);
     hold(opener, -1);
-    // On Linux X11, closing an initial `about:blank` popup via the WM can leave
-    // its WebContents alive while the opener still holds the WindowProxy and
-    // portal, and skip DOM `pagehide`. On direct user/WM closes only (never
-    // main-process teardown), close any lingering WebContents and notify the
-    // opener so Voice Mode exits cleanly.
-    if (!closingByTeardown) {
-      if (!contents.isDestroyed()) contents.close();
-      if (!opener.isDestroyed()) onUserClose?.();
-    }
+    if (!closingByTeardown && !opener.isDestroyed()) onUserClose?.();
   });
   return close;
 }

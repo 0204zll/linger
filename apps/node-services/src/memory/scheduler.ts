@@ -1,6 +1,7 @@
 import { concurrencyLimit } from "./concurrency.js";
 import type { MemoryScheduleConfig } from "./config.js";
 import {
+  describeSubjectFailure,
   memoryScheduleRunLevel,
   memorySubjectFailureLog,
   memoryWikiRefreshLog,
@@ -859,10 +860,7 @@ export class MemoryScheduler {
               ),
             );
           } catch (error) {
-            subjectFailures.push({
-              memory_subject_key: subject,
-              error: error instanceof Error ? error.message : String(error),
-            });
+            subjectFailures.push(describeSubjectFailure(subject, error));
           }
         }),
     );
@@ -959,7 +957,13 @@ export class MemoryScheduler {
       due.nextAttemptAt = this.#now + COMPUTER_OFFLINE_RETRY_DELAY_MS;
       this.#pending.set(taskKey(due), due);
     } else if (offlineExpired || (due.attempts ?? 0) >= MAX_CALENDAR_ATTEMPTS) {
-      due.terminalReason = runError;
+      // Scoped retries otherwise report only that some subjects still failed.
+      const deadline = subjectFailures.find(
+        (failure) => failure.daily_evidence_bytes !== undefined,
+      );
+      due.terminalReason = deadline
+        ? `${deadline.memory_subject_key}: ${deadline.error}`
+        : runError;
       this.#failed.set(taskKey(due), due);
       this.#pending.delete(taskKey(due));
       writeMemoryLog(

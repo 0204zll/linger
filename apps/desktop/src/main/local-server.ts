@@ -45,13 +45,21 @@ import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import { loadInstance } from "@linger/local-installation/instance";
-import { foldersInUse } from "@linger/local-installation/native-process";
+import {
+  foldersInUse,
+  inspectNativeProcess,
+} from "@linger/local-installation/native-process";
 import {
   bundledToolArchivePath,
   ensureLocalmodelsTool,
   readPublishedTool,
 } from "@linger/local-installation/localmodels-tool";
-import { normalizeFailurePunctuation } from "@linger/local-installation/localmodels-failure";
+import {
+  formatGpuMemoryShortfall,
+  type GpuMemoryShortfall,
+  gpuMemoryShortfall,
+  normalizeFailurePunctuation,
+} from "@linger/local-installation/localmodels-failure";
 import {
   canBuildNativeServicesFromSource,
   canCompileTeamhubFromSource,
@@ -226,7 +234,7 @@ export interface Transfer {
 export interface LocalServerPlan {
   // "local" runs tasks on an inference model deployed on this computer.
   readonly runtime: "recommended" | "codex" | "claude" | "pi" | "local";
-  // Optional BYOK configuration mounted onto local Bifrost.
+  // Optional BYOK configuration connected directly to Linger's bundled Pi.
   readonly byok?: SetupByokConfig;
   // Provider keys edited on the page, saved before the installer runs.
   readonly keys?: ProviderKeyChanges;
@@ -362,12 +370,13 @@ export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 
 // Why an installation stopped, for failures the setup page words itself:
 // the runtime lookup outlasted RUNTIME_LOOKUP_LIMIT_MS, the installer
-// stopped answering while that lookup ran, or it stopped answering while
-// the job ran.
+// stopped answering while that lookup ran or while the job ran, or the
+// graphics card lacked the free memory the local model needs.
 export type LocalServerFailure =
   | "runtime_lookup_timed_out"
   | "runtime_lookup_unreachable"
-  | "installer_unreachable";
+  | "installer_unreachable"
+  | "local_model_gpu_memory";
 
 // What a running step still waits on once it has taken a while; the page
 // says so, since the bar does not move meanwhile.
@@ -420,6 +429,8 @@ export interface LocalServerStatus {
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself.
   readonly failure?: LocalServerFailure;
+  // With local_model_gpu_memory, when localmodels reported free and needed GPU memory.
+  readonly gpuMemory?: GpuMemoryShortfall;
   // While ready after a degraded resume where local models could not be restored.
   readonly localModelsDegraded?: LocalModelsDegradedStatus;
   // Setup's subscription runtimes, once first checked: each one's install
@@ -447,14 +458,18 @@ export interface LocalServerOptions {
   // The resolved user terminal environment passed ONLY to read-only setup
   // inspection (--inspect) so daemon runtime probing can read profile
   // variables (e.g. ANTHROPIC_BASE_URL, OPENAI_API_KEY, CODEX_HOME). Never
-  // forwarded to --resume, BYOK checks, or the serving installer that starts
-  // local services.
+  // forwarded to --resume, BYOK checks, --switch-release, or the serving
+  // installer that starts local services.
   readonly inspectEnv?:
     | Readonly<Record<string, string>>
     | Promise<Readonly<Record<string, string>>>;
-  // Bundled linger-computer-daemon executable used as the single source of
-  // truth for AI Runtime discovery and authentication probing during setup.
-  readonly daemonExecutable?: string;
+  // Bundled or active V2 backend linger-computer-daemon executable used as the
+  // single source of truth for AI Runtime discovery and authentication probing
+  // during setup. Accepts a resolver so V2 backend hot-reloads take effect
+  // without restarting the Electron shell.
+  readonly daemonExecutable?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
   // The bundled installer (installer.js, web/, native-process-worker.mjs).
   readonly installerDirectory: string;
   // Shared bundled Node.js executable shipped with Computer tools
@@ -527,9 +542,16 @@ export interface LocalServerOptions {
   // WATCH_MS and UNREACHABLE_GRACE_MS by default.
   readonly watchMs?: number;
   readonly unreachableGraceMs?: number;
+  // How long an explicit quit waits for the installer to stop local background
+  // services before detaching and exiting; QUIT_STOP_WAIT_MS by default.
+  readonly quitStopWaitMs?: number;
   // Runs the installer's headless setup commands; spawns installer.js by
   // default.
   readonly setupCommand?: SetupCommandRunner;
+  // Runs after the local installation home is resolved and before local
+  // services resume (used by V2 ReleaseOrchestrator to complete interrupted
+  // pre-commit upgrade rollback before LocalServer boots services).
+  readonly beforeResume?: () => Promise<void>;
 }
 
 // The starter Room the server makes for a new owner, with their Agents.
@@ -544,6 +566,16 @@ const WATCH_MS = 30_000;
 // Longer than a service supervisor's restart delays (1, 2 and 5 seconds)
 // plus a web start, so a restart it has under way is not doubled.
 const UNREACHABLE_GRACE_MS = 20_000;
+// How long an explicit quit waits for the detached stop helper to finish
+// stopping all local background services before exiting anyway.
+const QUIT_STOP_WAIT_MS = 20_000;
+// How long an explicit quit waits for an aborted resume subprocess to release
+// the instance lock before spawning `--stop`.
+const RESUME_ABORT_WAIT_MS = 3_000;
+// How long `suspendRecovery()` waits for an unaborted startup/retry `#resume()`
+// to finish before yielding to a V2 release transition (matches the 30 s
+// instance-lock wait window).
+const SUSPEND_RESUME_WAIT_MS = 30_000;
 // A ready server counts as stopped only after this many unanswered checks in
 // a row, spread over the grace, each waiting longer than a launch's fast
 // check: one under heavy load (such as local model inference) can answer
@@ -649,9 +681,12 @@ export class LocalServerModule implements Module {
   #attempt = 0;
   #origin: string | undefined;
   #resuming = false;
+  #activeResume: Promise<void> | undefined;
+  #activeReconcile: Promise<void> | undefined;
   #busyCount = 0;
   #started = false;
   #running: Promise<void> | undefined;
+  #hadRunningInstallAtStop = false;
   #check: LocalModelsCheck = { state: "unchecked" };
   #checkedAt: number | undefined;
   // Read once from the bundled installer's distribution.
@@ -666,6 +701,8 @@ export class LocalServerModule implements Module {
   #locationChoiceSeq = 0;
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
+  // While failed for low free GPU memory: how much was free and needed.
+  #gpuMemory: GpuMemoryShortfall | undefined;
   #waiting: LocalServerWaiting | undefined;
   #localModelsDegraded: LocalModelsDegradedStatus | undefined;
   #node: Promise<string> | undefined;
@@ -683,6 +720,10 @@ export class LocalServerModule implements Module {
   #watch: ReturnType<typeof setInterval> | undefined;
   #recovering = false;
   #recoveredAt: number | undefined;
+  #recoverySuspendCount = 0;
+  #beforeResumeBlocked = false;
+  #recoveryGraceAbort: AbortController | undefined;
+  #recoveryPromise: Promise<void> | undefined;
   #offReset: (() => void) | undefined;
   #offServerChanged: (() => void) | undefined;
   #offDaemon: (() => void) | undefined;
@@ -719,6 +760,7 @@ export class LocalServerModule implements Module {
   #installAbort: AbortController | undefined;
   #source: LocalServerStatus["source"];
   #installer: InstallerApi | undefined;
+  #installerHome: string | undefined;
 
   constructor(options: LocalServerOptions) {
     this.#options = options;
@@ -771,14 +813,30 @@ export class LocalServerModule implements Module {
       await this.#reset();
     }
     this.#started = true;
-    if (migrationFailure) {
-      // Resume would fail on the legacy record with a less useful error;
-      // Retry resumes, and the installer migrates again first.
-      this.#set("failed", migrationFailure);
+    let beforeResumeFailure: string | undefined;
+    if (this.#options.beforeResume) {
+      try {
+        await this.#options.beforeResume();
+        this.#beforeResumeBlocked = false;
+      } catch (error) {
+        beforeResumeFailure =
+          error instanceof Error ? error.message : String(error);
+        this.#beforeResumeBlocked = true;
+        ctx.log.error("local_server.before_resume_failed", {
+          error: beforeResumeFailure,
+        });
+      }
+    }
+    const startFailure = migrationFailure ?? beforeResumeFailure;
+    if (startFailure) {
+      // Resume would either fail on a legacy record or boot V1 against an
+      // un-restored non-rollbackSafe V2 database; fail closed until recovery
+      // succeeds.
+      this.#set("failed", startFailure);
       if (resumes)
         ctx
           .get<WindowManagerModule>("WindowManager")
-          ?.showStartFailed(migrationFailure);
+          ?.showStartFailed(startFailure);
     } else if (record && resumes) void this.#resume(record, this.#abort.signal);
     this.#offDaemon = ctx.bus.on("computer.failed", (reason) => {
       this.#daemonFailure = reason;
@@ -790,18 +848,42 @@ export class LocalServerModule implements Module {
       this.#daemonConnection = undefined;
     });
     this.#offRetry = ctx.bus.on("local-server.retry", () => {
+      if (this.#recoverySuspendCount > 0) return;
       if (this.#phase === "ready") {
         void this.#recoverUnreachable("retry", 0, false);
         return;
       }
       if (this.#phase !== "failed") return;
-      void this.#readRecord().then((latest) => {
+      void (async () => {
+        if (this.#beforeResumeBlocked && this.#options.beforeResume) {
+          try {
+            await this.#options.beforeResume();
+            this.#beforeResumeBlocked = false;
+          } catch (error) {
+            const retryFailure =
+              error instanceof Error ? error.message : String(error);
+            ctx.log.error("local_server.before_resume_failed", {
+              error: retryFailure,
+            });
+            this.#set("failed", retryFailure);
+            ctx
+              .get<WindowManagerModule>("WindowManager")
+              ?.showStartFailed(retryFailure);
+            return;
+          }
+        }
+        const latest = await this.#readRecord();
         const target = latest ?? record;
-        if (target && this.#phase === "failed") {
+        if (
+          target &&
+          this.#phase === "failed" &&
+          this.#recoverySuspendCount === 0 &&
+          !this.#beforeResumeBlocked
+        ) {
           record = target;
           void this.#resume(target, this.#abort.signal);
         }
-      });
+      })();
     });
     this.#offReset = ctx.bus.on("local-server.reset", () => {
       record = undefined;
@@ -825,7 +907,7 @@ export class LocalServerModule implements Module {
     this.#watch.unref?.();
   }
 
-  async stop(reason: StopReason): Promise<void> {
+  async stop(_reason: StopReason): Promise<void> {
     this.#offRetry?.();
     this.#offUnreachable?.();
     clearInterval(this.#watch);
@@ -834,11 +916,16 @@ export class LocalServerModule implements Module {
     this.#offDaemon?.();
     this.#offDaemonConnection?.();
     this.#offComputerChanged?.();
-    // The installer manager keeps running a started installation; it exits
-    // by itself once idle. Setup's own runtime installs and sign-ins stop,
-    // and so does a background model download (Settings › Models resumes it).
+    // Stop in-process work right away (setup runtime installs/sign-ins,
+    // prestage, background model downloads, and any in-flight resume/reconcile).
+    // On explicit Quit, `index.ts` calls `stopLocalServicesOnQuit()` after
+    // `ModuleHost.stop()` finishes so ComputerDaemon and WindowManager are
+    // already stopped and the bounded `--stop` wait is not clipped by
+    // ModuleHost's 5 s module timeout.
+    this.#hadRunningInstallAtStop = this.#running !== undefined;
     this.#cancelPrestage("stopped");
     this.#cancelBackgroundReconcile();
+    this.#recoveryGraceAbort?.abort();
     this.#runtimes.stopAll();
     this.#background.stop();
     this.#abort.abort();
@@ -846,7 +933,14 @@ export class LocalServerModule implements Module {
       this.#busyCount = 0;
       this.#ctx?.bus.emit("local-server.busy", false);
     }
-    if (reason === "quit") await this.#stopLocalModels();
+  }
+
+  // Runs after `ModuleHost.stop("quit")` completes so ComputerDaemon and
+  // WindowManager are already stopped and the bounded shutdown wait is not
+  // capped by ModuleHost's 5 s per-module timeout.
+  async stopLocalServicesOnQuit(): Promise<void> {
+    await this.#waitForInFlightResume();
+    await this.#stopLocalServices();
   }
 
   #acquireBusy(): void {
@@ -860,66 +954,141 @@ export class LocalServerModule implements Module {
     if (this.#busyCount === 0) this.#ctx?.bus.emit("local-server.busy", false);
   }
 
-  // The Computer exits with the app, so after a quit nothing uses the local
-  // models: the bundled installer unloads the model library's models and
-  // stops the stack with the gateway the localmodels tool started, which
-  // would otherwise keep their memory and ports until the next reboot. The
-  // services and the model controller keep running, as after every quit;
-  // the next launch's resume brings the approved stack up again while the
-  // model source is still local. The stop runs on
-  // after the app is gone, its output in the installer's folder. An update
-  // or an uninstall stops the models with the services instead.
-  async #stopLocalModels(): Promise<void> {
-    if (!(await this.#readRecord()) || !existsSync(this.#installerScript()))
-      return;
+  async #waitForInFlightResume(waitMs = RESUME_ABORT_WAIT_MS): Promise<void> {
+    const active = [this.#activeResume, this.#activeReconcile].filter(
+      (task): task is Promise<void> => task !== undefined,
+    );
+    if (active.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(active),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // Closing the main window only hides it to the tray for warm reopen; an
+  // explicit Quit stops every local background service (teamhub, livekit,
+  // node-services, web, postgres, model controller, and local models/speech)
+  // through the bundled installer's `--stop --instance desktop` command.
+  // Waits bounded so processes and ports are released before exit, detaching
+  // only if shutdown takes longer than `quitStopWaitMs`. Updates, relaunches,
+  // and uninstaller `--quit` pass `reason = "update"` and skip this so they
+  // never race the updater or uninstaller.
+  async #stopLocalServices(): Promise<void> {
+    const hasLocalState =
+      (await this.#readRecord()) !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined;
+    this.#hadRunningInstallAtStop = false;
+    if (!hasLocalState || !existsSync(this.#installerScript())) return;
+    const extraHomes: string[] = [];
+    const defaultHomeResolved = path.resolve(this.#options.home);
+    for (const candidate of [this.#location, this.#home, this.#installerHome]) {
+      if (!candidate) continue;
+      const resolved = path.resolve(candidate);
+      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
+        extraHomes.push(resolved);
+      }
+    }
     const directory = path.join(this.#options.home, "installer");
     let output: number;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      output = openSync(
-        path.join(directory, "local-models-stop.log"),
-        "w",
-        0o600,
-      );
+      output = openSync(path.join(directory, "quit-stop.log"), "w", 0o600);
     } catch (error) {
-      this.#ctx?.log.warn("local_server.local_models_stop_failed", {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
         error: String(error),
       });
       return;
     }
+    const waitMs = this.#options.quitStopWaitMs ?? QUIT_STOP_WAIT_MS;
+    const startedAt = Date.now();
+    let child: ReturnType<typeof spawn>;
     try {
-      const child = spawn(
+      const daemonEnv = await this.#daemonEnv();
+      child = spawn(
         process.execPath,
         [
           ...linuxNodeFdHygieneArgs(this.#options.platform),
           this.#installerScript(),
           "--home",
           this.#options.home,
-          "--stop-local-models",
+          ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
+          "--stop",
+          "--instance",
+          LOCAL_INSTANCE,
         ],
         {
           detached: true,
           // A detached Windows process otherwise opens its own console window.
           windowsHide: true,
-          // It runs after the app quits, maybe during an update's swap, and
-          // Windows refuses to rename a directory that is a process's cwd.
+          // Keep cwd outside the app install directory so Windows never holds a
+          // directory handle open if a later update renames the install folder.
           cwd: directory,
           stdio: ["ignore", output, output],
-          env: { ...this.#daemonEnv(), ELECTRON_RUN_AS_NODE: "1" },
+          env: { ...daemonEnv, ELECTRON_RUN_AS_NODE: "1" },
         },
       );
-      child.once("error", (error) =>
-        this.#ctx?.log.warn("local_server.local_models_stop_failed", {
-          error: String(error),
-        }),
-      );
-      child.unref();
-      this.#ctx?.log.info("local_server.local_models_stopping", {
-        home: this.#options.home,
+    } catch (error) {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
+        error: String(error),
       });
+      return;
     } finally {
       closeSync(output);
     }
+    this.#ctx?.log.info("local_server.quit_stopping", {
+      home: this.#options.home,
+      instance: LOCAL_INSTANCE,
+    });
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        child.off("error", onError);
+        resolve();
+      };
+      const onExit = (
+        code: number | null,
+        signal: NodeJS.Signals | null,
+      ): void => {
+        this.#ctx?.log.info("local_server.quit_stop_completed", {
+          home: this.#options.home,
+          code,
+          ...(signal ? { signal } : {}),
+          duration_ms: Date.now() - startedAt,
+        });
+        finish();
+      };
+      const onError = (error: Error): void => {
+        this.#ctx?.log.warn("local_server.quit_stop_failed", {
+          error: String(error),
+        });
+        finish();
+      };
+      const timer = setTimeout(() => {
+        this.#ctx?.log.warn("local_server.quit_stop_timed_out", {
+          home: this.#options.home,
+          wait_ms: waitMs,
+        });
+        child.unref();
+        finish();
+      }, waitMs);
+      timer.unref?.();
+      child.once("exit", onExit);
+      child.once("error", onError);
+    });
   }
 
   async resumable(serverUrl: string): Promise<boolean> {
@@ -1191,6 +1360,7 @@ export class LocalServerModule implements Module {
       ...(this.#legacyBackup ? { legacyBackup: this.#legacyBackup } : {}),
       ...(this.#refusal ? { refusal: this.#refusal } : {}),
       ...(this.#failure ? { failure: this.#failure } : {}),
+      ...(this.#gpuMemory ? { gpuMemory: this.#gpuMemory } : {}),
       ...(this.#localModelsDegraded
         ? { localModelsDegraded: this.#localModelsDegraded }
         : {}),
@@ -1354,7 +1524,9 @@ export class LocalServerModule implements Module {
     const node = options.pinnedNode
       ? await this.#ensureNode(this.#abort.signal)
       : process.execPath;
-    const env = options.inspect ? await this.#inspectEnv() : this.#daemonEnv();
+    const env = options.inspect
+      ? await this.#inspectEnv()
+      : await this.#daemonEnv();
     const proxyEnv = await this.#systemProxyEnv();
     const child = spawn(
       node,
@@ -1699,30 +1871,40 @@ export class LocalServerModule implements Module {
           };
   }
 
-  #checkPrivateLocation(directory: string): Promise<void> {
+  async #resolveDaemonExecutable(): Promise<string | undefined> {
+    const configured = this.#options.daemonExecutable;
+    return typeof configured === "function" ? await configured() : configured;
+  }
+
+  async #checkPrivateLocation(directory: string): Promise<void> {
     if (this.#options.checkPrivateLocation)
       return this.#options.checkPrivateLocation(directory);
+    const daemonExecutable = await this.#resolveDaemonExecutable();
     return windowsPrivateLocation(directory, undefined, {
-      daemonExecutable: this.#options.daemonExecutable,
+      daemonExecutable,
     });
   }
 
-  #daemonEnv(): NodeJS.ProcessEnv {
-    return this.#options.daemonExecutable
+  async #daemonEnv(): Promise<NodeJS.ProcessEnv> {
+    const daemon = await this.#resolveDaemonExecutable();
+    return daemon
       ? {
           ...process.env,
-          LINGER_COMPUTER_DAEMON: this.#options.daemonExecutable,
+          LINGER_COMPUTER_DAEMON: daemon,
         }
       : { ...process.env };
   }
 
   async #inspectEnv(): Promise<NodeJS.ProcessEnv> {
-    const resolved = await this.#options.inspectEnv;
+    const [resolved, daemon] = await Promise.all([
+      this.#options.inspectEnv,
+      this.#resolveDaemonExecutable(),
+    ]);
     const base: NodeJS.ProcessEnv = resolved
       ? { ...resolved }
       : { ...process.env };
-    if (this.#options.daemonExecutable) {
-      base.LINGER_COMPUTER_DAEMON = this.#options.daemonExecutable;
+    if (daemon) {
+      base.LINGER_COMPUTER_DAEMON = daemon;
     }
     return base;
   }
@@ -1737,6 +1919,11 @@ export class LocalServerModule implements Module {
   ): Promise<Record<string, unknown>> {
     const home = this.#location ?? this.#home;
     try {
+      const targetUrl = byokProxyTargetUrl(input.baseUrl);
+      const [daemonEnv, proxyEnv] = await Promise.all([
+        this.#daemonEnv(),
+        this.#systemProxyEnv(targetUrl),
+      ]);
       const output = await new Promise<string>((resolve, reject) => {
         const child = spawn(
           process.execPath,
@@ -1751,7 +1938,8 @@ export class LocalServerModule implements Module {
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
             env: {
-              ...this.#daemonEnv(),
+              ...daemonEnv,
+              ...proxyEnv,
               ELECTRON_RUN_AS_NODE: "1",
               LINGER_HOME: home,
             },
@@ -2219,44 +2407,11 @@ export class LocalServerModule implements Module {
       this.#progress = 0;
       this.#endSignIn();
       this.#advance("prepare", 0, "Checking this computer…");
-      await this.#adoptSourceKeys(home);
-      // Keep what runs now until this version replaces it, and keep an
-      // in-flight pre-stage's .partial folder for this same home.
-      const record = await this.#readRecord();
-      const sourcePrefix = this.#options.sourceArchive?.sha256.slice(0, 16);
-      await this.#timed("prune_sources", () =>
-        this.#schedulePruneSources(home, [
-          record?.repo,
-          sourcePrefix,
-          ...(sourcePrefix &&
-          (this.#prestage?.home === resolvedHome ||
-            this.#prestageSettling.has(resolvedHome))
-            ? [`${sourcePrefix}.partial`]
-            : []),
-        ]),
-      );
-      signal.throwIfAborted();
+      if (this.#locationError) throw new Error(this.#locationError);
       const platform = this.#options.platform ?? process.platform;
-      // Check the target install location (default or custom) for write access
-      // and free space, including any planned local model's disk budget.
-      const model =
-        this.#check.state === "checked" &&
-        (plan.runtime === "local" ||
-          (plan.runtime === "recommended" &&
-            this.#check.recommendation === "local-models"))
-          ? this.#check.model
-          : undefined;
-      const error = await checkLocation(
-        home,
-        this.#freeBytes() +
-          (this.#modelDiskBytes(plan) ?? model?.diskBytes ?? 0),
-      );
-      if (error) throw new Error(`${home}: ${error}`);
       // On Windows, pre-check both the install home and the Computer daemon
-      // directory (<userData>/computer) before unpacking so private-path
-      // validation failures (such as symlink/junction ancestors or foreign
-      // target ownership) fail immediately instead of after installation and
-      // enrollment.
+      // directory (<userData>/computer) before changing install state so a
+      // refusal leaves existing settings and source folders intact.
       if (platform === "win32") {
         await this.#timed("private_paths", async () => {
           await this.#checkPrivateLocation(home);
@@ -2280,6 +2435,41 @@ export class LocalServerModule implements Module {
           }
         });
       }
+      signal.throwIfAborted();
+      const writableError = await checkLocationWritable(home);
+      if (writableError) throw new Error(`${home}: ${writableError}`);
+      await this.#adoptSourceKeys(home);
+      // Keep what runs now until this version replaces it, and keep an
+      // in-flight pre-stage's .partial folder for this same home.
+      const record = await this.#readRecord();
+      const sourcePrefix = this.#options.sourceArchive?.sha256.slice(0, 16);
+      await this.#timed("prune_sources", () =>
+        this.#schedulePruneSources(home, [
+          record?.repo,
+          sourcePrefix,
+          ...(sourcePrefix &&
+          (this.#prestage?.home === resolvedHome ||
+            this.#prestageSettling.has(resolvedHome))
+            ? [`${sourcePrefix}.partial`]
+            : []),
+        ]),
+      );
+      signal.throwIfAborted();
+      // Count space reclaimed by source cleanup and reserve room for the
+      // planned local model on the disk that holds the install location.
+      const model =
+        this.#check.state === "checked" &&
+        (plan.runtime === "local" ||
+          (plan.runtime === "recommended" &&
+            this.#check.recommendation === "local-models"))
+          ? this.#check.model
+          : undefined;
+      const spaceError = await checkLocationSpace(
+        home,
+        this.#freeBytes() +
+          (this.#modelDiskBytes(plan) ?? model?.diskBytes ?? 0),
+      );
+      if (spaceError) throw new Error(`${home}: ${spaceError}`);
       const node = await this.#timed("node", () => this.#ensureNode(signal));
       const keysChanged = Object.keys(plan.keys ?? {}).length > 0;
       if (keysChanged)
@@ -2302,6 +2492,7 @@ export class LocalServerModule implements Module {
         this.#launchInstaller(node, home, repo, signal),
       );
       this.#installer = installer;
+      this.#installerHome = home;
       let prewarmedOrigin: string | undefined;
       const prewarm = (origin: string): void => {
         if (prewarmedOrigin && sameOrigin(prewarmedOrigin, origin)) return;
@@ -2511,6 +2702,7 @@ export class LocalServerModule implements Module {
           (error as { refusal?: unknown } | null)?.refusal ?? error,
         ),
         localServerFailure((error as { code?: unknown } | null)?.code),
+        (error as { gpuMemory?: GpuMemoryShortfall } | null)?.gpuMemory,
       );
       throw error;
     } finally {
@@ -2697,6 +2889,344 @@ export class LocalServerModule implements Module {
     if (!this.#serverCheck || now - this.#serverCheck.at >= SERVER_CHECK_TTL_MS)
       this.#serverCheck = { at: now, ok: this.#checkServer(record) };
     return this.#serverCheck.ok;
+  }
+
+  /**
+   * Returns true when this computer has a local Linger installation record
+   * (`desktop/local-server.json`). Thin Client installations pointing at a
+   * remote server return false so V2 local bundle seeds/updates are skipped.
+   */
+  async hasLocalInstance(): Promise<boolean> {
+    return (await this.#readRecord()) !== undefined;
+  }
+
+  /**
+   * Returns the active local installation home directory (reflecting a custom
+   * setup install location when configured).
+   */
+  get home(): string {
+    return this.#home;
+  }
+
+  /**
+   * Resolves the active local installation home from `desktop/local-server.json`
+   * before module startup so V2 store and cold-start daemon resolution match a
+   * custom install location.
+   */
+  async activeHome(): Promise<string> {
+    const record = await this.#readRecord();
+    if (record) this.#home = record.home;
+    return this.#home;
+  }
+
+  /**
+   * Returns the bound local service ports from `instance.json` for the active
+   * local installation, or `undefined` when no native instance exists yet.
+   */
+  async localPorts(): Promise<
+    | Readonly<
+        Record<
+          "web" | "teamhub" | "nodeServices" | "document" | "postgres",
+          number
+        >
+      >
+    | undefined
+  > {
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    return instance?.source?.ports;
+  }
+
+  /**
+   * Suspends automatic unreachable-server recovery (`watch`, `load_failed`,
+   * `retry`) while a V2 release transition or rollback owns service lifecycle.
+   *
+   * Aborts any in-flight recovery grace probe/wait and background reconcile,
+   * waits for any already-running recovery resume to settle before callers
+   * stop services or take a database backup, and returns an idempotent release
+   * callback that re-enables recovery once all nested holds are released.
+   */
+  async suspendRecovery(reason = "release_transition"): Promise<() => void> {
+    this.#recoverySuspendCount += 1;
+    if (this.#recoverySuspendCount === 1) {
+      this.#recoveryGraceAbort?.abort();
+      this.#cancelBackgroundReconcile();
+      this.#ctx?.log.info("local_server.recovery_suspended", { reason });
+    }
+    if (this.#recoveryPromise) {
+      await this.#recoveryPromise.catch(() => undefined);
+      // An already-in-flight resume could finish via fast-ready and spawn a
+      // background reconcile right before settling; cancel it before yielding.
+      this.#cancelBackgroundReconcile();
+    }
+    // Also wait boundedly for any in-flight startup/retry resume or aborted
+    // background reconcile child process to exit and release `operation.sqlite`
+    // before the V2 transition invokes installer commands.
+    await this.#waitForInFlightResume(SUSPEND_RESUME_WAIT_MS);
+    if (this.#activeReconcile) {
+      this.#cancelBackgroundReconcile();
+      await this.#waitForInFlightResume(RESUME_ABORT_WAIT_MS);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.#recoverySuspendCount <= 0) return;
+      this.#recoverySuspendCount -= 1;
+      if (this.#recoverySuspendCount === 0) {
+        this.#ctx?.log.info("local_server.recovery_resumed", { reason });
+      }
+    };
+  }
+
+  /**
+   * Fails local service recovery closed when a live non-rollbackSafe V2
+   * database restore fails so `#watch`, `load_failed`, and `retry` cannot
+   * auto-resume older binaries against the un-restored V2 database, and
+   * replaces the updating progress overlay with `showStartFailed(reason)` so
+   * Retry re-runs `beforeResume()`.
+   */
+  blockForManualRecovery(reason: string): void {
+    this.#beforeResumeBlocked = true;
+    this.#recoveryGraceAbort?.abort();
+    this.#cancelBackgroundReconcile();
+    this.#set("failed", reason);
+    this.#ctx
+      ?.get<WindowManagerModule>("WindowManager")
+      ?.showStartFailed(reason);
+  }
+
+  /**
+   * Verifies that the supervised native process for `service` is currently
+   * alive and, when `expectedReleaseVersion` is supplied, matches the target
+   * V2 release version recorded in its process lease. Prevents a revived
+   * older-version process on the same port from satisfying a faulty release's
+   * pre-commit health gate.
+   */
+  async verifyServiceProcess(
+    service: "teamhub" | "node-services",
+    expectedReleaseVersion?: string,
+  ): Promise<boolean> {
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    if (!instance?.root) return false;
+    const state = await inspectNativeProcess(instance.root, service).catch(
+      () => undefined,
+    );
+    if (!state?.running) return false;
+    if (expectedReleaseVersion !== undefined) {
+      return state.releaseVersion === expectedReleaseVersion;
+    }
+    return true;
+  }
+
+  /**
+   * Verifies that the local TeamHub server proves knowledge of this
+   * installation's `local-identity.key` via HMAC-SHA256 `/v0/local/identity`.
+   */
+  async verifyLocalIdentity(): Promise<boolean> {
+    const record = await this.#readRecord();
+    if (!record) return false;
+    const prove =
+      this.#options.proveServer ??
+      ((server) => proveLocalServer(server, this.#options.fetch));
+    try {
+      await prove(await this.#serverIdentity(record.home, record.origin));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #runInstallerJsonCommand(
+    args: readonly string[],
+    label: string,
+    signal: AbortSignal,
+  ): Promise<{ ok?: boolean; message?: string }> {
+    const record = await this.#readRecord();
+    if (!record) {
+      throw new Error(`Cannot ${label}: no local Linger installation.`);
+    }
+    if (!existsSync(this.#installerScript())) {
+      throw new Error(`Cannot ${label}: bundled installer.js is missing.`);
+    }
+    const [daemonEnv, proxyEnv, node] = await Promise.all([
+      this.#daemonEnv(),
+      this.#systemProxyEnv(),
+      this.#ensureNode(signal),
+    ]);
+    const env = {
+      ...daemonEnv,
+      ...proxyEnv,
+      LINGER_HOME: record.home,
+    };
+    return new Promise<{ ok?: boolean; message?: string }>(
+      (resolve, reject) => {
+        const child = spawn(
+          node,
+          [
+            ...linuxNodeFdHygieneArgs(this.#options.platform),
+            this.#installerScript(),
+            "--home",
+            record.home,
+            "--instance",
+            LOCAL_INSTANCE,
+            ...args,
+          ],
+          {
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+            env,
+            signal,
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        const finish = (code: number | null) => {
+          if (settled) return;
+          settled = true;
+          const lastLine = stdout.trim().split("\n").at(-1) ?? "";
+          try {
+            const parsed = JSON.parse(lastLine) as {
+              ok?: boolean;
+              message?: string;
+            };
+            if (code === 0 && parsed.ok) {
+              resolve(parsed);
+            } else {
+              reject(
+                new Error(
+                  parsed.message ||
+                    stderr.trim().slice(-500) ||
+                    `installer ${args[0] ?? label} exited with code ${code}`,
+                ),
+              );
+            }
+          } catch {
+            reject(
+              new Error(
+                stderr.trim().slice(-500) ||
+                  `installer ${args[0] ?? label} exited with code ${code}`,
+              ),
+            );
+          }
+        };
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr = (stderr + chunk.toString("utf8")).slice(-8_192);
+        });
+        child.once("error", (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        });
+        child.once("close", (code) => finish(code));
+      },
+    );
+  }
+
+  /**
+   * Delegates a V2 service release switch (`teamhub`, `node-services`, and/or
+   * `web`) to the bundled `installer.js --instance desktop --switch-release <appVersion>`
+   * so `installer.js` remains the single lifecycle & PID owner while keeping
+   * PostgreSQL and LiveKit running.
+   */
+  async switchRelease(
+    appVersion: string,
+    optionsOrSignal:
+      | AbortSignal
+      | {
+          readonly services?: readonly ("teamhub" | "node-services" | "web")[];
+          readonly signal?: AbortSignal;
+        } = this.#abort.signal,
+  ): Promise<void> {
+    const signal =
+      optionsOrSignal instanceof AbortSignal
+        ? optionsOrSignal
+        : (optionsOrSignal.signal ?? this.#abort.signal);
+    const services =
+      optionsOrSignal instanceof AbortSignal
+        ? undefined
+        : optionsOrSignal.services;
+    const outcome = await this.#runInstallerJsonCommand(
+      [
+        "--switch-release",
+        appVersion,
+        ...(services && services.length > 0
+          ? ["--services", services.join(",")]
+          : []),
+      ],
+      "switch release",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.release_switched", {
+      appVersion,
+      ok: Boolean(outcome.ok),
+    });
+  }
+
+  /**
+   * Restores selected local services (`teamhub`, `node-services`, and/or `web`)
+   * back to the Shell's baseline runtime (`--switch-release baseline`) when the
+   * first V2 upgrade fails before any previous V2 release existed.
+   */
+  async restoreBaselineRelease(
+    optionsOrSignal:
+      | AbortSignal
+      | {
+          readonly services?: readonly ("teamhub" | "node-services" | "web")[];
+          readonly signal?: AbortSignal;
+        } = this.#abort.signal,
+  ): Promise<void> {
+    return this.switchRelease("baseline", optionsOrSignal);
+  }
+
+  /**
+   * Stops selected local application services (`teamhub`, `node-services`,
+   * and/or `web`) via `installer.js --stop-services` while keeping PostgreSQL
+   * and LiveKit running. Used before `pg_dump` and `pg_restore` during
+   * non-rollbackSafe V2 backend upgrades.
+   */
+  async stopServices(
+    services: readonly ("teamhub" | "node-services" | "web")[],
+    signal: AbortSignal = this.#abort.signal,
+  ): Promise<void> {
+    if (services.length === 0) return;
+    const outcome = await this.#runInstallerJsonCommand(
+      ["--stop-services", services.join(",")],
+      "stop services",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.services_stopped", {
+      services,
+      ok: Boolean(outcome.ok),
+    });
+  }
+
+  /**
+   * Starts only the local instance's private PostgreSQL cluster via
+   * `installer.js --start-database` without starting TeamHub, node-services,
+   * web, or LiveKit. Used during post-reboot V2 pre-commit crash recovery so
+   * `restoreDatabase` can reach PostgreSQL before any application services boot.
+   */
+  async startDatabase(signal: AbortSignal = this.#abort.signal): Promise<void> {
+    const outcome = await this.#runInstallerJsonCommand(
+      ["--start-database"],
+      "start database",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.database_started", {
+      ok: Boolean(outcome.ok),
+    });
   }
 
   // The owner account the installer created, read from its private file on
@@ -2997,6 +3527,7 @@ export class LocalServerModule implements Module {
     message: string,
     refusal?: WindowsPrivateRefusal,
     failure?: LocalServerFailure,
+    gpuMemory?: GpuMemoryShortfall,
   ): void {
     // A failure stays on the step it happened in.
     if (phase !== "installing" && phase !== "ready" && phase !== "failed") {
@@ -3009,6 +3540,10 @@ export class LocalServerModule implements Module {
     this.#message = message;
     this.#refusal = phase === "failed" ? refusal : undefined;
     this.#failure = phase === "failed" ? failure : undefined;
+    this.#gpuMemory =
+      phase === "failed" && failure === "local_model_gpu_memory"
+        ? gpuMemory
+        : undefined;
     if (phase !== "ready") this.#localModelsDegraded = undefined;
     this.#ctx?.bus.emit("local-server.changed");
   }
@@ -3041,6 +3576,7 @@ export class LocalServerModule implements Module {
       !existsSync(this.#installerScript())
     )
       return undefined;
+    const daemonEnv = await this.#daemonEnv();
     const outcome = await new Promise<LegacyMigrationRun>((resolve) => {
       const child = spawn(
         process.execPath,
@@ -3055,7 +3591,7 @@ export class LocalServerModule implements Module {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
           env: {
-            ...this.#daemonEnv(),
+            ...daemonEnv,
             ELECTRON_RUN_AS_NODE: "1",
             LINGER_HOME: home,
           },
@@ -3947,6 +4483,12 @@ export class LocalServerModule implements Module {
         });
         continue;
       }
+      if (existsSync(path.join(folder, ".linger-keep"))) {
+        this.#ctx?.log.info("local_server.source_retained", {
+          source: path.basename(folder),
+        });
+        continue;
+      }
       await rm(folder, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -4080,12 +4622,14 @@ export class LocalServerModule implements Module {
     });
   }
 
-  // The system proxy for the installer runs that start the services, which
-  // pass it to TeamHub and node-services only. Logged without its address.
-  async #systemProxyEnv(): Promise<Record<string, string>> {
+  // The system proxy for the installer runs that start the services or check
+  // BYOK endpoints, passed under LINGER_SYSTEM_HTTPS_PROXY. Logged without its
+  // address.
+  async #systemProxyEnv(targetUrl?: string): Promise<Record<string, string>> {
     const startedAt = Date.now();
     const proxy = await systemProxy(process.env, this.#options.resolveProxy, {
       loginShellEnv: this.#options.loginShellEnv,
+      ...(targetUrl ? { targetUrl } : {}),
     });
     this.#ctx?.log.info("local_server.system_proxy", {
       source: proxy.source,
@@ -4102,6 +4646,7 @@ export class LocalServerModule implements Module {
     changes: ProviderKeyChanges,
     signal: AbortSignal,
   ): Promise<void> {
+    const daemonEnv = await this.#daemonEnv();
     const output = await new Promise<string>((resolve, reject) => {
       const child = spawn(
         node,
@@ -4117,7 +4662,7 @@ export class LocalServerModule implements Module {
         {
           stdio: ["pipe", "pipe", "ignore"],
           windowsHide: true,
-          env: { ...this.#daemonEnv(), LINGER_HOME: home },
+          env: { ...daemonEnv, LINGER_HOME: home },
           signal,
         },
       );
@@ -4156,7 +4701,10 @@ export class LocalServerModule implements Module {
     repo: string,
     signal: AbortSignal,
   ): Promise<InstallerApi> {
-    const proxyEnv = await this.#systemProxyEnv();
+    const [daemonEnv, proxyEnv] = await Promise.all([
+      this.#daemonEnv(),
+      this.#systemProxyEnv(),
+    ]);
     const child = spawn(
       node,
       [
@@ -4176,7 +4724,7 @@ export class LocalServerModule implements Module {
         // A detached Windows process otherwise opens its own console window.
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...this.#daemonEnv(), ...proxyEnv, LINGER_HOME: home },
+        env: { ...daemonEnv, ...proxyEnv, LINGER_HOME: home },
       },
     );
     const log = this.#ctx?.log;
@@ -4507,7 +5055,16 @@ export class LocalServerModule implements Module {
   // brings a newer source package (it was installed over an older one), the
   // services move to it first: the window and the Computer already are this
   // version, and the older services would serve the older interface.
-  async #resume(record: LocalRecord, signal: AbortSignal): Promise<void> {
+  #resume(record: LocalRecord, signal: AbortSignal): Promise<void> {
+    const task = this.#resumeInner(record, signal).finally(() => {
+      if (this.#activeResume === task) this.#activeResume = undefined;
+    });
+    this.#activeResume = task;
+    return task;
+  }
+
+  async #resumeInner(record: LocalRecord, signal: AbortSignal): Promise<void> {
+    const retryingFromFailed = this.#phase === "failed";
     this.#cancelBackgroundReconcile();
     let currentRecord = record;
     this.#origin = record.origin;
@@ -4612,21 +5169,34 @@ export class LocalServerModule implements Module {
                 this.#ctx?.log.info("local_server.resume_fast_ready", {
                   ms: Date.now() - startedAt,
                 });
+                if (this.#recoverySuspendCount > 0) {
+                  return;
+                }
                 const reconcileAbort = new AbortController();
                 this.#reconcileAbort = reconcileAbort;
                 const reconcileSignal = AbortSignal.any([
                   signal,
                   reconcileAbort.signal,
                 ]);
-                void this.#reconcileAfterFastReady(
+                const reconcileTask = this.#reconcileAfterFastReady(
                   currentRecord,
                   reconcileAbort,
                   reconcileSignal,
                   startedAt,
-                );
+                ).finally(() => {
+                  if (this.#activeReconcile === reconcileTask) {
+                    this.#activeReconcile = undefined;
+                  }
+                });
+                this.#activeReconcile = reconcileTask;
                 return;
               }
             }
+          }
+          // Fast-ready did not return, so foreground resume will run next;
+          // replace the start-failed page with Starting before #ensureSource / #runResume.
+          if (retryingFromFailed) {
+            windows?.showStarting();
           }
         }
       }
@@ -4804,9 +5374,12 @@ export class LocalServerModule implements Module {
     graceMs: number,
     throttled: boolean,
   ): Promise<void> {
-    // A background reconcile may restart the services itself; resuming now
-    // would abort it mid-restart.
+    // A V2 release transition or background reconcile owns service lifecycle;
+    // resuming now would race pre-backup stop, write-fence, health probe, or
+    // rollback and could revive the previous release mid-switch.
     if (
+      this.#beforeResumeBlocked ||
+      this.#recoverySuspendCount > 0 ||
       this.#recovering ||
       this.#resuming ||
       this.#reconcileAbort ||
@@ -4820,25 +5393,70 @@ export class LocalServerModule implements Module {
     )
       return;
     this.#recovering = true;
-    try {
-      let record = await this.#windowRecord();
-      if (!record || (await this.#stillAnswers(record.origin))) return;
-      const checks = graceMs > 0 ? UNREACHABLE_PROBES - 1 : 0;
-      for (let check = 0; check < checks; check++) {
-        await delay(graceMs / checks, undefined, {
-          signal: this.#abort.signal,
-        });
-        if (this.#resuming || this.#reconcileAbort) return;
-        record = await this.#windowRecord();
-        if (!record || (await this.#stillAnswers(record.origin))) return;
+    const graceAbort = new AbortController();
+    this.#recoveryGraceAbort = graceAbort;
+    const graceSignal = AbortSignal.any([
+      this.#abort.signal,
+      graceAbort.signal,
+    ]);
+    const run = (async () => {
+      try {
+        let record = await this.#windowRecord();
+        if (
+          this.#recoverySuspendCount > 0 ||
+          graceSignal.aborted ||
+          !record ||
+          (await this.#stillAnswers(record.origin, graceSignal))
+        )
+          return;
+        const checks = graceMs > 0 ? UNREACHABLE_PROBES - 1 : 0;
+        for (let check = 0; check < checks; check++) {
+          await delay(graceMs / checks, undefined, {
+            signal: graceSignal,
+          });
+          if (
+            this.#recoverySuspendCount > 0 ||
+            this.#resuming ||
+            this.#reconcileAbort ||
+            this.#phase !== "ready"
+          )
+            return;
+          record = await this.#windowRecord();
+          if (
+            this.#recoverySuspendCount > 0 ||
+            graceSignal.aborted ||
+            !record ||
+            (await this.#stillAnswers(record.origin, graceSignal))
+          )
+            return;
+        }
+        if (
+          this.#recoverySuspendCount > 0 ||
+          graceSignal.aborted ||
+          this.#resuming ||
+          this.#reconcileAbort ||
+          this.#phase !== "ready"
+        )
+          return;
+        this.#recoveredAt = Date.now();
+        this.#ctx?.log.warn("local_server.unreachable_resume", { trigger });
+        await this.#resume(record, this.#abort.signal);
+      } catch {
+        // Aborted by stop or recovery suspension.
+      } finally {
+        if (this.#recoveryGraceAbort === graceAbort) {
+          this.#recoveryGraceAbort = undefined;
+        }
+        this.#recovering = false;
       }
-      this.#recoveredAt = Date.now();
-      this.#ctx?.log.warn("local_server.unreachable_resume", { trigger });
-      await this.#resume(record, this.#abort.signal);
-    } catch {
-      // Aborted by stop.
+    })();
+    this.#recoveryPromise = run;
+    try {
+      await run;
     } finally {
-      this.#recovering = false;
+      if (this.#recoveryPromise === run) {
+        this.#recoveryPromise = undefined;
+      }
     }
   }
 
@@ -4849,11 +5467,12 @@ export class LocalServerModule implements Module {
 
   // Whether a ready server still answers, given more time than a launch's
   // fast check.
-  #stillAnswers(origin: string): Promise<boolean> {
+  #stillAnswers(origin: string, signal?: AbortSignal): Promise<boolean> {
     return answers(
       this.#options.fetch ?? fetch,
       origin,
       UNREACHABLE_PROBE_TIMEOUT_MS,
+      signal ? { signal } : {},
     );
   }
 
@@ -4912,12 +5531,13 @@ export class LocalServerModule implements Module {
       ms: Date.now() - nodeStartedAt,
     });
     const env = {
-      ...this.#daemonEnv(),
+      ...(await this.#daemonEnv()),
       ...(await proxyEnv),
       LINGER_HOME: record.home,
     };
     onStage?.("installer_resume");
     const resumeStartedAt = Date.now();
+    signal.throwIfAborted();
     const outcome = await new Promise<ResumeOutcome>((resolve, reject) => {
       const child = spawn(
         node,
@@ -4939,26 +5559,81 @@ export class LocalServerModule implements Module {
           // opens a console window for it.
           windowsHide: true,
           env,
-          signal,
         },
       );
       let output = "";
       let settled = false;
       let exited = false;
       let exitedCode: number | null = null;
+      let abortReason: unknown;
+      let spawnError: unknown;
       let drainTimer: NodeJS.Timeout | undefined;
-      const finish = (code: number | null, destroyStdout = false) => {
-        if (settled) return;
-        settled = true;
+      let escalationTimer: NodeJS.Timeout | undefined;
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
         if (drainTimer) {
           clearTimeout(drainTimer);
           drainTimer = undefined;
         }
+        if (escalationTimer) {
+          clearTimeout(escalationTimer);
+          escalationTimer = undefined;
+        }
+      };
+      const finish = (code: number | null, destroyStdout = false) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (destroyStdout) child.stdout.destroy();
+        if (abortReason !== undefined) {
+          reject(abortReason);
+          return;
+        }
+        if (spawnError !== undefined) {
+          reject(spawnError);
+          return;
+        }
         const parsed = parseResumeOutcome(output);
         if (parsed) resolve(parsed);
         else reject(new Error(`The installer exited with code ${code}`));
       };
+      // Handle abort manually instead of passing a signal option to Node's
+      // child process spawner, which rejects immediately before the child
+      // finishes its SIGTERM cleanup and releases the instance lock.
+      const onAbort = () => {
+        if (settled) return;
+        abortReason ??=
+          signal.reason ?? new DOMException("Aborted", "AbortError");
+        try {
+          if (process.platform === "win32") child.kill();
+          else child.kill("SIGTERM");
+        } catch {
+          // Already exited.
+        }
+        escalationTimer ??= setTimeout(() => {
+          if (settled) return;
+          try {
+            if (process.platform === "win32" && child.pid) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                stdio: "ignore",
+                windowsHide: true,
+              }).once("error", () => {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // Already exited.
+                }
+              });
+            } else {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            // Already exited.
+          }
+        }, 2_000);
+        escalationTimer.unref?.();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", (chunk: Buffer) => {
         output += chunk.toString("utf8");
         if (exited && !settled && parseResumeOutcome(output, true))
@@ -4966,13 +5641,14 @@ export class LocalServerModule implements Module {
       });
       child.once("error", (error) => {
         if (settled) return;
-        settled = true;
-        if (drainTimer) {
-          clearTimeout(drainTimer);
-          drainTimer = undefined;
+        if (child.pid === undefined) {
+          settled = true;
+          cleanup();
+          child.stdout.destroy();
+          reject(error);
+          return;
         }
-        child.stdout.destroy();
-        reject(error);
+        spawnError ??= error;
       });
       child.once("close", (code) => finish(code));
       // Detached native services spawned during --resume can inherit the
@@ -4984,6 +5660,10 @@ export class LocalServerModule implements Module {
         if (settled) return;
         exited = true;
         exitedCode = code;
+        if (abortReason !== undefined) {
+          finish(code, true);
+          return;
+        }
         if (parseResumeOutcome(output, true)) {
           finish(code, true);
           return;
@@ -5638,6 +6318,8 @@ interface Job {
   readonly errorCode?: string;
   readonly errorCauseCode?: string;
   readonly errorReasons?: readonly string[];
+  // How much GPU memory was free and needed when that stopped the local model.
+  readonly errorGpuMemory?: GpuMemoryShortfall;
   // The deployment the installer asks to approve before a local model.
   readonly localModelsPlan?: { readonly planId: string };
   readonly stages: readonly {
@@ -5676,14 +6358,18 @@ async function answers(
   fetcher: typeof fetch,
   origin: string,
   timeoutMs = 1_000,
-  options: { ready?: boolean } = {},
+  options: { ready?: boolean; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  const probeSignal = (ms: number): AbortSignal =>
+    options.signal
+      ? AbortSignal.any([AbortSignal.timeout(ms), options.signal])
+      : AbortSignal.timeout(ms);
   if (options.ready === false) {
     try {
       const response = await fetcher(origin, {
         method: "HEAD",
         redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: probeSignal(timeoutMs),
       });
       await response.body?.cancel().catch(() => {});
       return true;
@@ -5696,7 +6382,7 @@ async function answers(
     const response = await fetcher(new URL("/readyz", origin).toString(), {
       method: "HEAD",
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: probeSignal(timeoutMs),
     });
     await response.body?.cancel().catch(() => {});
     if (response.ok) return true;
@@ -5709,7 +6395,7 @@ async function answers(
     const fallback = await fetcher(origin, {
       method: "HEAD",
       redirect: "manual",
-      signal: AbortSignal.timeout(remainingMs),
+      signal: probeSignal(remainingMs),
     });
     await fallback.body?.cancel().catch(() => {});
     return fallback.status < 500;
@@ -5793,31 +6479,91 @@ const REPLAN_ONLY_CAUSES = new Set([
 ]);
 // Upstream apply failures where re-applying the same approved plan resumes
 // interrupted downloads or component setup without replanning over the network.
+// Low free GPU memory is not one: the GPU is still busy a moment later, and a
+// new plan can pick a model that fits what is free now.
 const RETRY_APPLY_CAUSES = new Set([
   "STACK_COMPONENT_FAILED",
   "STACK_APPLY_INTERRUPTED",
 ]);
 // Upstream cause codes saying the graphics card lacks the memory the local
-// model needs; only these blame GPU memory.
-const GPU_MEMORY_CAUSES = new Set(["INSUFFICIENT_VRAM", "VRAM_INSUFFICIENT"]);
-const GPU_MEMORY_GUIDANCE =
-  "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.";
+// model needs. A library refusal on a GPU pool (for example LOAD_NO_ROOM)
+// says so through the job's errorGpuMemory instead; only these blame GPU
+// memory.
+const GPU_MEMORY_CAUSES = new Set([
+  "INSUFFICIENT_VRAM",
+  "VRAM_INSUFFICIENT",
+  "STACK_VRAM_INSUFFICIENT",
+]);
+function gpuMemoryFailure(
+  job: Pick<Job, "errorCauseCode" | "errorGpuMemory">,
+): boolean {
+  return (
+    (!!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode)) ||
+    !!gpuMemoryShortfall(
+      job.errorGpuMemory?.freeBytes,
+      job.errorGpuMemory?.requiredBytes,
+    )
+  );
+}
+// The installer's job JSON is checked again before its counts are shown.
+function gpuMemoryGuidance(shortfall: GpuMemoryShortfall | undefined): string {
+  const counts = gpuMemoryShortfall(
+    shortfall?.freeBytes,
+    shortfall?.requiredBytes,
+  );
+  return `The graphics card doesn't have enough free memory for this local model${counts ? ` (${formatGpuMemoryShortfall(counts)})` : ""}. Close programs that use the GPU and try again, or choose another AI runtime.`;
+}
+
+// A failed installer job as an error; low free GPU memory carries a code so
+// the setup page says it in the person's language.
+function installJobError(
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
+): Error {
+  const error = new Error(formatInstallJobFailure(job));
+  const gpuMemory =
+    (job.errorCode === "LOCAL_MODELS_UNAVAILABLE" ||
+      job.errorCode === "LOCAL_MODELS_RECOVERY_REQUIRED") &&
+    gpuMemoryFailure(job);
+  const counts = gpuMemoryShortfall(
+    job.errorGpuMemory?.freeBytes,
+    job.errorGpuMemory?.requiredBytes,
+  );
+  return gpuMemory
+    ? Object.assign(error, {
+        code: "local_model_gpu_memory" satisfies LocalServerFailure,
+        ...(counts ? { gpuMemory: counts } : {}),
+      })
+    : error;
+}
 
 // Formats a failed installer job into user-facing guidance based on its
 // structured error code, cause code, and reason codes so Hub/disk/GPU
 // failures, interrupted downloads, and repairable setup/verification errors
 // report accurate guidance without blaming memory or hardware incompatibility.
 export function formatInstallJobFailure(
-  job: Pick<Job, "errorCode" | "errorCauseCode" | "errorReasons" | "message">,
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
 ): string {
   const detail = job.message
     ? normalizeFailurePunctuation(job.message)
     : undefined;
   const suffix = detail ? ` (${detail})` : "";
-  const gpuMemory =
-    !!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode);
+  const gpuMemory = gpuMemoryFailure(job);
   if (job.errorCode === "LOCAL_MODELS_UNAVAILABLE") {
-    if (gpuMemory) return `${GPU_MEMORY_GUIDANCE}${suffix}`;
+    if (gpuMemory) return `${gpuMemoryGuidance(job.errorGpuMemory)}${suffix}`;
     switch (job.errorCauseCode) {
       case "HUB_UNREACHABLE":
         return `Couldn't reach the model download service to prepare the local model. Check your internet connection or proxy settings and try again, or choose another AI runtime.${suffix}`;
@@ -5851,7 +6597,7 @@ export function formatInstallJobFailure(
         ? ` Details: ${cause}`
         : "";
     const guidance = gpuMemory
-      ? GPU_MEMORY_GUIDANCE
+      ? gpuMemoryGuidance(job.errorGpuMemory)
       : "Try again, or choose another AI runtime.";
     return `${notReady ?? "The local model service didn't start or couldn't be verified."} ${guidance}${details}`;
   }
@@ -5906,6 +6652,7 @@ const FAILURES: ReadonlySet<string> = new Set<LocalServerFailure>([
   "runtime_lookup_timed_out",
   "runtime_lookup_unreachable",
   "installer_unreachable",
+  "local_model_gpu_memory",
 ]);
 const localServerFailure = (code: unknown): LocalServerFailure | undefined =>
   typeof code === "string" && FAILURES.has(code)
@@ -6080,6 +6827,9 @@ export class InstallerApi {
     let approved: string | undefined;
     let retriedApply = false;
     let replanned = false;
+    // The failure a replan was asked for; it stays the reason when the replan
+    // only offers the plan that just failed.
+    let replanCause: Job | undefined;
     let originLookupStarted = false;
     let notifiedOrigin = false;
     const notifyOrigin = (origin: string): void => {
@@ -6178,6 +6928,7 @@ export class InstallerApi {
         planId !== approved
       ) {
         approved = planId;
+        replanCause = undefined;
         onStep("services", 0, "Deploying the local model");
         job = await this.#json<Job>(
           `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6204,6 +6955,7 @@ export class InstallerApi {
         }
         if (!replanned && !(retriedApply && retryableApply)) {
           replanned = true;
+          replanCause = job;
           onStep("services", 0, "Deploying the local model");
           job = await this.#json<Job>(
             `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6213,7 +6965,13 @@ export class InstallerApi {
         }
       }
       if (!["queued", "running"].includes(job.state))
-        throw new Error(formatInstallJobFailure(job));
+        throw installJobError(
+          replanCause &&
+            job.errorCode === "LOCAL_MODELS_APPROVAL_REQUIRED" &&
+            planId === approved
+            ? replanCause
+            : job,
+        );
       await delay(pollDelayMs(pollStartedAt, this.#pollMs), undefined, {
         signal,
       });
@@ -6479,6 +7237,18 @@ const startRefusal = (output: string): WindowsPrivateRefusal | undefined => {
 // localmodels names the address and HTTP status there.
 const byokFailure = (out: Record<string, unknown>, fallback: string): string =>
   typeof out.message === "string" && out.message ? out.message : fallback;
+
+function byokProxyTargetUrl(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const parsed = new URL(baseUrl.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const setupRuntime = (choice: string | undefined): LocalRuntime | undefined =>
   choice === "local-models"
@@ -6939,13 +7709,10 @@ export async function freeDiskBytes(
   }
 }
 
-// Why Linger cannot install into `directory`, or undefined when it can: the
-// folder (or the one it will be made in) must take files and its disk must
-// have `neededBytes` free.
-export const checkLocation = async (
+// Why Linger cannot write to `directory`, or undefined when it can.
+async function checkLocationWritable(
   directory: string,
-  neededBytes: number,
-): Promise<string | undefined> => {
+): Promise<string | undefined> {
   if (!path.isAbsolute(directory)) return "Choose a folder on this computer.";
   const existing = await nearestExistingDirectory(directory);
   if (!existing) return "This folder can't be found.";
@@ -6957,11 +7724,34 @@ export const checkLocation = async (
   } finally {
     await rm(probe, { force: true });
   }
+  return undefined;
+}
+
+// Why `directory`'s disk lacks `neededBytes` free, or undefined when it fits.
+async function checkLocationSpace(
+  directory: string,
+  neededBytes: number,
+): Promise<string | undefined> {
+  if (!path.isAbsolute(directory)) return "Choose a folder on this computer.";
+  const existing = await nearestExistingDirectory(directory);
+  if (!existing) return "This folder can't be found.";
   const disk = await statfs(existing);
   const free = Number(disk.bavail) * Number(disk.bsize);
   if (free < neededBytes)
     return `Needs ${Math.ceil(neededBytes / GiB)} GB free; this disk has ${Math.floor(free / GiB)} GB.`;
   return undefined;
+}
+
+// Why Linger cannot install into `directory`, or undefined when it can: the
+// folder (or the one it will be made in) must take files and its disk must
+// have `neededBytes` free.
+export const checkLocation = async (
+  directory: string,
+  neededBytes: number,
+): Promise<string | undefined> => {
+  const writableError = await checkLocationWritable(directory);
+  if (writableError) return writableError;
+  return checkLocationSpace(directory, neededBytes);
 };
 
 const isDirectory = async (file: string): Promise<boolean> => {

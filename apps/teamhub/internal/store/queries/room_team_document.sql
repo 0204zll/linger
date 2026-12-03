@@ -27,6 +27,7 @@ WHERE id=sqlc.arg(room_id)::text
 
 -- name: MarkMessageTeamProtocol :exec
 UPDATE messages
-SET team_protocol=sqlc.arg(collaborate_pattern)::text
+SET team_protocol=sqlc.arg(collaborate_pattern)::text,
+    team_protocol_snapshot=sqlc.arg(protocol_snapshot)::jsonb
 WHERE id=sqlc.arg(message_id)::text
   AND tenant_id=sqlc.arg(tenant_id)::text;

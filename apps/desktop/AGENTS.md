@@ -100,12 +100,16 @@ Gateway and runs Agents. The daemon exits with the app.
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
-  path. On Windows, install preflight checks both the install home and the
+  path. Install preflight rejects a previously refused location, checks
+  location writability, and on Windows checks both the install home and the
   Computer daemon directory (`<userData>/computer`) non-destructively via
-  `windowsPrivateLocation` before fetching Node or unpacking, so private-path
-  validation failures (such as symlink/junction ancestors or foreign target
-  ownership) fail immediately with the offending ancestor path or SID instead
-  of after enrollment. It reuses the pinned Node.js binary shipped with Computer
+  `windowsPrivateLocation` before migrating settings, pruning unused source
+  folders, fetching Node or unpacking, so private-path validation failures
+  (such as symlink/junction ancestors or foreign target ownership) fail
+  immediately with the offending ancestor path or SID instead of after
+  enrollment. A rejected selection blocks install until the user chooses a
+  valid folder or resets to the default. Setup reuses the pinned Node.js
+  binary shipped with Computer
   tools (`resources/runtime/bin/node(.exe)` via `bundledNodePath`, copied and
   SHA-256 verified into `<home>/desktop/node/v<version>/`, falling back to
   legacy bundled manifests or downloading in the download region's order,
@@ -427,8 +431,16 @@ Gateway and runs Agents. The daemon exits with the app.
   for the Soniox websocket URL (`system`, at most 1.5 s, taking the first
   choice of a fixed or PAC setting). It passes the resolved HTTP proxy as
   `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`/`no_proxy` as
-  `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub and
-  node-services only. `DIRECT`, SOCKS, a failure or a timeout pass none. It logs
+  `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub, node-services,
+  and daemon `model-source` commands (including `#byokCommand`, which resolves
+  against the BYOK endpoint URL so local/bypassed hosts stay direct).
+  `ComputerDaemonModule` resolves the same OS proxy via `processProxyEnv` on
+  launch (after reading the computer credential, when the daemon environment
+  has no explicit `HTTPS_PROXY`), setting `HTTP_PROXY`, `HTTPS_PROXY`, and
+  `NO_PROXY` merged with loopback plus any non-loopback `gatewayUrl`/`serverUrl`
+  host that the OS proxy resolves to `DIRECT`, logging
+  `computer_daemon.system_proxy` (`source`, `ms`) without the address. `DIRECT`,
+  SOCKS, a failure or a timeout pass none. It logs
   `local_server.system_proxy` (`source`, `ms`), never the address. A
   system proxy changed while the app runs applies at the next launch. A
   launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a
@@ -496,7 +508,13 @@ Gateway and runs Agents. The daemon exits with the app.
   getting deleted by background pruning (failures warn as
   `update.prepare_failed` without blocking the app update). A prune never removes a folder a running process
   still starts from (`foldersInUse`; when processes cannot be listed, it
-  removes nothing) and logs `local_server.source_in_use` instead. An app older than the recorded version
+  removes nothing) and logs `local_server.source_in_use` instead. To keep a retired source folder
+  during cleanup, create an empty `.linger-keep` in `<home>/desktop/source/<archive-hash-prefix>/`
+  before upgrading. Cleanup skips the marked folder and logs `local_server.source_retained`.
+  Removing the marker makes the folder eligible for the next cleanup. Staging the same archive
+  again can still rebuild a damaged folder or replace its runtime. Keep a separate copy of edits
+  you need to preserve through a repair.
+  An app older than the recorded version
   (a downgrade) leaves the services on their newer source and logs
   `local_server.source_newer_than_app`. When local models fail to come back on a
   resume, the installer still brings up the services and reports
@@ -526,8 +544,14 @@ Gateway and runs Agents. The daemon exits with the app.
   `LOCAL_MODELS_RECOVERY_REQUIRED` failure says the local model service didn't
   start or couldn't be verified and ends with
   `Details (<errorCauseCode>): <job message>`, which carries the localmodels
-  tool's own reason; only `INSUFFICIENT_VRAM` (or `VRAM_INSUFFICIENT`) blames
-  GPU memory. While installing or resuming, `LocalServer`
+  tool's own reason; only `INSUFFICIENT_VRAM`, `VRAM_INSUFFICIENT`,
+  `STACK_VRAM_INSUFFICIENT`, or a job with `errorGpuMemory` (a `library`
+  refusal such as `LOAD_NO_ROOM` on a `gpu:<index>` pool) blames GPU memory.
+  That failure is not retried on the same plan, since the GPU is still busy a moment later; the install replans once
+  (a replan that only offers the plan that just failed keeps that failure as
+  the reason), and if it still fails the error carries `local_model_gpu_memory` so the
+  setup page says it in the person's language, with the free and needed GPU
+  memory in GiB when the installer job has `errorGpuMemory`. While installing or resuming, `LocalServer`
   emits `local-server.busy` so `PowerGuard` keeps the system from suspending
   mid-download without toggling the saved `preventSleep` preference. An install that stopped
   before the computer enrolled is not resumed: setup shows again and Install
@@ -591,17 +615,16 @@ Gateway and runs Agents. The daemon exits with the app.
   skeleton, TeamHub binaries, and offline native runtime) into the default home
   (`#startPrestage`, skipped for remote URLs, developer checkouts, unsupported
   macOS, or custom locations; on Windows it checks `windowsPrivateLocation`
-  first and never mutates setup UI progress or phase). The model gateway
-  (Bifrost) is never pre-fetched: inspection, BYOK model listing and endpoint
-  tests download nothing, and an install fetches the gateway only when its
-  source uses it (BYOK). Closing the setup window (`cancelPrestage()`) or
-  switching the install location (`chooseLocation()`) cancels the idle
-  pre-stage, while `runChild` awaits child exit on abort and
-  `#prestageSettling` drains prior cleanup so `.partial` cleanup and TeamHub
-  unquarantine abort cleanup never race a subsequent install. Starting Install
-  joins or reuses an in-flight or completed same-home pre-stage, so
-  `hosts.file_lock` is free and `source apply`/`stack apply` can resume partial
-  downloads with live progress instead of blocking on the lock. A byte
+  first and never mutates setup UI progress or phase). BYOK and local models
+  connect directly to Linger's bundled Pi with no separate Bifrost gateway:
+  inspection, BYOK model listing and endpoint tests download nothing. Closing
+  the setup window (`cancelPrestage()`) or switching the install location
+  (`chooseLocation()`) cancels the idle pre-stage, while `runChild` awaits child
+  exit on abort and `#prestageSettling` drains prior cleanup so `.partial`
+  cleanup and TeamHub unquarantine abort cleanup never race a subsequent
+  install. Starting Install joins or reuses an in-flight or completed same-home
+  pre-stage, so `hosts.file_lock` is free and `library download` can resume
+  partial downloads with live progress instead of blocking on the lock. A byte
   counter's `subject` (installer `ProgressCounter.subject`, `source` for the
   desktop's own source download) carries into `transfer.subject`/`name`, and
   the page's line words only fetched bytes as downloads (`bundled` keeps the
@@ -660,7 +683,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed
   step, the start failure page and the tray; the Web client's Settings runs
   the same save through the preload's `diagnostics.save`. The zip holds the
-  Desktop logs and `config.json`, the installer job JSON and logs, the
+  Desktop logs and `config.json`, the installer job JSON and logs (including
+  the last two `installer --resume` runs' `resume.log`), the
   instance JSON and service logs under each install home. Credential files (`gateway.json`, `caller.key`,
   `control.key`, `credential.json`, `launch.html`, `*.env`, `*.input.json`,
   keys, cookies, databases) never go in, every saved voice key is replaced
@@ -692,10 +716,16 @@ Gateway and runs Agents. The daemon exits with the app.
   Windows uses `titleBarOverlay`, Linux draws its own controls. The title bar
   shows only the name Linger: no navigation buttons and no server address.
   Closing hides
-  the window to the tray. Closing the setup window does not quit either: an
-  installation keeps running, and opening Linger again (a second launch, the
-  Dock, the tray) shows setup until the computer is enrolled
-  (`app-window.ts`), the main window after. The main window's server form
+  the window to the tray when a tray host can reopen it; on Linux,
+  `TrayModule.checkAvailable()` probes `org.freedesktop.DBus.NameHasOwner` and
+  `IsStatusNotifierHostRegistered` live on close (`src/main/linux-tray-probe.ts`),
+  and closes trigger an orderly quit instead of hiding when no StatusNotifierHost
+  is registered. Closing the setup window quits the app while un-enrolled and
+  idle/failed, and stays alive when an installation (`preparing`/`installing`/`ready`),
+  subscription runtime install/sign-in, Windows NVIDIA driver install, or visible
+  main window is active; opening Linger again (a second launch, the Dock, the
+  tray) shows setup until the computer is enrolled (`app-window.ts`), the main
+  window after. The main window's server form
   without a server says Back to Setup instead of Cancel.
   Main window loading policy (`windowLoadDecision` in `src/main/navigation.ts`):
   all server loads (`boot`, `local_ready`, `resume_ready`, `resume_revived`,
@@ -749,20 +779,49 @@ Gateway and runs Agents. The daemon exits with the app.
   or Recording window into it, so the call and its state stay in the main
   page. The window is always on top (on every macOS Space), has no
   parent so it stays up when the main window is minimized or closed to the
-  tray, and closes with the page (reload, crash, main window closed). On a
-  direct user/WM close (never main-process teardown), it closes any lingering
-  popup WebContents and notifies the opener over `voice-window.closed` with the
-  window's frame name so Voice Mode exits even when Linux skips DOM `pagehide`.
+  tray, and closes with the page (reload, crash, main window closed). On Linux,
+  a direct user/WM `close` (never main-process teardown) cancels Electron's
+  default `beforeunload`/graceful-close wait on the `about:blank` popup and
+  calls `child.destroy()`, which emits `closed` and destroys the guest
+  `WebContents` so X11 never leaves a lingering CDP target or traps Voice Mode
+  open; macOS and Windows keep normal `close` / `pagehide` dispatch for older
+  Web releases, and `closed` notifies the opener over `voice-window.closed`
+  with the window's frame name on all platforms.
   While it is open the page is not background-throttled. Only a window the main
   page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
-  bottom right of the main window's screen and resizes down to 240x96. Its
-  title is the one the page gives it in the interface language (in English,
-  "Meeting"); a blank title keeps "Linger". It is moved by its native title bar,
-  cannot be minimized, and its close button ends the call or the recording;
-  it has no way back into the page or to the main window, and the app has no
-  in-page voice windows. `lingerDesktop.voiceWindow.floats` tells the SPA the
-  app supports this; an app without `voiceWindow` keeps the in-page windows.
+  bottom right of the main window's screen. Recording (`linger-voice-window-<n>`)
+  keeps its native title bar and resizes down to 240x96. On macOS (`darwin`)
+  and Windows (`win32`), Voice Mode (`linger-voice-window-island-inset-<n>`,
+  negotiated via `lingerDesktop.voiceWindow.framelessIsland` and
+  `framelessIslandInset`, while legacy `linger-voice-window-island-<n>` pages
+  keep `inset: 0` at `360x48` for mixed-version compatibility) opens as a
+  frameless transparent capsule (`392x80`, wrapping the `360x48` pill in a
+  16 px transparent outer shadow buffer so CSS draws the floating drop shadow
+  while `hasShadow: false`, `roundedCorners: false`, and on Windows
+  `thickFrame: false` prevent macOS's 1 px dark NSWindow border line and
+  Windows DWM rectangular frame/shadow/focus-loss corner artifacts outside the
+  CSS pill, and initial placement subtracts the inset so the visible pill keeps
+  the same 24 px screen margin), with explicit initial bounds clamped to the
+  display work area so Chromium's `window.open` popup minimum height does not
+  clamp it and `resizable: false` throughout to avoid Electron's unsupported
+  resizable-transparent window combination, matching the in-page pill and moved
+  via `-webkit-app-region: drag`; expanding or collapsing the conversation
+  drawer resizes it programmatically through `lingerDesktop.voiceWindow.setBounds`
+  (`IPC.voiceWindowSetBounds`, clamping both `setMinimumSize` and `setBounds`
+  to the display work area, returning `{ applied, bounds }` measured from the
+  native window so the SPA never assumes an unapplied resize, returning to
+  `360x48` plus any active banner/footer and shadow buffer when collapsed and at
+  least `360x200` plus shadow buffer when expanded). Linux stays on the
+  framed window path because transparent windows depend on an active
+  compositor. Its title is the one
+  the page gives it in the interface language (in English, "Meeting"); a blank
+  title keeps "Linger". It cannot be minimized, and closing it ends the call or
+  the recording. `lingerDesktop.voiceWindow.floats` tells the SPA the app
+  supports floating voice windows (an app without `voiceWindow` keeps in-page
+  windows), and `lingerDesktop.voiceWindow.showMainWindow` (main-frame
+  same-origin IPC) restores and focuses the main window when a floating voice
+  window navigates it (for example to Settings › Voice).
   Stacking (`voiceWindowLevel`, `voiceWindowOptions`): macOS floats it at
   `floating` on every Space and over full-screen apps; Windows and Linux use
   `pop-up-menu`, because Electron moves a Windows window at the levels up to
@@ -817,7 +876,29 @@ Gateway and runs Agents. The daemon exits with the app.
   `localServer.owned()` reports whether the window points at this app's own
   local installation regardless of startup/resume readiness, so the SPA can hide
   CLI daemon download entry points even during hot start or install-time
-  preload.
+  preload; and optional `piRuntime.prewarm(reason)` (main-frame, same-origin
+  guarded `pi-runtime.prewarm`) lets Settings › Models trigger intent-based Pi
+  prewarming on the local Desktop computer.
+- `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
+  bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
+  `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
+  environment (`ELECTRON_RUN_AS_NODE`, `NODE_PATH`, and `NODE_OPTIONS`
+  stripped) at most once per app session to warm OS/AV scanning and Node.js
+  compile cache. It never runs on app startup, initial setup load, auto-advice,
+  arrow-key traversal across setup cards, or any Codex, Claude Code,
+  Antigravity, Subscription, remote-computer, or Voice path; it triggers only
+  on explicit user intent for Local Model, BYOK, or Pi in the Setup wizard
+  (`local.pi.prewarm` on explicit card click/commit, continuing into Local/BYOK
+  settings, opening the sign-in BYOK form, or deterministic Pi-only setup
+  commands) or Settings › Models on this local Desktop computer (when already
+  on `local`/`byok`, when explicitly opening the `BYOK` tab, or when initiating
+  a local model `Download`, `Load`, or `Use for Agents` action — never when a
+  Subscription computer opens Settings › Models or visits `Voice`). A bounded
+  45 s timeout and a `BundledPiPrewarm` shutdown module in `ModuleHost.stop()`
+  tear down any in-flight process tree (`taskkill /T /F` with direct
+  `child.kill()` fallback on spawn error, non-zero exit, or `stopWaitMs`
+  timeout on Windows; `SIGTERM` -> `SIGKILL` on POSIX, bounded to 2.5 s) so
+  quit, restart, and updates never leak handles.
 - `src/shared/api.ts`, `src/shared/shell.ts`: preload contract types and IPC
   channel names.
 - `src/main/computer-daemon.ts`: ComputerDaemon. While the computer is
@@ -942,34 +1023,46 @@ Gateway and runs Agents. The daemon exits with the app.
   then `library cancel` for each `loading` model, `library status` every
   500 ms for up to 10 s until none is loading, and `library unload` for each
   model the last read shows `loaded`; a model still loading then is a stop
-  failure), to end its foundations
-  controller under `runtime/model-services` (`foundations stop`), and to stop
-  the stack's processes and the gateway the tool started, the library's
-  Bifrost included (`stack down`); it downloads nothing, and Linger does not
-  end the tool's processes itself. Every stop command runs even when an
+  failure), to retire any legacy foundations controller under
+  `runtime/model-services` via its authenticated loopback `/v1/controller/stop`
+  endpoint (`model-gateway.ts`), to run `stack down` best-effort when legacy
+  `stacks/*.run.json` or `runs/*.run.json` records remain, and to remove legacy
+  model gateway
+  descriptor/state files (without scanning or signalling orphaned pre-direct-Pi
+  Bifrost processes); it downloads nothing, and Linger does not signal external
+  tool PIDs itself. Every stop
+  command runs even when an
   earlier command fails. A present tool kit that fails verification makes
   the stop fail, so the uninstaller retains the application for repair and
   retry.
   On Windows the tool cannot prove and end a controller from a kit that has
   no stop command.
-  A quit the person chose (the tray, the app menu, the Dock) does the same
-  for the local models, except the controller, which serves the services
-  that keep running: `LocalServer` starts `installer.js --home <default
-home> --stop-local-models` under `ELECTRON_RUN_AS_NODE`, detached, with
-  its output in `<home>/installer/local-models-stop.log`, and does not wait
-  for it. If the installed kit fails verification, the helper exits with a
-  failure and logs the repair guidance; the app still quits, and no unverified
-  tool runs. It runs only when `desktop/local-server.json` names an
-  installation. The Computer exits with the app, so nothing uses the models
-  until the next launch, whose resume applies the approved plan again even
-  though the services still run, unless the person switched the Computer's
-  model source to a subscription; a BYOK source gets its gateway mounted
-  again instead. A
-  quit for an update or a relaunch, and the `--quit` of setup or the
-  uninstaller, leave local models running: manual setup and the uninstaller
-  stop services and local models themselves right after `--quit`, whereas
-  `/update` leaves them warm for in-place resume unless the wait-expiry
-  fallback or Retry forces `--stop`.
+  An explicit Quit (the tray, the app menu, the Dock, or closing without a
+  tray) hides the window and closes any floating voice window right away
+  (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
+  stops all modules in `ModuleHost.stop("quit")` (stopping `ComputerDaemon`
+  and `WindowManager` first), and then runs `LocalServer.stopLocalServicesOnQuit()`
+  outside `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
+  `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
+  escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
+  under `ELECTRON_RUN_AS_NODE` with output in `<home>/installer/quit-stop.log`.
+  That stops every local background service (`teamhub`, `livekit`,
+  `node-services`, `web`, `postgres`), unloads local models, and performs
+  best-effort retirement of any legacy foundations controller. Desktop waits up
+  to `QUIT_STOP_WAIT_MS` (20 s) so
+  processes and ports release cleanly before `app.exit(0)`, detaching only if
+  teardown exceeds that budget. If the installed kit fails verification, the
+  helper exits with a failure and logs the repair guidance; the app still
+  quits, and no unverified tool runs. It runs only when
+  `desktop/local-server.json` names an installation or an install is active.
+  On the next launch, cold `--resume` waits boundedly on `INSTANCE_BUSY` if a
+  detached `--stop` is still finishing and brings services and models back up.
+  Closing the main window still hides to the tray for warm reopen without
+  stopping services. A quit for an update or a relaunch, and the `--quit` of
+  setup or the uninstaller, pass `reason = "update"` and skip this: manual
+  setup and the uninstaller stop services and local models themselves right
+  after `--quit`, whereas `/update` leaves them warm for in-place resume unless
+  the wait-expiry fallback or Retry forces `--stop`.
 - `src/main/legacy-migration.ts`: on start, stops a bridge an older version
   left running and moves its credential and the Desktop 0.16 daemon identity
   into the daemon layout, so the computer keeps its id.
@@ -1079,7 +1172,8 @@ building a package.
   one (`resources/computer/` when packaged, `dist/computer/` from source).
 - `LINGER_BRIDGE_STATE_DIR`: where an older version's bridge kept its state,
   for the one-time migration.
-- `LINGER_CODEX_PATH`, `LINGER_CLAUDE_PATH`, `LINGER_PI_PATH`: absolute
+- `LINGER_CODEX_PATH`, `LINGER_CLAUDE_PATH`, `LINGER_PI_PATH`, and
+  `LINGER_ANTIGRAVITY_PATH`: absolute
   runtime paths for the daemon config. Other `LINGER_*` and `ELECTRON_*`
   variables do not reach the daemon. The config's
   `runtimeEnvironment` (the local server's runtime: these paths plus
@@ -1118,3 +1212,81 @@ building a package.
   source and packaged builds.
 - Without a display, run with `--ozone-platform=headless --disable-gpu`. The
   tray and native menus are skipped in that mode; use Xvfb to check them.
+
+## V2 Modular Incremental Updates
+
+- Desktop supports V2 2+1 split-bundle updates (`web` + `backend` + shared
+  `node-native-deps`) alongside full Shell updates, managed by
+  `BundleStoreModule` (`bundle-store.ts`), `BundleUpdaterModule`
+  (`bundle-updater.ts`), `ReleaseOrchestratorModule` (`release-orchestrator.ts`),
+  and `HealthWatchdogModule` (`health-watchdog.ts`).
+- `BundleStoreModule` owns `<LINGER_HOME>/{state,releases,store,infra,downloads}`:
+  content-addressed extraction via `extractArchiveFallback` (streaming zstd+tar
+  with path-traversal and symlink/hardlink escape checks) and `renameRetrying`,
+  crash-safe pointers (`current.json`, `pending.json`, `previous.json`,
+  `denylist.json`), shell-baseline cold-start seeding (`ensureSeeded`), and
+  reference-counted GC. On startup, `BundleStore.start()` preserves both
+  `state/pending.json` and `state/upgrade-write-fence` whenever a valid pending
+  pointer exists; `ReleaseOrchestrator.recoverInterruptedPending()` runs via
+  `LocalServer.beforeResume` before local services resume to stop fenced
+  services, ensure private PostgreSQL is running (`LocalServer.startDatabase()`
+  via `--start-database`) without starting application services, run atomic DB
+  restore if `dbBackupFile` was recorded, denylist the interrupted release,
+  restart `current`, clear the fence, and delete `pending.json`.
+- `BundleUpdaterModule` polls signed Schema 3 `app-manifest.json` feeds (via
+  `configuredUpdateFeedUrl` in `config.ts`) with bounded request/idle timeouts
+  and `stop()` cancellation (capturing `generation` and `stopSignal` before
+  initial awaits and threading `stopSignal` through manifest/mirror/artifact
+  fetches), enforcing rollout buckets, anti-downgrade, denylist, and
+  `minShellVersion` / `compatIndex` gates. `update-state.ts` merges Shell,
+  BundleUpdater (`shell-required` included), and Orchestrator states once and
+  routes `installDesktopUpdate()` for both `DesktopIpcModule` and `TrayModule`
+  (opening the Shell release page when `shell-required` is active without a
+  staged Shell installer).
+- `ReleaseOrchestratorModule` serializes `applyStaged()` with a synchronous
+  in-flight guard, cancels any active post-commit `HealthWatchdog` observation
+  window on entering `"applying"`, treats `node-native-deps`-only updates as
+  backend restarts, suspends `LocalServer` auto-recovery during
+  transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded
+  completion of any in-flight `#activeResume`/`#activeReconcile` child before
+  yielding), guards `rollbackSafe: false` backend upgrades with
+  `stopServices` -> `pg_dump` (`v2-db-backup.ts`) -> `upgrade-write-fence`,
+  switches services via `LocalServer.switchRelease(release.appVersion)` so
+  process leases carry `release.appVersion`, and verifies probes
+  (`buildV2HealthProbes`, including `verifyServiceProcess` and
+  `LocalServer.verifyLocalIdentity()` HMAC proof). During explicit Quit,
+  `quit()` prompts if `isTransitioning()` is true, and `before-quit` awaits
+  `ReleaseOrchestrator.prepareShutdown()` before `ModuleHost.stop()` and
+  `LocalServer.stopLocalServicesOnQuit()`: active `waitForHealthy`/backup steps
+  abort via a shutdown `AbortSignal` without rolling back or denylisting healthy
+  releases (`rollbackSafe: true` clears `pending.json`; `rollbackSafe: false`
+  marks `abortedByShutdown: true` on `pending.json` so next startup restores the
+  DB without denylisting), while an already-running `restoreDatabase` finishes
+  before PostgreSQL stops. Pre-commit rollback validates
+  the backup first via `pg_restore --list`, then streams schema reset +
+  `pg_restore --no-owner --no-privileges --file -` into one atomic
+  `psql --single-transaction --set=ON_ERROR_STOP=1 --no-psqlrc` transaction
+  (under `LC_MESSAGES=C`, unpiping and terminating `psql` before closing stdin
+  on any `pg_restore` failure so schemas are never dropped on restore errors).
+  When `dbRestoreFailed && !rollbackSafe`, rollback fails closed: it skips
+  restarting older services, preserves `upgrade-write-fence` and `pending.json`
+  on disk, invokes `onManualRecoveryBlocked` (`LocalServer.blockForManualRecovery`,
+  blocking watch/unreachable/retry auto-resume and showing `showStartFailed`)
+  while `suspendAutoRecovery` is still held, and rejects `beforeResume()` on
+  startup recovery. Rollback outcomes and failed service log tails are recorded
+  in `state/rollback-history.jsonl` (`v2-rollback-history.ts`). Post-commit
+  observation runs periodic health probes (recording each failed probe name
+  individually per poll) and consumes `computer.failed` /
+  `local-server.unreachable` via `HealthWatchdogModule.recordCrash()`.
+- `ChangelogClient` (`src/main/changelog.ts`) reads structured bilingual
+  `changelog.json` feeds (`changelogFeedUrls` and `isAllowedUpdateFeedUrl` in
+  `update-manifest.ts`, sharing `allowLoopbackUpdateFeed` from `config.ts`)
+  over the proxy-aware `outboundFetch` with bounded response reads (512 KiB
+  cap) and post-redirect scheme validation, caches to
+  `<userData>/changelog-cache.json`, and falls back offline to whichever of the
+  disk cache or build-time `__BUNDLED_CHANGELOG__` snapshot
+  (`scripts/build-steps.mjs`, built from `docs/changelog/releases.json`) holds
+  the newer release. `DesktopIpcModule` exposes
+  `window.lingerDesktop.update.getChangelog()` and `markChangelogSeen(version)`
+  and persists `lastSeenChangelogVersion` in `config.json` (returned on
+  `update.getInfo()`).

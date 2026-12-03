@@ -1,12 +1,19 @@
 import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { describe, expect, it, vi } from "vitest";
-import type { RunnerHello } from "@linger/wire-contracts/runner-gateway/types";
+import type {
+  LocalModelsSnapshot,
+  RunnerHello,
+} from "@linger/wire-contracts/runner-gateway/types";
 import {
   DEFAULT_LOCAL_RUNTIME_MODELS,
   findRuntimeModel,
+  LocalComputerModelError,
   LocalComputerOfflineError,
   LocalComputerPlacementError,
+  localComputerRunFailure,
+  LocalModelUnavailableError,
   LocalRuntimeAdmissionUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
   runtimeModelCatalogForComputer,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
@@ -675,20 +682,126 @@ describe("RunnerGateway", () => {
     },
   );
 
-  it.each([
-    { runtimeType: "claude", status: "ready" },
-    { runtimeType: "claude", status: "authentication_required" },
-    { runtimeType: "codex", status: "ready" },
-  ] as const)(
-    "accepts a $status $runtimeType default model without forwarding its alias",
-    async ({ runtimeType, status }) => {
+  it.each(["antigravity", "claude"] as const)(
+    "reports authentication_required rather than model_not_offered for an unauthenticated %s with an empty catalog",
+    async (runtimeType) => {
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+      const peer = new RecordingPeer();
+      const diagnostics = runtimeDiagnostics({
+        ready: [],
+        authenticationRequired: [runtimeType],
+      }).map((diagnostic) => ({
+        ...diagnostic,
+        models: [],
+      })) as unknown as RunnerHello["runtime_diagnostics"];
+      const connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        {
+          ...hello(),
+          runtimes: [runtimeType],
+          runtime_diagnostics: diagnostics,
+          workspace_grants: [
+            {
+              grant_id: "grant-owner",
+              tenant_id: "tenant-acme",
+              label: "Linger workspace",
+              mode: "workspace-write",
+              scope: "owner",
+            },
+          ],
+        },
+        peer,
+      );
+      const placement = {
+        type: "local" as const,
+        assignmentRevision: 1,
+        tenantId: "tenant-acme",
+        ownerActorId: "actor-alice",
+        computerId: "runner-local",
+        runtimeType,
+        workspaceGrantId: "grant-owner",
+      };
+      const modelId = `${runtimeType}-default`;
+      try {
+        let caught: unknown;
+        try {
+          gateway.requireLocalPlacement(placement, modelId);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(LocalRuntimeAuthenticationRequiredError);
+        expect(caught).toMatchObject({
+          code: "RUNTIME_AUTHENTICATION_REQUIRED",
+          failure: {
+            code: "authentication_required",
+            runtime_type: runtimeType,
+          },
+        });
+        await expect(
+          gateway.ensureReadyLocalAgentRunner({
+            placement,
+            modelId,
+            agentId: "agent-reviewer",
+          }),
+        ).rejects.toBeInstanceOf(LocalRuntimeAuthenticationRequiredError);
+        // A revoked owner/grant must still win over a Runtime auth diagnostic.
+        expect(() =>
+          gateway.requireLocalPlacement(
+            { ...placement, ownerActorId: "actor-bob" },
+            modelId,
+          ),
+        ).toThrow(LocalComputerPlacementError);
+        expect(() =>
+          gateway.requireLocalPlacement(
+            { ...placement, ownerActorId: "actor-bob" },
+            modelId,
+          ),
+        ).not.toThrow(LocalRuntimeAuthenticationRequiredError);
+
+        await connection.receive({
+          type: "runner.runtime_diagnostics",
+          protocol_version: "2",
+          runner_id: "runner-local",
+          sent_at: "2026-07-29T00:00:15.000Z",
+          revision: 1,
+          runtime_diagnostics: runtimeDiagnostics({ ready: [runtimeType] }),
+        });
+        expect(() =>
+          gateway.requireLocalPlacement(placement, modelId),
+        ).not.toThrow();
+      } finally {
+        connection.disconnect();
+      }
+    },
+  );
+
+  it("extracts structured Run failures only from local placement/readiness errors carrying one", () => {
+    const modelError = new LocalComputerModelError("codex", "not offered");
+    const unavailableError = new LocalModelUnavailableError(
+      "pi",
+      "insufficient memory",
+    );
+    const authError = new LocalRuntimeAuthenticationRequiredError("claude");
+
+    expect(localComputerRunFailure(modelError)).toEqual(modelError.failure);
+    expect(localComputerRunFailure(unavailableError)).toEqual(
+      unavailableError.failure,
+    );
+    expect(localComputerRunFailure(authError)).toEqual(authError.failure);
+    expect(
+      localComputerRunFailure(new LocalComputerPlacementError()),
+    ).toBeNull();
+    expect(localComputerRunFailure(new Error("generic"))).toBeNull();
+  });
+
+  it.each(["claude", "codex"] as const)(
+    "accepts a ready %s default model without forwarding its alias",
+    async (runtimeType) => {
       const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
       const peer = new RecordingPeer();
       const modelId = `${runtimeType}-default`;
       const diagnostics = runtimeDiagnostics({
-        ready: status === "ready" ? [runtimeType] : [],
-        authenticationRequired:
-          status === "authentication_required" ? [runtimeType] : [],
+        ready: [runtimeType],
       });
       for (const diagnostic of diagnostics) {
         diagnostic.models =
@@ -1558,5 +1671,249 @@ describe("RunnerGateway", () => {
     expect(catalog.codex[0]?.allowedReasoningEffort?.[0]).toBe("tier_00");
     expect(catalog.codex[0]?.allowedReasoningEffort?.[31]).toBe("tier_31");
     expect(catalog.codex[0]?.defaultReasoningEffort).toBe("tier_00");
+  });
+
+  it("overlays Pi local model context windows from live runner.local_models snapshots", () => {
+    const makeSnapshot = (
+      state: "idle" | "loaded",
+      effectiveTokens?: number,
+    ): LocalModelsSnapshot => ({
+      available: true,
+      observed_at: "2026-07-29T00:00:00.000Z",
+      pools: [],
+      models: [
+        {
+          id: "qwen3-4b:Q4_K_M",
+          pi_model: "localmodels-library/qwen3-4b",
+          name: "Qwen3 4B",
+          description: "",
+          quant: "Q4_K_M",
+          context_tokens: 131_072,
+          vision: false,
+          download_bytes: 4_000,
+          memory_bytes: 5_000,
+          fit: "gpu",
+          recommended: false,
+          availability: { downloadable: true },
+          state,
+          ...(effectiveTokens !== undefined
+            ? {
+                effective_posture: {
+                  context_tokens: effectiveTokens,
+                  slots: 1,
+                },
+              }
+            : {}),
+        },
+      ],
+    });
+
+    const helloWithPi = (piWindow: number): RunnerHello => ({
+      ...hello(),
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }).map(
+        (entry) => {
+          if (entry.type === "pi") {
+            return {
+              ...entry,
+              models: [
+                {
+                  id: "localmodels-library/qwen3-4b",
+                  label: "Qwen3 4B",
+                  allowed_reasoning_effort: [],
+                  context_window: piWindow,
+                },
+              ],
+            };
+          }
+          if (entry.type === "codex") {
+            return {
+              ...entry,
+              models: [
+                {
+                  id: "codex-default",
+                  label: "Codex default",
+                  allowed_reasoning_effort: [],
+                  context_window: 128_000,
+                },
+              ],
+            };
+          }
+          return entry;
+        },
+      ) as unknown as RunnerHello["runtime_diagnostics"],
+    });
+
+    const loadedDegraded = runtimeModelCatalogForComputer(
+      helloWithPi(131_072),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("loaded", 16_384),
+    );
+    expect(loadedDegraded.pi[0]?.contextWindow).toBe(16_384);
+    expect(loadedDegraded.codex[0]?.contextWindow).toBe(128_000);
+
+    const idleRestored = runtimeModelCatalogForComputer(
+      helloWithPi(16_384),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("idle"),
+    );
+    expect(idleRestored.pi[0]?.contextWindow).toBe(131_072);
+
+    const loadedWithoutPosture = runtimeModelCatalogForComputer(
+      helloWithPi(65_536),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("loaded"),
+    );
+    expect(loadedWithoutPosture.pi[0]?.contextWindow).toBe(65_536);
+
+    // Mixed legacy-prefix hello ID vs direct-Pi snapshot pi_model still overlays
+    // live effective_posture context windows.
+    const directLocalId = "localmodels-lib-qwen3-4b/Qwen3-4B";
+    const directSnapshot = makeSnapshot("loaded", 24_576);
+    const mixedHello = helloWithPi(131_072);
+    const mixedOverlay = runtimeModelCatalogForComputer(
+      {
+        ...mixedHello,
+        runtime_diagnostics: mixedHello.runtime_diagnostics.map((entry) =>
+          entry.type === "pi"
+            ? {
+                ...entry,
+                models: [
+                  {
+                    id: `localmodels-library/${directLocalId}`,
+                    label: "Qwen3 4B",
+                    allowed_reasoning_effort: [],
+                    context_window: 131_072,
+                  },
+                ],
+              }
+            : entry,
+        ) as unknown as RunnerHello["runtime_diagnostics"],
+      },
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      {
+        ...directSnapshot,
+        models: [
+          {
+            ...directSnapshot.models[0]!,
+            pi_model: directLocalId,
+          },
+        ],
+      },
+    );
+    expect(mixedOverlay.pi[0]?.contextWindow).toBe(24_576);
+  });
+
+  it("maps legacy Bifrost-era Pi model IDs to direct-Pi catalog entries on lookup and placement", async () => {
+    const directLocal = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M";
+    const directLocalDefault = "localmodels-lib-gemma3-4b/Gemma-3-4B";
+    const directByok = "localmodels-byok/gpt-5.4";
+    const piModels = [
+      {
+        id: directLocal,
+        label: "Qwen3 4B",
+        allowed_reasoning_effort: [],
+        link: "api" as const,
+      },
+      {
+        id: directLocalDefault,
+        label: "Gemma 3 4B",
+        allowed_reasoning_effort: [],
+        is_default: true,
+        link: "api" as const,
+      },
+      {
+        id: directByok,
+        label: "GPT-5.4",
+        allowed_reasoning_effort: ["low", "high"],
+        default_reasoning_effort: "high",
+        link: "api" as const,
+      },
+    ];
+    const diagnostics = runtimeDiagnostics({ ready: ["pi"], link: "api" }).map(
+      (entry) => (entry.type === "pi" ? { ...entry, models: piModels } : entry),
+    ) as unknown as RunnerHello["runtime_diagnostics"];
+    const catalog = runtimeModelCatalogForComputer(
+      {
+        ...hello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: diagnostics,
+      },
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+    );
+
+    expect(
+      findRuntimeModel(catalog, "pi", `localmodels-library/${directLocal}`),
+    ).toMatchObject({ id: directLocal, runtimeModel: directLocal });
+    expect(
+      findRuntimeModel(catalog, "pi", "localmodels/localmodels-agent"),
+    ).toMatchObject({
+      id: directLocalDefault,
+      runtimeModel: directLocalDefault,
+    });
+    expect(
+      findRuntimeModel(catalog, "pi", "localmodels/localmodels-byok"),
+    ).toMatchObject({ id: directByok, runtimeModel: directByok });
+    expect(findRuntimeModel(catalog, "pi", "localmodels-byok")).toMatchObject({
+      id: directByok,
+      runtimeModel: directByok,
+    });
+    expect(
+      findRuntimeModel(catalog, "codex", `localmodels-library/${directLocal}`),
+    ).toBeUndefined();
+
+    // End-to-end placement reconciliation must emit normalized direct-Pi IDs
+    // instead of dropping legacy Pi Agents on connect.
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const registry = testRegistryOf(gateway);
+    registry.place("runner-local", {
+      agentId: "agent-legacy-local",
+      tenantId: "tenant-acme",
+      ownerActorId: "actor-alice",
+      runtimeType: "pi",
+      model: `localmodels-library/${directLocal}`,
+      workspaceGrantId: "grant-owner",
+      assignmentRevision: 1,
+    });
+    registry.place("runner-local", {
+      agentId: "agent-legacy-byok",
+      tenantId: "tenant-acme",
+      ownerActorId: "actor-alice",
+      runtimeType: "pi",
+      model: "localmodels/localmodels-byok",
+      workspaceGrantId: "grant-owner",
+      assignmentRevision: 1,
+    });
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      {
+        runnerId: "runner-local",
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: "tenant-acme", ownerActorId: "actor-alice" },
+        ],
+      },
+      {
+        ...hello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: diagnostics,
+      },
+      peer,
+    );
+    const ensured = () =>
+      peer.sent.filter((msg) => msg.type === "agent_runner.ensure");
+    await vi.waitFor(() => expect(ensured()).toHaveLength(2));
+    expect(ensured()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          agent_id: "agent-legacy-local",
+          runtime: expect.objectContaining({ type: "pi", model: directLocal }),
+        }),
+        expect.objectContaining({
+          agent_id: "agent-legacy-byok",
+          runtime: expect.objectContaining({ type: "pi", model: directByok }),
+        }),
+      ]),
+    );
+    connection.disconnect();
   });
 });

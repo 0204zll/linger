@@ -17,6 +17,7 @@ export const agentRuntimeMessages = defineMessages("agentRuntime", {
   chooseRuntime: "Choose a runtime",
   model: "Model",
   modelLabel: "Agent model",
+  modelStandby: "Standby",
   noModels: "No models available",
   unavailableOption: "{name} · Unavailable",
   reasoning: "Reasoning",

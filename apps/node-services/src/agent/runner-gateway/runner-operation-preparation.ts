@@ -113,7 +113,10 @@ export class RunnerOperationPreparation {
     runtime: RuntimeConfig,
   ): LocalRuntimeModelDefinition | undefined {
     const runtimeType = runtime.type;
-    const connection = this.requireReadyRuntime(target.runnerId, runtimeType);
+    const connection = this.owners.connections().getConnection(target.runnerId);
+    if (!isServingConnection(connection)) {
+      throw new RunnerGatewayError(`Runner "${target.runnerId}" is not ready`);
+    }
     const grant = connection.hello.workspace_grants.find(
       ({ grant_id }) => grant_id === target.workspaceGrantId,
     );
@@ -134,6 +137,9 @@ export class RunnerOperationPreparation {
     if (grant.mode !== "workspace-write") {
       throw new RunnerGatewayError("Runner workspace grant is read-only");
     }
+    // Owner and workspace-grant authorization must precede Runtime diagnostics
+    // so authentication_required or transient readiness never masks a revoked grant.
+    this.requireReadyRuntime(target.runnerId, runtimeType);
     const selectedModel = runtime.model;
     if (selectedModel === undefined) {
       return undefined;
@@ -163,7 +169,7 @@ export class RunnerOperationPreparation {
       ({ type }) => type === runtimeType,
     );
     if (runtimeDiagnostic?.status === "authentication_required") {
-      throw new LocalRuntimeAuthenticationRequiredError();
+      throw new LocalRuntimeAuthenticationRequiredError(runtimeType);
     }
     if (runtimeDiagnostic?.status !== "ready") {
       throw new RunnerGatewayError(
@@ -184,6 +190,7 @@ export class RunnerOperationPreparation {
       ? runtimeModelCatalogForComputer(
           connection.hello,
           this.context.runtimeModels,
+          connection.localModelsSnapshot,
         )
       : this.context.runtimeModels;
   }

@@ -1,10 +1,20 @@
-import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  rm,
+  readFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Instance } from "./instance.js";
 import { runProcess } from "./process.js";
-import { prepareSourceComputer } from "./source-computer.js";
+import {
+  prepareSourceComputer,
+  resolveSourceDaemonExecutable,
+} from "./source-computer.js";
 vi.mock("./process.js", () => ({ runProcess: vi.fn() }));
 // Fake the Computer CLI and its installer, not Windows' private-path probe.
 vi.mock("./windows-private.js", async (original) => {
@@ -178,3 +188,47 @@ test.each(["0.39.0", "dev"])(
     ).toBe(true);
   },
 );
+
+test("resolveSourceDaemonExecutable locates the active release bundle daemon binary", async () => {
+  const instance = await fixture();
+  const binary =
+    process.platform === "win32"
+      ? "linger-computer-daemon.exe"
+      : "linger-computer-daemon";
+  const releaseDir = path.join(instance.root, "computer", "release");
+  const daemonPath = path.join(releaseDir, "bundle-v1", "daemon", binary);
+  await mkdir(path.dirname(daemonPath), { recursive: true });
+  await writeFile(daemonPath, "#!/bin/sh\n");
+  if (process.platform !== "win32") await chmod(daemonPath, 0o755);
+  await writeFile(path.join(releaseDir, "active-bundle"), "bundle-v1\n");
+
+  const resolved = resolveSourceDaemonExecutable(instance, { PATH: "" });
+  expect(resolved).toBeTruthy();
+  expect(path.basename(resolved!)).toBe(binary);
+
+  // Instance active-bundle must take precedence over a stale daemon on PATH,
+  // while explicit LINGER_COMPUTER_DAEMON still overrides both.
+  const stalePathDir = path.join(instance.root, "stale-path");
+  const stalePathDaemon = path.join(stalePathDir, binary);
+  await mkdir(stalePathDir, { recursive: true });
+  await writeFile(stalePathDaemon, "#!/bin/sh\n");
+  if (process.platform !== "win32") await chmod(stalePathDaemon, 0o755);
+
+  const preferredBundle = resolveSourceDaemonExecutable(instance, {
+    PATH: stalePathDir,
+  });
+  expect(preferredBundle).toBe(resolved);
+
+  const explicitDir = path.join(instance.root, "explicit-daemon");
+  const explicitDaemon = path.join(explicitDir, binary);
+  await mkdir(explicitDir, { recursive: true });
+  await writeFile(explicitDaemon, "#!/bin/sh\n");
+  if (process.platform !== "win32") await chmod(explicitDaemon, 0o755);
+
+  const overridden = resolveSourceDaemonExecutable(instance, {
+    LINGER_COMPUTER_DAEMON: explicitDaemon,
+    PATH: stalePathDir,
+  });
+  expect(overridden).toBeTruthy();
+  expect(path.dirname(overridden!)).toMatch(/explicit-daemon$/);
+});

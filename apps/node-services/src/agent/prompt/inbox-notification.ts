@@ -1,22 +1,263 @@
+import { isRecord } from "@linger/service-kit";
+
 export const DEFAULT_INBOX_PROMPT_TEMPLATE = `Inbox updates are available:
 {{inbox_updates}}
 
 Use the messages shown above when they provide enough context. If more context is needed, use teamhub message read or teamhub message search to read history that is not already represented in your current context. Read earlier messages only when they may affect your response. Follow your role instructions.`;
 
+export interface TeamProtocolParticipantRef {
+  readonly name: string;
+  readonly displayName: string;
+  readonly actorId: string;
+}
+
+export interface TeamProtocolSnapshotOrchestrator {
+  readonly name: string;
+  readonly displayName: string;
+  readonly actorId: string;
+  readonly handoffTargets?: readonly TeamProtocolParticipantRef[];
+}
+
+export interface TeamProtocolSnapshotMember {
+  readonly name: string;
+  readonly displayName: string;
+  readonly actorId: string;
+  readonly role: "entry" | "intermediate";
+  readonly waitingOn?: readonly TeamProtocolParticipantRef[];
+  readonly handoffTargets?: readonly TeamProtocolParticipantRef[];
+}
+
+export interface TeamProtocolSnapshot {
+  readonly pattern: string;
+  readonly publisherActorId?: string;
+  readonly orchestrator: TeamProtocolSnapshotOrchestrator;
+  readonly entries?: readonly TeamProtocolParticipantRef[];
+  readonly members: readonly TeamProtocolSnapshotMember[];
+}
+
+export interface TeamProtocolReminderContext {
+  readonly snapshot?: TeamProtocolSnapshot;
+  readonly recipientActorId?: string;
+}
+
+function isParticipantRef(value: unknown): value is TeamProtocolParticipantRef {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.displayName === "string" &&
+    typeof value.actorId === "string" &&
+    value.actorId.length > 0
+  );
+}
+
+function isParticipantRefArray(
+  value: unknown,
+): value is readonly TeamProtocolParticipantRef[] {
+  return Array.isArray(value) && value.every(isParticipantRef);
+}
+
+export function isTeamProtocolSnapshot(
+  value: unknown,
+): value is TeamProtocolSnapshot {
+  if (!isRecord(value)) return false;
+  if (typeof value.pattern !== "string" || !value.pattern) return false;
+  if (
+    value.publisherActorId !== undefined &&
+    typeof value.publisherActorId !== "string"
+  ) {
+    return false;
+  }
+  if (!isRecord(value.orchestrator)) return false;
+  if (
+    typeof value.orchestrator.name !== "string" ||
+    typeof value.orchestrator.displayName !== "string" ||
+    typeof value.orchestrator.actorId !== "string" ||
+    !value.orchestrator.actorId ||
+    (value.orchestrator.handoffTargets !== undefined &&
+      !isParticipantRefArray(value.orchestrator.handoffTargets))
+  ) {
+    return false;
+  }
+  if (value.entries !== undefined && !isParticipantRefArray(value.entries)) {
+    return false;
+  }
+  if (!Array.isArray(value.members)) return false;
+  return value.members.every(
+    (member) =>
+      isRecord(member) &&
+      typeof member.name === "string" &&
+      typeof member.displayName === "string" &&
+      typeof member.actorId === "string" &&
+      member.actorId.length > 0 &&
+      (member.role === "entry" || member.role === "intermediate") &&
+      (member.waitingOn === undefined ||
+        isParticipantRefArray(member.waitingOn)) &&
+      (member.handoffTargets === undefined ||
+        isParticipantRefArray(member.handoffTargets)),
+  );
+}
+
+function formatProtocolMention(ref: TeamProtocolParticipantRef): string {
+  const label =
+    (ref.displayName || ref.name || ref.actorId)
+      .replace(/[\]\r\n]+/gu, " ")
+      .trim() || ref.actorId;
+  return `[@${label}](agent:${ref.actorId})`;
+}
+
+function formatProtocolParticipantLabel(
+  ref: TeamProtocolParticipantRef,
+): string {
+  const display = ref.displayName.trim() || ref.name.trim() || ref.actorId;
+  const roleName = ref.name.trim();
+  return roleName && roleName !== display
+    ? `${display} (${roleName})`
+    : display;
+}
+
+function escapeShellDoubleQuoted(value: string): string {
+  return value.replace(/[\\"$`]/gu, "\\$&");
+}
+
+function renderHandoffExampleLines(
+  targets: readonly TeamProtocolParticipantRef[],
+  prefix: string,
+  placeholder: string,
+): string[] {
+  if (targets.length === 0) return [];
+  const primary = targets[0]!;
+  const primaryMention = escapeShellDoubleQuoted(
+    formatProtocolMention(primary),
+  );
+  const lines = [
+    `${prefix}: teamhub message send --content "${primaryMention} ${placeholder}"`,
+  ];
+  if (targets.length > 1) {
+    lines.push(
+      `Other targets: ${targets.slice(1).map(formatProtocolMention).join(", ")}`,
+    );
+  }
+  return lines;
+}
+
 // A team.md publication puts the Room into collaboration mode. The reminder is
 // system text, not a peer message, so it is appended to the rendered
 // notification instead of being carried in the Message body.
-export const renderTeamProtocolReminder = (pattern: string): string =>
-  [
+export const renderTeamProtocolReminder = (
+  pattern: string,
+  context?: TeamProtocolReminderContext,
+): string => {
+  const snapshot = context?.snapshot;
+  const recipientActorId = context?.recipientActorId;
+  const effectivePattern = snapshot?.pattern || pattern;
+  const header = `Collaboration protocol published (${effectivePattern}). Read the current protocol with teamhub room protocol before you act.`;
+  const footer =
+    "Throughout the work, follow your progress-update-policy and keep the Room informed of progress.";
+
+  if (snapshot && recipientActorId) {
+    const orchestratorRef: TeamProtocolParticipantRef = {
+      name: snapshot.orchestrator.name,
+      displayName: snapshot.orchestrator.displayName,
+      actorId: snapshot.orchestrator.actorId,
+    };
+    const orchestratorMention = formatProtocolMention(orchestratorRef);
+
+    if (
+      snapshot.orchestrator.actorId === recipientActorId &&
+      snapshot.publisherActorId !== recipientActorId
+    ) {
+      const entries = snapshot.entries ?? [];
+      const dispatchTargets =
+        snapshot.orchestrator.handoffTargets &&
+        snapshot.orchestrator.handoffTargets.length > 0
+          ? snapshot.orchestrator.handoffTargets
+          : entries.length > 0
+            ? entries
+            : snapshot.members.map((member) => ({
+                name: member.name,
+                displayName: member.displayName,
+                actorId: member.actorId,
+              }));
+      const roleLines =
+        entries.length > 0
+          ? [
+              "You are the appointed Orchestrator for this collaboration.",
+              `Entry members launched by this publication: ${entries.map(formatProtocolParticipantLabel).join(", ")}.`,
+              "Coordinate progress, handle follow-up assignments when inputs are missing, and deliver the final result.",
+            ]
+          : [
+              "You are the appointed Orchestrator for this collaboration.",
+              "No member starts automatically on publication. Send an explicit Assignment in the Room mentioning the next executor to launch the work.",
+            ];
+      return [
+        "<system-reminder>",
+        header,
+        ...roleLines,
+        ...renderHandoffExampleLines(
+          dispatchTargets,
+          "Dispatch example",
+          "<assignment goal, inputs, and expected output>",
+        ),
+        footer,
+        "</system-reminder>",
+      ].join("\n");
+    }
+
+    const member = snapshot.members.find(
+      (candidate) => candidate.actorId === recipientActorId,
+    );
+    if (member) {
+      const handoffTargets = member.handoffTargets ?? [];
+      if (member.role === "entry") {
+        return [
+          "<system-reminder>",
+          header,
+          "You are an entry point of this collaboration. Do not wait for an upstream teammate handoff.",
+          "- With work still in hand, acknowledge in the Room and continue that work unless someone asks you to switch.",
+          "- With no work in hand, start now if the Room and protocol already give you a clear goal and inputs.",
+          `- Only if an explicit Assignment or critical input from the Orchestrator is missing, ask ${orchestratorMention} directly instead of posting a vague "Ready, waiting for handoff" reply.`,
+          ...renderHandoffExampleLines(
+            handoffTargets,
+            "Handoff example",
+            "<summary of result and next step>",
+          ),
+          footer,
+          "</system-reminder>",
+        ].join("\n");
+      }
+
+      const waitingOn = member.waitingOn ?? [];
+      const waitingLine =
+        waitingOn.length > 0
+          ? `You are an intermediate node waiting on ${waitingOn.map(formatProtocolParticipantLabel).join(", ")}.`
+          : `You are an intermediate node waiting for an upstream handoff or explicit Assignment from ${orchestratorMention}.`;
+      return [
+        "<system-reminder>",
+        header,
+        waitingLine,
+        `Acknowledge briefly in one sentence in the Room and wait for that handoff before starting full work. If you are blocked or missing critical input, ask ${orchestratorMention} directly.`,
+        ...renderHandoffExampleLines(
+          handoffTargets,
+          "When your part is done, hand off with",
+          "<summary of result and next step>",
+        ),
+        footer,
+        "</system-reminder>",
+      ].join("\n");
+    }
+  }
+
+  return [
     "<system-reminder>",
-    `Collaboration protocol published (${pattern}). Read the current protocol with teamhub room protocol before you act.`,
+    header,
     "If you are the entry point of this collaboration:",
     "- With work still in hand, acknowledge in the Room and continue that work unless someone asks you to switch.",
     "- With no work in hand, start now.",
     "If you are an intermediate node, acknowledge in the Room and wait for the handoff.",
-    "Throughout the work, follow your progress-update-policy and keep the Room informed of progress.",
+    footer,
     "</system-reminder>",
   ].join("\n");
+};
 
 export type InboxNotificationPromptVariables = Readonly<{
   agent_name: string;

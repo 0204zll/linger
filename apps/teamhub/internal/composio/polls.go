@@ -480,14 +480,7 @@ type outlookRecipient struct {
 // String is the recipient as a mail header writes it: "Name <address>", or
 // the address alone without a name.
 func (r outlookRecipient) String() string {
-	name, address := strings.TrimSpace(r.EmailAddress.Name), strings.TrimSpace(r.EmailAddress.Address)
-	switch {
-	case name == "" || name == address:
-		return address
-	case address == "":
-		return name
-	}
-	return name + " <" + address + ">"
+	return FormatMailAddress(r.EmailAddress.Name, r.EmailAddress.Address)
 }
 
 // Google Calendar: events.list with updatedMin + showDeleted yields every
@@ -540,20 +533,23 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 		if t, err := time.Parse(time.RFC3339Nano, item.Created); err == nil {
 			change.Created = t
 		}
-		change.Start = item.Start.DateTime
-		if change.Start == "" {
-			change.Start = item.Start.Date
-		}
-		change.End = item.End.DateTime
-		if change.End == "" {
-			change.End = item.End.Date
-		}
+		change.Start = googleCalendarTime(item.Start, item.OriginalStartTime)
+		change.End = googleCalendarTime(item.End, googleCalendarDateWire{})
 		change.Organizer = item.Organizer.Email
 		change.Description = pollTextBody(htmlText(item.Description), false)
 		change.Location = item.Location
 		out = append(out, change)
 	}
 	return out, wire.NextPageToken, nil
+}
+
+func googleCalendarTime(primary, fallback googleCalendarDateWire) string {
+	for _, candidate := range []string{primary.DateTime, primary.Date, fallback.DateTime, fallback.Date} {
+		if candidate != "" {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // Proxy continuations retain Graph's opaque query and never select another host.

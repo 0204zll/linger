@@ -35,6 +35,10 @@ func VoiceSessionModel(value voicemedia.VoiceSession) httpapi.VoiceSession {
 	if value.LastFailureCode != "" {
 		model.LastFailureCode = &value.LastFailureCode
 	}
+	if value.RuntimeFailureCode != "" {
+		model.RuntimeFailureCode = &value.RuntimeFailureCode
+		model.RuntimeFailureTerminal = value.RuntimeFailureTerminal
+	}
 	return model
 }
 

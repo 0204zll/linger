@@ -2,7 +2,12 @@ import { loadAnotherMeSubjects } from "./collector.js";
 import { concurrencyLimit } from "./concurrency.js";
 import { runDailyCli } from "./daily-cli.js";
 import { localDate } from "./date.js";
-import { recordSubjectFailure, recordWikiRefresh } from "./run-telemetry.js";
+import {
+  describeSubjectFailure,
+  recordSubjectFailure,
+  recordWikiRefresh,
+  type MemorySubjectFailure,
+} from "./run-telemetry.js";
 import type { MemoryScheduledTask, SubjectLane } from "./scheduler.js";
 import { runWikiSessionSources, runWeeklyCli } from "./sync-runners.js";
 import {
@@ -222,16 +227,13 @@ async function runIsolatedSubjects(
   subjectKeys: string[],
   runOne: (memorySubjectKey: string) => Promise<void>,
 ): Promise<void> {
-  const failures: Array<{ error: string; memory_subject_key: string }> = [];
+  const failures: MemorySubjectFailure[] = [];
   await Promise.all(
     subjectKeys.map(async (memorySubjectKey) => {
       try {
         await runOne(memorySubjectKey);
       } catch (error) {
-        const failure = {
-          error: error instanceof Error ? error.message : String(error),
-          memory_subject_key: memorySubjectKey,
-        };
+        const failure = describeSubjectFailure(memorySubjectKey, error);
         failures.push(failure);
         recordSubjectFailure(failure);
       }

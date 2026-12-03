@@ -14,8 +14,11 @@ export const createNotificationContextFeature = (): FeatureDeclaration =>
     context: {
       ports: { contributeNotificationContext: {} },
       create: () => ({
-        contributeNotificationContext: (_view, input) =>
-          contributeInboxNotificationContext(input),
+        contributeNotificationContext: (view, input) =>
+          contributeInboxNotificationContext({
+            ...input,
+            initiatorActorId: input.initiatorActorId ?? view.actorId,
+          }),
       }),
     },
   });

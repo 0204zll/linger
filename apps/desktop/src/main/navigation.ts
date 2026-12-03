@@ -108,8 +108,19 @@ export function windowLoadDecision(
   return { action: "load", targetUrl: targetOrigin, reason };
 }
 // The page names the floating voice window it opens with this `window.open`
-// target prefix (a suffix keeps a closing window from being reused).
+// target prefix (a suffix keeps a closing window from being reused). Voice
+// Mode asks for a frameless capsule under the `-island` prefix (and adds
+// `-inset` when it renders the transparent outer shadow buffer); Recording and
+// older pages keep the framed window.
 export const VOICE_WINDOW_TARGET = "linger-voice-window";
+export const VOICE_ISLAND_TARGET = `${VOICE_WINDOW_TARGET}-island`;
+export const VOICE_ISLAND_INSET_TARGET = `${VOICE_ISLAND_TARGET}-inset`;
+
+export const isVoiceIslandFrameName = (frameName: string): boolean =>
+  frameName.startsWith(VOICE_ISLAND_TARGET);
+
+export const isVoiceIslandInsetFrameName = (frameName: string): boolean =>
+  frameName.startsWith(VOICE_ISLAND_INSET_TARGET);
 
 // Whether a `window.open` is the voice window: an empty page the server's own
 // page fills in itself. Anything else the page opens is denied.
@@ -143,14 +154,41 @@ export const navigationDecision = (
   }
 };
 
+const isOfflineOrigin = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "app:" &&
+      parsed.hostname === "offline" &&
+      parsed.port === "" &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+};
+
 export const permissionAllowed = (
   permission: string,
   details: { mediaTypes?: readonly string[]; requestingUrl?: string },
   serverUrl: string | undefined,
 ): boolean => {
-  if (!serverUrl || !details.requestingUrl) return false;
-  if (!sameOrigin(details.requestingUrl, serverUrl)) return false;
-  if (permission === "notifications") return true;
+  if (!details.requestingUrl) return false;
+  // The start failure page copies raw diagnostic text from app://offline/.
+  if (
+    permission === "clipboard-sanitized-write" &&
+    isOfflineOrigin(details.requestingUrl)
+  )
+    return true;
+  if (!serverUrl || !sameOrigin(details.requestingUrl, serverUrl)) return false;
+  // clipboard-sanitized-write backs navigator.clipboard.writeText, which the
+  // SPA's copy buttons (such as the phone pairing link) use.
+  if (
+    permission === "notifications" ||
+    permission === "clipboard-sanitized-write"
+  )
+    return true;
   if (permission === "media") {
     const types = details.mediaTypes ?? [];
     return types.length > 0 && types.every((t) => t === "audio");

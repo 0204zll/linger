@@ -963,3 +963,30 @@ posix("names the folders a running process starts from", async (context) => {
     new Set([used]),
   );
 });
+
+test("persists and inspects releaseVersion on native process leases", async (context) => {
+  const { expect } = context;
+  const root = await fixture(context);
+  const started = await startNativeProcess({
+    root,
+    name: "teamhub",
+    executable: process.execPath,
+    args: ["-e", "setInterval(()=>{},1000)"],
+    cwd: root,
+    env: process.env,
+    releaseVersion: "0.1.14-v2test.3",
+  });
+  expect(started).toMatchObject({
+    running: true,
+    releaseVersion: "0.1.14-v2test.3",
+  });
+  expect(await inspectNativeProcess(root, "teamhub")).toMatchObject({
+    running: true,
+    pid: started.pid,
+    releaseVersion: "0.1.14-v2test.3",
+  });
+  await stopNativeProcess(root, "teamhub");
+  expect(await inspectNativeProcess(root, "teamhub")).toMatchObject({
+    running: false,
+  });
+});

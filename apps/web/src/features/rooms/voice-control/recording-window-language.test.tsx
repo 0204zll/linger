@@ -205,4 +205,16 @@ describe("Recording window in the language on screen", () => {
       within(answers).getByText(zh.basedOnRecording.replace("{time}", "02:05")),
     ).toBeVisible();
   });
+
+  it("words live ASR failures and speech recognition startup in Chinese", async () => {
+    await setLanguage("zh-CN");
+    renderWindow(
+      voiceValue({
+        asrFailure: { code: "asr_balance_exhausted", terminal: true },
+      }),
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(zh.asrBalanceExhausted);
+    expect(alert).toHaveTextContent(zh.asrFailureRecordingContinues);
+  });
 });

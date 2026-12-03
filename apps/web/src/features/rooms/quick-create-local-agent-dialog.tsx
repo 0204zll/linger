@@ -2,6 +2,7 @@ import { Add01Icon, ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
+import { chooseLocalAgentPlacement } from "@linger/service-kit/agent-defaults";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -48,12 +49,17 @@ import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
 import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
-  ComputerStatus,
   ChoiceLabel,
+  ComputerStatus,
+  ModelStandbyBadge,
   SettingSelect,
+  standbyPiModelIds,
   StatusDot,
 } from "./members/runtime-setting-rows";
-import { reasoningEffortLabel } from "./members/use-agent-model-selection";
+import {
+  normalizeLocalPiModel,
+  reasoningEffortLabel,
+} from "./members/use-agent-model-selection";
 
 const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   claude: "Claude Code",
@@ -111,51 +117,31 @@ export function QuickCreateLocalAgentDialog({
         ? false
         : 2_000,
   });
-  // An offline Computer can take a new Agent; it runs once it connects.
-  const selectableComputers =
+  // A Computer is always chosen, as in the desktop app, so the Agent's
+  // settings show at once; the one the desktop app runs on comes first.
+  const placement = chooseLocalAgentPlacement(
     computers.isFetchedAfterMount && !computers.error
-      ? (computers.data?.items.filter(
-          (computer) => !computer.upgrade_required,
-        ) ?? [])
-      : [];
+      ? (computers.data?.items ?? [])
+      : [],
+    {
+      computerId,
+      preferredComputerId: desktopComputerId,
+      runtimeType,
+      modelId,
+      effort,
+    },
+  );
+  const selectableComputers = placement.computers;
   const desktopComputer = selectableComputers.find(
     (computer) => computer.computer_id === desktopComputerId,
   );
-  // A Computer is always chosen, as in the desktop app, so the Agent's
-  // settings show at once: the one the desktop app runs on, else the first
-  // online one, else the first; an offline one takes the Agent once it
-  // connects.
-  const defaultComputer =
-    desktopComputer ??
-    selectableComputers.find((computer) => computer.status === "online") ??
-    selectableComputers[0];
-  const selectedComputerId = computerId || defaultComputer?.computer_id || "";
-  const selectedComputer = selectableComputers.find(
-    (computer) => computer.computer_id === selectedComputerId,
-  );
-  const selectedRuntime =
-    selectedComputer?.runtimes.find(
-      (runtime) => runtime.type === runtimeType,
-    ) ??
-    selectedComputer?.runtimes.find(
-      (runtime) => runtime.status === "ready" && runtime.models.length > 0,
-    ) ??
-    selectedComputer?.runtimes[0];
-  const modelOptions =
-    selectedComputer?.workspace_grants.length &&
-    selectedRuntime?.status === "ready"
-      ? selectedRuntime.models
-      : [];
-  const selectedModel =
-    modelOptions.find((model) => model.id === modelId) ?? modelOptions[0];
+  const selectedComputer = placement.computer;
+  const selectedRuntime = placement.runtime;
+  const modelOptions = placement.models;
+  const selectedModel = placement.model;
+  const selectedEffort = placement.effort;
+  const selectedComputerId = selectedComputer?.computer_id ?? "";
   const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
-  const selectedEffort =
-    effort && allowedEfforts.includes(effort)
-      ? effort
-      : selectedModel?.default_reasoning_effort &&
-          allowedEfforts.includes(selectedModel.default_reasoning_effort)
-        ? selectedModel.default_reasoning_effort
-        : allowedEfforts[0];
   const pending =
     computers.isPending ||
     (!computers.isFetchedAfterMount && computers.isFetching);
@@ -191,18 +177,24 @@ export function QuickCreateLocalAgentDialog({
       : undefined;
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
-    // The Runtime list words Pi's status from its local models, so they load
-    // whenever Pi waits on them, not only once Pi is the chosen Runtime.
+    // The Runtime list words Pi's status from its local models, and the Pi
+    // Model picker marks downloaded unloaded models as Standby.
     enabled: Boolean(
       !setupOpen &&
       selectedComputerId &&
-      selectedComputer?.runtimes.some(
-        (runtime) =>
-          runtime.type === "pi" && runtime.status === "authentication_required",
-      ),
+      (selectedRuntime?.type === "pi" ||
+        selectedComputer?.runtimes.some(
+          (runtime) =>
+            runtime.type === "pi" &&
+            runtime.status === "authentication_required",
+        )),
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const standbyModels =
+    selectedRuntime?.type === "pi"
+      ? standbyPiModelIds(localModels.data)
+      : undefined;
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -447,11 +439,24 @@ export function QuickCreateLocalAgentDialog({
                   placeholder={t(createAgentMessages.noModels)}
                   value={selectedModel?.id ?? ""}
                 >
-                  {modelOptions.map((model) => (
-                    <SelectItem key={model.id} value={model.id}>
-                      {runtimeModelLabel(model, t)}
-                    </SelectItem>
-                  ))}
+                  {modelOptions.map((model) => {
+                    const label = runtimeModelLabel(model, t);
+                    const isStandby = Boolean(
+                      standbyModels?.has(normalizeLocalPiModel(model.id)),
+                    );
+                    return (
+                      <SelectItem key={model.id} value={model.id}>
+                        {isStandby ? (
+                          <ChoiceLabel
+                            name={label}
+                            status={<ModelStandbyBadge />}
+                          />
+                        ) : (
+                          label
+                        )}
+                      </SelectItem>
+                    );
+                  })}
                 </SettingSelect>
                 {selectedRuntime?.type === "pi" && modelOptions.length > 0 ? (
                   <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">

@@ -313,6 +313,24 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("local_asr.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalTtsAction:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local TTS action command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalTtsActionCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_tts.outcome_not_sent", "error", err)
+			}
+		}()
+	case protocol.CommandCapabilityLocalTtsSynthesize:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local TTS synthesize command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalTtsSynthesizeCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_tts.synthesize_outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityModelSource:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Model source command uses a stale connection epoch")
@@ -362,6 +380,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	}
 	d.setGatewayState("connected")
 	d.byokEndpoint.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokEndpoint))
+	d.directPiModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDirectPiModelSource))
 	d.localModelsDiagnostics.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDiagnostics))
 	d.localModelsEngine.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngine))
 	d.localModelsConcurrencyProbe.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsConcurrencyProbe))
@@ -377,19 +396,27 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
+	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
+	d.modelInvokeUsageDetails.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeUsageDetails))
+	d.sessionCompactUsage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureSessionCompactUsage))
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
+	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
 		return err
 	}
 	d.setLocalSpeechStream(stream, localVoiceAsr)
+	d.setLocalTtsStream(stream, localVoiceTts)
 	go d.heartbeatLoop(connectionCtx, stream, command.HeartbeatIntervalMs)
 	if localModels {
 		d.refreshLocalModels(connectionCtx)
 	}
 	if localVoiceAsr {
 		d.refreshLocalSpeech(connectionCtx)
+	}
+	if localVoiceTts {
+		d.refreshLocalTts(connectionCtx)
 	}
 	return nil
 }
@@ -563,6 +590,9 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.dynamicReasoningEfforts.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
+		d.piUsageProvider.Store(false)
+		d.modelInvokeUsageDetails.Store(false)
+		d.sessionCompactUsage.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
 	}
@@ -578,6 +608,9 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil
+	}
+	if d.localTtsStream == stream {
+		d.localTtsStream = nil
 	}
 	d.connectionMu.Unlock()
 }
@@ -680,11 +713,9 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 	if err != nil {
 		return err
 	}
-	allowAntigravityProvider := d.antigravityUsageProvider.Load()
+	usageFeatures := d.usageProviderFeatures()
 	for _, event := range events {
-		if !allowAntigravityProvider {
-			event = downgradeAntigravityUsageProvider(event)
-		}
+		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
 		if err := stream.Send(ctx, event); err != nil {
 			return err
 		}
@@ -699,6 +730,17 @@ func (d *Daemon) setLocalSpeechStream(stream transport.Stream, enabled bool) {
 		d.localSpeechStream = stream
 	} else {
 		d.localSpeechStream = nil
+	}
+	d.connectionMu.Unlock()
+}
+
+// setLocalTtsStream updates the live stream used to publish runner.local_tts snapshots.
+func (d *Daemon) setLocalTtsStream(stream transport.Stream, enabled bool) {
+	d.connectionMu.Lock()
+	if enabled {
+		d.localTtsStream = stream
+	} else {
+		d.localTtsStream = nil
 	}
 	d.connectionMu.Unlock()
 }
@@ -813,9 +855,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 	if d.operationStream == nil {
 		return connectionLockWait, 0
 	}
-	if !d.antigravityUsageProvider.Load() {
-		event = downgradeAntigravityUsageProvider(event)
-	}
+	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
 	sendStartedAt := time.Now()
 	_ = d.operationStream.Send(ctx, event)
 	return connectionLockWait, time.Since(sendStartedAt)

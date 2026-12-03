@@ -43,6 +43,65 @@ func TestParseProfileMarkdownReadsTheRenderedLayoutBack(t *testing.T) {
 	}
 }
 
+func TestParseProfileMarkdownRoundTripsEmploymentAndEducation(t *testing.T) {
+	want := markdownTestDocument()
+	want.Background.Timeline = []TimelineEntry{
+		{Kind: TimelineKindEmployment, Period: "2019–Present", Organization: "Example Lab", Place: "Singapore", Role: "Founder", Description: "Builds the product.", Details: []string{"Raised a seed round"}},
+		{Kind: TimelineKindEducation, Period: "–2013", Organization: "Example University", Role: "Bachelor of Engineering", Details: []string{}},
+	}
+	normalized, err := NormalizeDocument(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseProfileMarkdown(renderProfileMarkdown(normalized), "Avery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = NormalizeDocument(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, normalized) {
+		t.Fatalf("round trip changed grouped timeline:\n got %+v\nwant %+v", got, normalized)
+	}
+}
+
+func TestParseProfileMarkdownKeepsExperienceAndWorkAsBackgroundPoints(t *testing.T) {
+	markdown := strings.Join([]string{
+		"## Background",
+		"Avery leads research.",
+		"",
+		"### Experience",
+		"Focuses on distributed systems.",
+		"",
+		"### Work",
+		"- Builds evaluation tooling",
+		"",
+		"## Communication Style",
+		"Direct.",
+		"## Working Style",
+		"Plans first.",
+		"## Preferences",
+		"Async.",
+		"## Writing Style",
+		"Short.",
+	}, "\n")
+	doc, err := ParseProfileMarkdown(markdown, "Avery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Background.Timeline) != 0 {
+		t.Fatalf("timeline=%+v, want empty", doc.Background.Timeline)
+	}
+	wantPoints := []Point{
+		{Title: "Experience", Text: "Focuses on distributed systems.", Items: []string{}},
+		{Title: "Work", Text: "", Items: []string{"Builds evaluation tooling"}},
+	}
+	if !reflect.DeepEqual(doc.Background.Points, wantPoints) {
+		t.Fatalf("points=%+v, want %+v", doc.Background.Points, wantPoints)
+	}
+}
+
 func TestParseProfileMarkdownTakesAHumanEdit(t *testing.T) {
 	markdown := strings.Join([]string{
 		"## Background",

@@ -1,6 +1,7 @@
 /* oxlint-disable react-doctor/only-export-components -- Provider and lifecycle hook share one boundary. */
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -9,12 +10,13 @@ import {
 import { useNavigate } from "react-router";
 
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
 
 import {
   VoiceControlContext,
   type VoiceControlContextValue,
 } from "./voice-control-context";
-import { isActiveCapture } from "./voice-control-helpers";
+import { isForegroundCapture } from "./voice-control-helpers";
 import {
   subscribeSpeechConfigChanged,
   subscribeVoiceMediaPolicy,
@@ -64,10 +66,13 @@ function useVoiceControlProviderValue(
   const navigate = useNavigate();
   const state = useVoiceControlState(tenantId, runtime);
   const {
+    asrFailure,
+    asrLoading,
     boundDevice,
     captureState,
     captureSyncStatus,
     composerMicrophoneActive,
+    connectingPhase,
     devices,
     listenerError,
     listenerStatus,
@@ -75,6 +80,7 @@ function useVoiceControlProviderValue(
     microphoneSilent,
     partialTranscript,
     selectedDeviceId,
+    setCapture,
     stopFailure,
     targetAgentName,
     targetRoomId,
@@ -126,6 +132,7 @@ function useVoiceControlProviderValue(
       runtime,
       tenantId,
       navigate,
+      cleanupMedia,
       enable,
       ensureTarget,
       setMicrophoneMuted,
@@ -180,7 +187,7 @@ function useVoiceControlProviderValue(
         state.refs.enablePromiseRef.current ??
         state.refs.leavePromiseRef.current;
       if (
-        isActiveCapture(state.refs.captureRef.current) ||
+        isForegroundCapture(state.refs.captureRef.current) ||
         state.refs.composerLeaseRef.current ||
         busyPromise
       ) {
@@ -277,14 +284,27 @@ function useVoiceControlProviderValue(
     );
   }, [captureState.status, currentCapture, transcriptItems]);
 
+  const applyCapture = useCallback(
+    (next: TeamHubVoiceCapture) => {
+      const current = state.refs.captureRef.current;
+      if (isForegroundCapture(current) && current?.id !== next.id) return;
+      setCapture(next);
+    },
+    [setCapture, state.refs],
+  );
+
   return useMemo(
     () => ({
       acquireComposerMicrophone,
       adoptMicrophone,
+      applyCapture,
+      asrFailure,
+      asrLoading,
       boundDevice,
       captureSyncStatus,
       captureState,
       composerMicrophoneActive,
+      connectingPhase,
       connectDevice,
       devices,
       discoverDevices,
@@ -308,16 +328,21 @@ function useVoiceControlProviderValue(
       stopCapture,
       targetAgentName,
       targetRoomId,
+      tenantId,
       transcriptItems: visibleTranscriptItems,
       transcriptStatus,
     }),
     [
       acquireComposerMicrophone,
       adoptMicrophone,
+      applyCapture,
+      asrFailure,
+      asrLoading,
       boundDevice,
       captureSyncStatus,
       captureState,
       composerMicrophoneActive,
+      connectingPhase,
       connectDevice,
       devices,
       discoverDevices,
@@ -340,6 +365,7 @@ function useVoiceControlProviderValue(
       stopCapture,
       targetAgentName,
       targetRoomId,
+      tenantId,
       visibleTranscriptItems,
       transcriptStatus,
     ],

@@ -19,6 +19,10 @@ import type {
   VoiceModeMicrophone,
 } from "./voice-mode-controller";
 import {
+  describeVoiceAsrFailure,
+  resolveVoiceAsrFailureTerminal,
+} from "@/features/rooms/voice-control/voice-asr-failure";
+import {
   bounded,
   openVoiceMicrophone,
   publishVoiceMicrophone,
@@ -32,28 +36,12 @@ import {
   sessionReadinessFailure,
 } from "./voice-media-room";
 import { asError } from "@linger/service-kit";
-import { VoiceModeDisconnectedError } from "./voice-mode-errors";
+import {
+  VoiceModeDisconnectedError,
+  VoiceModeFailureError,
+} from "./voice-mode-errors";
 import { translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "./voice-session.messages";
-
-/**
- * The person's next step for the Runtime's failure code. A Runtime that
- * predates the code, or a code without a step of its own, keeps the generic
- * message. The Runtime prefixes every on-device speech failure with
- * local_asr_, and a failure of the model or its engine with local_asr_model_.
- */
-function runtimeFailureMessage(code: string | undefined) {
-  if (code === "local_asr_local_computer_offline")
-    return m.localComputerOffline;
-  if (code?.startsWith("local_asr_model_")) return m.localModelFailed;
-  if (code?.startsWith("local_asr_")) return m.localSpeechUnavailable;
-  if (code === "asr_auth_rejected") return m.runtimeKeyRejected;
-  if (code === "asr_permission_denied") return m.runtimeKeyNotPermitted;
-  if (code === "asr_balance_exhausted") return m.runtimeBalanceExhausted;
-  if (code?.startsWith("network_") || code === "asr_connect_timeout")
-    return m.runtimeUnreachable;
-  return m.runtimeStopped;
-}
 
 export async function openVoiceMode(input: {
   client: TeamHubClient;
@@ -184,24 +172,21 @@ export async function openVoiceMode(input: {
               (!expectedTrackSid ||
                 currentAttributes["linger.voice_ready_track"] ===
                   expectedTrackSid);
-            const failureForCurrentGeneration =
-              Boolean(currentAttributes["linger.voice_dictation_failure"]) &&
-              currentAttributes["linger.voice_dictation_failure_generation"] ===
-                generation;
+            const agentFailure = extractAgentFailure(
+              currentAttributes,
+              generation,
+            );
             // A Runtime failure can happen before it publishes readiness. Learn
             // the trusted Agent identity from the generation-scoped signal so the
             // user sees the provider error instead of waiting for a generic timeout.
-            if (readyForCurrentTrack || failureForCurrentGeneration)
+            if (readyForCurrentTrack || agentFailure)
               runtimeIdentity = participant.identity;
             if (participant.identity !== runtimeIdentity) return;
             reportSpeechLoading(currentAttributes);
-            if (!closed && !stopping && failureForCurrentGeneration) {
-              readinessFailure = new Error(
-                translate(
-                  runtimeFailureMessage(
-                    currentAttributes["linger.voice_dictation_failure_code"],
-                  ),
-                ),
+            if (!closed && !stopping && agentFailure) {
+              readinessFailure = new VoiceModeFailureError(
+                describeVoiceAsrFailure(agentFailure.code),
+                agentFailure.code,
               );
               input.fail(readinessFailure);
             }
@@ -315,9 +300,24 @@ export async function openVoiceMode(input: {
       if (current.purpose !== "chat_dictation")
         throw new Error(translate(m.authorizationChanged));
       inputStartedOffsetMs = current.input_started_offset_ms;
+      const runtimeFailureCode = current.runtime_failure_code?.trim();
+      if (
+        runtimeFailureCode &&
+        resolveVoiceAsrFailureTerminal(
+          runtimeFailureCode,
+          current.runtime_failure_terminal,
+        )
+      )
+        throw new VoiceModeFailureError(
+          describeVoiceAsrFailure(runtimeFailureCode),
+          runtimeFailureCode,
+        );
       const failure = sessionReadinessFailure(current);
       if (failure)
-        throw new Error(translate(m.runtimeUnavailable, { code: failure }));
+        throw new VoiceModeFailureError(
+          translate(m.runtimeUnavailable, { code: failure }),
+          failure,
+        );
       if (current.input_ready_generation === credential.generation) {
         for (const participant of media.room.remoteParticipants.values())
           if (
@@ -337,7 +337,10 @@ export async function openVoiceMode(input: {
       }
       if (feedActivity) break;
       if (Date.now() >= readyDeadline)
-        throw new Error(translate(m.runtimeNotReady, { seconds: 15 }));
+        throw new VoiceModeFailureError(
+          translate(m.runtimeNotReady, { seconds: 15 }),
+          "runtime_not_ready",
+        );
       await waitForVoiceDelay(200, signal);
       signal.throwIfAborted();
     }
@@ -468,6 +471,33 @@ export async function openVoiceMode(input: {
     }
     throw error;
   }
+}
+
+function extractAgentFailure(
+  attributes: Record<string, string>,
+  generation: string,
+): { code: string | undefined } | undefined {
+  const asrCode = attributes["linger.voice_asr_failure_code"]?.trim();
+  if (
+    asrCode &&
+    attributes["linger.voice_asr_failure_generation"] === generation &&
+    resolveVoiceAsrFailureTerminal(
+      asrCode,
+      attributes["linger.voice_asr_failure_terminal"],
+    )
+  ) {
+    return { code: asrCode };
+  }
+  if (
+    Boolean(attributes["linger.voice_dictation_failure"]) &&
+    attributes["linger.voice_dictation_failure_generation"] === generation
+  ) {
+    return {
+      code:
+        attributes["linger.voice_dictation_failure_code"]?.trim() || undefined,
+    };
+  }
+  return undefined;
 }
 
 function acknowledgement(

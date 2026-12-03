@@ -33,9 +33,11 @@ describe("ArtifactPreviewSurface trust boundary", () => {
 
     renderPreview(runtime, node);
 
-    expect(
-      await screen.findByRole("button", { name: `Download ${node.title}` }),
-    ).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `Download ${node.title}` }),
+      ).toBeEnabled(),
+    );
     expect(screen.queryByRole("button", { name: /personal copy/i })).toBeNull();
   });
 

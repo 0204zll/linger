@@ -7,8 +7,8 @@ export const voiceKeyMessages = defineMessages("voiceKey", {
   voiceProvider: "Voice provider",
   keyReplaceHint: "A key is active. Save a new key to replace it.",
   sonioxPurpose:
-    "Transcribes meetings, Pocket Notes dictation and Voice Mode dictation.",
-  xaiPurpose: "Turns Voice Mode into a live conversation with Grok.",
+    "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
+  xaiPurpose: "Enables real-time two-way Live Voice conversations using xAI.",
   apiKey: "{provider} API key",
   turningOn: "Turning on voice…",
   savedButOff: "The key is saved, but voice could not be turned on. Try again.",

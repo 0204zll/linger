@@ -569,3 +569,170 @@ test("reports warm and cold resume timings via onTimings and log summary", async
   expect(failedTimings?.coldStartMs).toBeGreaterThanOrEqual(0);
   expect(failedLogs.join("")).toMatch(/Resume timings \(cold, ms\):/);
 });
+
+test("warm resume forwards resolved daemonExecutable to restoreByok and restoreLocalModels", async () => {
+  const restore = vi.fn(async () => undefined);
+  const restoreByok = vi.fn(async () => undefined);
+  const daemonExecutable = "/home/instances/local/computer/daemon";
+  expect(
+    await resumeSourceInstance(options, {
+      load: async () => instance,
+      engines: native(vi.fn(), true),
+      pending: async () => false,
+      restore,
+      restoreByok,
+      resolveDaemonExecutable: () => daemonExecutable,
+    }),
+  ).toMatchObject({ code: 0, state: "ready" });
+  expect(restoreByok).toHaveBeenCalledWith(
+    home,
+    expect.objectContaining({ signal: options.signal }),
+    { daemonExecutable },
+  );
+  expect(restore).toHaveBeenCalledWith(
+    instance,
+    expect.objectContaining({ signal: options.signal }),
+    { daemonExecutable },
+  );
+});
+
+test("logs repeated byte-progress stage ticks at most once per step on warm and cold resumes", async () => {
+  const warmLogs: string[] = [];
+  await resumeSourceInstance(
+    { ...options, log: (message) => warmLogs.push(message) },
+    {
+      load: async () => instance,
+      engines: native(vi.fn(), true),
+      pending: async () => false,
+      restoreByok: async (_home, opts) => {
+        for (let i = 1; i <= 5; i += 1)
+          opts.onEvent({
+            kind: "stage",
+            stage: "runtime",
+            state: "running",
+            message: `Downloading gateway (${i} MB)…`,
+            progress: {
+              completed: i * 1_000_000,
+              unit: "bytes",
+              subject: "gateway",
+            },
+          });
+        opts.onEvent({
+          kind: "stage",
+          stage: "runtime",
+          state: "running",
+          message: "Starting gateway…",
+        });
+        return undefined;
+      },
+      restore: async (_instance, opts) => {
+        for (let i = 1; i <= 10; i += 1)
+          opts.onEvent({
+            kind: "stage",
+            stage: "runtime",
+            state: "running",
+            message: "Downloading the local model…",
+            progress: {
+              completed: i * 1024,
+              total: 10 * 1024,
+              unit: "bytes",
+              subject: "model",
+            },
+          });
+        for (let i = 1; i <= 5; i += 1)
+          opts.onEvent({
+            kind: "stage",
+            stage: "runtime",
+            state: "running",
+            message: "Checking the local model…",
+            progress: {
+              completed: i * 2048,
+              total: 10 * 1024,
+              unit: "bytes",
+              subject: "model",
+            },
+          });
+        opts.onEvent({
+          kind: "log",
+          stage: "runtime",
+          message: "localmodels stack apply exited with code 2\n",
+        });
+        opts.onEvent({
+          kind: "stage",
+          stage: "runtime",
+          state: "running",
+          message: "Downloading the local model…",
+          progress: {
+            completed: 1024,
+            total: 10 * 1024,
+            unit: "bytes",
+            subject: "model",
+          },
+        });
+        return undefined;
+      },
+    },
+  );
+  expect(warmLogs.slice(0, -1)).toEqual([
+    "Downloading gateway (1 MB)…",
+    "Starting gateway…",
+    "Downloading the local model…",
+    "Checking the local model…",
+    "localmodels stack apply exited with code 2\n",
+    "Downloading the local model…",
+  ]);
+
+  const coldLogs: string[] = [];
+  await resumeSourceInstance(
+    { ...options, log: (message) => coldLogs.push(message) },
+    {
+      load: async () => instance,
+      engines: native(
+        vi.fn<ResumeEngine["run"]>(async (opts) => {
+          for (let i = 1; i <= 100; i += 1) {
+            opts.onEvent({
+              kind: "stage",
+              stage: "release",
+              state: "running",
+              message: "Downloading private Node.js",
+              progress: {
+                completed: i * 100,
+                total: 10_000,
+                unit: "bytes",
+                subject: "dependency",
+              },
+            });
+            opts.onEvent({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Downloading the local model files…",
+              progress: {
+                completed: i * 1000,
+                total: 100_000,
+                unit: "bytes",
+                subject: "model",
+              },
+            });
+          }
+          opts.onEvent({
+            kind: "log",
+            stage: "runtime",
+            message: "model download failed: checksum mismatch\n",
+          });
+          return {
+            code: 1,
+            state: "failed",
+            message: "Could not start local models.",
+          };
+        }),
+        false,
+      ),
+    },
+  );
+  expect(coldLogs.slice(0, -1)).toEqual([
+    "Downloading private Node.js",
+    "Downloading the local model files…",
+    "model download failed: checksum mismatch\n",
+  ]);
+});

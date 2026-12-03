@@ -104,7 +104,8 @@ func (s *LocalStagingStore) Put(ctx context.Context, key string, body []byte) er
 	if err != nil {
 		return err
 	}
-	if epoch.RecorderState.Valid && epoch.RecorderState.String != "active" {
+	if (epoch.RecorderState.Valid && epoch.RecorderState.String != "active") ||
+		epoch.ObservedState == "failed" || epoch.ObservedState == "available" {
 		return ErrRecordingClosed
 	}
 	target := s.path(key)

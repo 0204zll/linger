@@ -3,6 +3,8 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -948,4 +950,280 @@ func TestPiMessageDiagnosticsExtractionAndTurnPropagation(t *testing.T) {
 		}
 		assertDiag(t, afterOK.Diagnostics, RuntimeFailureDiagnostics{})
 	})
+}
+
+func TestPiCompactionFailureStatusHandoff(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+
+	t.Run("answerDialog_dispatches_compaction_failure_status_for_threshold_abort", func(t *testing.T) {
+		proc := &piProcess{sessionID: "pi-compact-guard-session"}
+		turn := newTestPiTurn(t)
+		turn.proc = proc
+		if err := proc.bind(turn); err != nil {
+			t.Fatal(err)
+		}
+		defer proc.unbind(turn)
+
+		frame, err := json.Marshal(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "status-compact-1",
+			"method":     "setStatus",
+			"statusKey":  piCompactionFailureStatusKey,
+			"statusText": `{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input (70000 estimated tokens) cannot fit within context window (65536)"}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.answerDialog(frame)
+
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		if !turn.aborted {
+			t.Fatalf("turn.aborted = false after aborted message_end; want true for cancellation grace")
+		}
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed || failure != "Compaction input (70000 estimated tokens) cannot fit within context window (65536)" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want statusFailed with compaction detail", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("caller_cancellation_still_wins_over_compaction_failure", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input too large"}`)
+		turn.apply(piAssistantEndFrame(t, "aborted", "", nil, 0), now)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(true)
+		if status != piStatusCancelled || failure != "operation cancelled" {
+			t.Fatalf("settledStatus(true) = (%q, %q), want piStatusCancelled", status, failure)
+		}
+	})
+
+	t.Run("post_run_overflow_guarded_compaction_upgrades_preceding_error", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.apply(piAssistantEndFrame(t, "error", `400 {"type":"invalid_request_error","message":"request exceeds context"}`, nil, 0), now)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Compaction input too large"}`)
+
+		var compactEnd piEventFrame
+		if err := json.Unmarshal([]byte(`{"type":"compaction_end","reason":"overflow","aborted":true,"willRetry":false}`), &compactEnd); err != nil {
+			t.Fatal(err)
+		}
+		turn.apply(compactEnd, now)
+		turn.markSettled(false)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed {
+			t.Fatalf("settledStatus(false) = %q (%q), want statusFailed", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcome.FailureCode, outcome.Diagnostics)
+		}
+		if outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 400 {
+			t.Fatalf("statusCode = %v, want preserved 400", outcome.Diagnostics.StatusCode)
+		}
+	})
+
+	t.Run("clean_completed_reply_ignores_post_run_compaction_failure", func(t *testing.T) {
+		sessionDir := t.TempDir()
+		contextDir := t.TempDir()
+		header, err := json.Marshal(map[string]string{
+			"type": "session",
+			"id":   "pi-test-session",
+			"cwd":  contextDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessionPath := filepath.Join(sessionDir, "2026-12-01T00-00-00-000Z_pi-test-session.jsonl")
+		if err := os.WriteFile(sessionPath, append(header, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		turn := newTestPiTurn(t)
+		turn.proc = &piProcess{
+			sessionID:  "pi-test-session",
+			sessionDir: sessionDir,
+			contextDir: contextDir,
+		}
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		turn.apply(piAssistantEndFrame(t, "stop", "", []any{map[string]any{"type": "text", "text": "completed answer"}}, 12), now)
+		turn.apply(piEventFrame{Type: "agent_end"}, now)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","detail":"Compaction input too large"}`)
+		turn.markSettled(false)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusCompleted || failure != "" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want statusCompleted", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "" || !outcome.Diagnostics.empty() {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want empty", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("mid_run_threshold_compaction_failure_fails_turn_after_tool_turn", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.apply(piEventFrame{Type: "agent_start"}, now)
+		turn.apply(piAssistantEndFrame(t, "toolUse", "", []any{map[string]any{"type": "toolCall", "id": "call-1", "name": "bash"}}, 10), now)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Mid-run compaction input too large"}`)
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		turn.apply(piEventFrame{Type: "agent_end"}, now)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusFailed || failure != "Mid-run compaction input too large" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want statusFailed with compaction detail", status, failure)
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("non_overflow_length_truncation_only_promotes_unexecutable_compaction", func(t *testing.T) {
+		turnFailed := newTestPiTurn(t)
+		turnFailed.contextWindow = 200000
+		turnFailed.apply(piAssistantEndFrameWithUsage(t, "length", "", nil, 1000, 4096, 0, 0), now)
+		turnFailed.observeCompactionFailure(`{"code":"context_too_long","status":"failed","reason":"overflow","detail":"503 Service Unavailable"}`)
+		turnFailed.markSettled(false)
+
+		status, failure := turnFailed.settledStatus(false)
+		wantFailure := "Pi assistant response truncated by token limit (stopReason=length)"
+		if status != statusFailed || failure != wantFailure {
+			t.Fatalf("transient failure settledStatus = (%q, %q), want (%q, %q)", status, failure, statusFailed, wantFailure)
+		}
+		outcomeFailed := turnFailed.outcomeFor(now, status, failure)
+		if outcomeFailed.FailureCode != "" || !outcomeFailed.Diagnostics.empty() {
+			t.Fatalf("transient failure outcome = FailureCode=%q Diagnostics=%+v, want empty", outcomeFailed.FailureCode, outcomeFailed.Diagnostics)
+		}
+
+		turnUnexec := newTestPiTurn(t)
+		turnUnexec.contextWindow = 200000
+		turnUnexec.apply(piAssistantEndFrameWithUsage(t, "length", "", nil, 1000, 4096, 0, 0), now)
+		turnUnexec.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","detail":"Compaction input too large"}`)
+		turnUnexec.markSettled(false)
+
+		statusUnexec, failureUnexec := turnUnexec.settledStatus(false)
+		if statusUnexec != statusFailed || failureUnexec != wantFailure {
+			t.Fatalf("unexecutable settledStatus = (%q, %q), want (%q, %q)", statusUnexec, failureUnexec, statusFailed, wantFailure)
+		}
+		outcomeUnexec := turnUnexec.outcomeFor(now, statusUnexec, failureUnexec)
+		if outcomeUnexec.FailureCode != "context_too_long" || outcomeUnexec.Diagnostics.Code != "contextWindowExceeded" {
+			t.Fatalf("unexecutable outcome = FailureCode=%q Diagnostics=%+v, want context_too_long / contextWindowExceeded", outcomeUnexec.FailureCode, outcomeUnexec.Diagnostics)
+		}
+	})
+
+	t.Run("aborted_turn_ignores_compaction_failure", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Compaction input too large"}`)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusAborted || failure != "Request was aborted" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want (statusAborted, %q)", status, failure, "Request was aborted")
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "" || !outcome.Diagnostics.empty() {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want empty", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("overflow_without_abort_requested_does_not_override_independent_abort", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Prior compaction input too large"}`)
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusAborted || failure != "Request was aborted" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want (statusAborted, %q)", status, failure, "Request was aborted")
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "" || !outcome.Diagnostics.empty() {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want empty", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+}
+
+func TestPiTurnCapturesAndClampsReasoningTokens(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	turn := newTestPiTurn(t)
+
+	for _, usage := range []map[string]any{
+		{"input": 100, "output": 50, "cacheRead": 20, "cacheWrite": 10, "reasoning": 18},
+		// Reasoning above Output clamps to Output; negative clamps to 0.
+		{"input": 40, "output": 30, "cacheRead": 0, "cacheWrite": 0, "reasoning": 99},
+		{"input": 10, "output": 10, "cacheRead": 0, "cacheWrite": 0, "reasoning": -5},
+	} {
+		raw, err := json.Marshal(map[string]any{
+			"role":       "assistant",
+			"model":      "openai/gpt-5",
+			"stopReason": "stop",
+			"usage":      usage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg piWireMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		turn.applyMessageEnd(msg, now)
+	}
+
+	outcome := turn.outcomeFor(now, statusCompleted, "")
+	wantTotal := TokenCount{Input: 150, Output: 90, CacheRead: 20, CacheWrite: 10, Reasoning: 48}
+	if outcome.Usage["openai/gpt-5"] != wantTotal {
+		t.Fatalf("total usage = %+v, want %+v", outcome.Usage["openai/gpt-5"], wantTotal)
+	}
+	wantLast := TokenCount{Input: 10, Output: 10, Reasoning: 0}
+	if outcome.LastUsage["openai/gpt-5"] != wantLast {
+		t.Fatalf("last usage = %+v, want %+v", outcome.LastUsage["openai/gpt-5"], wantLast)
+	}
+}
+
+func TestPiTurnQualifiesModelKeysConsistently(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, tc := range []struct {
+		name     string
+		provider string
+		model    string
+		wantKey  string
+	}{
+		{name: "separate provider and id", provider: "openai", model: "gpt-5", wantKey: "openai/gpt-5"},
+		{name: "already prefixed avoids double prefix", provider: "openai", model: "openai/gpt-5", wantKey: "openai/gpt-5"},
+		{name: "nested slash preserves router prefix", provider: "openrouter", model: "anthropic/claude-sonnet", wantKey: "openrouter/anthropic/claude-sonnet"},
+		{name: "missing provider avoids bare slash", provider: "", model: "gpt-5", wantKey: "gpt-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := newTestPiTurn(t)
+			raw, err := json.Marshal(map[string]any{
+				"role":       "assistant",
+				"provider":   tc.provider,
+				"model":      tc.model,
+				"stopReason": "stop",
+				"usage":      map[string]any{"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg piWireMessage
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatal(err)
+			}
+			turn.applyMessageEnd(msg, now)
+			outcome := turn.outcomeFor(now, statusCompleted, "")
+			want := TokenCount{Input: 10, Output: 5, CacheRead: 2, CacheWrite: 1}
+			if outcome.Usage[tc.wantKey] != want || outcome.LastUsage[tc.wantKey] != want {
+				t.Fatalf("usage=%+v last=%+v, want key %q", outcome.Usage, outcome.LastUsage, tc.wantKey)
+			}
+		})
+	}
 }

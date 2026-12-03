@@ -9,6 +9,7 @@ import { startTeamHubSessionActivity } from "@/app/teamhub-session-activity";
 import { startTeamHubAuthenticationRuntime } from "@/app/teamhub-authentication-runtime";
 import { createAppQueryClient } from "@/app/query-client";
 import { markDesktopShell } from "@/app/desktop-shell";
+import { preloadFullPageRouteErrorView } from "@/app/route-error-content";
 // Fonts load from JS so Vite fingerprints their files; a CSS @import is inlined
 // by Tailwind without rewriting the relative font URLs.
 import "@fontsource-variable/geist";
@@ -109,4 +110,17 @@ async function startBrowserApp() {
       </QueryClientProvider>
     </StrictMode>,
   );
+
+  // Warm the full-page route error surface off the critical path so it stays
+  // ready if the session later goes offline or the web host restarts.
+  const warmRouteErrorSurface = () => {
+    if (navigator.onLine !== false) {
+      preloadFullPageRouteErrorView();
+    }
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(warmRouteErrorSurface);
+  } else {
+    window.setTimeout(warmRouteErrorSurface, 1_500);
+  }
 }

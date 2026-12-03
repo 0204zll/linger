@@ -11,6 +11,10 @@ import (
 
 var teamhubEnvironment = []string{
 	"TEAMHUB_PERMISSION_REVIEW",
+	"TEAMHUB_MOBILE_ENABLED",
+	"TEAMHUB_MOBILE_LAN_ADDRESS",
+	"TEAMHUB_MOBILE_RELAY_URL",
+	"TEAMHUB_MOBILE_PUSH_SERVICE_URL",
 	"TEAMHUB_TRUSTED_PROXIES",
 	"TEAMHUB_HTTP_ADDRESS",
 	"TEAMHUB_DATABASE_URL",
@@ -73,7 +77,7 @@ func TestLoadDefaultsAndEnvironmentCompatibility(t *testing.T) {
 	if cfg.SSEHeartbeatInterval != 15*time.Second || cfg.SSEQueueCapacity != 64 || cfg.SSEReplayBatchSize != 200 {
 		t.Fatalf("unexpected SSE defaults: %+v", cfg)
 	}
-	if cfg.ArtifactStorageRoot != ".local/teamhub/artifacts" || cfg.ArtifactMaxBytes != 50<<20 || cfg.DocumentPreviewPublicOrigin != "http://localhost:8080" {
+	if cfg.ArtifactStorageRoot != ".local/teamhub/artifacts" || cfg.ArtifactMaxBytes != 50<<20 || cfg.DocumentPreviewPublicOrigin != "http://localhost:3000" {
 		t.Fatalf("unexpected artifact defaults: %+v", cfg)
 	}
 	if cfg.CaptureMaxBytes != 1<<30 {
@@ -107,7 +111,7 @@ func TestLoadDerivesCookieSecureAndCORSFromPublicURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicWebURL != "https://app.example.test" || !cfg.CookieSecure || !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"https://app.example.test"}) {
+	if cfg.PublicWebURL != "https://app.example.test" || !cfg.CookieSecure || cfg.DocumentPreviewPublicOrigin != "https://app.example.test" || !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"https://app.example.test"}) {
 		t.Fatalf("unexpected derived settings: %+v", cfg)
 	}
 }
@@ -483,6 +487,60 @@ func TestPermissionReviewConfiguration(t *testing.T) {
 	}
 }
 
+func TestMobileEnabledFlag(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mobile.Enabled {
+		t.Fatal("mobile support must be off by default")
+	}
+	t.Setenv("TEAMHUB_MOBILE_ENABLED", "yes")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "true or false") {
+		t.Fatalf("a non-boolean switch must fail: %v", err)
+	}
+	for _, value := range []string{"1", "true", "TRUE"} {
+		t.Setenv("TEAMHUB_MOBILE_ENABLED", value)
+		cfg, err = Load()
+		if err != nil || !cfg.Mobile.Enabled {
+			t.Fatalf("TEAMHUB_MOBILE_ENABLED=%q must enable mobile: enabled=%v err=%v", value, cfg.Mobile.Enabled, err)
+		}
+	}
+	for _, value := range []string{"0", "false"} {
+		t.Setenv("TEAMHUB_MOBILE_ENABLED", value)
+		cfg, err = Load()
+		if err != nil || cfg.Mobile.Enabled {
+			t.Fatalf("TEAMHUB_MOBILE_ENABLED=%q must keep mobile off: enabled=%v err=%v", value, cfg.Mobile.Enabled, err)
+		}
+	}
+}
+
+func TestMobileRelayURLOffAndEmpty(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://fixture.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+	for _, value := range []string{"", "off", "OFF", " off "} {
+		t.Setenv("TEAMHUB_MOBILE_RELAY_URL", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("value=%q err=%v", value, err)
+		}
+		if !cfg.Mobile.RelayLinksOff || cfg.Mobile.RelayURL != "" {
+			t.Fatalf("value=%q got RelayLinksOff=%v RelayURL=%q, want true and empty", value, cfg.Mobile.RelayLinksOff, cfg.Mobile.RelayURL)
+		}
+	}
+	t.Setenv("TEAMHUB_MOBILE_RELAY_URL", "wss://relay.example.com")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mobile.RelayLinksOff || cfg.Mobile.RelayURL != "wss://relay.example.com" {
+		t.Fatalf("explicit URL got RelayLinksOff=%v RelayURL=%q", cfg.Mobile.RelayLinksOff, cfg.Mobile.RelayURL)
+	}
+}
+
 // ForTest is the defaults plus the values tests need, then the caller's edits.
 func TestForTestStartsFromDefaults(t *testing.T) {
 	cfg := ForTest(func(cfg *Config) { cfg.DatabaseURL = "postgres://test.example/teamhub" })
@@ -490,7 +548,7 @@ func TestForTestStartsFromDefaults(t *testing.T) {
 		cfg.Jobs.SoftStopTimeout != Default().Jobs.SoftStopTimeout {
 		t.Fatalf("ForTest dropped a default or an edit: %+v", cfg)
 	}
-	if cfg.ArtifactStorageRoot == Default().ArtifactStorageRoot || cfg.DocumentPreviewPublicOrigin != "http://localhost:8080" ||
+	if cfg.ArtifactStorageRoot == Default().ArtifactStorageRoot || cfg.DocumentPreviewPublicOrigin != "http://localhost:3000" ||
 		cfg.Jobs.PollInterval >= Default().Jobs.PollInterval {
 		t.Fatalf("ForTest root=%q origin=%q poll=%s", cfg.ArtifactStorageRoot, cfg.DocumentPreviewPublicOrigin, cfg.Jobs.PollInterval)
 	}

@@ -47,10 +47,10 @@ export function ApiKeysSettings() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-base text-foreground">
+      <h2 className="text-base font-medium text-foreground">
         {t(accountSettingsMessages.apiKeys)}
       </h2>
-      <div className="rounded-2xl border border-border bg-background">
+      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         <ComposioKeyRow onOpen={open} />
         {voicePolicy?.voice_available ? (
           <>
@@ -61,7 +61,7 @@ export function ApiKeysSettings() {
                 tenantId ? (
                   <Link
                     className={buttonClassName({ tone: "ghost" })}
-                    to={`/t/${tenantId}/settings/voice?tab=cloud`}
+                    to={`/t/${tenantId}/settings/voice#dictation`}
                   >
                     {t(voiceSettingsMessages.voiceSettingsLink)}
                   </Link>
@@ -74,6 +74,16 @@ export function ApiKeysSettings() {
             <VoiceKeyRow
               detail={t(voiceKeyMessages.xaiPurpose)}
               environmentVariable="XAI_API_KEY"
+              extraAction={
+                tenantId ? (
+                  <Link
+                    className={buttonClassName({ tone: "ghost" })}
+                    to={`/t/${tenantId}/settings/voice#live-voice`}
+                  >
+                    {t(voiceSettingsMessages.voiceSettingsLink)}
+                  </Link>
+                ) : null
+              }
               onOpen={() => openVoice("xai")}
               status={voicePolicy.xai_key}
               title="xAI"

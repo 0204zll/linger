@@ -21,17 +21,20 @@ const localRunModel = "localmodels-library/localmodels-lib-qwen3-4b-q4-k-m/Qwen3
 
 type localModelOperationResolver struct {
 	fakeOperationResolver
-	piAgentDir string
+	piAgentDir      string
+	includeIdentity bool
 }
 
 func (r localModelOperationResolver) Resolve(ctx context.Context, command protocol.Command, request json.RawMessage) (provider.OperationSpec, error) {
 	spec, err := r.fakeOperationResolver.Resolve(ctx, command, request)
 	spec.Model = localRunModel
-	if r.piAgentDir != "" {
+	if r.piAgentDir != "" || r.includeIdentity {
 		spec.TenantID = command.TenantID
 		spec.OwnerActorID = "owner-1"
 		spec.AgentID = command.AgentID
 		spec.ScopeID = command.ExecutionContextKey
+	}
+	if r.piAgentDir != "" {
 		spec.Environment = map[string]string{"PI_CODING_AGENT_DIR": r.piAgentDir}
 	}
 	return spec, err
@@ -548,4 +551,215 @@ func (b captureContextWindowBackend) Start(_ context.Context, _ string, spec nat
 	outcome <- native.Outcome{Status: "completed"}
 	close(outcome)
 	return &native.Run{Events: events, Outcome: outcome}, nil
+}
+
+func (f *fakeLocalModels) ManagedPiDirFor(piModel string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if piModel == "" || f.managedPiDir == "" {
+		return ""
+	}
+	return f.managedPiDir
+}
+
+func TestPiStandbyWakeInjectsManagedPiProfileBeforeStart(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPiDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := mustJSON(map[string]any{
+		"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+		"input": map[string]any{"type": "text", "text": "hello"},
+	})
+	stream := &fakeStream{commands: []protocol.Command{
+		{Type: "runner.welcome", ConnectionEpoch: 7, ServiceFeatures: []string{serviceFeatureLocalModelLoadingStatus}},
+		{Type: protocol.CommandRegistrationSnapshot, CommandID: "registration-snapshot-1", ConnectionEpoch: 7,
+			Payload: mustJSON([]transport.RuntimeRegistration{{
+				RegistrationID: "reg-1",
+				Observation: transport.RegistrationObservation{
+					TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+					Status: "online", Revision: 1, Capabilities: []string{"turn"},
+				},
+			}})},
+		{Type: protocol.CommandOperationStart, CommandID: "cmd-standby-wake-1",
+			ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+			AgentID: "agent-1", OperationID: "op-standby-wake-1", ConnectionEpoch: 7, Payload: payload,
+			RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+			ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+		},
+	}}
+	library := &fakeLocalModels{
+		standby:      map[string]bool{localRunModel: true},
+		managedPiDir: wantPiDir,
+	}
+	var gotPiDir string
+	// Resolver intentionally omits PI_CODING_AGENT_DIR to simulate admission
+	// while all local models were unloaded and pi-home/models.json was empty.
+	daemon, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		OperationResolver: localModelOperationResolver{includeIdentity: true},
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{value: device},
+		LocalModels:       library,
+		Executor: provider.Executor{
+			RuntimeHomeRoot: t.TempDir(),
+			TempBase:        t.TempDir(),
+			NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+				gotPiDir = profile.Env["PI_CODING_AGENT_DIR"]
+				return nil, errors.New("stop after capturing environment")
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.daemonID = device.DaemonID
+	if err := daemon.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+		t.Fatalf("runConnection error = %v, want EOF", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var done bool
+		for _, ev := range stream.snapshotEvents() {
+			if ev.Type == protocol.EventOperationFailed || ev.Type == protocol.EventOperationCompleted {
+				done = true
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(library.ensured) != 1 || library.ensured[0] != localRunModel {
+		t.Fatalf("EnsureLoaded calls = %v, want [%s]", library.ensured, localRunModel)
+	}
+	if gotPiDir != wantPiDir {
+		t.Fatalf("PI_CODING_AGENT_DIR = %q, want %q", gotPiDir, wantPiDir)
+	}
+}
+
+func TestPiStandbyWakeSurvivesAuthorityRevisionDriftAndNormalizesLegacySelector(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPiDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := mustJSON(map[string]any{
+		"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+		"input": map[string]any{"type": "text", "text": "hello"},
+	})
+	streamRelease := make(chan struct{})
+	stream := &fakeStream{
+		commands: []protocol.Command{
+			{Type: "runner.welcome", ConnectionEpoch: 7, ServiceFeatures: []string{serviceFeatureLocalModelLoadingStatus}},
+			{Type: protocol.CommandRegistrationSnapshot, CommandID: "registration-snapshot-1", ConnectionEpoch: 7,
+				Payload: mustJSON([]transport.RuntimeRegistration{{
+					RegistrationID: "reg-1",
+					Observation: transport.RegistrationObservation{
+						TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+						Status: "online", Revision: 1, Capabilities: []string{"turn"},
+					},
+				}})},
+			{Type: protocol.CommandOperationStart, CommandID: "cmd-standby-drift-1",
+				ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+				AgentID: "agent-1", OperationID: "op-standby-drift-1", ConnectionEpoch: 7, Payload: payload,
+				RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+				ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+			},
+		},
+		wait: streamRelease,
+	}
+	var d *Daemon
+	library := &windowAwareLocalModels{
+		fakeLocalModels: &fakeLocalModels{
+			standby:      map[string]bool{localRunModel: true},
+			managedPiDir: wantPiDir,
+		},
+		onEnsure: func() {
+			// Simulate a concurrent registration/authority bump while waking a standby model.
+			d.admissionMu.Lock()
+			d.authorityRevision++
+			d.admissionMu.Unlock()
+		},
+	}
+	var gotPiDir, gotModel string
+	d, err = newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		OperationResolver: localModelOperationResolver{includeIdentity: true},
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{value: device},
+		LocalModels:       library,
+		Executor: provider.Executor{
+			RuntimeHomeRoot: t.TempDir(),
+			TempBase:        t.TempDir(),
+			NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+				gotPiDir = profile.Env["PI_CODING_AGENT_DIR"]
+				return captureContextWindowBackend{onStart: func(spec native.RunSpec) {
+					gotModel = spec.Model
+				}}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.daemonID = device.DaemonID
+	done := make(chan error, 1)
+	go func() { done <- d.runConnection(context.Background(), device) }()
+	awaitAcceptedOperationEvent(t, stream, "op-standby-drift-1", protocol.EventOperationCompleted)
+	close(streamRelease)
+	if err := <-done; !errors.Is(err, io.EOF) {
+		t.Fatalf("runConnection error = %v, want EOF", err)
+	}
+	d.WaitForOperations()
+	if gotPiDir != wantPiDir {
+		t.Fatalf("PI_CODING_AGENT_DIR = %q, want %q", gotPiDir, wantPiDir)
+	}
+	wantNormalized := "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
+	if gotModel != wantNormalized {
+		t.Fatalf("RunSpec.Model = %q, want %q", gotModel, wantNormalized)
+	}
+}
+
+func TestManagedPiDirForByokWorksWithoutLocalModelsKit(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
+		BaseURL:  "https://api.example.com",
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: "openai-chat",
+		APIKey:   "sk-test-byok",
+		ModelID:  "vendor/model",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Pure-BYOK install: Library has Tool == nil, while ModelSource owns stateDir.
+	lib := localmodels.New(localmodels.Options{JobDirectory: t.TempDir()})
+	defer lib.Close()
+	ms := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		Library:        lib,
+		StateDirectory: stateDir,
+		JobDirectory:   t.TempDir(),
+	})
+	defer ms.Close()
+
+	d := &Daemon{
+		localModels: lib,
+		modelSource: ms,
+	}
+	gotDir, gotModel := d.managedPiDirForModel("pi", "localmodels-byok/vendor/model")
+	wantDir := localmodels.ManagedPiDir(stateDir)
+	if gotDir != wantDir || gotModel != "localmodels-byok/vendor/model" {
+		t.Fatalf("managedPiDirForModel(byok) = (%q, %q), want (%q, %q)", gotDir, gotModel, wantDir, "localmodels-byok/vendor/model")
+	}
+	if otherDir, _ := d.managedPiDirForModel("pi", "anthropic/claude-sonnet-4"); otherDir != "" {
+		t.Fatalf("external Pi subscription model unexpectedly received managed piDir = %q", otherDir)
+	}
 }

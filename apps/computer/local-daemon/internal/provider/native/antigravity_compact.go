@@ -114,6 +114,10 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 	sessionID := proc.sessionID
 	transcriptPath := proc.transcriptPath
 	storeRoot := proc.storeRoot
+	model := strings.TrimSpace(proc.appliedModel)
+	if model == "" {
+		model = strings.TrimSpace(proc.defaultModel)
+	}
 	proc.mu.Unlock()
 	hookEP := proc.hookEP
 
@@ -190,18 +194,34 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 	}
 
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string             `json:"stopReason"`
+		Usage      *antigravityTokens `json:"usage"`
 	}
-	if unmarshalErr := json.Unmarshal(raw, &result); unmarshalErr != nil || result.StopReason != "end_turn" {
+	unmarshalErr := json.Unmarshal(raw, &result)
+	var compactUsage *TokenCount
+	if unmarshalErr == nil && result.Usage != nil && result.Usage.nonzero() {
+		count := result.Usage.count()
+		compactUsage = &count
+	}
+	usageByModel := compactUsageByModel(model, compactUsage)
+	attachUsage := func(res CompactResult) CompactResult {
+		if compactUsage != nil {
+			res.Model = model
+			res.Usage = compactUsage
+			res.UsageByModel = usageByModel
+		}
+		return res
+	}
+	if unmarshalErr != nil || result.StopReason != "end_turn" {
 		proc.unbind(turn)
 		antigravityResidents.retire(proc)
 		switch {
 		case ctx.Err() != nil:
-			return compactContextResult(ctx)
+			return attachUsage(compactContextResult(ctx))
 		case result.StopReason != "":
-			return CompactResult{Outcome: "failed", Reason: "Antigravity compaction stopped: " + result.StopReason}
+			return attachUsage(CompactResult{Outcome: "failed", Reason: "Antigravity compaction stopped: " + result.StopReason})
 		default:
-			return CompactResult{Outcome: "failed", Reason: "Antigravity compaction returned an unexpected response"}
+			return attachUsage(CompactResult{Outcome: "failed", Reason: "Antigravity compaction returned an unexpected response"})
 		}
 	}
 
@@ -219,13 +239,13 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 	if transcriptPath == "" {
 		proc.unbind(turn)
 		antigravityResidents.retire(proc)
-		return CompactResult{Outcome: "failed", Reason: "Antigravity compaction transcript was unavailable"}
+		return attachUsage(CompactResult{Outcome: "failed", Reason: "Antigravity compaction transcript was unavailable"})
 	}
 	afterCount, hasCheckpointFromTurn, afterOK := inspectAntigravityCheckpointsInStore(transcriptPath, storeRoot, sessionID, initialSteps)
 	if !afterOK {
 		proc.unbind(turn)
 		antigravityResidents.retire(proc)
-		return CompactResult{Outcome: "failed", Reason: "Antigravity compaction transcript could not be read"}
+		return attachUsage(CompactResult{Outcome: "failed", Reason: "Antigravity compaction transcript could not be read"})
 	}
 
 	var compacted bool
@@ -239,7 +259,7 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 	default:
 		proc.unbind(turn)
 		antigravityResidents.retire(proc)
-		return CompactResult{Outcome: "failed", Reason: "Antigravity compaction could not be verified without a transcript baseline"}
+		return attachUsage(CompactResult{Outcome: "failed", Reason: "Antigravity compaction could not be verified without a transcript baseline"})
 	}
 
 	turn.mu.Lock()
@@ -253,9 +273,9 @@ func (s *ParkedSession) compactAntigravity(ctx context.Context, instructions str
 
 	var compactResult CompactResult
 	if compacted {
-		compactResult = CompactResult{Outcome: "compacted", PreTokens: preTokens}
+		compactResult = attachUsage(CompactResult{Outcome: "compacted", PreTokens: preTokens, Model: model})
 	} else {
-		compactResult = CompactResult{Outcome: "nothing_to_compact"}
+		compactResult = attachUsage(CompactResult{Outcome: "nothing_to_compact"})
 	}
 
 	parked := false

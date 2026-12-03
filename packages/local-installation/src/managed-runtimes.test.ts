@@ -1004,6 +1004,7 @@ it("fast-binds verified bundled Pi when skipHarnessWhenBundledPiMatches is enabl
       env: {
         HOME: isolatedHome,
         USERPROFILE: isolatedHome,
+        APPDATA: "",
         PATH: "",
         SIMPLEX_PI_PATH: "",
         LINGER_PI_PATH: "",

@@ -94,6 +94,62 @@ describe("inboxInputFact", () => {
     });
   });
 
+  it("preserves teamProtocolSnapshot on team.md publication messages", () => {
+    const snapshot = {
+      pattern: "fan-out-and-synthesize",
+      publisherActorId: "actor-coord",
+      orchestrator: {
+        name: "Coordinator",
+        displayName: "Coordinator",
+        actorId: "actor-coord",
+      },
+      entries: [
+        {
+          name: "Researcher",
+          displayName: "Researcher",
+          actorId: "actor-researcher",
+        },
+      ],
+      members: [
+        {
+          name: "Researcher",
+          displayName: "Researcher",
+          actorId: "actor-researcher",
+          role: "entry" as const,
+          handoffTargets: [
+            {
+              name: "Coordinator",
+              displayName: "Coordinator",
+              actorId: "actor-coord",
+            },
+          ],
+        },
+      ],
+    };
+    const fact = inboxInputFact(
+      queuedInput({
+        inboxId: "room:room-1",
+        through: "3",
+        targeted: true,
+        messages: [
+          {
+            id: "announce-1",
+            body: "Collaboration protocol published (fan-out-and-synthesize).",
+            author: "Coordinator",
+            authorActorId: "actor-coord",
+            authorType: "agent",
+            mentioned: true,
+            teamProtocol: "fan-out-and-synthesize",
+            teamProtocolSnapshot: snapshot,
+          },
+        ],
+      }),
+      { kind: "enqueue", runId: "local-run-2" },
+    );
+    expect(fact?.messages?.[0]?.teamProtocol).toBe("fan-out-and-synthesize");
+    expect(fact?.messages?.[0]?.teamProtocolSnapshot).toEqual(snapshot);
+  });
+
   it("yields no fact for inputs without a frozen notification", () => {
     expect(
       inboxInputFact(queuedInput(undefined), {

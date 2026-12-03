@@ -153,6 +153,8 @@ paths:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/getContext
   /v0/agent-runtime/contexts/residency:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/setContextResidency
+  /v0/agent-runtime/contexts/compaction:
+    $ref: ../paths/teamhub-agent-runtime-state.yaml#/setContextCompactionState
   /v0/agent-runtime/contexts/delete:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/deleteContext
   /v0/agent-runtime/epochs:
@@ -216,6 +218,8 @@ paths:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/checkpointSession
   /v0/agent-runtime/sessions/clear:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/clearSession
+  /v0/agent-runtime/usage-totals:
+    $ref: ../paths/teamhub-agent-runtime-state.yaml#/recordUsageTotals
   /v0/agent-runtime/work-state:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/workState
   /v0/agent-runtime/statuses/open:
@@ -271,6 +275,32 @@ paths:
           application/json:
             schema:
               $ref: "../components/local-speech.yaml#/components/schemas/RecordLocalSpeechRequest"
+      responses:
+        "204":
+          description: Stored.
+        "400":
+          $ref: "../components/common.yaml#/components/responses/BadRequest"
+        "401":
+          $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+        "404":
+          $ref: "../components/common.yaml#/components/responses/NotFound"
+        "500":
+          $ref: "../components/common.yaml#/components/responses/InternalError"
+  /v0/agent-runtime/local-computers/local-tts:
+    post:
+      tags: [Local Computers]
+      operationId: recordAgentRuntimeLocalTts
+      summary: Store the latest local TTS snapshot a Computer reported.
+      description: >-
+        Agent Service forwards every runner.local_tts snapshot. TeamHub replaces the
+        Computer's stored snapshot, keeps it while the Computer is offline, and publishes a
+        local-tts invalidation hint with the Computer ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "../components/local-tts.yaml#/components/schemas/RecordLocalTtsRequest"
       responses:
         "204":
           description: Stored.
@@ -1409,6 +1439,12 @@ components:
           maxItems: 64
           items:
             $ref: "#/components/schemas/VoiceLiveTool"
+        client:
+          type: string
+          enum: [web, mobile]
+          description:
+            The client the Human speaks through. The Runtime offers page tools (read_page, page_action) only to web;
+            absent means web.
     VoiceLiveReply:
       type: object
       additionalProperties: false

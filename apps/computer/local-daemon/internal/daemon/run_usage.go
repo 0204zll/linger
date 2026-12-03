@@ -8,13 +8,44 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
-// serviceFeatureAntigravityUsageProvider in runner.welcome's service_features
-// says the Agent Service accepts "antigravity" as a RunUsage item provider.
-// Older services close the connection on unknown provider values, so the
-// Daemon reports "unknown" when absent.
-const serviceFeatureAntigravityUsageProvider = "antigravity_usage_provider"
+const (
+	// serviceFeatureAntigravityUsageProvider in runner.welcome's service_features
+	// says the Agent Service accepts "antigravity" as a RunUsage item provider.
+	serviceFeatureAntigravityUsageProvider = "antigravity_usage_provider"
+	// serviceFeaturePiUsageProvider says the Agent Service accepts "pi" as a
+	// RunUsage item provider. Older services reject unknown providers and close
+	// the connection, so Daemon downgrades to "unknown" when absent.
+	serviceFeaturePiUsageProvider = "pi_usage_provider"
+	// serviceFeatureModelInvokeUsageDetails says the Agent Service accepts
+	// optional cache_write_input_tokens, input_includes_cached, and
+	// reasoning_tokens on ModelInvoked.usage.
+	serviceFeatureModelInvokeUsageDetails = "model_invoke_usage_details"
+	// serviceFeatureSessionCompactUsage says the Agent Service accepts optional
+	// model, usage, and usage_entries on SessionCompacted.
+	serviceFeatureSessionCompactUsage = "session_compact_usage"
+)
+
+type usageProviderFeatures struct {
+	antigravity bool
+	pi          bool
+}
+
+// canonicalUsageProviderFeatures records native provider identifiers into the
+// local ledger so replay can either deliver them or downgrade them per welcome.
+var canonicalUsageProviderFeatures = usageProviderFeatures{
+	antigravity: true,
+	pi:          true,
+}
+
+func (d *Daemon) usageProviderFeatures() usageProviderFeatures {
+	return usageProviderFeatures{
+		antigravity: d.antigravityUsageProvider.Load(),
+		pi:          d.piUsageProvider.Load(),
+	}
+}
 
 // Matches the TeamHub model pattern; it also rejects placeholders such as "<synthetic>".
 var reportedModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$`)
@@ -26,7 +57,61 @@ func reportedTokenCounts(usage native.TokenCount, reasoning bool) map[string]any
 	}
 	return value
 }
-func reportedRunUsage(spec provider.OperationSpec, result provider.Result, antigravityProvider bool) []map[string]any {
+
+func wireRunTokenCounts(usage native.TokenCount) *wire.RunTokenCounts {
+	out := uint64(max(usage.Output, 0))
+	counts := &wire.RunTokenCounts{
+		Input:      uint64(max(usage.Input, 0)),
+		CacheRead:  uint64(max(usage.CacheRead, 0)),
+		CacheWrite: uint64(max(usage.CacheWrite, 0)),
+		Output:     out,
+	}
+	if usage.Reasoning > 0 && usage.Reasoning <= usage.Output {
+		reasoning := uint64(usage.Reasoning)
+		counts.Reasoning = &reasoning
+	}
+	return counts
+}
+
+const sessionCompactMaxUsageEntries = 32
+
+func wireSessionCompactedUsageEntries(usageByModel map[string]native.TokenCount) []wire.SessionCompactedUsageEntry {
+	if len(usageByModel) == 0 {
+		return nil
+	}
+	models := make([]string, 0, len(usageByModel))
+	for model, counts := range usageByModel {
+		if !reportedModelPattern.MatchString(model) {
+			continue
+		}
+		if max(counts.Input, 0) == 0 && max(counts.CacheRead, 0) == 0 && max(counts.CacheWrite, 0) == 0 && max(counts.Output, 0) == 0 {
+			continue
+		}
+		models = append(models, model)
+	}
+	if len(models) == 0 {
+		return nil
+	}
+	sort.Strings(models)
+	if len(models) > sessionCompactMaxUsageEntries {
+		models = models[:sessionCompactMaxUsageEntries]
+	}
+	entries := make([]wire.SessionCompactedUsageEntry, 0, len(models))
+	for _, model := range models {
+		counts := wireRunTokenCounts(usageByModel[model])
+		entries = append(entries, wire.SessionCompactedUsageEntry{
+			Model:      model,
+			Input:      counts.Input,
+			CacheRead:  counts.CacheRead,
+			CacheWrite: counts.CacheWrite,
+			Output:     counts.Output,
+			Reasoning:  counts.Reasoning,
+		})
+	}
+	return entries
+}
+
+func reportedRunUsage(spec provider.OperationSpec, result provider.Result, features usageProviderFeatures) []map[string]any {
 	if spec.OperationKind != "run.start" {
 		return nil
 	}
@@ -37,11 +122,15 @@ func reportedRunUsage(spec provider.OperationSpec, result provider.Result, antig
 	case "claude":
 		providerName = "anthropic"
 	case "antigravity":
-		if antigravityProvider {
+		if features.antigravity {
 			providerName = "antigravity"
 		}
+	case "pi":
+		if features.pi {
+			providerName = "pi"
+		}
 	}
-	includeReasoning := spec.Provider == "codex" || spec.Provider == "antigravity"
+	includeReasoning := spec.Provider == "codex" || spec.Provider == "antigravity" || spec.Provider == "pi" || spec.Provider == "claude"
 	models := make([]string, 0, len(result.Usage))
 	for model := range result.Usage {
 		models = append(models, model)
@@ -72,8 +161,9 @@ func reportedRunUsage(spec provider.OperationSpec, result provider.Result, antig
 	}
 	return usage
 }
-func terminalWithUsage(payload map[string]any, spec provider.OperationSpec, result provider.Result, antigravityProvider bool) json.RawMessage {
-	if usage := reportedRunUsage(spec, result, antigravityProvider); len(usage) > 0 {
+
+func terminalWithUsage(payload map[string]any, spec provider.OperationSpec, result provider.Result, features usageProviderFeatures) json.RawMessage {
+	if usage := reportedRunUsage(spec, result, features); len(usage) > 0 {
 		payload["usage"] = usage
 	}
 	if spec.OperationKind == "run.start" && spec.PrepareNativeResume != nil {
@@ -85,11 +175,23 @@ func terminalWithUsage(payload map[string]any, spec provider.OperationSpec, resu
 	return mustJSON(payload)
 }
 
-// downgradeAntigravityUsageProvider rewrites "provider": "antigravity" to
-// "unknown" inside retained terminal usage arrays so replaying to an Agent
-// Service without antigravity_usage_provider never triggers a protocol close.
-func downgradeAntigravityUsageProvider(event protocol.Event) protocol.Event {
-	if event.RuntimeType != "antigravity" || len(event.Payload) == 0 {
+// downgradeUnsupportedUsageProviders rewrites newly added provider names
+// ("antigravity", "pi") to "unknown" inside retained terminal usage arrays when
+// replaying to an Agent Service whose welcome omitted the corresponding
+// service_features flag.
+func downgradeUnsupportedUsageProviders(event protocol.Event, features usageProviderFeatures) protocol.Event {
+	var targetProvider string
+	switch event.RuntimeType {
+	case "antigravity":
+		if !features.antigravity {
+			targetProvider = "antigravity"
+		}
+	case "pi":
+		if !features.pi {
+			targetProvider = "pi"
+		}
+	}
+	if targetProvider == "" || len(event.Payload) == 0 {
 		return event
 	}
 	switch event.Type {
@@ -103,7 +205,7 @@ func downgradeAntigravityUsageProvider(event protocol.Event) protocol.Event {
 	}
 	changed := false
 	if rawUsage, ok := top["usage"]; ok {
-		if rewritten, ok := downgradeAntigravityUsageArray(rawUsage); ok {
+		if rewritten, ok := downgradeUsageProviderArray(rawUsage, targetProvider); ok {
 			top["usage"] = rewritten
 			changed = true
 		}
@@ -113,7 +215,7 @@ func downgradeAntigravityUsageProvider(event protocol.Event) protocol.Event {
 			var nested map[string]json.RawMessage
 			if json.Unmarshal(rawResult, &nested) == nil {
 				if rawUsage, ok := nested["usage"]; ok {
-					if rewritten, ok := downgradeAntigravityUsageArray(rawUsage); ok {
+					if rewritten, ok := downgradeUsageProviderArray(rawUsage, targetProvider); ok {
 						nested["usage"] = rewritten
 						if encodedResult, err := json.Marshal(nested); err == nil {
 							top["result"] = encodedResult
@@ -135,7 +237,7 @@ func downgradeAntigravityUsageProvider(event protocol.Event) protocol.Event {
 	return event
 }
 
-func downgradeAntigravityUsageArray(raw json.RawMessage) (json.RawMessage, bool) {
+func downgradeUsageProviderArray(raw json.RawMessage, targetProvider string) (json.RawMessage, bool) {
 	var items []map[string]json.RawMessage
 	if json.Unmarshal(raw, &items) != nil {
 		return nil, false
@@ -147,7 +249,7 @@ func downgradeAntigravityUsageArray(raw json.RawMessage) (json.RawMessage, bool)
 			continue
 		}
 		var providerName string
-		if json.Unmarshal(rawProvider, &providerName) == nil && providerName == "antigravity" {
+		if json.Unmarshal(rawProvider, &providerName) == nil && providerName == targetProvider {
 			items[i]["provider"] = json.RawMessage(`"unknown"`)
 			changed = true
 		}

@@ -40,6 +40,9 @@ type Options struct {
 	// EnqueuePersonalInsight queues the Personal Insight step of a succeeded
 	// generation with the mail evidence it collected.
 	EnqueuePersonalInsight func(ctx context.Context, tx pgx.Tx, generationID string, documents []InsightDocument) error
+	// TimelineBackfiller classifies legacy untyped timeline entries. When nil
+	// and generator implements TimelineBackfiller, New uses generator.
+	TimelineBackfiller TimelineBackfiller
 }
 
 type PersonalInputLookup interface {
@@ -47,12 +50,13 @@ type PersonalInputLookup interface {
 }
 
 type Service struct {
-	pool      *pgxpool.Pool
-	objects   artifactstore.ObjectStore
-	generator Generator
-	external  *externalsource.Service
-	wiki      PersonalInputLookup
-	options   Options
+	pool               *pgxpool.Pool
+	objects            artifactstore.ObjectStore
+	generator          Generator
+	timelineBackfiller TimelineBackfiller
+	external           *externalsource.Service
+	wiki               PersonalInputLookup
+	options            Options
 }
 
 func New(pool *pgxpool.Pool, objects artifactstore.ObjectStore, generator Generator, configured ...Options) *Service {
@@ -80,11 +84,16 @@ func New(pool *pgxpool.Pool, objects artifactstore.ObjectStore, generator Genera
 			options.MaxInsightInput = value.MaxInsightInput
 		}
 		options.EnqueuePersonalInsight = value.EnqueuePersonalInsight
+		options.TimelineBackfiller = value.TimelineBackfiller
 	}
 	if options.AppImportProviderCallBudget == 0 {
 		options.AppImportProviderCallBudget = 100
 	}
-	return &Service{pool: pool, objects: objects, generator: generator, external: options.External, wiki: options.Wiki, options: options}
+	backfiller := options.TimelineBackfiller
+	if backfiller == nil {
+		backfiller, _ = generator.(TimelineBackfiller)
+	}
+	return &Service{pool: pool, objects: objects, generator: generator, timelineBackfiller: backfiller, external: options.External, wiki: options.Wiki, options: options}
 }
 
 // CreateGeneration queues a Profile generation from the given sources; each
@@ -110,9 +119,8 @@ func (s *Service) CreateGeneration(ctx context.Context, accountID, tenantID stri
 		return Generation{}, err
 	}
 	var baseRevisionID *string
-	var current string
-	err = tx.QueryRow(ctx, `SELECT revision_id FROM personal_profile_currents WHERE tenant_id=$1 AND owner_actor_id=$2`, tenantID, actorID).Scan(&current)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	current, err := lockCurrentRevision(ctx, tx, tenantID, actorID)
+	if err != nil {
 		return Generation{}, err
 	}
 	if current != "" {

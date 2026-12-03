@@ -234,6 +234,10 @@ export const setupMessages = defineMessages("setup", {
   runtimeLookupTimedOut: "Checking the AI runtime took too long.",
   runtimeLookupUnreachable: "Lost the connection to the installer.",
   installerUnreachable: "Couldn't reconnect to the installation.",
+  localModelGpuMemory:
+    "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
+  localModelGpuMemoryCounts:
+    "The graphics card doesn't have enough free memory for this local model ({free} free, {needed} needed). Close programs that use the GPU, then go back and try again, or choose another AI runtime.",
   backToChoices: "Back to choices",
   reportIssue: "Report issue",
   showLogs: "Show Logs",

@@ -447,6 +447,61 @@ func TestPiCompactionSnapshotsSettingsAtLaunch(t *testing.T) {
 			t.Fatal("process was not parked back after unrelated model override changed")
 		}
 	})
+
+	t.Run("models.json edit retires parked process before compacting", func(t *testing.T) {
+		const modelID = "localmodels-lib-qwen-4b/Qwen-4B"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":0}}`)
+		modelsPath := filepath.Join(agentDir, "models.json")
+		if err := os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:18100/v1"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-models-changed"
+		h.createParked(sessionID, RunSpec{Model: modelID})
+
+		// Simulate local model reload moving to a new loopback port.
+		if err := os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:18999/v1"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", nil)
+		if result.Outcome != "no_process" || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v compacts=%d, want no_process/0", result, h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired after models.json changed")
+		}
+	})
+
+	t.Run("models.json edit during prepare retires parked process before compacting", func(t *testing.T) {
+		const modelID = "localmodels-lib-qwen-4b/Qwen-4B"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":0}}`)
+		modelsPath := filepath.Join(agentDir, "models.json")
+		if err := os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:18100/v1"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-models-changed-during-prepare"
+		h.createParked(sessionID, RunSpec{Model: modelID})
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", func(context.Context, string) error {
+			// Simulate ensureLocalModel / ensureModelGateway rewriting models.json
+			// during prepare (for example after reloading a local model onto a new port).
+			return os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:19001/v1"}}}`), 0o600)
+		})
+		if result.Outcome != "no_process" || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v compacts=%d, want no_process/0", result, h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired after prepare updated models.json")
+		}
+	})
 }
 
 func TestPiCompactionPostCompactionMetadataReturnsNothingToCompact(t *testing.T) {
@@ -1458,4 +1513,109 @@ func TestSyncPiCompactionModelOverridesAndSafetyBoundary(t *testing.T) {
 			t.Fatalf("settings.json changed while lock held: keepRecentTokens=%d, want 4096", got)
 		}
 	})
+}
+
+func TestPiCompactionUsageDecodingAndModelQualification(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		spec      RunSpec
+		wantOut   string
+		wantModel string
+		wantUsage TokenCount
+	}{
+		{
+			name: "decodes explicit provider model and full usage",
+			env: map[string]string{
+				piResidentStateModelEnv: "localmodels-library/fixture-model",
+				piResidentCompactResponseEnv: `{
+					"provider": "openai",
+					"model": "gpt-5",
+					"usage": {"input": 120, "cacheRead": 30, "cacheWrite": 10, "output": 45, "reasoning": 15}
+				}`,
+			},
+			wantOut:   "compacted",
+			wantModel: "openai/gpt-5",
+			wantUsage: TokenCount{Input: 120, CacheRead: 30, CacheWrite: 10, Output: 45, Reasoning: 15},
+		},
+		{
+			name: "qualifies bare model id against process model",
+			env: map[string]string{
+				piResidentStateModelEnv: "localmodels-library/fixture-model",
+				piResidentCompactResponseEnv: `{
+					"model": "fixture-model",
+					"usage": {"input": 80, "cacheRead": 20, "output": 12}
+				}`,
+			},
+			wantOut:   "compacted",
+			wantModel: "localmodels-library/fixture-model",
+			wantUsage: TokenCount{Input: 80, CacheRead: 20, Output: 12},
+		},
+		{
+			name: "preserves unqualified model when suffix differs from process model",
+			env: map[string]string{
+				piResidentStateModelEnv: "localmodels-library/fixture-model",
+				piResidentCompactResponseEnv: `{
+					"model": "other-model",
+					"usage": {"input": 50, "output": 10}
+				}`,
+			},
+			wantOut:   "compacted",
+			wantModel: "other-model",
+			wantUsage: TokenCount{Input: 50, Output: 10},
+		},
+		{
+			name: "falls back to process model when response omits provider and model",
+			env: map[string]string{
+				piResidentStateModelEnv: "localmodels-library/fixture-model",
+				piResidentCompactResponseEnv: `{
+					"usage": {"input": 60, "output": 15}
+				}`,
+			},
+			wantOut:   "compacted",
+			wantModel: "localmodels-library/fixture-model",
+			wantUsage: TokenCount{Input: 60, Output: 15},
+		},
+		{
+			name: "post-compact probe failure retains decoded usage and model",
+			env: map[string]string{
+				piResidentStateModelEnv:  "localmodels-library/fixture-model",
+				piResidentCompactModeEnv: "exit_after_compact",
+				piResidentCompactResponseEnv: `{
+					"provider": "openai",
+					"model": "gpt-5-mini",
+					"usage": {"input": 40, "output": 9}
+				}`,
+			},
+			wantOut:   "failed",
+			wantModel: "openai/gpt-5-mini",
+			wantUsage: TokenCount{Input: 40, Output: 9},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"PI_CODING_AGENT_DIR": piNewCompactableAgentDir(t)}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			h := piNewResidentHome(t, env)
+			sessionID := "pi-compact-usage-" + strings.ReplaceAll(tc.name, " ", "-")
+			h.createParked(sessionID, tc.spec)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", nil)
+			if result.Outcome != tc.wantOut {
+				t.Fatalf("outcome = %q (%q), want %q", result.Outcome, result.Reason, tc.wantOut)
+			}
+			if result.Model != tc.wantModel {
+				t.Fatalf("model = %q, want %q", result.Model, tc.wantModel)
+			}
+			if result.Usage == nil || *result.Usage != tc.wantUsage {
+				t.Fatalf("usage = %+v, want %+v", result.Usage, tc.wantUsage)
+			}
+			if len(result.UsageByModel) != 1 || result.UsageByModel[tc.wantModel] != tc.wantUsage {
+				t.Fatalf("usageByModel = %+v, want map[%s:%+v]", result.UsageByModel, tc.wantModel, tc.wantUsage)
+			}
+		})
+	}
 }

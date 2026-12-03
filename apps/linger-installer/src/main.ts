@@ -16,6 +16,7 @@ export { launchInstaller } from "./server/launch.js";
 export function parseInstallerArguments(args: string[]) {
   const options: {
     home: string;
+    extraHomes?: string[];
     sourceRepo?: string;
     externalComputer?: boolean;
     instanceName?: string;
@@ -24,13 +25,14 @@ export function parseInstallerArguments(args: string[]) {
     resume?: boolean;
     inspect?: boolean;
     inspectTarget?: string;
-    prefetchBifrost?: boolean;
-    abortOnStdinClose?: boolean;
     byokCommand?: "check" | "models";
     userKeys?: boolean;
     migrate?: boolean;
     stop?: boolean;
-    stopLocalModels?: boolean;
+    stopServices?: ("teamhub" | "node-services" | "web")[];
+    startDatabase?: boolean;
+    switchRelease?: string;
+    switchServices?: ("teamhub" | "node-services" | "web")[];
     prepareVoiceTools?: boolean;
     // Setup commands the desktop runs before anything is installed.
     runtimeStatus?: boolean;
@@ -57,14 +59,6 @@ export function parseInstallerArguments(args: string[]) {
       options.inspect = true;
       continue;
     }
-    if (flag === "--prefetch-bifrost") {
-      options.prefetchBifrost = true;
-      continue;
-    }
-    if (flag === "--abort-on-stdin-close") {
-      options.abortOnStdinClose = true;
-      continue;
-    }
     if (flag === "--check-byok" || flag === "--list-byok-models") {
       options.byokCommand = flag === "--check-byok" ? "check" : "models";
       continue;
@@ -77,8 +71,8 @@ export function parseInstallerArguments(args: string[]) {
       options.stop = true;
       continue;
     }
-    if (flag === "--stop-local-models") {
-      options.stopLocalModels = true;
+    if (flag === "--start-database") {
+      options.startDatabase = true;
       continue;
     }
     if (flag === "--prepare-voice-tools") {
@@ -108,10 +102,14 @@ export function parseInstallerArguments(args: string[]) {
     if (
       ![
         "--home",
+        "--extra-home",
         "--port",
         "--source-repo",
         "--instance",
         "--inspect-target",
+        "--switch-release",
+        "--services",
+        "--stop-services",
         "--prepare-runtime",
         "--runtime-login",
         "--download-local-model",
@@ -123,10 +121,42 @@ export function parseInstallerArguments(args: string[]) {
     if (!value || value.startsWith("--"))
       throw new Error("Installer option is missing a value.");
     if (flag === "--home") options.home = path.resolve(value);
-    else if (flag === "--inspect-target")
+    else if (flag === "--extra-home") {
+      options.extraHomes ??= [];
+      options.extraHomes.push(path.resolve(value));
+    } else if (flag === "--inspect-target")
       options.inspectTarget = path.resolve(value);
     else if (flag === "--source-repo") options.sourceRepo = path.resolve(value);
-    else if (flag === "--prepare-runtime" || flag === "--runtime-login") {
+    else if (flag === "--switch-release") {
+      if (!/^[A-Za-z0-9._+-]{1,64}$/.test(value))
+        throw new Error("Invalid release version.");
+      options.switchRelease = value;
+    } else if (flag === "--services" || flag === "--stop-services") {
+      const valid = new Set(["teamhub", "node-services", "web"]);
+      const parsed = value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (parsed.length === 0 || parsed.some((item) => !valid.has(item)))
+        throw new Error(
+          flag === "--stop-services"
+            ? "Invalid stop-services list."
+            : "Invalid switch-release services.",
+        );
+      if (flag === "--stop-services") {
+        options.stopServices = parsed as (
+          | "teamhub"
+          | "node-services"
+          | "web"
+        )[];
+      } else {
+        options.switchServices = parsed as (
+          | "teamhub"
+          | "node-services"
+          | "web"
+        )[];
+      }
+    } else if (flag === "--prepare-runtime" || flag === "--runtime-login") {
       const runtime = setupRuntime(value);
       if (flag === "--prepare-runtime") options.prepareRuntime = runtime;
       else options.runtimeLogin = runtime;
@@ -151,12 +181,13 @@ export function parseInstallerArguments(args: string[]) {
   if (
     !options.sourceRepo &&
     !options.inspect &&
-    !options.prefetchBifrost &&
     !options.byokCommand &&
     !options.userKeys &&
     !options.migrate &&
     !options.stop &&
-    !options.stopLocalModels &&
+    !options.stopServices &&
+    !options.startDatabase &&
+    !options.switchRelease &&
     !options.prepareVoiceTools &&
     !setupCommand(options)
   )
@@ -169,14 +200,22 @@ export function parseInstallerArguments(args: string[]) {
     throw new Error("Choose either --device-login or --browser-login.");
   if (options.inspectTarget && !options.inspect)
     throw new Error("An inspection target requires --inspect.");
-  if (options.abortOnStdinClose && !options.prefetchBifrost)
-    throw new Error("--abort-on-stdin-close requires --prefetch-bifrost.");
   if (options.resume && !options.instanceName)
     throw new Error("Resume needs a source checkout and an instance.");
   if (options.userKeys && !options.instanceName)
     throw new Error("Keys need an instance.");
   if (options.stop && !options.instanceName)
     throw new Error("Stop needs an instance.");
+  if (options.extraHomes && !options.stop)
+    throw new Error("--extra-home requires --stop.");
+  if (options.stopServices && !options.instanceName)
+    throw new Error("Stop services needs an instance.");
+  if (options.startDatabase && !options.instanceName)
+    throw new Error("Start database needs an instance.");
+  if (options.switchRelease && !options.instanceName)
+    throw new Error("Switch release needs an instance.");
+  if (options.switchServices && !options.switchRelease)
+    throw new Error("Services option requires --switch-release.");
   if (options.prepareVoiceTools && !options.instanceName)
     throw new Error("Voice tools preparation needs an instance.");
   return options;
@@ -231,54 +270,71 @@ const serveFailed = (error: unknown) => {
 async function resume(options: ReturnType<typeof parseInstallerArguments>) {
   // Headless restart for the desktop client: progress on stderr, the outcome
   // as one JSON line on stdout.
-  const [{ resumeSourceInstance }, { withLocalmodelsToolCache }] =
-    await Promise.all([
-      import("./server/resume.js"),
-      import("@linger/local-installation/localmodels-tool"),
-    ]);
+  const [
+    { resumeSourceInstance },
+    { withLocalmodelsToolCache },
+    { openResumeLog },
+  ] = await Promise.all([
+    import("./server/resume.js"),
+    import("@linger/local-installation/localmodels-tool"),
+    import("./server/resume-log.js"),
+  ]);
+  const resumeLog = await openResumeLog(options.home);
   const controller = new AbortController();
   process.once("SIGTERM", () => controller.abort());
   let runtimeDescriptors: RuntimeDescriptor[] | undefined;
   let resumeTimings: ResumeTimings | undefined;
   let runtimeLookupTimings: RuntimeLookupTimings | undefined;
-  const { outcome, runtime } = await withLocalmodelsToolCache(async () => {
-    const resumeOutcome = await resumeSourceInstance({
-      home: options.home,
-      sourceRepo: options.sourceRepo!,
-      instanceName: options.instanceName!,
-      externalComputer: options.externalComputer,
-      onRuntimeDescriptors: (descriptors) => {
-        runtimeDescriptors = descriptors;
-      },
-      onTimings: (timings) => {
-        resumeTimings = timings;
-      },
-      signal: controller.signal,
-      log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
-    }).catch((error: unknown) => ({
-      code: 1,
-      state: "failed",
-      message: error instanceof Error ? error.message : String(error),
-      details: undefined,
-    }));
-    // The desktop's own Computer takes the runtime and localmodels tool paths
-    // from every resume, so an install from before it knew one gains it.
-    // The desktop does not read resume stderr, so timings ride in the outcome.
-    const instanceRuntimeResult =
-      resumeOutcome.code === 0 && options.externalComputer
-        ? await import("./server/instance-runtime.js")
-            .then(({ instanceRuntime }) =>
-              instanceRuntime(options.home, options.instanceName!, {
-                runtimeDescriptors,
-                onTimings: (timings) => {
-                  runtimeLookupTimings = timings;
-                },
-              }),
-            )
-            .catch(() => undefined)
-        : undefined;
-    return { outcome: resumeOutcome, runtime: instanceRuntimeResult };
-  });
+  const { outcome, runtime } = await (async () => {
+    try {
+      return await withLocalmodelsToolCache(async () => {
+        const resumeOutcome = await resumeSourceInstance({
+          home: options.home,
+          sourceRepo: options.sourceRepo!,
+          instanceName: options.instanceName!,
+          externalComputer: options.externalComputer,
+          onRuntimeDescriptors: (descriptors) => {
+            runtimeDescriptors = descriptors;
+          },
+          onTimings: (timings) => {
+            resumeTimings = timings;
+          },
+          signal: controller.signal,
+          log: (message) => {
+            process.stderr.write(message.replace(/\n?$/, "\n"));
+            resumeLog.write(message);
+          },
+        }).catch((error: unknown) => ({
+          code: 1,
+          state: "failed",
+          message: error instanceof Error ? error.message : String(error),
+          details: undefined,
+        }));
+        resumeLog.write(
+          `outcome code=${resumeOutcome.code} state=${resumeOutcome.state}: ${resumeOutcome.message}`,
+        );
+        // The desktop's own Computer takes the runtime and localmodels tool paths
+        // from every resume, so an install from before it knew one gains it.
+        // The desktop does not read resume stderr, so timings ride in the outcome.
+        const instanceRuntimeResult =
+          resumeOutcome.code === 0 && options.externalComputer
+            ? await import("./server/instance-runtime.js")
+                .then(({ instanceRuntime }) =>
+                  instanceRuntime(options.home, options.instanceName!, {
+                    runtimeDescriptors,
+                    onTimings: (timings) => {
+                      runtimeLookupTimings = timings;
+                    },
+                  }),
+                )
+                .catch(() => undefined)
+            : undefined;
+        return { outcome: resumeOutcome, runtime: instanceRuntimeResult };
+      });
+    } finally {
+      resumeLog.close();
+    }
+  })();
   // Detached service processes may keep handles open; exit once flushed.
   process.stdout.write(
     `${JSON.stringify({
@@ -348,51 +404,6 @@ async function inspect(options: ReturnType<typeof parseInstallerArguments>) {
     report ?? (refusal ? { error: failureMessage ?? "", refusal } : null);
   process.stdout.write(`${JSON.stringify(output)}\n`, () =>
     process.exit(report ? 0 : 1),
-  );
-}
-// Headless background Bifrost pre-fetch for the desktop setup page: downloads
-// the pinned Bifrost archive into localmodels' archive cache without allocating
-// a port or starting the gateway, writing one JSON line on stdout.
-async function prefetchBifrost(
-  options: ReturnType<typeof parseInstallerArguments>,
-) {
-  const { prefetchLocalmodelsBifrost } =
-    await import("@linger/local-installation/localmodels-tool");
-  const controller = new AbortController();
-  const onTerm = () => controller.abort();
-  process.once("SIGTERM", onTerm);
-  if (options.abortOnStdinClose) {
-    if (process.stdin.readableEnded || process.stdin.destroyed) {
-      controller.abort();
-    } else {
-      process.stdin.once("end", onTerm);
-      process.stdin.once("close", onTerm);
-      process.stdin.resume();
-    }
-  }
-  let result: Awaited<ReturnType<typeof prefetchLocalmodelsBifrost>>;
-  try {
-    result = await prefetchLocalmodelsBifrost(options.home, {
-      signal: AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(10 * 60_000),
-      ]),
-    });
-  } catch (error) {
-    result = {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    };
-  } finally {
-    process.off("SIGTERM", onTerm);
-    if (options.abortOnStdinClose) {
-      process.stdin.off("end", onTerm);
-      process.stdin.off("close", onTerm);
-      process.stdin.pause();
-    }
-  }
-  process.stdout.write(`${JSON.stringify(result)}\n`, () =>
-    process.exit(result.ok || result.unsupported ? 0 : 1),
   );
 }
 // Headless key update for the desktop client: the changes arrive as JSON on
@@ -501,10 +512,13 @@ async function stopInstallation(
     failures.push(stopFailure("helper", { name: "TimeoutError" }));
     void save().finally(() => process.exit(1));
   }, 150_000).unref();
+  const deadlineAt = Date.now() + 120_000;
   const outcome = await stopDesktopInstallation({
     home: options.home,
+    ...(options.extraHomes ? { extraHomes: options.extraHomes } : {}),
     instanceName: options.instanceName!,
     signal: AbortSignal.timeout(120_000),
+    deadlineAt,
     log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
     onFailure: (stage, error) => failures.push(stopFailure(stage, error)),
   }).catch((error: unknown) => {
@@ -525,28 +539,159 @@ async function stopInstallation(
     process.exit(outcome.failed.length ? 1 : 0),
   );
 }
-// Headless stop of the local models for the desktop's quit: the outcome as
-// one JSON line on stdout. The desktop does not wait for it to finish.
-async function stopLocalModels(
+// Headless selective service stop for V2 upgrades: stops only the requested
+// switchable services (`teamhub`, `node-services`, `web`) while keeping
+// PostgreSQL and LiveKit running.
+async function stopServicesCommand(
   options: ReturnType<typeof parseInstallerArguments>,
 ) {
-  const { stopDesktopLocalModels } = await import("./server/stop.js");
-  setTimeout(() => process.exit(1), 150_000).unref();
-  const outcome = await stopDesktopLocalModels({
-    home: options.home,
-    signal: AbortSignal.timeout(120_000),
-    log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
-  }).catch((error: unknown) => ({
-    failed: [
-      {
-        home: options.home,
+  const [{ loadInstance }, { stopNativeReleaseServices }] = await Promise.all([
+    import("@linger/local-installation/instance"),
+    import("@linger/local-installation/native-source"),
+  ]);
+  const controller = new AbortController();
+  process.once("SIGTERM", () => controller.abort());
+  try {
+    const instance = await loadInstance({
+      name: options.instanceName!,
+      home: options.home,
+    });
+    if (!instance) {
+      process.stdout.write(
+        `${JSON.stringify({
+          ok: false,
+          message: `No source instance named ${options.instanceName}.`,
+        })}\n`,
+        () => process.exit(1),
+      );
+      return;
+    }
+    const result = await stopNativeReleaseServices(instance, {
+      services: options.stopServices!,
+      signal: controller.signal,
+      log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
+    });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`, () =>
+      process.exit(0),
+    );
+  } catch (error: unknown) {
+    process.stdout.write(
+      `${JSON.stringify({
+        ok: false,
         message: error instanceof Error ? error.message : String(error),
-      },
-    ],
-  }));
-  process.stdout.write(`${JSON.stringify(outcome)}\n`, () =>
-    process.exit(outcome.failed.length ? 1 : 0),
-  );
+      })}\n`,
+      () => process.exit(1),
+    );
+  }
+}
+// Starts only the instance's private PostgreSQL cluster without starting
+// TeamHub, node-services, web, or LiveKit. Used during post-reboot V2
+// pre-commit crash recovery so pg_restore can reach PostgreSQL first.
+async function startDatabaseCommand(
+  options: ReturnType<typeof parseInstallerArguments>,
+) {
+  const [{ loadInstance }, { startNativeDatabaseOnly }] = await Promise.all([
+    import("@linger/local-installation/instance"),
+    import("@linger/local-installation/native-source"),
+  ]);
+  const controller = new AbortController();
+  process.once("SIGTERM", () => controller.abort());
+  try {
+    const instance = await loadInstance({
+      name: options.instanceName!,
+      home: options.home,
+    });
+    if (!instance) {
+      process.stdout.write(
+        `${JSON.stringify({
+          ok: false,
+          message: `No source instance named ${options.instanceName}.`,
+        })}\n`,
+        () => process.exit(1),
+      );
+      return;
+    }
+    const result = await startNativeDatabaseOnly(instance, {
+      home: options.home,
+      signal: controller.signal,
+      log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
+    });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`, () =>
+      process.exit(0),
+    );
+  } catch (error: unknown) {
+    process.stdout.write(
+      `${JSON.stringify({
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      })}\n`,
+      () => process.exit(1),
+    );
+  }
+}
+// Headless backend release switch for V2 incremental updates: switches only
+// `teamhub` and `node-services` under the instance lock and native/state PID
+// tracking while keeping PostgreSQL, LiveKit, and Web alive.
+async function switchReleaseCommand(
+  options: ReturnType<typeof parseInstallerArguments>,
+) {
+  const [
+    { loadInstance },
+    { restoreBaselineNativeRelease, switchNativeRelease },
+  ] = await Promise.all([
+    import("@linger/local-installation/instance"),
+    import("@linger/local-installation/native-source"),
+  ]);
+  const controller = new AbortController();
+  process.once("SIGTERM", () => controller.abort());
+  try {
+    const instance = await loadInstance({
+      name: options.instanceName!,
+      home: options.home,
+    });
+    if (!instance) {
+      process.stdout.write(
+        `${JSON.stringify({
+          ok: false,
+          message: `No source instance named ${options.instanceName}.`,
+        })}\n`,
+        () => process.exit(1),
+      );
+      return;
+    }
+    const result =
+      options.switchRelease === "baseline"
+        ? await restoreBaselineNativeRelease(instance, {
+            home: options.home,
+            ...(options.switchServices
+              ? { services: options.switchServices }
+              : {}),
+            signal: controller.signal,
+            log: (message) =>
+              process.stderr.write(message.replace(/\n?$/, "\n")),
+          })
+        : await switchNativeRelease(instance, {
+            home: options.home,
+            appVersion: options.switchRelease!,
+            ...(options.switchServices
+              ? { services: options.switchServices }
+              : {}),
+            signal: controller.signal,
+            log: (message) =>
+              process.stderr.write(message.replace(/\n?$/, "\n")),
+          });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`, () =>
+      process.exit(0),
+    );
+  } catch (error: unknown) {
+    process.stdout.write(
+      `${JSON.stringify({
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      })}\n`,
+      () => process.exit(1),
+    );
+  }
 }
 // Detached background worker for cold first installs: extracts and verifies
 // voice tools while the main install proceeds, then waits for "go\n" on stdin
@@ -711,8 +856,7 @@ if (
   }
   // Installs from before the rename move to the Linger home once, before
   // any mode opens it; --migrate does only that, for the desktop client.
-  // Inspecting, pre-fetching, or stopping for an uninstall or a quit never
-  // migrates it.
+  // Inspecting or stopping for an uninstall or a quit never migrates it.
   // Only --migrate reports the instances it skipped, as warnings and as one
   // JSON line on stdout: the desktop runs it first, and in the other modes a
   // warning on stderr would read as the reason a start failed. A skipped
@@ -722,9 +866,10 @@ if (
   if (
     options &&
     !options.inspect &&
-    !options.prefetchBifrost &&
     !options.stop &&
-    !options.stopLocalModels &&
+    !options.stopServices &&
+    !options.startDatabase &&
+    !options.switchRelease &&
     !options.prepareVoiceTools &&
     !setupCommand(options)
   )
@@ -740,7 +885,9 @@ if (
         options = undefined;
       });
   if (options?.stop) await stopInstallation(options);
-  else if (options?.stopLocalModels) await stopLocalModels(options);
+  else if (options?.stopServices) await stopServicesCommand(options);
+  else if (options?.startDatabase) await startDatabaseCommand(options);
+  else if (options?.switchRelease) await switchReleaseCommand(options);
   else if (options?.prepareVoiceTools) await prepareVoiceTools(options);
   else if (options?.migrate)
     process.stdout.write(`${JSON.stringify({ skipped })}\n`, () =>
@@ -750,7 +897,6 @@ if (
   else if (options && setupCommand(options)) await runSetupCommand(options);
   else if (options?.byokCommand)
     await byokEndpointCommand(options, options.byokCommand);
-  else if (options?.prefetchBifrost) await prefetchBifrost(options);
   else if (options?.inspect) await inspect(options);
   else if (options?.resume) await resume(options);
   else if (options) await serve(options).catch(serveFailed);

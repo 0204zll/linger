@@ -198,6 +198,12 @@ components:
         gateway_url:
           type: string
           maxLength: 2048
+        direct_pi:
+          description: >-
+            True when the Computer connects BYOK and local models directly to
+            built-in Pi without a separate gateway, keeping external
+            subscription Runtimes isolated.
+          type: boolean
         byok:
           $ref: "#/components/schemas/ByokSummary"
     ByokTestResult:
@@ -240,10 +246,10 @@ components:
     ModelSourceSwitchRequest:
       description: >-
         Owner request to switch a Computer between local models, native
-        subscriptions, and BYOK on Bifrost. When active Runs exist on the
-        Computer's affected Agents and force_terminate is false, TeamHub
-        refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate
-        true terminates those Runs and applies the switch.
+        subscriptions, and BYOK. When active Runs exist on the Computer's
+        affected Agents and force_terminate is false, TeamHub refuses with 409
+        AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates
+        those Runs and applies the switch.
       type: object
       additionalProperties: false
       required: [mode]

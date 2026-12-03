@@ -4,7 +4,11 @@ import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "@linger/service-kit";
-import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
+import {
+  sanitizeLiveKitProxyEnv,
+  sha256Hex,
+  type JsonLogger,
+} from "@linger/service-kit/node";
 import type { components } from "@linger/wire-contracts/teamhub-internal/types";
 import type { HttpHost } from "../http-host.js";
 import {
@@ -14,10 +18,13 @@ import {
   modelPackagesRoot,
 } from "../model-packages.js";
 import { hasBearerToken } from "../service-bearer-auth.js";
+import { proxyVoiceBridge, VOICE_BRIDGE_PATH } from "./bridge-proxy.js";
 import { readVoiceConfig, type VoiceConfig } from "./config.js";
 
-export type VoiceWorker = "asr" | "recorder" | "live";
-const VOICE_WORKERS = ["asr", "recorder", "live"] as const;
+export type VoiceWorker = "asr" | "recorder" | "live" | "bridge";
+/** Workers that run on a provider key; the Bridge needs none. */
+const PROVIDER_WORKERS = ["asr", "recorder", "live"] as const;
+const VOICE_WORKERS = [...PROVIDER_WORKERS, "bridge"] as const;
 // LiveKit drains for 2 s, then allows jobs 68 s to save their final media.
 export const VOICE_DRAIN_MS = 72_000;
 /** Catches a reconcile notification that TeamHub could not deliver. */
@@ -210,6 +217,7 @@ export async function startVoiceService(options: {
     : {};
   let stopping = false;
   const stopped = new AbortController();
+  const bridgeSockets = new Set<{ terminate(): void }>();
   const entries = new Map<
     VoiceWorker,
     {
@@ -234,6 +242,7 @@ export async function startVoiceService(options: {
         env: spec.env,
         stdio: ["ignore", "inherit", "inherit", "ipc"],
         detached: process.platform !== "win32",
+        windowsHide: true,
       }));
   const killGroup = (child: ChildProcess) => {
     if (!child.pid) return;
@@ -250,7 +259,15 @@ export async function startVoiceService(options: {
     exited: Promise<void> | undefined,
   ) => {
     const timer = setTimeout(() => killGroup(child), VOICE_DRAIN_MS);
-    child.kill("SIGTERM");
+    if (process.platform === "win32" && child.connected) {
+      try {
+        child.send({ type: "linger.drain" });
+      } catch {
+        child.kill("SIGTERM");
+      }
+    } else {
+      child.kill("SIGTERM");
+    }
     try {
       await exited;
     } finally {
@@ -276,7 +293,7 @@ export async function startVoiceService(options: {
         Math.min(30_000, 1_000 * 2 ** Math.min(entry.failures - 1, 5)),
       );
     }
-    if (!modelPackagesInstalled(models, env)) {
+    if (worker !== "bridge" && !modelPackagesInstalled(models, env)) {
       install().then(() => {
         if (current()) start(worker);
       }, restart);
@@ -315,16 +332,19 @@ export async function startVoiceService(options: {
             "start",
             ...(worker === "asr" ? [] : [`--${worker}`]),
           ],
-          env: {
-            ...env,
-            ...modelPath,
-            SONIOX_API_KEY: "",
-            XAI_API_KEY: "",
-            ...localRelayEnv,
-            ...activation.env,
-            TEAMHUB_BASE_URL: config.teamHubBaseUrl,
-            VOICE_WORKER_PORT: String(port),
-          },
+          env: sanitizeLiveKitProxyEnv(
+            {
+              ...env,
+              ...modelPath,
+              SONIOX_API_KEY: "",
+              XAI_API_KEY: "",
+              ...localRelayEnv,
+              ...activation.env,
+              TEAMHUB_BASE_URL: config.teamHubBaseUrl,
+              VOICE_WORKER_PORT: String(port),
+            },
+            config.livekitUrl,
+          ),
         });
       } catch (error) {
         restart(error);
@@ -350,7 +370,7 @@ export async function startVoiceService(options: {
   };
   const apply = (keys: ProviderKeys) => {
     const wanted = workerKeys(keys);
-    for (const worker of VOICE_WORKERS) {
+    for (const worker of PROVIDER_WORKERS) {
       const entry = entries.get(worker)!;
       const activation = wanted.get(worker);
       const digest = activation?.digest;
@@ -418,8 +438,32 @@ export async function startVoiceService(options: {
   // TeamHub may still be starting; a failed first reconcile retries on the poll.
   void reconcile();
   const poll = setInterval(() => void reconcile(), VOICE_RECONCILE_POLL_MS);
+  // The Bridge runs for as long as the role does, keyed by a token only this
+  // process and the Bridge know; TeamHub's reconcile never touches it.
+  const bridgeToken = randomBytes(32).toString("base64url");
+  const bridge = entries.get("bridge")!;
+  bridge.activation = {
+    env: { VOICE_BRIDGE_TOKEN: bridgeToken },
+    digest: "bridge",
+  };
+  start("bridge");
+  const bridgeTarget = () =>
+    bridge.child && bridge.childGeneration === bridge.generation
+      ? { port: bridge.port!, token: bridgeToken }
+      : undefined;
+  const unmountBridge = options.http.mountUpgrade(
+    VOICE_BRIDGE_PATH,
+    proxyVoiceBridge({
+      credential: config.managementCredential,
+      target: bridgeTarget,
+      logger: options.logger,
+      sockets: bridgeSockets,
+    }),
+  );
+  // Readiness and the reconcile answer track the provider workers that a
+  // voice session dispatch needs.
   const wantedWorkers = () =>
-    VOICE_WORKERS.filter((worker) => entries.get(worker)!.activation);
+    PROVIDER_WORKERS.filter((worker) => entries.get(worker)!.activation);
   const workersReady = async () =>
     (
       await Promise.all(
@@ -464,8 +508,11 @@ export async function startVoiceService(options: {
   const unmount = options.http.mount({
     prefixes: ["/voice/health", RECONCILE_PATH],
     fetch: (request) => {
-      if (new URL(request.url).pathname !== RECONCILE_PATH)
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/voice/health")
         return Response.json({ workers: wantedWorkers() });
+      if (pathname !== RECONCILE_PATH)
+        return new Response(null, { status: 404 });
       if (
         !config.managementCredential ||
         !hasBearerToken(
@@ -502,6 +549,8 @@ export async function startVoiceService(options: {
       stopped.abort();
       clearInterval(poll);
       unmount();
+      unmountBridge();
+      for (const socket of bridgeSockets) socket.terminate();
       // Signal all workers together, so recorder flushing never waits for ASR.
       await Promise.all(
         [...entries.values()].map(async (entry) => {

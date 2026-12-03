@@ -6,7 +6,7 @@ import {
   type TeamHubAgentCallbackFetch,
 } from "@linger/wire-contracts/teamhub-internal/client";
 import type { components } from "@linger/wire-contracts/teamhub-internal/types";
-import { isRecord } from "@linger/service-kit";
+import { isRecord, sleep as defaultSleep } from "@linger/service-kit";
 
 export type RuntimeStateSchemas = components["schemas"];
 export type RuntimeConfigSnapshot =
@@ -32,6 +32,7 @@ export interface TeamHubRuntimeStateClientOptions {
   readonly fetch?: TeamHubAgentCallbackFetch;
   readonly requestTimeoutMs?: number;
   readonly epoch?: string;
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export class TeamHubRuntimeStateError extends Error {
@@ -92,6 +93,10 @@ export interface TeamHubRuntimeStateClient {
     body: RuntimeStateSchemas["SetAgentExecutionContextResidencyRequest"],
     signal?: AbortSignal,
   ): Promise<RuntimeContext>;
+  setContextCompactionState(
+    body: RuntimeStateSchemas["SetAgentExecutionContextCompactionStateRequest"],
+    signal?: AbortSignal,
+  ): Promise<RuntimeStateSchemas["AgentRuntimeSuccessResult"]>;
   deleteContext(
     body: RuntimeStateSchemas["DeleteAgentExecutionContextRequest"],
     signal?: AbortSignal,
@@ -192,6 +197,10 @@ export interface TeamHubRuntimeStateClient {
     body: RuntimeStateSchemas["RecordLocalSpeechRequest"],
     signal?: AbortSignal,
   ): Promise<void>;
+  recordLocalTts(
+    body: RuntimeStateSchemas["RecordLocalTtsRequest"],
+    signal?: AbortSignal,
+  ): Promise<void>;
   recordRunOperation(
     body: RuntimeStateSchemas["RecordAgentLocalRunOperationRequest"],
     signal?: AbortSignal,
@@ -206,6 +215,7 @@ export const createTeamHubRuntimeStateClient = (
     throw new TypeError("requestTimeoutMs must be a positive safe integer");
   }
   const fetchRequest = options.fetch ?? globalThis.fetch;
+  const sleep = options.sleep ?? defaultSleep;
   const responsesAfterUnknownAttempt = new WeakSet<Response>();
   const retryingFetch: TeamHubAgentCallbackFetch = async (input, init) => {
     const retryableRequest =
@@ -228,9 +238,24 @@ export const createTeamHubRuntimeStateClient = (
         ]);
         if (configRead) configRead.httpStatus = response.status;
         if (response.status >= 500 && attempt < attempts) {
-          priorAttemptOutcomeUnknown = true;
+          const isUpgradeFence =
+            response.status === 503 &&
+            (await isServiceUpgradingResponse(response));
+          const retryAfterMs =
+            response.status === 503
+              ? parseRetryAfterMs(response.headers.get("retry-after"))
+              : undefined;
+          if (!isUpgradeFence) {
+            priorAttemptOutcomeUnknown = true;
+          }
           await response.body?.cancel().catch(() => undefined);
           lastError = new Error(`HTTP ${response.status}`);
+          if (retryAfterMs !== undefined && retryAfterMs > 0) {
+            await sleep(
+              Math.min(retryAfterMs, 5_000),
+              init?.signal ?? undefined,
+            );
+          }
           continue;
         }
         const result = retryableRequest
@@ -338,6 +363,11 @@ export const createTeamHubRuntimeStateClient = (
       ),
     setContextResidency: (body, signal) =>
       request<RuntimeContext>(raw.setContextResidency(body, signal), signal),
+    setContextCompactionState: (body, signal) =>
+      request<RuntimeStateSchemas["AgentRuntimeSuccessResult"]>(
+        raw.setContextCompactionState(body, signal),
+        signal,
+      ),
     deleteContext: (body, signal) =>
       request<RuntimeStateSchemas["AgentRuntimeDeletedResult"]>(
         raw.deleteContext(body, signal),
@@ -453,6 +483,8 @@ export const createTeamHubRuntimeStateClient = (
       request<void>(raw.recordLocalModels(body, signal), signal),
     recordLocalSpeech: (body, signal) =>
       request<void>(raw.recordLocalSpeech(body, signal), signal),
+    recordLocalTts: (body, signal) =>
+      request<void>(raw.recordLocalTts(body, signal), signal),
     recordRunOperation: (body, signal) =>
       request<RuntimeStateSchemas["AgentRuntimeSuccessResult"]>(
         raw.recordRunOperation(body, signal),
@@ -510,6 +542,7 @@ const REPEATABLE_POST_PATHS = [
   "/v0/agent-runtime/contexts",
   "/v0/agent-runtime/contexts/reconcile",
   "/v0/agent-runtime/contexts/residency",
+  "/v0/agent-runtime/contexts/compaction",
   "/v0/agent-runtime/contexts/delete",
   "/v0/agent-runtime/computer-daemon-identity/bind",
   "/v0/agent-runtime/local-runtime-registrations/observe",
@@ -561,6 +594,36 @@ const rejectWhenAborted = (signal: AbortSignal): Promise<never> =>
       once: true,
     });
   });
+
+const parseRetryAfterMs = (header: string | null): number | undefined => {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/u.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isSafeInteger(seconds) && seconds >= 0
+      ? seconds * 1000
+      : undefined;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isNaN(timestamp)) return undefined;
+  return Math.max(0, timestamp - Date.now());
+};
+
+const isServiceUpgradingResponse = async (
+  response: Response,
+): Promise<boolean> => {
+  try {
+    const body = (await response.clone().json()) as unknown;
+    return (
+      isRecord(body) &&
+      isRecord(body.error) &&
+      typeof body.error.code === "string" &&
+      body.error.code.toLowerCase() === "service_upgrading"
+    );
+  } catch {
+    return false;
+  }
+};
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);

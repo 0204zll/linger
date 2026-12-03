@@ -6,8 +6,10 @@ import {
   createRuntimeModelCall,
   createTeamHubAnotherMePlacementSource,
   createTeamHubBackgroundOutcomeReporter,
+  createTeamHubModelCallUsageReporter,
   type ModelCall,
 } from "../runtime-model-call.js";
+import { createTeamHubSessionCompactUsageReporter } from "../usage-totals.js";
 import { createModelCallLog } from "../model-call-log.js";
 import type { ProcessControl } from "../process-lifecycle.js";
 
@@ -108,6 +110,7 @@ export async function startAgentService(
           })
         : undefined;
     const localContextRuntime = config.runnerGateway?.localContextRuntime;
+    const modelCallLogger = createAgentLogger({ component: "model-call" });
     const runnerGateway =
       runnerGatewayConfiguration && localComputerRegistry
         ? new RunnerGateway({
@@ -122,6 +125,16 @@ export async function startAgentService(
               : {}),
             computerRegistry: localComputerRegistry,
             localSpeech: config.localSpeech,
+            onModelInvokeUsage: createTeamHubModelCallUsageReporter({
+              baseUrl: roomBaseUrl,
+              serviceToken,
+              logger: modelCallLogger,
+            }),
+            onSessionCompactUsage: createTeamHubSessionCompactUsageReporter({
+              baseUrl: roomBaseUrl,
+              serviceToken,
+              logger: createAgentLogger({ component: "context-executor" }),
+            }),
             recordRunOperation: async (record) => {
               await runtimeStateClient.recordRunOperation({
                 context_key: record.contextKey,
@@ -146,7 +159,6 @@ export async function startAgentService(
 
     // Stateless prompts on the owner's Agent Runtime: Agent Memory, Memory,
     // and TeamHub's /v1/model-calls.
-    const modelCallLogger = createAgentLogger({ component: "model-call" });
     const modelCall =
       runnerGateway &&
       createRuntimeModelCall({

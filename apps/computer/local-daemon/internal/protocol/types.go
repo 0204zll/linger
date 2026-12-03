@@ -127,6 +127,8 @@ const (
 	CommandCapabilityLocalModels        = wire.TypeExecute + ":" + wire.KindLocalModels
 	CommandCapabilityLocalSpeechAction  = wire.TypeExecute + ":" + wire.KindLocalSpeechAction
 	CommandCapabilityLocalAsrTranscribe = wire.TypeExecute + ":" + wire.KindLocalAsrTranscribe
+	CommandCapabilityLocalTtsAction     = wire.TypeExecute + ":" + wire.KindLocalTtsAction
+	CommandCapabilityLocalTtsSynthesize = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
 	CommandCapabilityModelSource        = wire.TypeExecute + ":" + wire.KindModelSource
 	CommandSessionCompact               = wire.TypeExecute + ":" + wire.KindSessionCompact
 	CommandModelInvoke                  = wire.TypeExecute + ":" + wire.KindModelInvoke
@@ -148,6 +150,7 @@ const (
 	EventRuntimeDiagnostics                    = wire.TypeRunnerRuntimeDiagnostics
 	EventLocalModels                           = wire.TypeRunnerLocalModels
 	EventLocalSpeech                           = wire.TypeRunnerLocalSpeech
+	EventLocalTts                              = wire.TypeRunnerLocalTts
 	EventAgentRunnerReady                      = wire.TypeAgentRunnerState + ":" + wire.StateReady
 	EventAgentRunnerRemoved                    = wire.TypeAgentRunnerState + ":" + wire.StateRemoved
 	EventAgentRunnerFailed                     = wire.TypeAgentRunnerState + ":" + wire.StateFailed
@@ -166,6 +169,10 @@ const (
 	EventCapabilityLocalSpeechActionRefused    = wire.TypeExecuted + ":" + wire.KindLocalSpeechAction + ":" + wire.OutcomeRefused
 	EventCapabilityLocalAsrTranscribeSucceeded = wire.TypeExecuted + ":" + wire.KindLocalAsrTranscribe + ":" + wire.OutcomeSucceeded
 	EventCapabilityLocalAsrTranscribeFailed    = wire.TypeExecuted + ":" + wire.KindLocalAsrTranscribe + ":" + wire.OutcomeFailed
+	EventCapabilityLocalTtsActionAccepted      = wire.TypeExecuted + ":" + wire.KindLocalTtsAction + ":" + wire.OutcomeAccepted
+	EventCapabilityLocalTtsActionRefused       = wire.TypeExecuted + ":" + wire.KindLocalTtsAction + ":" + wire.OutcomeRefused
+	EventCapabilityLocalTtsSynthesizeSucceeded = wire.TypeExecuted + ":" + wire.KindLocalTtsSynthesize + ":" + wire.OutcomeSucceeded
+	EventCapabilityLocalTtsSynthesizeFailed    = wire.TypeExecuted + ":" + wire.KindLocalTtsSynthesize + ":" + wire.OutcomeFailed
 	EventCapabilityModelSourceSucceeded        = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityModelSourceFailed           = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeFailed
 	EventSessionCompacted                      = wire.TypeExecuted + ":" + wire.KindSessionCompact

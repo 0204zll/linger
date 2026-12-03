@@ -345,7 +345,10 @@ const cloneSections = (sections: UserMemorySections) =>
 const eventDatePrefix =
   /^\d{4}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?=[\s:,.–—]|$)/u;
 const eventDate = (entry: UserMemoryEntry) =>
-  eventDatePrefix.exec(entry.text)![0];
+  // An entry whose text lacks the date prefix — for example data written by
+  // something other than this writer — sorts before every dated one, so
+  // trimming evicts it first instead of crashing on a null exec match.
+  eventDatePrefix.exec(entry.text)?.[0] ?? "";
 function keepRecentMilestones(sections: UserMemorySections): void {
   const milestones = sections.milestones;
   while (milestones.length > USER_MEMORY_SECTION_LIMITS.milestones) {
@@ -443,7 +446,7 @@ export async function updateUserMemory(
       }),
       schemaName: "user_memory_update",
       schema: userMemoryEditSchema(refs),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
       validate: (output) => {
         latest = output as unknown as UserMemoryProposal;
         try {

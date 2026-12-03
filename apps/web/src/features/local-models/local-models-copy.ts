@@ -47,9 +47,17 @@ const actionRefusals: Record<
 };
 
 /** Why an action or a read failed: a TeamHub error code, or anything else. */
-export function actionErrorCopy(code: string | undefined, t: Translate) {
+export function actionErrorCopy(
+  code: string | undefined,
+  t: Translate,
+  detail?: string,
+) {
   if (code === "LOCAL_COMPUTER_NOT_FOUND") {
     return t(m.refusalComputerNotFound);
+  }
+  const trimmedDetail = detail?.trim();
+  if (code === "LOCAL_MODEL_INVALID_STATE" && trimmedDetail) {
+    return trimmedDetail;
   }
   return t(
     code && Object.hasOwn(actionRefusals, code)
@@ -123,6 +131,9 @@ export function modelErrorShortCopy(
   t: Translate,
 ) {
   if (!error) return undefined;
+  if (error.code === "INVALID_STATE" && error.detail?.trim()) {
+    return error.detail.trim();
+  }
   if (error.code === "LOAD_NO_ROOM") {
     const shortfall = loadNoRoomShortfallBytes({
       freeBytes: error.free_bytes,
@@ -154,6 +165,9 @@ export function modelErrorCopy(
     return error.path
       ? t(cause.withPath, { path: error.path })
       : t(cause.withoutPath);
+  }
+  if (error.code === "INVALID_STATE" && error.detail?.trim()) {
+    return error.detail.trim();
   }
   if (error.code === "LOAD_NO_ROOM") {
     const shortfall = loadNoRoomShortfallBytes({

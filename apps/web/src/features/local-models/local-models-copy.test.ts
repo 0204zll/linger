@@ -21,7 +21,7 @@ describe("local-models-copy model source failures", () => {
         translate,
       ),
     ).toBe(
-      "The computer couldn't configure its local BYOK gateway: port 18100 in use",
+      "The computer couldn't configure its BYOK profile: port 18100 in use",
     );
     expect(
       modelSourceFailureCopy(

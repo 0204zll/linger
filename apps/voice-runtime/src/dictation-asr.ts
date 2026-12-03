@@ -28,6 +28,8 @@ interface Turn {
   committedEndMs: number;
 }
 
+export const defaultDictationFlushTimeoutMs = 12_000;
+
 export class DictationASRStream implements ASRStream {
   private readonly queue = new ASREventQueue();
   private current?: Turn;
@@ -52,7 +54,7 @@ export class DictationASRStream implements ASRStream {
   static async open(
     provider: ASRProvider,
     signal: AbortSignal,
-    flushTimeoutMs = 12_000,
+    flushTimeoutMs = defaultDictationFlushTimeoutMs,
   ): Promise<DictationASRStream> {
     const stream = new DictationASRStream(provider, signal, flushTimeoutMs);
     try {

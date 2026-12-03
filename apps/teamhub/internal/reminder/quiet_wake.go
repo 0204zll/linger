@@ -65,6 +65,12 @@ type Wake struct {
 	// FiredRoutine is set only by the Routine scheduler; the delivered
 	// Message records it.
 	FiredRoutine *messagecreation.FiredRoutine
+	// DeliverAt defers the first delivery attempt until that time; when nil,
+	// event wakes wait EventSettle so simultaneous events share one Run.
+	DeliverAt *time.Time
+	// Urgent marks an outside event that bypasses quiet hours and orders ahead
+	// of ordinary due wakes in the same delivery batch.
+	Urgent bool
 }
 
 // AnotherMeRoom reports the AnotherMe of a Human's direct Room, if roomID is one.
@@ -104,21 +110,42 @@ func EnqueueTx(ctx context.Context, tx pgx.Tx, wake Wake) error {
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
+	var deliverAt pgtype.Timestamptz
+	if wake.DeliverAt != nil {
+		deliverAt = pgtype.Timestamptz{Time: wake.DeliverAt.UTC(), Valid: true}
+	}
 	if err := store.New(tx).InsertPendingWake(ctx, store.InsertPendingWakeParams{
 		ID: id, TenantID: wake.TenantID, RoomID: wake.RoomID, AuthorActorID: wake.Author.ID,
 		ConnectionGrant: grant, AgentActorID: wake.Agent.ID, Body: wake.Body, TrackingItemID: tracking, Source: wake.Source,
 		FiredRoutineID: firedRoutineID, FiredRoutineInstruction: firedRoutineInstruction,
+		DeliverAt: deliverAt, Urgent: wake.Urgent,
 	}); err != nil {
 		return err
 	}
-	if err := store.New(tx).NotifyVoiceLiveRoomAlert(ctx, store.NotifyVoiceLiveRoomAlertParams{RoomID: wake.RoomID, WakeID: id}); err != nil {
-		return err
+	if wake.DeliverAt == nil || !wake.DeliverAt.After(now) {
+		if err := store.New(tx).NotifyVoiceLiveRoomAlert(ctx, store.NotifyVoiceLiveRoomAlertParams{RoomID: wake.RoomID, WakeID: id}); err != nil {
+			return err
+		}
 	}
-	var opts *river.InsertOpts
+	return jobs.InsertTx(ctx, tx, deliverArgs{WakeID: id}, deliverInsertOpts(wake, now))
+}
+
+func deliverInsertOpts(wake Wake, now time.Time) *river.InsertOpts {
+	var scheduledAt time.Time
+	if wake.DeliverAt != nil {
+		scheduledAt = wake.DeliverAt.UTC()
+	}
 	if wake.Source == SourceEvent {
-		opts = &river.InsertOpts{ScheduledAt: time.Now().Add(EventSettle)}
+		settleAt := now.UTC().Add(EventSettle)
+		if scheduledAt.Before(settleAt) {
+			scheduledAt = settleAt
+		}
 	}
-	return jobs.InsertTx(ctx, tx, deliverArgs{WakeID: id}, opts)
+	if scheduledAt.IsZero() {
+		return nil
+	}
+	return &river.InsertOpts{ScheduledAt: scheduledAt}
 }
 
 type deliverArgs struct {
@@ -183,25 +210,16 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 	if err != nil {
 		return 0, err
 	}
-	if wait := Wait(last, now, quiet); wait > 0 {
+	if wait := deliverWait(pending, now, Wait(last, now, quiet)); wait > 0 {
 		return wait, nil
 	}
-	for _, item := range pending {
-		var grant *GrantReference
-		if err := json.Unmarshal(item.ConnectionGrant, &grant); err != nil {
-			return 0, err
-		}
-		if item.Source == SourceEvent || grant != nil {
-			err := grant.Check(ctx, queries)
-			if errors.Is(err, ErrGrantRevoked) || err == nil && (grant.TenantID != item.TenantID || grant.AgentActorID != item.AgentActorID) {
-				if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
-					return 0, err
-				}
-				continue
-			} else if err != nil {
-				return 0, err
-			}
-		}
+	deliver, snooze, err := planWakeDelivery(pending, wakeID, now, func(item store.ProactivePendingWake) (bool, error) {
+		return checkWakeGrant(ctx, queries, item)
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range deliver {
 		if err := deliverOne(ctx, queries, item); err != nil {
 			return 0, err
 		}
@@ -209,7 +227,84 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 	if err := queries.DeleteOldDeliveredWakes(ctx, wake.RoomID); err != nil {
 		return 0, err
 	}
-	return 0, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return snooze, nil
+}
+
+func isWakeDue(item store.ProactivePendingWake, now time.Time) bool {
+	return !item.DeliverAt.Valid || !item.DeliverAt.Time.After(now)
+}
+
+func deliverWait(pending []store.ProactivePendingWake, now time.Time, quietWait time.Duration) time.Duration {
+	var earliestDeferred time.Time
+	for _, item := range pending {
+		if isWakeDue(item, now) {
+			return quietWait
+		}
+		if earliestDeferred.IsZero() || item.DeliverAt.Time.Before(earliestDeferred) {
+			earliestDeferred = item.DeliverAt.Time
+		}
+	}
+	return max(quietWait, earliestDeferred.Sub(now))
+}
+
+func planWakeDelivery(
+	pending []store.ProactivePendingWake,
+	wakeID string,
+	now time.Time,
+	checkGrant func(store.ProactivePendingWake) (bool, error),
+) ([]store.ProactivePendingWake, time.Duration, error) {
+	urgentDeliver := make([]store.ProactivePendingWake, 0, len(pending))
+	normalDeliver := make([]store.ProactivePendingWake, 0, len(pending))
+	var targetDeferredAt time.Time
+	for _, item := range pending {
+		if !isWakeDue(item, now) {
+			if item.ID == wakeID {
+				targetDeferredAt = item.DeliverAt.Time
+			}
+			continue
+		}
+		ok, err := checkGrant(item)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !ok {
+			continue
+		}
+		if item.Urgent {
+			urgentDeliver = append(urgentDeliver, item)
+		} else {
+			normalDeliver = append(normalDeliver, item)
+		}
+	}
+	urgentDeliver = append(urgentDeliver, normalDeliver...)
+	if !targetDeferredAt.IsZero() {
+		return urgentDeliver, targetDeferredAt.Sub(now), nil
+	}
+	return urgentDeliver, 0, nil
+}
+
+func checkWakeGrant(ctx context.Context, queries *store.Queries, item store.ProactivePendingWake) (bool, error) {
+	var grant *GrantReference
+	if err := json.Unmarshal(item.ConnectionGrant, &grant); err != nil {
+		return false, err
+	}
+	if item.Source != SourceEvent && grant == nil {
+		return true, nil
+	}
+	err := grant.Check(ctx, queries)
+	if errors.Is(err, ErrGrantRevoked) || err == nil && (grant.TenantID != item.TenantID || grant.AgentActorID != item.AgentActorID) {
+		if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Wait is how long until the Room has been quiet for the quiet window.

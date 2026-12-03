@@ -27,7 +27,7 @@ export const BYOK_PROTOCOL_ENDPOINTS: Readonly<Record<ByokProtocol, string>> = {
   anthropic: "/messages",
 };
 
-/** Each Runtime's own wire format, which Bifrost forwards untranslated. */
+/** Default wire format for each Runtime when no explicit endpoint suffix is given. */
 export const BYOK_RUNTIME_PROTOCOLS: Readonly<
   Record<ByokRuntime, ByokProtocol>
 > = {

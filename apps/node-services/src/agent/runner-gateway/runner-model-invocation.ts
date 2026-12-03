@@ -1,4 +1,5 @@
 import { isBackgroundModelCall, type ModelLease } from "../../model-tasks.js";
+import { modelInvokeInputIncludesCached } from "../../usage-totals.js";
 import type {
   ModelInvoke,
   ModelInvoked,
@@ -8,7 +9,10 @@ import {
   parseAgentToDaemonEnvelope,
   RUNNER_GATEWAY_FRAME_LIMITS,
 } from "@linger/wire-contracts/runner-gateway/validator";
-import { LocalComputerOfflineError } from "./local-computer-management.js";
+import {
+  LocalComputerOfflineError,
+  normalizeLocalPiModel,
+} from "./local-computer-management.js";
 import type { ModelSignal } from "./adaptive-limit.js";
 import type { ModelEndpoint, ModelWork } from "./model-queue.js";
 import type {
@@ -95,6 +99,8 @@ interface InFlightCall {
   readonly runnerId: string;
   readonly connectionEpoch: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly kind: string;
+  readonly requestedModel?: string;
   readonly priority: number;
   /** Background work nobody waits on, which may be swapped out. */
   readonly yieldable: boolean;
@@ -192,6 +198,20 @@ export class RunnerModelInvocation {
       invoke_id: _invokeId,
       ...outcome
     } = envelope;
+    if (envelope.usage) {
+      try {
+        const model = envelope.model?.trim() || call.requestedModel?.trim();
+        this.context.options.onModelInvokeUsage?.({
+          kind: call.kind,
+          runtimeType: call.runtimeType,
+          ...(model ? { model } : {}),
+          outcome: envelope.outcome,
+          usage: envelope.usage,
+        });
+      } catch {
+        // Usage reporting is fire-and-forget and never alters invocation outcomes.
+      }
+    }
     this.#finish(envelope.invoke_id, { outcome });
   }
 
@@ -283,6 +303,11 @@ export class RunnerModelInvocation {
       computerId,
       connectionEpoch,
     );
+    const reasoningEffort =
+      request.reasoningEffort === "none" &&
+      !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
+        ? "low"
+        : request.reasoningEffort;
     const command = parseAgentToDaemonEnvelope({
       type: "execute",
       kind: "model_invoke",
@@ -297,7 +322,7 @@ export class RunnerModelInvocation {
       runtime_type: request.runtimeType,
       ...(includeModel ? { model: request.model } : {}),
       mode: request.mode,
-      reasoning_effort: request.reasoningEffort,
+      reasoning_effort: reasoningEffort,
       ...(request.instructions ? { instructions: request.instructions } : {}),
       input: request.input,
       ...(request.outputSchema ? { output_schema: request.outputSchema } : {}),
@@ -334,9 +359,20 @@ export class RunnerModelInvocation {
       .connections()
       .getConnection(computerId)?.localModelsSnapshot;
     if (!snapshot?.available) return false;
-    if (request.model) {
+    const normalized = request.model
+      ? normalizeLocalPiModel(request.model)
+      : "";
+    if (normalized) {
+      if (normalized === "localmodels/localmodels-agent") {
+        return (
+          snapshot.models.some((model) => Boolean(model.pi_model)) &&
+          !snapshot.models.some((model) => model.state === "loaded")
+        );
+      }
       const target = snapshot.models.find(
-        (model) => model.pi_model === request.model,
+        (model) =>
+          model.pi_model !== undefined &&
+          normalizeLocalPiModel(model.pi_model) === normalized,
       );
       return target !== undefined && target.state !== "loaded";
     }
@@ -378,10 +414,13 @@ export class RunnerModelInvocation {
         reject(signal.reason ?? new Error("Model invocation was abandoned"));
       };
       const { kind, priority } = request.queue;
+      const requestedModel = command.model ?? request.model;
       this.#inFlight.set(command.invoke_id, {
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,
+        kind,
+        ...(requestedModel !== undefined ? { requestedModel } : {}),
         priority,
         yieldable: isBackgroundModelCall(kind),
         lease,
@@ -411,13 +450,16 @@ export class RunnerModelInvocation {
     clearTimeout(call.timer);
     // Each Runtime reply supplies a latency sample, including a borrowed approval.
     const signal =
-      "outcome" in result ? modelSignal(result.outcome) : undefined;
+      "outcome" in result
+        ? modelSignal(result.outcome, call.runtimeType)
+        : undefined;
     if (signal)
       this.owners
         .queue()
         .observe(
           { computerId: call.runnerId, runtimeType: call.runtimeType },
           signal,
+          { deferDrain: call.yieldable },
         );
     call.lease.release(
       "outcome" in result
@@ -446,8 +488,9 @@ export class RunnerModelInvocation {
  * this many times less. */
 const OUTPUT_TOKEN_WEIGHT = 10;
 
-function modelSignal(
+export function modelSignal(
   outcome: RunnerModelInvokeOutcome,
+  runtimeType?: ModelInvoke["runtime_type"],
 ): ModelSignal | undefined {
   // A call out of time waited on a busy endpoint; other failures say
   // nothing about its load.
@@ -458,13 +501,19 @@ function modelSignal(
   )
     return undefined;
   const { input_tokens, cached_input_tokens, output_tokens } = outcome.usage;
+  // Total-input payloads include cached reads/writes, while legacy Claude and Pi
+  // payloads without input_includes_cached already report uncached input_tokens.
+  const includesCached = runtimeType
+    ? modelInvokeInputIncludesCached(runtimeType, outcome.usage)
+    : outcome.usage.input_includes_cached !== false;
+  const uncachedPrompt = includesCached
+    ? Math.max(input_tokens - cached_input_tokens, 0)
+    : Math.max(input_tokens, 0);
   return {
     type: "latency",
     source: "call",
     latencyMs: outcome.duration_ms,
     endedMsAgo: 0,
-    workTokens:
-      Math.max(input_tokens - cached_input_tokens, 0) +
-      OUTPUT_TOKEN_WEIGHT * output_tokens,
+    workTokens: uncachedPrompt + OUTPUT_TOKEN_WEIGHT * output_tokens,
   };
 }

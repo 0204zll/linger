@@ -26,10 +26,12 @@ set -euo pipefail
 #                                                 create or update the GitHub Release of <tag>
 #                                                 in RELEASE_REPO with <dir>'s files (gh);
 #                                                 stable releases are created as drafts
-#   desktop-release.sh publish <tag> --notes-file <file>
-#                                                 attach release notes, publish a stable draft
-#                                                 release as latest, and remove matching
-#                                                 desktop-v<version>-rc.* prereleases
+#   desktop-release.sh publish <tag> [--notes-file <file>]
+#                                                 attach release notes (auto-rendered from
+#                                                 docs/changelog/releases.json when --notes-file
+#                                                 is omitted), publish a stable draft release as
+#                                                 latest, and remove matching desktop-v<version>-rc.*
+#                                                 prereleases
 #
 # Inputs (environment):
 #   DESKTOP_VERSION              release version, as printed by `version` (compile, package)
@@ -117,17 +119,17 @@ release_version() {
   echo "$DESKTOP_VERSION"
 }
 
-# Tags are desktop-v<semver>, beside the cli-v<semver> tags of the CLI.
-# A bare version (a manual run) gets the tag it would be released under.
+# Tags are desktop-v<semver>, beside cli-v<semver> and app-v<semver>.
+# A bare version (a manual run) gets the desktop-v<version> tag.
 cmd_version() {
   local input="${1:-}" version
   [[ -n "$input" ]] || die "version needs a tag such as desktop-v0.16.36"
   version="${input#desktop-v}"
-  if [[ "$version" == "$input" && "$input" == *-v* ]]; then
+  if [[ "$version" == "$input" && "$input" =~ ^[A-Za-z][A-Za-z0-9._-]*-v ]]; then
     die "$input is not a desktop tag; use desktop-v<version>"
   fi
   [[ "$version" =~ $version_pattern ]] || die "$input does not hold a version like 0.16.36 or 0.16.36-rc.1"
-  echo "tag=desktop-v$version"
+  echo "tag=desktop-v${version}"
   echo "version=$version"
   if [[ "$version" == *-* ]]; then
     echo "prerelease=true"
@@ -225,7 +227,7 @@ bundled_localmodels_kit_pin() {
   ' "$dist_file"
 }
 
-verify_bundled_localmodels_kit_file() {
+verify_bundled_localmodels_kit_pin_match() {
   local target="$1" file="$2" pin expected_sha expected_bytes actual_bytes actual_sha
   pin="$(bundled_localmodels_kit_pin "$target")"
   read -r expected_sha expected_bytes <<<"$pin"
@@ -242,6 +244,17 @@ verify_bundled_localmodels_kit_file() {
   fi
 }
 
+verify_bundled_localmodels_kit_contents() {
+  local file="$1"
+  node "$repo_root/scripts/ci/check-localmodels-kit-downloads.mjs" "$file"
+}
+
+verify_bundled_localmodels_kit_file() {
+  local target="$1" file="$2"
+  verify_bundled_localmodels_kit_pin_match "$target" "$file"
+  verify_bundled_localmodels_kit_contents "$file" || exit 1
+}
+
 verify_bundled_localmodels_kit() {
   local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
@@ -251,13 +264,14 @@ verify_bundled_localmodels_kit() {
 
 # Downloads the pinned kit into LINGER_BUNDLED_LOCALMODELS_KIT_DIR when it is
 # set and the archive is not already there, trying the url and then each
-# mirror; a download is kept only when it matches the pinned size and sha256.
+# mirror; a kit must match the pin and use public HTTPS artifact download hosts.
 cmd_fetch_kit() {
   local target="${1:-}" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit part url urls
   check_target "$target"
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
   kit="${kit_dir%/}/$target.tgz"
-  if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_file "$target" "$kit") 2>/dev/null; then
+  if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_pin_match "$target" "$kit") 2>/dev/null; then
+    verify_bundled_localmodels_kit_contents "$kit" || return 1
     echo "desktop-release: localmodels kit for $target is cached"
     return 0
   fi
@@ -272,7 +286,11 @@ cmd_fetch_kit() {
   while read -r url; do
     [[ -n "$url" ]] || continue
     echo "desktop-release: downloading localmodels kit for $target from $url"
-    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_file "$target" "$part"); then
+    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_pin_match "$target" "$part"); then
+      if ! verify_bundled_localmodels_kit_contents "$part"; then
+        rm -f "$part"
+        return 1
+      fi
       mv "$part" "$kit"
       return 0
     fi
@@ -522,7 +540,7 @@ cmd_checksums() {
   done
   while IFS= read -r file; do
     files+=("$(basename "$file")")
-  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig \) | LC_ALL=C sort)
+  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name changelog.json \) | LC_ALL=C sort)
   : >"$dir/SHA256SUMS.txt.part"
   for file in "${files[@]}"; do
     printf '%s  %s\n' "$(sha256_of "$dir/$file")" "$file" >>"$dir/SHA256SUMS.txt.part"
@@ -604,6 +622,14 @@ cmd_github_release() {
   echo "desktop-release: https://github.com/$repo/releases/tag/$tag"
 }
 
+generated_notes_file=""
+cleanup_generated_notes() {
+  if [[ -n "$generated_notes_file" ]]; then
+    rm -f "$generated_notes_file"
+    generated_notes_file=""
+  fi
+}
+
 cmd_publish() {
   local tag="${1:-}" notes_file="" version repo assets required missing=() rc_jq rc_tags rc_tag
   shift || true
@@ -618,13 +644,25 @@ cmd_publish() {
     esac
   done
   [[ -n "$tag" && "$tag" == desktop-v* ]] ||
-    die "publish needs a stable desktop-v<version> tag and --notes-file <file>"
+    die "publish needs a stable desktop-v<version> tag (and optional --notes-file <file>)"
   version="${tag#desktop-v}"
   [[ "$version" =~ $version_pattern ]] ||
     die "$tag does not hold a valid version"
   [[ "$version" != *-* ]] ||
     die "publish is for stable desktop-v<version> releases, not prereleases ($tag)"
-  [[ -n "$notes_file" && -f "$notes_file" ]] ||
+  if [[ -z "$notes_file" ]]; then
+    local changelog_script="$repo_root/scripts/ci/changelog.mjs"
+    local changelog_source="${CHANGELOG_SOURCE:-$repo_root/docs/changelog/releases.json}"
+    [[ -f "$changelog_script" && -f "$changelog_source" ]] ||
+      die "publish needs --notes-file <file> or docs/changelog/releases.json"
+    node "$changelog_script" validate --file "$changelog_source" --require-version "$version" >/dev/null ||
+      die "version $version is missing from $changelog_source; add it there or pass --notes-file <file>"
+    generated_notes_file="$(mktemp)"
+    trap cleanup_generated_notes EXIT
+    node "$changelog_script" render-notes --file "$changelog_source" --version "$version" --out "$generated_notes_file" >/dev/null
+    notes_file="$generated_notes_file"
+  fi
+  [[ -f "$notes_file" ]] ||
     die "publish needs an existing --notes-file <file>"
   grep -q '[^[:space:]]' "$notes_file" ||
     die "release notes file is empty: $notes_file"

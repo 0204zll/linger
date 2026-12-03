@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +115,10 @@ type ModelInvokeRuntime struct {
 	// DefaultModel is the model the Runtime's own catalog marks as its
 	// default for the signed-in account; empty when it marks none.
 	DefaultModel string
+	// Models lists the Runtime's discovered models and their supported
+	// reasoning efforts so Codex and Claude invocations clamp requested efforts
+	// against the effective model.
+	Models []RuntimeModel
 }
 
 // ModelInvokeFile is one workspace file, relative to the working directory.
@@ -138,13 +143,58 @@ type ModelInvokeRequest struct {
 	SessionKey string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
+	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
+	// injected after waking a standby local model).
+	Environment map[string]string
 }
 
-// ModelInvokeUsage is the token usage the CLI reported.
+// ModelInvokeUsage is the token usage a Runtime reported for one invocation.
+// InputTokens is always total input tokens including CachedInputTokens and
+// CacheWriteInputTokens across every Runtime; OutputTokens includes
+// ReasoningTokens when present.
 type ModelInvokeUsage struct {
-	InputTokens       int64 `json:"input_tokens"`
-	CachedInputTokens int64 `json:"cached_input_tokens"`
-	OutputTokens      int64 `json:"output_tokens"`
+	InputTokens           int64 `json:"input_tokens"`
+	CachedInputTokens     int64 `json:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `json:"cache_write_input_tokens,omitempty"`
+	OutputTokens          int64 `json:"output_tokens"`
+	ReasoningTokens       int64 `json:"reasoning_tokens,omitempty"`
+}
+
+func modelInvokeUsageFromMap(counts map[string]native.TokenCount) *ModelInvokeUsage {
+	var total *ModelInvokeUsage
+	for _, count := range counts {
+		if total == nil {
+			total = &ModelInvokeUsage{}
+		}
+		output := max(count.Output, 0)
+		total.InputTokens += max(count.Input, 0) + max(count.CacheRead, 0) + max(count.CacheWrite, 0)
+		total.CachedInputTokens += max(count.CacheRead, 0)
+		total.CacheWriteInputTokens += max(count.CacheWrite, 0)
+		total.OutputTokens += output
+		total.ReasoningTokens += min(max(count.Reasoning, 0), output)
+	}
+	return total
+}
+
+func nonZeroModelInvokeUsage(usage *ModelInvokeUsage) *ModelInvokeUsage {
+	if usage == nil || *usage == (ModelInvokeUsage{}) {
+		return nil
+	}
+	return usage
+}
+
+func attachNativeModelInvokeOutcome(result ModelInvokeResult, model string, counts map[string]native.TokenCount) ModelInvokeResult {
+	if result.Model == "" {
+		result.Model = model
+	}
+	if result.Usage == nil {
+		mapped := modelInvokeUsageFromMap(counts)
+		if result.Outcome != ModelInvokeCompleted {
+			mapped = nonZeroModelInvokeUsage(mapped)
+		}
+		result.Usage = mapped
+	}
+	return result
 }
 
 // ModelInvokeResult is what executed model_invoke carries back.
@@ -226,6 +276,10 @@ type modelInvocation struct {
 	failure func() string
 	// diagnostics returns structured failure metadata the CLI emitted.
 	diagnostics func() (string, native.RuntimeFailureDiagnostics)
+	// usage and reportedModel preserve partial invocation metadata when a call
+	// fails or hits a limit after reaching the provider.
+	usage         func() *ModelInvokeUsage
+	reportedModel func() string
 }
 
 // Invoke runs one model call and always returns a result; failures are
@@ -278,7 +332,7 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if request.RuntimeType == "codex" {
 		invocation, err = codexModelInvocation(request, environment, root, work, installed, m.codexModelsCache())
 	} else {
-		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase)
+		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase, installed)
 	}
 	if err != nil {
 		var unavailable modelInvokeUnavailableError
@@ -307,10 +361,24 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if run == nil {
 		run = func(ctx context.Context, command *exec.Cmd) error { return process.Run(ctx, command, time.Second) }
 	}
+	attachFailureDetails := func(result ModelInvokeResult) ModelInvokeResult {
+		if result.Model == "" {
+			if invocation.reportedModel != nil {
+				result.Model = invocation.reportedModel()
+			}
+			if result.Model == "" {
+				result.Model = invocation.model
+			}
+		}
+		if result.Usage == nil && invocation.usage != nil {
+			result.Usage = nonZeroModelInvokeUsage(invocation.usage())
+		}
+		return result
+	}
 	runErr := run(invokeCtx, command)
 	if runErr != nil || invokeCtx.Err() != nil {
 		failureCode, diag := invocationDiagnostics(invocation)
-		return classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, runErr, stderr.String(), invocation.failure(), failureCode, diag)
+		return attachFailureDetails(classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, runErr, stderr.String(), invocation.failure(), failureCode, diag))
 	}
 	result, err := invocation.reply()
 	if err != nil {
@@ -319,12 +387,12 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 			reported = err.Error()
 		}
 		failureCode, diag := invocationDiagnostics(invocation)
-		return classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, err, stderr.String(), reported, failureCode, diag)
+		return attachFailureDetails(classifyModelInvokeFailureWithDiagnostics(ctx, invokeCtx, request.RuntimeType, err, stderr.String(), reported, failureCode, diag))
 	}
 	if request.Mode == ModelInvokeWorkspace {
 		files, err := readModelInvokeFiles(work)
 		if err != nil {
-			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: err.Error()}
+			return attachFailureDetails(ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: err.Error(), Model: result.Model, Usage: result.Usage})
 		}
 		result.WorkspaceFiles = files
 	}
@@ -381,6 +449,8 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	if named != "" {
 		args = append(args, "--config", fmt.Sprintf("model=%q", named))
 	}
+	effectiveModel := cmp.Or(named, prepared.Model)
+	effort := clampModelInvokeEffort("codex", installed.Models, effectiveModel, request.ReasoningEffort)
 	args = append(args, codexInvokeSandboxConfig(runtime.GOOS)...)
 	for _, feature := range codexInvokeDisabledFeatures {
 		args = append(args, "--config", "features."+feature+"=false")
@@ -388,17 +458,29 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, err := sessions.Run(invokeCtx, native.CodexModelRuntime{
-		Executable: installed.ExecutablePath, Version: installed.Version, Model: cmp.Or(named, prepared.Model),
+		Executable: installed.ExecutablePath, Version: installed.Version, Model: effectiveModel,
 		Environment: environment, Dir: work, Args: args,
 	}, native.CodexModelCall{
 		Session: request.SessionKey, Instructions: request.Instructions, Input: request.Input,
-		OutputSchema: request.OutputSchema, Effort: request.ReasoningEffort, MaxOutputChars: request.MaxOutputChars,
+		OutputSchema: request.OutputSchema, Effort: effort, MaxOutputChars: request.MaxOutputChars,
 	})
+	model := cmp.Or(answer.Model, named, prepared.Model)
+	answerOut := max(answer.Output, 0)
+	answerUsage := &ModelInvokeUsage{
+		InputTokens:           max(answer.Input, 0),
+		CachedInputTokens:     max(answer.CachedInput, 0),
+		CacheWriteInputTokens: max(answer.CacheWrite, 0),
+		OutputTokens:          answerOut,
+		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
+	}
 	switch {
 	case errors.Is(err, native.ErrCodexModelSessionBusy):
 		return ModelInvokeResult{}, false
 	case errors.Is(err, native.ErrCodexModelOutputLimit):
-		return ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Reason: "Model reply exceeded its output limit", Text: answer.Text}, true
+		return ModelInvokeResult{
+			Outcome: ModelInvokeOutputLimited, Reason: "Model reply exceeded its output limit", Text: answer.Text,
+			Model: model, Usage: nonZeroModelInvokeUsage(answerUsage),
+		}, true
 	case err != nil:
 		var diag native.RuntimeFailureDiagnostics
 		var sessionErr *native.CodexModelFailureError
@@ -409,14 +491,17 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		if result.Outcome == ModelInvokeTimedOut || result.Outcome == ModelInvokeCanceled {
 			result.Text = answer.Text
 		}
+		result.Model = model
+		result.Usage = nonZeroModelInvokeUsage(answerUsage)
 		return result, true
 	case len(answer.Text) > ModelInvokeMaxTextBytes:
-		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Runtime reply exceeds 1 MiB"}, true
+		return ModelInvokeResult{
+			Outcome: ModelInvokeFailed, Reason: "Runtime reply exceeds 1 MiB",
+			Model: model, Usage: nonZeroModelInvokeUsage(answerUsage),
+		}, true
 	}
-	model := cmp.Or(answer.Model, named, prepared.Model)
 	return ModelInvokeResult{
-		Outcome: ModelInvokeCompleted, Text: answer.Text, Model: model,
-		Usage: &ModelInvokeUsage{InputTokens: answer.Input, CachedInputTokens: answer.CachedInput, OutputTokens: answer.Output},
+		Outcome: ModelInvokeCompleted, Text: answer.Text, Model: model, Usage: answerUsage,
 	}, true
 }
 
@@ -498,6 +583,8 @@ func codexModelInvocation(request ModelInvokeRequest, environment map[string]str
 		return modelInvocation{}, modelInvokeUnavailableError{ModelInvokeAuthRequired, "Codex is not signed in"}
 	}
 	named := codexInvokeModel(request.Model, prepared.Model, installed.DefaultModel)
+	effectiveModel := cmp.Or(named, prepared.Model)
+	effort := clampModelInvokeEffort("codex", installed.Models, effectiveModel, request.ReasoningEffort)
 	environment["CODEX_HOME"] = home
 	schemaPath := ""
 	if request.Mode == ModelInvokeStructured {
@@ -509,10 +596,10 @@ func codexModelInvocation(request ModelInvokeRequest, environment map[string]str
 	lastPath := filepath.Join(root, "last.txt")
 	events := &codexInvokeEvents{}
 	return modelInvocation{
-		args:        codexModelInvokeArgs(request.Mode, request.ReasoningEffort, named, work, schemaPath, lastPath),
+		args:        codexModelInvokeArgs(request.Mode, effort, named, work, schemaPath, lastPath),
 		environment: environment,
 		stdout:      events,
-		model:       cmp.Or(named, prepared.Model),
+		model:       effectiveModel,
 		reply: func() (ModelInvokeResult, error) {
 			text, err := readModelInvokeReply(lastPath)
 			if err != nil {
@@ -522,6 +609,7 @@ func codexModelInvocation(request ModelInvokeRequest, environment map[string]str
 		},
 		failure:     events.failure,
 		diagnostics: events.diagnostics,
+		usage:       events.usage,
 	}, nil
 }
 
@@ -538,6 +626,55 @@ func codexInvokeModel(requested, configured, catalogDefault string) string {
 		return ""
 	}
 	return catalogDefault
+}
+
+// clampModelInvokeEffort clamps requested against the effective model's
+// advertised reasoning efforts, falling back to the catalog's default model
+// when no model ID is given.
+func clampModelInvokeEffort(runtimeType string, models []RuntimeModel, modelID, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested == "" || len(models) == 0 {
+		return requested
+	}
+	selected, ok := catalogModelForEffort(models, strings.TrimSpace(modelID))
+	if !ok || len(selected.AllowedReasoningEffort) == 0 {
+		return requested
+	}
+	allowed := make([]string, 0, len(selected.AllowedReasoningEffort))
+	for _, raw := range selected.AllowedReasoningEffort {
+		if trimmed := strings.TrimSpace(raw); ValidRuntimeReasoningEffort(trimmed) {
+			allowed = append(allowed, trimmed)
+		}
+	}
+	if len(allowed) == 0 {
+		return requested
+	}
+	normalized := native.NormalizeReasoningEffort(requested, allowed, selected.DefaultReasoningEffort)
+	if normalized != requested {
+		slog.Info("runner.model.invoke.effort_normalized", "runtime_type", runtimeType,
+			"model", selected.ID, "requested", requested, "normalized", normalized)
+	}
+	return normalized
+}
+
+func catalogModelForEffort(models []RuntimeModel, modelID string) (RuntimeModel, bool) {
+	if modelID != "" {
+		for _, model := range models {
+			if model.ID == modelID {
+				return model, true
+			}
+		}
+		return RuntimeModel{}, false
+	}
+	for _, model := range models {
+		if model.IsDefault {
+			return model, true
+		}
+	}
+	if len(models) == 1 {
+		return models[0], true
+	}
+	return RuntimeModel{}, false
 }
 
 // codexModelInvokeArgs builds the codex exec argv; an empty model leaves the
@@ -622,9 +759,13 @@ func (e *codexInvokeEvents) observe(line []byte) {
 	var event struct {
 		Type  string `json:"type"`
 		Usage *struct {
-			InputTokens       int64 `json:"input_tokens"`
-			CachedInputTokens int64 `json:"cached_input_tokens"`
-			OutputTokens      int64 `json:"output_tokens"`
+			InputTokens           int64 `json:"input_tokens"`
+			CachedInputTokens     int64 `json:"cached_input_tokens"`
+			CacheWriteTokens      int64 `json:"cache_write_tokens"`
+			CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
+			OutputTokens          int64 `json:"output_tokens"`
+			ReasoningOutputTokens int64 `json:"reasoning_output_tokens"`
+			ReasoningTokens       int64 `json:"reasoning_tokens"`
 		} `json:"usage"`
 		Message        string          `json:"message"`
 		CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
@@ -639,9 +780,13 @@ func (e *codexInvokeEvents) observe(line []byte) {
 	switch event.Type {
 	case "turn.completed":
 		if event.Usage != nil {
+			out := max(event.Usage.OutputTokens, 0)
 			e.lastUsage = &ModelInvokeUsage{
-				InputTokens: event.Usage.InputTokens, CachedInputTokens: event.Usage.CachedInputTokens,
-				OutputTokens: event.Usage.OutputTokens,
+				InputTokens:           max(event.Usage.InputTokens, 0),
+				CachedInputTokens:     max(event.Usage.CachedInputTokens, 0),
+				CacheWriteInputTokens: max(event.Usage.CacheWriteInputTokens, event.Usage.CacheWriteTokens, 0),
+				OutputTokens:          out,
+				ReasoningTokens:       min(max(event.Usage.ReasoningOutputTokens, event.Usage.ReasoningTokens, 0), out),
 			}
 		}
 	case "error":
@@ -677,7 +822,7 @@ func (e *codexInvokeEvents) diagnostics() (string, native.RuntimeFailureDiagnost
 	return "", e.lastDiagnostics
 }
 
-func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, configRoot, tempBase string) (modelInvocation, error) {
+func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, configRoot, tempBase string, installed ModelInvokeRuntime) (modelInvocation, error) {
 	var prepared map[string]string
 	var release func()
 	var err error
@@ -691,19 +836,27 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 	}
 	prepared = native.ClaudeEnvironment(prepared)
 	stdout := &boundedProbeBuffer{limit: modelInvokeMaxJSONOutputBytes}
-	var reported claudeInvokeOutput
+	var (
+		reported  claudeInvokeOutput
+		parseOnce sync.Once
+		parseErr  error
+	)
 	parse := func() error {
-		if stdout.overflow {
-			return errors.New("Runtime reply exceeds the model invocation limit")
-		}
-		if err := json.Unmarshal([]byte(stdout.String()), &reported); err != nil {
-			return errors.New("Runtime reply is not valid JSON output")
-		}
-		return nil
+		parseOnce.Do(func() {
+			if stdout.overflow {
+				parseErr = errors.New("Runtime reply exceeds the model invocation limit")
+				return
+			}
+			if json.Unmarshal([]byte(stdout.String()), &reported) != nil {
+				parseErr = errors.New("Runtime reply is not valid JSON output")
+			}
+		})
+		return parseErr
 	}
 	requestedModel := strings.TrimSpace(request.Model)
+	effort := clampModelInvokeEffort("claude", installed.Models, cmp.Or(requestedModel, installed.DefaultModel), request.ReasoningEffort)
 	return modelInvocation{
-		args:        claudeModelInvokeArgs(request.Mode, request.ReasoningEffort, requestedModel, request.OutputSchema),
+		args:        claudeModelInvokeArgs(request.Mode, effort, requestedModel, request.OutputSchema),
 		environment: prepared,
 		stdout:      stdout,
 		model:       requestedModel,
@@ -747,6 +900,18 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 			}
 			return "", diag
 		},
+		usage: func() *ModelInvokeUsage {
+			if parse() == nil {
+				return reported.usage()
+			}
+			return nil
+		},
+		reportedModel: func() string {
+			if parse() == nil {
+				return reported.model()
+			}
+			return ""
+		},
 	}, nil
 }
 
@@ -785,9 +950,12 @@ type claudeInvokeOutput struct {
 	Result           string          `json:"result"`
 	StructuredOutput json.RawMessage `json:"structured_output"`
 	Usage            *struct {
-		InputTokens          int64 `json:"input_tokens"`
-		CacheReadInputTokens int64 `json:"cache_read_input_tokens"`
-		OutputTokens         int64 `json:"output_tokens"`
+		InputTokens              int64 `json:"input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+		ReasoningTokens          int64 `json:"reasoning_tokens"`
+		ThinkingTokens           int64 `json:"thinking_tokens"`
 	} `json:"usage"`
 	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
 }
@@ -796,9 +964,16 @@ func (o claudeInvokeOutput) usage() *ModelInvokeUsage {
 	if o.Usage == nil {
 		return nil
 	}
+	input := max(o.Usage.InputTokens, 0)
+	cacheRead := max(o.Usage.CacheReadInputTokens, 0)
+	cacheWrite := max(o.Usage.CacheCreationInputTokens, 0)
+	output := max(o.Usage.OutputTokens, 0)
 	return &ModelInvokeUsage{
-		InputTokens: o.Usage.InputTokens, CachedInputTokens: o.Usage.CacheReadInputTokens,
-		OutputTokens: o.Usage.OutputTokens,
+		InputTokens:           input + cacheRead + cacheWrite,
+		CachedInputTokens:     cacheRead,
+		CacheWriteInputTokens: cacheWrite,
+		OutputTokens:          output,
+		ReasoningTokens:       min(max(o.Usage.ReasoningTokens, o.Usage.ThinkingTokens, 0), output),
 	}
 }
 

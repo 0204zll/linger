@@ -765,6 +765,27 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
     )
     .on(
       "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+      ({ params }) => {
+        const computer = seed.localComputers.find(
+          (item) => item.computer_id === params.computerId,
+        );
+        if (!computer) return notFound("LOCAL_COMPUTER_NOT_FOUND");
+        return {
+          available: false,
+          computer: {
+            computer_id: computer.computer_id,
+            display_name: computer.display_name,
+            status: computer.status,
+          },
+          models: [],
+          reason: { code: "NOT_REPORTED" as const },
+          viewer_is_owner: true,
+        };
+      },
+    )
+    .on(
+      "GET",
       "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source",
       ({ params }) => {
         const computer = seed.localComputers.find(
@@ -1185,6 +1206,12 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
       language: "auto",
       silence_timeout_seconds: 0,
       speech_provider: "auto" as const,
+      tts_auto_read_reply: false,
+      tts_coexist_policy: "yield_to_llm" as const,
+      tts_engine: "local" as const,
+      tts_show_read_button: true,
+      tts_speed: 1,
+      tts_volume: 100,
       use_gpu: true,
     }))
     .on("GET", "/v0/tenants/{tenantId}/work-items", ({ query }) =>

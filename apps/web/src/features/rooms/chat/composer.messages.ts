@@ -5,6 +5,8 @@ export const composerMessages = defineMessages("composer", {
   // The input itself.
   messageRoom: "Message Room",
   messageThisRoom: "Message this Room",
+  noAgentMentioned:
+    "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
   messagePeer: "Message {name}",
   sendMessage: "Send message",
   lengthCount: "{count} / {limit}",

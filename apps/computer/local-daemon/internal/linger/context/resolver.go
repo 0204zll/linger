@@ -31,6 +31,9 @@ type ProviderInstallation struct {
 	// DefaultModel is the model the Runtime's catalog marks as its default
 	// for the signed-in account; empty when it marks none.
 	DefaultModel string
+	// Models lists the Runtime's discovered models and their supported
+	// reasoning efforts for per-model effort normalization.
+	Models []provider.RuntimeModel
 	// ModelGateway marks a Runtime whose model is served through the
 	// localmodels gateway (local models or BYOK). Those models have no
 	// provider-hosted web search, so the Runtime's own web tools stay off and
@@ -176,6 +179,7 @@ type ExecutionResolver struct {
 	// Bound by the local launcher; never accepted from a wire request.
 	ServiceCommand       []string
 	TeamHubCLIBin        string
+	TeamHubCLINodePath   string
 	ToolGuide            string // describes the Computer's local tools to every Operation
 	HostEnvironmentGuide string // describes host OS environment caveats to every Operation
 	Providers            map[string]ProviderInstallation
@@ -293,7 +297,8 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 	spec := provider.OperationSpec{
 		OperationKind: request.Kind, Provider: command.RuntimeType,
 		ExecutablePath: installation.ExecutablePath, WorkingDirectory: workingDirectory,
-		Model: request.Runtime.Model, Prompt: request.Input.Text,
+		Model: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		Prompt:            request.Input.Text,
 		ExecutionRunRef:   strings.TrimSpace(request.RunContext.ExecutionRunRef),
 		ResumeAfterYield:  request.RunContext.ResumeAfterYield,
 		HumanInteractions: request.RunContext.HumanInteractions,
@@ -316,6 +321,13 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 	}
 	if devHadMarker || (!baseHadMarker && len(daemonStaticGuides) > 0) {
 		spec.DeveloperInstructions = &resolvedDeveloper
+	}
+	// Strip any untrusted LINGER_CLI_NODE_PATH before binding the locally
+	// configured runtime Node executable for installed TeamHub CLI wrappers.
+	for name := range spec.Environment {
+		if strings.EqualFold(name, "LINGER_CLI_NODE_PATH") {
+			delete(spec.Environment, name)
+		}
 	}
 	// The profile path is stable and depends only on the Agent-level credential,
 	// so a Run's first and later provider starts see the same environment.
@@ -353,6 +365,9 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 			searchPath = os.Getenv("PATH")
 		}
 		spec.Environment["PATH"] = r.TeamHubCLIBin + string(os.PathListSeparator) + searchPath
+		if cliNodePath := strings.TrimSpace(r.TeamHubCLINodePath); cliNodePath != "" && filepath.IsAbs(cliNodePath) {
+			spec.Environment["LINGER_CLI_NODE_PATH"] = cliNodePath
+		}
 	}
 	if command.RuntimeType == "codex" {
 		// Local Codex records the same reasoning the Cloud Runtime does and

@@ -42,7 +42,7 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256  # noqa: E402
 import computer_tools  # noqa: E402
-from native_bundle import check_runtime, check_teamhub  # noqa: E402
+from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 DAEMON = os.path.join(DESKTOP, "dist", "computer", "win32-x64", "linger-computer-daemon.exe")
 TEAMHUB_LAUNCHER = os.path.join(DESKTOP, "dist", "teamhub-cli", "teamhub.exe")
 TEAMHUB_ARCHIVE_LAUNCHER = "Linger/resources/app/dist/teamhub-cli/teamhub.exe"
@@ -237,6 +237,7 @@ def main():
                  "`LINGER_DESKTOP_DAEMON_TARGETS=win32-x64 node build.mjs` first")
     check_teamhub("win32-x64")
     check_runtime("win32-x64")
+    check_seed_manifest("win32-x64")
     os.makedirs(args.out, exist_ok=True)
     workdir = tempfile.mkdtemp(prefix="linger-win-")
     try:

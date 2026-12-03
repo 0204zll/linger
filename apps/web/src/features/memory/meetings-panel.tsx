@@ -134,17 +134,24 @@ export function MeetingsPanel({ tenantId }: { tenantId: string }) {
       items: needle
         ? items.filter((item) =>
             // "meeting" finds every entry whatever the language on screen.
-            `meeting ${meetingName(item)} ${item.recordingFilename} ${date} ${item.time} ${formatMeetingDay(date)}`
+            `meeting ${meetingName(item)} ${formatMeetingWhen(date, item.time, t)} ${item.recordingFilename} ${date} ${item.time} ${formatMeetingDay(date)}`
               .toLowerCase()
               .includes(needle),
           )
         : items,
     }))
     .filter((day) => day.items.length > 0);
-  function meetingName(meeting: { date: string; time: string }) {
-    return t(m.meetingNamed, {
-      when: formatMeetingWhen(meeting.date, meeting.time, t),
-    });
+  function meetingName(meeting: {
+    date: string;
+    time: string;
+    title?: string;
+  }) {
+    return (
+      meeting.title ??
+      t(m.meetingNamed, {
+        when: formatMeetingWhen(meeting.date, meeting.time, t),
+      })
+    );
   }
   const dayRefs = useRef(new Map<string, HTMLElement>());
   // A day chosen on the calendar brings its meetings into view.
@@ -419,20 +426,24 @@ export function MeetingsPanel({ tenantId }: { tenantId: string }) {
                             >
                               <Link
                                 className="min-w-0 flex-1 truncate py-2 text-sm text-app-ink"
+                                title={
+                                  meeting.title
+                                    ? `${meeting.title} · ${formatMeetingWhen(meeting.date, meeting.time, t)}`
+                                    : undefined
+                                }
                                 to={to}
                               >
                                 {name}
                               </Link>
+                              {meeting.title ? (
+                                <span className="shrink-0 text-xs tabular-nums text-app-muted">
+                                  {meeting.time.slice(0, 5)}
+                                </span>
+                              ) : null}
                               {meeting.summaryReady ? (
                                 // The meeting entry opens on its summary.
                                 <Link
-                                  aria-label={t(m.summaryOf, {
-                                    when: formatMeetingWhen(
-                                      meeting.date,
-                                      meeting.time,
-                                      t,
-                                    ),
-                                  })}
+                                  aria-label={t(m.summaryOf, { name })}
                                   className="inline-flex shrink-0 items-center gap-1 rounded text-xs text-app-muted hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
                                   to={to}
                                 >

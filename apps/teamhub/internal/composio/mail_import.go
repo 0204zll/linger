@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -315,6 +316,34 @@ type ImportedMail struct {
 	HTML                  bool
 	// Outbound marks mail the mailbox owner sent.
 	Outbound bool
+}
+
+var mailQuotedReplacer = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// FormatMailAddress formats a provider's separate name and address as one
+// mailbox header value, keeping plain or UTF-8 quoted display names readable
+// when they round-trip through net/mail.
+func FormatMailAddress(name, address string) string {
+	name, address = singleLine(name), strings.TrimSpace(address)
+	switch {
+	case name == "" || name == address:
+		return address
+	case address == "":
+		return name
+	}
+	value := name + " <" + address + ">"
+	if parsed, err := mail.ParseAddress(value); err == nil && parsed.Name == name && parsed.Address == address {
+		return value
+	}
+	quoted := `"` + mailQuotedReplacer.Replace(name) + `" <` + address + `>`
+	if parsed, err := mail.ParseAddress(quoted); err == nil && parsed.Name == name && parsed.Address == address {
+		return quoted
+	}
+	// net/mail's Address.String appends a trailing '@' when the address has none.
+	if _, err := mail.ParseAddress("<" + address + ">"); err != nil {
+		return quoted
+	}
+	return (&mail.Address{Name: name, Address: address}).String()
 }
 
 // RenderImportedMail renders mail exactly as Gmail and Outlook mail enters

@@ -132,6 +132,8 @@ export type RunnerSessionCompactTarget = Pick<
 
 export interface RunnerSessionCompactOptions {
   readonly runtimeType: SessionCompact["runtime_type"];
+  /** Primary session model fallback used when SessionCompacted omits model. */
+  readonly fallbackModel?: string;
   readonly instructions?: string;
   /** Aborting only stops waiting; the Daemon interrupts on the Context's next work. */
   readonly signal: AbortSignal;
@@ -139,7 +141,7 @@ export interface RunnerSessionCompactOptions {
 
 export type RunnerSessionCompactOutcome = Pick<
   SessionCompacted,
-  "outcome" | "pre_tokens" | "reason"
+  "outcome" | "pre_tokens" | "model" | "usage" | "usage_entries" | "reason"
 >;
 
 export interface RunnerOperationDispatcher {

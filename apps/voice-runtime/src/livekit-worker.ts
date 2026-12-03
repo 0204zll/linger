@@ -18,14 +18,34 @@ import {
 import type { components as PublicComponents } from "@linger/wire-contracts/teamhub-public/types";
 
 import type { ASRProvider, ASRStream } from "./asr.js";
-import { DictationASRStream } from "./dictation-asr.js";
+import {
+  defaultDictationFlushTimeoutMs,
+  DictationASRStream,
+} from "./dictation-asr.js";
 import { asError } from "@linger/service-kit";
 import { VoiceFailure } from "./voice-failure.js";
 import { isLocalModelFailure } from "./local-asr.js";
 
 const defaultAsrFlushTimeoutMs = 5_000;
 export const localAsrFlushTimeoutMs = 20_000;
+/**
+ * Local speech decodes queued segments serially on the owner's machine.
+ * Give recording stop up to 45 s to drain backlog; during shutdown the
+ * absolute 65 s deadline bounds finish + event drain while reserving budget
+ * for the final track_ended callback. Dictation keeps localAsrFlushTimeoutMs.
+ */
+export const localRecordingAsrFlushTimeoutMs = 45_000;
+const dictationOuterFlushFloorMs = 20_000;
+const dictationOuterFlushHeadroomMs = 2_000;
 const teamHubCallbackBudgetMs = 8_000;
+/**
+ * Reserves budget at the end of shutdown for reportTrackEnded (8 s), an
+ * in-flight readinessUpdate (up to 1 s), and releaseConsumer cleanup.
+ */
+export const shutdownTailReserveMs = teamHubCallbackBudgetMs + 2_000;
+export const shutdownFlushTimeoutMs = 65_000;
+const asrDrainTimeoutMs = 30_000;
+const minimumAsrDrainReserveMs = teamHubCallbackBudgetMs;
 export const teamHubCallbackRetryDelaysMs = [
   100, 250, 500, 1_000, 2_000, 4_000,
 ] as const;
@@ -57,6 +77,7 @@ interface CurrentVoiceTrack {
 export class VoiceTrackWorker {
   private readonly active = new Set<Promise<void>>();
   private readonly shutdownController = new AbortController();
+  private shutdownDeadlineMs?: number;
   private sessionCreatedAtMs = 0;
   private currentTrack?: CurrentVoiceTrack;
   private trackTail: Promise<void> = Promise.resolve();
@@ -67,6 +88,7 @@ export class VoiceTrackWorker {
   private readonly dictationCommitIds = new Set<string>();
 
   private readonly asrFlushTimeoutMs: number;
+  private readonly dictationFlushTimeoutMs?: number;
 
   constructor(
     private readonly client: TeamHubVoiceRuntimeClient,
@@ -78,6 +100,7 @@ export class VoiceTrackWorker {
   ) {
     this.asrFlushTimeoutMs =
       options?.asrFlushTimeoutMs ?? defaultAsrFlushTimeoutMs;
+    this.dictationFlushTimeoutMs = options?.asrFlushTimeoutMs;
   }
 
   async run(ctx: JobContext): Promise<void> {
@@ -172,12 +195,13 @@ export class VoiceTrackWorker {
               : retryVoiceTrackConsumer({
                   consume,
                   isStopped: () => controller.signal.aborted,
-                  onFailure: (error, retryInMs) => {
+                  onFailure: async (error, retryInMs) => {
+                    const failureCode = voiceTrackFailureCode(error);
                     log().warn(
                       {
                         errorClass:
                           error instanceof Error ? error.name : "Error",
-                        failureCode: voiceTrackFailureCode(error),
+                        failureCode,
                         retryInMs,
                         voiceSessionId,
                       },
@@ -185,38 +209,46 @@ export class VoiceTrackWorker {
                         ? "Voice Runtime track flush failed"
                         : "Voice Runtime track consumer failed; retrying",
                     );
+                    if (
+                      retryInMs > 0 &&
+                      !controller.signal.aborted &&
+                      !this.shutdownController.signal.aborted
+                    ) {
+                      await this.publishAsrFailure(
+                        ctx,
+                        generation,
+                        failureCode,
+                        false,
+                      );
+                    }
                   },
                   retryDelaysMs: trackConsumerRetryDelaysMs,
-                  giveUp: giveUpOnLocalAsrFailure,
+                  giveUp: giveUpOnVoiceAsrFailure,
                   wait: (delayMs) =>
                     waitForAbortableDelay(delayMs, controller.signal),
                 }),
           )
           .catch(async (error: unknown) => {
             this.shutdownFailed = true;
+            const failureCode = voiceTrackFailureCode(error);
             if (this.dictation) {
               this.poisonedGeneration = Math.max(
                 this.poisonedGeneration,
                 generation,
               );
               controller.abort();
-              await withTimeout(
-                ctx.room.localParticipant?.setAttributes({
-                  // Clients that predate the code read only this flag.
-                  "linger.voice_dictation_failure": "transcript_unconfirmed",
-                  "linger.voice_dictation_failure_code":
-                    voiceTrackFailureCode(error),
-                  "linger.voice_dictation_failure_generation":
-                    String(generation),
-                }) ?? Promise.resolve(),
-                1_000,
-                "Voice dictation failure report timed out",
-              ).catch(() => undefined);
+              await this.publishAsrFailure(ctx, generation, failureCode, true);
+            } else if (
+              !this.shutdownController.signal.aborted &&
+              !controller.signal.aborted
+            ) {
+              controller.abort();
+              await this.publishAsrFailure(ctx, generation, failureCode, true);
             }
             log().error(
               {
                 errorClass: error instanceof Error ? error.name : "Error",
-                failureCode: voiceTrackFailureCode(error),
+                failureCode,
                 voiceSessionId,
               },
               "Voice Runtime track consumer failed",
@@ -253,12 +285,13 @@ export class VoiceTrackWorker {
     }, 1_000);
     ctx.addShutdownCallback(async () => {
       clearInterval(idleTimer);
+      this.shutdownDeadlineMs = Date.now() + shutdownFlushTimeoutMs;
       this.shutdownController.abort();
       this.currentTrack?.controller.abort();
       try {
         await withTimeout(
           Promise.all(this.active),
-          65_000,
+          shutdownFlushTimeoutMs,
           "Voice Runtime shutdown flush timed out",
         );
       } catch {
@@ -324,7 +357,11 @@ export class VoiceTrackWorker {
     try {
       const opened = await withTimeout<ASRStream>(
         this.dictation
-          ? DictationASRStream.open(this.asr, controller.signal)
+          ? DictationASRStream.open(
+              this.asr,
+              controller.signal,
+              this.dictationFlushTimeoutMs,
+            )
           : this.asr.open(controller.signal),
         5_000,
         "ASR connection timed out",
@@ -392,8 +429,18 @@ export class VoiceTrackWorker {
       await waitForASRFlush(
         opened,
         eventTask,
-        this.dictation ? 20_000 : this.asrFlushTimeoutMs,
-        30_000,
+        this.dictation
+          ? Math.max(
+              dictationOuterFlushFloorMs,
+              (this.dictationFlushTimeoutMs ?? defaultDictationFlushTimeoutMs) +
+                dictationOuterFlushHeadroomMs,
+            )
+          : this.asrFlushTimeoutMs,
+        asrDrainTimeoutMs,
+        () =>
+          this.shutdownDeadlineMs === undefined
+            ? undefined
+            : this.shutdownDeadlineMs - shutdownTailReserveMs,
       );
       await this.reportTrackEnded(
         voiceSessionId,
@@ -532,17 +579,44 @@ export class VoiceTrackWorker {
     return epochStartMs;
   }
 
+  /** Publishes an ASR failure attribute snapshot scoped to the publisher generation. */
+  private async publishAsrFailure(
+    ctx: JobContext,
+    generation: number,
+    failureCode: string,
+    terminal: boolean,
+  ) {
+    await withTimeout(
+      ctx.room.localParticipant?.setAttributes({
+        "linger.voice_asr_loading": "",
+        "linger.voice_asr_failure_code": failureCode,
+        "linger.voice_asr_failure_terminal": terminal ? "true" : "false",
+        "linger.voice_asr_failure_generation": String(generation),
+        ...(this.dictation && terminal
+          ? {
+              // Clients that predate the code read only this flag.
+              "linger.voice_dictation_failure": "transcript_unconfirmed",
+              "linger.voice_dictation_failure_code": failureCode,
+              "linger.voice_dictation_failure_generation": String(generation),
+            }
+          : {}),
+      }) ?? Promise.resolve(),
+      1_000,
+      "Voice ASR failure report timed out",
+    ).catch(() => undefined);
+  }
+
   /** Publishes that this runtime is ready for the publisher's generation. */
   private readinessRenewal(
     ctx: JobContext,
     track: RemoteAudioTrack,
     publisherGeneration: number,
-  ): (resetDictation?: boolean) => Promise<void> {
+  ): (resetFailure?: boolean) => Promise<void> {
     const local = ctx.room.localParticipant;
     if (!local) throw new Error("Voice Runtime participant is unavailable");
     if (!track.sid) throw new Error("Voice publisher track is unavailable");
     const trackSid = track.sid;
-    return (resetDictation = false) =>
+    return (resetFailure = false) =>
       local.setAttributes({
         "linger.voice_ready_generation": String(publisherGeneration),
         "linger.voice_ready_track": trackSid,
@@ -558,11 +632,18 @@ export class VoiceTrackWorker {
               "linger.voice_asr_loading": this.asr.engineLoading() ? "1" : "",
             }
           : {}),
-        ...(this.dictation && resetDictation
+        ...(resetFailure
           ? {
-              "linger.voice_dictation_failure": "",
-              "linger.voice_dictation_failure_code": "",
-              "linger.voice_dictation_failure_generation": "",
+              "linger.voice_asr_failure_code": "",
+              "linger.voice_asr_failure_terminal": "",
+              "linger.voice_asr_failure_generation": "",
+              ...(this.dictation
+                ? {
+                    "linger.voice_dictation_failure": "",
+                    "linger.voice_dictation_failure_code": "",
+                    "linger.voice_dictation_failure_generation": "",
+                  }
+                : {}),
             }
           : {}),
       });
@@ -610,6 +691,7 @@ export class VoiceTrackWorker {
           "linger.voice_ready_generation": "0",
           "linger.voice_ready_track": "",
           "linger.voice_ready_at": "0",
+          "linger.voice_asr_loading": "",
         }),
         1_000,
         "Voice input readiness reset timed out",
@@ -955,14 +1037,36 @@ export async function waitForAudioCompletionOrEventFailure(
   throw outcome.error;
 }
 
+const terminalCloudAsrFailureCodes = new Set([
+  "asr_auth_rejected",
+  "asr_balance_exhausted",
+  "asr_permission_denied",
+]);
+
 /**
- * A local speech model that failed to load stops the consumer at once, and
- * any other model or engine failure after three in a row: the Computer
- * answers the same way to every retry, and retrying for minutes only hides
- * the failure from the person. An offline Computer or a timeout keeps the
- * usual backoff, since it may come back.
+ * Whether a failure comes from a cloud ASR account or credential refusal that
+ * cannot succeed on retry until the user fixes their account or key.
  */
-export function giveUpOnLocalAsrFailure(error: unknown, failures: number) {
+export function isTerminalCloudAsrFailure(
+  error: unknown,
+): error is VoiceFailure {
+  return (
+    error instanceof VoiceFailure &&
+    !error.recoverable &&
+    terminalCloudAsrFailureCodes.has(error.code)
+  );
+}
+
+/**
+ * Stops retrying ASR failures that cannot succeed on their own: cloud account
+ * or credential refusals (`asr_balance_exhausted`, `asr_auth_rejected`,
+ * `asr_permission_denied`), a local speech model that failed to load, and any
+ * other local model or engine failure after three attempts in a row. Transient
+ * network failures, offline Computers, and timeouts keep backing off so brief
+ * outages recover cleanly.
+ */
+export function giveUpOnVoiceAsrFailure(error: unknown, failures: number) {
+  if (isTerminalCloudAsrFailure(error)) return true;
   return (
     isLocalModelFailure(error) &&
     (!error.recoverable || failures >= maximumLocalAsrFailures)
@@ -981,7 +1085,7 @@ export async function retryVoiceTrackConsumer({
   /** Ends the retries with this failure, given how many happened in a row. */
   giveUp?: (error: unknown, failures: number) => boolean;
   isStopped: () => boolean;
-  onFailure: (error: unknown, retryInMs: number) => void;
+  onFailure: (error: unknown, retryInMs: number) => void | Promise<void>;
   retryDelaysMs: readonly number[];
   wait: (delayMs: number) => Promise<void>;
 }) {
@@ -993,14 +1097,14 @@ export async function retryVoiceTrackConsumer({
       return;
     } catch (error) {
       if (isStopped()) {
-        onFailure(error, 0);
+        await onFailure(error, 0);
         throw error;
       }
       if (Date.now() - startedAt >= 60_000) attempt = 0;
       if (giveUp?.(error, attempt + 1)) throw error;
       const retryInMs =
         retryDelaysMs[Math.min(attempt, retryDelaysMs.length - 1)] ?? 0;
-      onFailure(error, retryInMs);
+      await onFailure(error, retryInMs);
       if (isStopped()) return;
       await wait(retryInMs);
       attempt += 1;
@@ -1021,17 +1125,29 @@ function waitForAbortableDelay(delayMs: number, signal: AbortSignal) {
   });
 }
 
-export function voiceTrackFailureCode(error: unknown): string {
+export function voiceTrackFailureCode(error: unknown, depth = 0): string {
+  if (depth > 4) return "unknown";
   if (error instanceof TeamHubVoiceRuntimeError)
     return `teamhub_http_${error.status}`;
   if (!(error instanceof Error)) return "unknown";
   if (error instanceof VoiceFailure) return error.code;
+  if (error instanceof AggregateError) {
+    for (const nested of error.errors) {
+      const nestedCode = voiceTrackFailureCode(nested, depth + 1);
+      if (nestedCode !== "unknown") return nestedCode;
+    }
+  }
   const code = "code" in error ? error.code : undefined;
-  if (typeof code !== "string") return "unknown";
-  return (
-    networkFailureCodes[code] ??
-    (tlsErrorCode.test(code) ? "network_tls" : "unknown")
-  );
+  if (typeof code === "string") {
+    return (
+      networkFailureCodes[code] ??
+      (tlsErrorCode.test(code) ? "network_tls" : "unknown")
+    );
+  }
+  if ("cause" in error && error.cause !== undefined) {
+    return voiceTrackFailureCode(error.cause, depth + 1);
+  }
+  return "unknown";
 }
 
 // Node's system error codes for a connection that never reached the provider.
@@ -1116,16 +1232,33 @@ export const waitForASRFlush = async (
   eventTask: Promise<void>,
   timeoutMs: number,
   drainTimeoutMs = timeoutMs,
+  getFlushDeadlineMs?: () => number | undefined,
 ) => {
+  const initialDeadlineMs = getFlushDeadlineMs?.();
+  const finishTimeoutMs =
+    initialDeadlineMs === undefined
+      ? timeoutMs
+      : Math.max(
+          1,
+          Math.min(
+            timeoutMs,
+            initialDeadlineMs - Date.now() - minimumAsrDrainReserveMs,
+          ),
+        );
   await withTimeout(
     stream.finish(),
-    timeoutMs,
+    finishTimeoutMs,
     "ASR finish timed out",
     "asr_finish_timeout",
   );
+  const drainDeadlineMs = getFlushDeadlineMs?.();
+  const effectiveDrainTimeoutMs =
+    drainDeadlineMs === undefined
+      ? drainTimeoutMs
+      : Math.max(1, Math.min(drainTimeoutMs, drainDeadlineMs - Date.now()));
   await withTimeout(
     eventTask,
-    drainTimeoutMs,
+    effectiveDrainTimeoutMs,
     "ASR final drain timed out",
     "asr_drain_timeout",
   );

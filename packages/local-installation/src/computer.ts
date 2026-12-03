@@ -13,7 +13,10 @@ import {
   localmodelsComputerTool,
   type LocalmodelsComputerTool,
 } from "./localmodels-computer.js";
-import { pinnedToolSource } from "./localmodels-tool.js";
+import {
+  localmodelsStateDirectory,
+  pinnedToolSource,
+} from "./localmodels-tool.js";
 import {
   inspectSelectedRuntimeDescriptors,
   runtimeEnvironmentFromDescriptors,
@@ -88,9 +91,11 @@ async function environment(instance: Instance): Promise<NodeJS.ProcessEnv> {
   // Preserve ordinary discovery while explicit bindings belong only to the selected Harness.
   const inherited = { ...process.env };
   const explicit = new Set([
+    "LINGER_ANTIGRAVITY_PATH",
     "LINGER_CODEX_PATH",
     "LINGER_CLAUDE_PATH",
     "LINGER_PI_PATH",
+    "LINGER_LOCALMODELS_STATE",
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "PI_CODING_AGENT_DIR",
@@ -104,6 +109,7 @@ async function environment(instance: Instance): Promise<NodeJS.ProcessEnv> {
     ...(await managedRuntimeEnvironment(home, instance.root)),
     ...(await localModelsEnvironment(instance)),
     ...(byok?.mode === "byok" ? byok.environment : {}),
+    LINGER_LOCALMODELS_STATE: localmodelsStateDirectory(home),
     PATH: await runtimePath(instance),
     LINGER_COMPUTER_INSECURE_DEVELOPMENT_ORIGIN: instance.origin,
   };

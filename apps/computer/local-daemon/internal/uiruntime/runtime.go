@@ -42,14 +42,15 @@ var (
 // Limits bound execution and protocol resources. RSSMiB is a supervised
 // threshold, not an operating-system hard memory limit.
 type Limits struct {
-	MaxCodeBytes     int
-	MaxProtocolBytes int
-	MaxOutputBytes   int
-	MaxCalls         int
-	MaxWallTime      time.Duration
-	HeapMiB          int
-	RSSMiB           int
-	PumpTimeout      time.Duration
+	MaxCodeBytes         int
+	MaxProtocolBytes     int
+	MaxOutputBytes       int
+	MaxReturnedTextBytes int
+	MaxCalls             int
+	MaxWallTime          time.Duration
+	HeapMiB              int
+	RSSMiB               int
+	PumpTimeout          time.Duration
 }
 
 // Call is an untrusted guest request. Dispatch must validate the method and
@@ -86,6 +87,7 @@ type Runtime struct {
 	life       context.Context
 	cancel     context.CancelFunc
 	opts       Options
+	platform   string
 	slot       chan struct{}
 	mu         sync.Mutex
 	child      *child
@@ -117,6 +119,9 @@ func defaultLimits(l *Limits) error {
 	if l.MaxOutputBytes == 0 {
 		l.MaxOutputBytes = 1024 * 1024
 	}
+	if l.MaxReturnedTextBytes == 0 {
+		l.MaxReturnedTextBytes = 8 * 1024
+	}
 	if l.MaxCalls == 0 {
 		l.MaxCalls = 64
 	}
@@ -132,7 +137,7 @@ func defaultLimits(l *Limits) error {
 	if l.PumpTimeout == 0 {
 		l.PumpTimeout = 100 * time.Millisecond
 	}
-	if l.MaxCodeBytes < 1 || l.MaxCodeBytes > 1024*1024 || l.MaxProtocolBytes < 1024 || l.MaxProtocolBytes > 24*1024*1024 || l.MaxOutputBytes < 1 || l.MaxOutputBytes > l.MaxProtocolBytes/2 || l.MaxCalls < 1 || l.MaxCalls > 1024 || l.MaxWallTime < time.Millisecond || l.MaxWallTime > 10*time.Minute || l.HeapMiB < 16 || l.HeapMiB > 1024 || l.RSSMiB < 32 || l.RSSMiB > 2048 || l.PumpTimeout < time.Millisecond || l.PumpTimeout > time.Second {
+	if l.MaxCodeBytes < 1 || l.MaxCodeBytes > 1024*1024 || l.MaxProtocolBytes < 1024 || l.MaxProtocolBytes > 24*1024*1024 || l.MaxOutputBytes < 1 || l.MaxOutputBytes > l.MaxProtocolBytes/2 || l.MaxReturnedTextBytes < 1 || l.MaxReturnedTextBytes > 1024*1024 || l.MaxCalls < 1 || l.MaxCalls > 1024 || l.MaxWallTime < time.Millisecond || l.MaxWallTime > 10*time.Minute || l.HeapMiB < 16 || l.HeapMiB > 1024 || l.RSSMiB < 32 || l.RSSMiB > 2048 || l.PumpTimeout < time.Millisecond || l.PumpTimeout > time.Second {
 		return errors.New("invalid UI runtime limits")
 	}
 	return nil
@@ -535,7 +540,11 @@ func (r *Runtime) ensureChild(hard, scheduling context.Context) (*child, error) 
 		_ = os.RemoveAll(scriptDir)
 		return nil, fmt.Errorf("resolve UI runtime script: %w", err)
 	}
-	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": runtime.GOOS, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
+	plat := r.platform
+	if plat == "" {
+		plat = runtime.GOOS
+	}
+	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
 	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath, string(cfg))
 	cmd.Env = []string{}
 	cmd.Stderr = io.Discard

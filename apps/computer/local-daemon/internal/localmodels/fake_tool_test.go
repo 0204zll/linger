@@ -47,14 +47,11 @@ type fakeLine struct {
 
 func runFakeTool(args []string) int {
 	state := os.Getenv("LOCALMODELS_STATE")
-	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels source" {
-		return runFakeSourceTool(state, args[5:])
-	}
-	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels harness" {
-		return runFakeHarness(state, args[5:])
-	}
 	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels speech" {
 		return runFakeSpeechTool(state, args[5:])
+	}
+	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels tts" {
+		return runFakeTtsTool(state, args[5:])
 	}
 	if len(args) < 6 || strings.Join(args[:5], " ") != "-P -s -m localmodels library" {
 		fmt.Fprintln(os.Stderr, "unexpected invocation", args)
@@ -187,70 +184,6 @@ func workingDirectory() string {
 	return directory
 }
 
-func runFakeHarness(state string, args []string) int {
-	if len(args) < 1 {
-		return 3
-	}
-	verb := args[0]
-	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	_, _ = fmt.Fprintf(log, "harness %s|PI_CODING_AGENT_DIR=%s\n", strings.Join(args, " "), os.Getenv("PI_CODING_AGENT_DIR"))
-	_ = log.Close()
-	argValue := func(flag string) string {
-		for index := 0; index+1 < len(args); index++ {
-			if args[index] == flag {
-				return args[index+1]
-			}
-		}
-		return ""
-	}
-	root := argValue("--root")
-	installedPath := filepath.Join(root, "tools", "pi", "1.3.0", "pi")
-	statusJSON := func(installed bool) string {
-		if installed {
-			return fmt.Sprintf(`{"schema":"localmodels.harness-status/v1","runtimes":[{"runtime":"pi","installed":true,"executable":%q,"argvPrefix":[]}]}`, installedPath)
-		}
-		return `{"schema":"localmodels.harness-status/v1","runtimes":[{"runtime":"pi","installed":false,"executable":null,"argvPrefix":[]}]}`
-	}
-	switch verb {
-	case "status":
-		if _, err := os.Stat(filepath.Join(state, "harness-status-fail")); err == nil {
-			return 1
-		}
-		_, err := os.Stat(filepath.Join(state, "harness-pi-installed"))
-		fmt.Println(statusJSON(err == nil))
-		return 0
-	case "plan":
-		waitGate := filepath.Join(state, "harness-plan-wait")
-		if _, err := os.Stat(waitGate); err == nil {
-			_ = os.WriteFile(filepath.Join(state, "harness-plan-entered"), []byte("1"), 0o600)
-			waitForGateRemoval(waitGate, 30*time.Second)
-		}
-		if _, err := os.Stat(filepath.Join(state, "harness-plan-fail")); err == nil {
-			return 1
-		}
-		outPath := argValue("--out")
-		plan := fmt.Sprintf(`{"schema":"localmodels.harness-plan/v1","id":%q,"runtime":"pi","root":%q}`, strings.Repeat("a", 64), root)
-		if outPath != "" {
-			_ = os.WriteFile(outPath, []byte(plan), 0o600)
-		}
-		fmt.Println(plan)
-		return 0
-	case "apply":
-		if _, err := os.Stat(filepath.Join(state, "harness-apply-fail")); err == nil {
-			return 1
-		}
-		if argValue("--approve") != strings.Repeat("a", 64) {
-			return 2
-		}
-		_ = os.WriteFile(filepath.Join(state, "harness-pi-installed"), []byte(installedPath), 0o600)
-		fmt.Println(`{"kind":"stage","stage":"install","state":"running"}`)
-		fmt.Println(statusJSON(true))
-		return 0
-	default:
-		return 3
-	}
-}
-
 func runFakeSpeechTool(state string, args []string) int {
 	if len(args) < 1 {
 		return 3
@@ -273,6 +206,14 @@ func runFakeSpeechTool(state string, args []string) int {
 		_, _ = fmt.Sscan(string(rawDelay), &delay)
 		time.Sleep(time.Duration(delay) * time.Millisecond)
 	}
+	if rawExit, err := os.ReadFile(filepath.Join(state, "speech-"+verb+"-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawExit), &exit)
+		if exit != 0 {
+			fmt.Fprintf(os.Stderr, "simulated %s failure\n", verb)
+			return exit
+		}
+	}
 	if verb == "download" && len(args) >= 2 && args[1] == "bad-model" {
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"error","ok":false,"code":"MODEL_UNKNOWN","message":"unknown","model":"bad-model"}`)
 		return 2
@@ -289,12 +230,79 @@ func runFakeSpeechTool(state string, args []string) int {
 	switch verb {
 	case "download", "load":
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"progress","done_bytes":10,"total_bytes":100}`)
+		if verb == "load" {
+			if hold, err := os.ReadFile(filepath.Join(state, "speech-load-hold-model")); err == nil && len(args) >= 2 && strings.TrimSpace(string(hold)) == args[1] {
+				time.Sleep(10 * time.Second)
+			}
+		}
 		return 0
 	case "configure":
 		fmt.Println(`{"schema":"localmodels.speech-config/v1","config":{"language":"zh"}}`)
 		return 0
 	default:
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"done"}`)
+		return 0
+	}
+}
+
+func runFakeTtsTool(state string, args []string) int {
+	if len(args) < 1 {
+		return 3
+	}
+	verb := args[0]
+	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	_, _ = fmt.Fprintf(log, "tts %s\n", strings.Join(args, " "))
+	_ = log.Close()
+
+	if verb == "--help" {
+		if rawCode, err := os.ReadFile(filepath.Join(state, "tts-help-exit")); err == nil {
+			var exit int
+			_, _ = fmt.Sscan(string(rawCode), &exit)
+			return exit
+		}
+		fmt.Println("usage: localmodels tts ...")
+		return 0
+	}
+	if rawCode, err := os.ReadFile(filepath.Join(state, "tts-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawCode), &exit)
+		if rawErr, err := os.ReadFile(filepath.Join(state, "tts-stderr")); err == nil {
+			_, _ = os.Stderr.Write(rawErr)
+		}
+		return exit
+	}
+	if verb == "download" && len(args) >= 2 && args[1] == "bad-model" {
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"error","ok":false,"code":"MODEL_UNKNOWN","message":"unknown","model":"bad-model"}`)
+		return 2
+	}
+	if verb == "remove" && len(args) >= 2 && args[1] == "bad-model" {
+		fmt.Print("{\n \"schema\": \"localmodels.tts-event/v1\",\n \"event\": \"error\",\n \"ok\": false,\n \"code\": \"MODEL_UNKNOWN\",\n \"message\": \"unknown tts model\",\n \"model\": \"bad-model\"\n}\n")
+		return 2
+	}
+	if data, err := os.ReadFile(filepath.Join(state, "tts-"+verb+".json")); err == nil {
+		_, _ = os.Stdout.Write(data)
+		return 0
+	}
+	switch verb {
+	case "download", "load":
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"progress","done_bytes":10,"total_bytes":100}`)
+		if verb == "load" {
+			if hold, err := os.ReadFile(filepath.Join(state, "tts-load-hold-model")); err == nil && len(args) >= 2 {
+				var heldModel string
+				if json.Unmarshal(hold, &heldModel) != nil {
+					heldModel = strings.TrimSpace(string(hold))
+				}
+				if heldModel == args[1] {
+					time.Sleep(10 * time.Second)
+				}
+			}
+		}
+		return 0
+	case "configure":
+		fmt.Println(`{"schema":"localmodels.tts-config/v1","config":{"voice":"zf_001"}}`)
+		return 0
+	default:
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"done"}`)
 		return 0
 	}
 }

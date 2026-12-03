@@ -74,6 +74,9 @@ export type TeamHubVoiceMediaPolicy = components["schemas"]["VoiceMediaPolicy"];
 export type TeamHubVoiceSettings = components["schemas"]["VoiceSettings"];
 export type TeamHubUpdateVoiceSettingsRequest =
   components["schemas"]["UpdateVoiceSettingsRequest"];
+export type TeamHubVoiceTtsEngine = components["schemas"]["VoiceTtsEngine"];
+export type TeamHubVoiceTtsCoexistPolicy =
+  components["schemas"]["VoiceTtsCoexistPolicy"];
 export type TeamHubLocalSpeechView = components["schemas"]["LocalSpeechView"];
 export type TeamHubLocalSpeechModel = components["schemas"]["LocalSpeechModel"];
 export type TeamHubLocalSpeechRuntime =
@@ -86,6 +89,20 @@ export type TeamHubLocalSpeechEffectiveDevice =
   components["schemas"]["LocalSpeechEffectiveDevice"];
 export type TeamHubLocalSpeechErrorCode =
   components["schemas"]["LocalSpeechErrorCode"];
+export type TeamHubLocalTtsView = components["schemas"]["LocalTtsView"];
+export type TeamHubLocalTtsModel = components["schemas"]["LocalTtsModel"];
+export type TeamHubLocalTtsVoice = components["schemas"]["LocalTtsVoice"];
+export type TeamHubLocalTtsRuntime = components["schemas"]["LocalTtsRuntime"];
+export type TeamHubLocalTtsActionRequest =
+  components["schemas"]["LocalTtsActionRequest"];
+export type TeamHubLocalTtsFallbackReason =
+  components["schemas"]["LocalTtsFallbackReason"];
+export type TeamHubLocalTtsErrorCode =
+  components["schemas"]["LocalTtsErrorCode"];
+export type TeamHubLocalTtsSynthesizeRequest =
+  components["schemas"]["LocalTtsSynthesizeRequest"];
+export type TeamHubLocalTtsSynthesizeResponse =
+  components["schemas"]["LocalTtsSynthesizeResponse"];
 export type TeamHubVoiceProvider = components["schemas"]["VoiceProvider"];
 export type TeamHubVoiceProviderKeyStatus =
   components["schemas"]["VoiceProviderKeyStatus"];
@@ -386,7 +403,8 @@ export type TeamHubInvalidationResource =
   | "document"
   | "document-access"
   | "local-models"
-  | "local-speech";
+  | "local-speech"
+  | "local-tts";
 export interface TeamHubResourceInvalidation {
   id: string;
   resource: TeamHubInvalidationResource;

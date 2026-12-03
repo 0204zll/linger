@@ -21,6 +21,8 @@ export type EnsureAgentExecutionContextResult =
   components["schemas"]["EnsureAgentExecutionContextResult"];
 export type SetAgentExecutionContextResidencyRequest =
   components["schemas"]["SetAgentExecutionContextResidencyRequest"];
+export type SetAgentExecutionContextCompactionStateRequest =
+  components["schemas"]["SetAgentExecutionContextCompactionStateRequest"];
 export type DeleteAgentExecutionContextRequest =
   components["schemas"]["DeleteAgentExecutionContextRequest"];
 export type StartAgentServiceEpochRequest =
@@ -59,6 +61,8 @@ export type RemoveAgentRuntimeLocalComputerRequest =
   components["schemas"]["AgentRuntimeLocalComputerCredentialRequest"];
 export type RecordAgentLocalRunOperationRequest =
   components["schemas"]["RecordAgentLocalRunOperationRequest"];
+export type RecordAgentRuntimeUsageTotalsRequest =
+  components["schemas"]["RecordAgentRuntimeUsageTotalsRequest"];
 
 export type TeamHubAgentCallbackFetch = (
   input: string | URL | Request,
@@ -324,6 +328,10 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: SetAgentExecutionContextResidencyRequest,
       signal?: AbortSignal,
     ) => post("contexts/residency", body, signal),
+    setContextCompactionState: (
+      body: SetAgentExecutionContextCompactionStateRequest,
+      signal?: AbortSignal,
+    ) => post("contexts/compaction", body, signal),
     deleteContext: (
       body: DeleteAgentExecutionContextRequest,
       signal?: AbortSignal,
@@ -414,10 +422,18 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: Schemas["RecordLocalSpeechRequest"],
       signal?: AbortSignal,
     ) => post("local-computers/local-speech", body, signal),
+    recordLocalTts: (
+      body: Schemas["RecordLocalTtsRequest"],
+      signal?: AbortSignal,
+    ) => post("local-computers/local-tts", body, signal),
     recordRunOperation: (
       body: RecordAgentLocalRunOperationRequest,
       signal?: AbortSignal,
     ) => post("runs/operations", body, signal),
+    recordUsageTotals: (
+      body: RecordAgentRuntimeUsageTotalsRequest,
+      signal?: AbortSignal,
+    ) => post("usage-totals", body, signal),
   });
 }
 

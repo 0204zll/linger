@@ -34,6 +34,7 @@ import {
   registerLocalComputerModelSourceRoutes,
   registerLocalComputerPermissionRoutes,
   registerLocalComputerSpeechRoutes,
+  registerLocalComputerTtsRoutes,
 } from "./local-computer-http.js";
 import {
   readBodyWithLimit,
@@ -232,11 +233,11 @@ export const createAgentManagerHttpServer = <TRuntimeSettings>(
     if (options.runnerGateway) {
       runnerGatewayWebSocket = attachRunnerGatewayWebSocket({
         server: httpHost.server,
+        upgrades: httpHost,
         gateway: options.runnerGateway,
         credentialAuthenticators: options.runnerCredentialAuthority
           ? [options.runnerCredentialAuthority]
           : [],
-        rejectUnmatchedUpgrades: true,
         onSessionError: (error, context) => {
           logAgentEvent("error", "runner.session.failed", {
             ...context,
@@ -670,6 +671,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerModelRoutes(app, handlers);
   registerLocalComputerSpeechRoutes(app, handlers);
   registerLocalAsrTranscribeRoute(app, handlers);
+  registerLocalComputerTtsRoutes(app, handlers);
   registerLocalComputerModelSourceRoutes(app, handlers);
 
   app.notFound((context) =>

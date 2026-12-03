@@ -23,7 +23,7 @@ No browser E2E spec covers Wiki generation; live verification requires an explic
 
 **Setup:** Start the actual configured Wiki/Memory services and model dependencies when generation is in scope.
 Use the package launcher or the packaged runtime environment; generation runs on the Another Me's Computer, so it needs the agent role in the same process.
-Connect an owned Computer with a signed-in Codex, Claude Code, or Pi Runtime (Computer `≥ 0.55.0` for Pi; Antigravity falls back to Claude/Codex) and confirm the Human has an active Another Me registration.
+Connect an owned Computer with a signed-in Codex, Claude Code, Pi (`≥ 0.55.0`), or Antigravity (`≥ 0.67.0`; older Computers fall back to Claude → Codex) Runtime and confirm the Human has an active Another Me registration.
 Current refresh admission requires that registration even for an uploaded source.
 A missing registration returns 404; inspect the response before waiting for generation.
 Record the process time zone. Memory and the Wiki turn the day over at midnight there; Compose containers default to UTC.
@@ -74,7 +74,8 @@ For Session triggers, also observe several quiet-Room cycles of the failing Sess
 **Pass:** The good source publishes. The bad source is skipped once and is not admitted again until it changes. No repeating generate-and-correct cycle uses the Computer's model.
 **Evidence:** Refresh IDs and dispositions, the skip log entries, `model_call.invoked` counts per refresh and per quiet cycle, and the published revision.
 A short local run does not prove the absence of repeated failures over a full day.
-**Reuse:** `wiki-initialization.llm-wiki.test.ts` and `tests/memory/session-triggers.test.ts`.
+**Reuse:** `wiki-initialization.llm-wiki.test.ts`, `agent-wiki-backend.llm-wiki.test.ts`, `apps/teamhub/internal/document/wiki_dispatch_recovery_test.go`, `tests/memory/session-triggers.test.ts`, and `tests/memory/scheduler-recovery.test.ts`.
+When the assigned Computer is offline, Wiki generation snoozes on `WIKI_COMPUTER_OFFLINE` every 5 minutes up to `ComputerOfflineWaitLimit` (7 days) without spending River attempts, while Memory calendar tasks wait up to 24 hours (`COMPUTER_OFFLINE_WAIT_LIMIT_MS`) before failing.
 
 **Evidence:** Keep source ID/version, trigger, refresh ID and state, preview observations, resulting page IDs/versions, representative content and question/answer observations.
 Use current public APIs and fresh reads for persistence.
@@ -123,7 +124,7 @@ the CLI projection, Runtime cost or latency, time-sliced daytime refresh, or the
 ## Agent memory across Rooms
 
 **Setup:** Read [Agent memory](../../../../docs/wiki-and-memory.md#agent-memory).
-Maintenance always runs on the Agent's own Computer with its Codex, Claude Code, or Pi Runtime and needs that Computer online.
+Maintenance always runs on the Agent's own Computer with its Codex, Claude Code, Pi, or Antigravity Runtime and needs that Computer online.
 This is distinct from the Human knowledge maintained by the Memory service.
 
 **Journey:** Give one product Agent a durable test convention in Room A.
@@ -144,14 +145,15 @@ Do not expect every sentence to become memory or an active Context to restart im
 An existing conversation or a prompt repeating the fact does not prove memory use.
 A single successful example does not establish universal recall, privacy or answer quality.
 
-Periodic native Context compaction applies to Codex and Claude Code Runtimes.
+Periodic native Context compaction applies to Codex, Claude Code, Pi (Computer `≥ 0.65.0`), and Antigravity (Computer `≥ 0.66.0`) Runtimes.
 The feature owner is `apps/node-services/src/agent/agent-features/context-restart/feature.ts`; reuse `tests/agent/agent-features/context-restart.test.ts`.
 A timer unit test does not prove a real Runtime compacted and reactivated its Context.
 
 ## Pocket Notes and current Profile
 
-**Journey:** Write and autosave a disposable Pocket Note on **today's** date (`PUT /v0/tenants/{tenantId}/me/pocket-notes/today`), then reopen it; today's note is editable and has no delete action (`DELETE .../pocket-notes/<today>` returns HTTP 400). Using an existing or seeded read-only **past-date** Pocket Note in `All notes`, delete it through its `Delete this note?` confirmation dialog (`DELETE /v0/tenants/{tenantId}/me/pocket-notes/{noteDate}`).
+**Journey:** Write and autosave a disposable Pocket Note on **today's** date (`PUT /v0/tenants/{tenantId}/me/pocket-notes/today`), then reopen it; today's note is editable and has no delete action (`DELETE .../pocket-notes/<today>` returns HTTP 400). Saving today's note also enqueues River job `voice.pocket_note_tracking` (~5-minute delay) to refresh daytime Tracking Items without running nightly prune. Using an existing or seeded read-only **past-date** Pocket Note in `All notes`, delete it through its `Delete this note?` confirmation dialog (`DELETE /v0/tenants/{tenantId}/me/pocket-notes/{noteDate}`).
 Verify its removal after a fresh read; preserve today's and unrelated notes.
+When Voice is available (`voice_available` and `anotherMeRoomId` present), also verify the **Dictate** microphone button on today's Pocket Note: when `!voice_media_supported` it opens `VoiceKeyDialog` (defaulting to **On this computer (Recommended)** when local speech is available), and when ready (local speech or Soniox) it starts `chat_dictation` directly without waiting on a post-restart local-speech reconnect timer, streaming interim text at the caret and draining trailing words cleanly on Stop, Escape, or panel close ([Voice](voice.md)).
 When Profile retrieval is in scope, update a unique fact through `Edit profile` (`?edit=1` → `POST /v0/tenants/{tenantId}/personal-profile/revisions`), `Add source`, or Another Me's `personal-profile` Skill.
 Files and the Another AI summary need no connection; an app source needs an authorized connection. Connecting an app alone does not generate a Profile.
 Observe the resulting Profile revision and corresponding Raw indexing.
@@ -169,7 +171,7 @@ Profile retrieval reflects the current revision after synchronization, without r
 Profile Raw indexing does not imply publication into the OpenWiki page graph.
 
 **Evidence:** Keep note date, Profile revision, admitted and rejected source IDs, indexing state and independently checked query results.
-Reuse `wiki-profile-editor.test.tsx`, `apps/web/src/features/rooms/pocket-notes/pocket-note-launcher.test.tsx`, and Memory Profile indexing tests.
+Reuse `wiki-profile-editor.test.tsx`, `apps/web/src/features/rooms/pocket-notes/pocket-note-launcher.test.tsx`, `apps/web/src/features/rooms/pocket-notes/use-pocket-dictation.test.tsx`, and Memory Profile indexing tests.
 The UI entry is `apps/web/src/features/rooms/pocket-notes/pocket-note-panel.tsx`.
 
 ## Sources and current entry hints
@@ -178,7 +180,7 @@ The current Wiki route is `/t/{tenantId}/library/wiki`.
 The main route opens Profile by default (with `Edit profile` toggling `?edit=1`). Use the Wiki tab (`?tab=wiki`) for generated collections.
 Profile's Add source opens the account source dialog; it is not proof of Wiki publication.
 While a refresh runs, the Wiki tab shows `Another Me is writing your Wiki`; after a failure, the Wiki and Daily report headers show a collapsed alert icon that reveals the explanation popover (with `Open Settings › Computers` for actionable `failure_reason` values such as `computer_offline`, `runtime_auth_required`, `runtime_incompatible`, and `runtime_unavailable`, plus a session-scoped dismiss button). Transient or unknown generic failures stay silent when a published Wiki already exists.
-Pages being generated appear as ordinary section cards that open on the `/t/{tenantId}/wiki-preview` route; there is no separate preview region.
+Pages being generated appear as section cards on Wiki home (`?tab=wiki`) that open on `/t/{tenantId}/wiki-preview` (published collection pages `/library/wiki/{projects,topics,contacts,clients}` render full-width rows, and Daily/Weekly reports open in a `ModalDialog` with a collapsible Contents drawer).
 Do not infer success from a progress message alone.
 Resolve IDs from the current run and clean up only its owned Documents and resources.
 
@@ -194,6 +196,7 @@ Memory runs in the process time zone:
 
 - When a Profile revision is published, TeamHub enqueues River job `personal_profile.memory_sync` (1-minute delay), which calls Memory `POST /internal/v1/profile-memory-syncs` to absorb the new revision into `memory.md`.
 - At 23:30 TeamHub reads new mail for each connected mailbox. It requests no refresh.
+- During the day, saving today's Pocket Note enqueues `voice.pocket_note_tracking` (~5m delay) and finalizing a meeting recording runs background `updateDailyTrackingItems` writing a content-hash receipt under `evidence/<date>/sessions/.tracking/<sessionTail>.json` (at 00:00, an unchanged sole meeting skips re-reading its transcript while nightly prune still runs; done-item reconciliation skips done items when zero candidates exist, and session fact extraction splits `invalid_output` batches in halves). Reuse `apps/node-services/tests/memory/{daily-summary-input,tracking-items,recording-sessions,session-fact-extraction}.test.ts`.
 - At 00:00 the nightly run reads the closed day. It proposes `memory.md` edits, runs proactive dreaming, writes the Daily report and Tracking Items, and requests the nightly Wiki refresh.
 - Weekly maintenance writes the Weekly report from that week's Daily reports and updates `memory.md` (`syncWeeklyMemory`).
 
@@ -206,7 +209,7 @@ A Human's memory.md is distinct from an Agent's cross-Room memory and a generate
 Use a synthetic Profile fact and correlate its published `user_memory_revisions` version with the read-only projection `memory/me/memory.md`. Do not edit the projection as setup.
 In a fresh Another Me Context, ask a question that requires that fact without repeating it in the prompt. Record the identity version and actual answer.
 Give an explicit correction in conversation. It applies in that conversation at once; other Contexts get it after the nightly run publishes a new version.
-In an already-open Context, verify that the next ordinary input carries `<user-memory-update>` and that the version is acknowledged only after a successful Run.
+In an already-open Context, verify that the next ordinary input carries `<user-memory-update>` and that the version is acknowledged only after a successful Run (`apps/node-services/tests/agent/agent-features/user-memory.test.ts`).
 In a deterministic test (`apps/node-services/tests/memory/user-memory.test.ts`), confirm unsupported quoted evidence drops that Session edit and preserves the previous safe version when no valid edits remain.
 Do not count another Agent's memory, a retrieved Document, a reply that repeats the test prompt, or a completed model turn without publication as memory.md delivery.
 

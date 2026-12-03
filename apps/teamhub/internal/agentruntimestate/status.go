@@ -25,8 +25,8 @@ var (
 	commandIDPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{7,255}$`)
 )
 
-// OpenRuntimeStatus makes the Room its sources resolve to show a running
-// Run's status.
+// OpenRuntimeStatus makes the Room its sources resolve to show a queued or
+// running Run's status under the active Agent Service epoch.
 func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) (OpenStatusResult, error) {
 	if strings.TrimSpace(input.LocalRunID) == "" || len(input.InitialSourceIDs) > 1024 {
 		return OpenStatusResult{}, ErrInvalid
@@ -56,7 +56,11 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 		if err != nil {
 			return OpenStatusResult{}, err
 		}
-		if run.Status != "running" || run.Epoch.String != input.Epoch {
+		if run.Status == "running" {
+			if run.Epoch.String != input.Epoch {
+				return OpenStatusResult{}, ErrConflict
+			}
+		} else if run.Status != "queued" || run.Epoch.Valid {
 			return OpenStatusResult{}, ErrConflict
 		}
 		visibility, err := resolveInputsVisibility(ctx, queries, contextRow, runInputIDsFromLocalRows(inputs))

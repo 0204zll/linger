@@ -3,10 +3,32 @@ package agentregistry
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
+
+// matchesModelSourceSwitchScope reports whether an Agent should participate in
+// a model-source switch. When onlyRuntimeType is "pi" (direct-Pi BYOK/local),
+// legacy BYOK Agents still parked on claude/codex with a localmodels-byok
+// sentinel model are also included so upgrading users can migrate them without
+// disturbing native subscription Agents.
+func matchesModelSourceSwitchScope(onlyRuntimeType, runtimeType, runtimeModel string) bool {
+	if onlyRuntimeType == "" || runtimeType == onlyRuntimeType {
+		return true
+	}
+	if onlyRuntimeType == "pi" {
+		return isLegacyByokSentinelModel(runtimeModel)
+	}
+	return false
+}
+
+func isLegacyByokSentinelModel(model string) bool {
+	trimmed := strings.TrimSpace(model)
+	return trimmed == "localmodels-byok" || strings.HasSuffix(trimmed, "/localmodels-byok")
+}
 
 // BusyComputerAgent is an Agent on a Computer with running work that a
 // model-source switch would end.
@@ -14,12 +36,16 @@ type BusyComputerAgent struct {
 	AgentID, Name string
 }
 
-// ComputerRuntimeSwitch moves every active Agent the owner placed on one
-// Computer to the Runtime and model the Computer serves after a model-source
-// switch. TerminateWork ends their running work; without it an Agent with
+// ComputerRuntimeSwitch moves active Agents the owner placed on one Computer
+// to the Runtime and model the Computer serves after a model-source switch.
+// When OnlyRuntimeType is non-empty (e.g. "pi" for BYOK and local model
+// switches), only Agents already on that Runtime are inspected or updated;
+// Agents on other Runtimes (Codex, Claude, Antigravity) stay untouched.
+// TerminateWork ends running work on targeted Agents; without it an Agent with
 // running work stays where it is.
 type ComputerRuntimeSwitch struct {
 	TenantID, OwnerActorID, ComputerID  string
+	OnlyRuntimeType                     string
 	RuntimeType, Model, ReasoningEffort string
 	TerminateWork                       bool
 }
@@ -34,8 +60,9 @@ type ComputerRuntimeSwitchResult struct {
 }
 
 // BusyComputerAgents lists the owner's Agents on a Computer that hold running
-// work, so a switch can be refused before the Computer changes.
-func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID string) ([]BusyComputerAgent, error) {
+// work, so a switch can be refused before the Computer changes. When
+// onlyRuntimeType is non-empty, only Agents on that Runtime are checked.
+func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID, onlyRuntimeType string) ([]BusyComputerAgent, error) {
 	placements, err := s.queries.ListAgentRunnerPlacementsOnComputer(ctx, computerID)
 	if err != nil {
 		return nil, err
@@ -43,6 +70,9 @@ func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID
 	var busy []BusyComputerAgent
 	for _, placement := range placements {
 		if placement.TenantID != tenantID || placement.CreatedByActorID != ownerActorID {
+			continue
+		}
+		if !matchesModelSourceSwitchScope(onlyRuntimeType, placement.LocalRuntimeType, placement.RuntimeModel) {
 			continue
 		}
 		pending, err := s.queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: tenantID, AgentActorID: placement.ActorID})
@@ -61,11 +91,12 @@ func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID
 	return busy, nil
 }
 
-// SwitchComputerRuntime applies a model-source switch to the Agents on the
-// Computer in one transaction: each keeps its Computer and workspace grant,
-// and a new Runtime type starts a new Runtime Assignment. An Agent that
-// already runs the target, or still has running work, is left alone; the
-// Computer has already switched, so the others move regardless.
+// SwitchComputerRuntime applies a model-source switch to the targeted Agents on
+// the Computer in one transaction: each keeps its Computer and workspace grant,
+// and a new Runtime type starts a new Runtime Assignment. An Agent that is
+// outside OnlyRuntimeType, already runs the target, or still has running work
+// is left alone; the Computer has already switched, so the others move
+// regardless.
 func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRuntimeSwitch) (ComputerRuntimeSwitchResult, error) {
 	if input.TenantID == "" || input.OwnerActorID == "" || input.ComputerID == "" || input.RuntimeType == "" || input.Model == "" {
 		return ComputerRuntimeSwitchResult{}, errors.New("invalid Computer Runtime switch")
@@ -76,18 +107,23 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// Ordered by Agent, so concurrent switches take the Agents' locks in the
-	// same order.
+	// Lock Another Me first and then General Agents by actor_id so concurrent
+	// switches and Another Me follower syncs acquire Agent locks in the same
+	// order.
 	placements, err := queries.ListAgentRunnerPlacementsOnComputer(ctx, input.ComputerID)
 	if err != nil {
 		return ComputerRuntimeSwitchResult{}, err
 	}
+	sortPlacementsForUpdateLocks(placements)
 	var (
 		result  ComputerRuntimeSwitchResult
 		updated []string
 	)
 	for _, placement := range placements {
 		if placement.TenantID != input.TenantID || placement.CreatedByActorID != input.OwnerActorID {
+			continue
+		}
+		if !matchesModelSourceSwitchScope(input.OnlyRuntimeType, placement.LocalRuntimeType, placement.RuntimeModel) {
 			continue
 		}
 		// The locks the Agent update takes, in its order.
@@ -102,6 +138,9 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 			return ComputerRuntimeSwitchResult{}, err
 		}
 		if row.Status != "active" || row.ComputerID.String != input.ComputerID {
+			continue
+		}
+		if !matchesModelSourceSwitchScope(input.OnlyRuntimeType, row.LocalRuntimeType.String, row.RuntimeModel) {
 			continue
 		}
 		if input.TerminateWork {
@@ -141,6 +180,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 			Description: row.Description, Instructions: row.Instructions,
 			RuntimeModel: input.Model, RuntimeReasoningEffort: textValue(input.ReasoningEffort),
 			ComputerID: input.ComputerID, LocalRuntimeType: input.RuntimeType, WorkspaceGrantID: row.WorkspaceGrantID.String,
+			FollowsAnotherMeRuntime: row.FollowsAnotherMeRuntime,
 		})
 		if err != nil {
 			return ComputerRuntimeSwitchResult{}, err
@@ -179,11 +219,25 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 	if err := tx.Commit(ctx); err != nil {
 		return ComputerRuntimeSwitchResult{}, err
 	}
-	for _, agentID := range updated {
-		s.NotifyAgentRegistrationChanged(ctx, agentID)
-	}
+	s.NotifyAgentRegistrationsChanged(ctx, updated)
 	result.UpdatedAgents = len(updated)
 	return result, nil
+}
+
+func sortPlacementsForUpdateLocks(placements []store.ListAgentRunnerPlacementsOnComputerRow) {
+	slices.SortFunc(placements, func(left, right store.ListAgentRunnerPlacementsOnComputerRow) int {
+		leftRank, rightRank := 1, 1
+		if left.AgentType == "anotherme" {
+			leftRank = 0
+		}
+		if right.AgentType == "anotherme" {
+			rightRank = 0
+		}
+		if leftRank != rightRank {
+			return leftRank - rightRank
+		}
+		return strings.Compare(left.ActorID, right.ActorID)
+	})
 }
 
 func busyComputerAgent(ctx context.Context, queries *store.Queries, tenantID, actorID, agentID string) (BusyComputerAgent, error) {

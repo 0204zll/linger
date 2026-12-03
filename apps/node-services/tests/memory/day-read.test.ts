@@ -13,7 +13,10 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
-import type { ModelChainCallRequest } from "../../src/runtime-model-call.js";
+import type {
+  ModelCall,
+  ModelChainCallRequest,
+} from "../../src/runtime-model-call.js";
 import { stubModelCall } from "../model-call-stub.js";
 
 const subjectKey = "agent_alice";
@@ -41,7 +44,7 @@ const daily = {
   pattern: [],
 };
 
-function memoryEdit(quote: string) {
+function memoryEdit(quote: string, sourceRef = "room-alpha") {
   return {
     edits: [
       {
@@ -49,7 +52,7 @@ function memoryEdit(quote: string) {
         section: "profile",
         old: "",
         text: "Moving to Berlin next month.",
-        source_ref: "room-alpha",
+        source_ref: sourceRef,
         quote,
       },
     ],
@@ -180,6 +183,10 @@ describe("runDayRead", () => {
       "day-read/1",
       "day-read/2",
     ]);
+    expect(requests.map((request) => request.effort)).toEqual(["low", "low"]);
+    expect(requests.map((request) => request.timeoutMs)).toEqual([
+      900_000, 900_000,
+    ]);
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
     );
@@ -206,6 +213,49 @@ describe("runDayRead", () => {
       "utf8",
     );
     expect(report).toContain("Planned the move to Berlin.");
+  });
+
+  it("writes a standalone Daily for a large conversation and saves the edits in the supplied store", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const collection = dayCollection(memoryRoot);
+    collection.sessionFiles[0]!.content += "x".repeat(90_000);
+    const { store, saved } = memoryStore();
+    const call = vi
+      .fn<ModelCall["call"]>()
+      .mockResolvedValueOnce({ model: "test", output: daily })
+      .mockResolvedValueOnce({
+        model: "test",
+        output: memoryEdit("moving to Berlin next month", "S1"),
+      });
+    setMemoryModelCall(() =>
+      stubModelCall({ call, contextWindow: async () => 131_072 }),
+    );
+
+    const result = await runDayRead(
+      {
+        date,
+        memoryRoot,
+        memorySubjectKey: subjectKey,
+        subject,
+        concurrency: 1,
+      },
+      collection,
+      store,
+    );
+
+    expect(result.merged).toBe(false);
+    expect(call.mock.calls.map(([request]) => request)).toMatchObject([
+      { schemaName: "memory_update", timeoutMs: 900_000 },
+      { schemaName: "user_memory_update" },
+    ]);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.sections.profile).toContainEqual({
+      text: "Moving to Berlin next month.",
+      date,
+    });
   });
 
   it("puts the day's edits onto a memory.md version written meanwhile", async () => {

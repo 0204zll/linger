@@ -9,14 +9,15 @@ type ButtonTone =
   | "info"
   | "primary"
   | "secondary"
-  | "subtle";
+  | "subtle"
+  | "surface";
 
 const sizeClassName: Record<ButtonSize, string> = {
   compact: "ui-button-compact gap-1.5 px-2.5 text-xs",
   compactIcon: "ui-button-icon-compact",
   default: "ui-button-default gap-2 px-3 text-xs",
   icon: "ui-button-icon",
-  large: "ui-button-large gap-2 px-4 text-sm",
+  large: "ui-button-large gap-2 text-sm",
 };
 
 const spinnerSize: Record<ButtonSize, number> = {
@@ -39,6 +40,8 @@ const toneClassName: Record<ButtonTone, string> = {
     "border border-border bg-transparent text-foreground hover:border-foreground/15 hover:bg-accent",
   // Town Secondary pill: soft fill, dark text, primary/9 on hover.
   subtle: "bg-secondary text-secondary-foreground hover:bg-primary/[0.09]",
+  surface:
+    "bg-app-surface text-app-ink shadow-sm ring-1 ring-app-border/70 hover:bg-app-surface-soft hover:shadow-md",
 };
 
 /** A button's classes, for an element that must look like one (a menu trigger). */

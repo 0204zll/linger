@@ -6,7 +6,7 @@ headings, they are how the code reads this file.
 
 ## Event track only
 
-It is quiet hours or the Human has had today's reminders: do not tell them now; only record or update Tracking Items and Routines, silently.
+It is quiet hours: do not tell them now; only record or update Tracking Items and Routines, silently.
 
 ## Event data
 

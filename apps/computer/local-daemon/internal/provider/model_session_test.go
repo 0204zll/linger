@@ -24,6 +24,9 @@ const fakeSessionServerKey = "PROVIDER_FAKE_CODEX_SESSION"
 // with a model.
 const fakeSessionRequireModelKey = "PROVIDER_FAKE_CODEX_REQUIRE_MODEL"
 
+// fakeSessionTurnsKey records each turn/start's parameters as JSON lines when set.
+const fakeSessionTurnsKey = "PROVIDER_FAKE_CODEX_TURNS"
+
 func init() {
 	if record := os.Getenv(fakeSessionServerKey); record != "" {
 		os.Exit(fakeSessionServer(record))
@@ -69,6 +72,15 @@ func fakeSessionServer(record string) int {
 			send(map[string]any{"id": message["id"], "result": map[string]any{"thread": map[string]any{"id": "thread-1"}, "model": "gpt-session"}})
 		case "turn/start":
 			turns++
+			if turnsPath := os.Getenv(fakeSessionTurnsKey); turnsPath != "" {
+				if params, ok := message["params"].(map[string]any); ok {
+					line, _ := json.Marshal(map[string]any{"effort": params["effort"]})
+					if f, openErr := os.OpenFile(turnsPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); openErr == nil {
+						_, _ = f.Write(append(line, '\n'))
+						_ = f.Close()
+					}
+				}
+			}
 			send(map[string]any{"id": message["id"], "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
 			if os.Getenv(fakeSessionRequireModelKey) != "" && !slices.ContainsFunc(os.Args, func(arg string) bool { return strings.HasPrefix(arg, "model=") }) {
 				failure := map[string]any{"message": `{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-builtin' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}`}
@@ -237,5 +249,84 @@ func TestCodexSessionsRunTheCatalogDefaultWhenConfigNamesNoModel(t *testing.T) {
 	if len(lines) != 3 || json.Unmarshal([]byte(lines[2]), &launch) != nil ||
 		!strings.Contains(strings.Join(launch.Args, " "), `--config model="gpt-explicit"`) {
 		t.Fatalf("app-server launches after explicit model %s", launches)
+	}
+}
+
+func TestCodexSessionsClampNoneEffortAndKeepSupported(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "launches.jsonl")
+	turnsRecord := filepath.Join(dir, "turns.jsonl")
+	fixture := newCodexInvokeFixture(t, nil)
+	lookup := fixture.invoker.Lookup
+	fixture.invoker.Lookup = func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+		installed, ok, err := lookup(ctx, runtimeType)
+		installed.ExecutablePath = os.Args[0]
+		installed.Environment[fakeSessionServerKey] = record
+		installed.Environment[fakeSessionTurnsKey] = turnsRecord
+		installed.DefaultModel = "gpt-with-none"
+		installed.Models = []RuntimeModel{
+			{
+				ID:                     "gpt-with-none",
+				AllowedReasoningEffort: []string{"none", "low", "high"},
+				DefaultReasoningEffort: "low",
+				IsDefault:              true,
+			},
+			{
+				ID:                     "gpt-no-none",
+				AllowedReasoningEffort: []string{"low", "high"},
+				DefaultReasoningEffort: "high",
+			},
+		}
+		return installed, ok, err
+	}
+	fixture.invoker.CodexSessions = &CodexSessions{Root: t.TempDir()}
+	defer fixture.invoker.Close()
+
+	// 1. Explicit model supporting "none" sends effort="none" in turn/start.
+	req := structuredRequest()
+	req.SessionKey = "session-none-test"
+	req.Model = "gpt-with-none"
+	req.ReasoningEffort = "none"
+	req.Timeout = 30 * time.Second
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("supported none session result = %+v", res)
+	}
+
+	// 2. Explicit model omitting "none" clamps effort="low" in turn/start.
+	req.Model = "gpt-no-none"
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("clamped explicit session result = %+v", res)
+	}
+
+	// 3. Omitted model resolves config.toml model ("gpt-no-none") and clamps to "low".
+	writeCodexConfig(t, fixture, "model = \"gpt-no-none\"\n")
+	req.Model = ""
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("clamped config.toml session result = %+v", res)
+	}
+
+	// 4. Omitted model with DefaultModel lacking "none" still preserves "none" when config.toml picks "gpt-with-none".
+	withDefaultModel(&fixture, "gpt-no-none")
+	writeCodexConfig(t, fixture, "model = \"gpt-with-none\"\n")
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("supported config.toml session result = %+v", res)
+	}
+
+	raw, err := os.ReadFile(turnsRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var efforts []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var entry struct {
+			Effort string `json:"effort"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		efforts = append(efforts, entry.Effort)
+	}
+	if !slices.Equal(efforts, []string{"none", "low", "low", "none"}) {
+		t.Fatalf("session turn/start efforts = %v, want [none low low none]", efforts)
 	}
 }

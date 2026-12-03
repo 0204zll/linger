@@ -345,6 +345,14 @@ func (c *cuaSession) launchWindowsAgentBrowser(ctx context.Context, selector str
 	}
 	c.op.manager.setSharedWindow(b.Key, int(window.PID), window.WindowID)
 	c.holdAgentChromeWindow(int(window.PID), window.WindowID, 1, window.Title)
+	pidWindows := make([]listedWindow, 0, len(beforeList)+1)
+	for _, w := range beforeList {
+		if int(w.PID) == int(window.PID) {
+			pidWindows = append(pidWindows, w.listedWindow)
+		}
+	}
+	pidWindows = append(pidWindows, window.listedWindow)
+	c.recordWindowsList(int(window.PID), pidWindows)
 	c.op.recordLaunchDomainRoute(urls[0])
 
 	channel := "everyday_browser"

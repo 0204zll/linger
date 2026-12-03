@@ -9,6 +9,8 @@ import { connectComputer, inspectComputer, stopComputer } from "./computer.js";
 vi.mock("./localmodels-tool.js", () => ({
   // This distribution ships no localmodels tool.
   pinnedToolSource: () => undefined,
+  localmodelsStateDirectory: (home: string) =>
+    path.join(home, "runtime", "localmodels", "state"),
   runLocalmodels: async () => ({
     code: 0,
     stderr: "",

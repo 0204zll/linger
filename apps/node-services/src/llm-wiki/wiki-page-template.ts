@@ -542,7 +542,14 @@ export function strictWikiPageSchema(
     (heading) => personalWikiSectionUpdate(definition, heading) !== "generated",
   );
   return strictObject({
-    title: strictText,
+    title:
+      definition.id === "session"
+        ? {
+            ...strictText,
+            description:
+              "A very concise human-readable meeting title in the meeting's language (brief calendar-event label, at most 6 words in spaced scripts or about 10 characters in unspaced scripts, never a full sentence or a recording/capture ID).",
+          }
+        : strictText,
     description: strictText,
     fields: strictObject(
       Object.fromEntries(

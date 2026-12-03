@@ -6,12 +6,17 @@ import {
   type ComputerStatus,
   type DesktopSettings,
   type DesktopUpdateState,
+  type DesktopVersionInfo,
   type LocalAccountSignIn,
   type WorkspaceGrantView,
 } from "../shared/api.js";
 import { LANGUAGES } from "../i18n/language.js";
+import type { BundleStoreModule } from "./bundle-store.js";
+import type { BundleUpdaterModule } from "./bundle-updater.js";
+import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
+import type { ChangelogReader } from "./changelog.js";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
-import type { WorkspaceGrant } from "./config.js";
+import { configuredUpdateFeedUrl, type WorkspaceGrant } from "./config.js";
 import { ConnectorOAuth } from "./connector-oauth.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
@@ -22,16 +27,38 @@ import type { LocalServerModule } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
+import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
 } from "./system-permissions.js";
-import type { UpdaterModule, UpdateState } from "./updater.js";
+import { DEFAULT_FEED_URL } from "./update-manifest.js";
+import {
+  installDesktopUpdate,
+  mergeDesktopUpdateState,
+  shellUpdateView,
+} from "./update-state.js";
+import type { UpdaterModule } from "./updater.js";
 import type { WindowManagerModule } from "./window-manager.js";
 import type { WorkspaceGrantsModule } from "./workspace-grants.js";
 
 const grantIdInput = z.string().min(1).max(128);
 const languageInput = z.enum(LANGUAGES);
+const channelInput = z.enum(["stable", "beta", "canary"]);
+const changelogVersionInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/);
+const voiceWindowFrameNameInput = z.string().min(1).max(128);
+const voiceWindowBoundsInput = z
+  .object({
+    expanded: z.boolean(),
+    width: z.number().finite().int().min(240).max(4096),
+    height: z.number().finite().int().min(48).max(4096),
+  })
+  .strict();
 // The server address is not settable from the SPA: a page served by one
 // server must not be able to repoint the app. It changes on app://offline.
 const settingsPatchInput = z
@@ -88,15 +115,12 @@ const storageTargetPathInput = z
   .max(4096)
   .refine((value) => !value.includes("\0"), "Path must not contain NUL bytes");
 
+const piPrewarmReasonInput = z.enum(["byok", "local", "pi"]);
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
 // so its URL stays in the main process.
-const updateView = (state: UpdateState): DesktopUpdateState =>
-  state.kind === "available"
-    ? { kind: state.kind, version: state.version }
-    : state;
-
 // The preload API handlers. Every call must come from a frame on
 // the configured server origin; inputs are validated with zod.
 export class DesktopIpcModule implements Module {
@@ -113,22 +137,31 @@ export class DesktopIpcModule implements Module {
     "Language",
   ];
   readonly #defaultDisplayName: string;
+  readonly #shellVersion: string | undefined;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
+  readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: {
     defaultDisplayName: string;
+    shellVersion?: string;
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    piPrewarmer?: BundledPiPrewarmHost;
+    changelog?: ChangelogReader;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
+    this.#shellVersion = options.shellVersion;
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
+    this.#piPrewarmer = options.piPrewarmer;
+    this.#changelog = options.changelog;
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -251,6 +284,12 @@ export class DesktopIpcModule implements Module {
     handle(IPC.languageSet, (tag) => {
       language.choose(languageInput.parse(tag));
     });
+    handle(IPC.voiceWindowSetBounds, (frameName, bounds) =>
+      windows.setVoiceWindowBounds(
+        voiceWindowFrameNameInput.parse(frameName),
+        voiceWindowBoundsInput.parse(bounds),
+      ),
+    );
     // The same save as the tray's; the page learns only whether it worked.
     handle(IPC.diagnosticsSave, async () => {
       try {
@@ -260,9 +299,77 @@ export class DesktopIpcModule implements Module {
         throw error;
       }
     });
-    handle(IPC.updateState, () => updateView(updater.state()));
-    handle(IPC.updateInstall, () => updater.install());
-    handle(IPC.updateCheck, () => updater.check());
+    const optionalModule = <T extends Module>(name: string): T | undefined => {
+      try {
+        return ctx.get<T>(name);
+      } catch {
+        return undefined;
+      }
+    };
+    const bundleStore = optionalModule<BundleStoreModule>("BundleStore");
+    const bundleUpdater = optionalModule<BundleUpdaterModule>("BundleUpdater");
+    const orchestrator = optionalModule<ReleaseOrchestratorModule>(
+      "ReleaseOrchestrator",
+    );
+
+    const mergedUpdateState = (): DesktopUpdateState =>
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView(updater.state()),
+        orchestratorState: orchestrator?.state(),
+        bundleState: bundleUpdater?.state(),
+        bundleLastCheckSucceeded: bundleUpdater?.lastCheckSucceeded(),
+        hasCustomV2Feed: Boolean(configuredUpdateFeedUrl(ctx.config.get())),
+      });
+
+    const versionInfo = async (): Promise<DesktopVersionInfo> => {
+      const cfg = ctx.config.get();
+      const current = await bundleStore?.readCurrent();
+      const notice = orchestrator?.rollbackNotice();
+      const shellVersion = this.#shellVersion ?? app.getVersion();
+      return {
+        shellVersion,
+        appVersion: current?.appVersion ?? shellVersion,
+        channel: cfg.updateChannel ?? "stable",
+        ...(cfg.lastSeenChangelogVersion
+          ? { lastSeenChangelogVersion: cfg.lastSeenChangelogVersion }
+          : {}),
+        ...(notice ? { rollbackNotice: notice } : {}),
+      };
+    };
+
+    handle(IPC.updateState, () => mergedUpdateState());
+    handle(IPC.updateInstall, async () => {
+      await installDesktopUpdate({ updater, orchestrator, bundleUpdater });
+    });
+    handle(IPC.updateCheck, async () => {
+      await Promise.all([updater.check(), bundleUpdater?.check()]);
+    });
+    handle(IPC.updateInfo, () => versionInfo());
+    handle(IPC.updateSetChannel, async (channel) => {
+      const parsed = channelInput.parse(channel);
+      ctx.config.update({ updateChannel: parsed });
+      void bundleUpdater?.check();
+      return versionInfo();
+    });
+    handle(IPC.updateReloadPage, () => {
+      windows.webContents()?.reloadIgnoringCache();
+    });
+    handle(IPC.updateDismissRollback, () => {
+      orchestrator?.dismissRollbackNotice();
+    });
+    handle(IPC.updateChangelog, async () => {
+      if (!this.#changelog) return null;
+      const cfg = ctx.config.get();
+      return this.#changelog.getChangelog({
+        feedUrl: configuredUpdateFeedUrl(cfg) ?? DEFAULT_FEED_URL,
+        channel: cfg.updateChannel ?? "stable",
+      });
+    });
+    handle(IPC.updateMarkChangelogSeen, async (version) => {
+      const parsed = changelogVersionInput.parse(version);
+      ctx.config.update({ lastSeenChangelogVersion: parsed });
+      return versionInfo();
+    });
 
     const permissions = this.#permissions;
     if (permissions)
@@ -314,6 +421,11 @@ export class DesktopIpcModule implements Module {
       this.#unsubscribe.push(() => ipcMain.removeHandler(channel));
     };
 
+    handleMainFrame(IPC.voiceWindowShowMain, () => {
+      windows.show();
+      if (process.platform === "darwin") app.focus({ steal: true });
+    });
+
     const localModelsStorage = this.#localModelsStorage;
     if (localModelsStorage) {
       handleMainFrame(IPC.localModelsStorageOpenFolder, () =>
@@ -328,8 +440,18 @@ export class DesktopIpcModule implements Module {
       });
     }
 
+    const piPrewarmer = this.#piPrewarmer;
+    if (piPrewarmer) {
+      handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
+        piPrewarmer.prewarm(`settings:${piPrewarmReasonInput.parse(reason)}`);
+      });
+    }
+
     const push = (): void => {
       windows.webContents()?.send(IPC.computerStatusEvent, status());
+    };
+    const pushUpdate = (): void => {
+      windows.webContents()?.send(IPC.updateStateEvent, mergedUpdateState());
     };
     const pushSettings = (): void => {
       windows.webContents()?.send(IPC.settingsEvent, settings());
@@ -344,11 +466,8 @@ export class DesktopIpcModule implements Module {
       }),
       ctx.bus.on("computer.renamed", pushSettings),
       ctx.bus.on("computer.changed", push),
-      ctx.bus.on("update.changed", () =>
-        windows
-          .webContents()
-          ?.send(IPC.updateStateEvent, updateView(updater.state())),
-      ),
+      ctx.bus.on("update.changed", pushUpdate),
+      ctx.bus.on("bundle.update_changed", pushUpdate),
       ...(driverUpdater
         ? [
             ctx.bus.on("driver-update.changed", () =>

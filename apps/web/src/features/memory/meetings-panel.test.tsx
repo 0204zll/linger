@@ -24,12 +24,13 @@ function meeting(
   path: string,
   filename: string,
   summaryReady = false,
+  title?: string,
 ): TeamHubMemoryEntry {
   return {
     id,
     kind: "meeting",
 
-    title: path.split("/").at(-1)!,
+    title: title ?? path.split("/").at(-1)!,
     path,
     content: "",
     summary: "",
@@ -43,6 +44,7 @@ function meeting(
       transcript_document_id: "transcript",
       transcript_version_id: "transcript_v1",
       summary_ready: summaryReady,
+      ...(title ? { title } : {}),
     },
   };
 }
@@ -328,5 +330,67 @@ describe("Meetings panel", () => {
     expect(meetingsTabPath("tenant-northstar", "all")).toBe(
       "/t/tenant-northstar/library?tab=meetings&meetings=all",
     );
+  });
+
+  it("replaces the timestamp label with the generated title and matches title search", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
+      items:
+        query.get("kind") === "meeting"
+          ? [
+              meeting(
+                "meeting_000000000000000000000010",
+                "Meetings/2026/10/01/Meeting 17-41-02",
+                "afternoon.m4a",
+                true,
+                "Q4 launch review",
+              ),
+              meeting(
+                "meeting_000000000000000000000011",
+                "Meetings/2026/10/01/Meeting 09-05-00",
+                "morning.m4a",
+              ),
+            ]
+          : [],
+    }));
+    const router = createMemoryRouter(
+      [{ element: <Panel />, path: "/t/:tenantId/library" }],
+      { initialEntries: ["/t/tenant-northstar/library?tab=meetings"] },
+    );
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RouterProvider router={router} />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    const today = await screen.findByRole("region", {
+      name: "Meetings on 2026-10-01",
+    });
+    expect(
+      within(today).getByRole("link", { name: "Q4 launch review" }),
+    ).toBeVisible();
+    expect(within(today).getByText("17:41")).toBeVisible();
+    expect(
+      within(today).getByRole("link", { name: "Summary of Q4 launch review" }),
+    ).toBeVisible();
+    expect(
+      within(today).getByRole("button", { name: "Delete Q4 launch review" }),
+    ).toBeInTheDocument();
+    expect(
+      within(today).getByRole("link", { name: "Meeting Oct 1, 09:05" }),
+    ).toBeVisible();
+
+    const search = screen.getByRole("searchbox", { name: "Search meetings" });
+    fireEvent.change(search, { target: { value: "launch" } });
+    expect(
+      within(today)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Q4 launch review", "Summary"]);
   });
 });

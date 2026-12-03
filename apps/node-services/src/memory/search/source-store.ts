@@ -543,7 +543,7 @@ async function writeSessionSource(
     anchorHash: contentHash(anchor),
     contentHash: contentHash(content),
     title:
-      `${collection.date} ${collection.recording ? `Recording ${collection.recording.captureId}` : room.roomName}`.slice(
+      `${collection.date} ${collection.recording ? collection.recording.title?.trim() || `Recording ${collection.recording.captureId}` : room.roomName}`.slice(
         0,
         512,
       ),

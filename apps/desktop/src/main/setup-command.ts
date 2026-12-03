@@ -92,6 +92,12 @@ const setupCommand = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("local.model.check"), model: localModel }).strict(),
+  z
+    .object({
+      op: z.literal("local.pi.prewarm"),
+      source: z.enum(["local", "byok", "pi"]),
+    })
+    .strict(),
   z.object({ op: z.literal("local.runtimes.check") }).strict(),
   z
     .object({ op: z.literal("local.runtime.install"), runtime: setupRuntime })

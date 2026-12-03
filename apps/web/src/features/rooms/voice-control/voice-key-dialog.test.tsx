@@ -237,7 +237,7 @@ describe("VoiceKeyDialog", () => {
     expect(input).toHaveAttribute("type", "password");
     expect(input).toHaveAttribute("placeholder", "Paste your API key");
     expect(input).toHaveAccessibleDescription(
-      "Transcribes meetings, Pocket Notes dictation and Voice Mode dictation.",
+      "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
     );
 
     fireEvent.click(
@@ -276,7 +276,7 @@ describe("VoiceKeyDialog", () => {
     expect(within(group).getByRole("radio", { name: "Soniox" })).toBeChecked();
     expect(
       within(dialog).getAllByText(
-        "Transcribes meetings, Pocket Notes dictation and Voice Mode dictation.",
+        "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
       ),
     ).toHaveLength(1);
 
@@ -297,11 +297,11 @@ describe("VoiceKeyDialog", () => {
     expect(
       within(dialog).getByLabelText("xAI API key"),
     ).toHaveAccessibleDescription(
-      "Turns Voice Mode into a live conversation with Grok.",
+      "Enables real-time two-way Live Voice conversations using xAI.",
     );
     expect(
       within(dialog).getAllByText(
-        "Turns Voice Mode into a live conversation with Grok.",
+        "Enables real-time two-way Live Voice conversations using xAI.",
       ),
     ).toHaveLength(1);
   });
@@ -603,9 +603,8 @@ describe("VoiceKeyDialog", () => {
     expect(
       screen.getByRole("radio", { name: /On this computer \(Recommended\)/u }),
     ).toBeChecked();
-    expect(
-      await screen.findByText("SenseVoice Small (INT8)"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
     expect(
       screen.getByRole("link", { name: /FunASR MODEL_LICENSE v1\.1/u }),
     ).toBeInTheDocument();
@@ -614,10 +613,28 @@ describe("VoiceKeyDialog", () => {
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
     const senseRow = screen
-      .getByText("SenseVoice Small (INT8)")
+      .getByText("SenseVoice Small")
       .closest("[data-quick-speech-model]") as HTMLElement;
+    expect(
+      senseRow.querySelector('[data-brand="sensevoice"]'),
+    ).toBeInTheDocument();
+    const whisperRow = screen
+      .getByText("Whisper Large v3 Turbo")
+      .closest("[data-quick-speech-model]") as HTMLElement;
+    expect(
+      whisperRow.querySelector('[data-brand="openai"]'),
+    ).toBeInTheDocument();
+
+    // Clicking Download & enable on a custom-license model opens the license review modal first.
     fireEvent.click(
       within(senseRow).getByRole("button", { name: "Download & enable" }),
+    );
+    expect(actions).toEqual([]);
+    const licenseDialog = await screen.findByRole("dialog", {
+      name: "Review model license",
+    });
+    fireEvent.click(
+      within(licenseDialog).getByRole("button", { name: "Agree & download" }),
     );
 
     await waitFor(() =>
@@ -759,9 +776,9 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    const row = (
-      await screen.findByText("Whisper Large v3 Turbo (Q5_0)")
-    ).closest("[data-quick-speech-model]") as HTMLElement;
+    const row = (await screen.findByText("Whisper Large v3 Turbo")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
     fireEvent.click(
       within(row).getByRole("button", { name: "Download & enable" }),
     );
@@ -770,5 +787,159 @@ describe("VoiceKeyDialog", () => {
       expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy),
     );
     expect(screen.queryByText("Previous attempt failed")).toBeNull();
+  });
+
+  it("renders LocalQuickSetupPanel with preferLocal even when Soniox cloud is already configured", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const cloudConfiguredPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: true,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: missing,
+    };
+    const switchedPolicy: TeamHubVoiceMediaPolicy = {
+      ...cloudConfiguredPolicy,
+      active_speech_provider: "local",
+    };
+    const settingsUpdates: unknown[] = [];
+
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        silence_timeout_seconds: 0,
+        speech_provider: "auto" as const,
+        use_gpu: true,
+      }))
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 248_512_512,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en"],
+              license: "MIT",
+              license_url: "https://example.com/license",
+              name: "SenseVoice Small (INT8)",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 629_145_600,
+              state: "idle" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-01T10:00:00Z",
+          viewer_is_owner: true,
+        }),
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          local_model_id: "sensevoice-small",
+          silence_timeout_seconds: 0,
+          speech_provider: "local" as const,
+          use_gpu: true,
+        };
+      })
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          ),
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => switchedPolicy,
+      );
+
+    const onReady = vi.fn();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={onReady}
+          policy={cloudConfiguredPolicy}
+          preferLocal
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole("radio", { name: /On this computer/ }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("link", { name: "More voice settings" }),
+    ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
+
+    const row = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Use model" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", switchedPolicy),
+    );
+    expect(settingsUpdates).toContainEqual({
+      local_computer_id: computerId,
+      local_model_id: "sensevoice-small",
+      speech_provider: "local",
+    });
+  });
+
+  it("falls back to the cloud key form when preferLocal is set but local speech is unavailable", () => {
+    const runtime = createTestTeamHubRuntime();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={{
+            ...sonioxSaved,
+            local_speech_available: false,
+            local_speech_enabled: true,
+          }}
+          preferLocal
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("radio", { name: /On this computer/ }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Soniox API key")).toBeVisible();
   });
 });
