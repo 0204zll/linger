@@ -1513,21 +1513,15 @@ func extractAddressBarFromTree(tree string) (string, string) {
 // (halting further inputs in this task) when the address bar shows a
 // deterministic challenge or risk-control URL.
 func (c *cuaSession) inspectAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) (*botWallSignal, string) {
-	return c.inspectAgentBrowserBotWallWithOptions(pid, window, result, queryFiltered, true)
-}
-
-func (c *cuaSession) inspectAgentBrowserBotWallWithOptions(pid, window any, result json.RawMessage, queryFiltered, updateIdx bool) (*botWallSignal, string) {
 	if c == nil || c.op == nil || len(result) == 0 {
 		return nil, ""
 	}
 	_, _, held, _ := c.agentChromeTabWindow(pid, window)
 	addrURL, detectedIdx, clearIdx := extractAgentBrowserAddressBarURL(result, queryFiltered, held.addrIdx)
-	if updateIdx {
-		if clearIdx {
-			c.setAgentChromeAddrIdx(pid, window, "")
-		} else if detectedIdx != "" {
-			c.setAgentChromeAddrIdx(pid, window, detectedIdx)
-		}
+	if clearIdx {
+		c.setAgentChromeAddrIdx(pid, window, "")
+	} else if detectedIdx != "" {
+		c.setAgentChromeAddrIdx(pid, window, detectedIdx)
 	}
 	if addrURL == "" {
 		return nil, ""
@@ -1557,15 +1551,15 @@ func (c *cuaSession) inspectAgentBrowserBotWallWithOptions(pid, window any, resu
 
 // attachBotWallResult merges _meta.bot_wall and its COMPUTER_BOT_WALL hint
 // onto result idempotently (skipping if _meta.bot_wall is already attached).
+// It also attaches to isError:true replies (e.g. a run_script whose waitFor
+// failed after redirecting to a challenge page) when the caller observed a
+// bot wall from a separate successful read.
 func attachBotWallResult(result json.RawMessage, signal *botWallSignal, hint string) json.RawMessage {
 	if signal == nil || len(result) == 0 {
 		return result
 	}
 	var reply map[string]any
 	if json.Unmarshal(result, &reply) != nil {
-		return result
-	}
-	if isErr, _ := reply["isError"].(bool); isErr {
 		return result
 	}
 	meta, _ := reply["_meta"].(map[string]any)

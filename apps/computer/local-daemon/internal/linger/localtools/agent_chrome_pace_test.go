@@ -537,17 +537,76 @@ func TestRecordAgentChromeTabsDetectsBotWallAndAvoidsDuplicateAnnotation(t *test
 	if _, err := c.paceAgentChrome(context.Background(), 1); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_SITE_BLOCKED") {
 		t.Fatalf("recordAgentChromeTabs did not halt subsequent inputs: %v", err)
 	}
-	// Bounded max_depth settle read must clear stale addrIdx rather than keeping old "1".
+	// Bounded max_depth settle read records the chrome address-bar index ("3")
+	// from cua-driver's latest snapshot so a delayed redirect diff still matches.
 	_, _, held, _ := c.agentChromeTabWindow(float64(74756), float64(14135))
-	if held.addrIdx != "" {
-		t.Fatalf("expected bounded tab-settle read to clear stale addrIdx, got %q", held.addrIdx)
+	if held.addrIdx != "3" {
+		t.Fatalf("expected tab-settle read to record addrIdx \"3\", got %q", held.addrIdx)
 	}
-	// Idempotent attachment: calling attachBotWallResult twice does not duplicate.
+	// Idempotent attachment on both normal and isError:true replies (e.g. a
+	// run_script whose waitFor timed out after redirecting to a bot wall).
 	base := json.RawMessage(`{"content":[{"type":"text","text":"script done"}]}`)
 	once := attachBotWallResult(base, sig, hint)
 	twice := attachBotWallResult(once, sig, hint)
 	if string(twice) != string(once) {
 		t.Fatalf("attachBotWallResult duplicated annotation:\nonce:  %s\ntwice: %s", once, twice)
+	}
+	errReply := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"waitFor timed out"}]}`)
+	errAttached := attachBotWallResult(errReply, sig, hint)
+	if !strings.Contains(string(errAttached), "COMPUTER_BOT_WALL") || !strings.Contains(string(errAttached), `"xiaohongshu_verify"`) {
+		t.Fatalf("attachBotWallResult dropped annotation on isError:true reply: %s", errAttached)
+	}
+}
+
+func TestCheckAgentChromeTabsRefusesInputOnTitleChangeBotWallRedirect(t *testing.T) {
+	_, c := paceFixture(t)
+	tree := "- [1] AXRadioButton \"Security\"\n  - [2] AXButton \"Close\" [actions=[press]]\n- [7] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\"\n- [8] AXWebArea"
+	c.client = newPipeCuaClient(t, func(tool string, _ map[string]any) map[string]any {
+		if tool == "list_windows" {
+			return map[string]any{
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{{"window_id": 14135, "pid": 74756, "title": "Security"}},
+				},
+			}
+		}
+		return map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": tree}},
+			"structuredContent": map[string]any{
+				"window_title":  "Security",
+				"tree_markdown": tree,
+			},
+		}
+	})
+	c.holdAgentChromeWindow(74756, 14135, 1, "Explore")
+	c.setAgentChromeAddrIdx(float64(74756), float64(14135), "1")
+
+	err := c.checkAgentChromeTabs(t.Context(), float64(74756), float64(14135))
+	if !errors.Is(err, errNotSent) || !strings.Contains(fmt.Sprint(err), "COMPUTER_BOT_WALL") || !strings.Contains(fmt.Sprint(err), `"rate_limited"`) {
+		t.Fatalf("checkAgentChromeTabs on title-change redirect = %v, want COMPUTER_BOT_WALL + errNotSent", err)
+	}
+	if _, paceErr := c.paceAgentChrome(context.Background(), 1); !errors.Is(paceErr, errNotSent) || !strings.Contains(paceErr.Error(), "COMPUTER_SITE_BLOCKED") {
+		t.Fatalf("expected subsequent inputs to be blocked after checkAgentChromeTabs bot wall, got %v", paceErr)
+	}
+
+	// Truncated tab-settle read without chrome address bar still clears stale addrIdx.
+	shortenForTest(t, &inputSettle, 0)
+	_, cTrunc := paceFixture(t)
+	cTrunc.client = newPipeCuaClient(t, func(_ string, _ map[string]any) map[string]any {
+		return map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": "- [1] AXWebArea\n  - [2] AXStaticText \"Cut\""}},
+			"structuredContent": map[string]any{
+				"window_title":  "Explore",
+				"tree_markdown": "- [1] AXWebArea\n  - [2] AXStaticText \"Cut\"",
+				"truncated":     true,
+			},
+		}
+	})
+	cTrunc.holdAgentChromeWindow(74756, 14135, 1, "Explore")
+	cTrunc.setAgentChromeAddrIdx(float64(74756), float64(14135), "1")
+	_, _, _ = cTrunc.recordAgentChromeTabs(t.Context(), float64(74756), float64(14135), false)
+	_, _, heldTrunc, _ := cTrunc.agentChromeTabWindow(float64(74756), float64(14135))
+	if heldTrunc.addrIdx != "" {
+		t.Fatalf("expected truncated tab-settle read to clear stale addrIdx, got %q", heldTrunc.addrIdx)
 	}
 }
 

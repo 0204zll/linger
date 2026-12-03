@@ -631,9 +631,15 @@ func (c *cuaSession) agentChromeTabsAndTitleRaw(ctx context.Context, pid int, wi
 			Degraded  string `json:"degraded_reason"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(read, &state); err != nil || state.Structured.Truncated {
-		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "truncated", state.Structured.Truncated, "error", err)
+	if err := json.Unmarshal(read, &state); err != nil {
+		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "error", err)
 		return 0, "", "", nil
+	}
+	if state.Structured.Truncated {
+		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "truncated", true)
+		// Still return the raw read so callers know cua-driver replaced its
+		// latest snapshot and can clear stale addrIdx or inspect the bar.
+		return 0, "", "", read
 	}
 	count, closeButton := tabStrip(state.Structured.Tree)
 	if count == 0 && strings.Contains(state.Structured.Tree, "id=WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD") {
@@ -798,7 +804,14 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 		// and a full read here would cost a walk of the page.
 		return nil
 	}
-	got, front, _ := c.agentChromeTabsAndTitle(ctx, number, id, 0)
+	got, front, _, raw := c.agentChromeTabsAndTitleRaw(ctx, number, id, 0)
+	if len(raw) > 0 {
+		if sig, hint := c.inspectAgentBrowserBotWall(pid, window, raw, false); sig != nil {
+			return fmt.Errorf("%s: %w", hint, errNotSent)
+		}
+	} else {
+		c.setAgentChromeAddrIdx(pid, window, "")
+	}
 	if got == 0 || got == want {
 		if got > 0 {
 			c.op.mu.Lock()
@@ -848,19 +861,14 @@ func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any,
 	if !ok || before == 0 {
 		return "", nil, ""
 	}
-	got, front, closeButton, lastRaw, depth := c.settledAgentChromeTabs(ctx, number, id, full, before)
+	got, front, closeButton, lastRaw := c.settledAgentChromeTabs(ctx, number, id, full, before)
 	var bwSignal *botWallSignal
 	var bwHint string
 	if len(lastRaw) > 0 {
-		if depth > 0 {
-			// Bounded max_depth reads replace cua-driver's latest snapshot
-			// with bounded indices: clear stale addrIdx and inspect chrome
-			// address bar without recording a bounded index.
-			c.setAgentChromeAddrIdx(pid, window, "")
-			bwSignal, bwHint = c.inspectAgentBrowserBotWallWithOptions(pid, window, lastRaw, false, false)
-		} else {
-			bwSignal, bwHint = c.inspectAgentBrowserBotWall(pid, window, lastRaw, false)
-		}
+		// lastRaw is cua-driver's latest snapshot: inspect its chrome address
+		// bar and keep held.addrIdx synchronized with it (clearing stale index
+		// automatically when no chrome address bar was present).
+		bwSignal, bwHint = c.inspectAgentBrowserBotWall(pid, window, lastRaw, false)
 	}
 	if got == 0 {
 		return "", bwSignal, bwHint
@@ -890,10 +898,10 @@ func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any,
 }
 
 // settledAgentChromeTabs reads the window's tab count, its front tab's title,
-// the label of a tab's Close button, the final raw get_window_state reply, and
-// the depth used once two reads a settle apart agree. The count is 0 when the
-// strip cannot be read.
-func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string, json.RawMessage, int) {
+// the label of a tab's Close button, and the final raw get_window_state reply
+// once two reads a settle apart agree. The count is 0 when the strip cannot be
+// read.
+func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string, json.RawMessage) {
 	depth := agentChromeTabDepth
 	if full {
 		depth = 0
@@ -920,5 +928,5 @@ func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id 
 		}
 		got = next
 	}
-	return got, title, closeButton, raw, depth
+	return got, title, closeButton, raw
 }
