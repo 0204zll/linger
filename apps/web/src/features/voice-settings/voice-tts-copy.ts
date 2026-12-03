@@ -103,20 +103,6 @@ const knownTtsModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
     sourceLabel: "huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
     sourceUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
   },
-  "qwen3-tts-0.6b-customvoice": {
-    parameters: "600M",
-    publisher: "Qwen",
-    quant: "GGUF",
-    sourceLabel: "huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-    sourceUrl: "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-  },
-  "qwen3-tts-1.7b-customvoice": {
-    parameters: "1.7B",
-    publisher: "Qwen",
-    quant: "GGUF",
-    sourceLabel: "huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-    sourceUrl: "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
-  },
 };
 
 function extractTtsQuantFromName(name: string): string | undefined {
@@ -144,9 +130,6 @@ export function ttsModelDescription(
   }
   if (model.id === "moss-tts-nano-100m") {
     return t(m.modelMossTtsDescription);
-  }
-  if (model.id.startsWith("qwen3-tts-")) {
-    return t(m.modelQwen3TtsDescription);
   }
   return t(m.modelLanguagesCount, { count: model.language_count });
 }

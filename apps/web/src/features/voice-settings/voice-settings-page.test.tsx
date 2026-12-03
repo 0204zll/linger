@@ -391,29 +391,23 @@ describe("VoiceSettingsPage", () => {
       within(senseRow).getByText(/Custom license — opt-in download/u),
     ).toBeInTheDocument();
 
-    // Expanding Whisper reveals its publisher, GPU/CPU support, MIT license, and Q5_0 tag.
+    // A model the Web has no catalog metadata for still shows what its row
+    // reports: GPU/CPU support, license, and the quant tag from its name.
     fireEvent.click(
       within(modal).getByRole("button", { name: "Whisper Large v3 Turbo" }),
     );
-    expect(within(whisperRow).getByText("809M")).toBeInTheDocument();
-    expect(within(whisperRow).getByText("~99 languages")).toBeInTheDocument();
-    expect(within(whisperRow).getByText("OpenAI")).toBeInTheDocument();
+    expect(
+      within(whisperRow).getAllByText("~99 languages").length,
+    ).toBeGreaterThan(0);
     expect(within(whisperRow).queryByText("whisper.cpp")).toBeNull();
     expect(within(whisperRow).getByText("GPU / CPU")).toBeInTheDocument();
     expect(within(whisperRow).getByText("Q5_0")).toBeInTheDocument();
+    expect(within(whisperRow).queryByText("OpenAI")).toBeNull();
     expect(
       within(whisperRow).getByRole("link", { name: /MIT/u }),
     ).toHaveAttribute(
       "href",
       "https://huggingface.co/openai/whisper-large-v3-turbo/blob/main/LICENSE",
-    );
-    expect(
-      within(whisperRow).getByRole("link", {
-        name: /huggingface\.co\/openai\/whisper-large-v3-turbo/u,
-      }),
-    ).toHaveAttribute(
-      "href",
-      "https://huggingface.co/openai/whisper-large-v3-turbo",
     );
 
     // Expanding Soniox Cloud reveals the matching 3-part cloud spec grid and console link.

@@ -12,6 +12,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -140,9 +141,18 @@ func localSpeechView(record agentruntimestate.LocalSpeechRecord, viewerID string
 	view.ObservedAt = snapshot.ObservedAt
 	view.ToolVersion = snapshot.ToolVersion
 	view.Config = snapshot.Config
-	view.Runtime = snapshot.Runtime
-	if snapshot.Models != nil {
-		view.Models = snapshot.Models
+	configRetired := view.Config != nil && view.Config.ModelId != nil && voice.RetiredLocalModel(*view.Config.ModelId)
+	if configRetired {
+		view.Config.ModelId = nil
+	}
+	if rt := snapshot.Runtime; rt == nil ||
+		!voice.RetiredRuntime(rt.ActiveModel, rt.State == httpapi.LocalSpeechRuntimeStateError, configRetired) {
+		view.Runtime = rt
+	}
+	for _, model := range snapshot.Models {
+		if !voice.RetiredLocalModel(model.Id) {
+			view.Models = append(view.Models, model)
+		}
 	}
 	return view, nil
 }
@@ -162,6 +172,12 @@ func (a *App) actOnLocalComputerSpeech(c *gin.Context) {
 	var request httpapi.LocalSpeechActionRequest
 	if err := decodeJSON(c, &request); err != nil || !validLocalSpeechAction(request) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Local speech action is invalid")
+		return
+	}
+	// A retired model can still be cancelled or removed, never fetched or used.
+	if request.ModelId != nil && voice.RetiredLocalModel(*request.ModelId) &&
+		request.Action != httpapi.LocalSpeechActionRequestCancel && request.Action != httpapi.LocalSpeechActionRequestRemove {
+		a.writeLocalSpeechError(c, httpapi.LOCALSPEECHMODELUNKNOWN)
 		return
 	}
 	cmd := roomagent.LocalSpeechActionCommand{

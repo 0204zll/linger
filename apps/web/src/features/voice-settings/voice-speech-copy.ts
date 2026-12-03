@@ -225,12 +225,6 @@ export function speechModelDescription(
   if (model.id === "qwen3-asr-0.6b") {
     return t(m.modelQwen3AsrDescription);
   }
-  if (
-    model.id === "whisper-large-v3-turbo" ||
-    model.quality_rating === "high-multilingual"
-  ) {
-    return t(m.modelWhisperDescription);
-  }
   return t(m.modelLanguagesCount, { count: model.language_count });
 }
 
@@ -265,13 +259,6 @@ const knownSpeechModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
     quant: "INT8",
     sourceLabel: "huggingface.co/FunAudioLLM/SenseVoiceSmall",
     sourceUrl: "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
-  },
-  "whisper-large-v3-turbo": {
-    parameters: "809M",
-    publisher: "OpenAI",
-    quant: "Q5_0",
-    sourceLabel: "huggingface.co/openai/whisper-large-v3-turbo",
-    sourceUrl: "https://huggingface.co/openai/whisper-large-v3-turbo",
   },
 };
 

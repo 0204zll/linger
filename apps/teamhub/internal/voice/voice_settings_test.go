@@ -250,3 +250,121 @@ func TestEvaluateLocalTtsDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	fresh := pgtype.Timestamptz{Time: now.Add(-10 * time.Second), Valid: true}
+
+	// A saved retired model reads as no choice, and its TTS voice goes with it.
+	settings := settingsFromRow(store.VoiceSetting{
+		SpeechProvider: SpeechProviderLocal,
+		LocalModelID:   pgtype.Text{String: "whisper-large-v3-turbo", Valid: true},
+		TtsEngine:      TtsEngineLocal,
+		TtsModelID:     pgtype.Text{String: "qwen3-tts-1.7b-customvoice", Valid: true},
+		TtsVoice:       pgtype.Text{String: "vivian", Valid: true},
+	})
+	if settings.LocalModelID != nil || settings.TtsModelID != nil || settings.TtsVoice != nil {
+		t.Fatalf("retired selection survived: %+v", settings)
+	}
+
+	// A Computer still configured for, and holding, Whisper falls back to
+	// another downloaded model.
+	both := json.RawMessage(`{"available":true,"config":{"model_id":"whisper-large-v3-turbo"},"models":[{"id":"whisper-large-v3-turbo","state":"loaded"},{"id":"sensevoice-small","state":"idle"}]}`)
+	res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: both},
+	}, "ten_1", "act_1", false, true, "", now)
+	if res.Dispatch == nil || res.Dispatch.Provider != "local" || res.Dispatch.ModelID != "sensevoice-small" {
+		t.Fatalf("expected fallback to sensevoice-small, got %+v", res.Dispatch)
+	}
+
+	// With only Whisper on disk there is no local model to dispatch to.
+	onlyWhisper := json.RawMessage(`{"available":true,"models":[{"id":"whisper-large-v3-turbo","state":"idle"}]}`)
+	res = evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: onlyWhisper},
+	}, "ten_1", "act_1", false, true, "", now)
+	if res.LocalSpeechReady || res.ActiveSpeechProvider != "none" {
+		t.Fatalf("expected no local dispatch to Whisper, got %+v", res)
+	}
+
+	tts := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-1.7b-customvoice"},"models":[{"id":"qwen3-tts-1.7b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`)}
+	cfg := evaluateLocalTtsDispatch(settings, []store.ListOwnedLocalSpeechComputersRow{
+		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh},
+	}, tts, "ten_1", "act_1", now)
+	if cfg == nil || cfg.ModelID != "kokoro-v1.1-zh" || cfg.Voice != "" {
+		t.Fatalf("expected TTS fallback to kokoro-v1.1-zh with its default voice, got %+v", cfg)
+	}
+
+	// A voice saved without a model reaches the fallback model only when it
+	// belongs to that model.
+	online := []store.ListOwnedLocalSpeechComputersRow{{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh}}
+	fallback := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.1-zh","state":"idle","voices":[{"id":"zm_010"}]}]}`)}
+	unscoped := defaultVoiceSettings()
+	unscoped.TtsEngine = TtsEngineLocal
+	for voice, want := range map[string]string{"vivian": "", "zm_010": "zm_010"} {
+		unscoped.TtsVoice = &voice
+		cfg := evaluateLocalTtsDispatch(unscoped, online, fallback, "ten_1", "act_1", now)
+		if cfg == nil || cfg.ModelID != "kokoro-v1.1-zh" || cfg.Voice != want {
+			t.Fatalf("voice %s: got %+v, want voice %q", voice, cfg, want)
+		}
+	}
+}
+
+func TestRetiredLocalModelChoicesAndSnapshots(t *testing.T) {
+	for id, want := range map[string]bool{
+		"sensevoice-small": true, "kokoro-v1.1-zh": true, "bad id": false,
+		"whisper-large-v3-turbo": false, "qwen3-tts-0.6b-customvoice": false, "qwen3-tts-1.7b-customvoice": false,
+	} {
+		if got := selectableModelID(id); got != want {
+			t.Fatalf("selectableModelID(%q) = %v, want %v", id, got, want)
+		}
+	}
+
+	// A System speech voice saved after leaving a retired local model survives.
+	system := settingsFromRow(store.VoiceSetting{
+		TtsEngine:  TtsEngineSystem,
+		TtsModelID: pgtype.Text{String: "qwen3-tts-0.6b-customvoice", Valid: true},
+		TtsVoice:   pgtype.Text{String: "Samantha", Valid: true},
+	})
+	if system.TtsModelID != nil || system.TtsVoice == nil || *system.TtsVoice != "Samantha" {
+		t.Fatalf("System speech voice lost with a stale retired model: %+v", system)
+	}
+
+	const kokoroVoices = `"voices":[{"id":"zf_001"},{"id":"zm_010"}]`
+	for name, tc := range map[string]struct {
+		snapshot      string
+		voice         string
+		wantModel     string
+		wantKeepVoice bool
+		wantKnown     bool
+	}{
+		"fallback keeps its own voice":    {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle",` + kokoroVoices + `}]}`, "zm_010", "kokoro-v1.1-zh", true, true},
+		"fallback drops a retired voice":  {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle",` + kokoroVoices + `}]}`, "vivian", "kokoro-v1.1-zh", false, true},
+		"fallback without a voice list":   {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"kokoro-v1.1-zh","state":"idle"}]}`, "vivian", "kokoro-v1.1-zh", false, true},
+		"configured without a voice list": {`{"available":true,"config":{"model_id":"kokoro-v1.1-zh"},"models":[{"id":"moss-tts-nano-100m","state":"idle"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`, "zm_010", "kokoro-v1.1-zh", true, true},
+		"no config with retired loaded":   {`{"available":true,"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"moss-tts-nano-100m","state":"idle","voices":[{"id":"Ava"}]}]}`, "Ava", "moss-tts-nano-100m", true, true},
+		"nothing else downloaded":         {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.1-zh","state":"absent"}]}`, "", "", false, true},
+		"unavailable":                     {`{"available":false,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[]}`, "", "", false, false},
+	} {
+		model, keepVoice, known := SynthesisModel([]byte(tc.snapshot), tc.voice)
+		if model != tc.wantModel || keepVoice != tc.wantKeepVoice || known != tc.wantKnown {
+			t.Fatalf("%s: got (%q, %v, %v), want (%q, %v, %v)", name, model, keepVoice, known, tc.wantModel, tc.wantKeepVoice, tc.wantKnown)
+		}
+	}
+
+	whisper, sense, empty := "whisper-large-v3-turbo", "sensevoice-small", ""
+	for name, tc := range map[string]struct {
+		active                *string
+		failed, configRetired bool
+		want                  bool
+	}{
+		"serves retired":              {&whisper, false, false, true},
+		"serves offered":              {&sense, true, true, false},
+		"failed on retired config":    {&empty, true, true, true},
+		"standby with retired config": {nil, false, true, false},
+		"failed with offered config":  {nil, true, false, false},
+	} {
+		if got := RetiredRuntime(tc.active, tc.failed, tc.configRetired); got != tc.want {
+			t.Fatalf("%s: RetiredRuntime = %v, want %v", name, got, tc.want)
+		}
+	}
+}

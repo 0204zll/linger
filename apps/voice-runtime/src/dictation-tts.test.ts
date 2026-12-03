@@ -736,6 +736,18 @@ describe("dictation-tts packet parser and playback controller", () => {
       voice: "Zhiming",
     });
 
+    // A voice without a model yields to the dispatched default voice.
+    await controller.speak({
+      messageId: "msg_unscoped",
+      text: "Another reply.",
+      voice: "vivian",
+    });
+    expect(requests.at(-1)).toMatchObject({
+      modelId: "kokoro",
+      voice: "zf_001",
+    });
+    requests.length = 3;
+
     const unloaded = new DictationTtsController({
       synthesize: vi.fn(),
       synthesizeStream,

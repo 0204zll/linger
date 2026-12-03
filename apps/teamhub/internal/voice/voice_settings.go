@@ -123,8 +123,11 @@ type speechSnapshotSummary struct {
 		ModelID *string `json:"model_id"`
 	} `json:"config"`
 	Models []struct {
-		ID    string `json:"id"`
-		State string `json:"state"`
+		ID     string `json:"id"`
+		State  string `json:"state"`
+		Voices []struct {
+			ID string `json:"id"`
+		} `json:"voices"`
 	} `json:"models"`
 }
 
@@ -186,15 +189,19 @@ func settingsFromRow(row store.VoiceSetting) Settings {
 		v := row.LocalComputerID.String
 		settings.LocalComputerID = &v
 	}
-	if row.LocalModelID.Valid && row.LocalModelID.String != "" {
+	// A saved retired model reads as no choice, so dispatch falls back to
+	// another downloaded model; its voice belonged to that model.
+	if row.LocalModelID.Valid && row.LocalModelID.String != "" && !RetiredLocalModel(row.LocalModelID.String) {
 		v := row.LocalModelID.String
 		settings.LocalModelID = &v
 	}
-	if row.TtsModelID.Valid && row.TtsModelID.String != "" {
+	ttsModelRetired := row.TtsModelID.Valid && RetiredLocalModel(row.TtsModelID.String)
+	if row.TtsModelID.Valid && row.TtsModelID.String != "" && !ttsModelRetired {
 		v := row.TtsModelID.String
 		settings.TtsModelID = &v
 	}
-	if row.TtsVoice.Valid && row.TtsVoice.String != "" {
+	// A System speech voice outlives a stale local model choice.
+	if row.TtsVoice.Valid && row.TtsVoice.String != "" && (!ttsModelRetired || ttsEngine != TtsEngineLocal) {
 		v := row.TtsVoice.String
 		settings.TtsVoice = &v
 	}
@@ -250,7 +257,7 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 			current.LocalModelID = nil
 		} else {
 			v := strings.TrimSpace(*update.LocalModelID)
-			if !voiceModelIDPattern.MatchString(v) {
+			if !selectableModelID(v) {
 				return Settings{}, ErrInvalidVoiceSettings
 			}
 			current.LocalModelID = &v
@@ -299,7 +306,7 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 			current.TtsModelID = nil
 		} else {
 			v := strings.TrimSpace(*update.TtsModelID)
-			if !voiceModelIDPattern.MatchString(v) {
+			if !selectableModelID(v) {
 				return Settings{}, ErrInvalidVoiceSettings
 			}
 			current.TtsModelID = &v
@@ -573,9 +580,12 @@ func speechModelDownloaded(state string) bool {
 }
 
 func pickDownloadedSpeechModel(snap speechSnapshotSummary, preferredModelID string) string {
+	usable := func(id, state string) bool {
+		return speechModelDownloaded(state) && !RetiredLocalModel(id)
+	}
 	if preferredModelID != "" {
 		for _, m := range snap.Models {
-			if m.ID == preferredModelID && speechModelDownloaded(m.State) {
+			if m.ID == preferredModelID && usable(m.ID, m.State) {
 				return m.ID
 			}
 		}
@@ -583,13 +593,13 @@ func pickDownloadedSpeechModel(snap speechSnapshotSummary, preferredModelID stri
 	}
 	if snap.Config != nil && snap.Config.ModelID != nil && *snap.Config.ModelID != "" {
 		for _, m := range snap.Models {
-			if m.ID == *snap.Config.ModelID && speechModelDownloaded(m.State) {
+			if m.ID == *snap.Config.ModelID && usable(m.ID, m.State) {
 				return m.ID
 			}
 		}
 	}
 	for _, m := range snap.Models {
-		if speechModelDownloaded(m.State) {
+		if usable(m.ID, m.State) {
 			return m.ID
 		}
 	}
@@ -619,6 +629,7 @@ func evaluateLocalTtsDispatch(
 	// without one the worker would publish a reply track and warm a model
 	// that cannot load.
 	var chosenComputerID, chosenModelID string
+	var chosenSnap speechSnapshotSummary
 	for _, computer := range computers {
 		if !computerIsOnline(computer.Status, computer.LastSeenAt, now) {
 			continue
@@ -638,6 +649,7 @@ func evaluateLocalTtsDispatch(
 		if modelID != "" {
 			chosenComputerID = computer.ComputerID
 			chosenModelID = modelID
+			chosenSnap = snap
 			break
 		}
 	}
@@ -657,7 +669,9 @@ func evaluateLocalTtsDispatch(
 		TenantID:          tenantID,
 		OwnerActorID:      actorID,
 	}
-	if settings.TtsVoice != nil {
+	// A voice saved without a model may belong to a model other than the one
+	// dispatch fell back to, which would fail every reply.
+	if settings.TtsVoice != nil && (preferredModelID != "" || modelHasVoice(chosenSnap, chosenModelID, *settings.TtsVoice)) {
 		cfg.Voice = *settings.TtsVoice
 	}
 	return cfg

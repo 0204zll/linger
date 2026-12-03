@@ -78,13 +78,10 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   modelSensevoiceDescription: "Chinese, English, Japanese, Korean, Cantonese.",
   modelQwen3AsrDescription:
     "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
-  modelWhisperDescription: "~99 languages. Supports GPU and CPU.",
   modelKokoroDescription:
     "Fast Chinese and English synthesis on CPU with 103 built-in voices.",
   modelMossTtsDescription:
     "Lightweight 48 kHz streaming synthesis across 20 languages on CPU.",
-  modelQwen3TtsDescription:
-    "Expressive multilingual synthesis across 10 languages. Supports GPU and CPU.",
   modelLanguagesCount: "~{count} languages",
   modelLicenseOptInNotice: "Custom license — opt-in download.",
   factParameters: "Parameters",

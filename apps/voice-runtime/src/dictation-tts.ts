@@ -405,7 +405,12 @@ export class DictationTtsController {
     this.#replayQueue.length = 0;
 
     const modelId = request.modelId ?? this.#defaults.modelId;
-    const voice = request.voice ?? this.#defaults.voice;
+    // A voice belongs to a model. Without one the client cannot know which
+    // model TeamHub picked, so its voice yields to the dispatched default.
+    const voice =
+      request.modelId === undefined
+        ? this.#defaults.voice
+        : (request.voice ?? this.#defaults.voice);
     this.#lastVoiceRequest = { modelId, voice, speed };
 
     const task = this.#runSpeak({

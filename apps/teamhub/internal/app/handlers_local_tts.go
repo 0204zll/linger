@@ -14,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -140,9 +141,18 @@ func localTtsView(record agentruntimestate.LocalTtsRecord, viewerID string, now 
 	view.ObservedAt = snapshot.ObservedAt
 	view.ToolVersion = snapshot.ToolVersion
 	view.Config = snapshot.Config
-	view.Runtime = snapshot.Runtime
-	if snapshot.Models != nil {
-		view.Models = snapshot.Models
+	configRetired := view.Config != nil && view.Config.ModelId != nil && voice.RetiredLocalModel(*view.Config.ModelId)
+	if configRetired {
+		view.Config.ModelId, view.Config.Voice = nil, nil
+	}
+	if rt := snapshot.Runtime; rt == nil ||
+		!voice.RetiredRuntime(rt.ActiveModel, rt.State == httpapi.LocalSpeechRuntimeStateError, configRetired) {
+		view.Runtime = rt
+	}
+	for _, model := range snapshot.Models {
+		if !voice.RetiredLocalModel(model.Id) {
+			view.Models = append(view.Models, model)
+		}
 	}
 	return view, nil
 }
@@ -162,6 +172,12 @@ func (a *App) actOnLocalComputerTts(c *gin.Context) {
 	var request httpapi.LocalTtsActionRequest
 	if err := decodeJSON(c, &request); err != nil || !validLocalTtsAction(request) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Local TTS action is invalid")
+		return
+	}
+	// A retired model can still be cancelled or removed, never fetched or used.
+	if request.ModelId != nil && voice.RetiredLocalModel(*request.ModelId) &&
+		request.Action != httpapi.LocalTtsActionRequestCancel && request.Action != httpapi.LocalTtsActionRequestRemove {
+		a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeModelUnknown)
 		return
 	}
 	cmd := roomagent.LocalTtsActionCommand{
@@ -190,6 +206,39 @@ func (a *App) actOnLocalComputerTts(c *gin.Context) {
 			ModelId:    request.ModelId,
 		})
 	})
+}
+
+// localTtsSynthesisModel names the model a synthesis request runs, so the
+// Computer never falls back to a retired one. A retired model is refused.
+// Without a model TeamHub names the downloaded model the snapshot offers, or
+// refuses when none is left so the client falls back to System speech.
+// keepVoice is false when the request's voice does not belong to that model;
+// the sidecar then uses the model's default voice.
+func (a *App) localTtsSynthesisModel(c *gin.Context, requested, voiceID *string, tenantID, viewerID, computerID string) (modelID string, keepVoice, ok bool) {
+	if requested != nil {
+		if voice.RetiredLocalModel(*requested) {
+			a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeModelUnknown)
+			return "", false, false
+		}
+		return *requested, true, true
+	}
+	record, err := a.agentRuntimeState.LocalTts(c.Request.Context(), tenantID, viewerID, computerID)
+	if err != nil {
+		return "", true, true
+	}
+	requestedVoice := ""
+	if voiceID != nil {
+		requestedVoice = *voiceID
+	}
+	modelID, keepVoice, known := voice.SynthesisModel(record.Snapshot, requestedVoice)
+	switch {
+	case !known:
+		return "", true, true
+	case modelID == "":
+		a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeModelUnknown)
+		return "", false, false
+	}
+	return modelID, keepVoice, true
 }
 
 // synthesizeLocalComputerTts synthesizes text via the owner's connected Computer's
@@ -228,6 +277,10 @@ func (a *App) synthesizeLocalComputerTts(c *gin.Context) {
 		a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeLocalComputerOffline)
 		return
 	}
+	modelID, keepVoice, ok := a.localTtsSynthesisModel(c, request.ModelId, request.Voice, tenantID, viewerID, computerID)
+	if !ok {
+		return
+	}
 	cmd := roomagent.LocalTtsSynthesizeCommand{
 		TenantID:          tenantID,
 		OwnerActorID:      viewerID,
@@ -236,11 +289,9 @@ func (a *App) synthesizeLocalComputerTts(c *gin.Context) {
 		Speed:             request.Speed,
 		UseGPU:            request.UseGpu,
 		KeepLoadedSeconds: request.KeepLoadedSeconds,
+		ModelID:           modelID,
 	}
-	if request.ModelId != nil {
-		cmd.ModelID = *request.ModelId
-	}
-	if request.Voice != nil {
+	if request.Voice != nil && keepVoice {
 		cmd.Voice = *request.Voice
 	}
 	if request.ResponseFormat != nil {
