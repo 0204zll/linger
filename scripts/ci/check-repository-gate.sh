@@ -33,6 +33,12 @@ if [[ "$base" != "$head_sha" ]]; then
   pnpm exec commitlint --from "$base" --to "$head_sha" --verbose
 fi
 
+# Fail early on stale generated output when the lockfile or its generator changes.
+if ! git diff --quiet "$base" "$head_sha" -- pnpm-lock.yaml \
+  apps/node-services/release-lockfiles/ scripts/ci/generate-release-lockfiles.mjs; then
+  pnpm release-lockfiles:check
+fi
+
 # Every variable runtime code reads is documented in .env.example or the inventory.
 pnpm env:inventory:check
 

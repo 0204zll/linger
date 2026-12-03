@@ -1,5 +1,14 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { parse } from "yaml";
@@ -34,6 +43,45 @@ describe("Computer release lockfile", () => {
         "--check",
       ]),
     ).resolves.toBeDefined();
+  }, 60_000);
+
+  it("accepts a CRLF checkout and still rejects a stale Computer lock", async () => {
+    const releaseLock = "apps/node-services/release-lockfiles/computer.yaml";
+    const directory = await mkdtemp(join(tmpdir(), "linger-release-lock-"));
+    const generated = join(directory, releaseLock);
+    const generate = (...args: string[]) =>
+      execFileAsync(
+        process.execPath,
+        [resolve("scripts/ci/generate-release-lockfiles.mjs"), ...args],
+        { cwd: directory },
+      );
+    try {
+      await mkdir(dirname(generated), { recursive: true });
+      await writeFile(
+        join(directory, "pnpm-lock.yaml"),
+        [
+          "lockfileVersion: '9.0'",
+          "settings: { autoInstallPeers: true }",
+          "importers:",
+          "  apps/computer: {}",
+          "  apps/teamhub-cli: {}",
+          "",
+        ].join("\n"),
+      );
+      await generate();
+      await writeFile(
+        generated,
+        (await readFile(generated, "utf8")).replace(/\r?\n/g, "\r\n"),
+      );
+      await expect(generate("--check")).resolves.toBeDefined();
+      await appendFile(generated, "# stale\r\n");
+      await expect(generate("--check")).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("Run pnpm release-lockfiles:generate."),
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("keeps the Computer lock independent of other importers' dependencies", async () => {

@@ -28,8 +28,8 @@ Memory, and Voice services.
   `BASE` is required because the built-in Skill immutability check compares
   against it; the repository assumes no default branch.
 - `make check-repository-gate BASE=<target-ref>`: run the repository gate
-  (migration history, commitlint, env inventory, changed-file format and lint,
-  script tests, doc links).
+  (migration history, commitlint, Computer release lockfile, env inventory,
+  changed-file format and lint, script tests, doc links).
 
 ## Structure
 
