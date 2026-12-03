@@ -164,14 +164,15 @@ func (s *snapshotRows) record(read windowRead) {
 			maps.Copy(rows, base.rows)
 			copyBaseGeometry(base)
 		}
-	} else if read.Status == "diff" {
+	} else if read.Status == "diff" || read.Status == "reindexed" {
 		text = read.Diff
 		// Rows a diff does not list keep their index, unless Cua's
-		// "reindexed:" line, the only sign it gives, says the indices
-		// shifted.
-		if base, ok := s.reads[read.Since]; ok && base.window == window && !strings.Contains(read.Diff, "reindexed:") {
-			maps.Copy(rows, base.rows)
-			copyBaseGeometry(base)
+		// "reindexed:" line or since_status=reindexed says the indices shifted.
+		if read.Status == "diff" && !strings.Contains(read.Diff, "reindexed:") {
+			if base, ok := s.reads[read.Since]; ok && base.window == window {
+				maps.Copy(rows, base.rows)
+				copyBaseGeometry(base)
+			}
 		}
 	}
 	if hasReadBounds && len(read.Elements) > 0 {
@@ -189,10 +190,11 @@ func (s *snapshotRows) record(read windowRead) {
 			}
 		}
 	}
+	isDiffRead := read.Status == "diff" || read.Status == "reindexed"
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimLeft(line, " ")
-		removed := strings.HasPrefix(trimmed, "- [") && read.Status == "diff"
-		changed := (strings.HasPrefix(trimmed, "~ [") || strings.HasPrefix(trimmed, "+ [")) && read.Status == "diff"
+		removed := strings.HasPrefix(trimmed, "- [") && isDiffRead
+		changed := (strings.HasPrefix(trimmed, "~ [") || strings.HasPrefix(trimmed, "+ [")) && isDiffRead
 		index, row, ok := snapshotRow(trimmed)
 		if !ok {
 			continue
@@ -584,8 +586,8 @@ func compactDiffResult(result json.RawMessage) json.RawMessage {
 	if json.Unmarshal(result, &header) != nil || header.IsError {
 		return result
 	}
-	isDiff := header.Structured.SinceStatus == "diff"
-	if !isDiff && !strings.Contains(string(result), "since_status=diff") {
+	isDiff := header.Structured.SinceStatus == "diff" || header.Structured.SinceStatus == "reindexed"
+	if !isDiff && !strings.Contains(string(result), "since_status=diff") && !strings.Contains(string(result), "since_status=reindexed") {
 		return result
 	}
 	var reply map[string]json.RawMessage

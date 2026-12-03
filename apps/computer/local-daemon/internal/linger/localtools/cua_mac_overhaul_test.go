@@ -5254,3 +5254,225 @@ func TestWindowsPostMessageHotkeyNote(t *testing.T) {
 		t.Fatalf("expected windowsHotkeyDescription first sentence to fit compactHelpText(100), got %q", compacted)
 	}
 }
+
+func TestReindexedDiffConsumersIgnoreDeletedRows(t *testing.T) {
+	// 1. evidence.windowReads.observe must apply reindexed diff without retaining stale pre-shift rows when shift ranges are omitted or prose.
+	var reads windowReads
+	reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s1\n- [1] AXButton \"StalePreShift\"\n- [2] AXButton \"DeleteMe\""}],"structuredContent":{"pid":55,"window_id":10,"snapshot_id":"s1"}}`))
+	reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s2\nsince s1 (reindexed):\nreindexed: rows after 1 moved\n- [2] AXButton \"DeleteMe\"\n+ [2] AXButton \"Fresh\""}],"structuredContent":{"pid":55,"window_id":10,"snapshot_id":"s2","since":"s1","since_status":"reindexed"}}`))
+	gotRows := reads.rowsFor(55, 10)
+	if gotRows[2] != `AXButton "Fresh"` || gotRows[1] != "" {
+		t.Fatalf("windowReads.observe retained stale pre-shift row or corrupted reindexed rows: %+v", gotRows)
+	}
+
+	// 2. snapshotRows.record must record "+ [N]" rows and drop "- [N]" rows on since_status=reindexed.
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{
+		PID: 55, Window: 10, Snapshot: "s1",
+		Tree: "- [1] AXButton \"Keep\"\n- [2] AXButton \"DeleteMe\"",
+	})
+	snaps.record(windowRead{
+		PID: 55, Window: 10, Snapshot: "s2", Since: "s1", Status: "reindexed",
+		Diff: "- [2] AXButton \"DeleteMe\"\n+ [1] AXButton \"Keep\"\n+ [2] AXButton \"Fresh\"",
+	})
+	if row := snaps.reads["s2"].rows["2"]; row != `[2] AXButton "Fresh"` {
+		t.Fatalf("snapshotRows.record dropped or corrupted reindexed row 2: %q", row)
+	}
+
+	// 3. compactDiffResult must compact >60 removed lines when since_status=reindexed.
+	var removedLines strings.Builder
+	removedLines.WriteString("window_id=10 pid=55 snapshot_id=s3\nsince s2 (reindexed):\n")
+	for i := 1; i <= 70; i++ {
+		fmt.Fprintf(&removedLines, "- [%d] AXStaticText \"Old %d\"\n", i, i)
+	}
+	removedLines.WriteString("+ [1] AXButton \"Alive\"")
+	rawReindexed, _ := json.Marshal(map[string]any{
+		"content":           []map[string]any{{"type": "text", "text": removedLines.String()}},
+		"structuredContent": map[string]any{"since_status": "reindexed"},
+	})
+	compacted := compactDiffResult(rawReindexed)
+	if !strings.Contains(string(compacted), "..") {
+		t.Fatalf("expected compactDiffResult to compact >60 removed lines on reindexed diff, got %s", compacted)
+	}
+}
+
+func TestMacTypeTextOverlayFallbackRefusesNonTopWindowOrModal(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only inline overlay type_text test")
+	}
+	origFront := frontmostPID
+	origPanels := modalPanels
+	origSettle := inputSettle
+	origAgentChrome := agentChromePID
+	origEverydayChrome := everydayChromePID
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		modalPanels = origPanels
+		inputSettle = origSettle
+		agentChromePID = origAgentChrome
+		everydayChromePID = origEverydayChrome
+	})
+	inputSettle = 0
+	frontmostPID = func(context.Context) (int, error) { return 55285, nil }
+	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+
+	var mu sync.Mutex
+	hasBlockingModal := false
+	topWindowID := 101
+	var sendKeyCalls []string
+	modalPanels = func(_ context.Context, _ int) ([]modalPanel, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if hasBlockingModal {
+			return []modalPanel{{WindowID: 999, Layer: modalPanelLayer, Title: "Confirm", Width: 420, Height: 240}}, nil
+		}
+		return nil, nil
+	}
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			mu.Lock()
+			curTop := topWindowID
+			mu.Unlock()
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				reply = map[string]any{"structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+			case "start_session", "end_session":
+				lbl, _ := req.Params.Arguments["session"].(string)
+				reply = map[string]any{"structuredContent": map[string]any{"session": lbl, "active": true}}
+			case "list_windows":
+				var wins []map[string]any
+				if curTop == 101 {
+					wins = []map[string]any{
+						{"window_id": 101, "pid": 55285, "title": "Target", "layer": 0, "z_index": 10, "is_on_screen": true},
+						{"window_id": 202, "pid": 55285, "title": "Other", "layer": 0, "z_index": 2, "is_on_screen": true},
+					}
+				} else {
+					wins = []map[string]any{
+						{"window_id": curTop, "pid": 55285, "title": "Other", "layer": 0, "z_index": 10, "is_on_screen": true},
+						{"window_id": 101, "pid": 55285, "title": "Target", "layer": 0, "z_index": 2, "is_on_screen": true},
+					}
+				}
+				reply = map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "2 windows"}},
+					"structuredContent": map[string]any{
+						"windows": wins,
+					},
+				}
+			case "get_window_state":
+				reply = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "window_id=101 pid=55285 snapshot_id=s1\n- [42] AXTextField = \"draft.txt\" [id=ShrinkToFit Text Field]"}},
+					"structuredContent": map[string]any{"pid": 55285, "window_id": 101, "snapshot_id": "s1"},
+				}
+			case "type_text":
+				if req.Params.Arguments["element_token"] != nil {
+					reply = map[string]any{
+						"isError": true,
+						"content": []map[string]string{{"type": "text", "text": "Background input refused (element_outside_target_window): floating overlay"}},
+						"structuredContent": map[string]any{
+							"code":   "element_outside_target_window",
+							"effect": "refused",
+						},
+					}
+				} else {
+					mu.Lock()
+					sendKeyCalls = append(sendKeyCalls, fmt.Sprintf("type_text:%v", req.Params.Arguments["text"]))
+					mu.Unlock()
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "typed ok"}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": reply}); err != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	var gen atomic.Uint64
+	op := &operation{manager: mgr, label: "op-overlay"}
+	op.reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=101 pid=55285 snapshot_id=s1\n- [42] AXTextField = \"draft.txt\" [id=ShrinkToFit Text Field]"}],"structuredContent":{"pid":55285,"window_id":101,"snapshot_id":"s1"}}`))
+	c := &cuaSession{
+		op:           op,
+		client:       client,
+		label:        "s-overlay",
+		started:      true,
+		permitted:    true,
+		leased:       55285,
+		snapshots:    newSnapshotRows(&gen),
+		named:        map[int]float64{},
+		desktopCheck: func() error { return nil },
+	}
+	client.setObserve(c.snapshots.observe)
+
+	ctx := t.Context()
+	if _, err := c.call(ctx, "get_window_state", json.RawMessage(`{"pid":55285,"window_id":101}`)); err != nil {
+		t.Fatalf("initial get_window_state failed: %v", err)
+	}
+	// 1. When another window (202) is top, inline overlay type_text fallback must NOT blind-type into window 202.
+	mu.Lock()
+	topWindowID = 202
+	mu.Unlock()
+	res, err := c.call(ctx, "type_text", json.RawMessage(`{"pid":55285,"window_id":101,"element_token":"s1:42","text":"wrong.txt"}`))
+	if err != nil || !failed(res) {
+		t.Fatalf("expected non-top target window to stay failed without blind typing, res=%s err=%v", res, err)
+	}
+	mu.Lock()
+	if len(sendKeyCalls) != 0 {
+		t.Fatalf("must not call sendKeys when another window is on top, got %v", sendKeyCalls)
+	}
+	// 2. When a blocking modal panel is open, fallback must NOT blind-type.
+	topWindowID = 101
+	hasBlockingModal = true
+	mu.Unlock()
+	if _, err := c.call(ctx, "get_window_state", json.RawMessage(`{"pid":55285,"window_id":101}`)); err != nil {
+		t.Fatalf("refresh get_window_state before modal test failed: %v", err)
+	}
+	resModal, errModal := c.call(ctx, "type_text", json.RawMessage(`{"pid":55285,"window_id":101,"element_token":"s1:42","text":"modal.txt"}`))
+	if errModal != nil || !failed(resModal) {
+		t.Fatalf("expected blocking modal to refuse inline overlay type_text fallback, res=%s err=%v", resModal, errModal)
+	}
+	mu.Lock()
+	if len(sendKeyCalls) != 0 {
+		t.Fatalf("must not call sendKeys when blocking modal is open, got %v", sendKeyCalls)
+	}
+	// 3. When target window 101 is top and unblocked, fallback succeeds cleanly.
+	hasBlockingModal = false
+	mu.Unlock()
+	if _, err := c.call(ctx, "get_window_state", json.RawMessage(`{"pid":55285,"window_id":101}`)); err != nil {
+		t.Fatalf("refresh get_window_state before unblocked test failed: %v", err)
+	}
+	resOK, errOK := c.call(ctx, "type_text", json.RawMessage(`{"pid":55285,"window_id":101,"element_token":"s1:42","text":"final.txt"}`))
+	if errOK != nil || failed(resOK) {
+		t.Fatalf("expected unblocked top target window inline overlay type_text fallback to succeed, res=%s err=%v", resOK, errOK)
+	}
+	mu.Lock()
+	if len(sendKeyCalls) != 1 || sendKeyCalls[0] != "type_text:final.txt" {
+		t.Fatalf("expected exactly one sendKeys call, got %v", sendKeyCalls)
+	}
+	mu.Unlock()
+}

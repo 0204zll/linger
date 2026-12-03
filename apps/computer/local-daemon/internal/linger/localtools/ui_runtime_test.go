@@ -1653,7 +1653,11 @@ func TestUIRuntimeDispatchNormalizationHelpPatternAndMethodHints(t *testing.T) {
 	}
 
 	resObserve := f.execute(t, `return await ui.computer.observe({screenshot: true});`)
-	if !strings.Contains(string(resObserve), `"isError":true`) || !strings.Contains(string(resObserve), "computer.observe") || !strings.Contains(string(resObserve), "app.observe({screenshot: true})") || !strings.Contains(string(resObserve), "get_window_state") {
+	if runtime.GOOS == "linux" {
+		if !strings.Contains(string(resObserve), `"isError":true`) || !strings.Contains(string(resObserve), "computer.observe") || !strings.Contains(string(resObserve), "ui.computer.get_window_state({})") {
+			t.Fatalf("computer.observe missing Linux recovery hint: %s", resObserve)
+		}
+	} else if !strings.Contains(string(resObserve), `"isError":true`) || !strings.Contains(string(resObserve), "computer.observe") || !strings.Contains(string(resObserve), "app.observe({screenshot: true})") || !strings.Contains(string(resObserve), "get_window_state") {
 		t.Fatalf("computer.observe missing targeted recovery hint: %s", resObserve)
 	}
 
@@ -1689,5 +1693,53 @@ func TestUIRuntimeDispatchNormalizationHelpPatternAndMethodHints(t *testing.T) {
 	helpRes := f.execute(t, `const h = await ui.help('computer'); return h;`)
 	if strings.Contains(string(helpRes), `"isError":true`) || !strings.Contains(string(helpRes), `"namespace":"computer"`) {
 		t.Fatalf("assigned pure ui.help script was unexpectedly blocked by loop guard: %s", helpRes)
+	}
+
+	// Leading JS comments must still satisfy the pure ui.help() exemption,
+	// while \r / \u2028 / \u2029 line terminators must NOT allow statement smuggling.
+	commentedHelp := f.execute(t, "// check computer methods\n/* block comment */\nreturn await ui.help('computer');")
+	if strings.Contains(string(commentedHelp), `"isError":true`) || !strings.Contains(string(commentedHelp), `"namespace":"computer"`) {
+		t.Fatalf("commented pure ui.help script should stay exempted from loop guard: %s", commentedHelp)
+	}
+	if isPureUIHelpScript("// comment\rconsole.log(1);\nreturn await ui.help('computer');") ||
+		isPureUIHelpScript("// comment\u2028console.log(1);\nreturn await ui.help('computer');") {
+		t.Fatal("ECMAScript line terminators inside // comments must not bypass pure ui.help() check")
+	}
+
+	// ui.emit() text output (plain, padded object, and repeated calls) must strictly honor maxReturnedTextBytes.
+	fEmit := newUIRuntimeDriverFixture(t, false, "computer", []string{"list_windows"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clearEmit, errEmit := fEmit.set.RegisterToolReviewer(nil)
+	if errEmit != nil {
+		t.Fatal(errEmit)
+	}
+	defer clearEmit()
+	hugeEmit := fEmit.execute(t, `ui.emit("A".repeat(20000)); return "done";`)
+	var emitReply struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(hugeEmit, &emitReply); err != nil || len(emitReply.Content) == 0 {
+		t.Fatalf("failed to parse ui.emit reply: err=%v raw=%s", err, hugeEmit)
+	}
+	if !strings.Contains(emitReply.Content[0].Text, "truncated") || len(emitReply.Content[0].Text) > maxReturnedTextBytes+256 {
+		t.Fatalf("expected ui.emit text part to be capped near %d bytes, got len=%d", maxReturnedTextBytes, len(emitReply.Content[0].Text))
+	}
+	paddedAndLooped := fEmit.execute(t, `ui.emit({type:"text", text:"ok", pad:"B".repeat(50000)}); for (let i = 0; i < 60; i++) ui.emit("C".repeat(400)); return "done";`)
+	if len(paddedAndLooped) > maxReturnedTextBytes*2+4096 {
+		t.Fatalf("padded/looped ui.emit bypassed cap: total len=%d", len(paddedAndLooped))
+	}
+
+	// State-mutating desktop tools must be blocked after an unknown-outcome failure.
+	for _, method := range []string{"bring_to_front", "scroll", "move_cursor", "set_window_frame"} {
+		if !isBlockedOnUnknownDesktopTool("computer", method) {
+			t.Fatalf("expected computer.%s to be blocked on unknown desktop state", method)
+		}
+	}
+	if isBlockedOnUnknownDesktopTool("computer", "get_window_state") || isBlockedOnUnknownDesktopTool("browser", "bring_to_front") {
+		t.Fatal("read-only computer tools and non-computer servers must not be flagged as unknown-desktop writes")
 	}
 }

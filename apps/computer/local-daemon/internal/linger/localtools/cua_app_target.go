@@ -434,6 +434,37 @@ var isIsolatedAntiBotBrowserPID = func(ctx context.Context, op *operation, pid i
 	return slices.Contains(isolatedAntiBotBrowserPIDs(ctx, m.options.StateDirectory), pid)
 }
 
+var lookupPIDCommandArgs = func(ctx context.Context, pid int) (string, error) {
+	if runtime.GOOS != "darwin" || pid <= 0 {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-ww", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// isManagedBrowserProfilePID reports whether pid belongs to any Agent's
+// managed Playwright browser profile under <state>/computer-tools/browser-profiles.
+var isManagedBrowserProfilePID = func(ctx context.Context, op *operation, pid int) bool {
+	if op == nil || op.manager == nil || pid <= 0 {
+		return false
+	}
+	stateDir := strings.TrimSpace(op.manager.options.StateDirectory)
+	if stateDir == "" {
+		return false
+	}
+	profileRoot := filepath.Join(stateDir, "computer-tools", "browser-profiles")
+	args, err := lookupPIDCommandArgs(ctx, pid)
+	if err != nil || args == "" {
+		return false
+	}
+	return strings.Contains(args, profileRoot)
+}
+
 // resolveAppTarget identifies the macOS application (BundleID, App) targeted by
 // a computer tool call. It covers launch_app, pid, element_token, run_actions,
 // and run_script, failing closed on mixed-app batches or unresolved steps.
@@ -820,10 +851,17 @@ func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step m
 	if !ok || bundleID == "" {
 		return nil
 	}
-	if isIsolatedCapableBrowserBundle(bundleID) && isIsolatedAntiBotBrowserPID(ctx, op, pid) {
-		return &permission.Desktop{
-			BundleID: IsolatedAntiBotBrowserBundleID,
-			App:      IsolatedAntiBotBrowserAppName,
+	if isIsolatedCapableBrowserBundle(bundleID) {
+		if isManagedBrowserProfilePID(ctx, op, pid) {
+			return &permission.Desktop{
+				DenyReason: "COMPUTER_TARGET_MANAGED_BROWSER: managed Playwright browser profiles cannot be driven via desktop computer tools; use ui.page() or ui.browser instead.",
+			}
+		}
+		if isIsolatedAntiBotBrowserPID(ctx, op, pid) {
+			return &permission.Desktop{
+				BundleID: IsolatedAntiBotBrowserBundleID,
+				App:      IsolatedAntiBotBrowserAppName,
+			}
 		}
 	}
 	return &permission.Desktop{BundleID: bundleID, App: appName}
@@ -855,6 +893,10 @@ type scriptAppAllowlist struct {
 }
 
 func (op *operation) buildScriptAppAllowlist(ctx context.Context, args json.RawMessage) *scriptAppAllowlist {
+	return op.buildScriptAppAllowlistWithOptions(ctx, args, true)
+}
+
+func (op *operation) buildScriptAppAllowlistWithOptions(ctx context.Context, args json.RawMessage, allowIsolatedAntiBot bool) *scriptAppAllowlist {
 	if op == nil || runtime.GOOS != "darwin" || !op.spec.ReviewsPermissions() {
 		return nil
 	}
@@ -868,16 +910,19 @@ func (op *operation) buildScriptAppAllowlist(ctx context.Context, args json.RawM
 		if b == "" || permission.IsProtectedMacApp(b) {
 			return
 		}
-		lower := strings.ToLower(b)
-		if !seenBundle[lower] {
-			seenBundle[lower] = true
-			allow.Bundles = append(allow.Bundles, lower)
-		}
-		if name := strings.TrimSpace(displayName); name != "" && !seenName[strings.ToLower(name)] {
-			seenName[strings.ToLower(name)] = true
-			allow.Names = append(allow.Names, strings.ToLower(name))
-		}
 		if strings.EqualFold(b, IsolatedAntiBotBrowserBundleID) {
+			if !allowIsolatedAntiBot {
+				return
+			}
+			lower := strings.ToLower(b)
+			if !seenBundle[lower] {
+				seenBundle[lower] = true
+				allow.Bundles = append(allow.Bundles, lower)
+			}
+			if name := strings.TrimSpace(displayName); name != "" && !seenName[strings.ToLower(name)] {
+				seenName[strings.ToLower(name)] = true
+				allow.Names = append(allow.Names, strings.ToLower(name))
+			}
 			if op.manager != nil {
 				m := op.manager
 				m.mu.Lock()
@@ -896,12 +941,26 @@ func (op *operation) buildScriptAppAllowlist(ctx context.Context, args json.RawM
 			}
 			return
 		}
+		lower := strings.ToLower(b)
+		if !seenBundle[lower] {
+			seenBundle[lower] = true
+			allow.Bundles = append(allow.Bundles, lower)
+		}
+		if name := strings.TrimSpace(displayName); name != "" && !seenName[strings.ToLower(name)] {
+			seenName[strings.ToLower(name)] = true
+			allow.Names = append(allow.Names, strings.ToLower(name))
+		}
 		pids, names := lookupBundleInstances(ctx, b)
+		filterBrowserPIDs := isIsolatedCapableBrowserBundle(b)
 		for _, pid := range pids {
-			if pid > 0 && !seenPID[pid] {
-				seenPID[pid] = true
-				allow.PIDs = append(allow.PIDs, pid)
+			if pid <= 0 || seenPID[pid] {
+				continue
 			}
+			if filterBrowserPIDs && (isIsolatedAntiBotBrowserPID(ctx, op, pid) || isManagedBrowserProfilePID(ctx, op, pid)) {
+				continue
+			}
+			seenPID[pid] = true
+			allow.PIDs = append(allow.PIDs, pid)
 		}
 		for _, name := range names {
 			lowerName := strings.ToLower(strings.TrimSpace(name))

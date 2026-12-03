@@ -1561,7 +1561,7 @@ return {
 
 func TestWindowObserveFilteredReadAndCrossTurnResetAndAppNameOnlyMatching(t *testing.T) {
 	var calls []string
-	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
 		calls = append(calls, c.Method+":"+string(c.Arguments))
 		switch c.Method {
 		case "list_windows":
@@ -2607,6 +2607,7 @@ return {
 		for _, platform := range []string{"windows", "linux"} {
 			t.Run(platform, func(t *testing.T) {
 				var calls []string
+				opened := map[string]bool{}
 				r := nodeRuntimeForPlatform(t, platform, func(_ context.Context, c Call) (json.RawMessage, error) {
 					calls = append(calls, c.Method+":"+string(c.Arguments))
 					switch c.Method {
@@ -2616,11 +2617,27 @@ return {
 						if args["app"] != nil {
 							return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
 						}
-						return json.RawMessage(`{"structuredContent":{"windows":[
-							{"pid":700,"window_id":30,"app_name":"Visual Studio Code","title":"notes.md — repo","is_on_screen":true,"z_index":95},
-							{"pid":701,"window_id":31,"app_name":"chrome.exe","title":"Notepad - Wikipedia - Google Chrome","is_on_screen":true,"z_index":90},
-							{"pid":702,"window_id":32,"app_name":"python3","title":"Routing test","is_on_screen":true,"z_index":80}
-						]}}`), nil
+						wins := []map[string]any{
+							{"pid": 700, "window_id": 30, "app_name": "Visual Studio Code", "title": "notes.md — repo", "is_on_screen": true, "z_index": 95},
+							{"pid": 701, "window_id": 31, "app_name": "chrome.exe", "title": "Notepad - Wikipedia - Google Chrome", "is_on_screen": true, "z_index": 90},
+							{"pid": 702, "window_id": 32, "app_name": "python3", "title": "Routing test", "is_on_screen": true, "z_index": 80},
+						}
+						if opened["Notes"] {
+							wins = append(wins, map[string]any{"pid": 800, "window_id": 40, "app_name": "Notes", "title": "Notes", "is_on_screen": true})
+						}
+						if opened["Notepad"] {
+							wins = append(wins, map[string]any{"pid": 801, "window_id": 41, "app_name": "Notepad", "title": "Untitled - Notepad", "is_on_screen": true})
+						}
+						raw, _ := json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+						return raw, nil
+					case "open_application":
+						var args map[string]any
+						_ = json.Unmarshal(c.Arguments, &args)
+						if appName, _ := args["application"].(string); appName == "Notes" || appName == "Notepad" {
+							opened[appName] = true
+							return json.RawMessage(`{"content":[{"type":"text","text":"opened"}]}`), nil
+						}
+						return nil, errors.New("unexpected open_application: " + string(c.Arguments))
 					case "launch_app":
 						var args map[string]any
 						_ = json.Unmarshal(c.Arguments, &args)
@@ -4115,5 +4132,90 @@ return { paintPid: paint.pid, notesPid: notes.pid, notepadPid: notepad.pid, calc
 	resMac := execute(t, rMac, `const paint = await ui.app("\u753b\u56fe"); return { paintPid: paint.pid };`)
 	if !strings.Contains(string(resMac.Value), `"paintPid":5555`) || len(launched) != 1 {
 		t.Fatalf("darwin must not use trailing title-suffix matching, got %s launched=%v", resMac.Value, launched)
+	}
+}
+
+func TestLinuxNativeWindowViewAndUndeliveredDiffExpansion(t *testing.T) {
+	// 1. Linux native Window "..." format parses rows and routes click/setValue/paste/open_application cleanly.
+	var calls []string
+	opened := false
+	rLinux := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			if !opened {
+				return json.RawMessage(`{"content":[{"type":"text","text":"0 windows"}],"structuredContent":{"windows":[]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"1 window"}],"structuredContent":{"windows":[{"pid":88,"window_id":77,"app_name":"gedit","title":"Notes - gedit","is_on_screen":true}]}}`), nil
+		case "launch_app":
+			return nil, errors.New("launch_app should not be called for non-URL Linux ui.app()")
+		case "open_application":
+			opened = true
+			return json.RawMessage(`{"content":[{"type":"text","text":"{\"pid\":88,\"window_id\":77}"}]}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Notes - gedit\" (gedit)\n[1]* text \"Editor\"\n[2]* push button \"Save\""}]}`), nil
+		case "click_element", "set_value", "type_text":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Notes - gedit\" (gedit)\n[1] text \"Editor\" = \"ok\"\n[2]* push button \"Save\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux method %s", c.Method)
+		}
+	}, Limits{})
+	out := execute(t, rLinux, `
+const app = await ui.app("gedit");
+let v = await app.observe();
+const sawSave = v.text.includes('push button "Save"');
+v = await v.setValue(1, "hello");
+v = await v.type(1, "typed");
+v = await v.click("push button", "Save");
+v = await v.paste("extra");
+return { sawSave, pid: app.pid, text: v.text };
+`)
+	if !strings.Contains(string(out.Value), `"sawSave":true`) || !strings.Contains(string(out.Value), `"pid":88`) {
+		t.Fatalf("expected Linux native ui.app/ui.window view to preserve AT-SPI rows, got %s", out.Value)
+	}
+	joined := strings.Join(calls, "\n")
+	if strings.Contains(joined, "launch_app:") {
+		t.Fatalf("Linux ui.app() without urls should call open_application directly without launch_app:\n%s", joined)
+	}
+	for _, want := range []string{
+		`open_application:{"application":"gedit"}`,
+		`set_value:{"element":1,"value":"hello"}`,
+		`click_element:{"element":1}`,
+		`type_text:{"pid":88,"window_id":77,"text":"typed"}`,
+		`click_element:{"element":2}`,
+		`type_text:{"pid":88,"window_id":77,"text":"extra"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected Linux call %s in:\n%s", want, joined)
+		}
+	}
+
+	// 2. Undelivered baseline + small diff expands v.text to full merged tree so controls are not hidden;
+	//    delivered baseline + small diff preserves compact diff wire text and keeps since=latest active.
+	rDiff := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			if strings.Contains(string(c.Arguments), `"since":"latest"`) {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s3\nsince s1:\n~ [1] AXButton \"Apply\" [focused]"}],"structuredContent":{"snapshot_id":"s3","since":"s1","since_status":"diff"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s1\n- [1] AXButton \"Apply\"\n- [2] AXButton \"Save\""}],"structuredContent":{"snapshot_id":"s1"}}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s2\nsince s1:\n~ [1] AXButton \"Apply\" [focused]"}],"structuredContent":{"snapshot_id":"s2","since":"s1","since_status":"diff"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	diffOut := execute(t, rDiff, `let v = await ui.window(55, 10).observe(); v = await v.click(1); return { text: v.text };`)
+	if !strings.Contains(string(diffOut.Value), `AXButton \"Save\"`) {
+		t.Fatalf("expected undelivered-baseline diff to expand merged tree containing Save button, got %s", diffOut.Value)
+	}
+	// Now deliver s1 directly to the model, then observe again so since:"latest" returns a compact diff.
+	deliveredFull := execute(t, rDiff, `return await ui.window(55, 10).observe();`)
+	if !strings.Contains(string(deliveredFull.Value), `AXButton \"Save\"`) {
+		t.Fatalf("expected initial delivered observe to include Save button, got %s", deliveredFull.Value)
+	}
+	deliveredDiff := execute(t, rDiff, `return await ui.window(55, 10).observe();`)
+	if !strings.Contains(string(deliveredDiff.Value), `since s1:`) || strings.Contains(string(deliveredDiff.Value), `AXButton \"Save\"`) {
+		t.Fatalf("expected delivered-baseline diff to stay compact without expanding unchanged Save button, got %s", deliveredDiff.Value)
 	}
 }

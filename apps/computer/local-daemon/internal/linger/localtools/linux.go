@@ -714,7 +714,7 @@ func activeWindowPID(lease *localLinuxLease, window []byte) (int, error) {
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 0 {
-		return 0, nil
+		return 0, nil //nolint:nilerr // unparseable window PID means no owner process could be resolved
 	}
 	return pid, nil
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
@@ -582,5 +583,115 @@ func TestTrackActiveWindowSeparatesIsolatedAndEverydayChrome(t *testing.T) {
 	remaining := m.ActiveComputerUseApps()
 	if len(remaining) != 1 || remaining[0].BundleID != "com.google.Chrome" || remaining[0].PID != 100 {
 		t.Fatalf("remaining apps = %+v, want everyday Chrome only", remaining)
+	}
+}
+
+func TestScriptAllowlistExcludesAntiBotAndManagedBrowserProfiles(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only script allowlist test")
+	}
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	origInstances := lookupBundleInstances
+	origWinIDs := lookupPIDWindowIDs
+	origAgentPID := agentChromePID
+	origCmdArgs := lookupPIDCommandArgs
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		lookupBundleInstances = origInstances
+		lookupPIDWindowIDs = origWinIDs
+		agentChromePID = origAgentPID
+		lookupPIDCommandArgs = origCmdArgs
+	})
+
+	stateDir := t.TempDir()
+	isolatedDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
+	managedProfileDir := filepath.Join(stateDir, "computer-tools", "browser-profiles", "agent-b-hash")
+
+	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-iso", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 1000, 2000, 3000:
+			return "com.google.Chrome", "Google Chrome", true
+		case 500:
+			return "com.apple.TextEdit", "TextEdit", true
+		default:
+			return "", "", false
+		}
+	}
+	lookupBundleInstances = func(_ context.Context, bundle string) ([]int, []string) {
+		if strings.EqualFold(bundle, "com.google.Chrome") {
+			return []int{1000, 2000, 3000}, []string{"Google Chrome"}
+		}
+		if strings.EqualFold(bundle, "com.apple.TextEdit") {
+			return []int{500}, []string{"TextEdit"}
+		}
+		return nil, nil
+	}
+	lookupPIDWindowIDs = func(_ context.Context, pids []int) []int {
+		var wins []int
+		for _, p := range pids {
+			wins = append(wins, p*10)
+		}
+		return wins
+	}
+	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
+		if dir == isolatedDir {
+			return 2000, "--user-data-dir=" + isolatedDir, nil
+		}
+		return 0, "", nil
+	}
+	lookupPIDCommandArgs = func(_ context.Context, pid int) (string, error) {
+		if pid == 3000 {
+			return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=" + managedProfileDir, nil
+		}
+		return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
+	}
+
+	m := &Manager{options: Options{StateDirectory: stateDir}}
+	fix := newUIRuntimeDriverFixture(t, true, "computer", []string{"list_windows"}, nil)
+	clearRev, revErr := fix.set.RegisterToolReviewer(&permission.Reviewer{
+		ApprovedComputerApps: map[string]bool{
+			"com.google.chrome":            true,
+			"com.apple.textedit":           true,
+			IsolatedAntiBotBrowserBundleID: true,
+		},
+	})
+	if revErr != nil {
+		t.Fatal(revErr)
+	}
+	defer clearRev()
+	op := &operation{
+		manager: m,
+		spec:    provider.OperationSpec{PermissionReview: true, OperationKind: "run.start"},
+		set:     fix.set,
+	}
+
+	// Direct targeting of another Agent's managed browser-profiles Chrome must be refused.
+	if got := op.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"pid":3000}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_TARGET_MANAGED_BROWSER") {
+		t.Fatalf("expected managed browser-profiles pid refusal, got %+v", got)
+	}
+
+	// Non-anti-bot run_script (allowIsolatedAntiBot=false) must include everyday Chrome (1000) and TextEdit (500),
+	// and MUST exclude both anti-bot browser (2000) and managed Playwright profile (3000).
+	allow := op.buildScriptAppAllowlistWithOptions(context.Background(), json.RawMessage(`{"args":{"pid":1000},"script":"return 1"}`), false)
+	if allow == nil {
+		t.Fatal("expected non-nil allowlist")
+	}
+	if !slices.Contains(allow.PIDs, 1000) || !slices.Contains(allow.PIDs, 500) {
+		t.Fatalf("expected everyday Chrome and TextEdit PIDs, got %+v", allow.PIDs)
+	}
+	if slices.Contains(allow.PIDs, 2000) || slices.Contains(allow.PIDs, 3000) {
+		t.Fatalf("must exclude anti-bot (2000) and managed profile (3000) PIDs from non-anti-bot allowlist, got %+v", allow.PIDs)
+	}
+	if slices.Contains(allow.Windows, 20000) || slices.Contains(allow.Windows, 30000) {
+		t.Fatalf("must exclude anti-bot and managed profile window IDs, got %+v", allow.Windows)
+	}
+
+	// When ownScript is true (allowIsolatedAntiBot=true), anti-bot (2000) is included while managed profile (3000) stays excluded.
+	allowAntiBot := op.buildScriptAppAllowlistWithOptions(context.Background(), json.RawMessage(`{"args":{"pid":2000},"script":"return 1"}`), true)
+	if !slices.Contains(allowAntiBot.PIDs, 2000) || slices.Contains(allowAntiBot.PIDs, 3000) {
+		t.Fatalf("anti-bot allowlist mismatch: %+v", allowAntiBot.PIDs)
 	}
 }

@@ -1753,6 +1753,8 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
     "await ui.help('computer'); return;",
     "const h = await ui.help('computer'); return h;",
     "let info = await ui.help();",
+    "// check computer methods\nreturn await ui.help('computer');",
+    "/* block comment */\nawait ui.help('guide');",
   ]) {
     const helpUiCall = {
       toolCallId: `ui_help_ok_${acceptedHelp}`,
@@ -1772,6 +1774,9 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
     "const h = ui.help('computer');",
     "const h = await ui.help('computer'); return other;",
     "const h = await ui.help('computer'); console.log(h);",
+    "// smuggle via CR\rawait ui.computer.click({x:1,y:2});\nreturn await ui.help('computer');",
+    "// smuggle via LS\u2028await ui.computer.click({x:1,y:2});\nreturn await ui.help('computer');",
+    "// smuggle via PS\u2029await ui.computer.click({x:1,y:2});\nreturn await ui.help('computer');",
   ]) {
     expect(
       tracker.beforeToolCall({

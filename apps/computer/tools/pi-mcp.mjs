@@ -396,10 +396,17 @@ const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
 const PURE_UI_HELP_PATTERN =
   /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
 
+const LEADING_JS_COMMENTS_PATTERN =
+  /^(?:\s*(?:\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/))+/u;
+
+function stripLeadingJsComments(code) {
+  return code.replace(LEADING_JS_COMMENTS_PATTERN, "").trim();
+}
+
 function isPureUiHelpCall(input) {
   return (
     typeof input?.code === "string" &&
-    PURE_UI_HELP_PATTERN.test(input.code.trim())
+    PURE_UI_HELP_PATTERN.test(stripLeadingJsComments(input.code))
   );
 }
 

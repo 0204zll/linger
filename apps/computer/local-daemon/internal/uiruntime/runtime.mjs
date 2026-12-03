@@ -501,7 +501,8 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (!lines.length) return '';
       return (headerLine ? headerLine + '\\n\\n' : '') + lines.join('\\n');
     };
-    const prevDelivered = Boolean(isNoChange && baselineMatches && prev && prev.deliveredToModel === true);
+    const baselineDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
+    const prevDelivered = Boolean(isNoChange && baselineDelivered);
     let rows;
     const unchangedFrom = new Set();
     let expandedText = '';
@@ -553,13 +554,18 @@ const bridgeBytecode = compiler.compile(`(() => {
         nextFullText = text;
       } else if (isDiff && !reindexed && baselineMatches && isFullTreeRead && rows.size > 0) {
         nextFullText = buildExpandedTree(nextHeaderLine, '', rows);
+        if (!baselineDelivered) {
+          expandedText = nextFullText;
+        }
       }
     }
     if (!isFullTreeRead || rows.size === 0 || reindexed) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
-      const baselineDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
       const isFullRead = !(isDiff || isNoChange);
+      // Keep expandedUndelivered scoped to isNoChange so a diff over an
+      // undelivered baseline still performs one clean full read on the next
+      // turn rather than chaining auto-diffs (see TestWindowCacheDeliveryOffscreenEvictionAndInputArgs).
       const expandedUndelivered = Boolean(isNoChange && !baselineDelivered && expandedText);
       const deliveredCandidateText = expandedUndelivered ? expandedText : text;
       const fitsModelTextCap = utf8ByteLength(deliveredCandidateText) <= maxReturnedText;
@@ -909,11 +915,28 @@ const bridgeBytecode = compiler.compile(`(() => {
         const entry = windowRowCaches.get(cacheKey);
         if (entry) entry.deliveredToModel = false;
       };
+      const parseLinuxNativeView = (linuxText) => {
+        const rows = new Map();
+        for (const line of linuxText.split('\\n')) {
+          const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
+          if (!match) continue;
+          const rawVal = match[4] || '';
+          const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
+          rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId: '', rawLine: line });
+        }
+        return { snapshotId: 'linux', rows, baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false, linuxNative: true };
+      };
       const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false) => {
         const parts = Array.isArray(result.content) ? result.content : [];
-        const stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
+        let stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
         if (!state) {
+          if (platform === 'linux') {
+            const linuxIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith('Window "'));
+            if (linuxIndex >= 0) {
+              return view(result, revision, parseLinuxNativeView(parts[linuxIndex].text));
+            }
+          }
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
           if (isActionResult || result?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, result, '');
@@ -1084,7 +1107,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       };
       const view = (result, revision, parsed) => {
         const parts = Array.isArray(result.content) ? result.content : [];
-        const stateIndex = parts.findIndex(part => part.type === 'text' && part.text.startsWith(prefix));
+        const stateIndex = parts.findIndex(part => part.type === 'text' && typeof part.text === 'string' && (part.text.startsWith(prefix) || (parsed.linuxNative && part.text.startsWith('Window "'))));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
         let wireText = state?.text ?? 'Window tree unavailable; inspect the result or observe again.';
         let notesSuffix = '';
@@ -1240,7 +1263,17 @@ const bridgeBytecode = compiler.compile(`(() => {
           raiseToFront: bringToFront,
           invokeMenu,
           invoke_menu: invokeMenu,
-          click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts)),
+          click: (roleOrIdx, nameOrOpts, maybeOpts) => {
+            if (parsed.linuxNative && !parseCoordTarget(roleOrIdx)) {
+              return send('click_element', () => {
+                const args = buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts);
+                const tok = String(args.element_token || '');
+                const idx = Number(tok.slice(tok.indexOf(':') + 1));
+                return {element: idx};
+              });
+            }
+            return send('click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts));
+          },
           doubleClick,
           double_click: doubleClick,
           rightClick,
@@ -1250,6 +1283,17 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
               return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
             }
+            const typeIntoTarget = async (token, rawText) => {
+              if (parsed.linuxNative) {
+                if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+                const idx = Number(token.slice(token.indexOf(':') + 1));
+                invalidateDeliveredCache();
+                await c.click_element({element: idx});
+                const typedResult = await c.type_text({pid, window_id, text: String(rawText)});
+                return hydrateView(typedResult, revisions.computer, null, true, true);
+              }
+              return send('type_text', () => ({pid, window_id, element_token: token, text: String(rawText)}));
+            };
             if (
               maybeValue === undefined &&
               roleOrIdx &&
@@ -1257,12 +1301,14 @@ const bridgeBytecode = compiler.compile(`(() => {
               !Array.isArray(roleOrIdx) &&
               typeof roleOrIdx.element_token === 'string'
             ) {
-              return send('type_text', () => {
-                assertBoundWindowTarget(roleOrIdx);
-                const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
-                if (rawText === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.element_token, undefined, parsed.unchangedFrom), text: String(rawText)};
-              });
+              assertBoundWindowTarget(roleOrIdx);
+              const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
+              if (rawText === undefined) return Promise.reject(new Error('type requires text'));
+              try {
+                return typeIntoTarget(resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.element_token, undefined, parsed.unchangedFrom), rawText);
+              } catch (err) {
+                return Promise.reject(err);
+              }
             }
             if (
               maybeValue === undefined &&
@@ -1286,36 +1332,58 @@ const bridgeBytecode = compiler.compile(`(() => {
                 });
               }
             }
-            return send('type_text', () => {
+            try {
+              let token;
+              let rawText;
               if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), text: String(nameOrValue)};
-              }
-              if (maybeValue === undefined && roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) && typeof roleOrIdx.role === 'string') {
+                token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom);
+                rawText = nameOrValue;
+              } else if (maybeValue === undefined && roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) && typeof roleOrIdx.role === 'string') {
                 assertBoundWindowTarget(roleOrIdx);
-                const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
+                rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
                 if (rawText === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name, parsed.unchangedFrom), text: String(rawText)};
-              }
-              if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
+                token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name, parsed.unchangedFrom);
+              } else if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), text: String(nameOrValue)};
+                token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom);
+                rawText = nameOrValue;
+              } else {
+                if (maybeValue === undefined) throw new Error('type requires text');
+                token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom);
+                rawText = maybeValue;
               }
-              if (maybeValue === undefined) throw new Error('type requires text');
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), text: String(maybeValue)};
-            });
+              return typeIntoTarget(token, rawText);
+            } catch (err) {
+              return Promise.reject(err);
+            }
           },
           setValue: (roleOrIdx, nameOrValue, maybeValue) => send('set_value', () => {
+            let token;
+            let val;
             if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), value: nameOrValue};
+              token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom);
+              val = nameOrValue;
+            } else if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
+              token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom);
+              val = nameOrValue;
+            } else {
+              token = resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom);
+              val = maybeValue;
             }
-            if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), value: nameOrValue};
+            if (parsed.linuxNative) {
+              const idx = Number(token.slice(token.indexOf(':') + 1));
+              return {element: idx, value: String(val ?? '')};
             }
-            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), value: maybeValue};
+            return {pid, window_id, element_token: token, value: val};
           }),
           paste: async text => {
             const payload = String(text);
+            if (parsed.linuxNative) {
+              invalidateDeliveredCache();
+              const typedResult = await c.type_text({pid, window_id, text: payload});
+              return hydrateView(typedResult, revisions.computer, null, true, true);
+            }
             let previous = null;
             let canPreserveClipboard = false;
             try {
@@ -1646,11 +1714,35 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
         }
         if (!pid) {
-          const launchArgs = isBundleId ? {bundle_id: target} : {name: target};
-          if (hasUrls) launchArgs.urls = options.urls;
-          const launched = await c.launch_app(launchArgs);
+          let launched;
+          if (platform === 'linux' && !hasUrls && !isBundleId) {
+            const opened = await c.open_application({application: target});
+            let openMeta = opened?.structuredContent && typeof opened.structuredContent === 'object' ? opened.structuredContent : null;
+            if (!openMeta || !(Number.isSafeInteger(openMeta.pid) && openMeta.pid > 0)) {
+              const firstText = Array.isArray(opened?.content) ? opened.content.find(p => p && p.type === 'text' && typeof p.text === 'string')?.text : '';
+              if (firstText && firstText.trim().startsWith('{')) {
+                try { openMeta = parse(firstText); } catch {}
+              }
+            }
+            if (openMeta && Number.isSafeInteger(openMeta.pid) && openMeta.pid > 0) {
+              pid = openMeta.pid;
+              currentWindowId = Number(openMeta.window_id) || 0;
+            }
+            if (!pid) {
+              const listed = await c.list_windows({});
+              const found = matchAppWindow(listed?.structuredContent?.windows);
+              if (found && Number.isSafeInteger(found.pid) && found.pid > 0) {
+                pid = found.pid;
+                currentWindowId = Number(found.window_id) || 0;
+              }
+            }
+          } else {
+            const launchArgs = isBundleId ? {bundle_id: target} : {name: target};
+            if (hasUrls) launchArgs.urls = options.urls;
+            launched = await c.launch_app(launchArgs);
+          }
           const sc = launched?.structuredContent;
-          if (sc && Number.isSafeInteger(sc.pid) && sc.pid > 0) {
+          if (!pid && sc && Number.isSafeInteger(sc.pid) && sc.pid > 0) {
             pid = sc.pid;
             const win = sortBestWindow(sc.windows);
             currentWindowId = Number(win?.window_id) || 0;

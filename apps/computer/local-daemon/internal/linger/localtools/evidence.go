@@ -611,6 +611,26 @@ func (w *windowReads) observe(result json.RawMessage) {
 			delete(w.windows, key)
 			return
 		}
+	case "reindexed":
+		// Only retain previous rows when explicit shift ranges were reported;
+		// if shift parsing fails (for example on prose reindexed lines), fall
+		// through to recording only explicitly added/changed diff rows so stale
+		// pre-shift indices never corrupt permission evidence.
+		rawText := text.String()
+		if previous != nil && previous.snapshot == reply.Structured.Since && len(reindexed.FindAllStringSubmatch(rawText, -1)) > 0 {
+			rows = applyDiff(previous.rows, rawText)
+		}
+		if rows == nil {
+			rows = map[int]string{}
+			for _, match := range diffRow.FindAllStringSubmatch(rawText, -1) {
+				if match[1] == "-" {
+					continue
+				}
+				if index, err := strconv.Atoi(match[2]); err == nil {
+					rows[index] = match[3]
+				}
+			}
+		}
 	default:
 		rows = map[int]string{}
 		for _, match := range treeRow.FindAllStringSubmatch(text.String(), -1) {

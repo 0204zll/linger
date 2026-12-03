@@ -591,13 +591,31 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	// the Computer's own browser, if any. Only a script that goes to that
 	// browser is paced; any script takes its lease.
 	scriptTarget, _ := arguments["args"].(map[string]any)
-	if name == "run_script" && agentChrome && (scriptTarget == nil || scriptTarget["pid"] == nil) {
+	var resolvedScriptTarget *permission.Desktop
+	if name == "run_script" && c.op != nil {
+		resolvedScriptTarget = c.op.resolveAppTarget(ctx, "run_script", args)
+	}
+	resolvedAntiBot := resolvedScriptTarget != nil && resolvedScriptTarget.DenyReason == "" && strings.EqualFold(resolvedScriptTarget.BundleID, IsolatedAntiBotBrowserBundleID)
+	resolvedOtherApp := resolvedScriptTarget != nil && resolvedScriptTarget.BundleID != "" && !strings.EqualFold(resolvedScriptTarget.BundleID, IsolatedAntiBotBrowserBundleID)
+	hasExplicitScriptTarget := resolvedOtherApp || (scriptTarget != nil &&
+		(scriptTarget["pid"] != nil || scriptTarget["window_id"] != nil || scriptTarget["windowId"] != nil ||
+			scriptTarget["bundle_id"] != nil || scriptTarget["bundleId"] != nil || scriptTarget["app"] != nil))
+	if name == "run_script" && agentChrome && !hasExplicitScriptTarget {
 		scriptTarget = c.agentChromeTarget()
 	}
 	ownScript := false
-	if name == "run_script" && agentChrome && scriptTarget != nil {
-		if ownScript, err = c.isAgentChrome(ctx, scriptTarget["pid"], scriptTarget["window_id"]); err != nil {
-			return nil, err
+	if name == "run_script" {
+		if agentChrome && scriptTarget != nil {
+			scriptWid := scriptTarget["window_id"]
+			if scriptWid == nil {
+				scriptWid = scriptTarget["windowId"]
+			}
+			if ownScript, err = c.isAgentChrome(ctx, scriptTarget["pid"], scriptWid); err != nil {
+				return nil, err
+			}
+		}
+		if !ownScript && resolvedAntiBot {
+			ownScript = true
 		}
 	}
 	paced := agentChrome && (inputTools[name] || ownScript)
@@ -632,7 +650,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		if err := scriptArguments(ctx, arguments, c.reviewScope(), scriptInputs, chrome, c.op.buildScriptAppAllowlist(ctx, args)); err != nil {
+		if err := scriptArguments(ctx, arguments, c.reviewScope(), scriptInputs, chrome, c.op.buildScriptAppAllowlistWithOptions(ctx, args, ownScript)); err != nil {
 			return nil, err
 		}
 	}
@@ -702,7 +720,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if err != nil {
 		return nil, err
 	}
-	if !appKeys && arguments["window_id"] != nil {
+	if !appKeys && !agentChrome && arguments["window_id"] != nil {
 		namedWindow = true
 	}
 	label, err := c.startInputSessions(ctx, name, arguments, appKeys)
@@ -1534,82 +1552,65 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 			}
 		}
 	}
-	if err == nil && runtime.GOOS == "darwin" && name == "type_text" && arguments["delivery_mode"] != "foreground" && !agentChrome && holdsFocus(ctx) && isMenuBarOutsideWindowError(result) && c.isOverlayEditableToken(arguments["element_token"]) {
+	if err == nil && runtime.GOOS == "darwin" && (name == "type_text" || name == "set_value") && (name == "set_value" || arguments["delivery_mode"] != "foreground") && !agentChrome && holdsFocus(ctx) && isMenuBarOutsideWindowError(result) && c.isOverlayEditableToken(arguments["element_token"]) {
 		// Floating inline editors such as Finder's ShrinkToFit Text Field sit
-		// outside the target AXWindow hierarchy. Bring the app forward and
-		// deliver the text to the app's focused field via sendKeys.
-		if pid, ok := asFloat64(arguments["pid"]); ok && pid > 0 {
-			if sessErr := c.startSession(ctx, "desktop"); sessErr != nil {
-				return nil, false, focusMs, sessErr
-			}
-			focusArgs := map[string]any{"pid": arguments["pid"]}
-			focusStarted := time.Now()
-			focusErr := c.focusApp(ctx, name, focusArgs)
-			focusMs += time.Since(focusStarted).Milliseconds()
-			if focusErr != nil {
-				return nil, false, focusMs, focusErr
-			}
-			activatedForeground = true
-			keyArgs := map[string]any{"pid": arguments["pid"], "text": arguments["text"]}
-			if delay, ok := arguments["delay_ms"]; ok {
-				keyArgs["delay_ms"] = delay
-			}
-			result, err = c.sendKeys(ctx, "type_text", keyArgs, int(pid))
-		}
-	}
-	if err == nil && runtime.GOOS == "darwin" && name == "set_value" && !agentChrome && holdsFocus(ctx) && isMenuBarOutsideWindowError(result) && c.isOverlayEditableToken(arguments["element_token"]) {
-		// Floating inline editors such as Finder's ShrinkToFit Text Field sit
-		// outside the target AXWindow hierarchy, so background set_value is
-		// refused before dispatch. Enforce everyday Chrome key refusal, user
-		// focus lease, and target-window focus before activating at process
-		// level (without raising a window) and replacing the focused text.
+		// outside the target AXWindow hierarchy, so background writes fail
+		// before dispatch. Enforce everyday Chrome key refusal, user focus
+		// lease, zero blocking modal panels, and target-window topness before
+		// activating at process level (without raising another window).
 		if keyErr := c.userChromeKeys(ctx, arguments); keyErr != nil {
 			return nil, false, focusMs, keyErr
 		}
-		if value, isString := arguments["value"].(string); isString {
-			if pid, ok := asFloat64(arguments["pid"]); ok && pid > 0 {
-				if targetWid, hasTargetWid := asFloat64(arguments["window_id"]); hasTargetWid && targetWid > 0 {
-					front, frontErr := c.checkFront(ctx, int(pid))
-					if frontErr != nil {
-						return nil, false, focusMs, frontErr
+		if pid, ok := asFloat64(arguments["pid"]); ok && pid > 0 {
+			if targetWid, hasTargetWid := asFloat64(arguments["window_id"]); hasTargetWid && targetWid > 0 {
+				front, frontErr := c.checkFront(ctx, int(pid))
+				if frontErr != nil {
+					return nil, false, focusMs, frontErr
+				}
+				panels, panelErr := modalPanels(ctx, int(pid))
+				_, blockingModals := modalPanelInfoFrom(panels, targetWid)
+				if panelErr == nil && len(blockingModals) == 0 {
+					windows, top, winErr := c.focusedWindow(ctx, arguments["pid"])
+					targetIdx := slices.IndexFunc(windows, func(item listedWindow) bool {
+						return item.WindowID == targetWid && item.IsOnScreen && item.Layer == 0
+					})
+					targetIsTop := winErr == nil && top != nil && targetIdx >= 0 && top.WindowID == targetWid
+					if !targetIsTop && winErr == nil && top != nil && targetIdx >= 0 {
+						targetIsTop, _ = c.nonBlockingAboveTarget(ctx, pid, windows, targetIdx, top, false)
 					}
-					panels, panelErr := modalPanels(ctx, int(pid))
-					_, blockingModals := modalPanelInfoFrom(panels, targetWid)
-					if panelErr == nil && len(blockingModals) == 0 {
-						windows, top, winErr := c.focusedWindow(ctx, arguments["pid"])
-						targetIdx := slices.IndexFunc(windows, func(item listedWindow) bool {
-							return item.WindowID == targetWid && item.IsOnScreen && item.Layer == 0
-						})
-						targetIsTop := winErr == nil && top != nil && targetIdx >= 0 && top.WindowID == targetWid
-						if !targetIsTop && winErr == nil && top != nil && targetIdx >= 0 {
-							targetIsTop, _ = c.nonBlockingAboveTarget(ctx, pid, windows, targetIdx, top, false)
-						}
-						if targetIsTop {
-							ready := front == int(pid)
-							if !ready {
-								focusStarted := time.Now()
-								btfRes, btfErr := c.client.request(ctx, "tools/call", map[string]any{
-									"name":      "bring_to_front",
-									"arguments": map[string]any{"pid": arguments["pid"], "session": c.label},
-								})
-								focusMs += time.Since(focusStarted).Milliseconds()
-								if btfErr != nil {
-									return nil, false, focusMs, btfErr
-								}
-								if !failed(btfRes) {
-									if frontAfter, afterErr := frontmostPID(ctx); afterErr == nil && frontAfter == int(pid) {
-										ready = true
-									}
+					if targetIsTop {
+						ready := front == int(pid)
+						if !ready {
+							focusStarted := time.Now()
+							btfRes, btfErr := c.client.request(ctx, "tools/call", map[string]any{
+								"name":      "bring_to_front",
+								"arguments": map[string]any{"pid": arguments["pid"], "session": c.label},
+							})
+							focusMs += time.Since(focusStarted).Milliseconds()
+							if btfErr != nil {
+								return nil, false, focusMs, btfErr
+							}
+							if !failed(btfRes) {
+								if frontAfter, afterErr := frontmostPID(ctx); afterErr == nil && frontAfter == int(pid) {
+									ready = true
 								}
 							}
-							if ready {
-								c.mu.Lock()
-								c.leased = int(pid)
-								c.mu.Unlock()
-								activatedForeground = true
-								if sessErr := c.startSession(ctx, "desktop"); sessErr != nil {
-									return nil, activatedForeground, focusMs, sessErr
+						}
+						if ready {
+							c.mu.Lock()
+							c.leased = int(pid)
+							c.mu.Unlock()
+							activatedForeground = true
+							if sessErr := c.startSession(ctx, "desktop"); sessErr != nil {
+								return nil, activatedForeground, focusMs, sessErr
+							}
+							if name == "type_text" {
+								keyArgs := map[string]any{"pid": arguments["pid"], "text": arguments["text"]}
+								if delay, ok := arguments["delay_ms"]; ok {
+									keyArgs["delay_ms"] = delay
 								}
+								result, err = c.sendKeys(ctx, "type_text", keyArgs, int(pid))
+							} else if value, isString := arguments["value"].(string); isString {
 								selRes, selErr := c.sendKeys(ctx, "hotkey", map[string]any{"pid": arguments["pid"], "keys": []any{"cmd", "a"}}, int(pid))
 								if selErr != nil || failed(selRes) {
 									return selRes, activatedForeground, focusMs, selErr
@@ -1621,6 +1622,8 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 								}
 								if err != nil && errors.Is(err, errNotSent) {
 									err = fmt.Errorf("COMPUTER_INPUT_PARTIAL: selected text in inline overlay before stopping: %v", err) //nolint:errorlint // a partial input must not inherit the cause's classification
+								} else if err == nil && failed(result) {
+									result = withNote(result, "COMPUTER_INPUT_PARTIAL: Cmd+A already selected text in the inline overlay before the replacement step returned an error.")
 								}
 							}
 						}
@@ -3105,7 +3108,8 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			if sawPostMessageHotkey {
 				result = withNote(result, windowsPostMessageHotkeyNote)
 			}
-			return result, nil //nolint:nilerr // the input was sent; a failed window lookup only skips the readback
+			// The input was sent; a failed window lookup only skips the readback.
+			return result, nil
 		}
 		target["window_id"] = top.WindowID
 	}
@@ -3541,7 +3545,7 @@ func (c *cuaSession) verifySetValueReadback(check setValueCheck, pid, window any
 	if strings.TrimSpace(joined) == "" {
 		return ""
 	}
-	isDiff := wasUnchanged || strings.Contains(joined, "since_status=diff") || strings.Contains(joined, "since_status=no_change")
+	isDiff := wasUnchanged || strings.Contains(joined, "since_status=diff") || strings.Contains(joined, "since_status=no_change") || strings.Contains(joined, "since_status=reindexed")
 	var rows map[int]string
 	if !isDiff {
 		matches := treeRow.FindAllStringSubmatch(joined, -1)
