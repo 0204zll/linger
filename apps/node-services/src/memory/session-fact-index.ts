@@ -311,8 +311,12 @@ export class SessionFactIndex {
         });
       if (outdated.has(source.id)) await this.#rebind(source, chunks);
       const owner = `${source.tenant_id}\n${source.owner_id}`;
+      // A source can repeat a window word for word; its facts are stored
+      // once, under the (source, window_sha256) key.
+      const queued = new Set<string>();
       windows.forEach((window, index) => {
-        if (done.has(window.sha256)) return;
+        if (done.has(window.sha256) || queued.has(window.sha256)) return;
+        queued.add(window.sha256);
         const list = pending.get(owner) ?? [];
         list.push({
           source,

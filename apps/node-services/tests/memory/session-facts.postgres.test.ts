@@ -468,6 +468,42 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     ]);
   });
 
+  it("stores a window that repeats within one source once", async () => {
+    // One pasted message whose paragraphs repeat word for word: each ~2,800
+    // character paragraph is its own extraction window with the same text.
+    const paragraph =
+      "The export job retried the same batch and printed the same warning again. "
+        .repeat(38)
+        .trim();
+    await publishRaw(
+      `## 2026-05-24T01:00:00.000Z · Ann\n\nI cleaned my white Adidas last month. Here is the log.\n\n${Array.from({ length: 4 }, () => paragraph).join("\n\n")}`,
+    );
+    const repeating = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            window.text.includes("white Adidas") ? [shoes] : [dog],
+          ]),
+        ),
+    });
+    const first = await repeating.syncAgent(identity.agent_id);
+    expect(first.failed).toBe(0);
+    const windows = await sql<{ window_sha256: string }[]>`
+      SELECT window_sha256 FROM memory_index.session_fact_windows`;
+    expect(windows.length).toBeLessThan(first.windows);
+    expect(new Set(windows.map((row) => row.window_sha256)).size).toBe(
+      windows.length,
+    );
+    // Every stored window carries the one fact its extraction returned.
+    const stored = await sql<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM memory_index.session_facts`;
+    expect(stored[0]!.n).toBe(windows.length);
+    expect(first.extracted).toBe(windows.length);
+    expect((await repeating.syncAgent(identity.agent_id)).extracted).toBe(0);
+  });
+
   it("extracts only changed windows and re-binds kept facts to a new Raw version", async () => {
     await publishRaw(longDay);
     expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
