@@ -57,7 +57,7 @@ func TestLiveKitDictationCommitUsesReliableServerData(t *testing.T) {
 	if metadata["voice_purpose"] != PurposeChatDictation || metadata["voice_session_created_at"] != "1970-01-01T00:01:40Z" {
 		t.Fatalf("dictation dispatch metadata=%v", metadata)
 	}
-	withSpeech := voiceRuntimeDispatchMetadata(time.Unix(100, 0), PurposeChatDictation, json.RawMessage(`{"provider":"local","model_id":"sensevoice-small"}`))
+	withSpeech := voiceRuntimeDispatchMetadata(time.Unix(100, 0), PurposeChatDictation, json.RawMessage(`{"provider":"local","model_id":"sensevoice-small","tts":{"engine":"local","computer_id":"comp_1","model_id":"moss-tts-nano-100m"}}`))
 	var speechMeta struct {
 		Speech SpeechDispatchConfig `json:"speech"`
 	}
@@ -67,9 +67,12 @@ func TestLiveKitDictationCommitUsesReliableServerData(t *testing.T) {
 	if speechMeta.Speech.Provider != "local" || speechMeta.Speech.ModelID != "sensevoice-small" {
 		t.Fatalf("dictation speech dispatch metadata=%+v", speechMeta.Speech)
 	}
+	if speechMeta.Speech.Tts == nil || speechMeta.Speech.Tts.Engine != "local" || speechMeta.Speech.Tts.ComputerID != "comp_1" || speechMeta.Speech.Tts.ModelID != "moss-tts-nano-100m" {
+		t.Fatalf("dictation tts dispatch metadata=%+v", speechMeta.Speech.Tts)
+	}
 }
 
-func TestLiveKitPublisherGrantIsShortLivedAndPublishOnly(t *testing.T) {
+func TestLiveKitPublisherGrantIsShortLivedAndScopedByPurpose(t *testing.T) {
 	provider, err := NewLiveKitProvider(LiveKitConfig{
 		APIURL: "http://127.0.0.1:7880", PublicURL: "ws://127.0.0.1:7880",
 		APIKey: "test-key", APISecret: "test-secret-at-least-thirty-two-bytes",
@@ -79,6 +82,28 @@ func TestLiveKitPublisherGrantIsShortLivedAndPublishOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	// Recording (hardware_control) remains strictly publish-only.
+	recordingGrant, err := provider.IssuePublisherGrant(context.Background(), providerSession{
+		RoomName: "voice-room", ParticipantIdentity: "voice-publisher", Purpose: PurposeHardwareControl,
+	}, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordingVerifier, err := auth.ParseAPIToken(recordingGrant.Credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recordingClaims, err := recordingVerifier.Verify("test-secret-at-least-thirty-two-bytes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recordingClaims.Video == nil || !recordingClaims.Video.GetCanPublish() ||
+		recordingClaims.Video.GetCanSubscribe() || recordingClaims.Video.GetCanPublishData() {
+		t.Fatalf("hardware_control grant must be publish-only: %+v", recordingClaims)
+	}
+
+	// Interactive dictation subscribes to the runtime TTS reply track and
+	// exchanges control packets over the room's data channel.
 	grant, err := provider.IssuePublisherGrant(WithPublisherPhoneID(context.Background(), "phone_1"), providerSession{
 		RoomName: "voice-room", ParticipantIdentity: "voice-publisher", Purpose: PurposeChatDictation,
 	}, 7)
@@ -99,8 +124,8 @@ func TestLiveKitPublisherGrantIsShortLivedAndPublishOnly(t *testing.T) {
 	}
 	if claims.Identity != "voice-publisher" || claims.Video == nil || !claims.Video.RoomJoin ||
 		claims.Video.Room != "voice-room" || !claims.Video.GetCanPublish() ||
-		claims.Video.GetCanSubscribe() || claims.Video.GetCanPublishData() {
-		t.Fatalf("publisher grant is over- or under-privileged: %+v", claims)
+		!claims.Video.GetCanSubscribe() || !claims.Video.GetCanPublishData() {
+		t.Fatalf("dictation publisher grant is over- or under-privileged: %+v", claims)
 	}
 	if claims.Attributes["linger.voice_generation"] != "7" {
 		t.Fatal("publisher generation is not bound to the signed grant")

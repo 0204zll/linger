@@ -923,7 +923,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
     );
     expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Delete dictation model?",
+      "Delete speech-to-text model?",
     );
 
     rerenderComputer(laptopId);
@@ -1425,7 +1425,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).queryByText("sherpa-onnx")).toBeNull();
     expect(within(row).getByText("CPU only")).toBeInTheDocument();
     expect(within(row).getByText("INT8")).toBeInTheDocument();
-    expect(within(row).getByText("Speech")).toBeInTheDocument();
+    expect(within(row).getByText("Speech-to-text")).toBeInTheDocument();
     expect(
       within(row).getByRole("link", { name: /Apache-2\.0/u }),
     ).toHaveAttribute(

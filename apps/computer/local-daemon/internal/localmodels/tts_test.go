@@ -469,3 +469,207 @@ func TestTtsLibraryLoadCoalescingSupersedeUnloadAndConcurrentSynthesize(t *testi
 		t.Fatalf("expected Synthesize after unload to call tts start, calls:\n%s", calls)
 	}
 }
+
+func TestTtsLibraryPopulatesAndCachesCatalogVoicesWhenStatusOmitsVoices(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("tts-status.json", map[string]any{
+		"schema":       ttsStatusSchema,
+		"observed_at":  "2026-12-02T13:00:00Z",
+		"tool_version": "0.1.0.dev103",
+		"models": []any{
+			map[string]any{
+				"id":                  "moss-tts-nano-100m",
+				"name":                "MOSS-TTS-Nano 100M",
+				"engine":              "onnxruntime",
+				"languages":           []string{"zh", "en"},
+				"language_count":      2,
+				"license":             "Apache-2.0",
+				"license_url":         "https://example.invalid/moss",
+				"opt_in_only":         true,
+				"disk_size_bytes":     716558907,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  1610612736,
+				"gpu_supported":       false,
+				"supports_streaming":  true,
+				"sample_rate":         48000,
+				"default_voice":       "Junhao",
+				"voice_count":         2,
+				"state":               "idle",
+				"active":              false,
+			},
+		},
+	})
+	fake.write("tts-voices-moss-tts-nano-100m.json", map[string]any{
+		"schema": ttsVoicesSchema,
+		"ok":     true,
+		"model":  "moss-tts-nano-100m",
+		"voices": []any{
+			map[string]any{"id": "Junhao", "name": "Junhao", "language": "zh", "gender": "male"},
+			map[string]any{"id": "Ava", "name": "Ava", "language": "en", "gender": "female"},
+		},
+	})
+
+	lib := NewTts(TtsOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+	})
+	defer lib.Close()
+
+	first := lib.Refresh(context.Background())
+	if !first.Available || len(first.Models) != 1 {
+		t.Fatalf("unexpected first snapshot: %+v", first)
+	}
+	if first.Models[0].Streaming == nil || !*first.Models[0].Streaming {
+		t.Fatalf("expected supports_streaming to map onto Streaming, got %+v", first.Models[0].Streaming)
+	}
+	if len(first.Models[0].Voices) != 2 || first.Models[0].Voices[0].ID != "Junhao" || first.Models[0].Voices[1].ID != "Ava" {
+		t.Fatalf("expected catalog voices populated from tts voices, got %+v", first.Models[0].Voices)
+	}
+
+	// Second Refresh reuses cached voices without calling `tts voices` again.
+	second := lib.Refresh(context.Background())
+	if len(second.Models) != 1 || len(second.Models[0].Voices) != 2 {
+		t.Fatalf("expected cached voices on second refresh, got %+v", second.Models)
+	}
+	callsBytes, err := os.ReadFile(filepath.Join(fake.state, "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	voiceCalls := strings.Count(string(callsBytes), "tts voices")
+	if voiceCalls != 1 {
+		t.Fatalf("expected exactly 1 tts voices call across 2 refreshes, got %d in:\n%s", voiceCalls, string(callsBytes))
+	}
+}
+
+func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "tts.key")
+	if err := os.WriteFile(keyFile, []byte("stream-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	holdBlock := make(chan struct{})
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/audio/speech":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["stream"] != true || body["response_format"] != "pcm" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "audio/pcm")
+			w.Header().Set("X-Audio-Sample-Rate", "48000")
+			w.Header().Set("X-TTS-Model", "moss-tts-nano-100m")
+			w.Header().Set("X-TTS-Voice", "Zhiming")
+			w.Header().Set("X-TTS-Requested-Device", "cpu")
+			w.Header().Set("X-TTS-Effective-Device", "cpu")
+			w.WriteHeader(http.StatusOK)
+			flusher, _ := w.(http.Flusher)
+
+			// Write odd-byte slices (3 + 5 = 8 bytes = 4 PCM16 samples) to verify
+			// sample-boundary carry alignment across HTTP reads.
+			_, _ = w.Write([]byte{1, 2, 3})
+			if flusher != nil {
+				flusher.Flush()
+			}
+			if body["input"] == "cancel-me" {
+				select {
+				case <-r.Context().Done():
+				case <-holdBlock:
+				}
+				return
+			}
+			_, _ = w.Write([]byte{4, 5, 6, 7, 8})
+			if flusher != nil {
+				flusher.Flush()
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer func() {
+		close(holdBlock)
+		sidecar.Close()
+	}()
+
+	fake := newFakeTool(t)
+	lib := NewTts(TtsOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		HTTPClient:   sidecar.Client(),
+	})
+	defer lib.Close()
+	lib.mu.Lock()
+	lib.sidecarBaseURL = sidecar.URL
+	lib.sidecarKeyFile = keyFile
+	lib.mu.Unlock()
+
+	var received []byte
+	var chunkSizes []int
+	var firstMeta TtsStreamMeta
+	res, err := lib.SynthesizeStream(context.Background(), TtsSynthesizeRequest{
+		Input:   "Stream alignment test",
+		ModelID: "moss-tts-nano-100m",
+		Voice:   "Zhiming",
+	}, func(meta TtsStreamMeta, pcm []byte) error {
+		if len(chunkSizes) == 0 {
+			firstMeta = meta
+		}
+		if len(pcm)%2 != 0 {
+			t.Fatalf("emitted unaligned PCM chunk len=%d", len(pcm))
+		}
+		chunkSizes = append(chunkSizes, len(pcm))
+		received = append(received, pcm...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("SynthesizeStream failed: %v", err)
+	}
+	if firstMeta.SampleRate != 48000 || firstMeta.Model != "moss-tts-nano-100m" || firstMeta.Voice != "Zhiming" {
+		t.Fatalf("unexpected stream metadata: %+v", firstMeta)
+	}
+	if string(received) != string([]byte{1, 2, 3, 4, 5, 6, 7, 8}) {
+		t.Fatalf("expected reassembled PCM bytes [1..8], got %v (chunks=%v)", received, chunkSizes)
+	}
+	if res.TotalBytes != 8 || res.SampleRate != 48000 || res.ChunkCount != uint64(len(chunkSizes)) {
+		t.Fatalf("unexpected stream result: %+v", res)
+	}
+
+	// Verify mid-stream cancel unblocks resp.Body.Read promptly.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	gotFirst := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, streamErr := lib.SynthesizeStream(cancelCtx, TtsSynthesizeRequest{
+			Input:   "cancel-me",
+			ModelID: "moss-tts-nano-100m",
+			Voice:   "Zhiming",
+		}, func(_ TtsStreamMeta, _ []byte) error {
+			select {
+			case <-gotFirst:
+			default:
+				close(gotFirst)
+			}
+			return nil
+		})
+		done <- streamErr
+	}()
+	select {
+	case <-gotFirst:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first streamed PCM chunk")
+	}
+	cancel()
+	select {
+	case streamErr := <-done:
+		if !errors.Is(streamErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled after cancel, got %v", streamErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SynthesizeStream did not stop promptly on context cancel")
+	}
+}

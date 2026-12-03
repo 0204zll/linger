@@ -607,7 +607,9 @@ describe("RunnerGateway", () => {
       );
       const cancels = () =>
         peer.sent.flatMap((command) =>
-          command.type === "cancel" ? [command] : [],
+          command.type === "cancel" && command.target === "operation"
+            ? [command]
+            : [],
         );
       await vi.waitFor(() =>
         expect(cancels().map((command) => command.reason)).toEqual([
@@ -681,7 +683,10 @@ describe("RunnerGateway", () => {
       expect(await settlesWithin(chat, 15)).toBe(false);
       expect(
         peer.sent
-          .filter((command) => command.type === "cancel")
+          .filter(
+            (command) =>
+              command.type === "cancel" && command.target === "operation",
+          )
           .map((command) => command.reason),
       ).toEqual(["user_stop"]);
       await connection.receive(

@@ -197,3 +197,56 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		}
 	})
 }
+
+func TestEvaluateLocalTtsDispatch(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	fresh := pgtype.Timestamptz{Time: now.Add(-10 * time.Second), Valid: true}
+	stale := pgtype.Timestamptz{Time: now.Add(-10 * time.Minute), Valid: true}
+	readyTts := []byte(`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"idle"}]}`)
+
+	settings := defaultVoiceSettings()
+	model := "moss-tts-nano-100m"
+	voice := "default"
+	settings.TtsModelID = &model
+	settings.TtsVoice = &voice
+	settings.TtsSpeed = 1.1
+
+	computers := []store.ListOwnedLocalSpeechComputersRow{
+		{ComputerID: "comp_offline", Status: "online", LastSeenAt: stale},
+		{ComputerID: "comp_ready", Status: "online", LastSeenAt: fresh},
+	}
+	cfg := evaluateLocalTtsDispatch(
+		settings,
+		computers,
+		map[string][]byte{"comp_ready": readyTts},
+		"ten_1",
+		"act_1",
+		now,
+	)
+	if cfg == nil || cfg.Engine != TtsEngineLocal || cfg.ComputerID != "comp_ready" ||
+		cfg.ModelID != "moss-tts-nano-100m" || cfg.Voice != "default" ||
+		cfg.Speed == nil || *cfg.Speed != 1.1 || cfg.TenantID != "ten_1" || cfg.OwnerActorID != "act_1" {
+		t.Fatalf("unexpected local TTS dispatch config: %+v", cfg)
+	}
+
+	settings.TtsEngine = TtsEngineSystem
+	if got := evaluateLocalTtsDispatch(settings, computers, map[string][]byte{"comp_ready": readyTts}, "ten_1", "act_1", now); got != nil {
+		t.Fatalf("expected nil dispatch config for system engine, got %+v", got)
+	}
+	settings.TtsEngine = TtsEngineLocal
+
+	// A Computer with nothing to speak with gets no dispatch, so the worker
+	// neither publishes a reply track nor warms a model that cannot load.
+	for name, snapshots := range map[string]map[string][]byte{
+		"no snapshot":       {},
+		"tts unavailable":   {"comp_ready": []byte(`{"available":false,"models":[{"id":"moss-tts-nano-100m","state":"idle"}]}`)},
+		"model not on disk": {"comp_ready": []byte(`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"absent"}]}`)},
+		"selected model removed": {"comp_ready": []byte(
+			`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"absent"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`,
+		)},
+	} {
+		if got := evaluateLocalTtsDispatch(settings, computers, snapshots, "ten_1", "act_1", now); got != nil {
+			t.Fatalf("%s: expected nil dispatch config, got %+v", name, got)
+		}
+	}
+}

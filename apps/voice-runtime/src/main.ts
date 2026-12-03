@@ -128,8 +128,16 @@ export async function runWorkerMain(options: WorkerMainOptions = {}) {
       // orchestrator probes reach the health endpoint.
       host: production ? "0.0.0.0" : "127.0.0.1",
       port: healthPort,
-      // Only Live publishes audio/data. ASR and recorder remain subscription-only.
-      permissions: new WorkerPermissions(live, true, live, true, [], false),
+      // Live and dictation workers publish reply audio and status data; only
+      // the Capture recorder remains subscription-only.
+      permissions: new WorkerPermissions(
+        !recorder,
+        true,
+        !recorder,
+        true,
+        [],
+        false,
+      ),
       production,
       // Room jobs are session-long, so rolling restarts must stop them instead
       // of waiting for natural completion. Keep enough time for ASR callback

@@ -1,4 +1,10 @@
-import type { LocalAudioTrack, Room } from "livekit-client";
+import type {
+  LocalAudioTrack,
+  RemoteParticipant,
+  RemoteTrack,
+  RemoteTrackPublication,
+  Room,
+} from "livekit-client";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import {
@@ -17,6 +23,7 @@ import type {
   VoiceModeConnection,
   VoiceModeEvent,
   VoiceModeMicrophone,
+  VoiceModeReplySpeech,
 } from "./voice-mode-controller";
 import {
   describeVoiceAsrFailure,
@@ -43,6 +50,10 @@ import {
 import { translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "./voice-session.messages";
 
+export const voiceDictationTtsTopic = "linger.voice.dictation.tts";
+export const voiceDictationReplyTrack = "linger-dictation-reply";
+const publisherPrefix = "publisher-";
+
 export async function openVoiceMode(input: {
   client: TeamHubClient;
   /** The accepted transcript and turns arrive through the shared event feed. */
@@ -57,6 +68,10 @@ export async function openVoiceMode(input: {
   level: (level: number) => void;
   onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: VoiceModeMicrophone | undefined) => void;
+  /** Notified once the dictation connection is ready for reply playback controls. */
+  onConnection?: (connection: VoiceModeConnection | undefined) => void;
+  /** Initial speaker mute state for non-Live reply audio playback. */
+  soundOff?: boolean;
   signal: AbortSignal;
 }): Promise<VoiceModeConnection> {
   const requests = new VoiceRequestScope();
@@ -68,9 +83,51 @@ export async function openVoiceMode(input: {
   let room: Room | undefined;
   let track: LocalAudioTrack | undefined;
   let meter: (() => void) | undefined;
+  let replyTrack: RemoteTrack | undefined;
+  let replyAudio: HTMLAudioElement | undefined;
+  let soundOff = input.soundOff ?? false;
+  let replyVolume = 1;
   let closed = false;
   let stopping = false;
   let closing: Promise<void> | undefined;
+  const encoder = new TextEncoder();
+  const fromRuntime = (participant: RemoteParticipant | undefined) =>
+    participant !== undefined &&
+    !participant.identity.startsWith(publisherPrefix);
+  const attachReplyTrack = (remote: RemoteTrack) => {
+    if (closed || stopping || signal.aborted) return;
+    if (!replyAudio) {
+      replyAudio = document.createElement("audio");
+      replyAudio.autoplay = true;
+      replyAudio.hidden = true;
+      document.body.append(replyAudio);
+    }
+    replyAudio.muted = soundOff;
+    replyAudio.volume = replyVolume;
+    remote.attach(replyAudio);
+    void room?.startAudio?.().catch(() => undefined);
+    void replyAudio.play?.().catch(() => undefined);
+    replyTrack = remote;
+  };
+  const detachReplyAudio = () => {
+    replyTrack = undefined;
+    if (replyAudio) {
+      replyAudio.srcObject = null;
+      replyAudio.remove();
+      replyAudio = undefined;
+    }
+  };
+  const publishTtsControl = (payload: Record<string, unknown>) => {
+    if (closed || stopping || signal.aborted || !room?.localParticipant) return;
+    const publishData = room.localParticipant.publishData;
+    if (typeof publishData !== "function") return;
+    void publishData
+      .call(room.localParticipant, encoder.encode(JSON.stringify(payload)), {
+        reliable: true,
+        topic: voiceDictationTtsTopic,
+      })
+      .catch(() => undefined);
+  };
   let feed: VoiceEventFeed | undefined;
   let turnAcknowledgement: ReturnType<typeof acknowledgement> | undefined;
   let hasDraft = false;
@@ -93,9 +150,11 @@ export async function openVoiceMode(input: {
     meter?.();
     meter = undefined;
     track?.stop();
+    detachReplyAudio();
     input.level(0);
     input.onSilenceChange?.(false);
     input.microphone?.(undefined);
+    input.onConnection?.(undefined);
   };
   const detachInput = async () => {
     cutAudio();
@@ -148,6 +207,38 @@ export async function openVoiceMode(input: {
       signal,
       observe(created, RoomEvent, credential) {
         room = created;
+        const subscribeReply = (
+          publication: RemoteTrackPublication,
+          participant: RemoteParticipant,
+        ) => {
+          if (
+            publication.trackName === voiceDictationReplyTrack &&
+            fromRuntime(participant)
+          )
+            publication.setSubscribed(true);
+        };
+        if (RoomEvent.TrackPublished) {
+          created.on(RoomEvent.TrackPublished, subscribeReply);
+        }
+        if (RoomEvent.TrackSubscribed) {
+          created.on(
+            RoomEvent.TrackSubscribed,
+            (remote, publication, participant) => {
+              if (
+                publication.trackName === voiceDictationReplyTrack &&
+                fromRuntime(participant)
+              ) {
+                runtimeIdentity = participant.identity;
+                attachReplyTrack(remote);
+              }
+            },
+          );
+        }
+        if (RoomEvent.TrackUnsubscribed) {
+          created.on(RoomEvent.TrackUnsubscribed, (remote) => {
+            if (remote === replyTrack) detachReplyAudio();
+          });
+        }
         created.on(RoomEvent.Disconnected, () => {
           if (!closed && !stopping)
             input.fail(
@@ -213,6 +304,17 @@ export async function openVoiceMode(input: {
     const { credential, publication } = media;
     track = media.track;
     expectedTrackSid = publication.trackSid;
+    for (const participant of media.room.remoteParticipants?.values?.() ?? []) {
+      for (const remotePub of participant.trackPublications?.values?.() ?? []) {
+        if (
+          remotePub.trackName === voiceDictationReplyTrack &&
+          fromRuntime(participant)
+        ) {
+          remotePub.setSubscribed(true);
+          if (remotePub.track) attachReplyTrack(remotePub.track);
+        }
+      }
+    }
     input.adoptDevice?.(track.mediaStreamTrack.getSettings().deviceId);
     meter = observeAudioLevel(track.mediaStreamTrack, input.level, {
       onSilenceChange: input.onSilenceChange,
@@ -379,11 +481,41 @@ export async function openVoiceMode(input: {
         accepted.dispose();
       }
     };
-    return {
+    const connection: VoiceModeConnection = {
       commit,
       setMuted: microphone.setMuted,
+      setSoundOff(next: boolean) {
+        soundOff = next;
+        if (replyAudio) replyAudio.muted = next;
+        if (next) {
+          publishTtsControl({ type: "tts_cancel", reason: "sound_off" });
+        }
+      },
+      speakReply(request: VoiceModeReplySpeech) {
+        if (request.volume !== undefined && Number.isFinite(request.volume)) {
+          replyVolume = Math.max(0, Math.min(1, request.volume));
+          if (replyAudio) replyAudio.volume = replyVolume;
+        }
+        if (soundOff) return;
+        const packet: Record<string, unknown> = {
+          type: "tts_speak",
+          message_id: request.messageId,
+          text: request.text,
+        };
+        if (request.modelId) packet.model_id = request.modelId;
+        if (request.voice) packet.voice = request.voice;
+        if (request.speed !== undefined) packet.speed = request.speed;
+        publishTtsControl(packet);
+      },
+      cancelReplySpeech(reason?: string) {
+        publishTtsControl({
+          type: "tts_cancel",
+          ...(reason ? { reason } : {}),
+        });
+      },
       close() {
         if (closing) return closing;
+        publishTtsControl({ type: "tts_cancel", reason: "session_close" });
         stopping = true;
         closing = (async () => {
           let failure: unknown;
@@ -455,6 +587,8 @@ export async function openVoiceMode(input: {
         return closing;
       },
     };
+    input.onConnection?.(connection);
+    return connection;
   } catch (error) {
     closed = true;
     stopping = true;

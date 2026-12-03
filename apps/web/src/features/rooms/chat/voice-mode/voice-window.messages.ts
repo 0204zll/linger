@@ -22,7 +22,6 @@ export const voiceWindowMessages = defineMessages("voiceWindow", {
   statusWakingUp: "Waking up",
   statusListening: "Listening",
   statusNoMicAudio: "No mic audio",
-  statusLoadingSpeech: "Loading speech model",
   statusMicOff: "Mic off",
   statusSending: "Sending…",
   statusPaused: "Paused",

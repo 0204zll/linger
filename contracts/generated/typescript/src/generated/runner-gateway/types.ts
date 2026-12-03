@@ -19,6 +19,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalAsrTranscribeExecute
   | CapabilityLocalTtsActionExecute
   | CapabilityLocalTtsSynthesizeExecute
+  | CapabilityLocalTtsStreamExecute
   | CapabilityModelSource
   | OperationPrepare
   | ProviderPrepare
@@ -28,6 +29,7 @@ export type AgentToDaemonEnvelope =
   | OperationInput
   | OperationCancel
   | ModelInvokeCancel
+  | LocalTtsStreamCancel
   | OperationAck
   | ComputerToolCall;
 export type ProtocolVersion = "2";
@@ -229,6 +231,20 @@ export type CapabilityLocalTtsSynthesizeExecute = LocalSkillCommandIdentity & {
   keep_loaded_seconds?: number;
   instructions?: string;
 };
+/**
+ * Relay one streaming PCM synthesis request to the Computer's localmodels tts sidecar.
+ */
+export type CapabilityLocalTtsStreamExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_tts_stream";
+  input: string;
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed?: number;
+  use_gpu?: boolean;
+  keep_loaded_seconds?: number;
+  instructions?: string;
+};
 export type CapabilityModelSource = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "model_source";
@@ -347,6 +363,9 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalTtsActionRefused
   | CapabilityLocalTtsSynthesizeSucceeded
   | CapabilityLocalTtsSynthesizeFailed
+  | CapabilityLocalTtsStreamChunk
+  | CapabilityLocalTtsStreamSucceeded
+  | CapabilityLocalTtsStreamFailed
   | CapabilityModelSourceSucceeded
   | CapabilityModelSourceFailed
   | OperationPrepared
@@ -861,6 +880,48 @@ export type CapabilityLocalTtsSynthesizeSucceeded =
 export type CapabilityLocalTtsSynthesizeFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "local_tts_synthesize";
+  outcome: "failed";
+  error_code: string;
+  error_message?: string;
+  retryable?: boolean;
+};
+/**
+ * One streamed mono 16-bit little-endian PCM audio chunk emitted during local_tts_stream execution.
+ */
+export type CapabilityLocalTtsStreamChunk = LocalSkillCommandIdentity & {
+  type: "local_tts.stream_chunk";
+  seq: number;
+  sample_rate: number;
+  pcm_base64: string;
+  model?: string;
+  voice?: string;
+  requested_device?: LocalSpeechRequestedDevice;
+  effective_device?: LocalSpeechEffectiveDevice;
+  fallback_reason?: LocalTtsFallbackReason;
+};
+/**
+ * Terminal success frame after all PCM chunks of a local_tts_stream command have been emitted.
+ */
+export type CapabilityLocalTtsStreamSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_stream";
+  outcome: "succeeded";
+  sample_rate: number;
+  total_bytes: number;
+  chunk_count: number;
+  duration_seconds: number;
+  model: string;
+  voice: string;
+  requested_device: LocalSpeechRequestedDevice;
+  effective_device?: LocalSpeechEffectiveDevice;
+  fallback_reason?: LocalTtsFallbackReason;
+};
+/**
+ * Terminal failure frame for a local_tts_stream command on the Computer.
+ */
+export type CapabilityLocalTtsStreamFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_stream";
   outcome: "failed";
   error_code: string;
   error_message?: string;
@@ -1518,6 +1579,18 @@ export interface ModelInvokeCancel {
   runner_id: Id;
   connection_epoch: PositiveInteger;
   reason: "scheduler_yield";
+}
+/**
+ * Stops one local_tts_stream execution on the Daemon immediately so local synthesis releases CPU/GPU resources. Canceling an already-ended stream does nothing.
+ */
+export interface LocalTtsStreamCancel {
+  type: "cancel";
+  target: "local_tts_stream";
+  command_id: Id;
+  stream_command_id: Id;
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
 }
 export interface ComputerToolCall {
   type: "execute";

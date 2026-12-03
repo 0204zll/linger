@@ -714,6 +714,13 @@ describe("LocalASRProvider", () => {
     expect(provider.engineLoading()).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.modelId).toBe("sensevoice-small");
+    // The speech sidecar skips loading for audio under int16 RMS 150.
+    const warmUpWav = calls[0]!.wav;
+    let energy = 0;
+    const warmUpSamples = (warmUpWav.length - 44) / 2;
+    for (let offset = 44; offset < warmUpWav.length; offset += 2)
+      energy += warmUpWav.readInt16LE(offset) ** 2;
+    expect(Math.sqrt(energy / warmUpSamples)).toBeGreaterThan(450);
     await provider.open(new AbortController().signal).then((s) => s.close());
     expect(calls).toHaveLength(1);
 
@@ -1134,5 +1141,126 @@ describe("LocalASRProvider", () => {
     await draining;
     expect(events.filter((e) => e.kind === "final").length).toBe(2);
     await stream.close();
+  });
+
+  it("soft-cuts long dictation segments at a brief breath pause and caps unbroken dictation at 10 s", async () => {
+    const finalDurationsMs: number[] = [];
+    const partialDurationsMs: number[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      preRollMs: 0,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        const durMs = Math.round(((input.wav.length - 44) / 2 / 16_000) * 1000);
+        if (input.partial) {
+          partialDurationsMs.push(durMs);
+          return { text: `partial ${partialDurationsMs.length}` };
+        }
+        finalDurationsMs.push(durMs);
+        return { text: `clause ${finalDurationsMs.length}` };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // 5.6 s continuous speech + 220 ms breath pause (< 400 ms segmentCloseMs) + 2 s more speech.
+    // The breath pause soft-cuts clause 1 without ending the turn, so clause 2 partials reset small.
+    await sendChunked(stream, makePcm(5_600, 8_000));
+    await sendChunked(stream, makePcm(220, 0));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(finalDurationsMs).toHaveLength(1);
+    expect(events.some((e) => e.kind === "utterance_end")).toBe(false);
+
+    const partialsBeforeClause2 = partialDurationsMs.length;
+    await sendChunked(stream, makePcm(2_000, 8_000));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(partialDurationsMs.length).toBeGreaterThan(partialsBeforeClause2);
+    // Clause 2's first partial must be short (< 2 s), not re-decoding the prior 5.8 s.
+    expect(partialDurationsMs[partialsBeforeClause2]!).toBeLessThan(2_000);
+
+    // Finish turn with silence.
+    await sendChunked(stream, makePcm(1_000, 0));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events.filter((e) => e.kind === "utterance_end")).toHaveLength(1);
+
+    // Now test 11 s of completely unbroken speech: default dictation max segment (10 s) must split it.
+    const finalsBeforeLong = finalDurationsMs.length;
+    await sendChunked(stream, makePcm(11_000, 8_000));
+    await sendChunked(stream, makePcm(1_000, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(finalDurationsMs.length - finalsBeforeLong).toBeGreaterThanOrEqual(
+      2,
+    );
+    for (const dur of finalDurationsMs.slice(finalsBeforeLong)) {
+      expect(dur).toBeLessThanOrEqual(10_100);
+    }
+  });
+
+  it("paces subsequent partials after a slow partial finishes while speech keeps arriving", async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseSlowPartial!: () => void;
+      let partialCount = 0;
+      const provider = new LocalASRProvider({
+        mode: "chat_dictation",
+        preRollMs: 0,
+        createVad: async () => new ScriptedVad(),
+        transcribe: async (input) => {
+          if (input.partial) {
+            partialCount += 1;
+            if (partialCount === 1) {
+              await new Promise<void>((resolve) => {
+                releaseSlowPartial = resolve;
+              });
+            }
+            return { text: `p${partialCount}` };
+          }
+          return { text: "final" };
+        },
+      });
+
+      const stream = await provider.open(new AbortController().signal);
+      const reading = (async () => {
+        for await (const _event of stream.events()) {
+          // drain
+        }
+      })();
+
+      // Trigger first partial around 450 ms (512-sample / 32 ms windows).
+      await sendChunked(stream, makePcm(550, 8_000));
+      expect(partialCount).toBe(1);
+
+      // Simulate 800 ms of speech arriving while partial #1 is still busy on CPU.
+      vi.advanceTimersByTime(800);
+      await sendChunked(stream, makePcm(800, 8_000));
+      expect(partialCount).toBe(1);
+
+      // Partial #1 completes after 800 ms: next 100 ms chunk should NOT immediately re-lock the worker.
+      releaseSlowPartial();
+      await Promise.resolve();
+      await Promise.resolve();
+      await sendChunked(stream, makePcm(100, 8_000));
+      expect(partialCount).toBe(1);
+
+      // Once the post-partial cooldown (~360 ms) elapses with fresh speech, partial #2 fires.
+      await sendChunked(stream, makePcm(350, 8_000));
+      expect(partialCount).toBe(2);
+
+      await stream.finish();
+      await reading;
+      await stream.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -45,6 +45,9 @@ export const voiceMicrophoneConstraints = {
   channelCount: 1,
   echoCancellation: true,
   noiseSuppression: true,
+  // Keep one clean WebRTC APM/AEC pipeline instead of stacking OS voice
+  // isolation (livekit-client's default) on top of browser echo cancellation.
+  voiceIsolation: false,
 } as const;
 
 /**

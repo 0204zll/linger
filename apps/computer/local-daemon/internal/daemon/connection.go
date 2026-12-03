@@ -40,6 +40,7 @@ func (d *Daemon) runConnection(ctx context.Context, deviceIdentity transport.Ide
 	defer d.cancelProviderPrepares(providerPrepareAll, "connection_lost")
 	defer d.cancelSessionCompacts(sessionCompactAll, "connection_lost")
 	defer d.cancelModelInvokes("connection_lost")
+	defer d.cancelAllTtsStreams()
 	defer cancelConnection()
 	dispatch := newCommandDispatcher(connectionCtx, stream, d.contextDispatchLimit)
 	d.dispatcher.Store(dispatch)
@@ -331,6 +332,18 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("local_tts.synthesize_outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalTtsStream:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local TTS stream command uses a stale connection epoch")
+		}
+		d.startLocalTtsStreamCommand(connectionCtx, stream, command)
+	case protocol.CommandLocalTtsStreamCancel:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local TTS stream cancel uses a stale connection epoch")
+		}
+		if err := d.handleLocalTtsStreamCancel(command); err != nil {
+			return err
+		}
 	case protocol.CommandCapabilityModelSource:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Model source command uses a stale connection epoch")

@@ -3,11 +3,14 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
+import { readTtsEnabled } from "@/features/rooms/voice-control/voice-control-storage";
 import {
   VoiceModeController,
   VoiceModeReopen,
+  type VoiceModeConnection,
   type VoiceModeState,
 } from "./voice-mode-controller";
+import { watchDictationRoomReplies } from "./voice-dictation-reply-watcher";
 import type { VoiceModePresentation } from "./voice-mode-presentation";
 import {
   keepUnsentVoiceText,
@@ -59,6 +62,8 @@ export function runVoiceModeSession({
   exitByVoice,
   hardware,
   modes,
+  muted,
+  onDictationConnection,
   onLevel,
   onLive,
   onSilenceChange,
@@ -69,6 +74,7 @@ export function runVoiceModeSession({
   runtime,
   setController,
   soundOff,
+  startedAt,
   target,
 }: {
   abortRef: { current: AbortController | undefined };
@@ -78,6 +84,8 @@ export function runVoiceModeSession({
   exitByVoice: () => void;
   hardware: () => ReturnType<typeof useOptionalVoiceControl>;
   modes: VoiceModeModes;
+  muted?: () => boolean;
+  onDictationConnection?: (connection: VoiceModeConnection | undefined) => void;
   onLevel: (level: number) => void;
   /** The live connection and its transcript, or undefined for dictation. */
   onLive: (live: LiveView | undefined) => void;
@@ -90,6 +98,7 @@ export function runVoiceModeSession({
   runtime: TeamHubRuntime;
   setController: (controller: VoiceModeController | undefined) => void;
   soundOff: () => boolean;
+  startedAt: string;
   target: VoiceModeSessionTarget;
 }) {
   const { roomId, tenantId } = target;
@@ -128,14 +137,117 @@ export function runVoiceModeSession({
   let mode: "live" | "dictation" = modes.live ? "live" : "dictation";
   let arbiter: VoiceLiveArbiter | undefined;
   let connection: VoiceLiveConnection | undefined;
+  let dictationConnection: VoiceModeConnection | undefined;
+  let stopReplyWatcher: (() => void) | undefined;
+  let systemTtsSeq = 0;
+  let systemTtsMicPaused = false;
+  let systemTtsResumeTimer: ReturnType<typeof setTimeout> | undefined;
+  let systemTtsPlayer:
+    | ReturnType<
+        typeof import("@/features/voice-settings/voice-tts-player").createVoiceTtsPlayer
+      >
+    | undefined;
+  const clearSystemTtsResumeTimer = () => {
+    if (systemTtsResumeTimer !== undefined) {
+      clearTimeout(systemTtsResumeTimer);
+      systemTtsResumeTimer = undefined;
+    }
+  };
+  const releaseSystemTtsMic = () => {
+    clearSystemTtsResumeTimer();
+    if (!systemTtsMicPaused) return;
+    systemTtsMicPaused = false;
+    if (entered() && !muted?.()) {
+      void controller.setMuted(false).catch(() => undefined);
+    }
+  };
+  const cancelSystemReplySpeech = () => {
+    systemTtsSeq += 1;
+    systemTtsPlayer?.stop();
+    releaseSystemTtsMic();
+  };
+  const speakSystemReply = (reply: {
+    readonly text: string;
+    readonly voice?: string;
+    readonly speed?: number;
+    readonly volume?: number;
+  }) => {
+    const seq = ++systemTtsSeq;
+    clearSystemTtsResumeTimer();
+    void import("@/features/voice-settings/voice-tts-player")
+      .then(async ({ createVoiceTtsPlayer, stripMarkdownForTts }) => {
+        if (seq !== systemTtsSeq || !entered() || soundOff()) return;
+        const spoken = stripMarkdownForTts(reply.text);
+        if (!spoken) return;
+        systemTtsPlayer ??= createVoiceTtsPlayer();
+        // Browser speechSynthesis plays via OS audio outside Chromium's WebRTC
+        // AEC graph. Temporarily mute the microphone while System speech speaks
+        // so loudspeaker output is never re-transcribed as user speech.
+        if (!muted?.() && !systemTtsMicPaused) {
+          systemTtsMicPaused = true;
+          await controller.setMuted(true).catch(() => undefined);
+        }
+        if (seq !== systemTtsSeq || !entered() || soundOff()) {
+          releaseSystemTtsMic();
+          return;
+        }
+        try {
+          await systemTtsPlayer.play({
+            engine: "system",
+            speed: reply.speed ?? 1,
+            text: spoken,
+            voice: reply.voice,
+            volume: Math.round((reply.volume ?? 1) * 100),
+          });
+        } finally {
+          if (seq === systemTtsSeq && systemTtsMicPaused) {
+            // Brief tail guard so room reverberation clears before unmuting.
+            systemTtsResumeTimer = setTimeout(() => {
+              systemTtsResumeTimer = undefined;
+              if (seq === systemTtsSeq) releaseSystemTtsMic();
+            }, 300);
+          }
+        }
+      })
+      .catch(() => {
+        if (seq === systemTtsSeq) releaseSystemTtsMic();
+      });
+  };
+  const ensureReplyWatcher = () => {
+    if (stopReplyWatcher || mode !== "dictation") return;
+    stopReplyWatcher = watchDictationRoomReplies({
+      client: runtime.client,
+      queryClient,
+      tenantId,
+      roomId,
+      startedAt,
+      isActive: () =>
+        entered() &&
+        mode === "dictation" &&
+        !soundOff() &&
+        readTtsEnabled(tenantId),
+      onReply: (reply) => {
+        if (reply.engine === "system") {
+          dictationConnection?.cancelReplySpeech?.("system_reply");
+          speakSystemReply(reply);
+          return;
+        }
+        cancelSystemReplySpeech();
+        dictationConnection?.speakReply?.(reply);
+      },
+    });
+  };
   const prepare = (text: string, eventId: string) => {
     if (arbiter) return arbiter.prepareTurn(eventId, text);
     const send = prepareMessage(text, eventId);
     // Keep the live draft visible until the outbox shows this turn synchronously,
     // avoiding an empty-frame collapse before PendingMessageRow mounts.
     return Object.assign(
-      (onQueued?: () => void, onCommitted?: (messageId: string) => void) =>
-        send(undefined, onQueued, onCommitted),
+      (onQueued?: () => void, onCommitted?: (messageId: string) => void) => {
+        dictationConnection?.cancelReplySpeech?.("user_turn");
+        cancelSystemReplySpeech();
+        return send(undefined, onQueued, onCommitted);
+      },
       {
         keepsText: true,
         sendingImmediately: true,
@@ -237,6 +349,7 @@ export function runVoiceModeSession({
           fallBack();
           if (!modes.dictation) throw error;
         }
+      ensureReplyWatcher();
       return openVoiceMode({
         client: runtime.client,
         events: runtime.voiceEvents,
@@ -250,6 +363,28 @@ export function runVoiceModeSession({
         level: onLevel,
         onSilenceChange,
         microphone,
+        onConnection: (opened) => {
+          const wrapped = opened
+            ? {
+                ...opened,
+                setSoundOff: opened.setSoundOff
+                  ? (next: boolean) => {
+                      if (next) cancelSystemReplySpeech();
+                      opened.setSoundOff?.(next);
+                    }
+                  : undefined,
+                cancelReplySpeech: opened.cancelReplySpeech
+                  ? (reason?: string) => {
+                      cancelSystemReplySpeech();
+                      opened.cancelReplySpeech?.(reason);
+                    }
+                  : undefined,
+              }
+            : undefined;
+          dictationConnection = wrapped;
+          onDictationConnection?.(wrapped);
+        },
+        soundOff: soundOff(),
         deviceId: hardware()?.boundDevice?.deviceId,
         acquireMicrophone,
       });
@@ -263,12 +398,19 @@ export function runVoiceModeSession({
     if (entered()) binding(roomId)?.onChange(present(next));
   });
   const depart = () => {
+    cancelSystemReplySpeech();
     void controller.pause();
     abortRef.current?.abort();
   };
   window.addEventListener("pagehide", depart);
   void controller.start();
   return () => {
+    stopReplyWatcher?.();
+    stopReplyWatcher = undefined;
+    cancelSystemReplySpeech();
+    dictationConnection?.cancelReplySpeech?.("session_close");
+    dictationConnection = undefined;
+    onDictationConnection?.(undefined);
     unsubscribe();
     window.removeEventListener("pagehide", depart);
     abortRef.current?.abort();
@@ -362,6 +504,7 @@ export function createVoiceModeSessionEngine({
   let microphoneSilent = false;
   let soundOff = false;
   let live: LiveView | undefined;
+  let dictationConnection: VoiceModeConnection | undefined;
   let entered = false;
   let closing = false;
   let exitPromise: Promise<void> | undefined;
@@ -376,6 +519,9 @@ export function createVoiceModeSessionEngine({
         closing,
         entered,
         live: live && liveView(),
+        ...(live || !dictationConnection?.setSoundOff
+          ? {}
+          : { replySoundOff: soundOff }),
         microphoneSilent,
         muted,
         prefix: run.prefix,
@@ -431,6 +577,7 @@ export function createVoiceModeSessionEngine({
       microphoneSilent = false;
       soundOff = false;
       live = undefined;
+      dictationConnection = undefined;
       state = { ...idleState, status: "connecting" };
       snapshot();
       bindings.get(target.roomId)?.onChange(present(current, state));
@@ -443,6 +590,11 @@ export function createVoiceModeSessionEngine({
         },
         hardware: () => deps().hardware ?? hardware,
         modes,
+        muted: () => muted,
+        onDictationConnection: (next) => {
+          dictationConnection = next;
+          snapshot();
+        },
         onLevel: publishLevel,
         onLive: (next) => {
           live = next;
@@ -468,6 +620,7 @@ export function createVoiceModeSessionEngine({
           controller = next;
         },
         soundOff: () => soundOff,
+        startedAt: current.startedAt,
         target,
       });
     },
@@ -485,8 +638,9 @@ export function createVoiceModeSessionEngine({
         ?.onChange(
           present(current, before, { entered: false, status: "closing" }),
         );
-      // Stop the physical microphone at once; keep the session until trailing
-      // text has drained and the shared microphone lease is released.
+      // Stop the physical microphone and reply audio at once; keep the session
+      // until trailing text has drained and the shared microphone lease is released.
+      dictationConnection?.cancelReplySpeech?.("session_close");
       abortRef.current?.abort();
       // The window always closes: past the ceiling a stuck send or shutdown
       // stops holding it, and unsent words still return to the draft.
@@ -518,6 +672,7 @@ export function createVoiceModeSessionEngine({
           microphoneSilent = false;
           state = idleState;
           live = undefined;
+          dictationConnection = undefined;
           publishLevel(0);
           snapshot();
         });
@@ -547,10 +702,11 @@ export function createVoiceModeSessionEngine({
         snapshot();
       }
     },
-    /** Silences the live reply only; the microphone keeps listening. */
+    /** Silences reply audio playback only; the microphone keeps listening. */
     setSoundOff(next: boolean) {
       soundOff = next;
       live?.connection?.setSoundOff(next);
+      dictationConnection?.setSoundOff?.(next);
       snapshot();
     },
     dispose() {

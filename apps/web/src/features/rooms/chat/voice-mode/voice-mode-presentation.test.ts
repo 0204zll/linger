@@ -57,7 +57,8 @@ describe("Voice Mode window status", () => {
     [{ status: "listening" }, {}, "Listening"],
     [{ status: "listening" }, { silent: true }, "No mic audio"],
     [{ status: "listening" }, { muted: true, silent: true }, "Mic off"],
-    [{ status: "listening", speechLoading: true }, {}, "Loading speech model"],
+    // The local speech model is still loading.
+    [{ status: "listening", speechLoading: true }, {}, "Waking up"],
     [{ status: "listening" }, { muted: true }, "Mic off"],
     [{ status: "listening", sending: true }, {}, "Sending…"],
     [{ status: "closing" }, {}, "Finishing…"],

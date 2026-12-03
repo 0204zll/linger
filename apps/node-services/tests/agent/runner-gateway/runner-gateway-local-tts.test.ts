@@ -1,8 +1,10 @@
 import type {
   AgentToDaemonEnvelope,
   CapabilityLocalTtsActionExecute,
+  CapabilityLocalTtsStreamExecute,
   CapabilityLocalTtsSynthesizeExecute,
   LocalTtsSnapshot,
+  LocalTtsStreamCancel,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -117,7 +119,7 @@ const ttsSnapshot = (revisionTag: string): LocalTtsSnapshot => ({
 
 const connect = async (
   registry?: TestLocalComputerRegistry,
-  daemonVersion = "0.73.0",
+  daemonVersion = "0.74.0",
   localSpeech = true,
 ) => {
   const computerRegistry = registry ?? createTestLocalComputerRegistry();
@@ -195,6 +197,27 @@ const connect = async (
       return value;
     };
 
+  const nextStreamCommand =
+    async (): Promise<CapabilityLocalTtsStreamExecute> => {
+      await vi.waitFor(() =>
+        expect(sent.some(isLocalTtsStreamCommand)).toBe(true),
+      );
+      const value = [...sent].reverse().find(isLocalTtsStreamCommand);
+      if (!value) throw new Error("Missing local_tts_stream command");
+      sent.splice(sent.indexOf(value), 1);
+      return value;
+    };
+
+  const nextStreamCancelCommand = async (): Promise<LocalTtsStreamCancel> => {
+    await vi.waitFor(() =>
+      expect(sent.some(isLocalTtsStreamCancelCommand)).toBe(true),
+    );
+    const value = [...sent].reverse().find(isLocalTtsStreamCancelCommand);
+    if (!value) throw new Error("Missing local_tts_stream cancel command");
+    sent.splice(sent.indexOf(value), 1);
+    return value;
+  };
+
   return {
     gateway,
     connection,
@@ -202,6 +225,8 @@ const connect = async (
     report,
     nextActionCommand,
     nextSynthesizeCommand,
+    nextStreamCommand,
+    nextStreamCancelCommand,
     close,
     sent,
   };
@@ -217,10 +242,21 @@ const isLocalTtsSynthesizeCommand = (
 ): frame is CapabilityLocalTtsSynthesizeExecute =>
   frame.type === "execute" && frame.kind === "local_tts_synthesize";
 
+const isLocalTtsStreamCommand = (
+  frame: AgentToDaemonEnvelope,
+): frame is CapabilityLocalTtsStreamExecute =>
+  frame.type === "execute" && frame.kind === "local_tts_stream";
+
+const isLocalTtsStreamCancelCommand = (
+  frame: AgentToDaemonEnvelope,
+): frame is LocalTtsStreamCancel =>
+  frame.type === "cancel" && frame.target === "local_tts_stream";
+
 const identityOf = (
   request:
     | CapabilityLocalTtsActionExecute
-    | CapabilityLocalTtsSynthesizeExecute,
+    | CapabilityLocalTtsSynthesizeExecute
+    | CapabilityLocalTtsStreamExecute,
 ) => ({
   protocol_version: request.protocol_version,
   command_id: request.command_id,
@@ -458,5 +494,158 @@ describe("Runner Gateway local TTS", () => {
 
   it("exports LocalTtsSynthesizeTimeoutError", () => {
     expect(new LocalTtsSynthesizeTimeoutError()).toBeInstanceOf(Error);
+  });
+
+  it("refuses a stream to a Computer that predates local_tts_stream without sending it", async () => {
+    const { gateway, connection, close, sent, nextSynthesizeCommand } =
+      await connect(undefined, "0.73.0");
+    await expect(
+      gateway.streamLocalTts({ ...target, input: "Hello streaming PCM" }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof LocalTtsSynthesizeFailedError &&
+        error.code === "LOCAL_TTS_STREAM_UNSUPPORTED" &&
+        error.retryable === false,
+    );
+    expect(sent.some(isLocalTtsStreamCommand)).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+
+    // The same connection still serves batch WAV synthesis.
+    const synthesis = gateway.synthesizeLocalTts({
+      ...target,
+      input: "Hello streaming PCM",
+    });
+    const req = await nextSynthesizeCommand();
+    await connection.receive({
+      type: "executed",
+      kind: "local_tts_synthesize",
+      outcome: "succeeded",
+      ...identityOf(req),
+      audio_wav_base64: "UklGRg==",
+      content_type: "audio/wav",
+      sample_rate: 24000,
+      duration_seconds: 1.4,
+      model: "kokoro-v1.1-zh",
+      voice: "zf_001",
+      requested_device: "cpu",
+    });
+    await expect(synthesis).resolves.toMatchObject({
+      audioWavBase64: "UklGRg==",
+    });
+  });
+
+  it("streams PCM chunks in order and closes cleanly on succeeded", async () => {
+    const { gateway, connection, nextStreamCommand } = await connect();
+    const startPromise = gateway.streamLocalTts({
+      ...target,
+      input: "Hello streaming PCM",
+      modelId: "moss-tts-nano-100m",
+      voice: "Zhiming",
+      speed: 1.0,
+    });
+    const req = await nextStreamCommand();
+    expect(req).toMatchObject({
+      input: "Hello streaming PCM",
+      model_id: "moss-tts-nano-100m",
+      voice: "Zhiming",
+    });
+
+    await connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(req),
+      seq: 0,
+      sample_rate: 48_000,
+      pcm_base64: Buffer.from([1, 2, 3, 4]).toString("base64"),
+      model: "moss-tts-nano-100m",
+      voice: "Zhiming",
+      requested_device: "cpu",
+      effective_device: "cpu",
+    });
+
+    const started = await startPromise;
+    expect(started.sampleRate).toBe(48_000);
+    expect(started.model).toBe("moss-tts-nano-100m");
+    expect(started.voice).toBe("Zhiming");
+
+    const reader = started.stream.getReader();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(Array.from(first.value ?? [])).toEqual([1, 2, 3, 4]);
+
+    await connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(req),
+      seq: 1,
+      sample_rate: 48_000,
+      pcm_base64: Buffer.from([5, 6, 7, 8]).toString("base64"),
+    });
+    const second = await reader.read();
+    expect(second.done).toBe(false);
+    expect(Array.from(second.value ?? [])).toEqual([5, 6, 7, 8]);
+
+    await connection.receive({
+      type: "executed",
+      kind: "local_tts_stream",
+      outcome: "succeeded",
+      ...identityOf(req),
+      sample_rate: 48_000,
+      total_bytes: 8,
+      chunk_count: 2,
+      duration_seconds: 8 / 96_000,
+      model: "moss-tts-nano-100m",
+      voice: "Zhiming",
+      requested_device: "cpu",
+      effective_device: "cpu",
+    });
+    const end = await reader.read();
+    expect(end.done).toBe(true);
+  });
+
+  it("propagates stream cancellation to the Computer and handles disconnect mid-stream", async () => {
+    const { gateway, connection, nextStreamCommand, nextStreamCancelCommand } =
+      await connect();
+    const abortController = new AbortController();
+    const startPromise = gateway.streamLocalTts({
+      ...target,
+      input: "Interrupt me",
+      signal: abortController.signal,
+    });
+    const req = await nextStreamCommand();
+    await connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(req),
+      seq: 0,
+      sample_rate: 24_000,
+      pcm_base64: Buffer.from([9, 10]).toString("base64"),
+    });
+    const started = await startPromise;
+    const reader = started.stream.getReader();
+    await reader.read();
+
+    abortController.abort(new Error("barge-in"));
+    const cancelFrame = await nextStreamCancelCommand();
+    expect(cancelFrame.stream_command_id).toBe(req.command_id);
+    await expect(reader.read()).rejects.toThrow("barge-in");
+
+    // A second stream errors when the Computer disconnects mid-stream.
+    const start2 = gateway.streamLocalTts({
+      ...target,
+      input: "Disconnect mid stream",
+    });
+    const req2 = await nextStreamCommand();
+    await connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(req2),
+      seq: 0,
+      sample_rate: 24_000,
+      pcm_base64: Buffer.from([1, 2]).toString("base64"),
+    });
+    const started2 = await start2;
+    const reader2 = started2.stream.getReader();
+    await reader2.read();
+    connection.disconnect();
+    await expect(reader2.read()).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
   });
 });

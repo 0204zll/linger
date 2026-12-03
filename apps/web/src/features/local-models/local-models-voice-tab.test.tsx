@@ -16,6 +16,7 @@ import { TeamHubEventSync } from "@/features/rooms/event-sync";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalSpeechView,
+  TeamHubLocalTtsView,
   TeamHubVoiceMediaPolicy,
 } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
@@ -31,7 +32,51 @@ const modelSourcePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source";
 const localSpeechPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech";
+const localTtsPath =
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts";
 const voicePolicyPath = "/v0/tenants/{tenantId}/voice-media-policy";
+
+function ttsSnapshot(
+  overrides: Partial<TeamHubLocalTtsView> = {},
+): TeamHubLocalTtsView {
+  return {
+    available: true,
+    computer: {
+      computer_id: computerId,
+      display_name: "Lab",
+      status: "online",
+    },
+    models: [
+      {
+        active: false,
+        default_voice: "zf_001",
+        disk_size_bytes: 394_264_576,
+        engine: "sherpa-onnx",
+        gpu_supported: false,
+        id: "kokoro-v1.1-zh",
+        language_count: 2,
+        languages: ["zh", "en"],
+        license: "Apache-2.0",
+        license_url: "https://www.apache.org/licenses/LICENSE-2.0",
+        name: "Kokoro-82M v1.1-zh",
+        opt_in_only: false,
+        ram_estimate_bytes: 400_000_000,
+        sample_rate: 24_000,
+        state: "absent",
+        streaming: false,
+        supports_clone: false,
+        voice_count: 103,
+        voices: [
+          { gender: "female", id: "zf_001", language: "zh", name: "Xiaobei" },
+        ],
+        vram_estimate_bytes: 0,
+      },
+    ],
+    observed_at: "2026-11-26T13:20:00Z",
+    viewer_is_owner: true,
+    ...overrides,
+  };
+}
 
 function speechSnapshot(
   overrides: Partial<TeamHubLocalSpeechView> = {},
@@ -98,6 +143,7 @@ afterEach(() => {
 function renderModelsPage(
   policy: Partial<TeamHubVoiceMediaPolicy>,
   speechView: () => TeamHubLocalSpeechView = () => speechSnapshot(),
+  ttsView: () => TeamHubLocalTtsView = () => ttsSnapshot(),
 ) {
   const runtime = createTestTeamHubRuntime();
   let policyReads = 0;
@@ -133,6 +179,7 @@ function renderModelsPage(
       ),
     )
     .on("GET", localSpeechPath, () => speechView())
+    .on("GET", localTtsPath, () => ttsView())
     .on("GET", voicePolicyPath, () => {
       policyReads += 1;
       return {
@@ -203,9 +250,10 @@ describe("ModelsPage Voice tab", () => {
       expect(voiceTab.querySelector('[role="img"]')).toBeInTheDocument(),
     );
 
-    // Click Voice tab -> renders shared VoiceLocalModelsSection + Voice settings link
+    // Click Voice tab -> renders shared VoiceLocalModelsSection, VoiceLocalTtsModelsSection, and Voice settings link
     fireEvent.click(voiceTab);
     expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(await screen.findByText("Kokoro-82M v1.1-zh")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /Voice settings/u }),
     ).toHaveAttribute("href", `/t/${tenantId}/settings/voice`);
@@ -264,7 +312,7 @@ describe("ModelsPage Voice tab", () => {
     const voiceTab = await screen.findByRole("tab", { name: /Voice/u });
     expect(
       await within(voiceTab).findByRole("img", {
-        name: "Speech model failed to load",
+        name: "Speech-to-text model failed to load",
       }),
     ).toBeInTheDocument();
     expect(
@@ -280,7 +328,7 @@ describe("ModelsPage Voice tab", () => {
     ).toBeInTheDocument();
   });
 
-  it("splits Available into Main model and Voice model under the Local model tab", async () => {
+  it("splits Available into Main model, Speech-to-text, and Text-to-speech under the Local model tab", async () => {
     renderModelsPage({ local_speech_enabled: true });
 
     const localTab = await screen.findByRole("tab", { name: /Local model/u });
@@ -293,9 +341,13 @@ describe("ModelsPage Voice tab", () => {
       screen.getByRole("heading", { level: 3, name: "Main model" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { level: 3, name: "Voice model" }),
+      screen.getByRole("heading", { level: 3, name: "Speech-to-text" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Text-to-speech" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(await screen.findByText("Kokoro-82M v1.1-zh")).toBeInTheDocument();
   });
 
   it("offers no Voice tab when the deployment does not offer local speech", async () => {

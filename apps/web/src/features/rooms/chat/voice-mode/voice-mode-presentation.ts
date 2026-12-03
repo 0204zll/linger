@@ -49,7 +49,8 @@ export function voiceModeStatusLabel(
 
 /**
  * The window's one-line state. A live call says it is waking up until the
- * live model itself is connected, though the microphone may already be heard.
+ * live model itself is connected, though the microphone may already be heard,
+ * and dictation says so while its local speech model loads.
  */
 export function voiceWindowStatus(
   state: VoiceModePresentation,
@@ -62,7 +63,7 @@ export function voiceWindowStatus(
     return voiceWindowMessages.statusWakingUp;
   if (!state.entered || state.status === "paused")
     return voiceWindowMessages.statusPaused;
-  if (state.speechLoading) return voiceWindowMessages.statusLoadingSpeech;
+  if (state.speechLoading) return voiceWindowMessages.statusWakingUp;
   if (call.muted) return voiceWindowMessages.statusMicOff;
   if (state.sending || state.flushing) return voiceWindowMessages.statusSending;
   if (call.silent) return voiceWindowMessages.statusNoMicAudio;

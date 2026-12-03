@@ -241,6 +241,8 @@ type Daemon struct {
 	// localTtsMu orders runner.local_tts sends with their revision.
 	localTtsMu              sync.Mutex
 	localTtsRevision        uint64
+	ttsStreamsMu            sync.Mutex
+	ttsStreams              map[string]context.CancelFunc
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -344,6 +346,7 @@ func New(options Options) (*Daemon, error) {
 		localModels:          options.LocalModels,
 		localSpeech:          options.LocalSpeech,
 		localTts:             options.LocalTts,
+		ttsStreams:           make(map[string]context.CancelFunc),
 		modelSource:          options.ModelSource,
 		contextDispatchLimit: defaultContextDispatchLimit,
 		retryDelay:           defaultRetryDelay(options.RetryDelay),
@@ -585,6 +588,7 @@ func (d *Daemon) Drain() {
 	d.cancelProviderPrepares(providerPrepareAll, "drain")
 	d.cancelSessionCompacts(sessionCompactAll, "drain")
 	d.cancelModelInvokes("drain")
+	d.cancelAllTtsStreams()
 	d.activeMu.Lock()
 	for _, active := range d.activeOperations {
 		if active.reason == "" {

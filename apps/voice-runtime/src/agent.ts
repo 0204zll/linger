@@ -8,16 +8,27 @@ import {
   sonioxRealtimeModel,
 } from "./config.js";
 import { LocalASRProvider } from "./local-asr.js";
+import {
+  createLocalTtsStreamer,
+  createLocalTtsSynthesizer,
+} from "./local-tts.js";
+import {
+  createLiveKitDictationAudioPublisher,
+  DictationTtsController,
+  dictationTtsTopic,
+} from "./dictation-tts.js";
 import { SonioxASRProvider } from "./soniox.js";
 import {
   localAsrFlushTimeoutMs,
   localRecordingAsrFlushTimeoutMs,
   VoiceTrackWorker,
   voicePurposeFromMetadata,
+  voiceSessionFromRoom,
   voiceSpeechFromMetadata,
   voiceTrackFailureCode,
 } from "./livekit-worker.js";
 import type { ASRRecovery } from "./recovering-asr.js";
+import { SileroSpeechActivityDetector } from "./voice-activity.js";
 
 export default defineAgent({
   entry: async (ctx) => {
@@ -91,9 +102,63 @@ export default defineAgent({
         onRecovery,
       });
     }
+    let dictationTts: DictationTtsController | undefined;
+    if (
+      dictation &&
+      config.nodeServicesInternalUrl &&
+      config.nodeServicesInternalToken
+    ) {
+      const ttsMeta = speech?.tts;
+      const ttsRelay =
+        ttsMeta?.engine === "local" &&
+        ttsMeta.computerId &&
+        ttsMeta.tenantId &&
+        ttsMeta.ownerActorId
+          ? {
+              url: config.nodeServicesInternalUrl,
+              token: config.nodeServicesInternalToken,
+              tenantId: ttsMeta.tenantId,
+              ownerActorId: ttsMeta.ownerActorId,
+              computerId: ttsMeta.computerId,
+            }
+          : undefined;
+      if (ttsRelay) {
+        SileroSpeechActivityDetector.prewarm();
+        const encoder = new TextEncoder();
+        const voiceSessionId = ctx.job.room?.name
+          ? voiceSessionFromRoom(ctx.job.room.name)
+          : undefined;
+        dictationTts = new DictationTtsController({
+          synthesize: createLocalTtsSynthesizer(ttsRelay),
+          synthesizeStream: createLocalTtsStreamer(ttsRelay),
+          defaults: {
+            modelId: ttsMeta?.modelId,
+            voice: ttsMeta?.voice,
+            speed: ttsMeta?.speed,
+            useGpu: ttsMeta?.useGpu ?? speech?.useGpu,
+            keepLoadedSeconds:
+              ttsMeta?.keepLoadedSeconds ?? speech?.keepLoadedSeconds,
+          },
+          publishTrack: createLiveKitDictationAudioPublisher(
+            () => ctx.room.localParticipant,
+          ),
+          publishStatus: (payload) => {
+            void ctx.room.localParticipant
+              ?.publishData(encoder.encode(JSON.stringify(payload)), {
+                reliable: true,
+                topic: dictationTtsTopic,
+              })
+              .catch(() => undefined);
+          },
+          voiceSessionId,
+        });
+      }
+    }
+
     // The SDK logs rejected shutdown callbacks but otherwise exits the job with 0.
     await new VoiceTrackWorker(client, asr, () => process.exit(1), {
       asrFlushTimeoutMs: flushTimeoutMs,
+      dictationTts,
     }).run(ctx);
   },
 });

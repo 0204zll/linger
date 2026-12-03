@@ -12,6 +12,11 @@ import {
   type SpeechInventoryComputer,
 } from "./voice-settings-queries";
 import {
+  isLowPrioritySystemVoice,
+  preferredSystemVoiceLanguages,
+  selectDefaultSystemVoice,
+} from "./voice-tts-copy";
+import {
   isValidLocalTtsVoiceId,
   synthesizeLocalComputerTts,
 } from "./voice-tts-queries";
@@ -55,7 +60,10 @@ export interface TtsPlaybackState {
 const BASE_LOCAL_CHUNK_WEIGHT_AT_24KHZ = 300;
 const CONSERVATIVE_DEFAULT_SAMPLE_RATE = 48_000;
 const MIN_CHUNK_WEIGHT = 24;
-const MAX_SYSTEM_CHUNK_CHARS = 360;
+// Keep each Web Speech utterance around 7-10s (~55 CJK / ~200 ASCII chars) so
+// Chromium and Electron never hit the ~15s speechSynthesis stall on long reads.
+const MAX_SYSTEM_CHUNK_CHARS = 200;
+const SYSTEM_VOICES_WAIT_MS = 250;
 const NON_ASCII_SPEECH_WEIGHT = 3.5;
 
 function charSpeechWeight(char: string): number {
@@ -482,15 +490,50 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     synth.cancel();
     options.onProgress?.({ status: "playing" });
 
-    const voices =
-      typeof synth.getVoices === "function" ? synth.getVoices() : [];
-    const matchedVoice = options.voice
+    let voices = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+    if (
+      voices.length === 0 &&
+      typeof synth.getVoices === "function" &&
+      typeof synth.addEventListener === "function" &&
+      typeof synth.removeEventListener === "function"
+    ) {
+      voices = await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+        let done = false;
+        const finish = (list: SpeechSynthesisVoice[]) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          synth.removeEventListener("voiceschanged", onChanged);
+          if (settleActiveWait === cancelWait) {
+            settleActiveWait = null;
+          }
+          resolve(list);
+        };
+        const onChanged = () => {
+          const loaded = synth.getVoices();
+          if (loaded.length > 0) finish(loaded);
+        };
+        const cancelWait = () => finish([]);
+        settleActiveWait = cancelWait;
+        const timer = setTimeout(
+          () => finish(synth.getVoices()),
+          SYSTEM_VOICES_WAIT_MS,
+        );
+        synth.addEventListener("voiceschanged", onChanged);
+      });
+      if (runId !== activeRunId) return;
+    }
+    const explicitVoice = options.voice
       ? voices.find(
           (candidate) =>
             candidate.voiceURI === options.voice ||
             candidate.name === options.voice,
         )
       : undefined;
+    const matchedVoice =
+      explicitVoice && !isLowPrioritySystemVoice(explicitVoice)
+        ? explicitVoice
+        : selectDefaultSystemVoice(voices, preferredSystemVoiceLanguages());
 
     for (const chunk of chunks) {
       if (paused) {

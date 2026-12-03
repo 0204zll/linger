@@ -6,10 +6,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import {
+  readTtsEnabled,
+  subscribeTtsEnabled,
+} from "@/features/rooms/voice-control/voice-control-storage";
 import { stripMarkdownForTts } from "@/features/teamhub/markdown-plain-text";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
@@ -134,15 +139,22 @@ export function useRoomReadAloud({
   const [errorRoomId, setErrorRoomId] = useState<string | null>(null);
   const [autoReadUpdating, setAutoReadUpdating] = useState(false);
 
+  const ttsEnabled = useSyncExternalStore(
+    subscribeTtsEnabled,
+    () => readTtsEnabled(tenantId),
+    () => true,
+  );
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings = settingsQuery.data;
   const engine =
     settings?.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
   const showButton =
+    ttsEnabled &&
     settings !== undefined &&
     settings.tts_show_read_button !== false &&
     engine !== "cloud";
-  const autoRead = settings?.tts_auto_read_reply === true && engine !== "cloud";
+  const autoRead =
+    ttsEnabled && settings?.tts_auto_read_reply === true && engine !== "cloud";
   const manualDisabled = disableManualPlayback ?? suppressAutoRead;
 
   const computersQuery = useQuery({

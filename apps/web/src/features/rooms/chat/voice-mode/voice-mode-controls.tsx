@@ -8,7 +8,13 @@ import {
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import type {
@@ -25,6 +31,13 @@ import styles from "./voice-mode.module.css";
 import { voiceModeStatusLabel } from "./voice-mode-presentation";
 import { openVoicePip } from "./voice-pip";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
+import {
+  readAsrEnabled,
+  readLiveModeEnabled,
+  subscribeAsrEnabled,
+  subscribeLiveModeEnabled,
+  writeLiveModeEnabled,
+} from "@/features/rooms/voice-control/voice-control-storage";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { resolveVoiceModePolicy, voiceModes } from "./voice-mode-policy-wait";
 import { useT } from "@/i18n/use-translation";
@@ -61,9 +74,22 @@ export function VoiceModeControls(props: {
   const runtime = useOptionalTeamHubRuntime();
   const voice = useOptionalVoiceModeSession();
   const { roomId, tenantId } = props.target;
-  // xAI makes Voice Mode a Live conversation; with Soniox alone it dictates.
+  const livePreference = useSyncExternalStore(
+    subscribeLiveModeEnabled,
+    () => readLiveModeEnabled(tenantId),
+    () => true,
+  );
+  const asrPreference = useSyncExternalStore(
+    subscribeAsrEnabled,
+    () => readAsrEnabled(tenantId),
+    () => true,
+  );
+  // xAI makes Voice Mode a Live conversation when enabled; otherwise it uses ASR + TTS.
   const policy = props.policy;
-  const modes: VoiceModeModes = voiceModes(policy);
+  const modes: VoiceModeModes = voiceModes(policy, {
+    asrEnabled: asrPreference,
+    liveEnabled: livePreference,
+  });
   const supported = modes.dictation || modes.live;
   // A deployment that runs voice offers Voice Mode before any key exists;
   // the click then asks for a Soniox or xAI key.
@@ -105,14 +131,19 @@ export function VoiceModeControls(props: {
     setStarting(true);
     setStartError(undefined);
     void resolveVoiceModePolicy({
+      asrEnabled: asrPreference,
       client: runtime.client,
+      liveEnabled: livePreference,
       tenantId,
       signal: wait.signal,
       onWaitingForLocalSpeech: () => setWaitingForLocal(true),
     })
       .then((fresh) => {
         if (wait.signal.aborted) return;
-        const next = voiceModes(fresh);
+        const next = voiceModes(fresh, {
+          asrEnabled: asrPreference,
+          liveEnabled: livePreference,
+        });
         setStarting(false);
         if (next.dictation || next.live) begin(next);
         else setKeyDialogOpen(true);
@@ -226,9 +257,16 @@ export function VoiceModeControls(props: {
         {keyDialogOpen ? (
           <LazyVoiceKeyDialog
             onClose={() => setKeyDialogOpen(false)}
-            onReady={(_provider, next) => {
+            onReady={(provider, next) => {
               setKeyDialogOpen(false);
-              enter(voiceModes(next));
+              if (provider === "xai") {
+                writeLiveModeEnabled(tenantId, true);
+              }
+              enter(
+                voiceModes(next, {
+                  liveEnabled: provider === "xai" ? true : livePreference,
+                }),
+              );
             }}
             policy={policy}
             providers={["xai", "soniox"]}
@@ -239,7 +277,7 @@ export function VoiceModeControls(props: {
     );
   const state = here!.state;
   const muted = here!.muted;
-  const soundOff = here!.live?.soundOff;
+  const soundOff = here!.live?.soundOff ?? here!.replySoundOff;
   const active = Boolean(state.microphoneActive) && !muted;
   // A finished turn is still settling into a message: the bar dims and
   // three dots wait beside it, while the microphone keeps listening.

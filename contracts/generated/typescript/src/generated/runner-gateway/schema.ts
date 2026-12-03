@@ -61,6 +61,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityLocalTtsSynthesizeExecute",
         },
         {
+          $ref: "#/$defs/CapabilityLocalTtsStreamExecute",
+        },
+        {
           $ref: "#/$defs/CapabilityModelSource",
         },
         {
@@ -86,6 +89,9 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/ModelInvokeCancel",
+        },
+        {
+          $ref: "#/$defs/LocalTtsStreamCancel",
         },
         {
           $ref: "#/$defs/OperationAck",
@@ -183,6 +189,15 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/CapabilityLocalTtsSynthesizeFailed",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsStreamChunk",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsStreamSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsStreamFailed",
         },
         {
           $ref: "#/$defs/CapabilityModelSourceSucceeded",
@@ -4853,6 +4868,221 @@ export const runnerGatewayEnvelopeSchema = {
         },
       ],
     },
+    CapabilityLocalTtsStreamExecute: {
+      description:
+        "Relay one streaming PCM synthesis request to the Computer's localmodels tts sidecar.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "input"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_tts_stream",
+            },
+            input: {
+              type: "string",
+              minLength: 1,
+              maxLength: 16000,
+            },
+            model_id: {
+              $ref: "#/$defs/LocalTtsModelId",
+            },
+            voice: {
+              $ref: "#/$defs/LocalTtsVoiceId",
+            },
+            speed: {
+              type: "number",
+              minimum: 0.5,
+              maximum: 2,
+            },
+            use_gpu: {
+              type: "boolean",
+            },
+            keep_loaded_seconds: {
+              type: "integer",
+              minimum: -1,
+              maximum: 86400,
+            },
+            instructions: {
+              type: "string",
+              maxLength: 1000,
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsStreamChunk: {
+      description:
+        "One streamed mono 16-bit little-endian PCM audio chunk emitted during local_tts_stream execution.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "seq", "sample_rate", "pcm_base64"],
+          properties: {
+            type: {
+              const: "local_tts.stream_chunk",
+            },
+            seq: {
+              type: "integer",
+              minimum: 0,
+            },
+            sample_rate: {
+              type: "integer",
+              minimum: 8000,
+              maximum: 192000,
+            },
+            pcm_base64: {
+              type: "string",
+              minLength: 1,
+              maxLength: 262144,
+            },
+            model: {
+              type: "string",
+              minLength: 1,
+              maxLength: 160,
+            },
+            voice: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200,
+            },
+            requested_device: {
+              $ref: "#/$defs/LocalSpeechRequestedDevice",
+            },
+            effective_device: {
+              $ref: "#/$defs/LocalSpeechEffectiveDevice",
+            },
+            fallback_reason: {
+              $ref: "#/$defs/LocalTtsFallbackReason",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsStreamSucceeded: {
+      description:
+        "Terminal success frame after all PCM chunks of a local_tts_stream command have been emitted.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: [
+            "type",
+            "kind",
+            "outcome",
+            "sample_rate",
+            "total_bytes",
+            "chunk_count",
+            "duration_seconds",
+            "model",
+            "voice",
+            "requested_device",
+          ],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_stream",
+            },
+            outcome: {
+              const: "succeeded",
+            },
+            sample_rate: {
+              type: "integer",
+              minimum: 8000,
+              maximum: 192000,
+            },
+            total_bytes: {
+              type: "integer",
+              minimum: 0,
+            },
+            chunk_count: {
+              type: "integer",
+              minimum: 0,
+            },
+            duration_seconds: {
+              type: "number",
+              minimum: 0,
+            },
+            model: {
+              type: "string",
+              minLength: 1,
+              maxLength: 160,
+            },
+            voice: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200,
+            },
+            requested_device: {
+              $ref: "#/$defs/LocalSpeechRequestedDevice",
+            },
+            effective_device: {
+              $ref: "#/$defs/LocalSpeechEffectiveDevice",
+            },
+            fallback_reason: {
+              $ref: "#/$defs/LocalTtsFallbackReason",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsStreamFailed: {
+      description:
+        "Terminal failure frame for a local_tts_stream command on the Computer.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "outcome", "error_code"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_stream",
+            },
+            outcome: {
+              const: "failed",
+            },
+            error_code: {
+              type: "string",
+              minLength: 1,
+              maxLength: 128,
+            },
+            error_message: {
+              type: "string",
+              maxLength: 4000,
+            },
+            retryable: {
+              type: "boolean",
+            },
+          },
+        },
+      ],
+    },
     RunnerHello: {
       type: "object",
       additionalProperties: false,
@@ -6248,6 +6478,44 @@ export const runnerGatewayEnvelopeSchema = {
         },
         reason: {
           enum: ["scheduler_yield"],
+        },
+      },
+    },
+    LocalTtsStreamCancel: {
+      description:
+        "Stops one local_tts_stream execution on the Daemon immediately so local synthesis releases CPU/GPU resources. Canceling an already-ended stream does nothing.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "target",
+        "command_id",
+        "stream_command_id",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+      ],
+      properties: {
+        type: {
+          const: "cancel",
+        },
+        target: {
+          const: "local_tts_stream",
+        },
+        command_id: {
+          $ref: "#/$defs/Id",
+        },
+        stream_command_id: {
+          $ref: "#/$defs/Id",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        connection_epoch: {
+          $ref: "#/$defs/PositiveInteger",
         },
       },
     },

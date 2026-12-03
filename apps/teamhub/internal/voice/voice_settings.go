@@ -404,7 +404,21 @@ func (s *Service) ResolveSpeechState(
 			return SpeechResolution{}, err
 		}
 	}
-	return evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, now), nil
+	res := evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, now)
+	if res.Dispatch != nil && localSpeech && settings.TtsEngine == TtsEngineLocal && len(computers) > 0 {
+		ttsSnapshots := make(map[string][]byte, len(computers))
+		for _, computer := range computers {
+			if !computerIsOnline(computer.Status, computer.LastSeenAt, now) {
+				continue
+			}
+			snapshot, snapErr := s.queries.GetLocalComputerTtsSnapshot(ctx, computer.ComputerID)
+			if snapErr == nil && len(snapshot) > 0 {
+				ttsSnapshots[computer.ComputerID] = snapshot
+			}
+		}
+		res.Dispatch.Tts = evaluateLocalTtsDispatch(settings, computers, ttsSnapshots, tenantID, actorID, now)
+	}
+	return res, nil
 }
 
 // HasLocalSpeechEnabled reports whether any non-removed Computer has reported
@@ -580,4 +594,71 @@ func pickDownloadedSpeechModel(snap speechSnapshotSummary, preferredModelID stri
 		}
 	}
 	return ""
+}
+
+func evaluateLocalTtsDispatch(
+	settings Settings,
+	computers []store.ListOwnedLocalSpeechComputersRow,
+	ttsSnapshots map[string][]byte,
+	tenantID, actorID string,
+	now time.Time,
+) *voicemedia.TtsDispatchConfig {
+	if settings.TtsEngine != TtsEngineLocal {
+		return nil
+	}
+	preferredComputerID := ""
+	if settings.LocalComputerID != nil {
+		preferredComputerID = *settings.LocalComputerID
+	}
+	preferredModelID := ""
+	if settings.TtsModelID != nil {
+		preferredModelID = *settings.TtsModelID
+	}
+
+	// Dispatch only to a Computer with a downloaded model to speak with;
+	// without one the worker would publish a reply track and warm a model
+	// that cannot load.
+	var chosenComputerID, chosenModelID string
+	for _, computer := range computers {
+		if !computerIsOnline(computer.Status, computer.LastSeenAt, now) {
+			continue
+		}
+		if preferredComputerID != "" && computer.ComputerID != preferredComputerID {
+			continue
+		}
+		rawSnap := ttsSnapshots[computer.ComputerID]
+		if len(rawSnap) == 0 {
+			continue
+		}
+		var snap speechSnapshotSummary
+		if err := json.Unmarshal(rawSnap, &snap); err != nil || !snap.Available {
+			continue
+		}
+		modelID := pickDownloadedSpeechModel(snap, preferredModelID)
+		if modelID != "" {
+			chosenComputerID = computer.ComputerID
+			chosenModelID = modelID
+			break
+		}
+	}
+	if chosenComputerID == "" {
+		return nil
+	}
+	useGPU := settings.UseGPU
+	keepLoaded := DefaultVoiceKeepLoadedSeconds
+	speed := settings.TtsSpeed
+	cfg := &voicemedia.TtsDispatchConfig{
+		Engine:            TtsEngineLocal,
+		ComputerID:        chosenComputerID,
+		ModelID:           chosenModelID,
+		Speed:             &speed,
+		UseGPU:            &useGPU,
+		KeepLoadedSeconds: &keepLoaded,
+		TenantID:          tenantID,
+		OwnerActorID:      actorID,
+	}
+	if settings.TtsVoice != nil {
+		cfg.Voice = *settings.TtsVoice
+	}
+	return cfg
 }

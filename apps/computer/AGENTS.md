@@ -54,8 +54,11 @@
   parallel `localmodels tts` catalog and loopback synthesis bridge
   (`internal/localmodels/tts.go`, `internal/daemon/local_tts.go`): reporting
   sanitized `runner.local_tts` snapshots (never sending `base_url` or
-  `key_file`), handling `execute:local_tts_action`, and relaying
-  `execute:local_tts_synthesize` to the loopback `/v1/audio/speech` sidecar
+  `key_file`), handling `execute:local_tts_action`, relaying
+  `execute:local_tts_synthesize` (batch WAV), and (from 0.74.0, the first
+  release that decodes them) streaming raw mono PCM16 chunks over
+  `execute:local_tts_stream` / `local_tts.stream_chunk` /
+  `cancel:local_tts_stream` to the loopback `/v1/audio/speech` sidecar
   without logging synthesis input text or instructions. Older `localmodels`
   kits lacking the `tts` subcommand degrade gracefully to `TTS_UNSUPPORTED`.
 

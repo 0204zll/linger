@@ -15,15 +15,24 @@ const localSpeechPollMs = 1_000;
 /** The Voice Mode kinds a policy offers: dictation, a live conversation. */
 export function voiceModes(
   policy: TeamHubVoiceMediaPolicy | undefined,
+  options?: {
+    readonly asrEnabled?: boolean;
+    readonly liveEnabled?: boolean;
+  },
 ): VoiceModeModes {
+  const asrAllowed = options?.asrEnabled ?? true;
+  const liveAllowed = options?.liveEnabled ?? true;
   return {
-    dictation: policy?.voice_media_supported === true,
-    live: policy?.live_supported === true,
+    dictation: asrAllowed && policy?.voice_media_supported === true,
+    live: liveAllowed && policy?.live_supported === true,
   };
 }
 
-function voiceModeAvailable(policy: TeamHubVoiceMediaPolicy | undefined) {
-  const modes = voiceModes(policy);
+function voiceModeAvailable(
+  policy: TeamHubVoiceMediaPolicy | undefined,
+  options?: { readonly asrEnabled?: boolean; readonly liveEnabled?: boolean },
+) {
+  const modes = voiceModes(policy, options);
   return modes.dictation || modes.live;
 }
 
@@ -37,16 +46,21 @@ function voiceModeAvailable(policy: TeamHubVoiceMediaPolicy | undefined) {
  * policy read; a policy that still offers no mode means asking for a key.
  */
 export async function resolveVoiceModePolicy(input: {
+  asrEnabled?: boolean;
   client: TeamHubClient;
   tenantId: string;
+  liveEnabled?: boolean;
   signal?: AbortSignal;
   /** Called once when the click starts waiting for local speech. */
   onWaitingForLocalSpeech?: () => void;
 }): Promise<TeamHubVoiceMediaPolicy | undefined> {
-  const { client, signal, tenantId } = input;
+  const { asrEnabled, client, liveEnabled, signal, tenantId } = input;
+  const options = { asrEnabled, liveEnabled };
   let policy = await refreshVoiceMediaPolicy(client, tenantId);
-  if (!policy || voiceModeAvailable(policy)) return policy;
-  if (policy.local_speech_enabled !== true) return policy;
+  if (!policy || voiceModeAvailable(policy, options)) return policy;
+  if (asrEnabled === false || policy.local_speech_enabled !== true) {
+    return policy;
+  }
   const settings = await teamHubData(
     client.api.GET("/v0/tenants/{tenantId}/voice-settings", {
       params: { path: { tenantId } },
@@ -59,7 +73,7 @@ export async function resolveVoiceModePolicy(input: {
   while (Date.now() < deadline && !signal?.aborted) {
     await waitForVoiceDelay(localSpeechPollMs, signal);
     policy = (await refreshVoiceMediaPolicy(client, tenantId)) ?? policy;
-    if (voiceModeAvailable(policy)) return policy;
+    if (voiceModeAvailable(policy, options)) return policy;
   }
   return policy;
 }

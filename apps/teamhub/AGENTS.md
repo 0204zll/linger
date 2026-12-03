@@ -462,7 +462,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `POST /v0/agent-runtime/local-computers/local-tts` publishing `local-tts`
   invalidations). `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
-  stays identical across reconnects and reconciles, and archive transcript
+  stays identical across reconnects and reconciles. Its `tts` part is set only
+  when the account's read-aloud engine is local and an online Computer reports
+  a downloaded TTS model (the selected one, when a model is selected), so a
+  session without one publishes no reply track and warms no model. Archive transcript
   recovery routes `provider: "local"` sessions back to local ASR (via Node
   Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox

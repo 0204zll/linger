@@ -13,6 +13,7 @@ interface Opened {
   microphone?: (microphone: {
     setMuted: (muted: boolean) => Promise<void>;
   }) => void;
+  onConnection?: (connection: unknown) => void;
   channel?: (connection: unknown) => void;
   providerReady?: (ready: boolean) => void;
 }
@@ -44,16 +45,24 @@ const dictation = vi.hoisted(() => ({
   opened: undefined as undefined | Opened,
   open: vi.fn(),
   close: vi.fn(async () => undefined),
+  setSoundOff: vi.fn(),
+  speakReply: vi.fn(),
+  cancelReplySpeech: vi.fn(),
 }));
 vi.mock("./voice-mode-transport", () => ({
   openVoiceMode: async (input: Opened) => {
     dictation.opened = input;
     dictation.open();
-    return {
+    const conn = {
       close: dictation.close,
       commit: async () => undefined,
       setMuted: async () => undefined,
+      setSoundOff: dictation.setSoundOff,
+      speakReply: dictation.speakReply,
+      cancelReplySpeech: dictation.cancelReplySpeech,
     };
+    input.onConnection?.(conn);
+    return conn;
   },
 }));
 vi.mock("./commands/voice-turn-runner", () => ({
@@ -287,6 +296,36 @@ describe("Voice Mode session engine live mode", () => {
     finishTurn();
     await vi.waitFor(() => expect(session?.state.sendingText).toBeUndefined());
     expect(session?.state.sendingMessageId).toBeUndefined();
+    expect(dictation.cancelReplySpeech).toHaveBeenCalledWith("user_turn");
+    engine.dispose();
+  });
+
+  it("exposes replySoundOff in non-Live Voice Mode and forwards setSoundOff without muting the microphone", async () => {
+    let session: VoiceModeSession | undefined;
+    const engine = createVoiceModeSessionEngine({
+      bindings: new Map(),
+      deps: () => ({
+        hardware: null,
+        queryClient: undefined,
+        runtime: {
+          client: {},
+          composition: { kind: "plain" },
+        } as unknown as TeamHubRuntime,
+      }),
+      publish: (next) => {
+        session = next;
+      },
+      publishLevel: vi.fn(),
+    });
+    engine.start(target, prefix, { dictation: true, live: false });
+    await vi.waitFor(() => expect(session?.state.status).toBe("listening"));
+    expect(session?.live).toBeUndefined();
+    expect(session?.replySoundOff).toBe(false);
+
+    engine.setSoundOff(true);
+    expect(dictation.setSoundOff).toHaveBeenCalledWith(true);
+    expect(session?.replySoundOff).toBe(true);
+    expect(session?.muted).toBe(false);
     engine.dispose();
   });
 });

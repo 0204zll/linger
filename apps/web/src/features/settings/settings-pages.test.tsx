@@ -337,8 +337,8 @@ describe("Voice API keys", () => {
     expect(screen.queryByRole("button", { name: /xAI key/u })).toBeNull();
     const voiceLinks = screen.getAllByRole("link", { name: "Voice settings" });
     expect(voiceLinks.map((link) => link.getAttribute("href"))).toEqual([
-      "/t/tenant-northstar/settings/voice#dictation",
-      "/t/tenant-northstar/settings/voice#live-voice",
+      "/t/tenant-northstar/settings/voice?tab=cloud",
+      "/t/tenant-northstar/settings/voice",
     ]);
 
     fireEvent.click(addSoniox);

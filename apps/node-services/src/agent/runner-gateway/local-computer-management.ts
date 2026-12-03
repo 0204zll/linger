@@ -19,6 +19,8 @@ import type {
 import type {
   LocalTtsActionAck,
   LocalTtsActionCommand,
+  LocalTtsStreamCommand,
+  LocalTtsStreamStart,
   LocalTtsSynthesizeCommand,
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
@@ -147,6 +149,12 @@ export const FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION = "0.72.0";
 // `execute:local_tts_synthesize`.
 export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.73.0";
 
+// The first release that decodes `execute:local_tts_stream` and
+// `cancel:local_tts_stream`. An older Computer closes the whole connection on
+// a command it cannot decode, so Agent Service refuses the stream before
+// sending it and Voice Runtime falls back to batch WAV synthesis.
+export const FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION = "0.74.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -273,6 +281,8 @@ export interface LocalComputerManagement {
   synthesizeLocalTts?(
     command: LocalTtsSynthesizeCommand,
   ): Promise<LocalTtsSynthesizeResult>;
+
+  streamLocalTts?(command: LocalTtsStreamCommand): Promise<LocalTtsStreamStart>;
 
   modelSource?(command: LocalModelSourceCommand): Promise<{
     readonly status?: ModelSourceStatus;

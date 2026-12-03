@@ -18,12 +18,13 @@ info:
     Daemon receives runner.reconciled only after the service has completed
     operation reconciliation; runner.welcome alone is not readiness.
     Messages come in coarse families distinguished by one field: prepare and
-    prepared (target operation or provider), cancel (target operation or
-    model_invoke), execute and executed (kind session_compact, model_invoke,
-    computer_tool, skills_scan, browser_connect, computer_permission,
-    local_models, local_speech_action, local_asr_transcribe, local_tts_action,
-    local_tts_synthesize, model_source, debug_history or
-    cli_credential), agent_runner.state (state ready, removed or failed) and
+    prepared (target operation or provider), cancel (target operation,
+    model_invoke or local_tts_stream), execute and executed (kind
+    session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
+    computer_permission, local_models, local_speech_action,
+    local_asr_transcribe, local_tts_action, local_tts_synthesize,
+    local_tts_stream, model_source, debug_history or cli_credential),
+    local_tts.stream_chunk, agent_runner.state (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
     Operation family carries operation.start, operation.input, operation.ack,
     operation.accepted, operation.event and the three terminal outcomes.
@@ -126,10 +127,13 @@ info:
     runner.local_speech snapshots travel only after a runner.welcome whose
     service_features names local_voice_asr, advertised to Computer 0.68.0 and
     later.
-    execute with kind local_tts_action and local_tts_synthesize plus
-    runner.local_tts snapshots travel only after a runner.welcome whose
-    service_features names local_voice_tts, advertised to Computer 0.73.0 and
-    later.
+    execute with kind local_tts_action, local_tts_synthesize, and
+    local_tts_stream, cancel with target local_tts_stream,
+    local_tts.stream_chunk frames, plus runner.local_tts snapshots travel only
+    after a runner.welcome whose service_features names local_voice_tts,
+    advertised to Computer 0.73.0 and later; execute with kind
+    local_tts_stream and cancel with target local_tts_stream travel only to
+    Computer 0.74.0 and later.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

@@ -157,9 +157,11 @@ export function VoiceLiveReplyRow({
           <div className="room-message-body-main min-w-0">
             <div className="room-message-bubble voice-live-fade-in min-w-0">
               <div className="message-row-body text-app-ink">
-                <p className="whitespace-pre-wrap break-words">
-                  <FadingText text={reply.text} />
-                </p>
+                <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">
+                  <p className="whitespace-pre-line">
+                    <FadingText text={reply.text} />
+                  </p>
+                </div>
               </div>
             </div>
           </div>
@@ -209,17 +211,23 @@ export function VoiceLiveDraftRow({
           />
         ) : null}
       </div>
-      <div className="room-message-content min-w-0">
+      <div className="room-message-content min-w-0 flex-1">
         {draft.text ? (
-          // Words arrive as in the voice window: the bubble fades in, then
-          // each new phrase fades in whole while earlier words stay put.
-          // Match MessageMarkdown typography so committing into PendingMessageRow
-          // keeps the same line wrapping and height.
-          <div className="room-message-bubble voice-live-fade-in">
-            <div className="message-markdown">
-              <p className="whitespace-pre-wrap">
-                <FadingText text={draft.text} />
-              </p>
+          // Mirror the committed MessageRow bubble hierarchy (.room-message-body-line
+          // -> .room-message-body-main -> .room-message-bubble -> .message-row-body
+          // -> .message-markdown) so live draft, PendingMessageRow, and committed
+          // rows share the exact same max-width and line wrapping without jumping.
+          <div className="room-message-body-line flex min-w-0 items-end">
+            <div className="room-message-body-main min-w-0">
+              <div className="room-message-bubble voice-live-fade-in min-w-0">
+                <div className="message-row-body text-app-ink">
+                  <div className="message-markdown min-w-0 max-w-full [overflow-wrap:anywhere]">
+                    <p className="whitespace-pre-line">
+                      <FadingText text={draft.text} />
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         ) : null}

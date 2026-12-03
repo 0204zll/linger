@@ -270,6 +270,52 @@ describe("Voice Mode mini window", () => {
     expect(within(secondLog).getByText(/@Codex/)).toBeInTheDocument();
   });
 
+  it("reuses one stable Bubble across speaking, heard, and sending states without remounting", async () => {
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "Check the logs",
+      heardText: "",
+      sendingText: undefined,
+      speakingText: "Check the logs",
+      sending: false,
+    };
+    const view = renderWindow();
+    const log = await screen.findByRole("log", {
+      name: "Voice Mode conversation",
+    });
+    const speakingBubble = within(log).getByText("Check the logs").closest("p");
+    expect(speakingBubble).not.toBeNull();
+    expect(speakingBubble?.className).not.toContain("opacity-70");
+
+    // Transition from speaking -> heard -> sending must keep the exact same
+    // Bubble DOM node so the fade-in entrance animation never replays.
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "Check the logs",
+      heardText: "Check the logs",
+      sendingText: undefined,
+      speakingText: "",
+      sending: false,
+    };
+    view.refresh();
+    expect(within(log).getByText("Check the logs").closest("p")).toBe(
+      speakingBubble,
+    );
+
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      heardText: "",
+      sendingText: "Check the logs",
+      speakingText: "",
+      sending: true,
+    };
+    view.refresh();
+    expect(within(log).getByText("Check the logs").closest("p")).toBe(
+      speakingBubble,
+    );
+  });
+
   it("shows the live reply and turns its sound off apart from the microphone", async () => {
     voice.session!.live = {
       soundOff: false,

@@ -56,17 +56,32 @@ type VoiceSession struct {
 	ClosedAt               *time.Time
 }
 
+// TtsDispatchConfig is embedded inside dictation SpeechDispatchConfig so
+// voice-runtime can synthesize spoken replies on the owner's Local Computer.
+type TtsDispatchConfig struct {
+	Engine            string   `json:"engine"`
+	ComputerID        string   `json:"computer_id,omitempty"`
+	ModelID           string   `json:"model_id,omitempty"`
+	Voice             string   `json:"voice,omitempty"`
+	Speed             *float64 `json:"speed,omitempty"`
+	UseGPU            *bool    `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int     `json:"keep_loaded_seconds,omitempty"`
+	TenantID          string   `json:"tenant_id,omitempty"`
+	OwnerActorID      string   `json:"owner_actor_id,omitempty"`
+}
+
 // SpeechDispatchConfig is embedded in LiveKit job dispatch metadata so
 // voice-runtime selects the resolved transcription provider and parameters.
 type SpeechDispatchConfig struct {
-	Provider          string `json:"provider"`
-	ComputerID        string `json:"computer_id,omitempty"`
-	ModelID           string `json:"model_id,omitempty"`
-	Language          string `json:"language,omitempty"`
-	UseGPU            *bool  `json:"use_gpu,omitempty"`
-	KeepLoadedSeconds *int   `json:"keep_loaded_seconds,omitempty"`
-	TenantID          string `json:"tenant_id,omitempty"`
-	OwnerActorID      string `json:"owner_actor_id,omitempty"`
+	Provider          string             `json:"provider"`
+	ComputerID        string             `json:"computer_id,omitempty"`
+	ModelID           string             `json:"model_id,omitempty"`
+	Language          string             `json:"language,omitempty"`
+	UseGPU            *bool              `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int               `json:"keep_loaded_seconds,omitempty"`
+	TenantID          string             `json:"tenant_id,omitempty"`
+	OwnerActorID      string             `json:"owner_actor_id,omitempty"`
+	Tts               *TtsDispatchConfig `json:"tts,omitempty"`
 }
 
 type CreateVoiceSessionRequest struct {

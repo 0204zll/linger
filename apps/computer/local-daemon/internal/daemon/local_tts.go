@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,7 +17,7 @@ import (
 
 // serviceFeatureLocalVoiceTts in runner.welcome's service_features says the
 // Agent Service accepts runner.local_tts snapshots and sends local_tts_action /
-// local_tts_synthesize commands.
+// local_tts_synthesize / local_tts_stream commands.
 const serviceFeatureLocalVoiceTts = "local_voice_tts"
 
 // LocalTtsLibrary runs localmodels tts actions and loopback TTS synthesis on
@@ -25,6 +26,16 @@ type LocalTtsLibrary interface {
 	Act(ctx context.Context, action localmodels.TtsAction, deadline time.Time) (refusal *wire.LocalTtsActionRefusal, answered bool)
 	Refresh(ctx context.Context) wire.LocalTtsSnapshot
 	Synthesize(ctx context.Context, req localmodels.TtsSynthesizeRequest) (localmodels.TtsSynthesizeResult, error)
+}
+
+// LocalTtsStreamer is an optional extension of LocalTtsLibrary that streams
+// mono PCM16 chunks as soon as the loopback TTS sidecar emits them.
+type LocalTtsStreamer interface {
+	SynthesizeStream(
+		ctx context.Context,
+		req localmodels.TtsSynthesizeRequest,
+		onChunk func(meta localmodels.TtsStreamMeta, pcm []byte) error,
+	) (localmodels.TtsStreamResult, error)
 }
 
 func (d *Daemon) refreshLocalTts(ctx context.Context) {
@@ -291,6 +302,251 @@ func (d *Daemon) handleLocalTtsSynthesizeCommand(ctx context.Context, stream tra
 		SentAt:          time.Now().UTC(),
 		Payload:         payload,
 	})
+}
+
+func (d *Daemon) registerTtsStream(commandID string, cancel context.CancelFunc) {
+	if commandID == "" || cancel == nil {
+		return
+	}
+	d.ttsStreamsMu.Lock()
+	if d.ttsStreams == nil {
+		d.ttsStreams = make(map[string]context.CancelFunc)
+	}
+	if prev, exists := d.ttsStreams[commandID]; exists {
+		prev()
+	}
+	d.ttsStreams[commandID] = cancel
+	d.ttsStreamsMu.Unlock()
+}
+
+func (d *Daemon) unregisterTtsStream(commandID string) {
+	if commandID == "" {
+		return
+	}
+	d.ttsStreamsMu.Lock()
+	delete(d.ttsStreams, commandID)
+	d.ttsStreamsMu.Unlock()
+}
+
+func (d *Daemon) cancelAllTtsStreams() {
+	d.ttsStreamsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(d.ttsStreams))
+	for id, cancel := range d.ttsStreams {
+		cancels = append(cancels, cancel)
+		delete(d.ttsStreams, id)
+	}
+	d.ttsStreamsMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (d *Daemon) startLocalTtsStreamCommand(ctx context.Context, stream transport.Stream, command protocol.Command) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	d.registerTtsStream(command.CommandID, cancel)
+	go func() {
+		defer d.unregisterTtsStream(command.CommandID)
+		defer cancel()
+		if err := d.handleLocalTtsStreamCommand(ctx, streamCtx, stream, command); err != nil {
+			slog.Warn("local_tts.stream_outcome_not_sent", "command_id", command.CommandID, "error", err)
+		}
+	}()
+}
+
+func (d *Daemon) handleLocalTtsStreamCommand(parentCtx, streamCtx context.Context, stream transport.Stream, command protocol.Command) error {
+	var request wire.CapabilityLocalTtsStreamExecute
+	if err := json.Unmarshal(command.Payload, &request); err != nil {
+		return errors.New("invalid local TTS stream command")
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, request.ExpiresAt)
+	if err != nil {
+		return errors.New("invalid local TTS stream expiry")
+	}
+	if !expiresAt.After(time.Now()) {
+		slog.Info("local_tts.stream_expired", "command_id", request.CommandID)
+		return nil
+	}
+
+	sendFailed := func(code, message string, retryable bool) error {
+		retryFlag := retryable
+		frame := wire.CapabilityLocalTtsStreamFailed{
+			ProtocolVersion: request.ProtocolVersion,
+			CommandID:       request.CommandID,
+			RunnerID:        request.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: request.ConnectionEpoch,
+			ExpiresAt:       request.ExpiresAt,
+			Type:            wire.TypeExecuted,
+			Kind:            wire.KindLocalTtsStream,
+			Outcome:         wire.OutcomeFailed,
+			ErrorCode:       code,
+			ErrorMessage:    message,
+			Retryable:       &retryFlag,
+		}
+		payload, marshalErr := json.Marshal(frame)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		return stream.Send(parentCtx, protocol.Event{
+			Type:            protocol.EventCapabilityLocalTtsStreamFailed,
+			ProtocolVersion: command.ProtocolVersion,
+			CommandID:       command.CommandID,
+			RunnerID:        command.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: command.ConnectionEpoch,
+			SentAt:          time.Now().UTC(),
+			Payload:         payload,
+		})
+	}
+
+	var streamer LocalTtsStreamer
+	if d.localTts != nil {
+		streamer, _ = d.localTts.(LocalTtsStreamer)
+	}
+	switch {
+	case request.RunnerID != d.computerID || !d.ownedBy(request.TenantID, request.OwnerActorID):
+		return sendFailed("OWNER_MISMATCH", "the command does not name this Computer's owner", false)
+	case !d.acceptsLocalTts(stream):
+		return sendFailed("LOCAL_VOICE_TTS_UNSUPPORTED", "the Agent Service did not announce local_voice_tts on this connection", false)
+	case d.localTts == nil:
+		return sendFailed(localmodels.CodeToolNotInstalled, "localmodels tool is not installed", false)
+	case streamer == nil:
+		return sendFailed("LOCAL_TTS_STREAM_UNSUPPORTED", "local TTS backend does not support streaming PCM", false)
+	case strings.TrimSpace(request.Input) == "":
+		return sendFailed("INVALID_INPUT", "input text is required", false)
+	}
+
+	runCtx, cancel := context.WithDeadline(streamCtx, expiresAt)
+	defer cancel()
+	var seq uint64
+	var sendErr error
+	result, err := streamer.SynthesizeStream(runCtx, localmodels.TtsSynthesizeRequest{
+		Input:             request.Input,
+		ModelID:           request.ModelID,
+		Voice:             request.Voice,
+		Speed:             request.Speed,
+		ResponseFormat:    "pcm",
+		UseGPU:            request.UseGpu,
+		KeepLoadedSeconds: request.KeepLoadedSeconds,
+		Instructions:      request.Instructions,
+	}, func(meta localmodels.TtsStreamMeta, pcm []byte) error {
+		frame := wire.CapabilityLocalTtsStreamChunk{
+			ProtocolVersion: request.ProtocolVersion,
+			CommandID:       request.CommandID,
+			RunnerID:        request.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: request.ConnectionEpoch,
+			ExpiresAt:       request.ExpiresAt,
+			Type:            wire.TypeLocalTtsStreamChunk,
+			Seq:             seq,
+			SampleRate:      meta.SampleRate,
+			PcmBase64:       base64.StdEncoding.EncodeToString(pcm),
+		}
+		if seq == 0 {
+			frame.Model = meta.Model
+			frame.Voice = meta.Voice
+			frame.RequestedDevice = meta.RequestedDevice
+			frame.EffectiveDevice = meta.EffectiveDevice
+			frame.FallbackReason = meta.FallbackReason
+		}
+		seq++
+		payload, marshalErr := json.Marshal(frame)
+		if marshalErr != nil {
+			sendErr = marshalErr
+			return marshalErr
+		}
+		if err := stream.Send(runCtx, protocol.Event{
+			Type:            protocol.EventCapabilityLocalTtsStreamChunk,
+			ProtocolVersion: command.ProtocolVersion,
+			CommandID:       command.CommandID,
+			RunnerID:        command.RunnerID,
+			TenantID:        request.TenantID,
+			OwnerActorID:    request.OwnerActorID,
+			ConnectionEpoch: command.ConnectionEpoch,
+			SentAt:          time.Now().UTC(),
+			Payload:         payload,
+		}); err != nil {
+			sendErr = err
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		if parentCtx.Err() != nil {
+			return nil
+		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !expiresAt.After(time.Now()) {
+			return nil
+		}
+		if errors.Is(streamCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			return sendFailed("STREAM_CANCELLED", "local TTS stream canceled", false)
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		var ttsErr *localmodels.TtsSynthesizeError
+		if errors.As(err, &ttsErr) {
+			return sendFailed(ttsErr.Code, ttsErr.Message, ttsErr.Retryable)
+		}
+		return sendFailed("SYNTHESIZE_FAILED", err.Error(), true)
+	}
+
+	frame := wire.CapabilityLocalTtsStreamSucceeded{
+		ProtocolVersion: request.ProtocolVersion,
+		CommandID:       request.CommandID,
+		RunnerID:        request.RunnerID,
+		TenantID:        request.TenantID,
+		OwnerActorID:    request.OwnerActorID,
+		ConnectionEpoch: request.ConnectionEpoch,
+		ExpiresAt:       request.ExpiresAt,
+		Type:            wire.TypeExecuted,
+		Kind:            wire.KindLocalTtsStream,
+		Outcome:         wire.OutcomeSucceeded,
+		SampleRate:      result.SampleRate,
+		TotalBytes:      result.TotalBytes,
+		ChunkCount:      result.ChunkCount,
+		DurationSeconds: result.DurationSeconds,
+		Model:           result.Model,
+		Voice:           result.Voice,
+		RequestedDevice: result.RequestedDevice,
+		EffectiveDevice: result.EffectiveDevice,
+		FallbackReason:  result.FallbackReason,
+	}
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	return stream.Send(parentCtx, protocol.Event{
+		Type:            protocol.EventCapabilityLocalTtsStreamSucceeded,
+		ProtocolVersion: command.ProtocolVersion,
+		CommandID:       command.CommandID,
+		RunnerID:        command.RunnerID,
+		TenantID:        request.TenantID,
+		OwnerActorID:    request.OwnerActorID,
+		ConnectionEpoch: command.ConnectionEpoch,
+		SentAt:          time.Now().UTC(),
+		Payload:         payload,
+	})
+}
+
+func (d *Daemon) handleLocalTtsStreamCancel(command protocol.Command) error {
+	var request wire.LocalTtsStreamCancel
+	if err := json.Unmarshal(command.Payload, &request); err != nil {
+		return errors.New("invalid local TTS stream cancel command")
+	}
+	if request.RunnerID != d.computerID || strings.TrimSpace(request.StreamCommandID) == "" {
+		return nil
+	}
+	d.ttsStreamsMu.Lock()
+	cancel := d.ttsStreams[request.StreamCommandID]
+	d.ttsStreamsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
 }
 
 func validLocalTtsActionCommand(action localmodels.TtsAction) bool {

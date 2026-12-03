@@ -1098,7 +1098,7 @@ export function PendingMessageRow({
           />
         ) : null}
       </div>
-      <div className="room-message-content min-w-0">
+      <div className="room-message-content min-w-0 flex-1">
         {message.contextMessages.length ? (
           <ReplyContext
             label={t(chatMessages.pendingReplyContext)}
@@ -1111,14 +1111,20 @@ export function PendingMessageRow({
           />
         ) : null}
         {message.body ? (
-          <div className="room-message-bubble ml-auto w-fit text-app-ink">
-            <MessageMarkdown
-              authorKind="human"
-              body={message.body}
-              mentions={message.mentions}
-              onOpenActor={onOpenProfile}
-              onOpenUrl={onOpenUrl}
-            />
+          <div className="room-message-body-line flex min-w-0 items-end">
+            <div className="room-message-body-main min-w-0">
+              <div className="room-message-bubble ml-auto w-fit min-w-0 text-app-ink">
+                <div className="message-row-body text-app-ink">
+                  <MessageMarkdown
+                    authorKind="human"
+                    body={message.body}
+                    mentions={message.mentions}
+                    onOpenActor={onOpenProfile}
+                    onOpenUrl={onOpenUrl}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         ) : null}
         {message.attachments.map((attachment, index) => (

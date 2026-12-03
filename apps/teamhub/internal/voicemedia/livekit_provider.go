@@ -221,7 +221,11 @@ func (p *LiveKitProvider) IssuePublisherGrant(
 	session providerSession,
 	generation int64,
 ) (PublisherGrant, error) {
-	canPublish, canSubscribe, canPublishData := true, session.Purpose == PurposeChatLive, session.Purpose == PurposeChatLive
+	// Live and interactive Voice Mode dictation subscribe to the runtime's reply
+	// audio track and exchange control packets over the room's data channel;
+	// hardware_control recording sessions remain strictly publish-only.
+	interactive := session.Purpose == PurposeChatLive || session.Purpose == PurposeChatDictation
+	canPublish, canSubscribe, canPublishData := true, interactive, interactive
 	grant := &auth.VideoGrant{
 		RoomJoin: true, Room: session.RoomName,
 		CanPublish: &canPublish, CanSubscribe: &canSubscribe, CanPublishData: &canPublishData,

@@ -279,6 +279,16 @@ func runFakeTtsTool(state string, args []string) int {
 		fmt.Print("{\n \"schema\": \"localmodels.tts-event/v1\",\n \"event\": \"error\",\n \"ok\": false,\n \"code\": \"MODEL_UNKNOWN\",\n \"message\": \"unknown tts model\",\n \"model\": \"bad-model\"\n}\n")
 		return 2
 	}
+	if verb == "voices" {
+		for i := 1; i+1 < len(args); i++ {
+			if args[i] == "--model" {
+				if data, err := os.ReadFile(filepath.Join(state, "tts-voices-"+args[i+1]+".json")); err == nil {
+					_, _ = os.Stdout.Write(data)
+					return 0
+				}
+			}
+		}
+	}
 	if data, err := os.ReadFile(filepath.Join(state, "tts-"+verb+".json")); err == nil {
 		_, _ = os.Stdout.Write(data)
 		return 0

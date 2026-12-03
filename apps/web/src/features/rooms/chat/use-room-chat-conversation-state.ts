@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   TeamHubActorRef,
@@ -446,6 +446,17 @@ export function useRoomChatConversationState({
     progressVersion: `${agentStreaming.progressVersion}:${voiceLiveDraft?.statusLabel ?? ""}:${voiceLiveDraft?.text ?? ""}:${liveRepliesVersion}:${timelineBottomClearance}`,
     smoothAutoFollow: Boolean(roomVoiceSession),
   });
+  const pinnedVoiceSourceIdRef = useRef<string | undefined>(undefined);
+  const activeVoiceSourceId = roomVoiceSession?.sourceId;
+  useEffect(() => {
+    if (!activeVoiceSourceId) {
+      pinnedVoiceSourceIdRef.current = undefined;
+      return;
+    }
+    if (pinnedVoiceSourceIdRef.current === activeVoiceSourceId) return;
+    pinnedVoiceSourceIdRef.current = activeVoiceSourceId;
+    timeline.scrollToLatest();
+  }, [activeVoiceSourceId, timeline]);
   return {
     agentAvailability,
     agentDirectory,

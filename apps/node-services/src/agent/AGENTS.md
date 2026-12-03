@@ -309,6 +309,13 @@ take precedence.
   Service downgrades `"none"` to `"low"` for older releases, while `0.72.0`+
   Daemons clamp `"none"` per model against discovered reasoning efforts (or pass
   `--thinking disabled` on Claude when the model omits effort options).
+- Streaming local TTS (`execute` `local_tts_stream` and `cancel`
+  `local_tts_stream`) goes only to Computer 0.74.0 or later
+  (`FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION`), because an older Computer
+  closes the connection on a kind it cannot decode. Below it the stream route
+  answers 501 `LOCAL_TTS_STREAM_UNSUPPORTED` before sending anything, and Voice
+  Runtime falls back to batch WAV synthesis (`local_tts_synthesize`, Computer
+  0.73.0 or later).
 - For local Pi Run selection and prompt sizing:
   `runtimeModelCatalogForComputer()` overlays `runner.local_models`
   `effective_posture.context_tokens` when `state === "loaded"` and restores

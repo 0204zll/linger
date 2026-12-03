@@ -39,10 +39,25 @@ export interface VoiceModeState {
   canRetry?: boolean;
 }
 
+export interface VoiceModeReplySpeech {
+  readonly messageId: string;
+  readonly text: string;
+  readonly modelId?: string;
+  readonly voice?: string;
+  readonly speed?: number;
+  readonly volume?: number;
+}
+
 export interface VoiceModeConnection {
   commit(): Promise<void>;
   close(): Promise<void>;
   setMuted?(muted: boolean): Promise<void>;
+  /** Silences reply audio playback only; the microphone keeps listening. */
+  setSoundOff?(soundOff: boolean): void;
+  /** Streams a Room Agent reply through the runtime's Local TTS track. */
+  speakReply?(request: VoiceModeReplySpeech): void;
+  /** Cancels any active or queued runtime TTS playback immediately. */
+  cancelReplySpeech?(reason?: string): void;
 }
 
 export interface VoiceModeMicrophone {

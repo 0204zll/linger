@@ -231,6 +231,8 @@ elsewhere.
 | Original file                 | 原文件                     |                                                   |
 | Float (a window)              | 悬浮                       | The floating Voice Mode window.                   |
 | Live Voice                    | 实时语音                   | Real-time two-way voice (avoid `Grok`).           |
+| Speech-to-text                | 语音转文字                 | ASR model section and capability label.           |
+| Text-to-speech                | 文字转语音                 | TTS model section and capability label.           |
 | Speaker                       | 发言人                     |                                                   |
 | ASR provider                  | ASR 服务商                 | `语音服务商` is the Voice provider.               |
 | Selection (for Voice Mode)    | 选中内容                   | Text a person points Voice Mode at.               |

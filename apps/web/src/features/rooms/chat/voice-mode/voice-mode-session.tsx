@@ -78,6 +78,8 @@ export interface VoiceModeSession {
   closing: boolean;
   entered: boolean;
   live?: VoiceModeLivePresentation;
+  /** Present in non-Live Voice Mode once reply audio playback is attached. */
+  replySoundOff?: boolean;
   microphoneSilent?: boolean;
   muted: boolean;
   prefix: VoiceTurnPrefix;

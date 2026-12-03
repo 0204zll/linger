@@ -2,31 +2,44 @@ import { defineMessages } from "@/i18n/messages";
 
 export const voiceSettingsMessages = defineMessages("voiceSettings", {
   title: "Voice",
-  localHardwareHeading: "Local computer",
-  localHardwareDescription:
-    "Hardware shared by local dictation and local read-aloud models.",
-  localHardwareComputerLabel: "Computer",
-  localHardwareComputerDescription:
-    "Choose which computer runs local dictation and local read-aloud models.",
-  localHardwareComputerOnline: "Online",
-  localHardwareComputerOffline: "Offline",
-
-  dictationHeading: "Dictation",
-  dictationDescription: "Speech-to-text for chat, Pocket Notes, and meetings.",
-  speechModelHeading: "Dictation models",
+  speechModelHeading: "Speech-to-text",
+  voiceModeHeading: "Voice Mode engine",
+  voiceModeLiveTitle: "Live voice",
+  voiceModeLiveDescription: "Real-time chat via xAI",
+  voiceModeStandardTitle: "Standard",
+  voiceModeStandardDescription: "Speech-to-text + Text-to-speech",
+  liveModeLabel: "Live voice",
+  liveModeKeyReady: "xAI key ready",
+  liveModeKeyMissing: "No xAI key",
+  liveModeKeyAdd: "Add key",
+  liveModeKeyReplace: "Replace key",
+  liveModeKeySaved: "xAI key saved.",
+  modelRowLabel: "Model",
+  modelSourceLocal: "Local",
+  modelSourceCloud: "Cloud",
+  modelSourceSystem: "System",
+  modelOptionWithSource: "{name} ({source})",
+  modelNotConfigured: "Not configured",
+  actionManageModels: "Manage…",
+  manageSttTitle: "Manage Speech-to-text models",
+  manageTtsTitle: "Manage Text-to-speech models",
+  manageModelsDescription:
+    "Download or remove local models, or configure cloud providers. Synced with Settings → Models.",
+  manageCloudOnlyDescription:
+    "Configure cloud speech-to-text for transcription and Voice Mode.",
+  openModelsSettings: "Open Settings → Models",
+  advancedHardwareHeading: "Advanced & hardware",
+  computerLabel: "Computer",
+  computerDescription: "Computer that runs local voice models.",
+  computerOfflineBadge: "Offline",
+  scopeVoiceModeActive: "Voice Mode",
+  scopeMeetingsOnly: "Meetings only",
+  scopeReadAloudOnly: "Read aloud only",
+  scopeOff: "Off",
   tabLocal: "On this computer",
   voiceSettingsLink: "Voice settings",
   openVoiceSettings: "More voice settings",
   modelsTabVoice: "Voice",
-
-  liveVoiceHeading: "Live Voice",
-  liveVoiceDescription:
-    "Real-time two-way voice conversations with your Agents.",
-  liveVoiceProviderTitle: "xAI real-time voice",
-  liveVoiceProviderDescription:
-    "Add an xAI API key to start real-time voice conversations.",
-  liveVoiceKeySaved: "xAI key saved.",
-  liveVoiceNotConfiguredHint: "Add an xAI API key to enable Live Voice.",
 
   badgeGpu: "GPU",
   badgeCpu: "CPU",
@@ -34,7 +47,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   runtimeError: "Runtime error",
 
   fallbackInsufficientVram:
-    "Running on CPU because available GPU memory (VRAM) is not enough for this dictation model.",
+    "Running on CPU because available GPU memory (VRAM) is not enough for this speech model.",
   fallbackInsufficientUnifiedMemory:
     "Running on CPU because available unified memory is not enough for GPU acceleration.",
   fallbackMemoryPressureWarn:
@@ -50,13 +63,13 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   fallbackGpuUnsupportedPlatform:
     "Running on CPU because GPU acceleration is not supported on this platform.",
   fallbackCpuOptimalForInt8:
-    "Running on CPU — this INT8 dictation model is optimized for fast CPU execution with zero GPU memory.",
+    "Running on CPU — this INT8 speech model is optimized for fast CPU execution with zero GPU memory.",
   fallbackGpuInitFailed:
-    "GPU initialization failed, so dictation automatically fell back to CPU.",
+    "GPU initialization failed, so speech recognition automatically fell back to CPU.",
   fallbackRuntimeOomFallback:
     "GPU ran out of memory during transcription and automatically fell back to CPU.",
   fallbackYieldedToLlm:
-    "Dictation yielded GPU memory to the active local chat model and is running on CPU.",
+    "Speech recognition yielded GPU memory to the active local LLM and is running on CPU.",
   fallbackNoSupportedGpu:
     "No supported GPU was detected on this computer; running on CPU automatically.",
 
@@ -66,6 +79,12 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   modelQwen3AsrDescription:
     "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
   modelWhisperDescription: "~99 languages. Supports GPU and CPU.",
+  modelKokoroDescription:
+    "Fast Chinese and English synthesis on CPU with 103 built-in voices.",
+  modelMossTtsDescription:
+    "Lightweight 48 kHz streaming synthesis across 20 languages on CPU.",
+  modelQwen3TtsDescription:
+    "Expressive multilingual synthesis across 10 languages. Supports GPU and CPU.",
   modelLanguagesCount: "~{count} languages",
   modelLicenseOptInNotice: "Custom license — opt-in download.",
   factParameters: "Parameters",
@@ -79,10 +98,10 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   factLanguagesExact: "{count} languages",
   factLanguagesSensevoice: "CN, EN, JA, KO, YUE",
   factLanguagesQwen3Asr: "20+ Chinese dialects",
+  factLanguagesBilingual: "CN, EN",
   factLanguagesMultilingual: "Multilingual",
   factPublisher: "Publisher",
   factEngine: "Engine",
-  factEngineSoniox: "Soniox Cloud",
   factDevice: "Acceleration",
   factDeviceCpuOnly: "CPU only",
   factDeviceGpuOrCpu: "GPU / CPU",
@@ -94,13 +113,13 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   factSpeakersDiarization: "Diarization",
   factSpeakersSeparation: "Speaker separation",
   factNoLocalStorage: "No local storage",
-  factNoLocalStorageValue: "0 MB",
   factLanguagesCloud: "60+ languages",
   factProvider: "Provider",
   factApiKey: "API key",
   factPrivacy: "Privacy",
   factPrivacyCloudAudio: "Cloud audio",
-  capabilitySpeech: "Speech",
+  capabilitySpeech: "Speech-to-text",
+  capabilityTts: "Text-to-speech",
   capabilityCloud: "Cloud",
   capabilityDiarization: "Diarization",
   sizeKb: "{kb} KB",
@@ -136,9 +155,9 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   actionUseInstead: "Use {name} instead",
 
   runtimeFailedTitle: "{name} failed to load",
-  runtimeFailedTitleUnnamed: "The dictation model failed to load",
+  runtimeFailedTitleUnnamed: "The speech model failed to load",
   runtimeFailedBody:
-    "Dictation on this computer will not work until the model loads. Try again, use another dictation model, or switch to cloud dictation.",
+    "Voice input on this computer will not work until the model loads. Try again, use another speech model or cloud speech, or save diagnostics for support.",
   runtimeFailedDetails: "Technical details",
 
   licenseDialogTitle: "Review model license",
@@ -147,55 +166,53 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   licenseDialogViewLink: "View {license}",
   licenseDialogConfirm: "Agree & download",
 
-  deleteDialogTitle: "Delete dictation model?",
+  deleteDialogTitle: "Delete speech-to-text model?",
   deleteDialogBody:
     "Remove {name} from this computer to free {size} of disk space. You can download it again later.",
   deleteDialogConfirm: "Delete",
 
   unavailableNoComputerTitle: "No local Computer connected",
   unavailableNoComputerBody:
-    "Connect a Computer in <link>Settings › Computers</link> to run dictation on your own machine, or switch to Cloud.",
+    "Connect a Computer in <link>Settings → Computers</link> to run speech recognition on your own machine, or switch to Cloud.",
   unavailableOfflineTitle: "{name} is offline",
   unavailableOfflineBody:
-    "Reconnect {name} in <link>Settings › Computers</link> to download or manage local dictation models, or switch to Cloud.",
+    "Reconnect {name} in <link>Settings → Computers</link> to download or manage local speech models, or switch to Cloud.",
   unavailableToolNotInstalled:
-    "Local speech tools are not installed on this Computer yet. Check <link>Settings › Computers</link> or switch to Cloud.",
+    "Local speech tools are not installed on this Computer yet. Check <link>Settings → Computers</link> or switch to Cloud.",
   unavailableSpeechUnsupported:
-    "This Computer's local models tool does not support local dictation yet. Update it in <link>Settings › Computers</link> or switch to Cloud.",
+    "This Computer's local models tool does not support local speech yet. Update it in <link>Settings → Computers</link> or switch to Cloud.",
   unavailableToolFailed:
-    "The local speech service reported an error on this Computer. Try refreshing or switch to Cloud.",
+    "The local speech runtime reported an error on this Computer. Try refreshing or switch to Cloud.",
   unavailableNotReported:
-    "Waiting for this Computer to report its local dictation status. Try refreshing or switch to Cloud.",
+    "Waiting for this Computer to report its local speech status. Try refreshing or switch to Cloud.",
   unavailableReadOnly:
-    "Only this Computer's owner can download or remove local dictation models.",
-  loadFailedTitle: "Could not load local dictation models",
+    "Only this Computer's owner can download or remove local speech models.",
+  loadFailedTitle: "Could not load local speech models",
 
   errorComputerOffline: "This Computer is offline. Reconnect it and try again.",
   errorForbidden:
-    "Only this Computer's owner can change its local dictation models.",
-  errorUnavailable:
-    "Local dictation is currently unavailable on this Computer.",
-  errorModelUnknown: "This Computer does not recognize that dictation model.",
+    "Only this Computer's owner can change its local speech models.",
+  errorUnavailable: "Local speech is currently unavailable on this Computer.",
+  errorModelUnknown: "This Computer does not recognize that speech model.",
   errorInvalidState:
     "That action is not available in the model's current state.",
   errorJobRunning:
-    "Another dictation model task is already running on this Computer.",
+    "Another speech model task is already running on this Computer.",
   errorDiskInsufficient:
     "Not enough free disk space on this Computer to download this model.",
   errorMemoryInsufficient:
     "Not enough free memory on this Computer to load this model.",
   errorPlatformUnsupported:
-    "This dictation model is not supported on this Computer's platform.",
+    "This speech model is not supported on this Computer's platform.",
   errorActionFailed:
-    "The Computer could not complete that dictation model action.",
+    "The Computer could not complete that speech model action.",
   errorActionUnconfirmed:
     "The Computer did not confirm the action in time. Try again.",
   errorServiceUnavailable:
-    "Local dictation management is temporarily unavailable. Try again.",
+    "Local speech management is temporarily unavailable. Try again.",
   errorSettingsSave: "Could not save voice settings. Try again.",
 
-  languageLabel: "Dictation language",
-  languageDescription: "Spoken language for dictation and transcription.",
+  languageLabel: "Language",
   languageAuto: "Auto-detect",
   languageZh: "Chinese",
   languageEn: "English",
@@ -210,18 +227,16 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   languageAr: "Arabic",
   languageHi: "Hindi",
 
-  cloudHeading: "Cloud dictation (Soniox)",
-  cloudDescription: "Cloud speech-to-text with speaker separation.",
+  cloudHeading: "Soniox Cloud",
+  cloudDescription: "Cloud transcription with speaker separation.",
   cloudUseButton: "Use",
   cloudUsingBadge: "In use",
   cloudKeyReplace: "Replace key",
   cloudKeyAdd: "Add key",
   cloudKeySaved: "Soniox key saved.",
-  cloudNotConfiguredHint:
-    "Add a Soniox API key to enable cloud dictation and transcription.",
+  cloudNotConfiguredHint: "Add a Soniox API key to enable cloud transcription.",
 
-  inputLabel: "Microphone",
-  inputDescription: "Browser-only microphone choice.",
+  inputLabel: "Input",
   inputSystemDefault: "System default",
   inputGrantAccess: "Grant microphone access",
   inputTest: "Test",
@@ -235,125 +250,69 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   inputNoDevices: "No microphone found.",
 
   useGpuLabel: "Use GPU",
-  useGpuDescription:
-    "Applies to local dictation and local read-aloud models on this computer.",
+  useGpuDescription: "Use GPU when available; falls back to CPU.",
   useGpuNoGpuCaption: "No supported GPU detected; running on CPU.",
 
   quickSetupLocalTab: "On this computer",
   quickSetupRecommended: "Recommended",
   quickSetupCloudTab: "Cloud",
   quickSetupLocalSubtitle:
-    "Free & private — runs dictation locally on your Computer with no API key.",
+    "Free & private — runs speech recognition locally on your Computer with no API key.",
   quickSetupDownloadAndEnable: "Download & enable",
   quickSetupUseModel: "Use model",
   quickSetupEnabling: "Enabling…",
   quickSetupNoOnlineComputer:
-    "No online Computer with local dictation was found. You can still use Cloud dictation.",
+    "No online Computer with local speech was found. You can still use Cloud transcription.",
 
-  ttsSectionHeading: "Read aloud",
+  voiceInputEyebrow: "Voice input",
+  ttsSectionHeading: "Text-to-speech",
   ttsSectionDescription:
-    "Read Agent replies aloud with local models or system voices.",
-  ttsRefreshAction: "Refresh local read-aloud models",
-  ttsShowReadButtonLabel: "Read-aloud button",
-  ttsShowReadButtonDescription: "Show on Agent replies",
-  ttsAutoReadLabel: "Auto-read Agent replies",
-  ttsAutoReadDescription: "Read each Agent reply aloud automatically",
-  ttsEngineLabel: "Read-aloud engine",
-  ttsEngineDescription: "Choose how Linger generates spoken audio.",
-  ttsEngineLocal: "On-device (Local)",
-  ttsEngineSystem: "System voice",
+    "Read assistant replies aloud with local models or system speech.",
+  ttsRefreshAction: "Refresh local TTS",
+  ttsEngineSystem: "System speech",
   ttsEngineSystemHint:
-    "Uses your operating system's built-in voices — zero download, zero GPU memory.",
-  ttsEngineCloudMigrationTitle: "Cloud read-aloud is no longer available",
-  ttsEngineCloudMigrationBody:
-    "Switch to an on-device local model or a system voice to read Agent replies aloud.",
-  ttsEngineCloudMigrationPlaceholder: "Choose a read-aloud engine",
-  ttsSwitchToLocalAction: "Use on-device (Local)",
-  ttsModelLabel: "Read-aloud models",
-  ttsModelRecommended: "Recommended",
-  ttsModelStatusInUse: "In use",
-  ttsModelStatusDownloaded: "Downloaded",
-  ttsModelStatusNotDownloaded: "Not downloaded",
-  ttsModelStatusDownloading: "Downloading…",
-  ttsModelStatusLoading: "Loading…",
-  ttsModelStatusFailed: "Failed",
-  ttsModelFactPlayback: "Playback",
-  ttsModelFactVoices: "Voices",
-  ttsModelVoicesCount: {
-    one: "{count} voice",
-    other: "{count} voices",
-  },
+    "Uses your operating system's built-in speech voices — zero download, zero VRAM.",
+  ttsModelLabel: "TTS model",
   ttsModelPillStreaming: "Streaming",
   ttsModelPillSentence: "Sentence",
-  ttsModelPillCpuOnly: "CPU",
-  ttsModelPillGpuVram: "~{vram} VRAM",
   ttsModelPillSampleRate: "{khz} kHz",
   ttsModelActionDownload: "Download",
   ttsModelActionCancel: "Cancel",
-  ttsModelActionUse: "Use",
   ttsModelActionRetry: "Retry",
-  ttsModelDeleteTitle: "Delete read-aloud model?",
+  ttsModelDeleteTitle: "Delete text-to-speech model?",
   ttsModelDeleteBody:
     "Remove {name} from this computer to free {size} of disk space. You can download it again later.",
   ttsUnavailableDeploymentTitle: "Local models are not enabled here",
   ttsUnavailableDeploymentBody:
-    "This server does not run local read-aloud models. Switch to System voice for zero-download playback.",
+    "This server does not run local speech models. Switch to System speech for zero-download playback.",
   ttsUnavailableNoComputerTitle: "No local Computer connected",
   ttsUnavailableNoComputerBody:
-    "Connect a Computer in <link>Settings › Computers</link> to use local read-aloud models, or switch to System voice.",
-  ttsUnavailableOfflineTitle: "Local read-aloud unavailable ({name} offline)",
+    "Connect a Computer in <link>Settings → Computers</link> to use local TTS models, or switch to System speech.",
+  ttsUnavailableOfflineTitle: "Local TTS unavailable ({name} offline)",
   ttsUnavailableOfflineBody:
-    "Reconnect {name} in <link>Settings › Computers</link> to manage or play local read-aloud models, or switch to System voice.",
-  ttsUnavailableUnsupportedTitle:
-    "Update Linger Desktop to use local read-aloud models",
+    "Reconnect {name} in <link>Settings → Computers</link> to manage or play local TTS models, or switch to System speech.",
+  ttsUnavailableUnsupportedTitle: "Local TTS requires a newer kit",
   ttsUnavailableUnsupportedBody:
-    "This Computer's local models tool does not include local read-aloud yet. Update Linger Desktop or its local models tool in <link>Settings › Computers</link>, or use System voice right away.",
+    "This Computer's local models tool does not include local TTS yet. Update it in <link>Settings → Computers</link>, or use System speech right away.",
   ttsUnavailableToolNotInstalled:
-    "Local models tools are not installed on this Computer yet. Check <link>Settings › Computers</link>, or use System voice.",
+    "Local models tools are not installed on this Computer yet. Check <link>Settings → Computers</link>, or use System speech.",
   ttsUnavailableToolFailed:
-    "The local read-aloud service reported an error on this Computer. Try refreshing or switch to System voice.",
+    "The local TTS runtime reported an error on this Computer. Try refreshing or switch to System speech.",
   ttsUnavailableNotReported:
-    "Waiting for this Computer to report its local read-aloud catalog. Try refreshing or switch to System voice.",
+    "Waiting for this Computer to report its local TTS catalog. Try refreshing or switch to System speech.",
   ttsUnavailableReadOnly:
-    "Only this Computer's owner can download or remove local read-aloud models.",
-  ttsSwitchToSystemAction: "Use system voice",
+    "Only this Computer's owner can download or remove local TTS models.",
   ttsFallbackYieldedToStt:
-    "Read aloud yielded GPU memory to active dictation and is running on CPU.",
-  ttsCoexistLabel: "Share GPU with chat model",
-  ttsCoexistDescription:
-    "Control how local read-aloud shares GPU memory with your local chat model.",
-  ttsCoexistYieldToLlm: "Pause read aloud when GPU is busy (Recommended)",
-  ttsCoexistKeepBoth: "Keep both loaded (15 min idle)",
-  ttsCoexistHintGpuYield:
-    "{name} runs at lower priority, unloads after 10 minutes idle, and falls back to CPU whenever your local chat model needs GPU memory.",
-  ttsCoexistHintGpuKeepBoth:
-    "Keeps {name} loaded for 15 minutes of idle time when GPU memory allows while following your GPU setting and memory guardrails.",
-  ttsCoexistHintGenericYield:
-    "CPU-only models use no GPU memory; GPU models automatically yield to CPU when GPU memory is tight.",
+    "Read aloud yielded GPU memory to active speech recognition and is running on CPU.",
   ttsVoiceLabel: "Voice",
-  ttsVoiceDescriptionLocal:
-    "Voice provided by the active local read-aloud model.",
-  ttsVoiceDescriptionSystem:
-    "Voice provided by your browser or operating system.",
   ttsVoiceSystemDefault: "System default voice",
+  ttsVoiceOtherLanguages: "Other languages",
   ttsVoiceModelDefault: "Model default voice",
   ttsVoiceUnavailable: "No voices reported yet",
-  ttsVoiceGenderFemale: "Female",
-  ttsVoiceGenderMale: "Male",
-  ttsVoiceGenderNeutral: "Neutral",
-  ttsVoiceCloneTag: "Cloned",
-  ttsVoiceSearchPlaceholder: "Filter voices…",
-  ttsVoiceSearchLabel: "Filter voices",
-  ttsVoiceSearchClear: "Clear voice filter",
-  ttsVoiceSearchEmpty: 'No voices match "{query}".',
-  ttsVoiceGroupOther: "Other languages",
-  ttsCloneComplianceTitle: "Voice cloning consent",
+  ttsCloneComplianceTitle: "Voice cloning compliance notice (GB 45438-2025)",
   ttsCloneComplianceBody:
-    "Only use a cloned voice with the speaker's clear permission, and clearly label AI-generated audio (including under regulations such as GB 45438-2025).",
+    "Before using a cloned voice, obtain explicit authorization from the speaker and ensure AI-synthesized audio (AIGC) is clearly labeled.",
   ttsSpeedLabel: "Speed",
-  ttsSpeedDescription: "Playback speed for read-aloud audio.",
-  ttsVolumeLabel: "Volume",
-  ttsVolumeDescription: "Output volume for read-aloud audio.",
   ttsPreviewAction: "Preview",
   ttsPreviewStop: "Stop",
   ttsPreviewLoading: "Synthesizing…",
@@ -361,29 +320,25 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsPreviewPlayingDevice: "Playing sample ({device})…",
   ttsPreviewSample: "Hello! This is a voice preview from Linger Read Aloud.",
   ttsPreviewNeedsDownload:
-    "Download and select a local read-aloud model first, or switch to System voice.",
+    "Download the selected TTS model first, or switch to System speech.",
   ttsPreviewNeedsOnlineComputer:
-    "Reconnect your Computer to preview local read-aloud, or switch to System voice.",
+    "Reconnect your Computer to preview local TTS, or switch to System speech.",
   ttsPreviewSystemUnsupported:
-    "System voice synthesis is not available in this browser.",
+    "System speech synthesis is not available in this browser.",
   ttsPreviewFailed: "Could not preview this voice right now. Try again.",
   ttsErrorVoiceUnknown: "This Computer does not recognize the selected voice.",
   ttsErrorUnsupported:
-    "This Computer's local models tool does not support local read-aloud yet.",
-  ttsErrorUnavailable:
-    "Local read-aloud is currently unavailable on this Computer.",
-  ttsErrorActionFailed:
-    "The Computer could not complete that read-aloud model action.",
-  ttsErrorSynthesizeFailed:
-    "Local read-aloud synthesis failed on this Computer.",
+    "This Computer's local models tool does not support local TTS yet.",
+  ttsErrorUnavailable: "Local TTS is currently unavailable on this Computer.",
+  ttsErrorActionFailed: "The Computer could not complete that TTS action.",
+  ttsErrorSynthesizeFailed: "Local TTS synthesis failed on this Computer.",
   ttsErrorServiceUnavailable:
-    "Local read-aloud management is temporarily unavailable. Try again.",
+    "Local TTS management is temporarily unavailable. Try again.",
   ttsErrorJobRunning:
-    "Another read-aloud model task is already running on this Computer.",
-  ttsErrorModelUnknown:
-    "This Computer does not recognize that read-aloud model.",
+    "Another TTS model task is already running on this Computer.",
+  ttsErrorModelUnknown: "This Computer does not recognize that TTS model.",
   ttsErrorPlatformUnsupported:
-    "This read-aloud model is not supported on this Computer's platform.",
+    "This TTS model is not supported on this Computer's platform.",
   ttsErrorForbidden:
-    "Only this Computer's owner can change its local read-aloud models.",
+    "Only this Computer's owner can change its local TTS models.",
 });

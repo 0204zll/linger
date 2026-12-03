@@ -222,7 +222,7 @@ function MiniWindow({
   // Live Voice Mode shows the call as it was said, so a reply saved late or
   // an Agent answer arriving between turns never reorders it.
   const transcript = session.live?.transcript;
-  const soundOff = session.live?.soundOff;
+  const soundOff = session.live?.soundOff ?? session.replySoundOff;
   const pendingMaterials = useSyncExternalStore(
     subscribeRoomComposerDrafts,
     () =>
@@ -554,20 +554,31 @@ function MiniWindow({
           </p>
         )}
         {transcript ? (
-          transcript.map((line) => (
-            <Bubble
-              agent={line.speaker !== "you"}
-              author={
-                line.speaker === "you"
-                  ? t(commonMessages.you)
-                  : session.target.recipient?.display_name || t(m.reply)
-              }
-              key={line.id}
-              own={line.speaker === "you"}
-              pending={line.pending}
-              text={line.text}
-            />
-          ))
+          <>
+            {transcript.map((line) => (
+              <Bubble
+                agent={line.speaker !== "you"}
+                author={
+                  line.speaker === "you"
+                    ? t(commonMessages.you)
+                    : session.target.recipient?.display_name || t(m.reply)
+                }
+                key={line.id}
+                own={line.speaker === "you"}
+                pending={line.pending}
+                text={line.text}
+              />
+            ))}
+            {saying ? (
+              <Bubble
+                author={t(commonMessages.you)}
+                key="live-saying"
+                own
+                pending
+                text={saying}
+              />
+            ) : null}
+          </>
         ) : (
           <>
             {turns.map((message) => (
@@ -593,22 +604,20 @@ function MiniWindow({
                 text={t(m.working)}
               />
             ))}
-            {pendingSent ? (
+            {/* Keep the active dictation turn in one stable Bubble across
+                speaking -> queued -> sending so committing never unmounts and
+                replays the fade-in animation. */}
+            {live ? (
               <Bubble
                 author={t(commonMessages.you)}
+                key="dictation-live"
                 own
                 pending
-                text={pendingSent}
+                text={live}
               />
-            ) : null}
-            {heard ? (
-              <Bubble author={t(commonMessages.you)} own pending text={heard} />
             ) : null}
           </>
         )}
-        {saying ? (
-          <Bubble author={t(commonMessages.you)} own pending text={saying} />
-        ) : null}
       </div>
     </div>
   );
@@ -944,7 +953,7 @@ const Bubble = memo(function Bubble({
             : agent
               ? "px-1 text-foreground"
               : "rounded-2xl bg-muted px-3 py-1.5 text-foreground"
-        } ${pending ? "opacity-70" : ""}`}
+        } ${pending && !own ? "opacity-70" : ""}`}
       >
         <FadingText text={text} />
       </p>

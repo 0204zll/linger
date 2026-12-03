@@ -31,6 +31,7 @@ const (
 	ttsStatusSchema  = "localmodels.tts-status/v1"
 	ttsRuntimeSchema = "localmodels.tts-runtime/v1"
 	ttsEventSchema   = "localmodels.tts-event/v1"
+	ttsVoicesSchema  = "localmodels.tts-voices/v1"
 
 	// CodeTtsUnsupported reports that the installed localmodels kit does
 	// not yet implement the `localmodels tts` subcommand.
@@ -39,6 +40,13 @@ const (
 	// maxTtsAudioBytes keeps base64-encoded WAV safely inside the 4 MiB Runner
 	// Gateway frame limit and the 3,600,000-character wire schema ceiling.
 	maxTtsAudioBytes = 2_600_000
+
+	// maxTtsStreamChunkBytes bounds each streamed PCM frame (~340 ms at 48 kHz
+	// mono PCM16, ~44 KB base64) well below the 262,144-char wire chunk limit.
+	maxTtsStreamChunkBytes = 32 * 1024
+
+	// maxTtsStreamBytes caps total streamed PCM (~5.5 minutes at 48 kHz mono).
+	maxTtsStreamBytes = 32 << 20
 )
 
 // TtsAction names, as the Runner Gateway sends them.
@@ -115,6 +123,30 @@ type TtsSynthesizeResult struct {
 	FallbackReason  string
 }
 
+// TtsStreamMeta carries audio format and runtime metadata read from the
+// streaming sidecar response headers before the first PCM chunk arrives.
+type TtsStreamMeta struct {
+	SampleRate      uint64
+	Model           string
+	Voice           string
+	RequestedDevice string
+	EffectiveDevice string
+	FallbackReason  string
+}
+
+// TtsStreamResult summarizes a completed streaming PCM synthesis call.
+type TtsStreamResult struct {
+	SampleRate      uint64
+	TotalBytes      uint64
+	ChunkCount      uint64
+	DurationSeconds float64
+	Model           string
+	Voice           string
+	RequestedDevice string
+	EffectiveDevice string
+	FallbackReason  string
+}
+
 // TtsSynthesizeError carries a structured failure code from local TTS
 // synthesis back over the Runner Gateway.
 type TtsSynthesizeError struct {
@@ -163,20 +195,22 @@ type TtsLibrary struct {
 	probeMu   sync.Mutex
 	wg        sync.WaitGroup
 
-	mu                sync.Mutex
-	closed            bool
-	polling           bool
-	jobs              map[string]struct{}
-	current           *wire.LocalTtsSnapshot
-	ttsSupport        speechSupportState
-	probedToolVersion string
-	sidecarBaseURL    string
-	sidecarKeyFile    string
-	lastLoadedModel   string
-	activeLoad        *runningTtsLoad
-	lastEffectiveDev  string
-	lastFallbackRsn   string
-	synthesizeFailing bool
+	mu                 sync.Mutex
+	closed             bool
+	polling            bool
+	jobs               map[string]struct{}
+	current            *wire.LocalTtsSnapshot
+	ttsSupport         speechSupportState
+	probedToolVersion  string
+	sidecarBaseURL     string
+	sidecarKeyFile     string
+	lastLoadedModel    string
+	activeLoad         *runningTtsLoad
+	lastEffectiveDev   string
+	lastFallbackRsn    string
+	synthesizeFailing  bool
+	voicesCacheVersion string
+	voicesCache        map[string][]wire.LocalTtsVoice
 }
 
 type runningTtsLoad struct {
@@ -216,6 +250,7 @@ func NewTts(options TtsOptions) *TtsLibrary {
 		ctx:              ctx,
 		stop:             stop,
 		jobs:             make(map[string]struct{}),
+		voicesCache:      make(map[string][]wire.LocalTtsVoice),
 	}
 	if t.progressInterval <= 0 {
 		t.progressInterval = defaultProgressInterval
@@ -347,6 +382,7 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 		}
 	}
 	t.mu.Unlock()
+	t.populateCatalogVoices(ctx, &snap)
 	t.ensureTtsPlatformPreload()
 	t.commitAndPublish(snap)
 	t.reconcile(snap)
@@ -927,6 +963,79 @@ func (t *TtsLibrary) synthesizeOnSidecar(ctx context.Context, req TtsSynthesizeR
 	return result, err
 }
 
+// SynthesizeStream calls the local loopback TTS sidecar with streaming mono
+// PCM16 (`POST /v1/audio/speech` with `stream: true, response_format: "pcm"`),
+// invoking onChunk for every sample-aligned PCM chunk as soon as it arrives.
+func (t *TtsLibrary) SynthesizeStream(
+	ctx context.Context,
+	req TtsSynthesizeRequest,
+	onChunk func(meta TtsStreamMeta, pcm []byte) error,
+) (TtsStreamResult, error) {
+	if t.tool == nil {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:    CodeToolNotInstalled,
+			Message: "localmodels tool is not installed",
+		}
+	}
+	if strings.TrimSpace(req.Input) == "" {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:    "INVALID_INPUT",
+			Message: "input text is required",
+		}
+	}
+	if onChunk == nil {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:    "INVALID_INPUT",
+			Message: "stream chunk callback is required",
+		}
+	}
+	result, err := t.synthesizeStreamOnSidecar(ctx, req, onChunk)
+	if err != nil {
+		if ctx.Err() == nil && ttsFailureChangesRuntime(err) && t.setSynthesizeFailing(true) {
+			t.refreshInBackground()
+		}
+		return TtsStreamResult{}, err
+	}
+
+	t.mu.Lock()
+	changed := (result.EffectiveDevice != "" && result.EffectiveDevice != t.lastEffectiveDev) ||
+		result.FallbackReason != t.lastFallbackRsn
+	if result.EffectiveDevice != "" {
+		t.lastEffectiveDev = result.EffectiveDevice
+	}
+	t.lastFallbackRsn = result.FallbackReason
+	t.mu.Unlock()
+	if recovered := t.setSynthesizeFailing(false); changed || recovered {
+		t.refreshInBackground()
+	}
+	return result, nil
+}
+
+func (t *TtsLibrary) synthesizeStreamOnSidecar(
+	ctx context.Context,
+	req TtsSynthesizeRequest,
+	onChunk func(meta TtsStreamMeta, pcm []byte) error,
+) (TtsStreamResult, error) {
+	baseURL, keyFile, err := t.ensureSidecar(ctx, false)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	var emitted bool
+	wrapped := func(meta TtsStreamMeta, pcm []byte) error {
+		emitted = true
+		return onChunk(meta, pcm)
+	}
+	result, err := t.postSynthesisStream(ctx, baseURL, keyFile, req, wrapped)
+	if err != nil && !emitted && isRetryableSidecarDialError(err) {
+		baseURL, keyFile, startErr := t.ensureSidecar(ctx, true)
+		if startErr != nil {
+			return TtsStreamResult{}, startErr
+		}
+		result, err = t.postSynthesisStream(ctx, baseURL, keyFile, req, onChunk)
+	}
+	return result, err
+}
+
 func (t *TtsLibrary) setSynthesizeFailing(failing bool) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1240,6 +1349,258 @@ func (t *TtsLibrary) postSynthesis(
 	}, nil
 }
 
+func (t *TtsLibrary) streamingHTTPClient() *http.Client {
+	if t.httpClient == nil {
+		return &http.Client{}
+	}
+	return &http.Client{
+		Transport: t.httpClient.Transport,
+	}
+}
+
+func parseTtsStreamMeta(headers http.Header, req TtsSynthesizeRequest) TtsStreamMeta {
+	sampleRate := uint64(24000)
+	if hdr := strings.TrimSpace(headers.Get("X-Audio-Sample-Rate")); hdr != "" {
+		if parsed, err := strconv.ParseUint(hdr, 10, 64); err == nil && parsed >= 8000 && parsed <= 192000 {
+			sampleRate = parsed
+		}
+	}
+	modelOut := strings.TrimSpace(headers.Get("X-TTS-Model"))
+	if modelOut == "" {
+		modelOut = strings.TrimSpace(req.ModelID)
+	}
+	if modelOut == "" {
+		modelOut = "default"
+	}
+	voiceOut := strings.TrimSpace(headers.Get("X-TTS-Voice"))
+	if voiceOut == "" {
+		voiceOut = strings.TrimSpace(req.Voice)
+	}
+	if voiceOut == "" {
+		voiceOut = "default"
+	}
+	requestedDevice := strings.TrimSpace(headers.Get("X-TTS-Requested-Device"))
+	if !slices.Contains(speechRequestedDevices, requestedDevice) {
+		if req.UseGPU != nil && *req.UseGPU {
+			requestedDevice = "gpu"
+		} else {
+			requestedDevice = "cpu"
+		}
+	}
+	effectiveDevice := strings.TrimSpace(headers.Get("X-TTS-Effective-Device"))
+	if !slices.Contains(speechEffectiveDevices, effectiveDevice) {
+		effectiveDevice = ""
+	}
+	fallbackReason := strings.TrimSpace(headers.Get("X-TTS-Fallback-Reason"))
+	if !slices.Contains(ttsFallbackReasons, fallbackReason) {
+		fallbackReason = ""
+	}
+	return TtsStreamMeta{
+		SampleRate:      sampleRate,
+		Model:           clip(modelOut, 160),
+		Voice:           clip(voiceOut, 128),
+		RequestedDevice: requestedDevice,
+		EffectiveDevice: effectiveDevice,
+		FallbackReason:  fallbackReason,
+	}
+}
+
+func (t *TtsLibrary) postSynthesisStream(
+	ctx context.Context,
+	baseURL, keyFile string,
+	req TtsSynthesizeRequest,
+	onChunk func(meta TtsStreamMeta, pcm []byte) error,
+) (TtsStreamResult, error) {
+	tokenBytes, err := readBounded(keyFile, maxSpeechKeyBytes)
+	if err != nil {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:      "SIDECAR_KEY_UNREADABLE",
+			Message:   "failed to read local TTS sidecar token",
+			Retryable: true,
+		}
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	if token == "" {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:      "SIDECAR_KEY_EMPTY",
+			Message:   "local TTS sidecar token is empty",
+			Retryable: true,
+		}
+	}
+
+	bodyMap := map[string]any{
+		"input":           req.Input,
+		"response_format": "pcm",
+		"stream":          true,
+	}
+	if model := strings.TrimSpace(req.ModelID); model != "" {
+		bodyMap["model"] = model
+	}
+	if voice := strings.TrimSpace(req.Voice); voice != "" {
+		bodyMap["voice"] = voice
+	}
+	if req.Speed != nil {
+		bodyMap["speed"] = *req.Speed
+	}
+	if req.UseGPU != nil {
+		bodyMap["use_gpu"] = *req.UseGPU
+	}
+	if req.KeepLoadedSeconds != nil {
+		bodyMap["keep_loaded_seconds"] = *req.KeepLoadedSeconds
+	}
+	if instructions := strings.TrimSpace(req.Instructions); instructions != "" {
+		bodyMap["instructions"] = instructions
+	}
+	encodedBody, err := json.Marshal(bodyMap)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+
+	endpoint := strings.TrimRight(baseURL, "/") + "/v1/audio/speech"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encodedBody))
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := t.streamingHTTPClient().Do(httpReq)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	readDone := make(chan struct{})
+	defer func() {
+		close(readDone)
+		_ = resp.Body.Close()
+	}()
+	// Unblock resp.Body.Read promptly when a client cancels playback mid-stream.
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = resp.Body.Close()
+		case <-readDone:
+		}
+	}()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+		code := fmt.Sprintf("SIDECAR_HTTP_%d", resp.StatusCode)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
+			code = "LOCAL_TTS_STREAM_UNSUPPORTED"
+		}
+		message := clip(strings.TrimSpace(string(errBytes)), 1000)
+		var errDoc struct {
+			Error *struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(errBytes, &errDoc) == nil && errDoc.Error != nil {
+			if c := strings.TrimSpace(errDoc.Error.Code); c != "" && code != "LOCAL_TTS_STREAM_UNSUPPORTED" {
+				code = clip(c, 128)
+			}
+			if m := strings.TrimSpace(errDoc.Error.Message); m != "" {
+				message = clip(m, 1000)
+			}
+		}
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:      code,
+			Message:   message,
+			Retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		}
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if semi := strings.IndexByte(contentType, ';'); semi >= 0 {
+		contentType = strings.TrimSpace(contentType[:semi])
+	}
+	if contentType != "" && contentType != "audio/pcm" && contentType != "application/octet-stream" {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:      "LOCAL_TTS_STREAM_UNSUPPORTED",
+			Message:   "local TTS sidecar returned non-PCM content type: " + clip(contentType, 64),
+			Retryable: false,
+		}
+	}
+
+	meta := parseTtsStreamMeta(resp.Header, req)
+	buf := make([]byte, maxTtsStreamChunkBytes)
+	var carry []byte
+	var totalBytes uint64
+	var chunkCount uint64
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			var frame []byte
+			if len(carry) > 0 {
+				frame = make([]byte, len(carry)+n)
+				copy(frame, carry)
+				copy(frame[len(carry):], buf[:n])
+				carry = nil
+			} else {
+				frame = buf[:n]
+			}
+			// Keep every emitted chunk aligned to whole 16-bit mono PCM samples.
+			if len(frame)%2 == 1 {
+				carry = []byte{frame[len(frame)-1]}
+				frame = frame[:len(frame)-1]
+			}
+			if len(frame) > 0 {
+				if totalBytes+uint64(len(frame)) > maxTtsStreamBytes {
+					return TtsStreamResult{}, &TtsSynthesizeError{
+						Code:      "AUDIO_TOO_LARGE",
+						Message:   "streamed audio exceeds maximum stream size",
+						Retryable: false,
+					}
+				}
+				chunkCopy := append([]byte(nil), frame...)
+				if cbErr := onChunk(meta, chunkCopy); cbErr != nil {
+					return TtsStreamResult{}, cbErr
+				}
+				totalBytes += uint64(len(chunkCopy))
+				chunkCount++
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if ctx.Err() != nil {
+				return TtsStreamResult{}, ctx.Err()
+			}
+			return TtsStreamResult{}, &TtsSynthesizeError{
+				Code:      "SYNTHESIZE_READ_FAILED",
+				Message:   readErr.Error(),
+				Retryable: chunkCount == 0,
+			}
+		}
+	}
+
+	if totalBytes == 0 {
+		return TtsStreamResult{}, &TtsSynthesizeError{
+			Code:      "SYNTHESIZE_EMPTY_AUDIO",
+			Message:   "local TTS sidecar returned empty audio stream",
+			Retryable: true,
+		}
+	}
+
+	durationSeconds := 0.0
+	if meta.SampleRate > 0 {
+		durationSeconds = float64(totalBytes) / float64(meta.SampleRate*2)
+	}
+	return TtsStreamResult{
+		SampleRate:      meta.SampleRate,
+		TotalBytes:      totalBytes,
+		ChunkCount:      chunkCount,
+		DurationSeconds: durationSeconds,
+		Model:           meta.Model,
+		Voice:           meta.Voice,
+		RequestedDevice: meta.RequestedDevice,
+		EffectiveDevice: meta.EffectiveDevice,
+		FallbackReason:  meta.FallbackReason,
+	}, nil
+}
+
 func wavSampleRate(wav []byte) (uint64, bool) {
 	if len(wav) < 28 || string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
 		return 0, false
@@ -1311,34 +1672,29 @@ type ttsStatusDoc struct {
 		} `json:"error"`
 	} `json:"runtime"`
 	Models []struct {
-		ID                string   `json:"id"`
-		Name              string   `json:"name"`
-		Engine            string   `json:"engine"`
-		Languages         []string `json:"languages"`
-		LanguageCount     uint64   `json:"language_count"`
-		License           string   `json:"license"`
-		LicenseURL        string   `json:"license_url"`
-		CommercialNotice  *string  `json:"commercial_notice"`
-		OptInOnly         *bool    `json:"opt_in_only"`
-		DiskSizeBytes     uint64   `json:"disk_size_bytes"`
-		VRAMEstimateBytes uint64   `json:"vram_estimate_bytes"`
-		RAMEstimateBytes  uint64   `json:"ram_estimate_bytes"`
-		GPUSupported      bool     `json:"gpu_supported"`
-		Streaming         *bool    `json:"streaming"`
-		SampleRate        *uint64  `json:"sample_rate"`
-		SupportsClone     *bool    `json:"supports_clone"`
-		DefaultVoice      *string  `json:"default_voice"`
-		VoiceCount        *uint64  `json:"voice_count"`
-		Voices            []struct {
-			ID       string  `json:"id"`
-			Name     string  `json:"name"`
-			Language *string `json:"language"`
-			Gender   *string `json:"gender"`
-			IsClone  *bool   `json:"is_clone"`
-		} `json:"voices"`
-		State    string `json:"state"`
-		Active   bool   `json:"active"`
-		Download *struct {
+		ID                string        `json:"id"`
+		Name              string        `json:"name"`
+		Engine            string        `json:"engine"`
+		Languages         []string      `json:"languages"`
+		LanguageCount     uint64        `json:"language_count"`
+		License           string        `json:"license"`
+		LicenseURL        string        `json:"license_url"`
+		CommercialNotice  *string       `json:"commercial_notice"`
+		OptInOnly         *bool         `json:"opt_in_only"`
+		DiskSizeBytes     uint64        `json:"disk_size_bytes"`
+		VRAMEstimateBytes uint64        `json:"vram_estimate_bytes"`
+		RAMEstimateBytes  uint64        `json:"ram_estimate_bytes"`
+		GPUSupported      bool          `json:"gpu_supported"`
+		Streaming         *bool         `json:"streaming"`
+		SupportsStreaming *bool         `json:"supports_streaming"`
+		SampleRate        *uint64       `json:"sample_rate"`
+		SupportsClone     *bool         `json:"supports_clone"`
+		DefaultVoice      *string       `json:"default_voice"`
+		VoiceCount        *uint64       `json:"voice_count"`
+		Voices            []ttsVoiceDoc `json:"voices"`
+		State             string        `json:"state"`
+		Active            bool          `json:"active"`
+		Download          *struct {
 			Step           string  `json:"step"`
 			DoneBytes      uint64  `json:"done_bytes"`
 			TotalBytes     uint64  `json:"total_bytes"`
@@ -1351,6 +1707,122 @@ type ttsStatusDoc struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	} `json:"models"`
+}
+
+type ttsVoiceDoc struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Language *string `json:"language"`
+	Gender   *string `json:"gender"`
+	IsClone  *bool   `json:"is_clone"`
+}
+
+type ttsVoicesDoc struct {
+	Schema string        `json:"schema"`
+	OK     bool          `json:"ok"`
+	Model  string        `json:"model"`
+	Voices []ttsVoiceDoc `json:"voices"`
+}
+
+func mapTtsVoices(raw []ttsVoiceDoc) []wire.LocalTtsVoice {
+	if len(raw) == 0 {
+		return nil
+	}
+	voices := make([]wire.LocalTtsVoice, 0, min(len(raw), 256))
+	for _, v := range raw {
+		if len(voices) >= 256 {
+			break
+		}
+		if !ValidTtsVoiceID(v.ID) {
+			continue
+		}
+		name := clip(strings.TrimSpace(v.Name), 128)
+		if name == "" {
+			name = v.ID
+		}
+		wv := wire.LocalTtsVoice{
+			ID:      v.ID,
+			Name:    name,
+			IsClone: v.IsClone,
+		}
+		if v.Language != nil {
+			wv.Language = clip(strings.TrimSpace(*v.Language), 32)
+		}
+		if v.Gender != nil {
+			wv.Gender = clip(strings.TrimSpace(*v.Gender), 32)
+		}
+		voices = append(voices, wv)
+	}
+	if len(voices) == 0 {
+		return nil
+	}
+	return voices
+}
+
+func parseTtsVoices(raw string) ([]wire.LocalTtsVoice, error) {
+	var doc ttsVoicesDoc
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return nil, fmt.Errorf("decode tts voices: %w", err)
+	}
+	if doc.Schema != ttsVoicesSchema {
+		return nil, fmt.Errorf("tts voices schema is %q", doc.Schema)
+	}
+	if !doc.OK {
+		return nil, errors.New("tts voices returned ok=false")
+	}
+	return mapTtsVoices(doc.Voices), nil
+}
+
+// populateCatalogVoices fills in per-model voice catalogs via
+// `localmodels tts voices --model <id> --json` when `tts status` omits the
+// inline voices array, caching results per kit version so steady-state
+// refreshes incur zero extra subprocesses.
+func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, snap *wire.LocalTtsSnapshot) {
+	if t.tool == nil || snap == nil || len(snap.Models) == 0 {
+		return
+	}
+	t.mu.Lock()
+	if snap.ToolVersion != t.voicesCacheVersion {
+		t.voicesCache = make(map[string][]wire.LocalTtsVoice)
+		t.voicesCacheVersion = snap.ToolVersion
+	}
+	t.mu.Unlock()
+
+	for i := range snap.Models {
+		modelID := snap.Models[i].ID
+		if len(snap.Models[i].Voices) > 0 {
+			copied := slices.Clone(snap.Models[i].Voices)
+			t.mu.Lock()
+			t.voicesCache[modelID] = copied
+			t.mu.Unlock()
+			continue
+		}
+		t.mu.Lock()
+		cached, ok := t.voicesCache[modelID]
+		t.mu.Unlock()
+		if ok {
+			snap.Models[i].Voices = slices.Clone(cached)
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		voicesCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
+		args := []string{"-P", "-s", "-m", "localmodels", "tts", "voices", "--base-dir", t.tool.BaseDirectory, "--model", modelID, "--json"}
+		stdout, _, err := t.runTool(voicesCtx, args)
+		cancel()
+		if err != nil {
+			continue
+		}
+		voices, parseErr := parseTtsVoices(stdout)
+		if parseErr != nil {
+			continue
+		}
+		t.mu.Lock()
+		t.voicesCache[modelID] = slices.Clone(voices)
+		t.mu.Unlock()
+		snap.Models[i].Voices = voices
+	}
 }
 
 func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseURL, keyFile string, err error) {
@@ -1468,6 +1940,10 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 		if langs == nil {
 			langs = []string{}
 		}
+		streaming := m.Streaming
+		if streaming == nil {
+			streaming = m.SupportsStreaming
+		}
 		wm := wire.LocalTtsModel{
 			ID:                m.ID,
 			Name:              clip(strings.TrimSpace(m.Name), 200),
@@ -1481,7 +1957,7 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 			VramEstimateBytes: m.VRAMEstimateBytes,
 			RamEstimateBytes:  m.RAMEstimateBytes,
 			GpuSupported:      m.GPUSupported,
-			Streaming:         m.Streaming,
+			Streaming:         streaming,
 			SampleRate:        m.SampleRate,
 			SupportsClone:     m.SupportsClone,
 			VoiceCount:        m.VoiceCount,
@@ -1494,35 +1970,8 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 		if m.DefaultVoice != nil && ValidTtsVoiceID(*m.DefaultVoice) {
 			wm.DefaultVoice = *m.DefaultVoice
 		}
-		if len(m.Voices) > 0 {
-			voices := make([]wire.LocalTtsVoice, 0, min(len(m.Voices), 256))
-			for _, v := range m.Voices {
-				if len(voices) >= 256 {
-					break
-				}
-				if !ValidTtsVoiceID(v.ID) {
-					continue
-				}
-				name := clip(strings.TrimSpace(v.Name), 128)
-				if name == "" {
-					name = v.ID
-				}
-				wv := wire.LocalTtsVoice{
-					ID:      v.ID,
-					Name:    name,
-					IsClone: v.IsClone,
-				}
-				if v.Language != nil {
-					wv.Language = clip(strings.TrimSpace(*v.Language), 32)
-				}
-				if v.Gender != nil {
-					wv.Gender = clip(strings.TrimSpace(*v.Gender), 32)
-				}
-				voices = append(voices, wv)
-			}
-			if len(voices) > 0 {
-				wm.Voices = voices
-			}
+		if voices := mapTtsVoices(m.Voices); len(voices) > 0 {
+			wm.Voices = voices
 		}
 		if m.Download != nil {
 			step := m.Download.Step

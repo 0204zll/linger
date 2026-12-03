@@ -58,7 +58,9 @@ describe("VoiceLiveDraftRow", () => {
       "voice-live-fade-in",
     );
     expect(
-      row.querySelector(".room-message-bubble .message-markdown"),
+      row.querySelector(
+        ".room-message-body-line > .room-message-body-main > .room-message-bubble > .message-row-body > .message-markdown",
+      ),
     ).not.toBeNull();
     view.rerender(
       <VoiceLiveDraftRow

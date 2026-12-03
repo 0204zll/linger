@@ -41,6 +41,7 @@ const (
 	TypeRuntimeRegistrationObserved = "runtime.registration.observed"
 	TypeAgentRunnerState            = "agent_runner.state"
 	TypeExecuted                    = "executed"
+	TypeLocalTtsStreamChunk         = "local_tts.stream_chunk"
 	TypePrepared                    = "prepared"
 	TypeOperationAccepted           = "operation.accepted"
 	TypeOperationEvent              = "operation.event"
@@ -62,12 +63,14 @@ const (
 	KindLocalAsrTranscribe = "local_asr_transcribe"
 	KindLocalTtsAction     = "local_tts_action"
 	KindLocalTtsSynthesize = "local_tts_synthesize"
+	KindLocalTtsStream     = "local_tts_stream"
 	KindModelSource        = "model_source"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
 	KindSessionCompact     = "session_compact"
 	KindModelInvoke        = "model_invoke"
 	TargetModelInvoke      = "model_invoke"
+	TargetLocalTtsStream   = "local_tts_stream"
 	KindComputerTool       = "computer_tool"
 	StateReady             = "ready"
 	StateRemoved           = "removed"
@@ -105,6 +108,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalAsrTranscribeExecute", Type: "execute", Match: map[string]string{"kind": "local_asr_transcribe"}},
 	{Name: "CapabilityLocalTtsActionExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_action"}},
 	{Name: "CapabilityLocalTtsSynthesizeExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_synthesize"}},
+	{Name: "CapabilityLocalTtsStreamExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_stream"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
@@ -114,6 +118,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "OperationInput", Type: "operation.input", Match: nil},
 	{Name: "OperationCancel", Type: "cancel", Match: map[string]string{"target": "operation"}},
 	{Name: "ModelInvokeCancel", Type: "cancel", Match: map[string]string{"target": "model_invoke"}},
+	{Name: "LocalTtsStreamCancel", Type: "cancel", Match: map[string]string{"target": "local_tts_stream"}},
 	{Name: "OperationAck", Type: "operation.ack", Match: nil},
 	{Name: "ComputerToolCall", Type: "execute", Match: map[string]string{"kind": "computer_tool"}},
 }
@@ -149,6 +154,9 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityLocalTtsActionRefused", Type: "executed", Match: map[string]string{"kind": "local_tts_action", "outcome": "refused"}},
 	{Name: "CapabilityLocalTtsSynthesizeSucceeded", Type: "executed", Match: map[string]string{"kind": "local_tts_synthesize", "outcome": "succeeded"}},
 	{Name: "CapabilityLocalTtsSynthesizeFailed", Type: "executed", Match: map[string]string{"kind": "local_tts_synthesize", "outcome": "failed"}},
+	{Name: "CapabilityLocalTtsStreamChunk", Type: "local_tts.stream_chunk", Match: nil},
+	{Name: "CapabilityLocalTtsStreamSucceeded", Type: "executed", Match: map[string]string{"kind": "local_tts_stream", "outcome": "succeeded"}},
+	{Name: "CapabilityLocalTtsStreamFailed", Type: "executed", Match: map[string]string{"kind": "local_tts_stream", "outcome": "failed"}},
 	{Name: "CapabilityModelSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "succeeded"}},
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
@@ -2370,6 +2378,126 @@ func (CapabilityLocalTtsSynthesizeFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error_code"}
 }
 
+// CapabilityLocalTtsStreamExecute mirrors the CapabilityLocalTtsStreamExecute schema shape.
+type CapabilityLocalTtsStreamExecute struct {
+	ProtocolVersion   string   `json:"protocol_version"`
+	CommandID         string   `json:"command_id"`
+	RunnerID          string   `json:"runner_id"`
+	TenantID          string   `json:"tenant_id"`
+	OwnerActorID      string   `json:"owner_actor_id"`
+	ConnectionEpoch   uint64   `json:"connection_epoch"`
+	ExpiresAt         string   `json:"expires_at"`
+	Type              string   `json:"type"`
+	Kind              string   `json:"kind"`
+	Input             string   `json:"input"`
+	ModelID           string   `json:"model_id,omitempty"`
+	Voice             string   `json:"voice,omitempty"`
+	Speed             *float64 `json:"speed,omitempty"`
+	UseGpu            *bool    `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
+	Instructions      string   `json:"instructions,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsStreamExecute.
+func (CapabilityLocalTtsStreamExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_tts_stream"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsStreamExecute must carry.
+func (CapabilityLocalTtsStreamExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "input"}
+}
+
+// CapabilityLocalTtsStreamChunk mirrors the CapabilityLocalTtsStreamChunk schema shape.
+type CapabilityLocalTtsStreamChunk struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Seq             uint64 `json:"seq"`
+	SampleRate      uint64 `json:"sample_rate"`
+	PcmBase64       string `json:"pcm_base64"`
+	Model           string `json:"model,omitempty"`
+	Voice           string `json:"voice,omitempty"`
+	RequestedDevice string `json:"requested_device,omitempty"`
+	EffectiveDevice string `json:"effective_device,omitempty"`
+	FallbackReason  string `json:"fallback_reason,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsStreamChunk.
+func (CapabilityLocalTtsStreamChunk) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "local_tts.stream_chunk"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsStreamChunk must carry.
+func (CapabilityLocalTtsStreamChunk) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "seq", "sample_rate", "pcm_base64"}
+}
+
+// CapabilityLocalTtsStreamSucceeded mirrors the CapabilityLocalTtsStreamSucceeded schema shape.
+type CapabilityLocalTtsStreamSucceeded struct {
+	ProtocolVersion string  `json:"protocol_version"`
+	CommandID       string  `json:"command_id"`
+	RunnerID        string  `json:"runner_id"`
+	TenantID        string  `json:"tenant_id"`
+	OwnerActorID    string  `json:"owner_actor_id"`
+	ConnectionEpoch uint64  `json:"connection_epoch"`
+	ExpiresAt       string  `json:"expires_at"`
+	Type            string  `json:"type"`
+	Kind            string  `json:"kind"`
+	Outcome         string  `json:"outcome"`
+	SampleRate      uint64  `json:"sample_rate"`
+	TotalBytes      uint64  `json:"total_bytes"`
+	ChunkCount      uint64  `json:"chunk_count"`
+	DurationSeconds float64 `json:"duration_seconds"`
+	Model           string  `json:"model"`
+	Voice           string  `json:"voice"`
+	RequestedDevice string  `json:"requested_device"`
+	EffectiveDevice string  `json:"effective_device,omitempty"`
+	FallbackReason  string  `json:"fallback_reason,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsStreamSucceeded.
+func (CapabilityLocalTtsStreamSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_stream", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsStreamSucceeded must carry.
+func (CapabilityLocalTtsStreamSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "sample_rate", "total_bytes", "chunk_count", "duration_seconds", "model", "voice", "requested_device"}
+}
+
+// CapabilityLocalTtsStreamFailed mirrors the CapabilityLocalTtsStreamFailed schema shape.
+type CapabilityLocalTtsStreamFailed struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Outcome         string `json:"outcome"`
+	ErrorCode       string `json:"error_code"`
+	ErrorMessage    string `json:"error_message,omitempty"`
+	Retryable       *bool  `json:"retryable,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsStreamFailed.
+func (CapabilityLocalTtsStreamFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_stream", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsStreamFailed must carry.
+func (CapabilityLocalTtsStreamFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error_code"}
+}
+
 // RunnerHelloDaemonIdentity mirrors the RunnerHelloDaemonIdentity schema shape.
 type RunnerHelloDaemonIdentity struct {
 	DaemonID        string `json:"daemon_id"`
@@ -3147,6 +3275,27 @@ func (ModelInvokeCancel) FixedFields() map[string]string {
 // RequiredFields lists the keys a ModelInvokeCancel must carry.
 func (ModelInvokeCancel) RequiredFields() []string {
 	return []string{"type", "target", "command_id", "invoke_id", "protocol_version", "runner_id", "connection_epoch", "reason"}
+}
+
+// LocalTtsStreamCancel mirrors the LocalTtsStreamCancel schema shape.
+type LocalTtsStreamCancel struct {
+	Type            string `json:"type"`
+	Target          string `json:"target"`
+	CommandID       string `json:"command_id"`
+	StreamCommandID string `json:"stream_command_id"`
+	ProtocolVersion string `json:"protocol_version"`
+	RunnerID        string `json:"runner_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsStreamCancel.
+func (LocalTtsStreamCancel) FixedFields() map[string]string {
+	return map[string]string{"type": "cancel", "target": "local_tts_stream", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a LocalTtsStreamCancel must carry.
+func (LocalTtsStreamCancel) RequiredFields() []string {
+	return []string{"type", "target", "command_id", "stream_command_id", "protocol_version", "runner_id", "connection_epoch"}
 }
 
 // OperationAck mirrors the OperationAck schema shape.

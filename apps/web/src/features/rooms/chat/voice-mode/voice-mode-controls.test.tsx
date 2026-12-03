@@ -676,4 +676,49 @@ describe("Voice Mode without a voice key", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(transport.open).not.toHaveBeenCalled();
   });
+
+  it("routes Voice Mode to ASR + TTS dictation when the user turns Live voice off despite an xAI key", async () => {
+    const { liveModeStorageKey, writeLiveModeEnabled } =
+      await import("@/features/rooms/voice-control/voice-control-storage");
+    writeLiveModeEnabled("tenant-northstar", false);
+    try {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => ({
+          voice_available: true,
+          voice_media_supported: true,
+          live_supported: true,
+          live_enabled: true,
+          soniox_key: { source: "stored", can_save: true },
+          xai_key: { source: "stored", can_save: true },
+        }),
+      );
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <VoiceModeSessionProvider>
+              <BoundControls
+                target={{
+                  tenantId: "tenant-northstar",
+                  roomId: "room-another-me",
+                }}
+                disabled={false}
+                empty
+                onChange={vi.fn()}
+                onSend={vi.fn()}
+              />
+            </VoiceModeSessionProvider>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Start Voice Mode" }),
+      );
+      await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    } finally {
+      window.localStorage.removeItem(liveModeStorageKey("tenant-northstar"));
+    }
+  });
 });

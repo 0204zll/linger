@@ -8,7 +8,9 @@
   (`src/http-host.ts`, `NODE_SERVICES_HTTP_ADDRESS` as `host:port`,
   default `127.0.0.1:4319`; `DOCUMENT_RUNTIME_HTTP_ADDRESS`, default
   `127.0.0.1:4321`, for the Document Runtime). Each role mounts its own path prefixes: Agent
-  `/v1/` and `/internal/v1/voice/local-asr/transcribe` (plus the
+  `/v1/`, `/internal/v1/voice/local-asr/transcribe`,
+  `/internal/v1/voice/local-tts/synthesize`, and
+  `/internal/v1/voice/local-tts/stream` (plus the
   `/v1/runner-gateway` WebSocket upgrade; Voice owns the `/v1/voice-bridge`
   upgrade),
   Memory `/internal/v1/`, LLM Wiki `/v0/document-normalizations`

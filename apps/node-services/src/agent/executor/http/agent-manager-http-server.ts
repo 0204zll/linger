@@ -27,6 +27,8 @@ import {
   createLocalComputerRouteHandlers,
   LocalComputerHttpError,
   registerLocalAsrTranscribeRoute,
+  registerLocalTtsStreamRoute,
+  registerLocalTtsSynthesizeRoute,
   registerLocalComputerBrowserPairingRoutes,
   registerLocalComputerBrowserSkipRoute,
   registerLocalComputerCompatibilityRoutes,
@@ -133,6 +135,7 @@ type JsonStatus =
   | 409
   | 410
   | 413
+  | 501
   | 502
   | 500
   | 503
@@ -226,7 +229,12 @@ export const createAgentManagerHttpServer = <TRuntimeSettings>(
       httpHost = ownedHost;
     }
     unmountRoutes = httpHost.mount({
-      prefixes: ["/v1/", "/internal/v1/voice/local-asr/transcribe"],
+      prefixes: [
+        "/v1/",
+        "/internal/v1/voice/local-asr/transcribe",
+        "/internal/v1/voice/local-tts/synthesize",
+        "/internal/v1/voice/local-tts/stream",
+      ],
       fetch: (request) => app.fetch(request),
       readiness,
     });
@@ -387,6 +395,8 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   };
   app.use("/v1/*", admissionGuard);
   app.use("/internal/v1/voice/local-asr/transcribe", admissionGuard);
+  app.use("/internal/v1/voice/local-tts/synthesize", admissionGuard);
+  app.use("/internal/v1/voice/local-tts/stream", admissionGuard);
   const agentLifecycle = new AgentLifecycleCoordinator();
   if (contextViewContent) {
     app.all("/v1/context-content/:token/:kind/:id", (context) =>
@@ -424,6 +434,8 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   };
   app.use("/v1/*", bearerGuard);
   app.use("/internal/v1/voice/local-asr/transcribe", bearerGuard);
+  app.use("/internal/v1/voice/local-tts/synthesize", bearerGuard);
+  app.use("/internal/v1/voice/local-tts/stream", bearerGuard);
 
   const localComputerHandlers = createLocalComputerRouteHandlers({
     localComputerManagement,
@@ -671,6 +683,8 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerModelRoutes(app, handlers);
   registerLocalComputerSpeechRoutes(app, handlers);
   registerLocalAsrTranscribeRoute(app, handlers);
+  registerLocalTtsSynthesizeRoute(app, handlers);
+  registerLocalTtsStreamRoute(app, handlers);
   registerLocalComputerTtsRoutes(app, handlers);
   registerLocalComputerModelSourceRoutes(app, handlers);
 
