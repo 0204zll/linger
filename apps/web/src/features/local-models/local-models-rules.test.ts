@@ -1210,6 +1210,26 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       ),
     ).toBe("Inkling 2 Mini");
     expect(
+      modelBaseName(
+        localModel({
+          engine: "polystrata",
+          id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+          quant: "GSQ-RCO-IQ3_S",
+        }),
+      ),
+    ).toBe("Inkling 2 Mini");
+    expect(
+      modelBaseName(
+        localModel({
+          engine: "strata",
+          id: "qwen3.8-27b-strata:UD-Q4_K_M",
+          name: "Qwen3.8 27B (UD-Q4_K_M) · Strata",
+          quant: "UD-Q4_K_M",
+        }),
+      ),
+    ).toBe("Qwen3.8 27B");
+    expect(
       modelGroupKey(
         localModel({
           id: "qwen3.8-27b:UD-Q4_K_M",
