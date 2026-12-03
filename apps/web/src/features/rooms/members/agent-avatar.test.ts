@@ -23,18 +23,18 @@ describe("Agent avatar persistence", () => {
   });
 
   it("resolves a created Agent to its stored avatar key", () => {
-    storeAgentAvatarKey("actor-release-partner", "figure:koala:9E964A");
+    storeAgentAvatarKey("actor-release-partner", "figure:fox:356B70");
 
     expect(
       resolveAgentAvatarKey({
         actorId: "actor-release-partner",
         name: "Release Partner",
       }),
-    ).toBe("figure:koala:9E964A");
+    ).toBe("figure:fox:356B70");
   });
 
   it("prefers TeamHub's record over this browser's last choice", () => {
-    storeAgentAvatarKey("actor-shared", "figure:koala:9E964A");
+    storeAgentAvatarKey("actor-shared", "figure:fox:356B70");
     expect(
       resolveAgentAvatarKey({
         actorId: "actor-shared",
@@ -47,20 +47,22 @@ describe("Agent avatar persistence", () => {
 
 describe("Agent avatar appearance", () => {
   it("pairs every character with the background it was drawn on", () => {
-    expect(AGENT_AVATAR_KEYS).toHaveLength(150);
-    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(150);
-    expect(agentAvatarAppearance(figureKey("red_panda"))).toEqual({
-      color: "#698CA1",
-      figure: "red_panda",
+    expect(AGENT_AVATAR_KEYS).toHaveLength(24);
+    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(24);
+    expect(agentAvatarAppearance(figureKey("panther"))).toEqual({
+      color: "#3B6969",
+      figure: "panther",
       kind: "figure",
+      motion: "prowl",
     });
   });
 
   it("keeps the character when the palette recolors its background", () => {
-    expect(agentAvatarAppearance(figureKey("squirrel", "#123abc"))).toEqual({
+    expect(agentAvatarAppearance(figureKey("frog", "#123abc"))).toEqual({
       color: "#123ABC",
-      figure: "squirrel",
+      figure: "frog",
       kind: "figure",
+      motion: "hop",
     });
   });
 

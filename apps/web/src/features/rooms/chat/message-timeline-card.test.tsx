@@ -2735,7 +2735,7 @@ describe("Room Message timeline cards", () => {
       queryClient.setQueryData(tenantAgentsQueryKey("tenant-1"), {
         items: [
           makeAgent({
-            avatar_key: "figure:owl:FFE4E6",
+            avatar_key: "figure:pelican:FFE4E6",
             description: "Updated bio",
             instructions: "Updated instructions",
             updated_at: "2026-09-01T15:42:00Z",
@@ -2751,7 +2751,7 @@ describe("Room Message timeline cards", () => {
     queryClient.setQueryData(tenantAgentsQueryKey("tenant-1"), {
       items: [
         makeAgent({
-          avatar_key: "figure:owl:FFE4E6",
+          avatar_key: "figure:pelican:FFE4E6",
           runtime: {
             model: "gpt-5.4",
             reasoning_effort: "high",
@@ -2815,7 +2815,7 @@ describe("Room Message timeline cards", () => {
       queryClient.setQueryData(tenantAgentsQueryKey("tenant-1"), {
         items: [
           makeAgent({
-            avatar_key: "figure:bear:DCFCE7",
+            avatar_key: "figure:frog:DCFCE7",
             runtime: {
               model: "gpt-5.4",
               reasoning_effort: "high",

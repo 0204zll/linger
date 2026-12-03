@@ -571,7 +571,7 @@ describe("Another Me card", () => {
   ])("keeps text readable on avatar background %s", (color, text, opacity) => {
     const record = vi
       .spyOn(avatarImages, "useAgentAvatarRecord")
-      .mockReturnValue({ avatarKey: `figure:lion:${color}` });
+      .mockReturnValue({ avatarKey: `figure:fox:${color}` });
     try {
       const anotherMe = { ...deletedDirectRoom(), direct_peer_active: true };
       render(

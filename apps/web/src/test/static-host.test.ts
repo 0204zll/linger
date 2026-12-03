@@ -289,6 +289,36 @@ describe("Web static host routing", () => {
     expect(response.headers.get("content-type")).toContain("text/html");
     await expect(response.text()).resolves.toBe("");
   });
+
+  it.each([
+    ["GET", "/agent-avatars/fox.svg", "/agent-avatars/fox.webp"],
+    ["HEAD", "/agent-avatars/fox.svg", "/agent-avatars/fox.webp"],
+    ["GET", "/agent-avatars/quail.svg", "/agent-avatars/kiwi.webp"],
+    ["GET", "/agent-avatars/manta_ray.svg", "/agent-avatars/stingray.webp"],
+    ["GET", "/agent-avatars/panther.svg", "/agent-avatars/panther.webp"],
+  ])(
+    "redirects legacy %s %s requests to %s during WebP rollout",
+    async (method, requestPath, expectedLocation) => {
+      const response = await fetch(`${baseUrl}${requestPath}`, {
+        headers: { connection: "close" },
+        method,
+        redirect: "manual",
+      });
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe(expectedLocation);
+      expect(response.headers.get("cache-control")).toBe("no-cache");
+    },
+  );
+
+  it("returns 404 for unknown legacy agent avatar SVG names", async () => {
+    const response = await fetch(`${baseUrl}/agent-avatars/not_a_figure.svg`, {
+      headers: { connection: "close" },
+      redirect: "manual",
+    });
+
+    expect(response.status).toBe(404);
+  });
 });
 
 describe("Web static host listening", () => {

@@ -79,7 +79,9 @@ describe("ActorAvatar", () => {
     expect(avatar).toHaveClass("size-8", "rounded-[20%]", "overflow-hidden");
     const tile = avatar.querySelector<HTMLElement>(".agent-avatar-tile")!;
     expect(tile.style.backgroundColor).toBe("rgb(65, 103, 176)");
-    expect(tile.querySelector("img")?.getAttribute("src")).toContain("fox.svg");
+    expect(tile.querySelector("img")?.getAttribute("src")).toContain(
+      "fox.webp",
+    );
     expect(avatar).not.toHaveTextContent("CO");
   });
 

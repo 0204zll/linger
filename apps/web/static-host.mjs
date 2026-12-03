@@ -23,6 +23,78 @@ const reservedPathPrefixes = [
 const supportedContentEncodings = ["br", "gzip", "identity"];
 const readyProbeTimeoutMs = 2_000;
 
+// Compatibility redirects for open Web tabs that still request legacy
+// /agent-avatars/<figure>.svg paths during the rollout to 24 WebP avatars.
+// Keeps the 24 curated names plus the 135 retired mappings from TeamHub
+// migration 00916 so cached clients never hit 404s.
+const legacyAgentAvatarSvgTargets = new Map([
+  ...[
+    "panther",
+    "pelican",
+    "chameleon",
+    "dandelion",
+    "hermit_crab",
+    "polar_bear",
+    "giraffe",
+    "fox",
+    "stingray",
+    "kiwi",
+    "lavender",
+    "moose",
+    "axolotl",
+    "crane",
+    "narwhal",
+    "cotton_boll",
+    "octopus",
+    "pitcher_plant",
+    "zebra",
+    "whale",
+    "broccoli",
+    "meerkat",
+    "starfish",
+    "frog",
+  ].map((figure) => [figure, figure]),
+  ...`
+    cat:panther rabbit:cotton_boll penguin:pelican otter:meerkat elephant:polar_bear
+    owl:kiwi hedgehog:kiwi deer:moose raccoon:fox bear:polar_bear
+    duck:pelican tiger:panther koala:polar_bear seal:narwhal sheep:cotton_boll
+    turtle:frog panda:polar_bear squirrel:fox toucan:pelican horse:zebra
+    crocodile:chameleon flamingo:crane lion:panther crab:hermit_crab bat:panther
+    camel:giraffe bee:dandelion beaver:meerkat snail:hermit_crab rhino:moose
+    kangaroo:giraffe dolphin:narwhal goat:moose gorilla:polar_bear sloth:polar_bear
+    swan:crane boar:moose wombat:polar_bear hamster:meerkat butterfly:dandelion
+    ostrich:crane seahorse:axolotl swordfish:narwhal manta_ray:stingray ferret:meerkat
+    capybara:polar_bear monkey:meerkat cardinal:kiwi woodpecker:pelican heron:crane
+    cheetah:panther mole:kiwi piranha:whale scorpion:hermit_crab platypus:pelican
+    rooster:kiwi anteater:meerkat tapir:moose wolf:fox snake:chameleon
+    eagle:crane lynx:panther hippo:polar_bear turkey:kiwi lemur:meerkat
+    ibex:moose hyena:fox skunk:meerkat shark:whale mantis:chameleon
+    porcupine:kiwi armadillo:hermit_crab llama:giraffe bison:moose peacock:crane
+    puffin:pelican badger:meerkat manatee:whale red_panda:fox guinea_pig:meerkat
+    okapi:giraffe vulture:crane flying_fish:stingray lobster:hermit_crab iguana:chameleon
+    puma:panther mouse:meerkat walrus:narwhal quokka:meerkat yak:moose
+    donkey:zebra aardvark:meerkat kingfisher:pelican cockatoo:pelican opossum:meerkat
+    chinchilla:cotton_boll quail:kiwi ibis:crane tarantula:octopus eel:stingray
+    prairie_dog:meerkat bulldog:fox goldfish:starfish groundhog:meerkat stork:crane
+    cuttlefish:octopus dragonfly:lavender cicada:lavender hummingbird:dandelion stag_beetle:hermit_crab
+    pigeon:kiwi magpie:crane ant:pitcher_plant caterpillar:broccoli grasshopper:broccoli
+    clam:hermit_crab echidna:kiwi dodo:kiwi pufferfish:starfish weasel:meerkat
+    cassowary:crane hammerhead:stingray mink:meerkat ladybug:pitcher_plant anglerfish:octopus
+    pronghorn:moose hornbill:pelican wolverine:meerkat gazelle:giraffe secretary_bird:crane
+    shoebill:pelican sawfish:narwhal frilled_lizard:chameleon tarsier:meerkat numbat:meerkat
+  `
+    .trim()
+    .split(/\s+/)
+    .map((entry) => entry.split(":")),
+]);
+
+function resolveLegacyAgentAvatarSvg(pathname) {
+  const match = /^\/agent-avatars\/([a-z_]+)\.svg$/.exec(pathname);
+  if (!match) return null;
+  const target = legacyAgentAvatarSvgTargets.get(match[1]);
+  return target ? `/agent-avatars/${target}.webp` : null;
+}
+
 function canonicalPath(target) {
   const resolved = resolve(target);
   try {
@@ -236,6 +308,15 @@ export function createStaticHost({
       response.end(
         request.method === "HEAD" ? undefined : JSON.stringify(result.body),
       );
+      return;
+    }
+
+    const legacyAvatarTarget = resolveLegacyAgentAvatarSvg(pathname);
+    if (legacyAvatarTarget) {
+      response.statusCode = 302;
+      response.setHeader("cache-control", "no-cache");
+      response.setHeader("location", legacyAvatarTarget);
+      response.end();
       return;
     }
 

@@ -283,7 +283,7 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   dividers, and the footer use the chat metadata tokens. Its titles keep their
   own scale, with desktop content inset toward the middle on both sides and
   the left copy and timeline inset by two additional 40px grid cells. Linger
-  uses the red panda portrait on its slate blue tile.
+  uses the fox portrait on its teal tile.
 - The login header uses the transparent horizontal Linger wordmark in
   `public/linger-wordmark.svg`, with the proportions of `assets/logo-horizontal.svg`.
 - The Another Me Chat shows a collapsed header alert icon while TeamHub's
