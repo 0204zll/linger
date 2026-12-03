@@ -148,7 +148,7 @@ No second time needed. Name the kind and it changes whether you are told; name t
 - **[Agent teams](docs/team-md.md):** One plan for every agent. When a job needs more than one agent, Another Me brings in the agents you have, creates the ones it is missing, and writes one `team.md` that they all follow.
 - **[Task delegation](docs/task-delegation.md):** Long work runs in the background while the chat stays with you. An agent hands long work to background copies of itself and keeps talking with you while the work runs.
 - **[Model scheduling](docs/model-scheduling.md):** One model, many agents, your work first. Every agent, approval and background job shares the local model, so work you are waiting for starts at once and background work waits until the model is quiet.
-- **[Bring your own runtime](docs/local-inference.md):** Claude Code, Codex or Pi, on your GPU or your subscription. Each runs as it always does, on local models or on the plan you already pay for.
+- **[Bring your own runtime](docs/local-inference.md):** Claude Code, Codex, Pi or Antigravity, on your GPU or your subscription. Each runs as it always does, on local models or on the plan you already pay for.
 - **[Voice](docs/voice.md):** Record a meeting with a live transcript, ask what was said, and hand the follow-ups to Another Me.
 
 ## Quick start
@@ -250,7 +250,7 @@ The full documentation lives at **[docs.heylinger.com](https://docs.heylinger.co
   </tr>
   <tr>
     <td><a href="https://docs.heylinger.com/models/choose-a-runtime">Choose a runtime</a></td>
-    <td>Claude Code, Codex or Pi, on local models or a subscription.</td>
+    <td>Claude Code, Codex, Pi or Antigravity, on local models or a subscription.</td>
   </tr>
   <tr>
     <td><a href="docs/self-hosting.md">Self-hosting</a></td>
