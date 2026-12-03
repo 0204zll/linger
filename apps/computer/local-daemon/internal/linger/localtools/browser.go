@@ -827,8 +827,9 @@ func inlineSnapshot(result json.RawMessage, workspace, output string) json.RawMe
 }
 
 const (
-	botWallChannelAgentCDP   = "agent_cdp"
-	botWallChannelUserChrome = "user_chrome_extension"
+	botWallChannelAgentCDP     = "agent_cdp"
+	botWallChannelUserChrome   = "user_chrome_extension"
+	botWallChannelAgentBrowser = "agent_browser"
 )
 
 // botWallSignal identifies an anti-bot or challenge wall matched strictly by
@@ -963,13 +964,32 @@ func classifyBotWallURL(rawURL string) string {
 		((hostMatches(host, "aliyun.com") || hostMatches(host, "alicdn.com")) && isAliyunWAFPath(path)) ||
 		pathHasPrefixSegment(path, "/_____tmd_____/punish"):
 		return "aliyun_waf"
-	case hostMatches(host, "xiaohongshu.com") && (pathHasPrefixSegment(path, "/website-login/captcha") ||
-		pathHasPrefixSegment(path, "/web-login/captcha") ||
-		pathHasPrefixSegment(path, "/captcha")):
+	case hostMatches(host, "xiaohongshu.com") && isXiaohongshuChallenge(path, parsed.RawQuery):
 		return "xiaohongshu_verify"
 	default:
 		return ""
 	}
+}
+
+func isXiaohongshuChallenge(path, rawQuery string) bool {
+	if pathHasPrefixSegment(path, "/website-login/captcha") ||
+		pathHasPrefixSegment(path, "/web-login/captcha") ||
+		pathHasPrefixSegment(path, "/website-login/error") ||
+		pathHasPrefixSegment(path, "/web-login/error") ||
+		pathHasPrefixSegment(path, "/website-login/security") ||
+		pathHasPrefixSegment(path, "/web-login/security") ||
+		pathHasPrefixSegment(path, "/website-login/verify") ||
+		pathHasPrefixSegment(path, "/web-login/verify") ||
+		pathHasPrefixSegment(path, "/captcha") {
+		return true
+	}
+	if (pathHasPrefixSegment(path, "/website-login") || pathHasPrefixSegment(path, "/web-login")) && rawQuery != "" {
+		query, err := url.ParseQuery(rawQuery)
+		if err == nil && (query.Has("verifyType") || query.Has("verifyUuid")) {
+			return true
+		}
+	}
+	return false
 }
 
 func isGoogleHost(host string) bool {
@@ -1246,4 +1266,167 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 		return result, signal, observedURL, recordURL, false
 	}
 	return encoded, signal, observedURL, recordURL, false
+}
+
+func normalizeAddressBarCandidate(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		hostPart, _, _ := strings.Cut(trimmed, "/")
+		if !strings.Contains(hostPart, ".") {
+			return ""
+		}
+		trimmed = "https://" + trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !webAddress(parsed) {
+		return ""
+	}
+	return trimmed
+}
+
+func isBrowserAddressBarRole(role string) bool {
+	switch role {
+	case "AXTextField", "AXComboBox", "Edit", "ComboBox":
+		return true
+	default:
+		return false
+	}
+}
+
+// extractAgentBrowserAddressBarURL returns the URL shown in the browser
+// address bar of a get_window_state / readback reply, ignoring any elements or
+// text inside web page content so page prose or links can never trigger a
+// false positive.
+func extractAgentBrowserAddressBarURL(result json.RawMessage) string {
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Tree     string `json:"tree_markdown"`
+			Elements []struct {
+				Role  string `json:"role"`
+				Value any    `json:"value"`
+				InWeb bool   `json:"in_web_content"`
+			} `json:"elements"`
+		} `json:"structuredContent"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError {
+		return ""
+	}
+	for _, el := range parsed.Structured.Elements {
+		if el.InWeb || !isBrowserAddressBarRole(el.Role) {
+			continue
+		}
+		if val, ok := el.Value.(string); ok {
+			if candidate := normalizeAddressBarCandidate(val); candidate != "" {
+				return candidate
+			}
+		}
+	}
+	var trees []string
+	if parsed.Structured.Tree != "" {
+		trees = append(trees, parsed.Structured.Tree)
+	}
+	for _, part := range parsed.Content {
+		if part.Type == "text" && part.Text != "" {
+			trees = append(trees, part.Text)
+		}
+	}
+	for _, tree := range trees {
+		if u := extractAddressBarFromTree(tree); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func extractAddressBarFromTree(tree string) string {
+	rows := strings.Split(tree, "\n")
+	indent := func(row string) int { return len(row) - len(strings.TrimLeft(row, " ")) }
+	web := -1
+	for _, row := range rows {
+		if web >= 0 && indent(row) > web {
+			continue
+		}
+		web = -1
+		trimmed := strings.TrimLeft(row, " -+~")
+		if strings.Contains(row, "] AXWebArea") || strings.HasPrefix(trimmed, "AXWebArea") ||
+			strings.Contains(row, "] Document") || strings.HasPrefix(trimmed, "Document") {
+			web = indent(row)
+			continue
+		}
+		if !strings.Contains(row, "] AXTextField") && !strings.Contains(row, "] AXComboBox") &&
+			!strings.Contains(row, "] Edit") && !strings.Contains(row, "] ComboBox") {
+			continue
+		}
+		_, afterEq, ok := strings.Cut(row, ` = "`)
+		if !ok {
+			continue
+		}
+		quoted, _ := quotedPrefix(`"` + afterEq)
+		if candidate := normalizeAddressBarCandidate(quoted); candidate != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
+// annotateAgentBrowserBotWall inspects the browser address bar in an
+// agent_browser window read or post-action readback. On a deterministic
+// challenge or risk-control URL, it attaches _meta.bot_wall, appends a
+// structured COMPUTER_BOT_WALL notice, and immediately halts further inputs in
+// this task so a blind ui_exec loop cannot hammer the challenge page.
+func (c *cuaSession) annotateAgentBrowserBotWall(result json.RawMessage) json.RawMessage {
+	if c == nil || c.op == nil || len(result) == 0 {
+		return result
+	}
+	addrURL := extractAgentBrowserAddressBarURL(result)
+	if addrURL == "" {
+		return result
+	}
+	family := classifyBotWallURL(addrURL)
+	if family == "" {
+		return result
+	}
+	c.op.blockAgentChromeOnBotWall(family, addrURL)
+	var reply map[string]any
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	if isErr, _ := reply["isError"].(bool); isErr {
+		return result
+	}
+	meta, _ := reply["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["bot_wall"] = &botWallSignal{
+		Detected:          true,
+		Family:            family,
+		Channel:           botWallChannelAgentBrowser,
+		RecommendedRoute:  domainRouteHumanlike,
+		RecommendedAction: "report_blocker",
+	}
+	reply["_meta"] = meta
+	kind := "captcha"
+	if parsed, err := url.Parse(addrURL); err == nil {
+		lowerPath := strings.ToLower(parsed.Path)
+		if pathHasPrefixSegment(lowerPath, "/website-login/error") || pathHasPrefixSegment(lowerPath, "/web-login/error") {
+			kind = "rate_limited"
+		}
+	}
+	hint := fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge or risk-control wall in the Computer's own browser (%s). Further inputs in this task have been halted. Call ui.computer.report_blocker({kind: %q, url: %q}) now, tell the user what the page asks for, and end the task without sending more clicks.", family, addrURL, kind, addrURL)
+	content, _ := reply["content"].([]any)
+	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		return result
+	}
+	return encoded
 }

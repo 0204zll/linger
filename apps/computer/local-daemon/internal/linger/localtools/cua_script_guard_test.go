@@ -12,7 +12,7 @@ import (
 // guardHarness runs a guarded script in node against a fake cua that logs
 // what reaches it. The driver runs scripts in its own JS engine; node checks
 // the same prelude's semantics.
-const guardHarness = `import fs from "fs";
+var guardHarness = `import fs from "fs";
 const log = [];
 class App { constructor(n, pid, windowId) { this.n = n; this.pid = pid; this.windowId = windowId; } hotkey(keys, on, options) { log.push("hotkey:" + keys.join("+") + ":" + JSON.stringify({pid: this.pid, ...on, ...options})); return "hotkeyed"; } click(a) { if (a === "unknown") { log.push("focus"); return Promise.reject(Object.assign(new Error("fixture focus"), {op:"click", code:"focus_unconfirmed", call:2})); } log.push("raw:" + JSON.stringify(a)); return "clicked"; } typeText(text, on, options) { log.push("type:" + JSON.stringify(options)); return "typed"; } pressKey(key, on) { log.push("key:" + key); return "pressed"; } getState(options) { log.push("state:" + JSON.stringify(options)); return options.query === "rows" ? {snapshot_id: "s0000000a", pid: this.pid, window_id: 9, tree_markdown: "- [3] AXButton \"OK\"", elements: 1} : {tree_markdown: ""}; } }
 const fake = { call(t, a) { log.push("call:" + t + ":" + JSON.stringify(a)); return Promise.resolve({ok: true}); },
@@ -20,7 +20,7 @@ const fake = { call(t, a) { log.push("call:" + t + ":" + JSON.stringify(a)); ret
   getApp(target) { return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },
   listApps() { return Promise.resolve([new App("b")]); },
   box() { return Promise.resolve({inner: {app: new App("c")}}); },
-  sleep(ms) { log.push("sleep:" + (ms >= 100 && ms < 250 ? "paced" : ms)); return Promise.resolve(); } };
+  sleep(ms) { log.push("sleep:" + (ms >= ` + strconv.Itoa(scriptInputPauseMin) + ` && ms < ` + strconv.Itoa(scriptInputPauseMin+scriptInputPauseSpan) + ` ? "paced" : ms)); return Promise.resolve(); } };
 Object.defineProperty(globalThis, "cua", {value: Object.freeze(fake), writable: false, configurable: false});
 const AsyncFunction = (async function () {}).constructor;
 let result;
@@ -146,7 +146,7 @@ func TestScriptGuardSpeedsTypingAndCapsWaits(t *testing.T) {
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	script := filepath.Join(dir, "script.js")
-	body := `const app = await cua.getApp({pid: 1}); await app.typeText("kettle", {role: "AXTextField"}); await app.typeText("pot", undefined, {delay_ms: 40}); await cua.sleep(5000); await cua.sleep(700); return "done";`
+	body := `const app = await cua.getApp({pid: 1}); await app.typeText("kettle", {role: "AXTextField"}); await app.typeText("pot", undefined, {delay_ms: 40}); await cua.sleep(5000); await cua.sleep(400); return "done";`
 	if err := os.WriteFile(harness, []byte(guardHarness), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestScriptGuardSpeedsTypingAndCapsWaits(t *testing.T) {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 	got := string(out)
-	for _, want := range []string{`type:{\"delay_ms\":` + strconv.Itoa(agentChromeTypeDelay) + `}`, `type:{\"delay_ms\":40}`, `"sleep:` + strconv.Itoa(scriptSleepLimit) + `"`, `"sleep:700"`} {
+	for _, want := range []string{`type:{\"delay_ms\":` + strconv.Itoa(agentChromeTypeDelay) + `}`, `type:{\"delay_ms\":40}`, `"sleep:` + strconv.Itoa(scriptSleepLimit) + `"`, `"sleep:400"`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("got %s, want %s", got, want)
 		}

@@ -289,6 +289,26 @@ func TestDetectBotWallStructuredURLsAndIframes(t *testing.T) {
 			pageURL: "https://xiaohongshu.com/web-login/captcha",
 			family:  "xiaohongshu_verify",
 		},
+		{
+			name:    "xiaohongshu website-login error risk control",
+			pageURL: "https://www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012",
+			family:  "xiaohongshu_verify",
+		},
+		{
+			name:    "xiaohongshu web-login error risk control",
+			pageURL: "https://www.xiaohongshu.com/web-login/error?errorCode=300011",
+			family:  "xiaohongshu_verify",
+		},
+		{
+			name:    "xiaohongshu website-login security",
+			pageURL: "https://www.xiaohongshu.com/website-login/security",
+			family:  "xiaohongshu_verify",
+		},
+		{
+			name:    "xiaohongshu website-login verify query",
+			pageURL: "https://www.xiaohongshu.com/website-login?verifyType=102&verifyUuid=abc",
+			family:  "xiaohongshu_verify",
+		},
 	}
 	for _, tc := range positive {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,6 +360,14 @@ func TestDetectBotWallStructuredURLsAndIframes(t *testing.T) {
 		{
 			name:    "normal xiaohongshu explore page rejected",
 			pageURL: "https://www.xiaohongshu.com/explore",
+		},
+		{
+			name:    "normal xiaohongshu note page rejected",
+			pageURL: "https://www.xiaohongshu.com/discovery/item/67890abcdef",
+		},
+		{
+			name:    "normal xiaohongshu search page rejected",
+			pageURL: "https://www.xiaohongshu.com/search_result?keyword=camp",
 		},
 		{
 			name:    "lookalike geetest domain rejected",

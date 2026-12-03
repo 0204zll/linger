@@ -119,11 +119,13 @@ type Manager struct {
 	// that the Computer opened as its own; see launchEverydayChrome and
 	// launchAgentSafari.
 	sharedWindows map[string]sharedWindow
-	// paceMu guards the persisted pace record of the Computer's own browser
-	// and paceLast, when that Chrome last received input; see
+	// paceMu guards the persisted pace record of the Computer's own browser,
+	// paceLast (when that browser last finished an input), and paceWindow
+	// (recent input timestamps for sliding-window burst pacing); see
 	// paceAgentChrome.
-	paceMu   sync.Mutex
-	paceLast time.Time
+	paceMu     sync.Mutex
+	paceLast   time.Time
+	paceWindow []time.Time
 	// computerUseMu guards computerUseWindows, tracking the desktop windows
 	// currently operated by active Operations. Lock-order invariant: never
 	// acquire op.cuaMu while holding computerUseMu, because windowShareWatcher

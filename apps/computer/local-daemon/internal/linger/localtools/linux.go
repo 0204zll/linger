@@ -371,6 +371,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 			lease.Finish(true)
 			return nil, err
 		}
+		defer op.finishAgentChromeInput()
 	}
 	var window launchMark
 	if action.opens() {
@@ -481,6 +482,7 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		if _, err := op.paceAgentChrome(ctx, len(actions)); err != nil {
 			return nil, err
 		}
+		defer op.finishAgentChromeInput()
 	}
 	lease, err := op.beginDesktop(ctx, true)
 	if err != nil {

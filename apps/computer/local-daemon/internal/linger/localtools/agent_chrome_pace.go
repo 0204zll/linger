@@ -26,12 +26,16 @@ import (
 // shows; the Computer only enforces what follows from that decision.
 const (
 	// agentChromeTaskInputs bounds the inputs one task sends to that Chrome.
-	agentChromeTaskInputs = 300
+	agentChromeTaskInputs = 120
 	// agentChromeDailyInputs bounds the inputs of all tasks in one local day.
-	agentChromeDailyInputs = 1500
+	agentChromeDailyInputs = 600
 	// agentChromeScriptInputs bounds the inputs one script sends, so the
 	// Agent looks at the window again before a long run continues blind.
-	agentChromeScriptInputs = 20
+	agentChromeScriptInputs = 10
+	// agentChromeBurstInputs and agentChromeBurstWindow trigger an automatic
+	// reading/rest breather once recent inputs exceed a calm human cadence.
+	agentChromeBurstInputs = 10
+	agentChromeBurstWindow = time.Minute
 	// agentChromeCooldown is how long a reported rate limit keeps every task
 	// off that site in that browser.
 	agentChromeCooldown = time.Hour
@@ -58,21 +62,28 @@ func scriptInputsSent(result json.RawMessage) (sent int, known bool) {
 	return sent, true
 }
 
-// agentChromePause is the gap kept between two inputs to the Computer's own
-// browser; a test replaces it.
+// agentChromePause is the minimum randomized gap kept after one input to the
+// Computer's own browser completes before the next input starts; a test
+// replaces it.
 var agentChromePause = func() time.Duration {
-	return time.Duration(150+rand.IntN(250)) * time.Millisecond //nolint:gosec // pacing jitter, not a secret
+	return time.Duration(650+rand.IntN(1150)) * time.Millisecond //nolint:gosec // pacing jitter, not a secret
+}
+
+// agentChromeBurstPause is the extra randomized breather added once recent
+// inputs to the Computer's own browser reach agentChromeBurstInputs within
+// agentChromeBurstWindow; a test replaces it.
+var agentChromeBurstPause = func() time.Duration {
+	return time.Duration(3000+rand.IntN(3000)) * time.Millisecond //nolint:gosec // pacing jitter, not a secret
 }
 
 // scriptInputPause is the range, in milliseconds, of the pause a paced script
 // waits before each input.
-const scriptInputPauseMin, scriptInputPauseSpan = 100, 150
+const scriptInputPauseMin, scriptInputPauseSpan = 600, 900
 
 // agentChromeTypeDelay is the gap, in milliseconds, between the characters
-// type_text sends to the Computer's own browser. Chromium takes no
-// accessibility text insertion, so Cua types key by key; its own default of
-// 30 ms makes a short search take a second or more.
-const agentChromeTypeDelay = 8
+// type_text sends to the Computer's own browser, keeping keystroke cadence
+// within a natural human typing range instead of machine-gun bursts.
+const agentChromeTypeDelay = 45
 
 // scriptSleepLimit caps one cua.sleep, in milliseconds, in a script for the
 // Computer's own browser: a page is waited for with app.waitFor, and a fixed
@@ -215,9 +226,17 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	if left < max(reserve, 1) {
 		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
 	}
-	if wait := time.Until(m.paceLast.Add(agentChromePause())); wait > 0 {
-		if err := sleepContext(ctx, wait); err != nil {
-			return 0, err
+	cutoff := now.Add(-agentChromeBurstWindow)
+	m.paceWindow = slices.DeleteFunc(m.paceWindow, func(ts time.Time) bool { return ts.Before(cutoff) })
+	gap := agentChromePause()
+	if gap > 0 && len(m.paceWindow) >= agentChromeBurstInputs {
+		gap += agentChromeBurstPause()
+	}
+	if !m.paceLast.IsZero() && gap > 0 {
+		if wait := time.Until(m.paceLast.Add(gap)); wait > 0 {
+			if err := sleepContext(ctx, wait); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if reserve > 0 {
@@ -228,9 +247,43 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 		op.mu.Lock()
 		op.chromeInputs += reserve
 		op.mu.Unlock()
-		m.paceLast = time.Now()
+		stamp := time.Now()
+		m.paceLast = stamp
+		for range reserve {
+			m.paceWindow = append(m.paceWindow, stamp)
+		}
 	}
 	return left - reserve, nil
+}
+
+// finishAgentChromeInput refreshes paceLast once an admitted input completes so
+// the next input waits a full humanlike pause after the action finishes rather
+// than overlapping the previous driver/settle latency.
+func (op *operation) finishAgentChromeInput() {
+	if op == nil || op.manager == nil {
+		return
+	}
+	m := op.manager
+	m.paceMu.Lock()
+	m.paceLast = time.Now()
+	m.paceMu.Unlock()
+}
+
+// blockAgentChromeOnBotWall halts further inputs to the Computer's own browser
+// in this task once a window read observes a deterministic anti-bot or
+// risk-control challenge URL in the browser address bar.
+func (op *operation) blockAgentChromeOnBotWall(family, rawURL string) {
+	if op == nil || family == "" {
+		return
+	}
+	op.mu.Lock()
+	if op.chromeBlocked == "" {
+		op.chromeBlocked = "bot_wall:" + family
+	}
+	if site := siteOf(rawURL); site != "" {
+		op.addChromeSites([]string{site})
+	}
+	op.mu.Unlock()
 }
 
 func (c *cuaSession) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
@@ -251,10 +304,16 @@ func (c *cuaSession) countScriptInputs(result json.RawMessage) {
 	op.mu.Unlock()
 	m.paceMu.Lock()
 	defer m.paceMu.Unlock()
-	record := m.loadPace(time.Now())
+	now := time.Now()
+	record := m.loadPace(now)
 	record.Inputs += sent
 	_ = m.savePace(record)
-	m.paceLast = time.Now()
+	m.paceLast = now
+	cutoff := now.Add(-agentChromeBurstWindow)
+	m.paceWindow = slices.DeleteFunc(m.paceWindow, func(ts time.Time) bool { return ts.Before(cutoff) })
+	for range sent {
+		m.paceWindow = append(m.paceWindow, now)
+	}
 }
 
 const reportBlockerDescription = "Report a check on a page of the Computer's own browser that only the user may pass, as soon as a read or screenshot shows one. kind: captcha (a puzzle, slider or image check), verification (a code by text or mail, a QR scan, an identity check), login_required (a sign-in wall), rate_limited (the site says there were too many requests or asks to try later), content_unavailable (only this item cannot be viewed). url is the page's address as the address bar shows it. Except after content_unavailable, which only skips that item, the Computer sends that browser no more input in this task. Never try to pass the check yourself."

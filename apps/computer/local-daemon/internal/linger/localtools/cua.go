@@ -712,6 +712,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if err != nil {
 			return nil, err
 		}
+		if reserve > 0 {
+			defer c.op.finishAgentChromeInput()
+		}
 		scriptInputs = min(agentChromeScriptInputs, left)
 	}
 	// target is the window an input goes to; a script names its own.
@@ -2720,6 +2723,9 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	if err == nil && name == "get_window_state" && !failed(result) {
 		result = cleanWindowStateResult(result, runtime.GOOS == "darwin")
 		result = compactDiffResult(result)
+		if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
+			result = c.annotateAgentBrowserBotWall(result)
+		}
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			var scale windowCoordScale
 			var sawImage bool
@@ -2786,6 +2792,11 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			panelState = probed
 			if p, ok := asFloat64(arguments["pid"]); ok && p > 0 {
 				panelsAttemptedPID = int(p)
+			}
+		}
+		if !failed(result) {
+			if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
+				result = c.annotateAgentBrowserBotWall(result)
 			}
 		}
 	}
