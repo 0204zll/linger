@@ -508,7 +508,13 @@ Gateway and runs Agents. The daemon exits with the app.
   getting deleted by background pruning (failures warn as
   `update.prepare_failed` without blocking the app update). A prune never removes a folder a running process
   still starts from (`foldersInUse`; when processes cannot be listed, it
-  removes nothing) and logs `local_server.source_in_use` instead. An app older than the recorded version
+  removes nothing) and logs `local_server.source_in_use` instead. To keep a retired source folder
+  during cleanup, create an empty `.linger-keep` in `<home>/desktop/source/<archive-hash-prefix>/`
+  before upgrading. Cleanup skips the marked folder and logs `local_server.source_retained`.
+  Removing the marker makes the folder eligible for the next cleanup. Staging the same archive
+  again can still rebuild a damaged folder or replace its runtime. Keep a separate copy of edits
+  you need to preserve through a repair.
+  An app older than the recorded version
   (a downgrade) leaves the services on their newer source and logs
   `local_server.source_newer_than_app`. When local models fail to come back on a
   resume, the installer still brings up the services and reports

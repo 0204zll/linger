@@ -1485,6 +1485,40 @@ describe("LocalServerModule", () => {
     await f.host.stop("quit");
   });
 
+  it("keeps edits in a retired source folder until its marker is removed", async () => {
+    const archive = sourceArchive(tempDirectory());
+    const f = fixture({
+      sourceArchive: {
+        url: "https://cdn.example/linger.tar.gz",
+        sha256: archive.sha256,
+      },
+      fetch: async () => new Response(archive.bytes),
+    });
+    const sources = path.join(f.home, "desktop", "source");
+    const marked = path.join(sources, "marked");
+    const unmarked = path.join(sources, "unmarked");
+    mkdirSync(marked, { recursive: true });
+    mkdirSync(unmarked);
+    const marker = path.join(marked, ".linger-keep");
+    const edit = path.join(marked, "local-edit.txt");
+    writeFileSync(marker, "");
+    writeFileSync(edit, "local changes");
+
+    await f.host.start();
+    try {
+      await f.module.begin();
+      expect(f.module.status().phase).toBe("ready");
+      expect(existsSync(unmarked)).toBe(false);
+      expect(readFileSync(edit, "utf8")).toBe("local changes");
+      rmSync(marker);
+      await f.module.begin();
+      expect(f.module.status().phase).toBe("ready");
+      expect(existsSync(marked)).toBe(false);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
   it("opens the app once the Another Me and the starter agents are there", async () => {
     const polls = { anotherMe: 0, rooms: 0 };
     const server = (async (input: string | URL | Request) => {

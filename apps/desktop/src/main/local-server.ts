@@ -4483,6 +4483,12 @@ export class LocalServerModule implements Module {
         });
         continue;
       }
+      if (existsSync(path.join(folder, ".linger-keep"))) {
+        this.#ctx?.log.info("local_server.source_retained", {
+          source: path.basename(folder),
+        });
+        continue;
+      }
       await rm(folder, { recursive: true, force: true }).catch(() => undefined);
     }
   }
