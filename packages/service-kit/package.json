@@ -52,6 +52,11 @@
       "linger-production": "./dist/node.js",
       "default": "./src/node.ts"
     },
+    "./semver": {
+      "types": "./src/semver.ts",
+      "linger-production": "./dist/semver.js",
+      "default": "./src/semver.ts"
+    },
     "./windows-private": {
       "types": "./src/windows-private.ts",
       "linger-production": "./dist/windows-private.js",

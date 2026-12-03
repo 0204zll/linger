@@ -6013,3 +6013,92 @@ button.question-choice:focus-visible {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Desktop update capsule & monograph changelog primitives that Tailwind
+   utilities cannot express directly (container queries, dialog backdrop,
+   inset pseudo-element hairlines, and indeterminate bar animation). */
+.desktop-update-capsule-layer {
+  container-type: inline-size;
+}
+@container (max-width: 540px) {
+  .desktop-update-cap-long {
+    display: none;
+  }
+  .desktop-update-capsule-anchor {
+    padding-top: 10px;
+    padding-inline: 12px;
+  }
+}
+.app-dialog.desktop-changelog-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(720px, calc(100vw - 32px));
+  min-height: 404px;
+  max-height: min(560px, calc(100dvh - 56px));
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px hsl(var(--town-foreground) / 0.07),
+    0 22px 54px -14px hsl(var(--town-foreground) / 0.18),
+    0 4px 14px -4px hsl(var(--town-foreground) / 0.07);
+}
+.app-dialog.desktop-changelog-dialog::backdrop {
+  background: hsl(var(--town-background) / 0.25);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.desktop-changelog-dialog .linger-brand-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.desktop-update-ver-active::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 11px;
+  bottom: 11px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--app-ink);
+}
+.desktop-update-hl-row + .desktop-update-hl-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 40px;
+  right: 0;
+  height: 1px;
+  background: hsl(var(--town-foreground) / 0.06);
+}
+.desktop-update-hl-row--img + .desktop-update-hl-row::before {
+  left: 0;
+}
+.desktop-update-fixes-list li::before {
+  content: "\2014";
+  position: absolute;
+  left: 0;
+  color: hsl(var(--town-muted-foreground) / 0.65);
+}
+@keyframes desktop-update-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.desktop-update-progress-indeterminate {
+  width: 38%;
+  animation: desktop-update-indeterminate 1.2s ease-in-out infinite;
+}
+@media (width < 40rem) {
+  .desktop-update-ver-active::before {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-update-progress-indeterminate {
+    animation: none;
+  }
+}

@@ -20,6 +20,7 @@ import {
 } from "react-router";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 
+import { LibraryLayout } from "@/features/library/library-layout";
 import { SettingsLayout } from "@/features/settings/settings-page";
 import {
   acceptRoomCreation,
@@ -765,6 +766,142 @@ describe("Room shell Tenant transition", () => {
     await waitFor(() =>
       expect(markSpy).toHaveBeenCalledWith("room.shell_visible"),
     );
+  });
+
+  it.each([
+    "/t/tenant-northstar/library",
+    "/t/tenant-northstar/documents/doc-1",
+    "/t/tenant-northstar/wiki-preview",
+  ])(
+    "anchors the desktop update capsule inside .library-layout-body once on %s",
+    async (initialEntry) => {
+      const desktopWindow = window as { lingerDesktop?: unknown };
+      desktopWindow.lingerDesktop = {
+        version: "0.1.15",
+        update: {
+          getState: vi.fn(async () => ({
+            kind: "ready",
+            version: "0.1.16",
+            scope: "web",
+            action: "reload-page",
+          })),
+          getInfo: vi.fn(async () => ({
+            shellVersion: "0.1.15",
+            appVersion: "0.1.15",
+            channel: "stable",
+            lastSeenChangelogVersion: "0.1.15",
+          })),
+          onState: vi.fn(() => () => {}),
+          install: vi.fn(async () => {}),
+          check: vi.fn(async () => {}),
+          getChangelog: vi.fn(async () => null),
+        },
+      };
+      try {
+        const fixture = createTestTeamHubRuntime();
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        const router = createMemoryRouter(
+          [
+            {
+              path: "/t/:tenantId",
+              element: <RoomShell />,
+              children: [
+                {
+                  element: <LibraryLayout />,
+                  children: [
+                    { path: "library", element: <p>Library page</p> },
+                    {
+                      path: "documents/:documentId",
+                      element: <p>Document page</p>,
+                    },
+                    { path: "wiki-preview", element: <p>Wiki preview</p> },
+                  ],
+                },
+                { path: "apps", element: <p>Apps page</p> },
+              ],
+            },
+          ],
+          { initialEntries: [initialEntry] },
+        );
+        const { container } = render(
+          <QueryClientProvider client={queryClient}>
+            <TeamHubRuntimeProvider runtime={fixture}>
+              <Suspense fallback={<p>Loading</p>}>
+                <RouterProvider router={router} />
+              </Suspense>
+            </TeamHubRuntimeProvider>
+          </QueryClientProvider>,
+        );
+
+        const capsules = await screen.findAllByTestId("desktop-update-capsule");
+        expect(capsules).toHaveLength(1);
+        const libraryBody = container.querySelector(".library-layout-body");
+        expect(libraryBody).not.toBeNull();
+        expect(libraryBody!.contains(capsules[0]!)).toBe(true);
+      } finally {
+        delete desktopWindow.lingerDesktop;
+      }
+    },
+  );
+
+  it("anchors the desktop update capsule in .app-page-card on non-Room, non-Library routes", async () => {
+    const desktopWindow = window as { lingerDesktop?: unknown };
+    desktopWindow.lingerDesktop = {
+      version: "0.1.15",
+      update: {
+        getState: vi.fn(async () => ({
+          kind: "ready",
+          version: "0.1.16",
+          scope: "web",
+          action: "reload-page",
+        })),
+        getInfo: vi.fn(async () => ({
+          shellVersion: "0.1.15",
+          appVersion: "0.1.15",
+          channel: "stable",
+          lastSeenChangelogVersion: "0.1.15",
+        })),
+        onState: vi.fn(() => () => {}),
+        install: vi.fn(async () => {}),
+        check: vi.fn(async () => {}),
+        getChangelog: vi.fn(async () => null),
+      },
+    };
+    try {
+      const fixture = createTestTeamHubRuntime();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const router = createMemoryRouter(
+        [
+          {
+            path: "/t/:tenantId",
+            element: <RoomShell />,
+            children: [{ path: "apps", element: <p>Apps page</p> }],
+          },
+        ],
+        { initialEntries: ["/t/tenant-northstar/apps"] },
+      );
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={fixture}>
+            <Suspense fallback={<p>Loading</p>}>
+              <RouterProvider router={router} />
+            </Suspense>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      const capsules = await screen.findAllByTestId("desktop-update-capsule");
+      expect(capsules).toHaveLength(1);
+      const pageCard = container.querySelector(".app-page-card");
+      expect(pageCard).not.toBeNull();
+      expect(pageCard!.contains(capsules[0]!)).toBe(true);
+    } finally {
+      delete desktopWindow.lingerDesktop;
+    }
   });
 });
 
