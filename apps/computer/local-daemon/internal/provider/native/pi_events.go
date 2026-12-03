@@ -371,6 +371,10 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 			}
 		}
 	}
+	failed := t.failure != "" || t.aborted
+	if failed {
+		t.output = ""
+	}
 	model := piQualifiedModel(message.Provider, message.Model)
 	response := ModelResponse{Model: model}
 	if usage := message.Usage; usage != nil {
@@ -386,7 +390,7 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		t.usage[model] = total
 	}
 	t.mu.Unlock()
-	if rest != "" {
+	if rest != "" && !failed {
 		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: rest})
 	}
 	response = t.requests.respond(response, observed)

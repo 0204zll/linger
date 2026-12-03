@@ -1227,3 +1227,39 @@ func TestPiTurnQualifiesModelKeysConsistently(t *testing.T) {
 		})
 	}
 }
+
+func TestPiEventsFailedMessageClearsOutputAndSuppressesBufferedTail(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, tc := range []struct {
+		name       string
+		stopReason string
+		errMsg     string
+	}{
+		{name: "error", stopReason: "error", errMsg: "Incomplete response returned, reason: max_output_tokens"},
+		{name: "aborted", stopReason: "aborted", errMsg: "Request was aborted"},
+		{name: "length", stopReason: "length", errMsg: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := newTestPiTurn(t)
+			turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "text_delta", "delta": "<|message_model"}), now)
+			turn.apply(piAssistantEndFrame(t, tc.stopReason, tc.errMsg, []any{
+				map[string]any{"type": "text", "text": "truncated partial output"},
+			}, 16384), now)
+
+			if turn.output != "" {
+				t.Fatalf("output = %q, want empty on failed stopReason %q", turn.output, tc.stopReason)
+			}
+			if turn.failure == "" {
+				t.Fatalf("failure is empty for stopReason %q", tc.stopReason)
+			}
+			if turn.usage["fixture/model"].Output != 16384 {
+				t.Fatalf("usage = %+v, want output 16384", turn.usage)
+			}
+			for _, event := range piDrainEmitted(turn) {
+				if event.Kind == EventText {
+					t.Fatalf("unexpected buffered text emitted on failed message_end: %+v", event)
+				}
+			}
+		})
+	}
+}

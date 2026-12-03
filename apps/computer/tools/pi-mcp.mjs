@@ -2500,6 +2500,101 @@ export function registerCompactionGuard(
   return true;
 }
 
+export const INCOMPLETE_RESPONSE_ERROR =
+  "Incomplete response returned, reason: max_output_tokens";
+
+export const INCOMPLETE_OVERFLOW_RESPONSE_ERROR = JSON.stringify({
+  error: {
+    code: "context_length_exceeded",
+    message: "Incomplete response returned, reason: context_length_exceeded",
+  },
+});
+
+/**
+ * Matches Codex's ResponseIncomplete handling for output-limit truncation (and
+ * any truncated tool call): turns stopReason="length" into a terminal
+ * non-retryable error before Pi's tool-call loop executes or fakes tool errors,
+ * preserves the raw entry in the session transcript as trace evidence and for
+ * usage accounting, and omits it from future model context and compaction via
+ * context_edit. Non-tool-call context overflows stay untouched so Pi's overflow
+ * compaction recovery continues to own them.
+ */
+export function registerIncompleteResponseGuard(pi) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  const incompleteMessages = new WeakSet();
+  let lastRequestMeta = {};
+
+  pi.on("agent_start", () => {
+    lastRequestMeta = {};
+    return undefined;
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    lastRequestMeta = {
+      requestMaxTokens: extractRequestMaxTokens(event?.payload),
+      modelMaxTokens: positiveInt(ctx?.model?.maxTokens),
+      contextWindow: positiveInt(ctx?.model?.contextWindow),
+    };
+    return undefined;
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    const message = event?.message;
+    if (message?.role !== "assistant") {
+      return undefined;
+    }
+    const requestMeta = lastRequestMeta;
+    lastRequestMeta = {};
+    if (message.stopReason !== "length") {
+      return undefined;
+    }
+    const lengthContext = {
+      requestMaxTokens: requestMeta.requestMaxTokens,
+      modelMaxTokens:
+        requestMeta.modelMaxTokens ?? positiveInt(ctx?.model?.maxTokens),
+      contextWindow:
+        requestMeta.contextWindow ?? positiveInt(ctx?.model?.contextWindow),
+    };
+    const isOverflow = lengthIndicatesContextOverflow(message, lengthContext);
+    const hasToolCalls =
+      Array.isArray(message.content) &&
+      message.content.some((block) => block?.type === "toolCall");
+    if (isOverflow && !hasToolCalls) {
+      return undefined;
+    }
+    incompleteMessages.add(message);
+    return {
+      message: {
+        ...message,
+        stopReason: "error",
+        errorMessage: isOverflow
+          ? INCOMPLETE_OVERFLOW_RESPONSE_ERROR
+          : INCOMPLETE_RESPONSE_ERROR,
+      },
+    };
+  });
+
+  pi.on("turn_end", (event) => {
+    if (!incompleteMessages.delete(event?.message) || !event?.messageEntryId) {
+      return undefined;
+    }
+    return {
+      entries: [
+        ...(Array.isArray(event.entries) ? event.entries : []),
+        {
+          type: "context_edit",
+          targetId: event.messageEntryId,
+          replacement: null,
+        },
+      ],
+    };
+  });
+
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -2514,6 +2609,8 @@ export default async function managedExtension(pi) {
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
+  } else {
+    registerIncompleteResponseGuard(pi);
   }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;

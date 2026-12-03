@@ -4684,3 +4684,301 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
     await rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+it("stops and omits length-truncated Pi responses without executing tool calls", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-incomplete-"));
+  try {
+    const result = await run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import { mkdirSync, writeFileSync } from "node:fs";
+      import path from "node:path";
+      import {
+        createAgentSession,
+        DefaultResourceLoader,
+        SessionManager,
+        SettingsManager,
+      } from "@earendil-works/pi-coding-agent";
+      import managedExtension, {
+        INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+        INCOMPLETE_RESPONSE_ERROR,
+      } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
+
+      const cwd = ${JSON.stringify(root)};
+      const agentDir = path.join(cwd, "agent");
+      const sessionDir = path.join(cwd, "sessions");
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(
+        path.join(agentDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            localmodels: {
+              baseUrl: "http://127.0.0.1:1/v1",
+              api: "openai-completions",
+              apiKey: "fixture",
+              models: [{ id: "localmodels-byok", contextWindow: 65536, maxTokens: 16384 }],
+            },
+          },
+        }),
+      );
+
+      const model = {
+        id: "localmodels-byok",
+        name: "localmodels-byok",
+        api: "openai-completions",
+        provider: "localmodels",
+        baseUrl: "http://127.0.0.1:1/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 65536,
+        maxTokens: 16384,
+      };
+
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [managedExtension],
+      });
+      await resourceLoader.reload();
+
+      const sessionManager = SessionManager.create(cwd, sessionDir);
+      const settingsManager = SettingsManager.inMemory({
+        retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 },
+        compaction: { enabled: false },
+      });
+
+      const { session } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "off",
+        noTools: "all",
+        resourceLoader,
+        sessionManager,
+        settingsManager,
+      });
+
+      const observedContexts = [];
+      const scripted = [
+        // 1. Output-cap length stop with truncated tool call + leaked text.
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "length",
+          usage: {
+            input: 18,
+            output: 16384,
+            cacheRead: 22481,
+            cacheWrite: 0,
+            totalTokens: 38883,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [
+            { type: "text", text: "leaked truncated tool payload" },
+            { type: "toolCall", id: "call_truncated", name: "powershell", arguments: {} },
+          ],
+          timestamp: Date.now(),
+        },
+        // 2. Output-cap length stop with plain text only.
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "length",
+          usage: {
+            input: 120,
+            output: 16384,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 16504,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [{ type: "text", text: "truncated plain answer" }],
+          timestamp: Date.now(),
+        },
+        // 3. Context-overflow length stop with truncated tool call (below maxTokens
+        //    because input + cacheRead + output hit the 65536 context window).
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "length",
+          usage: {
+            input: 41045,
+            output: 16299,
+            cacheRead: 8192,
+            cacheWrite: 0,
+            totalTokens: 65536,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [
+            { type: "text", text: "overflow truncated tool payload" },
+            { type: "toolCall", id: "call_overflow", name: "powershell", arguments: {} },
+          ],
+          timestamp: Date.now(),
+        },
+        // 4. Non-tool-call context overflow stays stopReason="length" for Pi's
+        //    overflow compaction path instead of being rewritten by this guard.
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "length",
+          usage: {
+            input: 65500,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 65500,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [],
+          timestamp: Date.now(),
+        },
+        // 5. Clean recovery turn sees none of the omitted truncated messages.
+        {
+          role: "assistant",
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          stopReason: "stop",
+          usage: {
+            input: 150,
+            output: 12,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 162,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [{ type: "text", text: "clean recovery answer" }],
+          timestamp: Date.now(),
+        },
+      ];
+
+      session.agent.streamFunction = (_model, context) => {
+        observedContexts.push(structuredClone(context.messages));
+        const finalMessage = scripted.shift();
+        assert.ok(finalMessage, "unexpected extra model request");
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "start", partial: { ...finalMessage, content: [] } };
+            yield { type: "done", reason: finalMessage.stopReason, message: finalMessage };
+          },
+          result: async () => finalMessage,
+        };
+      };
+
+      const assistantEnds = [];
+      const toolEvents = [];
+      session.subscribe((event) => {
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          assistantEnds.push(event.message);
+        }
+        if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+          toolEvents.push(event);
+        }
+      });
+
+      // Turn 1: output-cap truncated tool call.
+      await session.prompt("check lines");
+      assert.equal(observedContexts.length, 1);
+      assert.equal(toolEvents.length, 0);
+      assert.equal(assistantEnds[0].stopReason, "error");
+      assert.equal(assistantEnds[0].errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(assistantEnds[0].usage.output, 16384);
+      assert.equal(
+        sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
+        false,
+      );
+      assert.equal(
+        session.agent.state.messages.some((m) => m.role === "assistant"),
+        false,
+      );
+      const branchAfterFirst = sessionManager.getBranch();
+      const firstRaw = branchAfterFirst.find(
+        (entry) => entry.type === "message" && entry.message.role === "assistant",
+      );
+      assert.ok(firstRaw, "raw truncated message preserved as trace");
+      assert.ok(
+        branchAfterFirst.some(
+          (entry) =>
+            entry.type === "context_edit" &&
+            entry.targetId === firstRaw.id &&
+            entry.replacement === null,
+        ),
+        "context_edit omits truncated message from future context",
+      );
+
+      // Turn 2: output-cap truncated plain text.
+      await session.prompt("try again");
+      assert.equal(observedContexts.length, 2);
+      assert.equal(observedContexts[1].some((m) => m.role === "assistant"), false);
+      assert.equal(assistantEnds[1].stopReason, "error");
+      assert.equal(assistantEnds[1].errorMessage, INCOMPLETE_RESPONSE_ERROR);
+      assert.equal(
+        sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
+        false,
+      );
+
+      // Turn 3: context-overflow truncated tool call emits structured overflow error
+      // and is omitted without dispatching the tool call.
+      await session.prompt("check lines again");
+      assert.equal(observedContexts.length, 3);
+      assert.equal(toolEvents.length, 0);
+      assert.equal(observedContexts[2].some((m) => m.role === "assistant"), false);
+      assert.equal(assistantEnds[2].stopReason, "error");
+      assert.equal(assistantEnds[2].errorMessage, INCOMPLETE_OVERFLOW_RESPONSE_ERROR);
+      assert.equal(
+        sessionManager.buildSessionContext().messages.some((m) => m.role === "assistant"),
+        false,
+      );
+
+      // Turn 4: non-tool-call context overflow stays stopReason="length".
+      await session.prompt("near window");
+      assert.equal(observedContexts.length, 4);
+      assert.equal(observedContexts[3].some((m) => m.role === "assistant"), false);
+      assert.equal(assistantEnds[3].stopReason, "length");
+
+      // Turn 5: normal completion sees none of the three omitted truncated payloads.
+      await session.prompt("short reply");
+      assert.equal(observedContexts.length, 5);
+      const leakedInFifth = observedContexts[4].some(
+        (m) =>
+          m.role === "assistant" &&
+          m.content.some(
+            (b) => b.type === "text" && b.text.includes("truncated"),
+          ),
+      );
+      assert.equal(leakedInFifth, false);
+      assert.equal(assistantEnds[4].stopReason, "stop");
+
+      session.dispose();
+      console.log("incomplete response guard passed");
+    `,
+      ],
+      {
+        cwd: path.resolve(import.meta.dirname, ".."),
+        env: { ...process.env, LINGER_PI_MANAGED_MCP_CONFIG: "" },
+        timeout: 30_000,
+      },
+    );
+    expect(result.stdout).toContain("incomplete response guard passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
