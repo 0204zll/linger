@@ -1,0 +1,25 @@
+name: Verify agent list contracts
+on:
+  push:
+    branches: ['verify/open-pr-checks-20261203']
+permissions:
+  contents: read
+jobs:
+  contracts:
+    name: Regenerate contracts and test the agent list
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 53e6077c5e867941662639db82fe93a06df12a1c
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Verify generated contracts
+        run: pnpm contracts:verify
+      - name: Test the CLI list and help
+        working-directory: apps/teamhub-cli
+        run: pnpm exec vitest run --config vitest.config.ts src/business-commands.test.ts src/cli.help-snapshot.test.ts
+      - name: Test the repository and service mapping
+        working-directory: apps/teamhub
+        run: go test ./internal/app -run TestListAvailableAgents -count=1
