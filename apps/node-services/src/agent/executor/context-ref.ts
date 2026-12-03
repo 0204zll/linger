@@ -256,6 +256,8 @@ export interface ExecutionContextStore {
   subscribeUnbind?(
     listener: (ref: Readonly<ExecutionContextRef>) => void,
   ): () => void;
+  /** Re-binds an existing Context to this process without creating it. */
+  bind?(ref: ExecutionContextRef): Promise<ExecutionContextRecord | null>;
   /** Stops holding a suspended Context; queued work binds it again. */
   releaseIfIdle?(ref: ExecutionContextRef): Promise<boolean>;
   close(): Promise<void>;

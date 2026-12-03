@@ -14,16 +14,33 @@ export type TrackBackground = (
   event: string,
 ) => void;
 
+/** Options for one {@link FeatureTimers.set} registration. */
+export interface FeatureTimerOptions {
+  /**
+   * Keep this one-shot maintenance timer scheduled in the registry when the
+   * Context is released on idle suspend, so it can re-bind the Context and run
+   * maintenance when due. Cancelled on close, deletion, terminal Context, or
+   * the Context's next bind.
+   */
+  readonly surviveIdleRelease?: boolean;
+}
+
 /**
  * One-shot named timers on a bound Context instance. Setting a name again
  * replaces its timer. Timers survive Runtime suspension and are cancelled
- * with the instance; they live only in this process. When one fires, the
- * host passes its name to the Context's features' `onTimer`, then asks them
- * for a maintenance decision with `{ kind: "timer", name }`. Feature ids
- * prefix the names they own.
+ * with the instance unless `surviveIdleRelease` carries them across an idle
+ * release; they live only in this process. When one fires, the host passes its
+ * name to the Context's features' `onTimer`, then asks them for a maintenance
+ * decision with `{ kind: "timer", name }`. Feature ids prefix the names they
+ * own.
  */
 export interface FeatureTimers {
-  set(context: BoundFeatureContext, name: string, dueAtMs: number): void;
+  set(
+    context: BoundFeatureContext,
+    name: string,
+    dueAtMs: number,
+    options?: FeatureTimerOptions,
+  ): void;
   clear(context: BoundFeatureContext, name: string): void;
 }
 

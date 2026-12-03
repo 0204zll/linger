@@ -129,6 +129,9 @@ class MaintenanceProbe {
   timers: FeatureTimers | null = null;
   /** Timer names onTimer saw, with whether it got the submitting form. */
   readonly fired: { name: string; canSubmit: boolean }[] = [];
+  onBound:
+    | ((bound: BoundFeatureContext, timers: FeatureTimers) => void)
+    | null = null;
 }
 
 const maintenanceProbeFeature = (
@@ -149,6 +152,7 @@ const maintenanceProbeFeature = (
         onContextBound: (bound) => {
           probe.bound = bound;
           probe.timers = host.timers;
+          probe.onBound?.(bound, host.timers);
         },
         onTimer: (context, name) => {
           probe.fired.push({ name, canSubmit: "followUp" in context });
@@ -4346,8 +4350,10 @@ describe("Execution Context AgentManager", () => {
       noticePending: false,
     });
 
-    // Advance past 12h so the next Run triggers compaction on the following suspend.
-    await vi.advanceTimersByTimeAsync(13 * 60 * 60 * 1_000);
+    // Advance 7h (< 12h idle) so the idle timer does not fire yet, then run a
+    // second turn and another 6h idle gap so total period exceeds 12h while no
+    // single idle window reaches 12h.
+    await vi.advanceTimersByTimeAsync(7 * 60 * 60 * 1_000);
     await harness.manager.submitTrustedTurn({
       target: ref,
       messages: [message("turn-2")],
@@ -4362,33 +4368,713 @@ describe("Execution Context AgentManager", () => {
       createdRuntimes[1]?.calls.some((call) =>
         call.startsWith("compactSession:"),
       ),
-    ).toBe(true);
-    expect(storedCompaction).toMatchObject({
-      succeededRuns: 0,
-      noticePending: true,
-    });
+    ).toBe(false);
 
-    // Post-compaction idle_suspend destroyed executor 2; executor 3 must still deliver notice once.
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1_000);
     await harness.manager.submitTrustedTurn({
       target: ref,
       messages: [message("turn-3")],
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(createdRuntimes[2]?.inputs).toHaveLength(1);
-    expect(createdRuntimes[2]!.inputs[0]!.text).toContain(
-      CONTEXT_COMPACTED_NOTICE,
-    );
 
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(3);
+    expect(
+      createdRuntimes[2]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+    expect(storedCompaction).toMatchObject({
+      succeededRuns: 0,
+      noticePending: true,
+    });
+
+    // Post-compaction idle_suspend destroyed executor 3; executor 4 must still deliver notice once.
     await harness.manager.submitTrustedTurn({
       target: ref,
       messages: [message("turn-4")],
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(createdRuntimes[2]?.inputs).toHaveLength(2);
-    expect(createdRuntimes[2]!.inputs[1]!.text).not.toContain(
+    expect(createdRuntimes[3]?.inputs).toHaveLength(1);
+    expect(createdRuntimes[3]!.inputs[0]!.text).toContain(
+      CONTEXT_COMPACTED_NOTICE,
+    );
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-5")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[3]?.inputs).toHaveLength(2);
+    expect(createdRuntimes[3]!.inputs[1]!.text).not.toContain(
       CONTEXT_COMPACTED_NOTICE,
     );
     expect(storedCompaction?.noticePending).toBe(false);
+  });
+
+  let detachedDatabaseCounter = 0;
+  const createDetachedCompactionHarness = async (options?: {
+    readonly canRunMaintenance?: () => boolean;
+    readonly presencePreparation?: { readonly allows: () => boolean };
+    readonly maintenance?: MaintenanceProbe;
+    readonly onCreateRuntime?: (fake: FakeRuntime, index: number) => void;
+  }) => {
+    const databasePath = `detached-idle-timer-test-${++detachedDatabaseCounter}`;
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    await seedGhost(ghostStore, "agent-1", {
+      runtime: {
+        model: "test-model",
+        placement: { runtimeType: "codex" },
+      },
+    });
+    const ref = metaRef();
+    const baseStore = createInMemoryExecutionContextStore();
+    await baseStore.ensure(ref, "suspended");
+    let storedCompaction: ContextCompactionState | undefined;
+    const withCompaction = (
+      record: ExecutionContextRecord,
+    ): ExecutionContextRecord =>
+      storedCompaction
+        ? Object.freeze({ ...record, compactionState: storedCompaction })
+        : record;
+    const cachedRecords = new Map<string, ExecutionContextRecord>();
+    const syncListeners = new Set<
+      (record: Readonly<ExecutionContextRecord>) => void
+    >();
+    const unbindListeners = new Set<
+      (target: Readonly<ExecutionContextRef>) => void
+    >();
+    const rememberRecord = (
+      record: ExecutionContextRecord,
+      notify: boolean,
+    ): ExecutionContextRecord => {
+      const next = withCompaction(record);
+      cachedRecords.set(encodeExecutionContextRef(next.ref), next);
+      if (notify) {
+        for (const listener of syncListeners) listener(next);
+      }
+      return next;
+    };
+    const bind = vi.fn(async (target: Readonly<ExecutionContextRef>) => {
+      const found = await baseStore.get(target);
+      return found ? rememberRecord(found, true) : null;
+    });
+    const setTargetResidency = vi.fn(
+      async (
+        target: Readonly<ExecutionContextRef>,
+        residency: ContextTargetResidency,
+      ) => {
+        const result = await baseStore.setTargetResidency(target, residency);
+        if (result === "updated") {
+          const found = await baseStore.get(target);
+          if (found) rememberRecord(found, true);
+        }
+        return result;
+      },
+    );
+    const releaseIfIdle = vi.fn(
+      async (target: Readonly<ExecutionContextRef>) => {
+        cachedRecords.delete(encodeExecutionContextRef(target));
+        for (const listener of unbindListeners) listener(target);
+        return true;
+      },
+    );
+    const contextStore: ExecutionContextStore = {
+      ensure: async (target, initial) => {
+        const result = await baseStore.ensure(target, initial);
+        return {
+          created: result.created,
+          record: rememberRecord(result.record, false),
+        };
+      },
+      get: async (target) => {
+        const found = await baseStore.get(target);
+        return found ? withCompaction(found) : null;
+      },
+      cached: (target) => {
+        const found = cachedRecords.get(encodeExecutionContextRef(target));
+        return found ? withCompaction(found) : null;
+      },
+      list: async () => (await baseStore.list()).map(withCompaction),
+      listByAgent: async (agentId) =>
+        (await baseStore.listByAgent(agentId)).map(withCompaction),
+      setTargetResidency,
+      remove: (target) => {
+        cachedRecords.delete(encodeExecutionContextRef(target));
+        return baseStore.remove(target);
+      },
+      removeByAgent: (agentId) => baseStore.removeByAgent(agentId),
+      subscribe: (listener) => {
+        syncListeners.add(listener);
+        return () => syncListeners.delete(listener);
+      },
+      subscribeUnbind: (listener) => {
+        unbindListeners.add(listener);
+        return () => unbindListeners.delete(listener);
+      },
+      bind,
+      releaseIfIdle,
+      close: () => baseStore.close(),
+    };
+    const runWakes = new RecordingRunWakes();
+    const createdRuntimes: FakeRuntime[] = [];
+    const harness = createHarness({
+      ghostStore,
+      contextStore,
+      runWakes,
+      canRunMaintenance: options?.canRunMaintenance ?? (() => true),
+      ...(options?.presencePreparation
+        ? { presencePreparation: options.presencePreparation }
+        : {}),
+      ...(options?.maintenance ? { maintenance: options.maintenance } : {}),
+      contextRestart: {
+        persistState: async (_target, state) => {
+          storedCompaction = state ? { ...state } : undefined;
+        },
+      },
+      createRuntime: () => {
+        const fake = new FakeRuntime();
+        fake.databasePath = databasePath;
+        fake.persistedSession = { threadId: "thread-persisted" };
+        options?.onCreateRuntime?.(fake, createdRuntimes.length);
+        createdRuntimes.push(fake);
+        return fake;
+      },
+    });
+    await harness.manager.restore();
+    return {
+      ref,
+      baseStore,
+      bind,
+      setTargetResidency,
+      releaseIfIdle,
+      runWakes,
+      createdRuntimes,
+      harness,
+      storedCompaction: () => storedCompaction,
+    };
+  };
+
+  it("wakes an idle-released Meta Context when context-restart.idle fires and delivers the notice on the next turn", async () => {
+    vi.useFakeTimers();
+    const {
+      ref,
+      baseStore,
+      bind,
+      setTargetResidency,
+      releaseIfIdle,
+      createdRuntimes,
+      harness,
+      storedCompaction,
+    } = await createDetachedCompactionHarness();
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[0]?.inputs).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+    setTargetResidency.mockClear();
+
+    // Advance the remaining time to the 12-hour idle compaction deadline.
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(bind).toHaveBeenCalledWith(ref);
+    expect(setTargetResidency).not.toHaveBeenCalled();
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+    expect(storedCompaction()).toMatchObject({
+      succeededRuns: 0,
+      noticePending: true,
+    });
+    await expect(baseStore.get(ref)).resolves.toMatchObject({
+      targetResidency: "suspended",
+    });
+
+    // Next user turn hydrates noticePending and delivers the compacted notice once.
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-2")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createdRuntimes[2]?.inputs).toHaveLength(1);
+    expect(createdRuntimes[2]!.inputs[0]!.text).toContain(
+      CONTEXT_COMPACTED_NOTICE,
+    );
+  });
+
+  it("drops a detached idle maintenance timer when the Computer is offline without binding or retrying", async () => {
+    vi.useFakeTimers();
+    let online = true;
+    const {
+      ref,
+      bind,
+      releaseIfIdle,
+      createdRuntimes,
+      harness,
+      storedCompaction,
+    } = await createDetachedCompactionHarness({
+      canRunMaintenance: () => online,
+    });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    online = false;
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Offline Computer skips before binding and never retries later.
+    expect(bind).not.toHaveBeenCalled();
+    expect(createdRuntimes).toHaveLength(1);
+    expect(storedCompaction()).toMatchObject({
+      succeededRuns: 1,
+      noticePending: false,
+    });
+
+    online = true;
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bind).not.toHaveBeenCalled();
+    expect(createdRuntimes).toHaveLength(1);
+  });
+
+  it("does not retry a detached idle maintenance timer when compaction skips as unavailable", async () => {
+    vi.useFakeTimers();
+    const {
+      ref,
+      bind,
+      releaseIfIdle,
+      createdRuntimes,
+      harness,
+      storedCompaction,
+    } = await createDetachedCompactionHarness({
+      onCreateRuntime: (fake) => {
+        fake.compactResult = { status: "unavailable" };
+      },
+    });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(createdRuntimes).toHaveLength(2);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+    expect(storedCompaction()).toMatchObject({
+      succeededRuns: 1,
+      noticePending: false,
+    });
+
+    // No retry loop after unavailable skip.
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(createdRuntimes).toHaveLength(2);
+  });
+
+  it("preserves the detached idle deadline across a room-presence peek before 12h", async () => {
+    vi.useFakeTimers();
+    const {
+      ref,
+      bind,
+      releaseIfIdle,
+      createdRuntimes,
+      harness,
+      storedCompaction,
+    } = await createDetachedCompactionHarness({
+      presencePreparation: { allows: () => true },
+    });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    // Peek into the room at T=2h without sending a message; preparation suspends
+    // after 30s and hands the remaining 10h timer back to the registry.
+    await vi.advanceTimersByTimeAsync(
+      2 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    harness.manager.prepareContextForPresence(ref, () => bind(ref));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(false);
+
+    // Remaining 10h - 30s reaches the original 12h deadline and compacts.
+    await vi.advanceTimersByTimeAsync(10 * 60 * 60 * 1_000 - 30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      createdRuntimes[2]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+    expect(storedCompaction()).toMatchObject({
+      succeededRuns: 0,
+      noticePending: true,
+    });
+  });
+
+  it("keeps a Context active when input arrives during a detached maintenance compaction", async () => {
+    vi.useFakeTimers();
+    const compactGate = new Deferred();
+    const { ref, releaseIfIdle, createdRuntimes, harness } =
+      await createDetachedCompactionHarness({
+        onCreateRuntime: (fake, index) => {
+          if (index === 1) fake.compactGate = compactGate;
+        },
+      });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-during-compact")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Input aborted compaction and kept executor 2 bound and active.
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBe("active");
+    expect(createdRuntimes[1]?.inputs).toHaveLength(1);
+  });
+
+  it("persists active residency when fast-path queued Room input interrupts detached compaction so the bind store-sync does not stop the Run", async () => {
+    vi.useFakeTimers();
+    const compactGate = new Deferred();
+    const {
+      ref,
+      baseStore,
+      setTargetResidency,
+      releaseIfIdle,
+      runWakes,
+      createdRuntimes,
+      harness,
+    } = await createDetachedCompactionHarness({
+      onCreateRuntime: (fake, index) => {
+        if (index === 1) {
+          fake.compactGate = compactGate;
+          fake.holdRuns = true;
+        }
+      },
+    });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    setTargetResidency.mockClear();
+
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+
+    // Room input arrives via durable inbox + fast-path run.queued wake without
+    // writing targetResidency to TeamHub.
+    createdRuntimes[1]!.state.enqueueTrustedTurn([
+      message("room-queued-during-compact"),
+    ]);
+    runWakes.target(ref).wake("queued");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Maintenance persisted active residency before releasing runContext, so
+    // the bind's queued store-sync did not stop the Context or cancel the Run.
+    expect(setTargetResidency).toHaveBeenCalledWith(ref, "active");
+    await expect(baseStore.get(ref)).resolves.toMatchObject({
+      targetResidency: "active",
+    });
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBe("active");
+    expect(createdRuntimes[1]!.calls).not.toContain("stop");
+    expect(createdRuntimes[1]!.calls).not.toContain("deactivate");
+    expect(createdRuntimes[1]!.inputs).toHaveLength(1);
+    expect(createdRuntimes[1]!.currentRun).toBeDefined();
+    createdRuntimes[1]!.currentRun!.succeed();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBe("active");
+  });
+
+  it("keeps the idle window when a fast queued Run finishes before detached maintenance exits", async () => {
+    vi.useFakeTimers();
+    const compactGate = new Deferred();
+    const {
+      ref,
+      baseStore,
+      setTargetResidency,
+      releaseIfIdle,
+      runWakes,
+      createdRuntimes,
+      harness,
+    } = await createDetachedCompactionHarness({
+      onCreateRuntime: (fake, index) => {
+        if (index === 1) fake.compactGate = compactGate;
+      },
+    });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    setTargetResidency.mockClear();
+
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    createdRuntimes[1]!.state.enqueueTrustedTurn([message("fast-queued-turn")]);
+    runWakes.target(ref).wake("queued");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The fast Run already finished before runMaintenanceSerialized checked
+    // whether to suspend, yet the Context stays active for its normal idle window.
+    expect(createdRuntimes[1]!.inputs).toHaveLength(1);
+    expect(setTargetResidency).toHaveBeenCalledWith(ref, "active");
+    await expect(baseStore.get(ref)).resolves.toMatchObject({
+      targetResidency: "active",
+    });
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBe("active");
+
+    // Allow the idle-suspend compaction at the end of the 20m window to settle.
+    compactGate.resolve();
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+  });
+
+  it("reschedules a detached timer that wakes ahead of wall-clock dueAtMs instead of dropping it", async () => {
+    vi.useFakeTimers();
+    const {
+      ref,
+      bind,
+      releaseIfIdle,
+      createdRuntimes,
+      harness,
+      storedCompaction,
+    } = await createDetachedCompactionHarness();
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    // Simulate a 5ms monotonic-vs-wall-clock lead on the first callback wake.
+    let skewMs = 5;
+    const realDateNow = Date.now;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      return realDateNow() - skewMs;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(
+        12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bind).not.toHaveBeenCalled();
+
+      skewMs = 0;
+      await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bind).toHaveBeenCalledTimes(1);
+      expect(
+        createdRuntimes[1]?.calls.some((call) =>
+          call.startsWith("compactSession:"),
+        ),
+      ).toBe(true);
+      expect(storedCompaction()).toMatchObject({
+        succeededRuns: 0,
+        noticePending: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("preserves another still-future surviving timer when a detached maintenance wake releases", async () => {
+    vi.useFakeTimers();
+    const probe = new MaintenanceProbe();
+    const startedAt = Date.now();
+    const laterDueAt = startedAt + 14 * 60 * 60 * 1_000;
+    probe.onBound = (bound, timers) => {
+      if (laterDueAt > Date.now()) {
+        timers.set(bound, "test.later", laterDueAt, {
+          surviveIdleRelease: true,
+        });
+      }
+    };
+    const { ref, bind, releaseIfIdle, createdRuntimes, harness } =
+      await createDetachedCompactionHarness({ maintenance: probe });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    // At 12h, context-restart.idle fires, compacts, and releases; test.later
+    // (still due at 14h) must be handed back to the registry.
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      createdRuntimes[1]?.calls.some((call) =>
+        call.startsWith("compactSession:"),
+      ),
+    ).toBe(true);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    expect(probe.fired).toEqual([
+      { name: "context-restart.idle", canSubmit: true },
+    ]);
+
+    // At 14h, the preserved test.later timer fires.
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bind).toHaveBeenCalledTimes(2);
+    expect(probe.fired).toEqual([
+      { name: "context-restart.idle", canSubmit: true },
+      { name: "test.later", canSubmit: true },
+    ]);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(3);
+  });
+
+  it("resets in-memory residency without writing suspended to TeamHub when detached maintenance activation fails", async () => {
+    vi.useFakeTimers();
+    const { ref, bind, setTargetResidency, releaseIfIdle, harness } =
+      await createDetachedCompactionHarness({
+        onCreateRuntime: (fake, index) => {
+          if (index === 1) fake.startError = new Error("transient wake error");
+        },
+      });
+
+    await harness.manager.submitTrustedTurn({
+      target: ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseIfIdle).toHaveBeenCalledTimes(1);
+    setTargetResidency.mockClear();
+
+    await vi.advanceTimersByTimeAsync(
+      12 * 60 * 60 * 1_000 - LOCAL_COMPUTER_IDLE_TIMEOUT_MS,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(bind).toHaveBeenCalledTimes(1);
+    expect(setTargetResidency).not.toHaveBeenCalled();
+    expect(releaseIfIdle).toHaveBeenCalledTimes(2);
+    await expect(harness.manager.getContextStatus(ref)).resolves.toBeNull();
+  });
+
+  it("cancels detached idle maintenance timers on agent deletion and registry close", async () => {
+    vi.useFakeTimers();
+    const first = await createDetachedCompactionHarness();
+    await first.harness.manager.submitTrustedTurn({
+      target: first.ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    await first.harness.manager.deleteAgent("agent-1");
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.bind).not.toHaveBeenCalled();
+
+    const second = await createDetachedCompactionHarness();
+    await second.harness.manager.submitTrustedTurn({
+      target: second.ref,
+      messages: [message("turn-1")],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(LOCAL_COMPUTER_IDLE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.releaseIfIdle).toHaveBeenCalledTimes(1);
+
+    await second.harness.manager.close();
+    await vi.advanceTimersByTimeAsync(12 * 60 * 60 * 1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.bind).not.toHaveBeenCalled();
   });
 
   it("flushes late Run compaction persistence on close before closing contextStore", async () => {

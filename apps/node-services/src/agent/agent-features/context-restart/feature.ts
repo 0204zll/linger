@@ -258,7 +258,9 @@ export const createContextRestartFeature = (
             if (supported && succeededRuns > 0 && lastRunAt !== undefined) {
               const fireAt = lastRunAt + periodMs;
               if (fireAt > now()) {
-                deps.timers.set(bound, IDLE_TIMER, fireAt);
+                deps.timers.set(bound, IDLE_TIMER, fireAt, {
+                  surviveIdleRelease: true,
+                });
               }
             }
             return {
@@ -273,7 +275,9 @@ export const createContextRestartFeature = (
               lastRunAt = now();
               periodStartedAt ??= lastRunAt;
               if (notice !== null) notice = undefined;
-              deps.timers.set(bound, IDLE_TIMER, lastRunAt + periodMs);
+              deps.timers.set(bound, IDLE_TIMER, lastRunAt + periodMs, {
+                surviveIdleRelease: true,
+              });
               enqueuePersist(currentSnapshot());
               return;
             }

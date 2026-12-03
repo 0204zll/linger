@@ -49,7 +49,10 @@ import type {
   ContextRuntimeStatePort,
   MessageSteer,
 } from "./context-runtime-state.js";
-import type { ExecutorHost } from "./executor-host.js";
+import type {
+  DetachedMaintenanceTimer,
+  ExecutorHost,
+} from "./executor-host.js";
 import type { Ghost } from "./ghost.js";
 import {
   type RuntimeHistoryInspection,
@@ -194,6 +197,8 @@ export class ContextExecutor<TRuntimeSettings> {
   readonly #featureScope = new AbortController();
   readonly #admission = new ContextAdmission();
   #features: ComposedContextFeatures | null = null;
+  #survivingIdleTimers: (() => readonly DetachedMaintenanceTimer[]) | null =
+    null;
   #bound = false;
   #published = false;
   readonly #ready: Promise<void>;
@@ -225,6 +230,7 @@ export class ContextExecutor<TRuntimeSettings> {
   #permanentDeletionPromise: Promise<void> | null = null;
   #steerRead: Promise<void> | null = null;
   #steerReadAgain = false;
+  #inputEpoch = 0;
   readonly #sessionRecoveredRunIds = new Set<string>();
   readonly #partialWorkRecoveredRunIds = new Set<string>();
 
@@ -299,40 +305,49 @@ export class ContextExecutor<TRuntimeSettings> {
     return this.#features;
   }
 
+  /** Snapshot of active feature timers that should survive an idle release. */
+  survivingIdleTimers(): readonly DetachedMaintenanceTimer[] {
+    return this.#survivingIdleTimers?.() ?? [];
+  }
+
   /**
    * Composes the features and opens the Runtime state. On failure the
    * caller abandons the instance.
    */
   async open(): Promise<void> {
-    const composed = composeExecutorFeatures({
-      record: this.record,
-      ghost: this.#ghost,
-      identity: this.identity,
-      binding: {
-        signal: this.#featureScope.signal,
-        isBound: () => this.#bound,
-        activeRunId: () => this.activeRunId() ?? undefined,
-        steer: (runId, message, options) =>
-          this.#featureSteer(runId, message, options),
-        followUp: (message, options) => this.#featureFollowUp(message, options),
-        // Bound, not wrapped: the wake reaches the claim with no forwarding
-        // frame between the feature host and the executor.
-        takeUpQueuedInput: this.takeUpQueuedInput.bind(this),
-        onTimer: (name) => {
-          this.features.onTimer(name);
-          this.#host.trackBackground(
-            this.runMaintenance({ kind: "timer", name }),
-            this.ref,
-            "maintenance.timer_failed",
-          );
+    const { features: composed, survivingIdleTimers } = composeExecutorFeatures(
+      {
+        record: this.record,
+        ghost: this.#ghost,
+        identity: this.identity,
+        binding: {
+          signal: this.#featureScope.signal,
+          isBound: () => this.#bound,
+          activeRunId: () => this.activeRunId() ?? undefined,
+          steer: (runId, message, options) =>
+            this.#featureSteer(runId, message, options),
+          followUp: (message, options) =>
+            this.#featureFollowUp(message, options),
+          // Bound, not wrapped: the wake reaches the claim with no forwarding
+          // frame between the feature host and the executor.
+          takeUpQueuedInput: this.takeUpQueuedInput.bind(this),
+          onTimer: (name) => {
+            this.features.onTimer(name);
+            this.#host.trackBackground(
+              this.runMaintenance({ kind: "timer", name }),
+              this.ref,
+              "maintenance.timer_failed",
+            );
+          },
+          trackBackground: (operation, ref, event, fields) =>
+            this.#host.trackBackground(operation, ref, event, fields),
         },
-        trackBackground: (operation, ref, event, fields) =>
-          this.#host.trackBackground(operation, ref, event, fields),
+        features: this.#composeFeatures,
+        logger: this.#featureLogger,
       },
-      features: this.#composeFeatures,
-      logger: this.#featureLogger,
-    });
+    );
     this.#features = composed;
+    this.#survivingIdleTimers = survivingIdleTimers;
     // Each activation renders the instructions again with the facts it
     // reads; until one does, they are the full version with the connected
     // app commands.
@@ -894,53 +909,88 @@ export class ContextExecutor<TRuntimeSettings> {
    * skipped rather than waited for.
    */
   runMaintenance(trigger: MaintenanceTrigger): Promise<void> {
-    return this.#host.runContext(this.ref, async () => {
-      if (
-        this.#host.isClosing() ||
-        !this.#host.holds(this) ||
-        this.#featureScope.signal.aborted
-      )
+    return this.#host.runContext(this.ref, () =>
+      this.runMaintenanceSerialized(trigger),
+    );
+  }
+
+  /**
+   * Executes one maintenance check inside the caller's `runContext` turn so a
+   * detached maintenance timer can bind, run, and release without re-entering
+   * the Context's serial lifecycle queue.
+   */
+  async runMaintenanceSerialized(trigger: MaintenanceTrigger): Promise<void> {
+    if (
+      this.#host.isClosing() ||
+      !this.#host.holds(this) ||
+      this.#featureScope.signal.aborted
+    )
+      return;
+    const action = this.features.decideMaintenance(trigger);
+    if (!action) return;
+    const wasActive =
+      this.#targetResidency === "active" && this.#status === "active";
+    const inputEpochBefore = this.#inputEpoch;
+    if (!wasActive) {
+      if (!this.#host.canRunMaintenance(this.runtime)) {
+        this.#finishSkippedMaintenance(trigger, action, "unavailable");
         return;
-      const action = this.features.decideMaintenance(trigger);
-      if (!action) return;
-      const wasActive =
-        this.#targetResidency === "active" && this.#status === "active";
-      if (!wasActive) {
-        if (!this.#host.canRunMaintenance(this.runtime)) {
-          this.#finishSkippedMaintenance(trigger, action, "unavailable");
-          return;
-        }
-        try {
-          await this.requestActive("maintenance", false);
-        } catch (error) {
-          // The in-memory target must not stay active for a failed wake.
-          if (this.#status !== "active")
-            await this.requestSuspend().catch(() => undefined);
-          throw error;
-        }
       }
-      await this.#appendTransition(async () => {
-        await this.#executeMaintenance(trigger, action);
-      });
-      // A Context woken only for maintenance goes back to sleep; input that
-      // arrived meanwhile keeps it active through its own activation request.
-      if (
-        !wasActive &&
-        this.#host.owns(this) &&
-        !this.isBusy() &&
-        !this.#activeTransitions.has("activate")
-      ) {
-        await this.#features?.flush();
-        if (
-          this.#host.owns(this) &&
-          !this.#stopped &&
-          !this.isBusy() &&
-          !this.#activeTransitions.has("activate")
-        ) {
-          await this.requestSuspend();
-        }
+      try {
+        await this.requestActive("maintenance", false);
+      } catch (error) {
+        // Reset only the in-memory target; durable residency was never written
+        // active by maintenance and must not overwrite a concurrent input wake.
+        if (this.#status !== "active" && !this.isBusy())
+          await this.requestSuspend(false).catch(() => undefined);
+        throw error;
       }
+    }
+    let outcome: MaintenanceOutcome | undefined;
+    await this.#appendTransition(async () => {
+      outcome = await this.#executeMaintenance(trigger, action);
     });
+    if (wasActive) return;
+    // A Context woken only for maintenance returns to suspended residency
+    // without another residency write. If input arrived meanwhile (including
+    // fast-path queued input that skipped requestActive), keep it active and
+    // persist active residency before releasing the lifecycle turn so a queued
+    // bind store-sync does not stop the Context against a stale suspended row.
+    const inputInterrupted =
+      outcome?.status === "skipped" &&
+      (outcome.reason === "input_arrived" || outcome.reason === "busy");
+    const keepActive = (): boolean =>
+      inputInterrupted ||
+      this.#inputEpoch !== inputEpochBefore ||
+      this.isBusy() ||
+      this.#activeTransitions.has("activate");
+    if (this.#host.owns(this) && !keepActive()) {
+      await this.#features?.flush();
+      if (this.#host.owns(this) && !this.#stopped && !keepActive()) {
+        try {
+          await this.requestSuspend(false);
+        } catch (error) {
+          if (
+            !(
+              isRuntimeBusyError(error) &&
+              this.#status === "active" &&
+              !this.#stopped
+            )
+          ) {
+            throw error;
+          }
+          this.#targetResidency = "active";
+          this.scheduleIdleTimer();
+        }
+      }
+    }
+    if (
+      this.#host.owns(this) &&
+      !this.#stopped &&
+      this.#targetResidency === "active"
+    ) {
+      await this.#host.persistTargetResidency(this.ref, "active");
+    }
   }
 
   /**
@@ -1214,7 +1264,7 @@ export class ContextExecutor<TRuntimeSettings> {
     this.#targetResidency = "suspended";
     await this.#host.persistTargetResidency(this.ref, "suspended");
     if (this.#host.holds(this)) {
-      await this.#host.releaseIdleContext(this.ref);
+      await this.#host.releaseIdleContext(this, this.survivingIdleTimers());
     }
   }
 
@@ -1365,6 +1415,7 @@ export class ContextExecutor<TRuntimeSettings> {
    */
   notifyQueuedInput(kind: RunWakeKind): void {
     this.#assertNotStopped();
+    this.#inputEpoch += 1;
     const execution = this.#execution;
     if (!execution) return;
     if (kind === "queued" && this.#state?.noteQueuedRun) {
@@ -1595,6 +1646,7 @@ export class ContextExecutor<TRuntimeSettings> {
   ): Promise<{ readonly runId: string }> {
     this.#assertNotStopped();
     const runId = await this.#requireState().enqueueTrustedTurn(messages);
+    this.#inputEpoch += 1;
     this.#log("debug", "trusted_turn.persisted", {
       runId,
       messageCount: messages.length,
@@ -2646,6 +2698,10 @@ const runtimeError = (
   message: string,
 ): Error & { code: "busy" | "stopped" } =>
   Object.assign(new Error(message), { code });
+
+const isRuntimeBusyError = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error as { readonly code?: unknown }).code === "busy";
 
 const idleCleanupRequiresIntervention = (error: unknown): boolean => {
   if (isUnconfirmedContextRuntimeCleanup(error)) return true;

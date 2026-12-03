@@ -11,6 +11,7 @@ import type {
 } from "../agent-features/contracts.js";
 import type { AgentLogger } from "../observability/agent-log.js";
 import { AgentManagerError } from "./agent-manager-api.js";
+import type { DetachedMaintenanceTimer } from "./executor-host.js";
 import type {
   ExecutionContextRecord,
   ExecutionContextRef,
@@ -53,12 +54,25 @@ export interface ContextFeatureBinding {
   ): void;
 }
 
+interface ScheduledFeatureTimer {
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly dueAtMs: number;
+  readonly surviveIdleRelease: boolean;
+}
+
+/** Composed Context features plus the timer snapshot handed off on idle release. */
+export interface ComposedExecutorFeatures {
+  readonly features: ComposedContextFeatures;
+  survivingIdleTimers(): readonly DetachedMaintenanceTimer[];
+}
+
 /**
  * Composes the Context features of one executor. Host callbacks reach only
  * this executor: each revalidates the BoundFeatureContext against the
  * executor's feature signal instead of a ref lookup, so a stale source can
  * never deliver into a same-ref successor. Feature timers die with the
- * feature signal, never with a Runtime suspend.
+ * feature signal, never with a Runtime suspend; timers marked
+ * `surviveIdleRelease` are handed off to the registry before idle release.
  */
 export function composeExecutorFeatures(input: {
   readonly record: ExecutionContextRecord;
@@ -67,13 +81,13 @@ export function composeExecutorFeatures(input: {
   readonly binding: ContextFeatureBinding;
   readonly features: Pick<BuiltinAgentFeatures, "composeContext">;
   readonly logger: AgentLogger;
-}): ComposedContextFeatures {
+}): ComposedExecutorFeatures {
   const { record, ghost, binding } = input;
-  const featureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const featureTimers = new Map<string, ScheduledFeatureTimer>();
   binding.signal.addEventListener(
     "abort",
     () => {
-      for (const timer of featureTimers.values()) clearTimeout(timer);
+      for (const entry of featureTimers.values()) clearTimeout(entry.timer);
       featureTimers.clear();
     },
     { once: true },
@@ -116,9 +130,9 @@ export function composeExecutorFeatures(input: {
     trackBackground: (operation, ref, event) =>
       binding.trackBackground(operation, ref, event),
     timers: {
-      set: (context, name, dueAtMs) => {
+      set: (context, name, dueAtMs, options) => {
         if (context.signal !== binding.signal || context.signal.aborted) return;
-        clearTimeout(featureTimers.get(name));
+        clearTimeout(featureTimers.get(name)?.timer);
         const timer = setTimeout(
           () => {
             featureTimers.delete(name);
@@ -127,20 +141,31 @@ export function composeExecutorFeatures(input: {
           Math.min(Math.max(0, dueAtMs - Date.now()), MAX_TIMER_DELAY_MS),
         );
         timer.unref?.();
-        featureTimers.set(name, timer);
+        featureTimers.set(name, {
+          timer,
+          dueAtMs,
+          surviveIdleRelease: options?.surviveIdleRelease === true,
+        });
       },
       clear: (context, name) => {
         if (context.signal !== binding.signal) return;
-        clearTimeout(featureTimers.get(name));
+        clearTimeout(featureTimers.get(name)?.timer);
         featureTimers.delete(name);
       },
     },
   };
-  return input.features.composeContext({
+  const features = input.features.composeContext({
     context: featureContext,
     host,
     logger: (level, event, fields) => input.logger.log(level, event, fields),
   });
+  return {
+    features,
+    survivingIdleTimers: () =>
+      [...featureTimers.entries()].flatMap(([name, entry]) =>
+        entry.surviveIdleRelease ? [{ name, dueAtMs: entry.dueAtMs }] : [],
+      ),
+  };
 }
 
 /**

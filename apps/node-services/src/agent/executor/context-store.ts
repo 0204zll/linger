@@ -230,6 +230,14 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
   }
 
   /**
+   * Re-binds an existing Context to this process without creating it, e.g.
+   * when an idle-release maintenance timer fires after `releaseIfIdle`.
+   */
+  bind(ref: ExecutionContextRef): Promise<ExecutionContextRecord | null> {
+    return this.claimByKey(encodeExecutionContextRef(ref), true, "ensure");
+  }
+
+  /**
    * Releases a suspended Context this process holds. Its Runtime resources
    * stop; queued work arriving later binds it again.
    */
@@ -435,33 +443,65 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
     this.#assertOpen();
     assertResidency(targetResidency);
     const contextKey = encodeExecutionContextRef(ref);
-    const current = await this.get(ref);
-    if (!current) return "not_found";
-    const revision = this.#contexts.get(contextKey)?.state_revision;
-    if (!revision)
-      throw new Error("Execution Context CAS revision was not retained");
-    const observation = this.#beginObservation();
-    try {
-      let updated: RuntimeContext;
+    const maxAttempts = targetResidency === "active" ? 4 : 1;
+    let current = await this.get(ref);
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (!current) return "not_found";
+      const revision = this.#contexts.get(contextKey)?.state_revision;
+      if (!revision)
+        throw new Error("Execution Context CAS revision was not retained");
+      let conflictError: unknown;
+      const observation = this.#beginObservation();
       try {
-        updated = await this.#client.setContextResidency({
+        const updated = await this.#client.setContextResidency({
           context_key: contextKey,
           expected_revision: revision,
           target_residency: targetResidency,
         });
+        this.#remember(
+          updated,
+          this.#held.has(contextKey) || targetResidency === "active",
+          observation,
+        );
+        return "updated";
       } catch (error) {
         if (isTeamHubNotFound(error)) return "not_found";
-        throw error;
+        if (
+          targetResidency !== "active" ||
+          !isConflict(error) ||
+          attempt + 1 >= maxAttempts
+        ) {
+          throw error;
+        }
+        conflictError = error;
+      } finally {
+        this.#endObservation(observation);
       }
-      this.#remember(
-        updated,
-        this.#held.has(contextKey) || targetResidency === "active",
-        observation,
-      );
-      return "updated";
-    } finally {
-      this.#endObservation(observation);
+      // Concurrent Run claims, session checkpoints, and steers advance
+      // state_revision without activating residency; retry active writes only
+      // when a fresh read confirms the record is live and its revision moved.
+      const refreshed = await this.get(ref);
+      if (!refreshed) return "not_found";
+      if (refreshed.terminalReason !== undefined) throw conflictError;
+      const nextContext = this.#contexts.get(contextKey);
+      const nextRevision = nextContext?.state_revision;
+      if (refreshed.targetResidency === "active") {
+        if (!this.#held.has(contextKey) && nextContext !== undefined) {
+          this.#remember(nextContext, true);
+        }
+        return "updated";
+      }
+      if (
+        nextRevision === undefined ||
+        BigInt(nextRevision) <= BigInt(revision)
+      ) {
+        throw conflictError;
+      }
+      current = refreshed;
     }
+    throw new Error(
+      `Execution Context ${contextKey} residency update remained conflicted`,
+    );
   }
 
   async remove(ref: ExecutionContextRef): Promise<"removed" | "not_found"> {

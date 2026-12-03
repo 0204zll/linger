@@ -30,7 +30,10 @@ import {
   type ExecutionContextRef,
   type ExecutionContextStore,
 } from "./context-ref.js";
-import type { ExecutorHost } from "./executor-host.js";
+import type {
+  DetachedMaintenanceTimer,
+  ExecutorHost,
+} from "./executor-host.js";
 import {
   type AgentUpdate,
   type Ghost,
@@ -66,6 +69,13 @@ import type {
   ResolvedAgentIdentity,
   RunCancellationStatus,
 } from "./types.js";
+
+interface ScheduledDetachedTimer {
+  readonly ref: Readonly<ExecutionContextRef>;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+const MAX_DETACHED_TIMER_DELAY_MS = 2_147_483_647;
 
 interface PendingContext<TRuntimeSettings> {
   readonly agentId: AgentId;
@@ -258,6 +268,12 @@ export class ExecutorRegistry<
   );
   readonly #unboundContextKeys = new Set<string>();
   readonly #unboundStopAttempts = new Map<string, number>();
+  // One-shot feature maintenance timers handed off when an idle Context is
+  // released from this process, keyed by Context key then timer name.
+  readonly #detachedMaintenanceTimers = new Map<
+    string,
+    Map<string, ScheduledDetachedTimer>
+  >();
   // Wakes a Context received while it was stopping for an unbind, replaced,
   // or waiting for a deferred restore. The wake router delivered them once;
   // without this they would wait for the periodic waiting-Run scan.
@@ -292,7 +308,8 @@ export class ExecutorRegistry<
       this.#withConfigTiming(ref, phase, operation),
     persistTargetResidency: (ref, targetResidency) =>
       this.#persistTargetResidency(ref, targetResidency),
-    releaseIdleContext: (ref) => this.#releaseIdleContext(ref),
+    releaseIdleContext: (context, detachedTimers) =>
+      this.#releaseIdleContext(context.ref, context, detachedTimers),
     assertAgentAvailable: (agentId) => this.#assertAgentAvailable(agentId),
     assertActivationReady: (agentId, revision) =>
       this.#assertActivationReady(agentId, revision),
@@ -1019,6 +1036,7 @@ export class ExecutorRegistry<
       this.#assertAgentAvailable(ref.agentId);
       this.#clearRestoreRetry(ref);
       const key = encodeExecutionContextRef(ref);
+      this.#clearDetachedMaintenanceTimers(key);
       const context = this.#requireContext(ref);
       const failures = await context.invalidateAndStop(() =>
         context.requestPermanentStop(),
@@ -1431,6 +1449,7 @@ export class ExecutorRegistry<
     try {
       await context.open();
       await context.bindSources();
+      this.#clearDetachedMaintenanceTimers(key);
       this.#contexts.set(key, context);
       context.publish();
       if (this.#unboundContextKeys.has(key)) {
@@ -1579,7 +1598,11 @@ export class ExecutorRegistry<
             context.targetResidency === "suspended" &&
             !context.activationInFlight
           )
-            await this.#releaseIdleContext(ref);
+            await this.#releaseIdleContext(
+              ref,
+              context,
+              context.survivingIdleTimers(),
+            );
           return restart && !isActivationPending(error)
             ? { status: "failed", error }
             : { status: "skipped" };
@@ -2062,8 +2085,186 @@ export class ExecutorRegistry<
     }
   }
 
-  async #releaseIdleContext(ref: Readonly<ExecutionContextRef>): Promise<void> {
-    await this.#contextStore.releaseIfIdle?.(ref);
+  async #releaseIdleContext(
+    ref: Readonly<ExecutionContextRef>,
+    releasingContext?: ContextExecutor<TRuntimeSettings>,
+    detachedTimers: readonly DetachedMaintenanceTimer[] = [],
+  ): Promise<void> {
+    const released = (await this.#contextStore.releaseIfIdle?.(ref)) === true;
+    if (released && detachedTimers.length > 0) {
+      this.#scheduleDetachedMaintenanceTimers(
+        ref,
+        releasingContext,
+        detachedTimers,
+      );
+    }
+  }
+
+  #scheduleDetachedMaintenanceTimers(
+    ref: Readonly<ExecutionContextRef>,
+    releasingContext: ContextExecutor<TRuntimeSettings> | undefined,
+    timers: readonly DetachedMaintenanceTimer[],
+  ): void {
+    const key = encodeExecutionContextRef(ref);
+    const current = this.#contexts.get(key);
+    if (
+      this.#closePromise ||
+      this.#deletingAgents.has(ref.agentId) ||
+      this.#terminalContextKeys.has(key) ||
+      this.#contextPromises.has(key) ||
+      (current !== undefined && current !== releasingContext)
+    ) {
+      return;
+    }
+    const target = Object.freeze({ ...ref }) as Readonly<ExecutionContextRef>;
+    let byName = this.#detachedMaintenanceTimers.get(key);
+    if (!byName) {
+      byName = new Map();
+      this.#detachedMaintenanceTimers.set(key, byName);
+    }
+    for (const { name, dueAtMs } of timers) {
+      const existing = byName.get(name);
+      if (existing) clearTimeout(existing.timer);
+      const arm = () => {
+        const delayMs = Math.min(
+          Math.max(0, dueAtMs - Date.now()),
+          MAX_DETACHED_TIMER_DELAY_MS,
+        );
+        const timer = setTimeout(() => {
+          const entries = this.#detachedMaintenanceTimers.get(key);
+          if (entries?.get(name)?.timer !== timer) return;
+          if (
+            this.#closePromise ||
+            this.#deletingAgents.has(ref.agentId) ||
+            this.#terminalContextKeys.has(key)
+          ) {
+            entries.delete(name);
+            if (entries.size === 0) {
+              this.#detachedMaintenanceTimers.delete(key);
+            }
+            return;
+          }
+          // Monotonic timers can wake slightly ahead of wall-clock dueAtMs (or
+          // after capping above 24.8 days); wait for the remaining wall-clock
+          // window so the feature does not treat the wake as premature.
+          if (dueAtMs > Date.now()) {
+            arm();
+            return;
+          }
+          entries.delete(name);
+          if (entries.size === 0) {
+            this.#detachedMaintenanceTimers.delete(key);
+          }
+          const operation = this.#runDetachedMaintenanceTimer(target, name);
+          this.#trackBackground(
+            operation,
+            target,
+            "maintenance.detached_timer_failed",
+            { timerName: name },
+          );
+        }, delayMs);
+        timer.unref?.();
+        byName.set(name, { ref: target, timer });
+      };
+      arm();
+    }
+  }
+
+  #clearDetachedMaintenanceTimers(key: string): void {
+    const byName = this.#detachedMaintenanceTimers.get(key);
+    if (!byName) return;
+    for (const entry of byName.values()) clearTimeout(entry.timer);
+    this.#detachedMaintenanceTimers.delete(key);
+  }
+
+  #clearDetachedMaintenanceTimersForAgent(agentId: AgentId): void {
+    for (const [key, byName] of this.#detachedMaintenanceTimers) {
+      const first = byName.values().next().value;
+      if (first?.ref.agentId !== agentId) continue;
+      for (const entry of byName.values()) clearTimeout(entry.timer);
+      this.#detachedMaintenanceTimers.delete(key);
+    }
+  }
+
+  /**
+   * One-shot maintenance wake for a Context released on idle suspend. Checks
+   * Computer/Runtime readiness before re-binding, and never retries on offline
+   * or missing parked process so restarts and idle pools never churn.
+   */
+  #runDetachedMaintenanceTimer(
+    ref: Readonly<ExecutionContextRef>,
+    timerName: string,
+  ): Promise<void> {
+    const key = encodeExecutionContextRef(ref);
+    return this.#agentLifecycle.runContext(ref, async () => {
+      if (
+        this.#closePromise ||
+        this.#deletingAgents.has(ref.agentId) ||
+        this.#terminalContextKeys.has(key) ||
+        this.#contexts.has(key) ||
+        this.#contextPromises.has(key)
+      ) {
+        return;
+      }
+      const ghost = await this.#ghostStore.get(ref.agentId);
+      if (!ghost || !this.#canRunMaintenance?.(ghost.runtime)) return;
+      const record = this.#contextStore.bind
+        ? await this.#contextStore.bind(ref)
+        : await this.#contextStore.get(ref);
+      if (
+        !record ||
+        record.terminalReason !== undefined ||
+        record.targetResidency !== "suspended" ||
+        this.#closePromise ||
+        this.#deletingAgents.has(ref.agentId) ||
+        this.#terminalContextKeys.has(key) ||
+        this.#contexts.has(key)
+      ) {
+        if (
+          record &&
+          record.terminalReason === undefined &&
+          record.targetResidency === "suspended" &&
+          !this.#closePromise &&
+          !this.#contexts.has(key)
+        ) {
+          await this.#releaseIdleContext(record.ref);
+        }
+        return;
+      }
+      let context: ContextExecutor<TRuntimeSettings> | undefined;
+      try {
+        context = await this.#materializeContext(record, "restored");
+        if (
+          this.#contexts.get(key) !== context ||
+          context.status === "stopped" ||
+          context.targetResidency !== "suspended" ||
+          context.isBusy()
+        ) {
+          return;
+        }
+        context.features.onTimer(timerName);
+        await context.runMaintenanceSerialized({
+          kind: "timer",
+          name: timerName,
+        });
+      } finally {
+        if (
+          !this.#closePromise &&
+          ((context !== undefined &&
+            this.#contexts.get(key) === context &&
+            context.targetResidency === "suspended" &&
+            !context.isBusy() &&
+            !context.activationInFlight) ||
+            (context === undefined && !this.#contexts.has(key)))
+        ) {
+          await this.#releaseIdleContext(
+            ref,
+            context,
+            context?.survivingIdleTimers(),
+          );
+        }
+      }
+    });
   }
 
   #startContextStoreSync(): void {
@@ -2093,7 +2294,8 @@ export class ExecutorRegistry<
               await this.#reconcileStoredContext(current);
               if (
                 current.terminalReason === undefined &&
-                current.targetResidency === "suspended"
+                current.targetResidency === "suspended" &&
+                !this.#unboundContextKeys.has(key)
               ) {
                 if (this.#shouldPrepareContext)
                   this.scheduleContextPreparation(current.ref);
@@ -2143,6 +2345,7 @@ export class ExecutorRegistry<
       this.#heldWakes.delete(key);
       this.#lazyRestoreReasons.delete(key);
       this.#clearRestoreRetry(record.ref);
+      this.#clearDetachedMaintenanceTimers(key);
       await this.#stopTerminalContext(record.ref, record.terminalReason);
       return;
     }
@@ -2436,6 +2639,7 @@ export class ExecutorRegistry<
     this.#deletingAgents.add(agentId);
     try {
       this.#clearIdentityRetryTimer(agentId);
+      this.#clearDetachedMaintenanceTimersForAgent(agentId);
       const storedRecords = await this.#contextStore.listByAgent(agentId);
       if (deletionIdentity) {
         const expectedKeys = new Set(
@@ -2837,6 +3041,10 @@ export class ExecutorRegistry<
       clearTimeout(deferred.timer);
     }
     this.#deferredContextRestores.clear();
+    for (const byName of this.#detachedMaintenanceTimers.values()) {
+      for (const entry of byName.values()) clearTimeout(entry.timer);
+    }
+    this.#detachedMaintenanceTimers.clear();
     this.#lazyRestoreReasons.clear();
     for (const context of this.#contexts.values()) {
       context.clearIdleTimer();

@@ -115,6 +115,7 @@ describe("context-restart feature", () => {
       expect.anything(),
       IDLE_TIMER,
       now() + PERIOD,
+      { surviveIdleRelease: true },
     );
     advance(HOUR);
     succeed();
@@ -122,6 +123,7 @@ describe("context-restart feature", () => {
       expect.anything(),
       IDLE_TIMER,
       now() + PERIOD,
+      { surviveIdleRelease: true },
     );
     advance(PERIOD - 1);
     expect(
@@ -145,6 +147,7 @@ describe("context-restart feature", () => {
       expect.anything(),
       IDLE_TIMER,
       now() + PERIOD,
+      { surviveIdleRelease: true },
     );
     advance(PERIOD - 1);
     expect(
@@ -170,6 +173,7 @@ describe("context-restart feature", () => {
       expect.anything(),
       IDLE_TIMER,
       now() + PERIOD,
+      { surviveIdleRelease: true },
     );
     advance(PERIOD);
     expect(
@@ -394,6 +398,7 @@ describe("context-restart feature", () => {
       expect.anything(),
       IDLE_TIMER,
       1_000_000 + PERIOD,
+      { surviveIdleRelease: true },
     );
     expect(
       instance.composed.decideMaintenance({ kind: "timer", name: IDLE_TIMER }),

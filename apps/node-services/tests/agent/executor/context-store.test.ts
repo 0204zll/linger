@@ -180,6 +180,13 @@ describe("TeamHub Execution Context store", () => {
       expect(await store.releaseIfIdle(roomRef)).toBe(true);
       expect(unbound).toEqual([roomRef]);
       expect(await store.list()).toEqual([]);
+
+      // Detached maintenance re-binds the released suspended Context on demand.
+      expect(await store.bind(roomRef)).toMatchObject({
+        ref: roomRef,
+        targetResidency: "suspended",
+      });
+      expect(await store.list()).toHaveLength(1);
     } finally {
       await store.close();
     }
@@ -372,6 +379,130 @@ describe("TeamHub Execution Context store", () => {
       ]);
     } finally {
       await store.close();
+    }
+  });
+
+  it("retries active residency 409 conflicts when state_revision advances concurrently", async () => {
+    let context = runtimeContext("suspended");
+    let attempts = 0;
+    const setContextResidency = vi.fn(async (input) => {
+      attempts += 1;
+      if (attempts === 1) {
+        // Simulate ClaimLocalRun advancing state_revision between GET and POST.
+        context = { ...context, state_revision: "2" };
+        throw Object.assign(new Error("conflict"), { status: 409 });
+      }
+      expect(input.expected_revision).toBe("2");
+      context = {
+        ...context,
+        state_revision: "3",
+        target_residency: "active",
+      };
+      return context;
+    });
+    const store = await startedStore({
+      getContext: async () => context,
+      setContextResidency,
+    });
+    try {
+      expect(await store.setTargetResidency(roomRef, "active")).toBe("updated");
+      expect(setContextResidency).toHaveBeenCalledTimes(2);
+      expect(store.cached(roomRef)?.targetResidency).toBe("active");
+      expect(await store.list()).toEqual([
+        { ...record(), targetResidency: "active" },
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("accepts and holds an active Context when a 409 refresh observes active residency", async () => {
+    let context = runtimeContext("suspended");
+    const setContextResidency = vi.fn(async () => {
+      context = {
+        ...context,
+        state_revision: "2",
+        target_residency: "active",
+      };
+      throw Object.assign(new Error("conflict"), { status: 409 });
+    });
+    const store = await startedStore({
+      getContext: async () => context,
+      setContextResidency,
+    });
+    try {
+      expect(await store.setTargetResidency(roomRef, "active")).toBe("updated");
+      expect(setContextResidency).toHaveBeenCalledTimes(1);
+      expect(store.cached(roomRef)?.targetResidency).toBe("active");
+      expect(await store.list()).toEqual([
+        { ...record(), targetResidency: "active" },
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("does not retry active residency 409 on terminal or non-revision conflicts, nor suspended 409", async () => {
+    const conflict = Object.assign(new Error("conflict"), { status: 409 });
+
+    // Terminal record after 409 stops immediately without a second write.
+    let terminalContext: RuntimeContext = runtimeContext("suspended");
+    const terminalWrite = vi.fn(async () => {
+      terminalContext = {
+        ...terminalContext,
+        state_revision: "2",
+        terminal_reason: "room_deleted",
+      };
+      throw conflict;
+    });
+    const terminalStore = await startedStore({
+      getContext: async () => terminalContext,
+      setContextResidency: terminalWrite,
+    });
+    try {
+      await expect(
+        terminalStore.setTargetResidency(roomRef, "active"),
+      ).rejects.toBe(conflict);
+      expect(terminalWrite).toHaveBeenCalledTimes(1);
+    } finally {
+      await terminalStore.close();
+    }
+
+    // Same state_revision after 409 (non-revision conflict) stops immediately.
+    const unchangingContext = runtimeContext("suspended");
+    const nonRevisionWrite = vi.fn(async () => {
+      throw conflict;
+    });
+    const nonRevisionStore = await startedStore({
+      getContext: async () => unchangingContext,
+      setContextResidency: nonRevisionWrite,
+    });
+    try {
+      await expect(
+        nonRevisionStore.setTargetResidency(roomRef, "active"),
+      ).rejects.toBe(conflict);
+      expect(nonRevisionWrite).toHaveBeenCalledTimes(1);
+    } finally {
+      await nonRevisionStore.close();
+    }
+
+    // Suspended residency writes never retry 409 even when revision advances.
+    let suspendedContext = runtimeContext("active");
+    const suspendedWrite = vi.fn(async () => {
+      suspendedContext = { ...suspendedContext, state_revision: "2" };
+      throw conflict;
+    });
+    const suspendedStore = await startedStore({
+      getContext: async () => suspendedContext,
+      setContextResidency: suspendedWrite,
+    });
+    try {
+      await expect(
+        suspendedStore.setTargetResidency(roomRef, "suspended"),
+      ).rejects.toBe(conflict);
+      expect(suspendedWrite).toHaveBeenCalledTimes(1);
+    } finally {
+      await suspendedStore.close();
     }
   });
 

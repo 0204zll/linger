@@ -364,7 +364,11 @@ take precedence.
   without bumping `state_revision`, hydrating synchronously from the already-loaded
   Context record so `user message -> provider_ready` adds zero network round
   trips. State survives 20-minute `idle_suspend` and Agent Service restarts
-  (`IDLE_TIMER` restores remaining future delay on Context bind), retries a
+  (`IDLE_TIMER` restores remaining future delay on Context bind, and timers
+  marked `surviveIdleRelease` hand off to `ExecutorRegistry` on `releaseIfIdle`
+  so an idle-released Context can re-bind once when due if the Computer is
+  online, without retrying on offline/unavailable or scanning across process
+  restarts), retries a
   failed write on `flush()` before maintenance suspend, idle teardown (which
   rechecks ownership and pending activations after `flush()`), shutdown close
   (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears

@@ -6,6 +6,12 @@ import type {
 import type { RunWakeKind } from "../agent-features/inbox-source/types.js";
 import type { AgentId } from "./types.js";
 
+/** A one-shot maintenance timer handed off to the registry on idle release. */
+export interface DetachedMaintenanceTimer {
+  readonly name: string;
+  readonly dueAtMs: number;
+}
+
 /**
  * The registry state a Context executor consults. Everything kept per
  * Context key across executor instances (ownership, unbind and terminal
@@ -46,7 +52,10 @@ export interface ExecutorHost<TExecutor, TRuntimeSettings> {
     ref: ExecutionContextRef,
     targetResidency: ContextTargetResidency,
   ): Promise<void>;
-  releaseIdleContext(ref: Readonly<ExecutionContextRef>): Promise<void>;
+  releaseIdleContext(
+    executor: TExecutor,
+    detachedTimers?: readonly DetachedMaintenanceTimer[],
+  ): Promise<void>;
   assertAgentAvailable(agentId: AgentId): void;
   assertActivationReady(agentId: AgentId, revision: string): Promise<void>;
   /**
