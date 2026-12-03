@@ -1309,7 +1309,7 @@ func TestLocalToolCuaMacAgentChromeReadsTheTabStripOnlyAsFarAsItNeeds(t *testing
 		t.Fatalf("calls=%v, want click, two bounded tab checks and window readback", got)
 	}
 	// After a script that returned reads, the reads after it are whole.
-	if note := c.recordAgentChromeTabs(t.Context(), float64(42), float64(9), true); note != "" {
+	if note, _, _ := c.recordAgentChromeTabs(t.Context(), float64(42), float64(9), true); note != "" {
 		t.Fatalf("note=%q, want none", note)
 	}
 	if got := reads(); !slices.Equal(got[len(got)-2:], []string{"0", "0"}) {

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -167,7 +169,21 @@ func TestAgentChromePaceWaitsAfterFinishAndAppliesBurstBreather(t *testing.T) {
 
 func TestAgentChromePaceDoesNotHoldPaceMutexAcrossSleep(t *testing.T) {
 	m, c := paceFixture(t)
-	agentChromePause = func() time.Duration { return 250 * time.Millisecond }
+	origSleep := paceSleep
+	t.Cleanup(func() { paceSleep = origSleep })
+	agentChromePause = func() time.Duration { return time.Second }
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	paceSleep = func(ctx context.Context, _ time.Duration) error {
+		close(entered)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 
 	if _, err := c.paceAgentChrome(context.Background(), 1); err != nil {
 		t.Fatal(err)
@@ -177,18 +193,19 @@ func TestAgentChromePaceDoesNotHoldPaceMutexAcrossSleep(t *testing.T) {
 		_, err := c.paceAgentChrome(context.Background(), 1)
 		done <- err
 	}()
-	// Give the goroutine a moment to enter sleepContext, then verify a
-	// concurrent coolingSite check does not block behind the 250ms sleep.
-	time.Sleep(30 * time.Millisecond)
-	checkStart := time.Now()
+	// Wait deterministically until the goroutine is parked inside paceSleep,
+	// then verify a concurrent coolingSite check acquires m.paceMu without
+	// blocking, and verify blocking the task while sleeping aborts on wake.
+	<-entered
 	if err := m.coolingSite([]string{"example.com"}); err != nil {
 		t.Fatalf("unexpected coolingSite error: %v", err)
 	}
-	if elapsed := time.Since(checkStart); elapsed >= 100*time.Millisecond {
-		t.Fatalf("concurrent coolingSite blocked for %v while paceAgentChrome slept", elapsed)
+	if _, err := c.reportBlocker(json.RawMessage(`{"kind":"captcha","url":"https://www.xiaohongshu.com/website-login/captcha"}`)); err != nil {
+		t.Fatalf("reportBlocker while sleeping failed: %v", err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("paced call failed: %v", err)
+	close(release)
+	if err := <-done; !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_SITE_BLOCKED") {
+		t.Fatalf("waking paced call after reportBlocker = %v, want COMPUTER_SITE_BLOCKED", err)
 	}
 }
 
@@ -302,6 +319,23 @@ func TestAnnotateAgentBrowserBotWallHaltsBlindLoopAndIgnoresWebContent(t *testin
 		t.Fatalf("diff after reindex used stale addrIdx: %s", got)
 	}
 
+	// 2c-bis. A fresh non-diff query-filtered read (or truncated full read
+	//         without a chrome address bar) replaces cua-driver's latest
+	//         snapshot and must clear stale addrIdx so a subsequent diff
+	//         reusing index [1] for an in-page input does not falsely halt.
+	_ = c.annotateAgentBrowserBotWall(float64(74756), float64(14135), fullExplore, false)
+	_ = c.annotateAgentBrowserBotWall(float64(74756), float64(14135), queryMarkdownOnly, true)
+	diffAfterQuery, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"since_status": "diff",
+			"tree_diff":    "since s00000003b:\n+ [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "since s00000003b:\n+ [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\""}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffAfterQuery, false); string(got) != string(diffAfterQuery) {
+		t.Fatalf("diff after query-filtered read used stale addrIdx: %s", got)
+	}
+
 	// 2d. Re-learn addrIdx [1] from a full read, then redirect via diff
 	//     (- [1] /explore, + [1] /website-login/error?httpStatus=461&errorCode=300012):
 	//     must ignore removed - [1], detect + [1], recommend rate_limited, and halt.
@@ -367,6 +401,153 @@ func TestAnnotateAgentBrowserBotWallHaltsBlindLoopAndIgnoresWebContent(t *testin
 	}
 	if _, err := c2.paceAgentChrome(context.Background(), 1); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_SITE_BLOCKED") {
 		t.Fatalf("markdown-only detection did not halt subsequent input: %v", err)
+	}
+}
+
+func newPipeCuaClient(t *testing.T, handler func(tool string, args map[string]any) map[string]any) *mcpClient {
+	t.Helper()
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string
+					Arguments map[string]any
+				}
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			reply := handler(req.Params.Name, req.Params.Arguments)
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	return client
+}
+
+func TestWithWindowStateMultiLineReindexedRedirectDetectsBotWall(t *testing.T) {
+	shortenForTest(t, &windowViewDelay, 0)
+	_, c := paceFixture(t)
+	var readCalls atomic.Int32
+	c.client = newPipeCuaClient(t, func(tool string, args map[string]any) map[string]any {
+		if tool != "get_window_state" {
+			return map[string]any{"content": []any{}}
+		}
+		if args["since"] == "latest" {
+			readCalls.Add(1)
+			return map[string]any{
+				"content": []any{map[string]any{
+					"type": "text",
+					"text": "window_id=14135 pid=74756 snapshot_id=s02 since_status=diff\nsince s01:\nreindexed: 2 elements changed",
+				}},
+				"structuredContent": map[string]any{
+					"snapshot_id":  "s02",
+					"pid":          74756,
+					"window_id":    14135,
+					"since":        "s01",
+					"since_status": "diff",
+					"tree_diff":    "since s01:\nreindexed: 2 elements changed",
+				},
+			}
+		}
+		readCalls.Add(1)
+		return map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": "window_id=14135 pid=74756 snapshot_id=s03\n- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\"\n- [2] AXWebArea",
+			}},
+			"structuredContent": map[string]any{
+				"snapshot_id":   "s03",
+				"pid":           74756,
+				"window_id":     14135,
+				"tree_markdown": "- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\"\n- [2] AXWebArea",
+			},
+		}
+	})
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{Snapshot: "s01", PID: 74756, Window: 14135, Tree: "- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/explore\""})
+	c.snapshots = snaps
+	c.holdAgentChromeWindow(74756, 14135, 1, "Explore")
+	c.setAgentChromeAddrIdx(float64(74756), float64(14135), "1")
+
+	combined, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 74756.0, "window_id": 14135.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
+	if readCalls.Load() != 2 {
+		t.Fatalf("expected delta reindexed + full fallback (2 reads), got %d", readCalls.Load())
+	}
+	var parsed struct {
+		Meta struct {
+			BotWall *botWallSignal `json:"bot_wall"`
+		} `json:"_meta"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(combined, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Meta.BotWall == nil || parsed.Meta.BotWall.Family != "xiaohongshu_verify" || parsed.Meta.BotWall.Channel != botWallChannelAgentBrowser {
+		t.Fatalf("expected bot_wall meta after multi-line reindexed fallback, got %+v", parsed.Meta.BotWall)
+	}
+	foundHint := false
+	for _, part := range parsed.Content {
+		if strings.Contains(part.Text, "COMPUTER_BOT_WALL") && strings.Contains(part.Text, `"rate_limited"`) {
+			foundHint = true
+			break
+		}
+	}
+	if !foundHint {
+		t.Fatalf("expected COMPUTER_BOT_WALL rate_limited note in combined output, got %+v", parsed.Content)
+	}
+	if _, err := c.paceAgentChrome(context.Background(), 1); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_SITE_BLOCKED") {
+		t.Fatalf("expected task inputs to be halted after multi-line reindexed redirect, got %v", err)
+	}
+}
+
+func TestRecordAgentChromeTabsDetectsBotWallAndAvoidsDuplicateAnnotation(t *testing.T) {
+	shortenForTest(t, &inputSettle, 0)
+	_, c := paceFixture(t)
+	tree := "- [1] AXRadioButton \"Security\"\n  - [2] AXButton \"Close\" [actions=[press]]\n- [3] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\"\n- [4] AXWebArea"
+	c.client = newPipeCuaClient(t, func(tool string, _ map[string]any) map[string]any {
+		return map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": tree}},
+			"structuredContent": map[string]any{
+				"window_title":  "Security",
+				"tree_markdown": tree,
+			},
+		}
+	})
+	c.holdAgentChromeWindow(74756, 14135, 1, "Explore")
+	c.setAgentChromeAddrIdx(float64(74756), float64(14135), "1")
+
+	note, sig, hint := c.recordAgentChromeTabs(t.Context(), float64(74756), float64(14135), false)
+	if !strings.Contains(note, "Security") {
+		t.Fatalf("expected title change note, got %q", note)
+	}
+	if sig == nil || sig.Family != "xiaohongshu_verify" || !strings.Contains(hint, "COMPUTER_BOT_WALL") {
+		t.Fatalf("recordAgentChromeTabs missed redirect bot wall: sig=%+v hint=%q", sig, hint)
+	}
+	if _, err := c.paceAgentChrome(context.Background(), 1); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_SITE_BLOCKED") {
+		t.Fatalf("recordAgentChromeTabs did not halt subsequent inputs: %v", err)
+	}
+	// Bounded max_depth settle read must clear stale addrIdx rather than keeping old "1".
+	_, _, held, _ := c.agentChromeTabWindow(float64(74756), float64(14135))
+	if held.addrIdx != "" {
+		t.Fatalf("expected bounded tab-settle read to clear stale addrIdx, got %q", held.addrIdx)
+	}
+	// Idempotent attachment: calling attachBotWallResult twice does not duplicate.
+	base := json.RawMessage(`{"content":[{"type":"text","text":"script done"}]}`)
+	once := attachBotWallResult(base, sig, hint)
+	twice := attachBotWallResult(once, sig, hint)
+	if string(twice) != string(once) {
+		t.Fatalf("attachBotWallResult duplicated annotation:\nonce:  %s\ntwice: %s", once, twice)
 	}
 }
 

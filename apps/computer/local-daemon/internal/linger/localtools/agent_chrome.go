@@ -609,6 +609,11 @@ const agentChromeTabDepth = 6
 // depth above 0 bounds the read; Cua then keeps only the rows within it, so
 // an earlier token of a deeper row cannot be carried over that read.
 func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, window float64, depth int) (int, string, string) {
+	count, title, closeButton, _ := c.agentChromeTabsAndTitleRaw(ctx, pid, window, depth)
+	return count, title, closeButton
+}
+
+func (c *cuaSession) agentChromeTabsAndTitleRaw(ctx context.Context, pid int, window float64, depth int) (int, string, string, json.RawMessage) {
 	arguments := map[string]any{"pid": pid, "window_id": window, "include_screenshot": false, "max_elements": 6000, "timeout_ms": 6000, "session": c.label}
 	if depth > 0 {
 		arguments["max_depth"] = depth
@@ -616,7 +621,7 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 	read, err := c.client.request(ctx, "tools/call", map[string]any{"name": "get_window_state", "arguments": arguments})
 	if err != nil {
 		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "error", err)
-		return 0, "", ""
+		return 0, "", "", nil
 	}
 	var state struct {
 		Structured struct {
@@ -628,7 +633,7 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 	}
 	if err := json.Unmarshal(read, &state); err != nil || state.Structured.Truncated {
 		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "truncated", state.Structured.Truncated, "error", err)
-		return 0, "", ""
+		return 0, "", "", nil
 	}
 	count, closeButton := tabStrip(state.Structured.Tree)
 	if count == 0 && strings.Contains(state.Structured.Tree, "id=WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD") {
@@ -638,7 +643,7 @@ func (c *cuaSession) agentChromeTabsAndTitle(ctx context.Context, pid int, windo
 	if count == 0 && state.Structured.Degraded != "" {
 		slog.Warn("agent_browser.tabs_unread", "pid", pid, "window_id", window, "reason", state.Structured.Degraded)
 	}
-	return count, state.Structured.Title, closeButton
+	return count, state.Structured.Title, closeButton, read
 }
 
 // tabStrip counts the tab rows of a browser window's tree, each a radio
@@ -837,15 +842,28 @@ func (c *cuaSession) readAgentChromeWindow(pid, window any) {
 // page went, and the Agent read the window only to learn that. Only full
 // keeps the read whole: after a script whose reads the Agent may act on, a
 // bounded read would drop their rows from Cua's snapshot.
-func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any, full bool) string {
+func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any, full bool) (string, *botWallSignal, string) {
 	number, id, held, ok := c.agentChromeTabWindow(pid, window)
 	before, title := held.count, held.title
 	if !ok || before == 0 {
-		return ""
+		return "", nil, ""
 	}
-	got, front, closeButton := c.settledAgentChromeTabs(ctx, number, id, full, before)
+	got, front, closeButton, lastRaw, depth := c.settledAgentChromeTabs(ctx, number, id, full, before)
+	var bwSignal *botWallSignal
+	var bwHint string
+	if len(lastRaw) > 0 {
+		if depth > 0 {
+			// Bounded max_depth reads replace cua-driver's latest snapshot
+			// with bounded indices: clear stale addrIdx and inspect chrome
+			// address bar without recording a bounded index.
+			c.setAgentChromeAddrIdx(pid, window, "")
+			bwSignal, bwHint = c.inspectAgentBrowserBotWallWithOptions(pid, window, lastRaw, false, false)
+		} else {
+			bwSignal, bwHint = c.inspectAgentBrowserBotWall(pid, window, lastRaw, false)
+		}
+	}
 	if got == 0 {
-		return ""
+		return "", bwSignal, bwHint
 	}
 	c.op.mu.Lock()
 	prev := c.op.chromeHeld[id]
@@ -856,49 +874,51 @@ func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any,
 		// The front tab is the one the input went to. A tab opened or
 		// closed behind it may be someone else's, since the check before
 		// the input reads the strip only when the front tab changed.
-		return fmt.Sprintf("The window now has %d tab(s), %d before this input; the tab in front still shows %q.", got, before, front)
+		return fmt.Sprintf("The window now has %d tab(s), %d before this input; the tab in front still shows %q.", got, before, front), bwSignal, bwHint
 	case got > before && closeButton != "":
 		// The tab strip follows the page in the tree, past the default
 		// walk, so the Agent's search for the button came back empty.
-		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q. To go back, close it with the %q button inside its tab: the tab strip follows the page in the tree, so read it with get_window_state query %q and max_elements 6000, or app.getState with the same in a script.", got-before, front, closeButton, closeButton)
+		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q. To go back, close it with the %q button inside its tab: the tab strip follows the page in the tree, so read it with get_window_state query %q and max_elements 6000, or app.getState with the same in a script.", got-before, front, closeButton, closeButton), bwSignal, bwHint
 	case got > before:
-		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q.", got-before, front)
+		return fmt.Sprintf("This input opened %d new tab(s); the one in front shows %q.", got-before, front), bwSignal, bwHint
 	case got < before:
-		return fmt.Sprintf("This input closed %d tab(s); the tab in front shows %q.", before-got, front)
+		return fmt.Sprintf("This input closed %d tab(s); the tab in front shows %q.", before-got, front), bwSignal, bwHint
 	case front != title:
-		return fmt.Sprintf("The tab in front now shows %q.", front)
+		return fmt.Sprintf("The tab in front now shows %q.", front), bwSignal, bwHint
 	}
-	return ""
+	return "", bwSignal, bwHint
 }
 
-// settledAgentChromeTabs reads the window's tab count, its front tab's title
-// and the label of a tab's Close button once two reads a settle apart agree: the browser adds or drops a tab
-// a moment after the input that opened or closed it returns, and the next
-// input's pause already covers that wait. The count is 0 when the strip
-// cannot be read.
-func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string) {
+// settledAgentChromeTabs reads the window's tab count, its front tab's title,
+// the label of a tab's Close button, the final raw get_window_state reply, and
+// the depth used once two reads a settle apart agree. The count is 0 when the
+// strip cannot be read.
+func (c *cuaSession) settledAgentChromeTabs(ctx context.Context, number int, id float64, full bool, before int) (int, string, string, json.RawMessage, int) {
 	depth := agentChromeTabDepth
 	if full {
 		depth = 0
 	}
-	got, title, closeButton := c.agentChromeTabsAndTitle(ctx, number, id, depth)
+	got, title, closeButton, raw := c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 	if (got == 0 || got < before) && depth > 0 {
 		// A strip deeper than the bound, as in a browser laid out otherwise,
 		// reads as no tabs, and one split across the bound as fewer. A
 		// closed tab is rare, so proving it with a whole read costs little.
 		depth = 0
-		got, title, closeButton = c.agentChromeTabsAndTitle(ctx, number, id, depth)
+		got, title, closeButton, raw = c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 	}
 	for range 3 {
 		if got == 0 || sleepContext(ctx, inputSettle) != nil {
 			break
 		}
-		next, nextTitle, nextClose := c.agentChromeTabsAndTitle(ctx, number, id, depth)
+		next, nextTitle, nextClose, nextRaw := c.agentChromeTabsAndTitleRaw(ctx, number, id, depth)
 		title, closeButton = nextTitle, nextClose
+		if len(nextRaw) > 0 {
+			raw = nextRaw
+		}
 		if next == got {
 			break
 		}
 		got = next
 	}
-	return got, title, closeButton
+	return got, title, closeButton, raw, depth
 }

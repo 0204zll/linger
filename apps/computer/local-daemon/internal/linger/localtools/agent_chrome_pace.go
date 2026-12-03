@@ -76,6 +76,10 @@ var agentChromeBurstPause = func() time.Duration {
 	return time.Duration(3000+rand.IntN(3000)) * time.Millisecond //nolint:gosec // pacing jitter, not a secret
 }
 
+// paceSleep waits out a pacing pause in paceAgentChrome; a test replaces it
+// for deterministic synchronization without wall-clock sleeps.
+var paceSleep = sleepContext
+
 // scriptInputPause is the range, in milliseconds, of the pause a paced script
 // waits before each input.
 const scriptInputPauseMin, scriptInputPauseSpan = 600, 900
@@ -247,7 +251,7 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	}
 	m.paceMu.Unlock()
 	if wait > 0 {
-		if err := sleepContext(ctx, wait); err != nil {
+		if err := paceSleep(ctx, wait); err != nil {
 			return 0, err
 		}
 		sent, sites, err = checkBlocked()

@@ -982,8 +982,12 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		sentNone = known && sent == 0
 	}
 	if paced && runtime.GOOS == "darwin" && (err == nil || name == "run_script") && !sentNone {
-		if note := c.recordAgentChromeTabs(ctx, target["pid"], target["window_id"], len(scriptReads) > 0); note != "" && result != nil {
+		note, bwSignal, bwHint := c.recordAgentChromeTabs(ctx, target["pid"], target["window_id"], len(scriptReads) > 0)
+		if note != "" && result != nil {
 			result = withNote(result, note)
+		}
+		if bwSignal != nil && result != nil {
+			result = attachBotWallResult(result, bwSignal, bwHint)
 		}
 	}
 	// A driver reply ends the journal entry even when it cannot confirm the
@@ -2723,9 +2727,11 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	if err == nil && name == "get_window_state" && !failed(result) {
 		result = cleanWindowStateResult(result, runtime.GOOS == "darwin")
 		result = compactDiffResult(result)
-		if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
-			queryText, _ := arguments["query"].(string)
-			result = c.annotateAgentBrowserBotWall(arguments["pid"], arguments["window_id"], result, strings.TrimSpace(queryText) != "")
+		if arguments["include_accessibility_tree"] != false {
+			if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
+				queryText, _ := arguments["query"].(string)
+				result = c.annotateAgentBrowserBotWall(arguments["pid"], arguments["window_id"], result, strings.TrimSpace(queryText) != "")
+			}
 		}
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			var scale windowCoordScale
@@ -3527,7 +3533,19 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		if visual != "" && view.Structured.ScreenshotFrameValid != nil && !*view.Structured.ScreenshotFrameValid {
 			view.Content = slices.DeleteFunc(view.Content, isImagePart)
 		}
-		reindexed := view.Structured.SinceStatus == "reindexed" || strings.HasPrefix(view.Structured.TreeDiff, "reindexed:")
+		reindexed := view.Structured.SinceStatus == "reindexed" || hasLinePrefix(view.Structured.TreeDiff, "reindexed:")
+		if !reindexed && view.Structured.TreeDiff == "" {
+			for _, part := range view.Content {
+				var textPart struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(part, &textPart) == nil && textPart.Type == "text" && hasLinePrefix(textPart.Text, "reindexed:") {
+					reindexed = true
+					break
+				}
+			}
+		}
 		return readOutcome{content: view.Content, sinceStatus: view.Structured.SinceStatus, reindexed: reindexed}
 	}
 	read := func(args map[string]any) []json.RawMessage {
@@ -3644,9 +3662,6 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		}
 	}
 	if detectedBotWall != nil {
-		if note, err := json.Marshal(map[string]string{"type": "text", "text": detectedBotWallHint}); err == nil {
-			added = append(added, note)
-		}
 		var meta map[string]any
 		if rawMeta, ok := merged["_meta"]; ok {
 			_ = json.Unmarshal(rawMeta, &meta)
@@ -3654,9 +3669,14 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		if meta == nil {
 			meta = map[string]any{}
 		}
-		meta["bot_wall"] = detectedBotWall
-		if encodedMeta, err := json.Marshal(meta); err == nil {
-			merged["_meta"] = encodedMeta
+		if _, exists := meta["bot_wall"]; !exists {
+			if note, err := json.Marshal(map[string]string{"type": "text", "text": detectedBotWallHint}); err == nil {
+				added = append(added, note)
+			}
+			meta["bot_wall"] = detectedBotWall
+			if encodedMeta, err := json.Marshal(meta); err == nil {
+				merged["_meta"] = encodedMeta
+			}
 		}
 	}
 	merged["content"], _ = json.Marshal(append(reply.Content, added...))

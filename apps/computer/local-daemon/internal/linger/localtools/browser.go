@@ -1411,7 +1411,7 @@ func extractAgentBrowserAddressBarURL(result json.RawMessage, queryFiltered bool
 	}
 	isReindexed := parsed.Structured.SinceStatus == "reindexed" ||
 		strings.Contains(combinedText, "since_status=reindexed") ||
-		strings.HasPrefix(parsed.Structured.TreeDiff, "reindexed:") ||
+		hasLinePrefix(parsed.Structured.TreeDiff, "reindexed:") ||
 		hasLinePrefix(combinedText, "reindexed:")
 	if isReindexed {
 		return "", "", true
@@ -1427,20 +1427,22 @@ func extractAgentBrowserAddressBarURL(result json.RawMessage, queryFiltered bool
 			}
 			if val, ok := el.Value.(string); ok {
 				if candidate := normalizeAddressBarCandidate(val); candidate != "" {
-					idx := ""
 					if !queryFiltered && !isDiff {
-						idx = elementIndexString(el.ElementIndex, el.Token)
+						idx := elementIndexString(el.ElementIndex, el.Token)
+						return candidate, idx, idx == ""
 					}
-					return candidate, idx, false
+					return candidate, "", !isDiff
 				}
 			}
 		}
 		// Structured elements carry authoritative in_web_content metadata;
 		// never fall through to flat/query markdown when elements are present.
-		return "", "", false
+		// Any non-diff read replaced cua-driver's latest snapshot, so clear
+		// stale addrIdx when no chrome address bar was learned.
+		return "", "", !isDiff
 	}
 	if queryFiltered {
-		return "", "", false
+		return "", "", !isDiff
 	}
 	if isDiff {
 		if knownAddrIdx == "" {
@@ -1465,10 +1467,10 @@ func extractAgentBrowserAddressBarURL(result json.RawMessage, queryFiltered bool
 	trees = append(trees, contentTexts...)
 	for _, tree := range trees {
 		if u, idx := extractAddressBarFromTree(tree); u != "" {
-			return u, idx, false
+			return u, idx, idx == ""
 		}
 	}
-	return "", "", false
+	return "", "", true
 }
 
 func extractAddressBarFromDiff(diffText, knownAddrIdx string) string {
@@ -1511,15 +1513,21 @@ func extractAddressBarFromTree(tree string) (string, string) {
 // (halting further inputs in this task) when the address bar shows a
 // deterministic challenge or risk-control URL.
 func (c *cuaSession) inspectAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) (*botWallSignal, string) {
+	return c.inspectAgentBrowserBotWallWithOptions(pid, window, result, queryFiltered, true)
+}
+
+func (c *cuaSession) inspectAgentBrowserBotWallWithOptions(pid, window any, result json.RawMessage, queryFiltered, updateIdx bool) (*botWallSignal, string) {
 	if c == nil || c.op == nil || len(result) == 0 {
 		return nil, ""
 	}
 	_, _, held, _ := c.agentChromeTabWindow(pid, window)
 	addrURL, detectedIdx, clearIdx := extractAgentBrowserAddressBarURL(result, queryFiltered, held.addrIdx)
-	if clearIdx {
-		c.setAgentChromeAddrIdx(pid, window, "")
-	} else if detectedIdx != "" {
-		c.setAgentChromeAddrIdx(pid, window, detectedIdx)
+	if updateIdx {
+		if clearIdx {
+			c.setAgentChromeAddrIdx(pid, window, "")
+		} else if detectedIdx != "" {
+			c.setAgentChromeAddrIdx(pid, window, detectedIdx)
+		}
 	}
 	if addrURL == "" {
 		return nil, ""
@@ -1547,14 +1555,10 @@ func (c *cuaSession) inspectAgentBrowserBotWall(pid, window any, result json.Raw
 	return signal, hint
 }
 
-// annotateAgentBrowserBotWall inspects the browser address bar in an
-// agent_browser window read. On a deterministic challenge or risk-control URL,
-// it attaches _meta.bot_wall, appends a structured COMPUTER_BOT_WALL notice,
-// and immediately halts further inputs in this task so a blind ui_exec loop
-// cannot hammer the challenge page.
-func (c *cuaSession) annotateAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) json.RawMessage {
-	signal, hint := c.inspectAgentBrowserBotWall(pid, window, result, queryFiltered)
-	if signal == nil {
+// attachBotWallResult merges _meta.bot_wall and its COMPUTER_BOT_WALL hint
+// onto result idempotently (skipping if _meta.bot_wall is already attached).
+func attachBotWallResult(result json.RawMessage, signal *botWallSignal, hint string) json.RawMessage {
+	if signal == nil || len(result) == 0 {
 		return result
 	}
 	var reply map[string]any
@@ -1568,6 +1572,9 @@ func (c *cuaSession) annotateAgentBrowserBotWall(pid, window any, result json.Ra
 	if meta == nil {
 		meta = map[string]any{}
 	}
+	if _, exists := meta["bot_wall"]; exists {
+		return result
+	}
 	meta["bot_wall"] = signal
 	reply["_meta"] = meta
 	content, _ := reply["content"].([]any)
@@ -1577,4 +1584,14 @@ func (c *cuaSession) annotateAgentBrowserBotWall(pid, window any, result json.Ra
 		return result
 	}
 	return encoded
+}
+
+// annotateAgentBrowserBotWall inspects the browser address bar in an
+// agent_browser window read. On a deterministic challenge or risk-control URL,
+// it attaches _meta.bot_wall, appends a structured COMPUTER_BOT_WALL notice,
+// and immediately halts further inputs in this task so a blind ui_exec loop
+// cannot hammer the challenge page.
+func (c *cuaSession) annotateAgentBrowserBotWall(pid, window any, result json.RawMessage, queryFiltered bool) json.RawMessage {
+	signal, hint := c.inspectAgentBrowserBotWall(pid, window, result, queryFiltered)
+	return attachBotWallResult(result, signal, hint)
 }
