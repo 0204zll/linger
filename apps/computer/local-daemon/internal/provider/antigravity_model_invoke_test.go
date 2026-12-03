@@ -120,6 +120,72 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
+	t.Run("reuses_tempbase_fixed_empty_cwd_when_stable_unset", func(t *testing.T) {
+		var cwds []string
+		for i := range 2 {
+			metaPath := filepath.Join(t.TempDir(), "meta.json")
+			invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_META": metaPath})
+			invoker.StableWorkDir = ""
+			res := invoker.Invoke(t.Context(), ModelInvokeRequest{
+				RuntimeType:     "antigravity",
+				Mode:            ModelInvokeText,
+				ReasoningEffort: "low",
+				Instructions:    "Be concise.",
+				Input:           "hello",
+				Timeout:         15 * time.Second,
+			})
+			if res.Outcome != ModelInvokeCompleted {
+				t.Fatalf("antigravity result = %+v", res)
+			}
+			rawMeta, err := os.ReadFile(metaPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var meta struct {
+				Cwd string `json:"cwd"`
+			}
+			if err := json.Unmarshal(rawMeta, &meta); err != nil {
+				t.Fatal(err)
+			}
+			wantCwd := filepath.Join(invoker.TempBase, "model-invoke-work")
+			if resolved, err := filepath.EvalSymlinks(wantCwd); err == nil {
+				wantCwd = resolved
+			}
+			if meta.Cwd != wantCwd {
+				t.Fatalf("call %d cwd = %q, want %q", i, meta.Cwd, wantCwd)
+			}
+			cwds = append(cwds, meta.Cwd)
+		}
+		if len(cwds) != 2 {
+			t.Fatalf("expected 2 calls, got %d", len(cwds))
+		}
+	})
+
+	t.Run("session_rejects_non_empty_shared_work_dir", func(t *testing.T) {
+		invoker := makeInvoker("model-invoke", nil)
+		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-sessions")}
+		defer invoker.Close()
+		if err := os.MkdirAll(invoker.StableWorkDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(invoker.StableWorkDir, "AGENTS.md"), []byte("dirty"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res := invoker.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			SessionKey:      "dirty-check",
+			ReasoningEffort: "low",
+			Instructions:    "Rules.",
+			Input:           "hi",
+			OutputSchema:    json.RawMessage(`{"type":"object"}`),
+			Timeout:         15 * time.Second,
+		})
+		if res.Outcome != ModelInvokeFailed || !strings.Contains(res.Reason, "not empty") {
+			t.Fatalf("dirty session work dir result = %+v, want failed not empty", res)
+		}
+	})
+
 	t.Run("structured_uses_native_json_schema", func(t *testing.T) {
 		metaPath := filepath.Join(t.TempDir(), "meta.json")
 		recordPath := filepath.Join(t.TempDir(), "reqs.jsonl")

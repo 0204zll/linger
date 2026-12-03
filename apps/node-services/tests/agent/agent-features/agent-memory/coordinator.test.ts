@@ -1111,8 +1111,16 @@ describe("Agent memory sized to the model's context window", () => {
       await f.coordinator.wake("A");
       expect(f.stages()).toEqual(["extract", "consolidate", "consolidate"]);
       expect(f.respond.mock.calls[1]![0].instructions).toContain(
-        "at most 7500 UTF-8 bytes",
+        "at most `max_memory_bytes` UTF-8 bytes",
       );
+      expect(f.respond.mock.calls[1]![0].instructions).not.toContain("7500");
+      expect(
+        (
+          JSON.parse(f.respond.mock.calls[1]![0].input) as {
+            max_memory_bytes: number;
+          }
+        ).max_memory_bytes,
+      ).toBe(7500);
       expect(f.documents.get("A")!.memory).toBe(
         "## Releases\n\nRelease code: lantern-482\n",
       );
@@ -1127,14 +1135,73 @@ describe("Agent memory sized to the model's context window", () => {
       const f = fixture({ contextWindow: () => window });
       try {
         await f.coordinator.wake("A");
-        expect(f.respond.mock.calls.at(-1)![0].instructions).toContain(
-          "at most 200000 UTF-8 bytes",
+        const last = f.respond.mock.calls.at(-1)![0];
+        expect(last.instructions).toContain(
+          "at most `max_memory_bytes` UTF-8 bytes",
         );
+        expect(last.instructions).not.toContain("200000");
+        expect(
+          (JSON.parse(last.input) as { max_memory_bytes: number })
+            .max_memory_bytes,
+        ).toBe(200_000);
       } finally {
         await f.coordinator.close();
       }
     },
   );
+
+  it("injects the current max_memory_bytes into a resumed legacy consolidate checkpoint", async () => {
+    const f = fixture({ contextWindow: () => WINDOW });
+    f.documents.set("A", {
+      revision: 1,
+      summary: "Old summary",
+      memory: "## Releases\n\nRelease code: old\n",
+      cursors: {},
+      sessions: {
+        ["1".repeat(64)]: {
+          context_key: "meta:A:r1",
+          updated_revision: 1,
+          thread_id: "thread-legacy",
+          through: 1,
+          summary: "Session summary",
+          raw_memory: "Release code: lantern-482",
+        },
+      },
+      pending: {
+        stage: "consolidate",
+        // Legacy checkpoint persisted without max_memory_bytes.
+        prompt: JSON.stringify({
+          previous: {
+            summary: "Old summary",
+            memory: "## Releases\n\nRelease code: old\n",
+          },
+          memory_sections: ["Releases"],
+          extractions: [
+            {
+              key: "1".repeat(64),
+              context_key: "meta:A:r1",
+              summary: "Session summary",
+              raw_memory: "Release code: lantern-482",
+            },
+          ],
+        }),
+      },
+    });
+    try {
+      await f.coordinator.wake("A");
+      const consolidateCall = f.respond.mock.calls.find(
+        ([req]) => req.schemaName === "memory_consolidate",
+      )![0];
+      const parsed = JSON.parse(consolidateCall.input) as Record<
+        string,
+        unknown
+      >;
+      expect(parsed.max_memory_bytes).toBe(7500);
+      expect(Object.keys(parsed).at(-1)).toBe("max_memory_bytes");
+    } finally {
+      await f.coordinator.close();
+    }
+  });
 
   it("preserves full ceilings when contextWindow is unknown or large and tightens only explicitly constrained windows", () => {
     expect(memoryBudget(undefined)).toEqual({

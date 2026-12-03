@@ -2,7 +2,6 @@ import { weeklySourceCatalog } from "./report-source-references.js";
 import { weeklyReportSchema } from "./weekly-report.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { previousDate } from "./date.js";
 import { writeJsonFile, writeTextFile } from "./fs-utils.js";
 import { weeklyUpdateDir, type CliOptions } from "./options.js";
 import { promptRoot } from "./paths.js";
@@ -17,6 +16,12 @@ export interface PromptArtifacts {
   promptPath: string;
   schemaPath: string;
   outputPath: string;
+}
+
+/** Static instructions and dynamic input separated for prefix-cache reuse. */
+export interface SplitMemoryPrompt {
+  readonly instructions: string;
+  readonly input: string;
 }
 
 export function renderSyncPolicyBoundary(task: MemorySyncTask): string {
@@ -84,7 +89,7 @@ export async function writeWeeklyPrompt(
     AnotherMeSubject,
     "representedHumanActorId" | "representedHumanDisplayName"
   >,
-): Promise<PromptArtifacts> {
+): Promise<PromptArtifacts & { split: SplitMemoryPrompt }> {
   collection = {
     ...collection,
     existingMemoryFiles: collection.existingMemoryFiles.filter(
@@ -95,17 +100,15 @@ export async function writeWeeklyPrompt(
   const promptPath = weeklyPromptPath(options, collection.memorySubjectKey);
   const schemaPath = weeklySchemaPath(options, collection.memorySubjectKey);
   const outputPath = weeklyLlmOutputPath(options, collection.memorySubjectKey);
-  await writeTextFile(
+  const rendered = await renderWeeklyPrompt(collection, subject);
+  await writeTextFile(promptPath, rendered.prompt);
+  await writeJsonFile(schemaPath, weeklyReportSchema());
+  return {
     promptPath,
-    await renderWeeklyPrompt(collection, subject),
-  );
-  await writeJsonFile(
     schemaPath,
-    weeklyReportSchema(
-      weeklySourceCatalog(collection).map((source) => source.sourceRef),
-    ),
-  );
-  return { promptPath, schemaPath, outputPath };
+    outputPath,
+    split: { instructions: rendered.instructions, input: rendered.input },
+  };
 }
 
 async function renderWeeklyPrompt(
@@ -114,53 +117,37 @@ async function renderWeeklyPrompt(
     AnotherMeSubject,
     "representedHumanActorId" | "representedHumanDisplayName"
   >,
-): Promise<string> {
-  const prompt = (
-    await renderTemplate(
-      ["sync", "weekly", "weekly-user.md"],
-      collection.weekStart,
-      {
-        schemaVersion: collection.schemaVersion,
-        weekStart: collection.weekStart,
-        weekEnd: collection.weekEnd,
-        timeZone: collection.timeZone,
-        generatedAt: collection.generatedAt,
-        source: collection.source,
-        memorySubjectKey: collection.memorySubjectKey,
-        representedHuman: {
-          actorId: subject.representedHumanActorId,
-          displayName: subject.representedHumanDisplayName,
-        },
-        existingMemoryFiles: collection.existingMemoryFiles.map(
-          (file, index) => ({
-            source_ref: weeklySourceCatalog(collection)[index]!.sourceRef,
-            role: file.path.includes("/timeline/daily/")
-              ? "current_week_evidence"
-              : "previous_week_baseline_only",
-            content: file.content,
-          }),
-        ),
-      },
+): Promise<{ instructions: string; input: string; prompt: string }> {
+  const template = (
+    await fs.readFile(
+      path.join(promptRoot, "sync", "weekly", "weekly-user.md"),
+      "utf8",
     )
-  ).replaceAll("{{weekStart}}", collection.weekStart);
-  return `${prompt}\n\n${renderSyncPolicyBoundary("weekly")}\n`;
-}
-
-async function renderTemplate(
-  segments: string[],
-  date: string,
-  collection: unknown,
-): Promise<string> {
-  const template = await fs.readFile(
-    path.join(promptRoot, ...segments),
-    "utf8",
-  );
-  // A replacement function inserts the sources as written: a replacement
-  // string would expand $$, $&, $` and $' inside them.
-  return template
-    .replaceAll("{{date}}", date)
-    .replaceAll("{{historyDate}}", previousDate(date))
-    .replaceAll("{{collectionJson}}", () =>
-      JSON.stringify(collection, null, 2),
-    );
+  ).trim();
+  const instructions = `${template}\n\n${renderSyncPolicyBoundary("weekly")}`;
+  const catalog = weeklySourceCatalog(collection);
+  const promptCollection = {
+    schemaVersion: collection.schemaVersion,
+    weekStart: collection.weekStart,
+    weekEnd: collection.weekEnd,
+    timeZone: collection.timeZone,
+    memorySubjectKey: collection.memorySubjectKey,
+    representedHuman: {
+      actorId: subject.representedHumanActorId,
+      displayName: subject.representedHumanDisplayName,
+    },
+    existingMemoryFiles: collection.existingMemoryFiles.map((file, index) => ({
+      source_ref: catalog[index]!.sourceRef,
+      role: file.path.includes("/timeline/daily/")
+        ? "current_week_evidence"
+        : "previous_week_baseline_only",
+      content: file.content,
+    })),
+  };
+  const input = JSON.stringify(promptCollection, null, 2);
+  return {
+    instructions,
+    input,
+    prompt: `${instructions}\n\nPrepared input:\n\n${input}\n`,
+  };
 }

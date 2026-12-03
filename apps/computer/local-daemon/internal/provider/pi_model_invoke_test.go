@@ -426,7 +426,7 @@ func TestModelInvokerPiLengthTruncationClassification(t *testing.T) {
 			outcome, _, err := native.InvokePiModel(t.Context(), native.Profile{
 				Program: fakeBin,
 				Env:     env,
-			}, t.TempDir(), "", "", tc.input, "low")
+			}, t.TempDir(), t.TempDir(), "", "", tc.input, "low")
 			if err != nil || outcome.Status != "failed" || outcome.FailureCode != tc.wantFailureCode {
 				t.Fatalf("InvokePiModel(%s) = %+v, err=%v, want failureCode=%q", tc.input, outcome, err, tc.wantFailureCode)
 			}

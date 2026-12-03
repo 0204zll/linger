@@ -9,6 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { isRecord } from "@linger/service-kit";
 
 import {
+  agentInstructions,
   estimateTokens,
   runAgentTask,
   strictObject,
@@ -131,6 +132,57 @@ const CONSOLIDATION_ATTEMPTS = 2;
 
 type EntityTypeId = Exclude<PersonalWikiNodeTypeId, "session">;
 
+const ENTITY_TYPE_ORDER: Readonly<Record<EntityTypeId, number>> = {
+  client: 0,
+  contact: 1,
+  project: 2,
+  topic: 3,
+};
+
+function compareCodePoints(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function compareEntityTypes(left: EntityTypeId, right: EntityTypeId): number {
+  return ENTITY_TYPE_ORDER[left] - ENTITY_TYPE_ORDER[right];
+}
+
+function compareTodos(left: EntityTodo, right: EntityTodo): number {
+  return (
+    compareEntityTypes(left.type, right.type) ||
+    compareCodePoints(left.page ?? "", right.page ?? "") ||
+    compareCodePoints(left.slug ?? "", right.slug ?? "") ||
+    compareCodePoints(identityKey(left.name), identityKey(right.name)) ||
+    compareCodePoints(left.name, right.name)
+  );
+}
+
+function comparePagePlans(left: PagePlan, right: PagePlan): number {
+  return (
+    compareEntityTypes(left.todo.type, right.todo.type) ||
+    Number(right.existing) - Number(left.existing) ||
+    compareCodePoints(left.path, right.path)
+  );
+}
+
+function compareSources(left: EvidenceSource, right: EvidenceSource): number {
+  return (
+    compareCodePoints(left.date ?? "", right.date ?? "") ||
+    compareCodePoints(left.title, right.title) ||
+    compareCodePoints(left.id, right.id)
+  );
+}
+
+function normalizedNotes(notes: readonly string[]): string[] {
+  return [...new Set(notes)].sort(compareCodePoints);
+}
+
+function entityTypeSignature(pages: readonly PagePlan[]): string {
+  return [...new Set(pages.map((page) => page.todo.type))]
+    .sort(compareEntityTypes)
+    .join(",");
+}
+
 interface EvidenceUnit {
   readonly refs: readonly string[];
   readonly text: string;
@@ -160,12 +212,22 @@ interface EntityTodo {
   readonly notes: string[];
 }
 
+/** One validated routing entry recorded by a task before deterministic folding. */
+interface RoutedTodoEntry {
+  readonly type: EntityTypeId;
+  readonly page: string | undefined;
+  readonly name: string;
+  readonly slug: string | undefined;
+  readonly refs: readonly string[];
+  readonly note: string | undefined;
+}
+
 /** One meeting's Session page task. */
 interface PageTask {
   readonly path: string;
   readonly definition: PersonalWikiNodeType;
   /** Builds the task input around the transcript, or one part of it. */
-  readonly input: (transcript: string, issues?: string) => string;
+  readonly input: (transcript: string) => string;
   /** The sources `read_source` may page through. */
   readonly sources: readonly EvidenceSource[];
 }
@@ -313,6 +375,7 @@ class Generation {
    * them pending without counting a try. */
   readonly #deferred = new Set<string>();
   readonly #abort = new AbortController();
+  readonly #batchInstructionTokens = new Map<string, number>();
   #chain: WikiChain | undefined;
 
   private constructor(
@@ -431,31 +494,50 @@ class Generation {
 
   /** Routes every chat and Document, and writes every meeting's Session page. */
   async #routeAll(): Promise<void> {
-    const meetings = this.sources.filter((source) => source.kind === "meeting");
+    const meetings = this.sources
+      .filter((source) => source.kind === "meeting")
+      .sort(
+        (left, right) =>
+          compareCodePoints(
+            left.input.session!.targetPath,
+            right.input.session!.targetPath,
+          ) || compareCodePoints(left.id, right.id),
+      );
     const routed = this.sources.filter((source) => source.kind !== "meeting");
     const task = routeTask();
     const evidenceTokens = Math.max(
       MIN_EVIDENCE_TOKENS,
       this.loopTokens -
-        estimateTokens(task.instructions) -
+        estimateTokens(agentInstructions(task)) -
         estimateTokens(
           renderEntityRegistry(this.entities.slice(0, MAX_CANDIDATES)),
         ) -
         LIMITS.route.steps * (LIMITS.route.output + LIMITS.route.result),
     );
     const packs = packEvidence(routed, evidenceTokens);
+    const packTasks = packs.map((pack) => ({
+      pack,
+      bucket: [] as RoutedTodoEntry[],
+    }));
     await this.#each(
-      packs,
-      (_pack, index) => `route:${index + 1}`,
-      (model, pack, step) => this.#route(model, pack, step, 0),
+      packTasks,
+      (_entry, index) => `route:${index + 1}`,
+      (model, entry, step) =>
+        this.#route(model, entry.pack, step, 0, entry.bucket),
     );
+    const meetingTasks = meetings.map((meeting) => ({
+      task: this.#meetingTask(meeting, this.#registryFor([meeting])),
+      bucket: [] as RoutedTodoEntry[],
+    }));
     await this.#each(
-      meetings.map((meeting) =>
-        this.#meetingTask(meeting, this.#registryFor([meeting])),
-      ),
-      (task) => `meeting:${task.path}`,
-      (model, task) => this.#writeMeeting(model, task),
+      meetingTasks,
+      (entry) => `meeting:${entry.task.path}`,
+      (model, entry) =>
+        this.#writeMeeting(model, entry.task, undefined, entry.bucket),
     );
+    for (const entry of [...packTasks, ...meetingTasks]) {
+      for (const item of entry.bucket) this.#mergeTodo(item);
+    }
   }
 
   /** The existing entities a task over these sources sees (MAX_CANDIDATES). */
@@ -473,6 +555,7 @@ class Generation {
     pack: readonly EvidenceSource[],
     step: string,
     splits: number,
+    bucket: RoutedTodoEntry[],
   ): Promise<void> {
     if (this.#expired()) {
       this.#unsettle("wiki_route_skipped", pack, { step, reason: "budget" });
@@ -489,7 +572,7 @@ class Generation {
         maxInputTokens: this.loopTokens,
         budget: this.request.budget,
         input: `${registry}\n# Evidence\n\n${pack.map((source) => renderSource(source)).join("\n\n")}`,
-        environment: this.#todoEnvironment(refs),
+        environment: this.#todoEnvironment(refs, bucket),
         signal: this.signal,
       });
       this.#logTask("wiki.route", result, startedAt);
@@ -501,8 +584,20 @@ class Generation {
     } catch (error) {
       if (tooLarge(error) && splits < MAX_SPLITS && pack.length > 1) {
         const half = Math.ceil(pack.length / 2);
-        await this.#route(model, pack.slice(0, half), `${step}a`, splits + 1);
-        await this.#route(model, pack.slice(half), `${step}b`, splits + 1);
+        await this.#route(
+          model,
+          pack.slice(0, half),
+          `${step}a`,
+          splits + 1,
+          bucket,
+        );
+        await this.#route(
+          model,
+          pack.slice(half),
+          `${step}b`,
+          splits + 1,
+          bucket,
+        );
         return;
       }
       // A step that stalled past its attempts, or a prompt still too large
@@ -524,12 +619,12 @@ class Generation {
       path: routing.targetPath,
       definition,
       sources: [meeting],
-      input: (transcript, issues) =>
+      input: (transcript) =>
         `# Session page
 
 Path: ${routing.targetPath}
 Fields: session_id = ${sessionId}, date = ${routing.date}, source_kind = meeting
-${issues ? `\n# Issues to fix\n\n${issues}\n` : ""}
+
 ${registry}
 # Meeting transcript
 
@@ -541,7 +636,8 @@ ${transcript}`,
   #pagePlans(): PagePlan[] {
     const paths = new Map<EntityTodo, string>();
     const taken = new Set<string>();
-    for (const todo of this.#todos.values()) {
+    const settledTodos = [...this.#todos.values()].sort(compareTodos);
+    for (const todo of settledTodos) {
       const path = todo.page ?? this.#newPagePath(todo, taken);
       taken.add(path);
       paths.set(todo, path);
@@ -555,9 +651,9 @@ ${transcript}`,
     for (const [page, urls] of this.existingUrls) {
       const gone = urls.filter((url) => removedUrls.has(url));
       if (gone.length && this.entities.some((entry) => entry.path === page))
-        removed.set(page, gone.map(rawSourceReference));
+        removed.set(page, gone.map(rawSourceReference).sort(compareCodePoints));
     }
-    for (const page of removed.keys()) {
+    for (const page of [...removed.keys()].sort(compareCodePoints)) {
       if ([...paths.values()].includes(page)) continue;
       const entry = this.entities.find((candidate) => candidate.path === page)!;
       paths.set(
@@ -572,33 +668,39 @@ ${transcript}`,
         page,
       );
     }
-    return [...paths].map(([todo, path]) => {
-      const related = [...paths]
-        .filter(
-          ([other, otherPath]) =>
-            other !== todo &&
-            otherPath !== path &&
-            [...other.refs].some((ref) => todo.refs.has(ref)),
-        )
-        .map(([other, otherPath]) => ({
-          path: otherPath,
-          name: other.page ? other.name : `${other.name} (new in this run)`,
-        }));
-      return {
-        path,
-        todo,
-        definition: PERSONAL_WIKI_NODE_TYPES.get(todo.type)!,
-        existing: this.baseline.has(path),
-        removedRefs: removed.get(path),
-        related,
-      };
-    });
+    return [...paths]
+      .map(([todo, path]) => {
+        const related = [...paths]
+          .filter(
+            ([other, otherPath]) =>
+              other !== todo &&
+              otherPath !== path &&
+              [...other.refs].some((ref) => todo.refs.has(ref)),
+          )
+          .map(([other, otherPath]) => ({
+            path: otherPath,
+            name: other.page ? other.name : `${other.name} (new in this run)`,
+          }))
+          .sort((left, right) => compareCodePoints(left.path, right.path));
+        return {
+          path,
+          todo,
+          definition: PERSONAL_WIKI_NODE_TYPES.get(todo.type)!,
+          existing: this.baseline.has(path),
+          removedRefs: removed.get(path),
+          related,
+        };
+      })
+      .sort(comparePagePlans);
   }
 
   /**
    * Groups pages that cite the same messages, then packs groups into batches
    * of at most MAX_BATCH_PAGES that fit one loop: instructions, current pages,
    * a share of evidence and the room each step's reply and results take.
+   * Shared-evidence components stay together (split only by MAX_BATCH_PAGES or
+   * capacity); separate groups prefer merging with same-type batches to improve
+   * cross-batch instruction prefix reuse.
    */
   #pageBatches(plans: readonly PagePlan[]): PageBatch[] {
     const groups: PagePlan[][] = [];
@@ -608,16 +710,31 @@ ${transcript}`,
           [...other.todo.refs].some((ref) => plan.todo.refs.has(ref)),
         ),
       );
-      const merged = [plan, ...joined.flat()];
+      const merged = [plan, ...joined.flat()].sort(comparePagePlans);
       for (const group of joined) groups.splice(groups.indexOf(group), 1);
       groups.push(merged);
     }
+    groups.sort(
+      (left, right) =>
+        compareCodePoints(
+          entityTypeSignature(left),
+          entityTypeSignature(right),
+        ) || compareCodePoints(left[0]!.path, right[0]!.path),
+    );
     const batches: PagePlan[][] = [];
     for (const group of groups) {
       for (let start = 0; start < group.length; start += MAX_BATCH_PAGES) {
         const pages = group.slice(start, start + MAX_BATCH_PAGES);
+        const targetSignature = entityTypeSignature(pages);
+        const sameTypeMatch = batches.find(
+          (batch) =>
+            entityTypeSignature(batch) === targetSignature &&
+            batch.length + pages.length <= MAX_BATCH_PAGES &&
+            this.#fits([...batch, ...pages]),
+        );
         const last = batches.at(-1);
-        if (
+        if (sameTypeMatch) sameTypeMatch.push(...pages);
+        else if (
           last &&
           last.length + pages.length <= MAX_BATCH_PAGES &&
           this.#fits([...last, ...pages])
@@ -646,26 +763,58 @@ ${transcript}`,
   }
 
   #batch(pages: readonly PagePlan[]): PageBatch {
-    const refs = new Set(pages.flatMap((page) => [...page.todo.refs]));
+    const ordered = [...pages].sort(comparePagePlans);
+    const refs = new Set(ordered.flatMap((page) => [...page.todo.refs]));
     return {
-      pages,
+      pages: ordered,
       refs,
-      sources: this.sources.filter((source) =>
-        sourceRefs(source).some((ref) => refs.has(ref)),
-      ),
+      sources: this.sources
+        .filter((source) => sourceRefs(source).some((ref) => refs.has(ref)))
+        .sort(compareSources),
     };
   }
 
+  /** Cached token estimate of the full assembled instructions for a batch's object set. */
+  #batchTaskInstructionTokens(pages: readonly PagePlan[]): number {
+    const ordered = [...pages].sort(comparePagePlans);
+    const key = [...new Set(ordered.map(pageObjectType))].join(",");
+    const cached = this.#batchInstructionTokens.get(key);
+    if (cached !== undefined) return cached;
+    const tokens = estimateTokens(agentInstructions(batchTask(ordered)));
+    this.#batchInstructionTokens.set(key, tokens);
+    return tokens;
+  }
+
   /** Everything a batch's loop holds except its evidence. */
-  #batchFixedTokens(pages: readonly PagePlan[]): number {
+  #batchFixedTokens(
+    pages: readonly PagePlan[],
+    issues?: ReadonlyMap<string, string>,
+  ): number {
     return (
-      estimateTokens(batchTask(pages).instructions) +
+      this.#batchTaskInstructionTokens(pages) +
       pages.reduce(
         (sum, page) => sum + estimateTokens(this.#current(page.path) ?? ""),
         0,
       ) +
+      estimateTokens(this.#batchIssuesSuffix(pages, issues)) +
       batchReserveTokens(pages.length)
     );
+  }
+
+  #batchIssuesSuffix(
+    pages: readonly PagePlan[],
+    issues?: ReadonlyMap<string, string>,
+  ): string {
+    if (!issues) return "";
+    const entries = pages
+      .map((page) => {
+        const detail = issues.get(page.path)?.trim();
+        return detail ? `## ${page.path}\n\n${detail}` : undefined;
+      })
+      .filter((entry): entry is string => entry !== undefined);
+    return entries.length
+      ? `\n\n# Issues to fix\n\n${entries.join("\n\n")}`
+      : "";
   }
 
   /** The published page this run updates; corrections compare against it too. */
@@ -703,7 +852,7 @@ ${transcript}`,
     const task = batchTask(batch.pages);
     let evidenceTokens = Math.max(
       MIN_EVIDENCE_TOKENS,
-      this.loopTokens - this.#batchFixedTokens(batch.pages),
+      this.loopTokens - this.#batchFixedTokens(batch.pages, issues),
     );
     for (let splits = 0; ; splits += 1) {
       const startedAt = Date.now();
@@ -773,12 +922,12 @@ ${transcript}`,
   ): string {
     const pages = batch.pages.map((page, index) => {
       const current = this.#current(page.path);
-      const pageIssues = issues?.get(page.path);
+      const notes = normalizedNotes(page.todo.notes);
       return `## ${index + 1}. ${page.todo.name}
 
 Type: ${page.todo.type}
 Path: ${page.path} (${page.existing ? "existing page" : "new page"}; object \`${pageObjectType(page)}\`)
-${page.todo.notes.length ? `\nRouting notes:\n${page.todo.notes.map((note) => `- ${note}`).join("\n")}\n` : ""}${page.removedRefs?.length ? `\nDeleted sources: ${page.removedRefs.join(", ")}. Remove the facts that only they support: list each in \`removed_refs\` of every summary section that cites it, with the reason, and retract items that rest only on them.\n` : ""}${pageIssues ? `\nIssues to fix:\n${pageIssues}\n` : ""}
+${notes.length ? `\nRouting notes:\n${notes.map((note) => `- ${note}`).join("\n")}\n` : ""}${page.removedRefs?.length ? `\nDeleted sources: ${page.removedRefs.join(", ")}. Remove the facts that only they support: list each in \`removed_refs\` of every summary section that cites it, with the reason, and retract items that rest only on them.\n` : ""}
 Related pages: ${page.related.length ? page.related.map((entry) => `${entry.path} (${entry.name})`).join("; ") : "none"}
 
 Current page:
@@ -796,7 +945,7 @@ ${renderExcerpts(
   batch.refs,
   batch.pages.map((page) => page.todo.name),
   evidenceTokens,
-)}`;
+)}${this.#batchIssuesSuffix(batch.pages, issues)}`;
   }
 
   /** Checks and stages the batch's pages; reads sources and pages. */
@@ -917,6 +1066,7 @@ ${renderExcerpts(
     model: ModelChain,
     task: PageTask,
     issues?: string,
+    bucket?: RoutedTodoEntry[],
   ): Promise<void> {
     const agentTask = meetingTask(task.definition);
     this.#meetings.set(task.path, task);
@@ -933,12 +1083,16 @@ ${renderExcerpts(
     const previous = this.#previous(task.path);
     const published = this.#current(task.path);
     const limits = LIMITS.meeting;
+    const issuesSuffix = issues?.trim()
+      ? `\n\n# Issues to fix\n\n${issues.trim()}`
+      : "";
     // The page grows part by part, up to what one reply writes.
     let evidenceTokens = Math.max(
       MIN_EVIDENCE_TOKENS,
       this.loopTokens -
-        estimateTokens(agentTask.instructions) -
-        estimateTokens(task.input("", issues)) -
+        estimateTokens(agentInstructions(agentTask)) -
+        estimateTokens(task.input("")) -
+        estimateTokens(issuesSuffix) -
         Math.max(estimateTokens(published ?? ""), limits.output) -
         limits.steps * (limits.output + limits.result),
     );
@@ -956,8 +1110,8 @@ ${renderExcerpts(
             task: agentTask,
             maxInputTokens: this.loopTokens,
             budget: this.request.budget,
-            input: `${task.input(meetingPart(meeting, part, index, parts.length), issues)}\n\n# Current page\n\n${current ?? "This page does not exist yet."}`,
-            environment: this.#meetingEnvironment(task, previous),
+            input: `${task.input(meetingPart(meeting, part, index, parts.length))}\n\n# Current page\n\n${current ?? "This page does not exist yet."}${issuesSuffix}`,
+            environment: this.#meetingEnvironment(task, previous, bucket),
             signal: this.signal,
           });
           this.#logTask(agentTask.name, result, startedAt);
@@ -1253,11 +1407,11 @@ ${renderExcerpts(
     return merged.reduce((sum, count) => sum + count, 0);
   }
 
-  /** New entities of one type that no page holds yet, in routing order. */
+  /** New entities of one type that no page holds yet, in deterministic order. */
   #freshEntities(type: EntityTypeId): Array<[string, EntityTodo]> {
-    return [...this.#todos.entries()].filter(
-      ([, todo]) => !todo.page && todo.type === type,
-    );
+    return [...this.#todos.entries()]
+      .filter(([, todo]) => !todo.page && todo.type === type)
+      .sort((left, right) => compareTodos(left[1], right[1]));
   }
 
   async #consolidateType(
@@ -1268,7 +1422,7 @@ ${renderExcerpts(
     const listing = fresh
       .map(
         ([, todo], index) =>
-          `- [${index + 1}] ${todo.type} "${todo.name}" (slug ${todo.slug ?? "none"}, ${todo.refs.size} sources): ${(todo.notes[0] ?? "").replace(/\s+/gu, " ").slice(0, 240)}`,
+          `- [${index + 1}] ${todo.type} "${todo.name}" (slug ${todo.slug ?? "none"}, ${todo.refs.size} sources): ${(normalizedNotes(todo.notes)[0] ?? "").replace(/\s+/gu, " ").slice(0, 240)}`,
       )
       .join("\n");
     const registry = renderEntityRegistry(
@@ -1384,12 +1538,15 @@ ${renderExcerpts(
     };
   }
 
-  #todoEnvironment(refs: ReadonlySet<string>): AgentEnvironment {
+  #todoEnvironment(
+    refs: ReadonlySet<string>,
+    bucket?: RoutedTodoEntry[],
+  ): AgentEnvironment {
     return {
       runTool: async (name, args) => {
         if (name !== "add_todo")
           return { ok: false, content: `Unknown tool ${name}` };
-        return this.#addTodo(args, refs);
+        return this.#addTodo(args, refs, bucket);
       },
       propose: async () => ({
         ok: false,
@@ -1402,6 +1559,7 @@ ${renderExcerpts(
   #addTodo(
     args: Readonly<Record<string, unknown>>,
     allowed: ReadonlySet<string>,
+    bucket?: RoutedTodoEntry[],
   ): AgentObservation {
     const type = args.type as EntityTypeId;
     const definition = PERSONAL_WIKI_NODE_TYPES.get(type);
@@ -1440,6 +1598,30 @@ ${renderExcerpts(
         content:
           "A new entity needs `slug`: lowercase ASCII letters, digits and hyphens",
       };
+    const note =
+      typeof args.note === "string" && args.note.trim()
+        ? args.note.trim()
+        : undefined;
+    const entry: RoutedTodoEntry = { type, page, name, slug, refs, note };
+    if (bucket) {
+      bucket.push(entry);
+      return {
+        ok: true,
+        content: page ? `routed to ${page}` : `routed to new ${type} "${name}"`,
+      };
+    }
+    const todo = this.#mergeTodo(entry);
+    return {
+      ok: true,
+      content: page
+        ? `routed to ${page}`
+        : `routed to new ${type} "${todo.name}"`,
+    };
+  }
+
+  /** Folds one validated routing entry into #todos in deterministic task order. */
+  #mergeTodo(entry: RoutedTodoEntry): EntityTodo {
+    const { type, page, name, slug, refs, note } = entry;
     const key = page ?? `${identityScope(type)}:${identityKey(name)}`;
     let todo = this.#todos.get(key);
     if (!todo && !page) {
@@ -1457,14 +1639,8 @@ ${renderExcerpts(
       this.#todos.set(key, todo);
     }
     for (const ref of refs) todo.refs.add(ref);
-    if (typeof args.note === "string" && args.note.trim())
-      todo.notes.push(args.note.trim());
-    return {
-      ok: true,
-      content: page
-        ? `routed to ${page}`
-        : `routed to new ${type} "${todo.name}"`,
-    };
+    if (note) todo.notes.push(note);
+    return todo;
   }
 
   /** An existing page whose name, alias or part is this name. */
@@ -1495,6 +1671,7 @@ ${renderExcerpts(
   #meetingEnvironment(
     task: PageTask,
     previous: string | undefined,
+    bucket?: RoutedTodoEntry[],
   ): AgentEnvironment {
     const parts = new Map(
       task.sources.map((source) => [
@@ -1507,7 +1684,7 @@ ${renderExcerpts(
       runTool: async (name, args) => {
         if (name === "read_source") return readSourcePart(parts, args);
         if (name === "read_page") return this.#readPage(String(args.path));
-        if (name === "add_todo") return this.#addTodo(args, refs);
+        if (name === "add_todo") return this.#addTodo(args, refs, bucket);
         return { ok: false, content: `Unknown tool ${name}` };
       },
       propose: async (_object, proposed, payload) => {
@@ -1601,14 +1778,18 @@ const READ_PAGE: AgentTool = {
   argumentsSchema: strictObject({ path: { type: "string" } }),
 };
 
-function routeTask(): AgentTask {
-  return {
-    name: "wiki.route",
-    instructions: `${readPrompt("routing.md")}
+function sharedRoutingInstructions(): string {
+  return `${readPrompt("routing.md")}
 
 # Entity identity rules
 
-${personalWikiIdentityRules()}`,
+${personalWikiIdentityRules()}`;
+}
+
+function routeTask(): AgentTask {
+  return {
+    name: "wiki.route",
+    instructions: sharedRoutingInstructions(),
     objects: [],
     tools: [ADD_TODO],
     maxSteps: LIMITS.route.steps,
@@ -1658,16 +1839,15 @@ Several routing tasks read different parts of the evidence at the same time and 
 function meetingTask(definition: PersonalWikiNodeType): AgentTask {
   return {
     name: "wiki.meeting",
-    instructions: `Write the Session page of one meeting from its full transcript, and route every durable entity the meeting supports with \`add_todo\`, citing the transcript.
+    instructions: `${sharedRoutingInstructions()}
+
+## Meeting Session page
+
+Write the Session page of one meeting from its full transcript, and route every durable entity the meeting supports with \`add_todo\`, citing the transcript.
 
 - Propose the Session page once, at the path and with the fields the task gives.
-- Then route the meeting's entities as below; their pages are written later from the transcript.
-
-${readPrompt("routing.md")}
-
-# Entity identity rules
-
-${personalWikiIdentityRules()}`,
+- Route the meeting's entities using the routing rules above; their pages are written later from the transcript.
+- Finish only after proposing the Session page and routing every durable entity the meeting supports.`,
     objects: [pageObject(definition)],
     tools: [ADD_TODO],
     maxSteps: LIMITS.meeting.steps,
@@ -1691,8 +1871,9 @@ const SKIP_PAGE: AgentTool = {
 
 /** Writes several entity pages from the evidence routed to them. */
 function batchTask(pages: readonly PagePlan[]): AgentTask {
+  const ordered = [...pages].sort(comparePagePlans);
   const objects = new Map<string, ReturnType<typeof pageObject>>();
-  for (const page of pages) {
+  for (const page of ordered) {
     const type = pageObjectType(page);
     if (objects.has(type)) continue;
     const sibling = page.existing ? `${type}.new` : type.slice(0, -4);
@@ -1990,11 +2171,7 @@ function packEvidence(
   tokens: number,
 ): EvidenceSource[][] {
   const pieces = [...sources]
-    .sort(
-      (left, right) =>
-        (left.date ?? "").localeCompare(right.date ?? "") ||
-        left.title.localeCompare(right.title),
-    )
+    .sort(compareSources)
     .flatMap((source) => splitSource(source, tokens));
   const packs: EvidenceSource[][] = [];
   let size = 0;

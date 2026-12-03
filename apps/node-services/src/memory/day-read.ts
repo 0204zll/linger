@@ -21,7 +21,7 @@ import {
   DAILY_ATTEMPT_TIMEOUT_MS,
   applyCheckedDaily,
   checkDailyReport,
-  dailyPromptParts,
+  dailyPrompt,
   dailySourceCatalog,
   writeDailyReport,
   type DailyCollection,
@@ -86,7 +86,7 @@ export async function runDayRead(
       source: file.path,
     }),
   );
-  const daily = await dailyPromptParts(options, collection);
+  const daily = await dailyPrompt(options, collection);
   const task = dayReadTask(
     await fs.readFile(path.join(promptRoot, "user-memory/update.md"), "utf8"),
     daily.instructions,

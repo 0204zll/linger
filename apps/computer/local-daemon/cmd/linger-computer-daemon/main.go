@@ -558,6 +558,7 @@ func run(args []string) (resultErr error) {
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),
 			ClaudeConfigRoot:    filepath.Join(computer.StateDirectory, "model-invoke", "claude", ".claude"),
+			PiMCPExtension:      piExtension,
 			CodexSessions:       codexModelSessions,
 			AntigravitySessions: antigravityModelSessions,
 			RuntimeHomeRoot:     filepath.Join(computer.StateDirectory, "runtime-homes"),

@@ -362,7 +362,7 @@ describe("AnotherMe memory subject boundary", () => {
           throw new Error(`Unexpected weekly subject: ${memorySubjectKey}`);
         }
         const prompt = await fs.readFile(artifacts.promptPath, "utf8");
-        expect(prompt).toContain("week starting 2026-08-31");
+        expect(prompt).toContain('"weekStart": "2026-08-31"');
         expect(prompt).not.toContain("{{weekStart}}");
         for (const candidate of subjects) {
           expect(

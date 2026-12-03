@@ -3,10 +3,16 @@ package native
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
 func TestNormalizeReasoningEffort(t *testing.T) {
@@ -261,7 +267,7 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 				piFakeEnv:    "invoke-clamp",
 				piFakeLogEnv: commandsFile,
 			},
-		}, t.TempDir(), "", "", "hello", "medium")
+		}, t.TempDir(), t.TempDir(), "", "", "hello", "medium")
 		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
 			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
 		}
@@ -282,7 +288,7 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 				piFakeEnv:    "invoke-clamp",
 				piFakeLogEnv: commandsFile,
 			},
-		}, t.TempDir(), "", "", "hello", "low")
+		}, t.TempDir(), t.TempDir(), "", "", "hello", "low")
 		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
 			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
 		}
@@ -305,7 +311,7 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 				piFakeLogEnv:  commandsFile,
 				piFakeArgvEnv: argvFile,
 			},
-		}, t.TempDir(), "", "", "hello", "none")
+		}, t.TempDir(), t.TempDir(), "", "", "hello", "none")
 		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
 			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
 		}
@@ -331,7 +337,7 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 				piFakeLogEnv:          commandsFile,
 				"PI_FAKE_DISABLE_OFF": "1",
 			},
-		}, t.TempDir(), "", "", "hello", "none")
+		}, t.TempDir(), t.TempDir(), "", "", "hello", "none")
 		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
 			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
 		}
@@ -343,4 +349,136 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 			t.Fatalf("commands = %q; want set_thinking_level:low before prompt", commands)
 		}
 	})
+}
+
+func TestInvokePiModelExitConfirmationAndTempLease(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("deferred stop clears unconfirmed flag and releases temp lease", func(t *testing.T) {
+		var checks atomic.Int32
+		check := func(*exec.Cmd, time.Duration) bool {
+			// piTurn.finish invokes stopTree (two piTreeGone calls); let that
+			// first stop report unconfirmed, then confirm on InvokePiModel's
+			// deferred retry.
+			return checks.Add(1) > 2
+		}
+		previous := piTreeCheck.Swap(&check)
+		t.Cleanup(func() { piTreeCheck.Store(previous) })
+
+		var released atomic.Int32
+		scratchDir := t.TempDir()
+		outcome, _, err := InvokePiModel(t.Context(), Profile{
+			Program: program,
+			Env:     map[string]string{piFakeEnv: "invoke-clamp"},
+			RetainProcessTemp: func() (func() error, error) {
+				return func() error {
+					released.Add(1)
+					return nil
+				}, nil
+			},
+		}, t.TempDir(), scratchDir, "", "", "hello", "low")
+		if err != nil {
+			t.Fatalf("InvokePiModel err = %v", err)
+		}
+		if outcome.Status != statusCompleted || !outcome.ExitConfirmed || outcome.ExitUnconfirmed {
+			t.Fatalf("outcome = %+v, want confirmed exit with ExitUnconfirmed=false", outcome)
+		}
+		if released.Load() != 1 {
+			t.Fatalf("released = %d, want 1", released.Load())
+		}
+		if _, _, held := residentEntryOf(piResidents, scratchDir); held {
+			t.Fatalf("piResidents still holds %q after confirmed deferred stop", scratchDir)
+		}
+	})
+
+	t.Run("unconfirmed exit retains OperationTemp across GC and prune until stopped", func(t *testing.T) {
+		var allowConfirm atomic.Bool
+		check := func(*exec.Cmd, time.Duration) bool {
+			return allowConfirm.Load()
+		}
+		previous := piTreeCheck.Swap(&check)
+		t.Cleanup(func() {
+			allowConfirm.Store(true)
+			_, _ = StopAllParkedResidents()
+			piTreeCheck.Store(previous)
+		})
+
+		tempBase := t.TempDir()
+		outcome, opPath := func() (Outcome, string) {
+			opTemp, err := localworkspace.PrepareOperationTemp(tempBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = opTemp.Close() }()
+			scratchDir := filepath.Join(opTemp.Path, "tmp")
+			if err := os.Mkdir(scratchDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, _, err := InvokePiModel(t.Context(), Profile{
+				Program:           program,
+				Env:               map[string]string{piFakeEnv: "invoke-clamp"},
+				RetainProcessTemp: opTemp.Retain,
+			}, t.TempDir(), scratchDir, "", "", "hello", "low")
+			if err != nil {
+				t.Fatalf("InvokePiModel err = %v", err)
+			}
+			return out, opTemp.Path
+		}()
+
+		if !outcome.ExitUnconfirmed || outcome.ExitConfirmed {
+			t.Fatalf("outcome = %+v, want ExitUnconfirmed=true", outcome)
+		}
+		runtime.GC()
+		if removed, _ := localworkspace.PruneTaskTempDirs(tempBase, nil); removed != 0 {
+			t.Fatalf("PruneTaskTempDirs removed %d retained dirs", removed)
+		}
+		if _, err := os.Stat(opPath); err != nil {
+			t.Fatalf("retained OperationTemp %s was removed prematurely: %v", opPath, err)
+		}
+
+		allowConfirm.Store(true)
+		if _, err := StopAllParkedResidents(); err != nil {
+			t.Fatalf("StopAllParkedResidents: %v", err)
+		}
+		if _, err := os.Stat(opPath); !os.IsNotExist(err) {
+			t.Fatalf("OperationTemp %s still exists after confirmed stop: %v", opPath, err)
+		}
+	})
+}
+
+func TestInvokePiModelWithExtensionInjectsManagedNodePath(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolsRoot := t.TempDir()
+	mcpExt := filepath.Join(toolsRoot, "tools", "pi-mcp.mjs")
+	wantNodeModules := filepath.Join(toolsRoot, "node_modules")
+	scratch := t.TempDir()
+	extFile, err := WritePiStructuredOutputExtension(scratch, json.RawMessage(`{"type":"object"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	argvFile := filepath.Join(t.TempDir(), "argv.txt")
+	outcome, _, err := InvokePiModelWithExtension(t.Context(), Profile{
+		Program:             program,
+		ManagedMCPExtension: mcpExt,
+		Env: map[string]string{
+			piFakeEnv:     "invoke-clamp",
+			piFakeArgvEnv: argvFile,
+		},
+	}, t.TempDir(), scratch, "", extFile, "", "hello", "low")
+	if err != nil || outcome.Status != statusCompleted {
+		t.Fatalf("InvokePiModelWithExtension = %+v, err=%v", outcome, err)
+	}
+	nodePathRaw, err := os.ReadFile(argvFile + ".node_path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(nodePathRaw), wantNodeModules) {
+		t.Fatalf("NODE_PATH = %q, want entry containing %q", string(nodePathRaw), wantNodeModules)
+	}
 }

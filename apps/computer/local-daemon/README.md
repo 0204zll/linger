@@ -162,11 +162,15 @@ on demand through `ensureLocalModel` (matching `run.start`), and checks before s
 the encoded `executed` (kind `model_invoke`) fits the 4 MiB frame limit (otherwise
 it reports `failed`). `internal/provider/model_invoke.go` clamps Codex and Claude
 against their installed model catalogs after effective model resolution, while
-`internal/provider/pi_model_invoke.go` and `internal/provider/antigravity_model_invoke.go`
-clamp live against Pi's `get_state` and Antigravity's ACP session catalog; they
-run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
-in a temporary directory, passing the requested `model` explicitly when
-supplied: the prompt goes through stdin or ACP, tools and user customization
+`internal/provider/pi_model_invoke.go` clamps live against Pi's `get_state` and
+`internal/provider/antigravity_model_invoke.go` clamps against the Antigravity
+catalog and headless `--effort` set; they
+run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled headless `agy` turn
+with a fixed private empty working directory (`model-invoke/work` under the state directory, or `<temp>/model-invoke-work`) for
+non-workspace calls (to keep runtime `cwd` prefixes stable across calls) and a
+per-call temporary directory for workspace calls and per-call scratch state,
+passing the requested `model` explicitly when
+supplied: the prompt goes through stdin or RPC, tools and user customization
 are off, and it refuses workspace files at the root named `AGENTS.md`,
 `AGENTS.override.md` or `CLAUDE.md` and anything under `.codex` or `.claude`
 at any depth. `internal/workspace/codex_invoke_home.go` prepares a
@@ -718,10 +722,14 @@ A hook that cannot run lets the command through.
 
 ## Antigravity
 
-The Antigravity CLI (`agy`) runs through its Agent Client Protocol (ACP)
-server, `agy acp`: JSON-RPC 2.0 over stdio, one object per line. Its print
-mode (`agy -p`) is not used, because it signs in only with Google and waits
-for a browser sign-in when signed out.
+Interactive Agent Runs use the Antigravity CLI (`agy`) through its Agent Client
+Protocol (ACP) server, `agy acp`: JSON-RPC 2.0 over stdio, one object per line.
+Background `model_invoke` calls run isolated headless `agy` processes
+(`--input-format text|stream-json --output-format stream-json`, with native
+`--json-schema` for structured outputs, stderr OAuth prompt circuit-breaking so
+signed-out runs fail immediately instead of waiting for a browser login, and an
+automatic retry with `--settings '{"modelProvider":"gemini"}'` when Google
+sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
 
 - Discovery runs `agy --version`, then an ACP `initialize`, then an empty
   `session/new` in an isolated temporary directory seeded with the user's
@@ -869,14 +877,16 @@ for a browser sign-in when signed out.
   `turn_id`, Antigravity native history serves Debug History, Agent Memory, and
   `.previous-context/<idx>.md` export (TeamHub per-Message/Run activity linking
   requires persisted turn or tool call IDs).
-- Background stateless model calls (`execute` `model_invoke`, Computer 0.67.0
-  or later) run a single tool-disabled `agy acp` turn
-  (`--include-default-customizations=false` plus a sealed `PreToolUse`
-  `--deny-tools` hook and denied permission requests) inside an isolated
-  temporary `--gemini-dir` seeded with user OAuth token and settings, leaving
-  `~/.gemini/antigravity-cli` untouched; workspace mode
-  answers `unsupported`. Local Skill scans and local models do not support
-  Antigravity.
+- Background model calls (`execute` `model_invoke`, Computer 0.67.0 or later)
+  run isolated headless `agy` (`--input-format text|stream-json --output-format stream-json`,
+  `--disable-slash-commands`, `--json-schema` for structured outputs, and a sealed
+  `PreToolUse` hook denying all tools or allowing only `finish` when `--json-schema`
+  is active) inside an isolated `--gemini_dir` seeded with user OAuth token and
+  settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
+  `~/.gemini/antigravity-cli` untouched. Calls naming a `session_key` reuse
+  resident processes in `AntigravityModelSessions` (`model-invoke/antigravity-sessions`
+  under the state directory); workspace mode answers `unsupported`. Local Skill
+  scans and local models do not support Antigravity.
 - The Gateway hello leaves out the Antigravity diagnostic while `agy` is not
   installed, so such a Computer still connects to an Agent Service released
   before Antigravity support. When `agy` is installed later, the next

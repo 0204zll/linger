@@ -211,10 +211,9 @@ export async function runAgentTask(request: {
   readonly step: string;
   readonly task: AgentTask;
   /** The task's own evidence and context. Every step sends the task input and
-   * history so stateless runtimes and retries stay self-contained, while all
-   * steps of one task run share a single Runtime session key so resident Codex
-   * and Antigravity sessions reuse their prompt and schema prefix cache within
-   * the bounded task. */
+   * history under its own stateless per-step session key so `[instructions +
+   * input]` stays prefix-aligned without accumulating duplicate full inputs
+   * across turns. */
   readonly input: string;
   /** Tokens one step's call may hold; past 85% of it, older steps are
    * shortened. Omitted, half the default context window. */
@@ -382,9 +381,8 @@ async function callStep(
     ...(request.task.maxOutputChars === undefined
       ? {}
       : { maxOutputChars: request.task.maxOutputChars }),
-    // Share one resident session across the bounded steps of this task run;
-    // retries on invalid output automatically get a fresh retry session key.
-    sessionKey: session,
+    // One turn per session: the reply cap applies and nothing accumulates.
+    sessionKey: `${session}/${index + 1}`,
   });
   return output;
 }

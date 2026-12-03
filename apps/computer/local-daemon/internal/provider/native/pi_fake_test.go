@@ -646,6 +646,7 @@ func piFakeCatalog() int {
 func piFakeInvokeClamp(args []string) int {
 	if path := os.Getenv(piFakeArgvEnv); path != "" {
 		_ = os.WriteFile(path, []byte(strings.Join(args, "\n")), 0o600)
+		_ = os.WriteFile(path+".node_path", []byte(os.Getenv(piNodePathKey)), 0o600)
 	}
 	thinking := "medium"
 	for i := 0; i+1 < len(args); i++ {

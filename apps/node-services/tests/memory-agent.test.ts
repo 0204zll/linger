@@ -338,44 +338,37 @@ describe("runAgentTask", () => {
     expect(validate!({ actions: [] })).toBeUndefined();
   });
 
-  it("shares one session key across steps of a task run and separates different runs", async () => {
+  it("sends each step once with its cap in a session of its own", async () => {
     const replies = [
       { actions: [{ tool: "read", arguments: { source: "s1" } }] },
       { actions: [{ tool: "finish", summary: "ok" }] },
-      { actions: [{ tool: "finish", summary: "second run" }] },
     ];
     const call = vi.fn(async (_request: ModelChainCallRequest) => ({
       output: replies.shift()!,
       model: "test",
     }));
-    const run1 = await runAgentTask({
+    const result = await runAgentTask({
       model: stubChain({ call }),
       step: "test",
       task: { ...task, maxOutputChars: 24_000 },
       input: "",
       environment: environment(),
     });
-    const run2 = await runAgentTask({
-      model: stubChain({ call }),
-      step: "test",
-      task: { ...task, maxOutputChars: 24_000 },
-      input: "",
-      environment: environment(),
-    });
-    expect(run1.finished).toBe(true);
-    expect(run2.finished).toBe(true);
-    expect(call).toHaveBeenCalledTimes(3);
-    const first = call.mock.calls[0]![0];
-    const second = call.mock.calls[1]![0];
-    const third = call.mock.calls[2]![0];
-    expect(first).toMatchObject({
+    expect(result.finished).toBe(true);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[0]![0]).toMatchObject({
       step: "test/1",
       maxOutputChars: 24_000,
+      sessionKey: expect.stringMatching(/\/1$/u),
     });
-    expect(first.sessionKey).toBeTruthy();
-    expect(second.sessionKey).toBe(first.sessionKey);
-    expect(third.sessionKey).toBeTruthy();
-    expect(third.sessionKey).not.toBe(first.sessionKey);
+    expect(call.mock.calls[1]![0]).toMatchObject({
+      step: "test/2",
+      maxOutputChars: 24_000,
+      sessionKey: expect.stringMatching(/\/2$/u),
+    });
+    expect(call.mock.calls[0]![0].sessionKey?.slice(0, -2)).toBe(
+      call.mock.calls[1]![0].sessionKey?.slice(0, -2),
+    );
   });
 
   it("passes a step's failure past its kind's attempts to the caller", async () => {

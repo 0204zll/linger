@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
+
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
 // Antigravity speaks the Agent Client Protocol (ACP): JSON-RPC 2.0, one
@@ -266,7 +269,7 @@ func acpNeedsAuth(err error) bool {
 
 func antigravityHasAPIKey(env map[string]string) bool {
 	for _, key := range antigravityAPIKeyEnv {
-		if env[key] != "" {
+		if strings.TrimSpace(localworkspace.EnvLookup(env, key)) != "" {
 			return true
 		}
 	}

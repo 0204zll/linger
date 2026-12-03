@@ -23,7 +23,7 @@ export interface WeeklyReportOutput {
   pattern: string[];
 }
 
-export function weeklyReportSchema(sourceRefs: readonly string[]) {
+export function weeklyReportSchema(sourceRefs?: readonly string[]) {
   const properties = {
     description: reportTextSchema,
     source_refs: reportSourceRefsSchema(sourceRefs),

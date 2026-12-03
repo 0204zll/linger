@@ -316,6 +316,7 @@ export async function writeWeeklyReport(
       async (candidatePath) => {
         await prepareOutput(candidatePath);
       },
+      { prompt: artifacts.split },
     );
   }
   await applyMemoryUpdate(

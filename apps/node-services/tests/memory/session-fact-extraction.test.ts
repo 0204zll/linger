@@ -186,7 +186,12 @@ describe("Session fact extraction", () => {
       specs.push(spec);
       return body({
         signal: new AbortController().signal,
-        call: async (args) => ({ output: await handler(args), model: "test" }),
+        call: async (args) => {
+          const output = await handler(args);
+          const problem = await args.validate?.(output);
+          if (problem) throw new ModelCallError("invalid_output", problem);
+          return { output, model: "test" };
+        },
         text: unused,
         workspace: unused,
       });
@@ -252,7 +257,6 @@ describe("Session fact extraction", () => {
             window_sha256: batch[0]!.window.sha256,
             facts: [fact("Ann volunteers")],
           },
-          { window_sha256: "unknown", facts: [fact("Invented")] },
         ],
       };
     };
@@ -371,6 +375,38 @@ describe("Session fact extraction", () => {
     // chain runs them one after the other.
     expect(steps).toEqual(["first", "split-0", "split-1"]);
     expect(mostRunning).toBe(1);
+  });
+
+  it("rejects hallucinated or oversized window_sha256 batches via validate and splits", async () => {
+    const batch = batchOf("part 1", "part 2");
+    const steps: string[] = [];
+    const request = async ({ input: user, step }: RequestArgs) => {
+      steps.push(step);
+      if (user.includes("part 1") && user.includes("part 2")) {
+        return {
+          windows: [
+            { window_sha256: "truncated-sha", facts: [fact("Invented")] },
+          ],
+        };
+      }
+      const item = batch.find(({ window }) => user.includes(window.sha256))!;
+      return {
+        windows: [
+          {
+            window_sha256: item.window.sha256,
+            facts: [fact(user.includes("part 1") ? "First" : "Second")],
+          },
+        ],
+      };
+    };
+    const facts = await extractWindowBatch(batch, owner, chainOf(request));
+    expect(steps).toEqual(["first", "split-0", "split-1"]);
+    expect(
+      [...facts.values()]
+        .flat()
+        .map(({ what }) => what)
+        .sort(),
+    ).toEqual(["First", "Second"]);
   });
 
   it("lets an offline Computer fail the batch so every window waits", async () => {

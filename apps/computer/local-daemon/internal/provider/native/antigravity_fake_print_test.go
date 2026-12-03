@@ -22,6 +22,7 @@ func agyFakePrint(mode string, args []string) int {
 		model       string
 		effort      string
 		schemaArg   string
+		settingsArg string
 		disableCmds bool
 	)
 	for i := 0; i < len(args); {
@@ -29,7 +30,7 @@ func agyFakePrint(mode string, args []string) int {
 		case "--disable-slash-commands":
 			disableCmds = true
 			i++
-		case "--gemini_dir", "--log-file", "--add-dir", "--input-format", "--output-format", "--model", "--effort", "--json-schema":
+		case "--gemini_dir", "--log-file", "--add-dir", "--input-format", "--output-format", "--model", "--effort", "--json-schema", "--settings":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "missing flag value:", args[i])
 				return 2
@@ -64,6 +65,8 @@ func agyFakePrint(mode string, args []string) int {
 				effort = val
 			case "--json-schema":
 				schemaArg = val
+			case "--settings":
+				settingsArg = val
 			}
 			i += 2
 		default:
@@ -108,23 +111,33 @@ func agyFakePrint(mode string, args []string) int {
 		_ = os.MkdirAll(filepath.Dir(logFile), 0o700)
 		_ = os.WriteFile(logFile, []byte("started\n"), 0o600)
 	}
+	var settingsOverride map[string]any
+	if settingsArg != "" {
+		if err := json.Unmarshal([]byte(settingsArg), &settingsOverride); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid --settings JSON:", err)
+			return 2
+		}
+	}
+	modelProvider, _ := settingsOverride["modelProvider"].(string)
+
 	cwd, _ := os.Getwd()
 	if metaPath := os.Getenv(agyFakeMetaEnv); metaPath != "" {
 		token, _ := os.ReadFile(filepath.Join(f.appDataDir(), "antigravity-oauth-token"))
 		settings, _ := os.ReadFile(filepath.Join(f.appDataDir(), "settings.json"))
 		meta, _ := json.Marshal(map[string]any{
-			"pid":         os.Getpid(),
-			"args":        args,
-			"cwd":         cwd,
-			"geminiDir":   geminiDir,
-			"logFile":     logFile,
-			"addDir":      addDir,
-			"inputFormat": inputFmt,
-			"model":       model,
-			"effort":      effort,
-			"schema":      schemaText,
-			"token":       string(token),
-			"settings":    string(settings),
+			"pid":           os.Getpid(),
+			"args":          args,
+			"cwd":           cwd,
+			"geminiDir":     geminiDir,
+			"logFile":       logFile,
+			"addDir":        addDir,
+			"inputFormat":   inputFmt,
+			"model":         model,
+			"effort":        effort,
+			"schema":        schemaText,
+			"token":         string(token),
+			"settings":      string(settings),
+			"modelProvider": modelProvider,
 		})
 		_ = os.WriteFile(metaPath, meta, 0o600)
 	}
@@ -142,7 +155,17 @@ func agyFakePrint(mode string, args []string) int {
 		_, _ = os.Stdout.Write(append(encoded, '\n'))
 	}
 
-	if mode == "signed-out" || mode == "prompt-auth-error" {
+	if mode == "prompt-auth-error" {
+		fmt.Fprintln(os.Stderr, "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?client_id=secret-token")
+		time.Sleep(30 * time.Second)
+		return 1
+	}
+	if modelProvider == "gemini" {
+		if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) == "" {
+			fmt.Fprintln(os.Stderr, `modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY environment variable is not set.`)
+			return 1
+		}
+	} else if mode == "signed-out" {
 		fmt.Fprintln(os.Stderr, "Authentication required. Please visit the URL to log in:\n  https://accounts.google.com/o/oauth2/auth?client_id=secret-token")
 		// Block like real `agy` consumer OAuth until the host cancels us.
 		time.Sleep(30 * time.Second)
@@ -182,12 +205,13 @@ func agyFakePrint(mode string, args []string) int {
 		turn++
 		if recordFile != nil {
 			rec, _ := json.Marshal(map[string]any{
-				"pid":     os.Getpid(),
-				"turn":    turn,
-				"content": content,
-				"model":   model,
-				"effort":  effort,
-				"schema":  schemaText,
+				"pid":           os.Getpid(),
+				"turn":          turn,
+				"content":       content,
+				"model":         model,
+				"effort":        effort,
+				"schema":        schemaText,
+				"modelProvider": modelProvider,
 			})
 			_, _ = recordFile.Write(append(rec, '\n'))
 		}
@@ -246,6 +270,18 @@ func agyFakePrint(mode string, args []string) int {
 				},
 			})
 			return 1
+		case "signed-out-result":
+			if modelProvider != "gemini" {
+				emit(map[string]any{
+					"event": "result",
+					"result": map[string]any{
+						"conversation_id": "conv-fake-1",
+						"status":          "ERROR",
+						"error":           "You are not logged into Antigravity.",
+					},
+				})
+				return 1
+			}
 		}
 
 		// Compute per-turn and cumulative usage (matching real agy stream-json).

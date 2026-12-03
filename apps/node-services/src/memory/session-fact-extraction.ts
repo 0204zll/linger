@@ -249,6 +249,7 @@ async function requestBatchFacts(
     ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
   ];
   const shas = distinct.map((item) => item.window.sha256);
+  const allowedShas = new Set(shas);
   const { output } = await chain.call({
     step,
     instructions: await loadSystemPrompt(),
@@ -257,6 +258,18 @@ async function requestBatchFacts(
     outputSchema: BATCH_RESPONSE_SCHEMA,
     // Hindsight's evaluated retain runs at low reasoning effort.
     effort: "low",
+    validate: (candidate) => {
+      const windows = candidate.windows;
+      if (!Array.isArray(windows)) return "`windows` must be an array";
+      if (windows.length > distinct.length)
+        return `\`windows\` returned ${windows.length} entries for ${distinct.length} chunks`;
+      for (const entry of windows) {
+        const sha = isRecord(entry) ? entry.window_sha256 : undefined;
+        if (typeof sha !== "string" || !allowedShas.has(sha))
+          return `unknown window_sha256: ${String(sha)}`;
+      }
+      return undefined;
+    },
   });
   const facts = new Map<string, ExtractedFact[]>();
   for (const entry of Array.isArray(output.windows) ? output.windows : []) {

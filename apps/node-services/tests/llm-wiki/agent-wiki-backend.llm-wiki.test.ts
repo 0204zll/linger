@@ -498,13 +498,11 @@ describe("AgentWikiBackend", () => {
       "batch:1:write:0/1",
       "batch:1:write:0/2",
     ]);
-    // Steps of the same task share one session key for prefix-cache reuse
-    // while carrying the task input again for stateless runtimes and retries;
-    // separate tasks get distinct session keys.
+    // Every step is one stateless call in a session of its own that
+    // carries the task input again.
     const sessions = requests.map((entry) => entry.sessionKey);
     expect(sessions.every(Boolean)).toBe(true);
-    expect(sessions[0]).not.toBe(sessions[1]);
-    expect(sessions[1]).toBe(sessions[2]);
+    expect(new Set(sessions).size).toBe(sessions.length);
     expect(requests[2]!.input).toContain("# Evidence");
     // Both pages are in the one task; its finish waits for the topic.
     expect(requests[1]!.input).toContain("topics/pilot-program.md (new page");
@@ -688,8 +686,9 @@ describe("AgentWikiBackend long meetings", () => {
   });
 
   it("halves the parts when one is still too large for the model", async () => {
-    // Room for more than the minimum evidence, so a part can shrink.
-    const loopTokens = 52_000;
+    // Room for the full assembled meeting instructions (~23K), reserves (38K),
+    // and more than the minimum evidence so a part can shrink when halved.
+    const loopTokens = 68_000;
     const whole = (await generateLong(fakeModel(), loopTokens)).length;
     const model = fakeModel();
     const answer = model.modelCall;
@@ -966,6 +965,177 @@ ${filler}
     expect(page).toContain("teamhub://rooms/roomb/messages/m1");
   });
 
+  it("produces byte-identical batch prompts regardless of concurrent routing completion order", async () => {
+    async function runWithOrder(reverseCompletion: boolean) {
+      const root = await temporary();
+      const inputsDirectory = join(root, "inputs");
+      const request: LlmWikiGenerateRequest = {
+        changes: {
+          added: [
+            await namedChat(inputsDirectory, "rooma", "AWS and Acme pilot."),
+            await namedChat(
+              inputsDirectory,
+              "roomb",
+              "Amazon Web Services and acme follow-up.",
+            ),
+          ],
+          modified: [],
+          removed: [],
+        },
+        generator,
+        existingOutputDirectory: join(root, "existing"),
+        inputsDirectory,
+        mode: "initialize",
+        outputDirectory: join(root, "output"),
+      };
+      let releaseFirstRoute: (() => void) | undefined;
+      const waitForSecondRoute = new Promise<void>((resolve) => {
+        releaseFirstRoute = resolve;
+      });
+      const requests: Array<{
+        step: string;
+        instructions: string;
+        input: string;
+      }> = [];
+      const call = vi.fn(async (req: ModelChainCallRequest) => {
+        requests.push({
+          step: req.step,
+          instructions: req.instructions ?? "",
+          input: req.input,
+        });
+        const refs = [
+          ...new Set(
+            [...req.input.matchAll(/\[\[source:(raw:S[0-9a-f]+)\]\]/gu)].map(
+              (match) => match[1] ?? "",
+            ),
+          ),
+        ].filter(Boolean);
+        const firstRef = refs[0] ?? "";
+        if (req.instructions?.includes("Write the durable Wiki pages")) {
+          const pages = [
+            ...req.input.matchAll(
+              /^## \d+\. (.+)\n\nType: client\nPath: (\S+) /gmu,
+            ),
+          ];
+          return {
+            model: "test",
+            output: {
+              actions: [
+                ...pages.map(([, name, path]) => ({
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: path ?? "",
+                  payload: {
+                    ...clientPayload(firstRef),
+                    title: name ?? "",
+                    fields: {
+                      client_name: name ?? "",
+                      organization: name ?? "",
+                      aliases:
+                        path === "clients/aws.md"
+                          ? ["Amazon Web Services"]
+                          : [],
+                    },
+                    source_refs: refs,
+                    relations: [],
+                  },
+                })),
+                { tool: "finish", summary: "written" },
+              ],
+            },
+          };
+        }
+        const isRoomA = req.input.includes('id="rooma"');
+        if (reverseCompletion && isRoomA) await waitForSecondRoute;
+        const result = {
+          model: "test",
+          output: {
+            actions: isRoomA
+              ? [
+                  {
+                    tool: "add_todo",
+                    arguments: {
+                      type: "client",
+                      page: null,
+                      name: "AWS",
+                      slug: "aws",
+                      refs: [refs[0]!],
+                      note: "source A",
+                    },
+                  },
+                  {
+                    tool: "add_todo",
+                    arguments: {
+                      type: "client",
+                      page: null,
+                      name: "Acme",
+                      slug: "acme-corp",
+                      refs: [refs[0]!],
+                      note: "acme A",
+                    },
+                  },
+                  { tool: "finish", summary: "routed" },
+                ]
+              : [
+                  {
+                    tool: "add_todo",
+                    arguments: {
+                      type: "client",
+                      page: null,
+                      name: "Amazon Web Services",
+                      slug: "aws",
+                      refs: [refs[0]!],
+                      note: "source B",
+                    },
+                  },
+                  {
+                    tool: "add_todo",
+                    arguments: {
+                      type: "client",
+                      page: null,
+                      name: "acme",
+                      slug: "acme",
+                      refs: [refs[0]!],
+                      note: "acme B",
+                    },
+                  },
+                  { tool: "finish", summary: "routed" },
+                ],
+          },
+        };
+        if (reverseCompletion && !isRoomA) releaseFirstRoute?.();
+        return result;
+      });
+      const modelCall = {
+        ...stubModelCall({
+          chain: async (_spec, body) =>
+            body({
+              signal: new AbortController().signal,
+              call,
+              text: () => Promise.reject(new Error("unused")),
+              workspace: () => Promise.reject(new Error("unused")),
+            }),
+        }),
+        contextWindow: async () => 10_000,
+      };
+      await new AgentWikiBackend({ modelCall: () => modelCall }).generate(
+        request,
+      );
+      return requests.filter((entry) => entry.step.startsWith("batch:"));
+    }
+
+    const normal = await runWithOrder(false);
+    const reversed = await runWithOrder(true);
+    expect(normal.length).toBeGreaterThan(0);
+    expect(reversed).toEqual(normal);
+    const combinedInput = reversed.map((entry) => entry.input).join("\n");
+    expect(combinedInput).toContain("Path: clients/acme-corp.md");
+    expect(combinedInput).toContain("Path: clients/aws.md");
+    expect(combinedInput).toContain(
+      'Also named "Amazon Web Services" in the evidence; keep that name as an alias.',
+    );
+  });
+
   it("merges two names for one new entity before any page is written", async () => {
     const { files, request, requests } = await generateNamed(
       {
@@ -1025,10 +1195,146 @@ ${filler}
       roomb: { name: "アマゾン ウェブ サービス", slug: "amazon-web-services" },
     });
     // Correction rewrote both pages and still left them duplicates.
-    expect(
-      requests.filter((entry) => entry.step.startsWith("fix:")),
-    ).toHaveLength(2);
+    const fixes = requests.filter((entry) => entry.step.startsWith("fix:"));
+    expect(fixes).toHaveLength(2);
+    for (const fix of fixes) {
+      const evidenceIndex = fix.input.indexOf("# Evidence");
+      const issuesIndex = fix.input.indexOf("# Issues to fix");
+      expect(evidenceIndex).toBeGreaterThan(-1);
+      expect(issuesIndex).toBeGreaterThan(evidenceIndex);
+      expect(fix.input.slice(0, evidenceIndex)).not.toContain("Issues to fix");
+    }
     expect(files).toEqual(["clients/amazon-web-services.md"]);
+  });
+
+  it("shares the routing prefix between wiki.route and wiki.meeting and orders batch objects canonically", async () => {
+    const { requests } = await generate(async (directory) => [
+      await chatInput(directory),
+      await meetingInput(directory),
+    ]);
+    const route = requests.find((entry) => entry.step.startsWith("route:"))!;
+    const meeting = requests.find((entry) =>
+      entry.step.startsWith("meeting:"),
+    )!;
+    expect(route.instructions).toBeDefined();
+    expect(meeting.instructions).toBeDefined();
+    const sharedPrefix = route.instructions!.slice(
+      0,
+      route.instructions!.indexOf("\n\n## Objects you may write"),
+    );
+    expect(Buffer.byteLength(sharedPrefix, "utf8")).toBeGreaterThan(25_000);
+    expect(meeting.instructions!.startsWith(sharedPrefix)).toBe(true);
+    expect(meeting.instructions).toContain("using the routing rules above");
+
+    // Route project + contact + existing/new client in reverse canonical order.
+    const reverse = fakeModel();
+    const originalCall = reverse.modelCall.chain.bind(reverse.modelCall);
+    const batchRequests: ModelChainCallRequest[] = [];
+    let routed = false;
+    reverse.modelCall = {
+      ...reverse.modelCall,
+      chain: (spec, body) =>
+        originalCall(spec, (chain) =>
+          body({
+            ...chain,
+            call: async (request) => {
+              if (request.step.startsWith("route:") && !routed) {
+                routed = true;
+                const ref = request.input.match(
+                  /\[\[source:(raw:S[0-9a-f]+)\]\]/u,
+                )![1]!;
+                return {
+                  model: "test",
+                  output: {
+                    actions: [
+                      {
+                        tool: "add_todo",
+                        arguments: {
+                          type: "topic",
+                          page: null,
+                          name: "Robotics",
+                          slug: "robotics",
+                          refs: [ref],
+                          note: "Topic note",
+                        },
+                      },
+                      {
+                        tool: "add_todo",
+                        arguments: {
+                          type: "client",
+                          page: null,
+                          name: "Beta Corp",
+                          slug: "beta-corp",
+                          refs: [ref],
+                          note: "New client",
+                        },
+                      },
+                      {
+                        tool: "add_todo",
+                        arguments: {
+                          type: "client",
+                          page: "clients/acme-robotics.md",
+                          name: "Acme Robotics",
+                          slug: null,
+                          refs: [ref],
+                          note: "Existing client",
+                        },
+                      },
+                      { tool: "finish", summary: "routed" },
+                    ],
+                  },
+                };
+              }
+              if (request.step.startsWith("batch:")) {
+                batchRequests.push(request);
+                const targets = [
+                  ...request.input.matchAll(
+                    /Path: ([^\s]+) \((?:existing|new) page; object `([^`]+)`\)/gu,
+                  ),
+                ];
+                return {
+                  model: "test",
+                  output: {
+                    actions: [
+                      ...targets.map((match) => ({
+                        tool: "skip_page",
+                        arguments: { path: match[1]!, reason: "test" },
+                      })),
+                      { tool: "finish", summary: "skipped" },
+                    ],
+                  },
+                };
+              }
+              return chain.call(request);
+            },
+          }),
+        ),
+    };
+    const priorRef = rawSourceReference("teamhub://rooms/room0/messages/m0");
+    const existingClient = renderWikiPage(
+      "clients/acme-robotics.md",
+      wikiPageFromStrictPayload(
+        PERSONAL_WIKI_NODE_TYPES.get("client")!,
+        clientPayload(priorRef),
+      ),
+      new Map([[priorRef, "teamhub://rooms/room0/messages/m0"]]),
+    );
+    await generate(async (directory) => [await chatInput(directory)], reverse, {
+      "index.md": "# Index\n",
+      "clients/acme-robotics.md": existingClient,
+    });
+    expect(batchRequests).toHaveLength(1);
+    const batchInst = batchRequests[0]!.instructions!;
+    const clientPos = batchInst.indexOf("### wiki.client\n");
+    const clientNewPos = batchInst.indexOf("### wiki.client.new\n");
+    const topicNewPos = batchInst.indexOf("### wiki.topic.new\n");
+    expect(clientPos).toBeGreaterThan(-1);
+    expect(clientNewPos).toBeGreaterThan(clientPos);
+    expect(topicNewPos).toBeGreaterThan(clientNewPos);
+    // Existing sibling always carries full rules, .new carries the short reference.
+    expect(batchInst.slice(clientNewPos, topicNewPos)).toContain(
+      "The `wiki.client` rules apply; this object is for its new pages.",
+    );
   });
 });
 

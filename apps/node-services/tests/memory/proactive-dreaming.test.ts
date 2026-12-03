@@ -104,11 +104,14 @@ describe("proactive dreaming", () => {
     expect(cleared).toEqual([before]);
     const call = (
       request.mock.calls[0] as unknown as [
-        { user: string; reasoningEffort: string },
+        { system: string; user: string; reasoningEffort: string },
       ]
     )[0];
     expect(call.reasoningEffort).toBe("low");
+    expect(call.system).toContain("## General rules");
+    expect(call.system).toContain("Only remind; never act for the user");
     const prompt = JSON.parse(call.user);
+    expect(prompt.general_rules).toBeUndefined();
     expect(prompt.today).toBe("2026-10-19");
     expect(prompt.clues).toEqual([]);
     expect(prompt.exchanges[0].at).toBe("09:10");

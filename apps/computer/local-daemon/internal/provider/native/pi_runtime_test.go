@@ -1529,7 +1529,7 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 				outcome, _, err := InvokePiModel(t.Context(), Profile{
 					Program: program,
 					Env:     env,
-				}, t.TempDir(), "", "", tc.prompt, "low")
+				}, t.TempDir(), t.TempDir(), "", "", tc.prompt, "low")
 				if err != nil || outcome.Status != statusFailed || outcome.FailureCode != tc.wantCode ||
 					outcome.Diagnostics.Code != tc.wantDiag || !outcome.ExitConfirmed {
 					t.Fatalf("InvokePiModel outcome = %+v, err=%v, want code=%q diag=%q", outcome, err, tc.wantCode, tc.wantDiag)

@@ -78,6 +78,30 @@ describe("Memory model calls", () => {
     );
   });
 
+  it("passes separated static instructions and dynamic input when provided", async () => {
+    const artifacts = await artifactsWith("split", "combined prompt");
+    const { modelCall, call } = answering({ updates: [] });
+    await expect(
+      runValidatedMemoryModelUpdate(owner, artifacts, accept, {
+        modelCall,
+        prompt: {
+          instructions: "static rules",
+          input: '{"date":"2026-09-02"}',
+        },
+      }),
+    ).resolves.toBe(artifacts.outputPath);
+    expect(call).toHaveBeenCalledWith({
+      kind: "memory",
+      key: "memory:memory_update",
+      owner,
+      instructions: "static rules",
+      input: '{"date":"2026-09-02"}',
+      schemaName: "memory_update",
+      outputSchema: {},
+      validate: expect.any(Function),
+    });
+  });
+
   it("passes a structured request's effort and instructions", async () => {
     const { modelCall, call } = answering({ ok: true });
     await requestMemoryStructuredOutput(

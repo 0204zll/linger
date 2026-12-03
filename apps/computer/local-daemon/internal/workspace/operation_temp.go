@@ -91,6 +91,25 @@ func (t *OperationTemp) release() error {
 	return t.err
 }
 
+// PreparePrivateTemp allocates a reference-counted private temporary directory.
+// When baseDir is non-empty, it delegates to PrepareOperationTemp so abandoned
+// directories are swept on restart; when empty, it allocates under the OS temp
+// directory and hardens permissions via privatefs.EnsureDir.
+func PreparePrivateTemp(baseDir, prefix string) (*OperationTemp, error) {
+	if baseDir != "" {
+		return PrepareOperationTemp(baseDir)
+	}
+	root, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return nil, err
+	}
+	if err := privatefs.EnsureDir(root); err != nil {
+		_ = RemoveTaskTempDir(root)
+		return nil, err
+	}
+	return &OperationTemp{Path: root, refs: 1}, nil
+}
+
 // PrivateTempRoot allocates a private temporary directory. When baseDir is
 // non-empty, it uses PrepareOperationTemp so the directory stays inside the
 // Daemon's private state directory and abandoned directories are swept on
@@ -98,28 +117,9 @@ func (t *OperationTemp) release() error {
 // created directory with privatefs. The returned cleanup function is idempotent
 // and removes sealed read-only subtrees cleanly.
 func PrivateTempRoot(baseDir, prefix string) (string, func() error, error) {
-	if baseDir != "" {
-		opTemp, err := PrepareOperationTemp(baseDir)
-		if err != nil {
-			return "", nil, err
-		}
-		return opTemp.Path, opTemp.Close, nil
-	}
-	root, err := os.MkdirTemp("", prefix)
+	opTemp, err := PreparePrivateTemp(baseDir, prefix)
 	if err != nil {
 		return "", nil, err
 	}
-	var (
-		once      sync.Once
-		removeErr error
-	)
-	remove := func() error {
-		once.Do(func() { removeErr = RemoveTaskTempDir(root) })
-		return removeErr
-	}
-	if err := privatefs.EnsureDir(root); err != nil {
-		_ = remove()
-		return "", nil, err
-	}
-	return root, remove, nil
+	return opTemp.Path, opTemp.Close, nil
 }

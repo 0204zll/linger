@@ -1,4 +1,4 @@
-import type { PromptArtifacts } from "./prompt.js";
+import type { PromptArtifacts, SplitMemoryPrompt } from "./prompt.js";
 import fs from "node:fs/promises";
 import type {
   ModelCall,
@@ -32,15 +32,21 @@ export async function runValidatedMemoryModelUpdate(
   validate: (outputPath: string) => Promise<void>,
   {
     timeoutMs,
+    prompt,
     ...dependencies
-  }: MemoryModelDependencies & Pick<ModelCallRequest, "timeoutMs"> = {},
+  }: MemoryModelDependencies &
+    Pick<ModelCallRequest, "timeoutMs"> & {
+      prompt?: SplitMemoryPrompt;
+    } = {},
 ): Promise<string> {
   const write = (output: Record<string, unknown>) =>
     fs.writeFile(artifacts.outputPath, `${JSON.stringify(output, null, 2)}\n`);
   const output = await requestMemoryModel(
     {
       owner,
-      input: await fs.readFile(artifacts.promptPath, "utf8"),
+      ...(prompt
+        ? { instructions: prompt.instructions, input: prompt.input }
+        : { input: await fs.readFile(artifacts.promptPath, "utf8") }),
       timeoutMs,
       schemaName: "memory_update",
       outputSchema: JSON.parse(await fs.readFile(artifacts.schemaPath, "utf8")),

@@ -11,7 +11,14 @@ import (
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
-func invokePiModel(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime, work, scratch string) ModelInvokeResult {
+func invokePiModel(
+	ctx context.Context,
+	request ModelInvokeRequest,
+	installed ModelInvokeRuntime,
+	piMCPExtension string,
+	work, scratch string,
+	retainTemp func() (func() error, error),
+) ModelInvokeResult {
 	if request.Mode == ModelInvokeWorkspace {
 		return ModelInvokeResult{
 			Outcome: ModelInvokeUnsupported,
@@ -55,8 +62,14 @@ func invokePiModel(ctx context.Context, request ModelInvokeRequest, installed Mo
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, model, err := native.InvokePiModelWithExtension(
-		invokeCtx, native.Profile{Program: installed.ExecutablePath, Env: environment},
-		work, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,
+		invokeCtx,
+		native.Profile{
+			Program:             installed.ExecutablePath,
+			Env:                 environment,
+			ManagedMCPExtension: piMCPExtension,
+			RetainProcessTemp:   retainTemp,
+		},
+		work, scratch, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,
 	)
 	var result ModelInvokeResult
 	switch {

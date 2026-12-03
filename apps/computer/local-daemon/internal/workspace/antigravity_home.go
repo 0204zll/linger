@@ -199,16 +199,6 @@ func SeedAntigravityAppDataDir(appDataDir string, environment map[string]string)
 	return nil
 }
 
-// AntigravityHasOAuthToken reports whether appDataDir contains a non-empty
-// regular Antigravity OAuth token file.
-func AntigravityHasOAuthToken(appDataDir string) bool {
-	if appDataDir == "" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(appDataDir, antigravityOAuthTokenFile))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
-}
-
 // AntigravityAuthFingerprint hashes the presence and content of the user's
 // Antigravity credential and settings seed files without exposing file
 // contents.

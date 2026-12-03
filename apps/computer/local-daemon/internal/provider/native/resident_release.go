@@ -21,7 +21,7 @@ type residentStore interface {
 // residentStores lists the provider tables in stop order: Codex, Claude,
 // Pi, Antigravity. A provider without a table yet contributes nil.
 func residentStores() []residentStore {
-	stores := []residentStore{codexResidents, claudeResidents, piResidentStore(), antigravityResidentStore()}
+	stores := []residentStore{codexResidents, claudeResidents, piResidentStore(), antigravityResidentStore(), antigravityPrintResidents}
 	out := stores[:0]
 	for _, store := range stores {
 		if store != nil {

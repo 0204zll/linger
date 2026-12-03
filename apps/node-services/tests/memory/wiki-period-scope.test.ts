@@ -84,7 +84,10 @@ describe("unified Wiki period scope", () => {
       const schema = JSON.parse(
         await fs.readFile(path.join(directory, "daily.schema.json"), "utf8"),
       );
-      expect(schema.properties.source_refs.items.enum).toEqual(["room_a"]);
+      expect(schema.properties.source_refs.items).toEqual({
+        type: "string",
+        minLength: 1,
+      });
       expect(schema).not.toHaveProperty("properties.files");
       const weekly = await writeWeeklyPrompt(
         { memoryRoot: root, weekStart: date },
@@ -114,6 +117,16 @@ describe("unified Wiki period scope", () => {
         },
       );
       const weeklyPrompt = await fs.readFile(weekly.promptPath, "utf8");
+      expect(weekly.split.instructions).toContain(
+        "Weekly user dynamics for the unified Wiki",
+      );
+      expect(weekly.split.instructions).toContain(
+        "## Executable Sync Boundary",
+      );
+      expect(weekly.split.instructions).not.toContain(date);
+      expect(weekly.split.instructions).not.toContain("actor_alice");
+      expect(weekly.split.input).not.toContain("generatedAt");
+      expect(weekly.split.input).not.toContain(root);
       expect(weeklyPrompt).toContain('"actorId": "actor_alice"');
       expect(weeklyPrompt).toContain('"displayName": "Alice"');
       expect(weeklyPrompt).toContain(

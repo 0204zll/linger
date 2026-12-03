@@ -279,12 +279,14 @@ export async function dreamProactiveGuideline(
   const today = localDate(new Date(exchanges.at(-1)!.at));
   const clock = (at: string) => localClock.format(new Date(at));
   const prompt = await loadDreamPrompt();
+  const system = `${prompt.system}\n\n## General rules\n\n${prompt.generalRules
+    .map((rule) => `- ${rule}`)
+    .join("\n")}`;
   const output = (await request({
     owner,
-    system: prompt.system,
+    system,
     user: JSON.stringify({
       today,
-      general_rules: prompt.generalRules,
       specific_rules: current.specific,
       clues: current.clues,
       exchanges: exchanges.map((exchange) => ({

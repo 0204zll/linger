@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,11 +244,11 @@ func structuredRequest() ModelInvokeRequest {
 }
 
 func TestModelInvokerRunsCodexInATemporaryDirectoryWithPromptOnStdin(t *testing.T) {
-	var workDir, codexHome string
+	var workDir, scratchDir, codexHome string
 	fixture := newCodexInvokeFixture(t, func(_ context.Context, command *exec.Cmd) error {
 		environment := environmentMap(command)
-		workDir, codexHome = command.Dir, environment["CODEX_HOME"]
-		if !strings.HasPrefix(command.Dir, filepath.Dir(command.Dir)) || filepath.Base(command.Dir) != "work" {
+		workDir, scratchDir, codexHome = command.Dir, environment["TMPDIR"], environment["CODEX_HOME"]
+		if filepath.Base(command.Dir) != "model-invoke-work" {
 			return fmt.Errorf("cwd = %s", command.Dir)
 		}
 		for key := range environment {
@@ -256,7 +257,7 @@ func TestModelInvokerRunsCodexInATemporaryDirectoryWithPromptOnStdin(t *testing.
 			}
 		}
 		for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
-			if environment[key] != filepath.Join(filepath.Dir(command.Dir), "tmp") {
+			if environment[key] != scratchDir || filepath.Base(scratchDir) != "tmp" {
 				return fmt.Errorf("%s = %s", key, environment[key])
 			}
 		}
@@ -292,11 +293,17 @@ func TestModelInvokerRunsCodexInATemporaryDirectoryWithPromptOnStdin(t *testing.
 		result.RuntimeVersion != "0.166.0" || result.Usage == nil || *result.Usage != (ModelInvokeUsage{InputTokens: 120, CachedInputTokens: 20, OutputTokens: 7}) {
 		t.Fatalf("result = %+v", result)
 	}
-	if !strings.HasPrefix(workDir, fixture.base) {
-		t.Fatalf("work dir %s is outside the temp base %s", workDir, fixture.base)
+	if workDir != filepath.Join(fixture.base, "model-invoke-work") {
+		t.Fatalf("work dir = %s; want %s", workDir, filepath.Join(fixture.base, "model-invoke-work"))
 	}
-	if _, err := os.Stat(filepath.Dir(workDir)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("temporary directory survived the call: %v", err)
+	if !strings.HasPrefix(scratchDir, fixture.base) {
+		t.Fatalf("scratch dir %s is outside the temp base %s", scratchDir, fixture.base)
+	}
+	if _, err := os.Stat(workDir); err != nil {
+		t.Fatalf("shared fixed work dir did not survive the call: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(scratchDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("per-call temporary directory survived the call: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(fixture.source, "auth.json")); err != nil {
 		t.Fatalf("the source auth.json was removed: %v", err)
@@ -1150,5 +1157,117 @@ func TestModelInvokerStableWorkDirReusedOnlyForNonWorkspaceCalls(t *testing.T) {
 	}
 	if len(observedDirs) != 3 || observedDirs[0] != stableWork || observedDirs[1] != stableWork || observedDirs[2] == stableWork {
 		t.Fatalf("observed dirs = %q, want [%q %q <isolated>]", observedDirs, stableWork, stableWork)
+	}
+}
+
+func TestModelInvokerReusesFixedEmptyWorkDirAcrossConcurrentNonWorkspaceCalls(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempBase := filepath.Join(t.TempDir(), "operation-tmp")
+	bothRunning := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var dirs, scratches []string
+	invoker := ModelInvoker{
+		TempBase: tempBase,
+		Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+			return ModelInvokeRuntime{
+				ExecutablePath: "/fixture/claude",
+				Version:        "2.1.309",
+				Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+			}, runtimeType == "claude", nil
+		},
+		Run: func(_ context.Context, command *exec.Cmd) error {
+			env := environmentMap(command)
+			mu.Lock()
+			dirs = append(dirs, command.Dir)
+			scratches = append(scratches, env["TMPDIR"])
+			mu.Unlock()
+			bothRunning <- struct{}{}
+			<-release
+			_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":false,"result":"OK"}`)
+			return nil
+		},
+	}
+
+	var wg sync.WaitGroup
+	results := make([]ModelInvokeResult, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = invoker.Invoke(context.Background(), ModelInvokeRequest{
+				RuntimeType: "claude",
+				Mode:        ModelInvokeText,
+				Input:       "hello",
+				Timeout:     time.Minute,
+			})
+		}(i)
+	}
+	<-bothRunning
+	<-bothRunning
+	close(release)
+	wg.Wait()
+
+	wantWork := filepath.Join(tempBase, "model-invoke-work")
+	for i, res := range results {
+		if res.Outcome != ModelInvokeCompleted {
+			t.Fatalf("call %d result = %+v", i, res)
+		}
+	}
+	if len(dirs) != 2 || dirs[0] != wantWork || dirs[1] != wantWork {
+		t.Fatalf("dirs = %v; want both %s", dirs, wantWork)
+	}
+	if len(scratches) != 2 || scratches[0] == scratches[1] {
+		t.Fatalf("scratches = %v; want distinct per-call scratch dirs", scratches)
+	}
+	for _, s := range scratches {
+		if _, err := os.Stat(filepath.Dir(s)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("per-call temp dir %s survived: %v", filepath.Dir(s), err)
+		}
+	}
+
+	// Non-empty shared work dir is rejected rather than cleared.
+	if err := os.WriteFile(filepath.Join(wantWork, "unexpected.txt"), []byte("dirty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirtyRes := invoker.Invoke(context.Background(), ModelInvokeRequest{
+		RuntimeType: "claude",
+		Mode:        ModelInvokeText,
+		Input:       "hello",
+		Timeout:     time.Minute,
+	})
+	if dirtyRes.Outcome != ModelInvokeFailed || !strings.Contains(dirtyRes.Reason, "not empty") {
+		t.Fatalf("dirty shared work dir result = %+v; want failed not empty", dirtyRes)
+	}
+	if _, err := os.Stat(filepath.Join(wantWork, "unexpected.txt")); err != nil {
+		t.Fatalf("unexpected file was deleted instead of rejecting: %v", err)
+	}
+}
+
+func TestModelInvokerPrepareTempRetainWithoutTempBase(t *testing.T) {
+	root, retain, cleanup, err := (ModelInvoker{}).prepareTemp()
+	if err != nil {
+		t.Fatalf("prepareTemp: %v", err)
+	}
+	release, err := retain()
+	if err != nil {
+		t.Fatalf("retain: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("retained root removed before release: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root survived after release: %v", err)
 	}
 }

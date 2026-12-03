@@ -135,7 +135,8 @@ it("adds the day's Pocket Note to the Daily input as its own source", async () =
     path.join(root, "updates/daily", date, "agent_alice/daily.schema.json"),
     "utf8",
   );
-  expect(schema).toContain('"pocket-note"');
+  // Output schema stays static across days; source_refs membership is checked locally.
+  expect(schema).not.toContain('"pocket-note"');
   const catalog = dailySourceCatalog([
     {
       path: `teamhub://pocket-notes/${date}`,
