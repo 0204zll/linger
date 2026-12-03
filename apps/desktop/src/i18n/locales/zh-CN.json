@@ -111,6 +111,7 @@
     "reasonGpuOwnership": "无法判断哪些应用正在使用 GPU，请关闭使用 GPU 的应用。",
     "reasonGatewayPortInUse": "本地模型网关端口被其他程序占用。",
     "reasonPortCheckFailed": "暂时无法确认本地模型所需的端口是否空闲。",
+    "reasonPortsInUse": "本地模型所需的部分本地端口已被其他程序占用。请关闭这些程序，然后选择“重新检查”。",
     "reasonHarnessUnavailable": "本地模型所需的 Pi Runtime 当前未就绪。请检查网络连接或权限。",
     "reasonFacts": "Linger 无法读取这台电脑的内存、磁盘或 GPU 信息。",
     "reasonCudaUpdate": "你的 NVIDIA 驱动支持 CUDA {has}，但本地模型需要 CUDA {needs} 或更高版本。请更新 NVIDIA 显卡驱动（无需安装 CUDA Toolkit），然后选择“重新检查”。",

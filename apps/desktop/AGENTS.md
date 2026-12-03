@@ -398,7 +398,11 @@ Gateway and runs Agents. The daemon exits with the app.
   tool's `stack.memory` when the reason has none). The page still words
   `gpu-ownership-unknown`, which localmodels 0.1.0.dev39 reports.
   `port-check-failed` (no port the stack needs could be confirmed free) is
-  retryable: it says to wait and Check again rather than close programs. Step 1
+  retryable: it says to wait and Check again rather than close programs.
+  `ports-in-use` (other programs hold every LLM or decision port) is
+  retryable too: it says to close those programs and Check again. Either
+  port reason may follow another blocker, so the page words and rechecks
+  every reason, not only the first. Step 1
   picks Subscription instead, and Check again
   (`local.recheck`) runs the check again. A tool before `stack.state` still
   recommends `local-models` there, so the installer's setup adapter
@@ -547,7 +551,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `LOCAL_MODELS_RECOVERY_REQUIRED` causes (including ones without a prior
   approval in the same run) still replan once, and `LOCAL_MODELS_UNAVAILABLE`
   selects user guidance by `errorCauseCode` (`HUB_UNREACHABLE`,
-  `DISK_INSUFFICIENT`, retryable `PORT_PROBE_FAILED`, `GPU_CONFLICT`,
+  `DISK_INSUFFICIENT`, retryable `PORT_PROBE_FAILED` and `PORTS_IN_USE`,
+  `GPU_CONFLICT`,
   `STACK_PLAN_FAILED`, or memory when `MEMORY_INSUFFICIENT`/absent). Any other
   `LOCAL_MODELS_RECOVERY_REQUIRED` failure says the local model service didn't
   start or couldn't be verified and ends with

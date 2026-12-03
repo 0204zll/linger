@@ -6287,6 +6287,8 @@
             return t("reasonGatewayPortInUse");
           case "port-check-failed":
             return t("reasonPortCheckFailed");
+          case "ports-in-use":
+            return t("reasonPortsInUse");
           case "harness-unavailable":
             return t("reasonHarnessUnavailable");
           case "facts-unavailable":
@@ -6349,6 +6351,7 @@
         "gateway-port-in-use",
         "harness-unavailable",
         "port-check-failed",
+        "ports-in-use",
       ]);
       const CUDA_DRIVER_CODES = new Set([
         "cuda-driver-update-required",

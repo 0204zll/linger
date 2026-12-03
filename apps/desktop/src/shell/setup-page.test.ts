@@ -821,7 +821,7 @@ describe("setup page two-step welcome", () => {
     expect(document.body.textContent).not.toContain(TOOL_WORDS);
   });
 
-  it("holds local models without a plan for gateway-port-in-use, harness-unavailable and port-check-failed and offers Check again", async () => {
+  it("holds local models without a plan for gateway-port-in-use, harness-unavailable, port-check-failed and ports-in-use and offers Check again", async () => {
     for (const [code, expectWhy] of [
       [
         "gateway-port-in-use",
@@ -834,6 +834,10 @@ describe("setup page two-step welcome", () => {
       [
         "port-check-failed",
         "Couldn't check whether the ports local models need are free.",
+      ],
+      [
+        "ports-in-use",
+        "Some local ports that local models need are in use. Close the programs using them, then choose Check again.",
       ],
     ] as const) {
       const blockedWithoutPlan: SetupLocalModelsCheck = {
@@ -849,6 +853,39 @@ describe("setup page two-step welcome", () => {
       expect($("plan-why").textContent).toBe(`On hold: ${expectWhy}`);
       expect($("source-local-about").textContent).toBe("On hold");
       expect(card("local").disabled).toBe(true);
+      $("local-recheck").click();
+      await vi.waitFor(() =>
+        expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
+      );
+      expect(document.body.textContent).not.toContain(TOOL_WORDS);
+    }
+  });
+
+  it("words a port reason that follows another blocker and offers Check again", async () => {
+    for (const [code, portWhy] of [
+      [
+        "ports-in-use",
+        "Some local ports that local models need are in use. Close the programs using them, then choose Check again.",
+      ],
+      [
+        "port-check-failed",
+        "Couldn't check whether the ports local models need are free.",
+      ],
+    ] as const) {
+      const blockedWithoutPlan: SetupLocalModelsCheck = {
+        state: "checked",
+        eligible: false,
+        blockedNow: true,
+        memoryBytes: 64 * GB,
+        diskFreeBytes: 400 * GB,
+        reasons: [reason({ code: "gpu-sharing-required" }), reason({ code })],
+        recommendation: "codex",
+      };
+      const { run } = await openPage(welcome(blockedWithoutPlan), "welcome");
+      expect($("plan-why").textContent).toBe(
+        `On hold: Another app is using the GPU. ${portWhy}`,
+      );
+      expect($("local-recheck").hidden).toBe(false);
       $("local-recheck").click();
       await vi.waitFor(() =>
         expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),

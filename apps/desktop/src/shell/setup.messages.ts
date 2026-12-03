@@ -99,6 +99,8 @@ export const setupMessages = defineMessages("setup", {
     "Another program is using the local model gateway port.",
   reasonPortCheckFailed:
     "Couldn't check whether the ports local models need are free.",
+  reasonPortsInUse:
+    "Some local ports that local models need are in use. Close the programs using them, then choose Check again.",
   reasonHarnessUnavailable:
     "The Pi runtime required for local models isn't ready right now. Check your connection or permissions.",
   reasonFacts: "Linger couldn't read this computer's memory, disk or GPU.",

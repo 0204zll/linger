@@ -3412,6 +3412,11 @@ describe("LocalServerModule", () => {
         "free memory",
       ],
       [
+        "PORTS_IN_USE",
+        "Some local ports the local model needs are in use. Close the programs using them and try again.",
+        "another AI runtime",
+      ],
+      [
         "GPU_CONFLICT",
         "Choose another AI runtime and try again.",
         "free memory",
