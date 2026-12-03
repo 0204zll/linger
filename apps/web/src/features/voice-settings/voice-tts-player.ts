@@ -1,3 +1,4 @@
+import { stripMarkdownForTts } from "@/features/teamhub/markdown-plain-text";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubLocalTtsSynthesizeResponse,
@@ -14,6 +15,8 @@ import {
   isValidLocalTtsVoiceId,
   synthesizeLocalComputerTts,
 } from "./voice-tts-queries";
+
+export { stripMarkdownForTts };
 
 export interface TtsPlayOptions {
   readonly client?: TeamHubClient;
@@ -37,9 +40,13 @@ export interface SplitTtsTextChunksOptions {
   readonly speed?: number;
 }
 
+export type TtsPlaybackStatus = "idle" | "synthesizing" | "playing" | "paused";
+
+export type TtsFallbackReason = "computer_offline" | "local_synthesis_failed";
+
 export interface TtsPlaybackState {
   readonly device?: string;
-  readonly status: "idle" | "synthesizing" | "playing";
+  readonly status: TtsPlaybackStatus;
 }
 
 // Local TTS WAV ceiling is 2.6 MB per request (~27s at 48 kHz mono PCM16,
@@ -183,24 +190,6 @@ function packSegments(
 }
 
 /**
- * Strips common Markdown syntax (code fences, links, emphasis, headings) so
- * assistant replies read cleanly without vocalizing formatting symbols.
- */
-export function stripMarkdownForTts(markdown: string): string {
-  return markdown
-    .replace(/```[\s\S]*?```/gu, " ")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/^#{1,6}\s+/gmu, "")
-    .replace(/^\s*[-*+]\s+/gmu, "")
-    .replace(/^\s*>\s+/gmu, "")
-    .replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/gu, "$1")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-/**
  * Splits long replies into bounded chunks on sentence and clause boundaries so
  * every local TTS synthesis call stays safely inside the 2.6 MB WAV ceiling
  * (including dense non-ASCII scripts at 48 kHz and slow playback speeds) and
@@ -245,23 +234,42 @@ export function decodeBase64AudioToBlobUrl(
 }
 
 export interface VoiceTtsPlayer {
+  isPaused(): boolean;
+  pause(): void;
   play(options: TtsPlayOptions): Promise<void>;
+  resume(): void;
   setVolume(volume: number): void;
   stop(): void;
 }
 
+type PrefetchOutcome =
+  | { readonly ok: true; readonly value: TeamHubLocalTtsSynthesizeResponse }
+  | { readonly ok: false; readonly error: unknown };
+
+interface PrefetchHandle {
+  readonly isSettled: () => boolean;
+  readonly promise: Promise<PrefetchOutcome>;
+}
+
 /**
  * Single-active playback controller for both Local TTS WAV playback and
- * browser Web Speech (`window.speechSynthesis`) with clean abort and object
- * URL disposal.
+ * browser Web Speech (`window.speechSynthesis`) with pause/resume, 1-chunk
+ * lookahead prefetch, and clean abort / object URL disposal.
  */
 export function createVoiceTtsPlayer(): VoiceTtsPlayer {
   let activeAbort: AbortController | null = null;
   let activeAudio: HTMLAudioElement | null = null;
+  let activeAudioFail: ((error: Error) => void) | null = null;
+  let activeDevice: string | undefined;
+  let activeEngine: TeamHubVoiceTtsEngine | null = null;
   let activeObjectUrl: string | null = null;
+  let activeOnProgress: ((state: TtsPlaybackState) => void) | undefined;
+  let activePlayAttemptId = 0;
   let activeRunId = 0;
   let activeUtterance: SpeechSynthesisUtterance | null = null;
   let currentVolume = 1;
+  let paused = false;
+  let resumeGate: (() => void) | null = null;
   let settleActiveWait: (() => void) | null = null;
 
   function settlePendingWait() {
@@ -270,7 +278,22 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     settle?.();
   }
 
+  function releaseResumeGate() {
+    const release = resumeGate;
+    resumeGate = null;
+    release?.();
+  }
+
+  function isPausedPlayAbort(err: unknown, attemptId: number): boolean {
+    return (
+      err instanceof DOMException &&
+      err.name === "AbortError" &&
+      (paused || attemptId !== activePlayAttemptId)
+    );
+  }
+
   function cleanupAudio() {
+    activeAudioFail = null;
     if (activeAudio) {
       activeAudio.onended = null;
       activeAudio.onerror = null;
@@ -289,6 +312,11 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
 
   function stop() {
     activeRunId += 1;
+    paused = false;
+    activeEngine = null;
+    activeDevice = undefined;
+    activeOnProgress = undefined;
+    releaseResumeGate();
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
@@ -312,11 +340,82 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     settlePendingWait();
   }
 
+  function pause() {
+    if (!activeEngine || paused) return;
+    paused = true;
+    if (activeAudio) {
+      try {
+        activeAudio.pause();
+      } catch {
+        // Ignore jsdom or already-paused element errors.
+      }
+    } else if (
+      activeEngine === "system" &&
+      "speechSynthesis" in globalThis &&
+      typeof globalThis.speechSynthesis?.pause === "function"
+    ) {
+      try {
+        globalThis.speechSynthesis.pause();
+      } catch {
+        // Ignore browser pause errors when idle.
+      }
+    }
+    activeOnProgress?.({ device: activeDevice, status: "paused" });
+  }
+
+  function resume() {
+    if (!activeEngine || !paused) return;
+    const runId = activeRunId;
+    paused = false;
+    releaseResumeGate();
+    if (activeAudio) {
+      const attemptId = ++activePlayAttemptId;
+      activeOnProgress?.({ device: activeDevice, status: "playing" });
+      void Promise.resolve(activeAudio.play()).catch((err: unknown) => {
+        if (runId !== activeRunId) return;
+        if (isPausedPlayAbort(err, attemptId)) return;
+        activeAudioFail?.(
+          err instanceof Error ? err : new Error("Audio playback failed"),
+        );
+      });
+      return;
+    }
+    if (
+      activeEngine === "system" &&
+      "speechSynthesis" in globalThis &&
+      typeof globalThis.speechSynthesis?.resume === "function"
+    ) {
+      activeOnProgress?.({ status: "playing" });
+      try {
+        globalThis.speechSynthesis.resume();
+      } catch {
+        // Ignore browser resume errors when idle.
+      }
+      return;
+    }
+    activeOnProgress?.({ device: activeDevice, status: "synthesizing" });
+  }
+
+  function isPaused() {
+    return paused;
+  }
+
   function setVolume(volume: number) {
     currentVolume = clampUnit(volume / 100);
     if (activeAudio) {
       activeAudio.volume = currentVolume;
     }
+  }
+
+  async function waitIfPaused(runId: number): Promise<void> {
+    if (!paused || runId !== activeRunId) return;
+    await new Promise<void>((resolve) => {
+      const release = () => {
+        if (resumeGate === release) resumeGate = null;
+        resolve();
+      };
+      resumeGate = release;
+    });
   }
 
   async function playLocalChunk(
@@ -351,14 +450,17 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
       };
       const cancelWait = () => finish();
       settleActiveWait = cancelWait;
+      activeAudioFail = (err) => finish(err);
 
       audio.onended = () => finish();
       audio.onerror = () => finish(new Error("Audio playback failed"));
+      const attemptId = ++activePlayAttemptId;
       void Promise.resolve(audio.play()).catch((err: unknown) => {
         if (runId !== activeRunId) {
           finish();
           return;
         }
+        if (isPausedPlayAbort(err, attemptId)) return;
         finish(err instanceof Error ? err : new Error("Audio playback failed"));
       });
     });
@@ -391,6 +493,9 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
       : undefined;
 
     for (const chunk of chunks) {
+      if (paused) {
+        await waitIfPaused(runId);
+      }
       if (runId !== activeRunId) return;
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -440,6 +545,41 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     }
   }
 
+  function startLocalChunkPrefetch(
+    options: TtsPlayOptions,
+    chunk: string,
+    signal: AbortSignal,
+  ): PrefetchHandle {
+    let settled = false;
+    const promise: Promise<PrefetchOutcome> = synthesizeLocalComputerTts(
+      options.client!,
+      options.tenantId!,
+      options.computerId!,
+      {
+        input: chunk,
+        ...(options.modelId ? { model_id: options.modelId } : {}),
+        response_format: "wav",
+        speed: clamp(options.speed, 0.5, 2.0),
+        ...(options.useGpu !== undefined ? { use_gpu: options.useGpu } : {}),
+        ...(options.voice ? { voice: options.voice } : {}),
+      },
+      signal,
+    ).then(
+      (value) => {
+        settled = true;
+        return { ok: true as const, value };
+      },
+      (error: unknown) => {
+        settled = true;
+        return { error, ok: false as const };
+      },
+    );
+    return {
+      isSettled: () => settled,
+      promise,
+    };
+  }
+
   async function play(options: TtsPlayOptions): Promise<void> {
     stop();
     const runId = activeRunId;
@@ -455,11 +595,18 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
           });
     if (chunks.length === 0) return;
 
+    activeEngine = options.engine;
+    activeOnProgress = options.onProgress;
+
     if (options.engine === "system") {
       try {
         await playSystemSpeech(chunks, options, runId);
       } finally {
         if (runId === activeRunId) {
+          paused = false;
+          activeEngine = null;
+          activeDevice = undefined;
+          activeOnProgress = undefined;
           options.onProgress?.({ status: "idle" });
         }
       }
@@ -467,53 +614,79 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
     }
 
     if (options.engine !== "local") {
+      activeEngine = null;
+      activeOnProgress = undefined;
       throw new Error("TTS_ENGINE_UNAVAILABLE");
     }
     if (!options.client || !options.tenantId || !options.computerId) {
+      activeEngine = null;
+      activeOnProgress = undefined;
       throw new Error("LOCAL_COMPUTER_UNAVAILABLE");
     }
 
     const abortController = new AbortController();
+    const { signal } = abortController;
     activeAbort = abortController;
 
     try {
-      for (const chunk of chunks) {
-        if (runId !== activeRunId || abortController.signal.aborted) return;
-        options.onProgress?.({ status: "synthesizing" });
-        const synthesized = await synthesizeLocalComputerTts(
-          options.client,
-          options.tenantId,
-          options.computerId,
-          {
-            input: chunk,
-            ...(options.modelId ? { model_id: options.modelId } : {}),
-            response_format: "wav",
-            speed: clamp(options.speed, 0.5, 2.0),
-            ...(options.useGpu !== undefined
-              ? { use_gpu: options.useGpu }
-              : {}),
-            ...(options.voice ? { voice: options.voice } : {}),
-          },
-          abortController.signal,
-        );
-        if (runId !== activeRunId || abortController.signal.aborted) return;
+      let currentHandle: PrefetchHandle | null = startLocalChunkPrefetch(
+        options,
+        chunks[0]!,
+        signal,
+      );
+
+      for (let i = 0; i < chunks.length; i += 1) {
+        if (!currentHandle || runId !== activeRunId || signal.aborted) {
+          return;
+        }
+        if (!currentHandle.isSettled() && !paused) {
+          options.onProgress?.({ status: "synthesizing" });
+        }
+        const outcome = await currentHandle.promise;
+        if (!outcome.ok) {
+          throw outcome.error;
+        }
+        if (runId !== activeRunId || signal.aborted) return;
+
+        // Prefetch the next chunk concurrently while the current chunk plays.
+        const nextHandle =
+          i + 1 < chunks.length
+            ? startLocalChunkPrefetch(options, chunks[i + 1]!, signal)
+            : null;
+
+        if (paused) {
+          await waitIfPaused(runId);
+        }
+        if (runId !== activeRunId || signal.aborted) return;
+
+        const synthesized = outcome.value;
+        activeDevice =
+          synthesized.effective_device ?? synthesized.requested_device;
         options.onProgress?.({
-          device: synthesized.effective_device ?? synthesized.requested_device,
+          device: activeDevice,
           status: "playing",
         });
         await playLocalChunk(synthesized, runId);
+        currentHandle = nextHandle;
       }
     } finally {
+      if (!signal.aborted) {
+        abortController.abort();
+      }
       if (activeAbort === abortController) {
         activeAbort = null;
       }
       if (runId === activeRunId) {
+        paused = false;
+        activeEngine = null;
+        activeDevice = undefined;
+        activeOnProgress = undefined;
         options.onProgress?.({ status: "idle" });
       }
     }
   }
 
-  return { play, setVolume, stop };
+  return { isPaused, pause, play, resume, setVolume, stop };
 }
 
 export interface PlayRoomMessageAloudOptions {
@@ -521,6 +694,8 @@ export interface PlayRoomMessageAloudOptions {
   readonly computers: readonly SpeechInventoryComputer[];
   readonly desktopComputerId?: string | null;
   readonly isCurrent: () => boolean;
+  readonly onFallback?: (reason: TtsFallbackReason) => void;
+  readonly onProgress?: (state: TtsPlaybackState) => void;
   readonly player: VoiceTtsPlayer;
   readonly rawMessage: string;
   readonly settings: TeamHubVoiceSettings;
@@ -528,15 +703,17 @@ export interface PlayRoomMessageAloudOptions {
 }
 
 /**
- * Plays a Room assistant reply through Local TTS (with automatic fallback to
- * browser system speech on non-abort local errors), dropping non-local system
- * voice identifiers before calling local synthesis.
+ * Plays a Room Agent reply through Local TTS (with transparent fallback to
+ * browser system speech on local synthesis/offline failures), dropping
+ * non-local system voice identifiers before calling local synthesis.
  */
 export async function playRoomMessageAloud({
   client,
   computers,
   desktopComputerId,
   isCurrent,
+  onFallback,
+  onProgress,
   player,
   rawMessage,
   settings,
@@ -556,33 +733,43 @@ export async function playRoomMessageAloud({
   const volume =
     settings.tts_volume ?? DEFAULT_VOICE_SETTINGS.tts_volume ?? 100;
 
-  if (engine === "local" && resolvedComputer?.status === "online") {
-    try {
-      await player.play({
-        client,
-        computerId: resolvedComputer.computer_id,
-        engine: "local",
-        modelId: settings.tts_model_id ?? undefined,
-        speed,
-        tenantId,
-        text: plainText,
-        useGpu: settings.use_gpu,
-        voice: isValidLocalTtsVoiceId(settings.tts_voice)
-          ? settings.tts_voice
-          : undefined,
-        volume,
-      });
-      return;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+  if (engine === "local") {
+    if (resolvedComputer?.status === "online") {
+      try {
+        await player.play({
+          client,
+          computerId: resolvedComputer.computer_id,
+          engine: "local",
+          modelId: settings.tts_model_id ?? undefined,
+          onProgress,
+          speed,
+          tenantId,
+          text: plainText,
+          useGpu: settings.use_gpu,
+          voice: isValidLocalTtsVoiceId(settings.tts_voice)
+            ? settings.tts_voice
+            : undefined,
+          volume,
+        });
         return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          return;
+        }
+        if (error instanceof DOMException && error.name === "NotAllowedError") {
+          throw error;
+        }
+        if (!isCurrent()) return;
+        onFallback?.("local_synthesis_failed");
       }
-      if (!isCurrent()) return;
+    } else {
+      onFallback?.("computer_offline");
     }
   }
   if (!isCurrent()) return;
   await player.play({
     engine: "system",
+    onProgress,
     speed,
     text: plainText,
     voice: engine === "system" ? (settings.tts_voice ?? undefined) : undefined,

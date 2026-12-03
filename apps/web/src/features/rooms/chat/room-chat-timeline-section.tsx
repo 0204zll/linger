@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { useT } from "@/i18n/use-translation";
@@ -8,7 +8,6 @@ import { composerMessages } from "./composer.messages";
 
 import { JumpToLatestButton } from "./jump-to-latest-button";
 import { MessageTimeline } from "./message-timeline";
-import { useRoomReadAloud } from "./use-room-read-aloud";
 import type { RoomChatData } from "./use-room-chat-data";
 import type { RoomChatConversationState } from "./use-room-chat-conversation-state";
 import type { RoomChatTimelineActions } from "./use-room-chat-timeline-actions";
@@ -51,19 +50,12 @@ export function RoomChatTimelineSection({
     mentionOptions,
     onboarding,
     presentedMessages,
+    readAloud,
     settledLiveReplyMessageIds,
     timeline,
     voiceLiveDraft,
     voiceLiveReplies,
-    voiceSessionActive,
   } = state;
-  const readAloud = useRoomReadAloud({
-    messages: presentedMessages,
-    roomId: room.id,
-    skippedAutoReadMessageIds: settledLiveReplyMessageIds,
-    suppressAutoRead: voiceSessionActive,
-    tenantId,
-  });
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -118,10 +110,11 @@ export function RoomChatTimelineSection({
       onCardDecision={actions.timelineActions.onCardDecision}
       onCloseLinkedSource={navigation.closeLinkedMessage}
       onToggleReaction={conversation.toggleReaction}
-      onToggleReadAloud={
-        readAloud.showButton ? readAloud.toggleMessage : undefined
-      }
-      readingAloudMessageId={readAloud.playingMessageId}
+      onToggleReadAloud={readAloud.toggleMessage}
+      readAloudDisabled={readAloud.manualDisabled}
+      readAloudPhase={readAloud.active?.phase}
+      readingAloudMessageId={readAloud.active?.messageId ?? null}
+      showReadAloudButton={readAloud.showButton}
       actorKinds={actions.actorKinds}
       onForwardMessage={setForwardMessage}
       onMentionAuthor={interactions.mentionAuthor}

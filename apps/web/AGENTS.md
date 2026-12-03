@@ -208,12 +208,26 @@ Computer` inside expanded local rows, inline Refresh in the heading row,
      sliders. Only the shared `Use GPU` switch forwards `configure` to local
      TTS (omitting dictation `language`), and local synthesis requests carry
      `use_gpu`. Room timelines wire the Agent message read-aloud action button
-     and opt-in auto-read for newly arriving completed Agent replies through
-     `use-room-read-aloud.ts`, lazy-loading `voice-tts-player.ts` on demand while
-     suppressing auto-read during active Voice Mode sessions (Live Voice and
-     dictation, including cross-room sessions and closing teardown) and retaining
-     unsettled Live Voice replies for the 60-second post-close persistence window
-     so late `settledLiveReplyMessageIds` are skipped without replaying after call
+     (shown on speakable Agent replies after `stripMarkdownForTts` removes code
+     fences, citation tokens, and non-prose chrome, or on the currently
+     speaking row even when the button setting is hidden) and opt-in auto-read
+     for newly arriving completed Agent replies through `use-room-read-aloud.ts`,
+     passing scalar read-aloud props through `MessageTimeline` to memoized
+     `MessageRow` items and lazy-loading `voice-tts-player.ts` on demand with
+     pause/resume, 1-chunk lookahead prefetch, and a bounded 3-item FIFO
+     auto-read queue that manual clicks preempt. `RoomChatImpl` mounts the
+     sticky `ReadAloudMiniBar` directly above `RoomChatComposerSection`
+     (outside left-room and deleted-agent composer guards so active playback,
+     pause/resume, stop, `Escape` while no overlay or IME composition is
+     active, and transparent fallback/error notices linking to Settings › Voice
+     remain available everywhere, while hiding only the `Auto-read on`
+     quick-mute pill when the Room cannot receive replies). Active Voice Mode
+     sessions (Live Voice and dictation, including cross-room sessions and
+     closing teardown), Meeting Recording, and composer/Pocket Notes mic
+     recording all stop active read-aloud playback, suppress auto-read, and
+     disable manual row read-aloud buttons; unsettled Live Voice replies are
+     retained for the 60-second post-close persistence window so late
+     `settledLiveReplyMessageIds` are skipped without replaying after call
      teardown.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from

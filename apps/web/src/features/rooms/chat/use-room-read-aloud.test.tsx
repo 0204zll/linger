@@ -301,7 +301,7 @@ describe("useRoomReadAloud", () => {
     expect(synthesizeCalls).toHaveLength(1);
   });
 
-  it("suppresses auto-read during active Live Voice calls, skips settled live replies after teardown, keeps manual clicks working, and resumes for later replies", async () => {
+  it("suppresses auto-read and disables manual Read Aloud during active voice/recording, skips settled live replies after teardown, and resumes once inactive", async () => {
     const spoken: string[] = [];
     const cancel = vi.fn();
     Object.defineProperty(window, "speechSynthesis", {
@@ -431,7 +431,8 @@ describe("useRoomReadAloud", () => {
     });
     expect(spoken).toEqual([]);
 
-    // Manual "Read aloud" clicks still work normally during an active call.
+    // Manual Read Aloud is disabled while Live Voice or Recording holds the mic
+    // so TTS never blasts into the live microphone.
     act(() => {
       rerender({
         messages: [msg1, msg2],
@@ -439,6 +440,25 @@ describe("useRoomReadAloud", () => {
         suppressAutoRead: true,
       });
     });
+    expect(result.current.manualDisabled).toBe(true);
+    act(() => {
+      result.current.toggleMessage(msg2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual([]);
+
+    // Once active voice/recording ends, manual Read Aloud clicks work normally.
+    act(() => {
+      rerender({
+        messages: [msg1, msg2],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: false,
+      });
+    });
+    expect(result.current.manualDisabled).toBe(false);
     act(() => {
       result.current.toggleMessage(msg2);
     });
@@ -506,5 +526,448 @@ describe("useRoomReadAloud", () => {
       });
     });
     expect(cancel.mock.calls.length).toBeGreaterThan(cancelCountBefore);
+  });
+
+  it("queues up to 3 concurrent Auto-Read replies FIFO, lets manual click preempt and clear queue, and supports pause/resume/auto-read quick mute", async () => {
+    const utterances: Array<{ onend: (() => void) | null; text: string }> = [];
+    const pause = vi.fn();
+    const resume = vi.fn();
+    const cancel = vi.fn();
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel,
+        getVoices: () => [],
+        pause,
+        resume,
+        speak: vi.fn((u: { onend: (() => void) | null; text: string }) => {
+          utterances.push(u);
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class FakeUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    let settings: TeamHubVoiceSettings = {
+      keep_loaded_seconds: 900,
+      language: "auto",
+      silence_timeout_seconds: 0,
+      speech_provider: "auto",
+      tts_auto_read_reply: true,
+      tts_coexist_policy: "yield_to_llm",
+      tts_engine: "system",
+      tts_show_read_button: false,
+      tts_speed: 1,
+      tts_volume: 100,
+      use_gpu: true,
+    };
+    const putBodies: unknown[] = [];
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => settings)
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        putBodies.push(body);
+        settings = {
+          ...settings,
+          ...(body as Partial<TeamHubVoiceSettings>),
+        };
+        return settings;
+      });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const initial = [
+      makeMessage("msg-0", "agent", "History", "2026-12-01T12:00:00Z"),
+    ];
+    const { rerender, result } = renderHook(
+      ({ messages }) =>
+        useRoomReadAloud({ messages, roomId: "room-1", tenantId }),
+      { initialProps: { messages: initial }, wrapper },
+    );
+
+    await waitFor(() => expect(result.current.autoRead).toBe(true));
+    expect(result.current.showButton).toBe(false);
+
+    // 5 new Agent replies arrive concurrently: msg-1 plays immediately,
+    // msg-2..msg-5 enqueue with max 3 -> oldest queued (msg-2) is dropped,
+    // leaving [msg-3, msg-4, msg-5]. Code-only reply is skipped entirely.
+    const msg1 = makeMessage(
+      "msg-1",
+      "agent",
+      "First reply",
+      "2026-12-01T12:00:01Z",
+    );
+    const msgCode = makeMessage(
+      "msg-code",
+      "agent",
+      "```ts\nconst x = 1;\n```",
+      "2026-12-01T12:00:02Z",
+    );
+    const msg2 = makeMessage(
+      "msg-2",
+      "agent",
+      "Second dropped",
+      "2026-12-01T12:00:03Z",
+    );
+    const msg3 = makeMessage(
+      "msg-3",
+      "agent",
+      "Third queued",
+      "2026-12-01T12:00:04Z",
+    );
+    const msg4 = makeMessage(
+      "msg-4",
+      "agent",
+      "Fourth queued",
+      "2026-12-01T12:00:05Z",
+    );
+    const msg5 = makeMessage(
+      "msg-5",
+      "agent",
+      "Fifth queued",
+      "2026-12-01T12:00:06Z",
+    );
+
+    act(() => {
+      rerender({
+        messages: [...initial, msg1, msgCode, msg2, msg3, msg4, msg5],
+      });
+    });
+
+    await waitFor(() => expect(utterances).toHaveLength(1));
+    expect(utterances[0]!.text).toBe("First reply");
+    expect(result.current.active).toMatchObject({
+      messageId: "msg-1",
+      phase: "playing",
+      previewText: "First reply",
+      queuedCount: 3,
+      speakerName: "Codex",
+    });
+
+    // Pause and resume update phase cleanly.
+    act(() => {
+      result.current.togglePause();
+    });
+    expect(result.current.active?.phase).toBe("paused");
+    expect(pause).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.togglePause();
+    });
+    expect(result.current.active?.phase).toBe("playing");
+    expect(resume).toHaveBeenCalledTimes(1);
+
+    // Finish msg-1 -> advances FIFO to msg-3 (msg-2 was evicted by cap of 3).
+    act(() => {
+      utterances[0]!.onend?.();
+    });
+    await waitFor(() => expect(utterances).toHaveLength(2));
+    expect(utterances[1]!.text).toBe("Third queued");
+    expect(result.current.active?.queuedCount).toBe(2);
+
+    // Manual click preempts immediately and clears the remaining auto-read queue.
+    act(() => {
+      result.current.toggleMessage(msg1);
+    });
+    await waitFor(() => expect(utterances).toHaveLength(3));
+    expect(utterances[2]!.text).toBe("First reply");
+    expect(result.current.active?.queuedCount).toBe(0);
+
+    // Finish manual playback -> queue stays empty, playback returns to idle.
+    act(() => {
+      utterances[2]!.onend?.();
+    });
+    await waitFor(() => expect(result.current.active).toBeNull());
+
+    // Quick-mute auto-read disables tts_auto_read_reply and silences active auto-read.
+    const msg6 = makeMessage(
+      "msg-6",
+      "agent",
+      "Surprise reply",
+      "2026-12-01T12:00:07Z",
+    );
+    act(() => {
+      rerender({
+        messages: [...initial, msg1, msgCode, msg2, msg3, msg4, msg5, msg6],
+      });
+    });
+    await waitFor(() => expect(utterances).toHaveLength(4));
+    expect(result.current.active?.messageId).toBe("msg-6");
+
+    await act(async () => {
+      await result.current.setAutoReadEnabled(false);
+    });
+    expect(putBodies).toEqual([{ tts_auto_read_reply: false }]);
+    expect(result.current.autoRead).toBe(false);
+    expect(result.current.active).toBeNull();
+  });
+
+  it("surfaces a fallback notice on local failure and a dismissible error notice when all playback fails", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const template = runtime.seed.localComputers[0]!;
+    runtime.seed.localComputers = [
+      { ...template, computer_id: "comp-1", status: "online" },
+    ];
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "comp-1",
+        silence_timeout_seconds: 0,
+        speech_provider: "local",
+        tts_auto_read_reply: false,
+        tts_coexist_policy: "yield_to_llm",
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.1-zh",
+        tts_show_read_button: true,
+        tts_speed: 1,
+        tts_volume: 100,
+        use_gpu: true,
+      }))
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize",
+        () =>
+          Response.json(
+            {
+              error: {
+                code: "LOCAL_TTS_UNAVAILABLE",
+                message: "Model unavailable",
+                request_id: "req-fail",
+              },
+            },
+            { status: 503 },
+          ),
+      );
+
+    // First: local fails, system succeeds -> transparent fallback notice shown during playback.
+    let activeUtterance!: { onend: (() => void) | null };
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel: vi.fn(),
+        getVoices: () => [],
+        speak: vi.fn((u: { onend: (() => void) | null }) => {
+          activeUtterance = u;
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class FakeUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const msg = makeMessage("msg-fb", "agent", "Test fallback");
+    const { result } = renderHook(
+      () => useRoomReadAloud({ messages: [msg], roomId: "room-1", tenantId }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.showButton).toBe(true));
+
+    act(() => {
+      result.current.toggleMessage(msg);
+    });
+    await waitFor(() =>
+      expect(result.current.active?.notice).toBe(
+        "Using system voice (local model unavailable)",
+      ),
+    );
+    act(() => {
+      activeUtterance.onend?.();
+    });
+    await waitFor(() => expect(result.current.active).toBeNull());
+
+    // Second: system speech also unavailable -> dismissible errorNotice surfaces.
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: undefined,
+    });
+    act(() => {
+      result.current.toggleMessage(msg);
+    });
+    await waitFor(() =>
+      expect(result.current.errorNotice).toBe("Couldn't read aloud"),
+    );
+    act(() => {
+      result.current.dismissErrorNotice();
+    });
+    expect(result.current.errorNotice).toBeNull();
+  });
+
+  it("drains queued auto-read messages with fresh settings and stops draining when auto-read turns off", async () => {
+    const utterances: Array<{
+      onend: (() => void) | null;
+      rate: number;
+      text: string;
+    }> = [];
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel: vi.fn(),
+        getVoices: () => [],
+        speak: vi.fn(
+          (utterance: {
+            onend: (() => void) | null;
+            rate: number;
+            text: string;
+          }) => {
+            utterances.push(utterance);
+          },
+        ),
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class TrackedUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    let settings: TeamHubVoiceSettings = {
+      keep_loaded_seconds: 900,
+      language: "auto",
+      silence_timeout_seconds: 0,
+      speech_provider: "auto",
+      tts_auto_read_reply: true,
+      tts_coexist_policy: "yield_to_llm",
+      tts_engine: "system",
+      tts_show_read_button: true,
+      tts_speed: 1,
+      tts_volume: 100,
+      use_gpu: true,
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () => settings,
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const base = makeMessage("msg-0", "agent", "Base", "2026-12-01T12:00:00Z");
+    const { rerender, result } = renderHook(
+      ({ messages }: { messages: readonly TeamHubMessage[] }) =>
+        useRoomReadAloud({ messages, roomId: "room-1", tenantId }),
+      { initialProps: { messages: [base] }, wrapper },
+    );
+    await waitFor(() => expect(result.current.autoRead).toBe(true));
+
+    // Message 1 starts at speed 1.0, message 2 queues behind it.
+    const msg1 = makeMessage("msg-1", "agent", "First", "2026-12-01T12:00:01Z");
+    const msg2 = makeMessage(
+      "msg-2",
+      "agent",
+      "Second",
+      "2026-12-01T12:00:02Z",
+    );
+    act(() => {
+      rerender({ messages: [base, msg1, msg2] });
+    });
+    await waitFor(() => expect(utterances).toHaveLength(1));
+    expect(utterances[0]?.rate).toBe(1);
+    expect(result.current.active?.queuedCount).toBe(1);
+
+    // Settings refresh updates tts_speed to 1.5 before msg1 finishes ->
+    // queued msg2 must use the fresh closure (rate 1.5), not stale rate 1.0.
+    settings = { ...settings, tts_speed: 1.5 };
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(result.current.autoRead).toBe(true));
+
+    act(() => {
+      utterances[0]?.onend?.();
+    });
+    await waitFor(() => expect(utterances).toHaveLength(2));
+    expect(utterances[1]?.text).toBe("Second");
+    expect(utterances[1]?.rate).toBe(1.5);
+
+    // Queue msg3 behind msg2, then turn tts_auto_read_reply off via settings
+    // refresh (e.g. another tab) -> queue clears and msg3 does NOT auto-play.
+    const msg3 = makeMessage("msg-3", "agent", "Third", "2026-12-01T12:00:03Z");
+    act(() => {
+      rerender({ messages: [base, msg1, msg2, msg3] });
+    });
+    await waitFor(() => expect(result.current.active?.queuedCount).toBe(1));
+
+    settings = { ...settings, tts_auto_read_reply: false };
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(result.current.autoRead).toBe(false));
+    expect(result.current.active?.queuedCount).toBe(0);
+
+    act(() => {
+      utterances[1]?.onend?.();
+    });
+    await waitFor(() => expect(result.current.active).toBeNull());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(utterances).toHaveLength(2);
   });
 });

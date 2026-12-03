@@ -13,6 +13,7 @@ import { useRoomChatConversationState } from "./use-room-chat-conversation-state
 import { useRoomChatTimelineActions } from "./use-room-chat-timeline-actions";
 import { RoomChatTimelineSection } from "./room-chat-timeline-section";
 import { RoomChatComposerSection } from "./room-chat-composer-section";
+import { ReadAloudMiniBar } from "./read-aloud-mini-bar";
 
 export function RoomChatImpl() {
   const t = useT();
@@ -62,6 +63,34 @@ export function RoomChatImpl() {
         ) : null}
         <MessageVoiceSelectionControl root={timeline.timelineElement} />
         <div>
+          <ReadAloudMiniBar
+            className={
+              data.room.participation === "left" ||
+              actions.directPeerState.deleted
+                ? "pb-2"
+                : undefined
+            }
+            onJumpToMessage={(messageId) => {
+              const escaped =
+                typeof CSS !== "undefined" && typeof CSS.escape === "function"
+                  ? CSS.escape(messageId)
+                  : messageId.replace(/"/g, '\\"');
+              const target =
+                timeline.timelineElement?.querySelector<HTMLElement>(
+                  `[data-message-id="${escaped}"]`,
+                );
+              target?.scrollIntoView?.({
+                behavior: "smooth",
+                block: "center",
+              });
+            }}
+            readAloud={state.readAloud}
+            showAutoReadPill={
+              data.room.participation !== "left" &&
+              !actions.directPeerState.deleted
+            }
+            tenantId={tenantId}
+          />
           <RoomChatComposerSection
             actions={actions}
             data={data}

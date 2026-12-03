@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { markdownPlainText } from "./markdown-plain-text";
+import { markdownPlainText, stripMarkdownForTts } from "./markdown-plain-text";
 
 describe("markdownPlainText", () => {
   it.each([
@@ -49,5 +49,47 @@ describe("markdownPlainText", () => {
     expect(markdownPlainText("```ts\nconst a = **b**;\n```")).toBe(
       "const a = **b**;",
     );
+  });
+});
+
+describe("stripMarkdownForTts", () => {
+  it("strips private-use citations, fenced code (closed and unclosed), tables, HTML, rules, and checkboxes", () => {
+    const input = [
+      "<!-- hidden comment -->",
+      "## Release Summary",
+      "> - [x] Verified **build** and _latency_\uE200cite\uE202turn0search1\uE201",
+      "- [ ] Next item with <details><summary>note</summary><br/>detail</details>",
+      "---",
+      "| Metric | Value |",
+      "| :--- | ---: |",
+      "| Latency | 120ms |",
+      "~~~bash",
+      "echo ignored",
+      "~~~",
+      "Trailing code follows:",
+      "```ts",
+      "const unclosed = true;",
+    ].join("\n");
+
+    expect(stripMarkdownForTts(input)).toBe(
+      "Release Summary Verified build and latency Next item with note detail Metric, Value. Latency, 120ms. Trailing code follows:",
+    );
+  });
+
+  it("collapses bare URLs to hostnames without spelling query strings and preserves snake_case identifiers", () => {
+    const input =
+      "Review https://www.github.com/simplexai-labs/linger/pull/1062?tab=files#diff-1. Also check <https://docs.example.com/v2/guide?ref=top> and tts_auto_read_reply with foo__bar__baz and __bold__.";
+    expect(stripMarkdownForTts(input)).toBe(
+      "Review github.com. Also check docs.example.com and tts_auto_read_reply with foo__bar__baz and bold.",
+    );
+  });
+
+  it("returns empty string for code-only messages", () => {
+    expect(
+      stripMarkdownForTts(
+        "```ts\nexport const tts_auto_read_reply = true;\n```",
+      ),
+    ).toBe("");
+    expect(stripMarkdownForTts("~~~\nonly fence\n~~~")).toBe("");
   });
 });
