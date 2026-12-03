@@ -1922,6 +1922,22 @@ func (l *Library) ManagedPiDirFor(piModel string) string {
 	return ManagedPiDir(l.tool.StateDirectory)
 }
 
+// SupportsNativeJSONSchema reports whether piModel names a known local library
+// model backed by llama.cpp, whose server enforces response_format json_schema
+// via GBNF grammar decoding without mutating the prompt prefix.
+func (l *Library) SupportsNativeJSONSchema(piModel string) bool {
+	if piModel == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || !l.current.Available {
+		return false
+	}
+	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
+	return row != nil && row.Engine == "llama.cpp"
+}
+
 func (l *Library) touchActivity(id string) {
 	l.mu.Lock()
 	l.touchActivityLocked(id)

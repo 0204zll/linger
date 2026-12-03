@@ -562,6 +562,12 @@ func (f *fakeLocalModels) ManagedPiDirFor(piModel string) string {
 	return f.managedPiDir
 }
 
+func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nativeJSONSchema[piModel]
+}
+
 func TestPiStandbyWakeInjectsManagedPiProfileBeforeStart(t *testing.T) {
 	device, err := transport.GenerateIdentity()
 	if err != nil {

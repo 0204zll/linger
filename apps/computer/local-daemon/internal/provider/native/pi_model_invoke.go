@@ -2,21 +2,56 @@ package native
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"path/filepath"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
+
+//go:embed pi_structured_output.mjs
+var piStructuredOutputExtensionSource []byte
+
+// WritePiStructuredOutputExtension writes schema.json and the embedded minimal
+// before_provider_request extension into scratchDir and returns the extension
+// path to pass to `pi --extension`.
+func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage) (string, error) {
+	if err := privatefs.EnsureDir(scratchDir); err != nil {
+		return "", err
+	}
+	schemaPath := filepath.Join(scratchDir, "schema.json")
+	if err := privatefs.WriteFile(schemaPath, schema, true); err != nil {
+		return "", err
+	}
+	extPath := filepath.Join(scratchDir, "pi_structured_output.mjs")
+	if err := privatefs.WriteFile(extPath, piStructuredOutputExtensionSource, true); err != nil {
+		return "", err
+	}
+	return extPath, nil
+}
 
 // InvokePiModel runs a single tool-free RPC turn on Pi, using model when
 // specified (or Pi's default model when omitted), with the same Pi profile
 // and event handling as managed execution but no persistent session. It
 // returns the model Pi ran.
 func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, model, prompt, effort string) (Outcome, string, error) {
+	return InvokePiModelWithExtension(ctx, profile, dir, instructionsFile, "", model, prompt, effort)
+}
+
+// InvokePiModelWithExtension runs a single tool-free RPC turn on Pi and
+// optionally loads extensionFile (used to inject native response_format
+// json_schema for managed local llama.cpp models).
+func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, instructionsFile, extensionFile, model, prompt, effort string) (Outcome, string, error) {
 	thinking, err := piThinkingLevel(effort)
 	if err != nil {
 		return Outcome{}, "", err
 	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)
+	if extensionFile != "" {
+		args = append(args, "--extension", extensionFile)
+	}
 	if model != "" && model != piDefaultModel {
 		args = append(args, "--model", model)
 	}

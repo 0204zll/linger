@@ -1192,3 +1192,45 @@ func TestRetiredInvalidStateModelIsExcludedFromCatalogStandbyAndFailsFast(t *tes
 		}
 	}
 }
+
+func TestSupportsNativeJSONSchemaChecksLlamaCppEngine(t *testing.T) {
+	fake := newFakeTool(t)
+	llama := model(testModel, "loaded")
+	llama["engine"] = "llama.cpp"
+	llama["engine_label"] = "llama.cpp b11370 · CUDA"
+
+	polystrata := model("gemma-4-26b:Q4_K_M", "loaded")
+	polystrata["pi_model"] = "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M"
+	polystrata["engine"] = "polystrata"
+	polystrata["engine_label"] = "PolyStrata 0.2.19"
+
+	untyped := model("legacy-model:Q4_K_M", "idle")
+	untyped["pi_model"] = "localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M"
+	// EngineLabel is display-only and must not enable native json_schema when
+	// the structured engine enum is absent or sanitized.
+	untyped["engine_label"] = "llama.cpp b11370 · CUDA"
+
+	fake.write("status.json", status(llama, polystrata, untyped))
+	library := newLibrary(t, fake, &recorder{}, time.Second)
+	if library.SupportsNativeJSONSchema(testPiModel) {
+		t.Fatal("expected false before first Refresh")
+	}
+	library.Refresh(t.Context())
+
+	if !library.SupportsNativeJSONSchema(testPiModel) {
+		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", testPiModel)
+	}
+	normalizedLlama := NormalizeLocalPiModel(testPiModel)
+	if !library.SupportsNativeJSONSchema(normalizedLlama) {
+		t.Fatalf("SupportsNativeJSONSchema(%q) = false, want true", normalizedLlama)
+	}
+	if library.SupportsNativeJSONSchema("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M") {
+		t.Fatal("PolyStrata model must not report SupportsNativeJSONSchema")
+	}
+	if library.SupportsNativeJSONSchema("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M") {
+		t.Fatal("model without structured engine==llama.cpp must not report SupportsNativeJSONSchema")
+	}
+	if library.SupportsNativeJSONSchema("") || library.SupportsNativeJSONSchema("localmodels-byok/vendor/model") {
+		t.Fatal("empty or BYOK model must not report SupportsNativeJSONSchema")
+	}
+}

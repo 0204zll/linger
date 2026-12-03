@@ -136,7 +136,10 @@
 - Background model calls (`execute` `model_invoke`) follow the same model as
   Agent Runs when the Agent Service supplies `model` (Computer `0.62.0` or
   later), passing it explicitly to Codex (`-m` / `--config model=...`), Claude
-  (`--model`), Pi (`--model`), and Antigravity (isolated headless `agy`
+  (`--model`), Pi (`--model`, keeping `--system-prompt` purely static, injecting
+  `response_format: json_schema` via `before_provider_request` for managed local
+  `llama.cpp` models, and appending the schema at the end of the user prompt for
+  BYOK and `PolyStrata`), and Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` with native
   `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
   `finish`, and resident `AntigravityModelSessions` reuse for `SessionKey`-scoped

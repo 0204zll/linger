@@ -1050,3 +1050,51 @@ func TestSendModelInvokedUsageOutcomesAndFeatureGate(t *testing.T) {
 		t.Fatalf("detailed failed usage = %v", detailed["usage"])
 	}
 }
+
+func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	stream := &fakeStream{}
+	normalizedLlama := localmodels.NormalizeLocalPiModel(localRunModel)
+	library := &fakeLocalModels{
+		managedPiDir:     t.TempDir(),
+		nativeJSONSchema: map[string]bool{normalizedLlama: true},
+	}
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		LocalModels:       library,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	tests := []struct {
+		id      string
+		runtime string
+		model   string
+		want    bool
+	}{
+		{id: "pi-llama-legacy", runtime: "pi", model: localRunModel, want: true},
+		{id: "pi-polystrata", runtime: "pi", model: "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M", want: false},
+		{id: "pi-byok", runtime: "pi", model: "localmodels-byok/vendor/model", want: false},
+		{id: "codex-with-llama-name", runtime: "codex", model: localRunModel, want: false},
+	}
+	for _, tc := range tests {
+		cmd := modelInvokeCommand(tc.id, map[string]any{"model": tc.model})
+		cmd.RuntimeType = tc.runtime
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		got := <-invoker.started
+		waitForModelInvoked(t, stream, tc.id)
+		if got.PiNativeJSONSchema != tc.want {
+			t.Fatalf("%s: PiNativeJSONSchema = %v, want %v (model=%q)", tc.id, got.PiNativeJSONSchema, tc.want, got.Model)
+		}
+	}
+}

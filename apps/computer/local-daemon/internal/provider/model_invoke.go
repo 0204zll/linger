@@ -143,6 +143,9 @@ type ModelInvokeRequest struct {
 	SessionKey string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
+	// PiNativeJSONSchema enables native response_format json_schema injection via
+	// a minimal Pi extension when targeting a managed local llama.cpp model.
+	PiNativeJSONSchema bool
 	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
 	// injected after waking a standby local model).
 	Environment map[string]string
@@ -1220,12 +1223,11 @@ func classifyModelInvokeFailureWithDiagnostics(
 	return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: reason}
 }
 
-func structuredModelInvokeInstructions(request ModelInvokeRequest) string {
-	instructions := request.Instructions
+func structuredModelInvokeInput(request ModelInvokeRequest) string {
 	if request.Mode == ModelInvokeStructured {
-		instructions += "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
+		return request.Input + "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
 	}
-	return instructions
+	return request.Input
 }
 
 // classifyNativeModelInvokeFailure maps native RPC background model-call

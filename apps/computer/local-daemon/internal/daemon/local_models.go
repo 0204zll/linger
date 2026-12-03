@@ -225,6 +225,26 @@ type localModelPiProfileProvider interface {
 	ManagedPiDirFor(piModel string) string
 }
 
+type localModelNativeSchemaProvider interface {
+	SupportsNativeJSONSchema(piModel string) bool
+}
+
+// piSupportsNativeJSONSchema reports whether runtimeType and model target a
+// managed local llama.cpp model that supports GBNF response_format json_schema.
+func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
+	if runtimeType != "pi" || model == "" {
+		return false
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		return false
+	}
+	if schemaProvider, ok := d.localModels.(localModelNativeSchemaProvider); ok {
+		return schemaProvider.SupportsNativeJSONSchema(normalized)
+	}
+	return false
+}
+
 // managedPiDirForModel returns the managed Pi profile directory and normalized
 // selector when runtimeType is "pi" and model names a configured BYOK model
 // (`localmodels-byok/*`, owned by ModelSource even without the localmodels kit)

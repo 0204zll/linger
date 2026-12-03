@@ -17,17 +17,18 @@ import (
 )
 
 type fakeLocalModels struct {
-	mu            sync.Mutex
-	actions       []localmodels.Action
-	refusal       *wire.LocalModelActionRefusal
-	unanswered    bool
-	ensured       []string
-	ensureErr     error
-	standby       map[string]bool
-	loadedHealthy map[string]bool
-	activeLeases  map[string]int
-	leaseReleases int
-	managedPiDir  string
+	mu               sync.Mutex
+	actions          []localmodels.Action
+	refusal          *wire.LocalModelActionRefusal
+	unanswered       bool
+	ensured          []string
+	ensureErr        error
+	standby          map[string]bool
+	loadedHealthy    map[string]bool
+	activeLeases     map[string]int
+	leaseReleases    int
+	managedPiDir     string
+	nativeJSONSchema map[string]bool
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {

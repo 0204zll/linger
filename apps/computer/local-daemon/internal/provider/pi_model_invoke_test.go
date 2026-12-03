@@ -30,7 +30,7 @@ func TestModelInvokerPi(t *testing.T) {
 		t.Skip("install Computer's pinned Pi with pnpm install to run the local endpoint fixture")
 	}
 	root := t.TempDir()
-	payloads := make(chan string, 2)
+	payloads := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var payload json.RawMessage
 		if req.URL.Path != "/v1/chat/completions" || json.NewDecoder(req.Body).Decode(&payload) != nil {
@@ -45,7 +45,7 @@ func TestModelInvokerPi(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		reply := textReply
-		if strings.Contains(string(payload), "matching this schema") {
+		if strings.Contains(string(payload), "matching this schema") || strings.Contains(string(payload), `"response_format"`) {
 			reply = structuredReply
 		}
 		if _, err := fmt.Fprintf(w, `data: {"id":"test","object":"chat.completion.chunk","created":1,"model":"fixture","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}
@@ -67,8 +67,13 @@ data: [DONE]
 	}
 	write("models.json", fmt.Sprintf(`{"providers":{"local-fixture":{"baseUrl":%q,"api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture"},{"id":"fixture-alt"}]}}}`, server.URL+"/v1"))
 	write("settings.json", `{"defaultProvider":"local-fixture","defaultModel":"fixture"}`)
+	stableWorkDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	invoker := ModelInvoker{
-		TempBase: root,
+		TempBase:      root,
+		StableWorkDir: stableWorkDir,
 		Lookup: func(_ context.Context, runtime string) (ModelInvokeRuntime, bool, error) {
 			return ModelInvokeRuntime{
 				ExecutablePath: pi,
@@ -76,26 +81,68 @@ data: [DONE]
 			}, runtime == "pi", nil
 		},
 	}
+	schema := json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`)
+	wantSystem := "Fixture instructions.\n\n<cwd>\n" + stableWorkDir + "\n</cwd>"
 	for _, mode := range []string{ModelInvokeStructured, ModelInvokeText} {
 		t.Run(mode, func(t *testing.T) {
 			request := ModelInvokeRequest{RuntimeType: "pi", Mode: mode, ReasoningEffort: "low", Instructions: "Fixture instructions.", Input: "Fixture source.", Timeout: 15 * time.Second}
 			want := textReply
+			wantUser := "Fixture source."
 			if mode == ModelInvokeStructured {
 				want = structuredReply
-				request.OutputSchema = json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`)
+				request.OutputSchema = schema
+				wantUser = "Fixture source.\n\nReturn only a JSON object matching this schema:\n" + string(schema)
 			}
 			result := invoker.Invoke(t.Context(), request)
 			if result.Outcome != ModelInvokeCompleted || result.Text != want || result.Model != "local-fixture/fixture" {
 				t.Fatalf("Pi invocation = %+v", result)
 			}
 			payload := <-payloads
-			if !strings.Contains(payload, "Fixture source.") || !strings.Contains(payload, "Fixture instructions.") ||
-				strings.Contains(payload, `"tools":[{`) ||
-				(mode == ModelInvokeStructured) != strings.Contains(payload, "matching this schema") {
-				t.Fatalf("unexpected request: %s", payload)
+			captured := decodePiCapturedRequest(t, payload)
+			if strings.Contains(payload, `"tools":[{`) || captured.ResponseFormat != nil {
+				t.Fatalf("unexpected tools or response_format in default Pi request: %s", payload)
+			}
+			if len(captured.Messages) != 2 ||
+				piCapturedMessageText(t, captured.Messages[0].Content) != wantSystem ||
+				piCapturedMessageText(t, captured.Messages[1].Content) != wantUser {
+				t.Fatalf("unexpected messages in Pi request (wantSystem=%q): %s", wantSystem, payload)
 			}
 		})
 	}
+	t.Run("structured native json_schema for llama.cpp", func(t *testing.T) {
+		request := ModelInvokeRequest{
+			RuntimeType:        "pi",
+			Mode:               ModelInvokeStructured,
+			ReasoningEffort:    "low",
+			Instructions:       "Fixture instructions.",
+			Input:              "Fixture source.",
+			OutputSchema:       schema,
+			PiNativeJSONSchema: true,
+			Timeout:            15 * time.Second,
+		}
+		result := invoker.Invoke(t.Context(), request)
+		if result.Outcome != ModelInvokeCompleted || result.Text != structuredReply || result.Model != "local-fixture/fixture" {
+			t.Fatalf("Pi native json_schema invocation = %+v", result)
+		}
+		payload := <-payloads
+		captured := decodePiCapturedRequest(t, payload)
+		if !captured.Stream || captured.Model != "fixture" || strings.Contains(payload, `"tools":[{`) {
+			t.Fatalf("extension merge altered baseline request fields: %s", payload)
+		}
+		if len(captured.Messages) != 2 ||
+			piCapturedMessageText(t, captured.Messages[0].Content) != wantSystem ||
+			piCapturedMessageText(t, captured.Messages[1].Content) != "Fixture source." {
+			t.Fatalf("native json_schema call mutated static system or user prompt (wantSystem=%q): %s", wantSystem, payload)
+		}
+		if captured.ResponseFormat == nil ||
+			captured.ResponseFormat.Type != "json_schema" ||
+			captured.ResponseFormat.JSONSchema == nil ||
+			captured.ResponseFormat.JSONSchema.Name != "structured_output" ||
+			!captured.ResponseFormat.JSONSchema.Strict ||
+			string(captured.ResponseFormat.JSONSchema.Schema) != string(schema) {
+			t.Fatalf("unexpected response_format in native json_schema request: %s", payload)
+		}
+	})
 	t.Run("explicit model overrides Pi default", func(t *testing.T) {
 		request := ModelInvokeRequest{
 			RuntimeType: "pi", Model: "local-fixture/fixture-alt", Mode: ModelInvokeText,
@@ -121,6 +168,54 @@ data: [DONE]
 		default:
 		}
 	})
+}
+
+type piCapturedMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+type piCapturedChatRequest struct {
+	Model          string              `json:"model"`
+	Stream         bool                `json:"stream"`
+	Messages       []piCapturedMessage `json:"messages"`
+	ResponseFormat *struct {
+		Type       string `json:"type"`
+		JSONSchema *struct {
+			Name   string          `json:"name"`
+			Strict bool            `json:"strict"`
+			Schema json.RawMessage `json:"schema"`
+		} `json:"json_schema"`
+	} `json:"response_format"`
+}
+
+func decodePiCapturedRequest(t *testing.T, payload string) piCapturedChatRequest {
+	t.Helper()
+	var parsed piCapturedChatRequest
+	if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+		t.Fatalf("decode Pi request payload: %v: %s", err, payload)
+	}
+	return parsed
+}
+
+func piCapturedMessageText(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var plain string
+	if err := json.Unmarshal(raw, &plain); err == nil {
+		return plain
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		t.Fatalf("decode Pi message content %s: %v", raw, err)
+	}
+	var b strings.Builder
+	for _, part := range parts {
+		b.WriteString(part.Text)
+	}
+	return b.String()
 }
 
 func TestClassifyPiModelInvokeFailureSanitizesAndDistinguishesCauses(t *testing.T) {

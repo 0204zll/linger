@@ -31,19 +31,32 @@ func invokePiModel(ctx context.Context, request ModelInvokeRequest, installed Mo
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Pi background profile is unavailable"}
 	}
-	instructions := structuredModelInvokeInstructions(request)
+	// Keep --system-prompt strictly static so local KV and cloud prefix caches
+	// never invalidate on output schema changes.
 	instructionsFile := ""
-	if instructions != "" {
+	if request.Instructions != "" {
 		instructionsFile = filepath.Join(scratch, "instructions.md")
-		if err := os.WriteFile(instructionsFile, []byte(instructions), 0o600); err != nil {
+		if err := os.WriteFile(instructionsFile, []byte(request.Instructions), 0o600); err != nil {
 			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi background instructions"}
+		}
+	}
+	extensionFile := ""
+	prompt := request.Input
+	if request.Mode == ModelInvokeStructured {
+		if request.PiNativeJSONSchema {
+			extensionFile, err = native.WritePiStructuredOutputExtension(scratch, request.OutputSchema)
+			if err != nil {
+				return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi structured output extension"}
+			}
+		} else {
+			prompt = structuredModelInvokeInput(request)
 		}
 	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
-	answer, model, err := native.InvokePiModel(
+	answer, model, err := native.InvokePiModelWithExtension(
 		invokeCtx, native.Profile{Program: installed.ExecutablePath, Env: environment},
-		work, instructionsFile, request.Model, request.Input, request.ReasoningEffort,
+		work, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,
 	)
 	var result ModelInvokeResult
 	switch {
