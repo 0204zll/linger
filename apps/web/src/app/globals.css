@@ -4719,7 +4719,6 @@ button.question-choice:focus-visible {
     hsl(38 95% 50% / 0.14) 0 50%, hsl(45 100% 60%) 70%, hsl(22 95% 55%) 88%,
     hsl(38 95% 50% / 0.14) 100%;
   isolation: isolate;
-  color: hsl(28 90% 45%);
 }
 .xs-nav-btn.is-recording::before,
 .xs-nav-btn.is-recording::after {
@@ -4752,10 +4751,7 @@ button.question-choice:focus-visible {
     linear-gradient(var(--app-surface), var(--app-surface)) padding-box,
     conic-gradient(from var(--xs-nav-orbit), var(--xs-nav-ring)) border-box;
 }
-.xs-nav-quick .xs-nav-btn.is-recording {
-  color: var(--app-ink);
-}
-.xs-nav-quick .xs-nav-btn.is-recording svg {
+.xs-nav-btn.is-recording svg {
   color: hsl(28 90% 45%);
 }
 
