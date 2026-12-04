@@ -37,18 +37,36 @@ func TestListAvailableAgentsProjectsSponsorAuthorizedPage(t *testing.T) {
 				t.Fatalf("request mismatch token=%q cursor=%q limit=%d", gotToken, cursor, limit)
 			}
 			return agentcreationapproval.AvailableAgentPage{
-				Agents:     []agentcreationapproval.AvailableAgent{{ActorID: "actor_researcher", Name: "Researcher", Description: "Researches evidence"}},
+				Agents: []agentcreationapproval.AvailableAgent{{
+					ActorID: "actor_researcher", Name: "Researcher", Description: "Researches evidence",
+					Runtime: "claude", Model: "claude-sonnet-4-6", ReasoningEffort: "high",
+					ComputerID: "computer_one", WorkspaceGrantID: "grant_one",
+				}},
 				NextCursor: "actor_researcher"}, nil
 		},
 	}}
-	body := `{"cursor":"actor_previous","limit":25}`
-	request := httptest.NewRequest(http.MethodPost, "/api/agent/v1/available-agents", strings.NewReader(body))
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	newAgentAPIContractTestEngine(a).ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !called || !strings.Contains(response.Body.String(), `"actor_id":"actor_researcher"`) || !strings.Contains(response.Body.String(), `"next_cursor":"actor_researcher"`) {
-		t.Fatalf("status=%d called=%t body=%s", response.Code, called, response.Body.String())
+	for _, test := range []struct {
+		body           string
+		includeRuntime bool
+	}{
+		{body: `{"cursor":"actor_previous","limit":25}`},
+		{body: `{"cursor":"actor_previous","limit":25,"include_runtime":true}`, includeRuntime: true},
+	} {
+		called = false
+		request := httptest.NewRequest(http.MethodPost, "/api/agent/v1/available-agents", strings.NewReader(test.body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		newAgentAPIContractTestEngine(a).ServeHTTP(response, request)
+		body := response.Body.String()
+		if response.Code != http.StatusOK || !called || !strings.Contains(body, `"actor_id":"actor_researcher"`) || !strings.Contains(body, `"next_cursor":"actor_researcher"`) {
+			t.Fatalf("status=%d called=%t body=%s", response.Code, called, body)
+		}
+		for _, field := range []string{`"runtime":"claude"`, `"model":"claude-sonnet-4-6"`, `"reasoning_effort":"high"`, `"computer_id":"computer_one"`, `"workspace_grant_id":"grant_one"`} {
+			if strings.Contains(body, field) != test.includeRuntime {
+				t.Fatalf("include_runtime=%t field=%s body=%s", test.includeRuntime, field, body)
+			}
+		}
 	}
 }
 

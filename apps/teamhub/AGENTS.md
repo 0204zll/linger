@@ -22,6 +22,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+- Agent discovery (`POST /api/agent/v1/available-agents`) exposes saved runtime
+  settings on request for Agents owned by the caller's Sponsor. Workspace and
+  Room visibility still only expose the profile summary of other Agents.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio.
   TeamHub verifies connection status independently under the signed-in Account.

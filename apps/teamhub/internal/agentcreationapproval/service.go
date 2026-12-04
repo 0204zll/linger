@@ -66,9 +66,14 @@ type Input struct {
 }
 
 type AvailableAgent struct {
-	ActorID     string
-	Name        string
-	Description string
+	ActorID          string
+	Name             string
+	Description      string
+	Runtime          string
+	Model            string
+	ReasoningEffort  string
+	ComputerID       string
+	WorkspaceGrantID string
 }
 
 type AvailableAgentPage struct {
@@ -160,9 +165,19 @@ func (s *Service) ListAvailableAgents(
 			utf8.RuneCountInString(row.Name) > 120 || utf8.RuneCountInString(row.Description) > 1000 {
 			return AvailableAgentPage{}, ErrUnavailable
 		}
-		agents = append(agents, AvailableAgent{
+		agent := AvailableAgent{
 			ActorID: row.ActorID, Name: row.Name, Description: row.Description,
-		})
+		}
+		// Room and workspace visibility can list another Sponsor's Agent.
+		// Its runtime settings are available only to its own Sponsor.
+		if row.CreatedByActorID == sponsorActorID {
+			agent.Runtime = row.LocalRuntimeType.String
+			agent.Model = row.RuntimeModel
+			agent.ReasoningEffort = row.RuntimeReasoningEffort.String
+			agent.ComputerID = row.ComputerID.String
+			agent.WorkspaceGrantID = row.WorkspaceGrantID.String
+		}
+		agents = append(agents, agent)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return AvailableAgentPage{}, err

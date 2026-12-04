@@ -1391,6 +1391,9 @@ components:
       additionalProperties: false
       required: []
       properties:
+        include_runtime:
+          type: boolean
+          description: Include saved runtime settings for Agents owned by the calling Agent's Sponsor.
         cursor:
           $ref: "./common.yaml#/components/schemas/Id"
           description: Opaque continuation cursor returned by the preceding page.
@@ -1424,6 +1427,19 @@ components:
           type: string
           maxLength: 1000
           description: Current Human-facing description of the Agent's role and capability.
+        runtime:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeType"
+        model:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Saved model ID when set.
+        reasoning_effort:
+          $ref: "./domain.yaml#/components/schemas/AgentReasoningEffort"
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        workspace_grant_id:
+          $ref: "./common.yaml#/components/schemas/Id"
     AgentListAvailableAgentsResponse:
       type: object
       description: >-

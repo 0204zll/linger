@@ -68,6 +68,10 @@ The current entry points are the ones help lists.
 
 `agent list` and `agent get --agent-id <actor-id>` show the General Agents under a Sponsor. `agent create --name <name> --prompt-file <path>` creates an Agent at once: in a Room the Sponsor is in it joins that Room, and in the Sponsor's Direct Room it is created without joining. `agent update` changes only the name, description or prompt it is given; without `--agent-id` it changes the caller. A name or description change runs at once; a prompt change runs at once only for an uninitialized Agent in the current Room. Any other prompt change, and an `agent create` in a Room the Sponsor is not in, waits for the Sponsor: the command returns a confirmation card and exits 0; TeamHub runs it after approval and reports the result, so do not run it again. `room create --name <name> --member-id <actor-id> --content <brief>` creates a collaboration Room at once, owned by the Sponsor, with its members and first message, and hands the work to the caller in that Room. Each Agent added at creation must have the same Sponsor as the caller. `room invite --agent-id <actor-id>` adds an existing Agent from `agent list` to the current Room at once, with the Sponsor's authority; a Direct Room or Thread keeps its members. A Task context cannot use these commands.
 
+Use `teamhub agent list --show-runtime` to see the saved Runtime, model,
+reasoning effort, Computer ID and workspace grant ID for the Sponsor's own
+Agents. Add `--json` for machine-readable output.
+
 `room handoff --inbox room:<room-id> --content <instruction>` lets Another Me, in its direct chat and in a turn its Human started by writing or deciding a card, hand that request to itself in another Room where both are members. TeamHub posts a hidden handoff there that wakes Another Me's Context in that Room, which then posts and mentions Agents itself; the direct chat never writes in that Room. Results come back with `message direct`.
 
 ```bash

@@ -227,7 +227,14 @@ const agentList = definition(
   ["agent", "list"],
   "list_available_agents",
   "List active General Agents of the current Human sponsor.",
-  listOptions,
+  {
+    ...listOptions,
+    "--show-runtime": {
+      description:
+        "Include saved runtime settings for the Sponsor's own Agents.",
+      boolean: true,
+    },
+  },
   async (args) => {
     assertPositionals(args, 0);
     return {
@@ -237,6 +244,9 @@ const agentList = definition(
           integer(option(args, "--limit"), "--limit", 1, 100),
         ),
         ...optional("cursor", option(args, "--cursor")),
+        ...(option(args, "--show-runtime") === undefined
+          ? {}
+          : { include_runtime: true }),
       }),
     };
   },

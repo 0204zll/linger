@@ -46,10 +46,11 @@ func TestAgentCreationApprovalPostgreSQLVerticalSlice(t *testing.T) {
 	if _, err := env.pool.Exec(t.Context(), `
 		INSERT INTO agent_registrations(
 			actor_id,tenant_id,agent_management_id,status,description,instructions,runtime_model,
+			runtime_reasoning_effort,
 			created_by_actor_id,visibility_scope,agent_type,
 			computer_id,local_runtime_type,workspace_grant_id
 		) VALUES($1,$2,$3,'active','Researches evidence.','Execute discussed Tasks.','gpt-5',
-			'actor_acme_alice','sponsor','general','computer_fixture','codex','grant_files')`,
+			'high','actor_acme_alice','sponsor','general','computer_fixture','codex','grant_files')`,
 		discussionAgentActorID, acmeTenant, discussionAgentManagementID); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +100,10 @@ func TestAgentCreationApprovalPostgreSQLVerticalSlice(t *testing.T) {
 	if availableByID[discussionAgentActorID].Name != "Discussion Worker" ||
 		availableByID[workspaceAgentActorID].Name != "Workspace Worker" {
 		t.Fatalf("available Agents=%+v", available.Agents)
+	}
+	if agent := availableByID[discussionAgentActorID]; agent.Runtime != "codex" || agent.Model != "gpt-5" ||
+		agent.ReasoningEffort != "high" || agent.ComputerID != "computer_fixture" || agent.WorkspaceGrantID != "grant_files" {
+		t.Fatalf("Sponsor-owned Agent settings=%+v", agent)
 	}
 	for _, forbiddenActorID := range []string{
 		inactiveAgentActorID, "actor_acme_official",
@@ -453,6 +458,24 @@ func TestAgentCreationApprovalPostgreSQLVerticalSlice(t *testing.T) {
 		seedPeerHumanActor(t, env.pool)
 		if _, err := env.pool.Exec(t.Context(), `UPDATE agent_registrations SET created_by_actor_id='actor_acme_bob' WHERE actor_id=$1`, workspaceAgentActorID); err != nil {
 			t.Fatal(err)
+		}
+		page, err := service.ListAvailableAgents(t.Context(), token, "", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, agent := range page.Agents {
+			if agent.ActorID == workspaceAgentActorID {
+				found = true
+				if agent != (agentcreationapproval.AvailableAgent{
+					ActorID: workspaceAgentActorID, Name: "Workspace Worker", Description: "Visible across the workspace.",
+				}) {
+					t.Fatalf("another Sponsor's Agent should only expose its profile summary: %+v", agent)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("workspace-visible Agent was not listed")
 		}
 		snapshot := typedcard.RoomCreationSnapshot{
 			OriginRoomID: originRoomID, Name: "Agent admission " + suffix, MemberIDs: []string{workspaceAgentActorID},

@@ -53,15 +53,24 @@ func (a *App) listAvailableAgents(c *gin.Context) {
 	if a.writeAgentCreationApprovalError(c, err) {
 		return
 	}
+	includeRuntime := request.IncludeRuntime != nil && *request.IncludeRuntime
 	agents := make([]teamhubagentapi.AgentAvailableAgent, 0, len(result.Agents))
 	for _, agent := range result.Agents {
 		if agent.ActorID == "" || strings.TrimSpace(agent.Name) == "" {
 			a.writeAgentCreationApprovalError(c, agentcreationapproval.ErrUnavailable)
 			return
 		}
-		agents = append(agents, teamhubagentapi.AgentAvailableAgent{
+		item := teamhubagentapi.AgentAvailableAgent{
 			ActorId: agent.ActorID, Name: agent.Name, Description: agent.Description,
-		})
+		}
+		if includeRuntime {
+			item.Runtime = agentSetting(teamhubagentapi.LocalRuntimeType(agent.Runtime))
+			item.Model = agentSetting(agent.Model)
+			item.ReasoningEffort = agentSetting(agent.ReasoningEffort)
+			item.ComputerId = agentSetting(agent.ComputerID)
+			item.WorkspaceGrantId = agentSetting(agent.WorkspaceGrantID)
+		}
+		agents = append(agents, item)
 	}
 	response := teamhubagentapi.AgentListAvailableAgentsResponse{
 		Agents: agents,
@@ -70,6 +79,13 @@ func (a *App) listAvailableAgents(c *gin.Context) {
 		response.NextCursor = &result.NextCursor
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+func agentSetting[T ~string](setting T) *T {
+	if setting == "" {
+		return nil
+	}
+	return ptr(setting)
 }
 
 func (a *App) submitAgentCreationApprovalRequest(c *gin.Context) {

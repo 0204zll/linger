@@ -995,6 +995,30 @@ func (e EditNativeDocumentSemanticOperationCommand) Valid() bool {
 	}
 }
 
+// Defines values for LocalRuntimeType.
+const (
+	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
+	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
+	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
+	LocalRuntimeTypePi          LocalRuntimeType = "pi"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeType enum.
+func (e LocalRuntimeType) Valid() bool {
+	switch e {
+	case LocalRuntimeTypeAntigravity:
+		return true
+	case LocalRuntimeTypeClaude:
+		return true
+	case LocalRuntimeTypeCodex:
+		return true
+	case LocalRuntimeTypePi:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PersonalProfileTimelineEntryKind.
 const (
 	Education  PersonalProfileTimelineEntryKind = "education"
@@ -1756,11 +1780,22 @@ type AgentAvailableAgent struct {
 	// ActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ActorId Id `json:"actor_id"`
 
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId *Id `json:"computer_id,omitempty"`
+
 	// Description Current Human-facing description of the Agent's role and capability.
 	Description string `json:"description"`
 
+	// Model Saved model ID when set.
+	Model *string `json:"model,omitempty"`
+
 	// Name Current Agent display name.
-	Name string `json:"name"`
+	Name            string                `json:"name"`
+	ReasoningEffort *AgentReasoningEffort `json:"reasoning_effort,omitempty"`
+	Runtime         *LocalRuntimeType     `json:"runtime,omitempty"`
+
+	// WorkspaceGrantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	WorkspaceGrantId *Id `json:"workspace_grant_id,omitempty"`
 }
 
 // AgentCLIFile A Document the Agent reads. An Agent reads, writes and manages every Document its Human does; shared_with_me marks a Document someone shared with this Agent so it knows to look at it.
@@ -2272,6 +2307,9 @@ type AgentListAvailableAgentsRequest struct {
 	// Cursor Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Cursor *Id `json:"cursor,omitempty"`
 
+	// IncludeRuntime Include saved runtime settings for Agents owned by the calling Agent's Sponsor.
+	IncludeRuntime *bool `json:"include_runtime,omitempty"`
+
 	// Limit Maximum number of Agents returned in this page.
 	Limit *int32 `json:"limit,omitempty"`
 }
@@ -2522,6 +2560,9 @@ type AgentReadMessageAuthorKind string
 
 // AgentReadMessageMessageKind defines model for AgentReadMessage.MessageKind.
 type AgentReadMessageMessageKind string
+
+// AgentReasoningEffort defines model for AgentReasoningEffort.
+type AgentReasoningEffort = string
 
 // AgentReferenceMessageSegment Actor-reference segment. Include type: reference, content, target, and target_type.
 type AgentReferenceMessageSegment struct {
@@ -3201,6 +3242,9 @@ type HtmlFragmentSegment struct {
 
 // Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 type Id = string
+
+// LocalRuntimeType defines model for LocalRuntimeType.
+type LocalRuntimeType string
 
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string

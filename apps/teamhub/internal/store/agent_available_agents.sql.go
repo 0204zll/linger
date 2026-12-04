@@ -44,6 +44,12 @@ const listAgentSponsorAvailableAgents = `-- name: ListAgentSponsorAvailableAgent
 SELECT registration.actor_id,
        actor.display_name AS name,
        registration.description,
+       registration.created_by_actor_id,
+       registration.local_runtime_type,
+       registration.runtime_model,
+       registration.runtime_reasoning_effort,
+       registration.computer_id,
+       registration.workspace_grant_id,
        registration.created_at
 FROM agent_registrations registration
 JOIN actors actor
@@ -104,10 +110,16 @@ type ListAgentSponsorAvailableAgentsParams struct {
 }
 
 type ListAgentSponsorAvailableAgentsRow struct {
-	ActorID     string             `json:"actor_id"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	ActorID                string             `json:"actor_id"`
+	Name                   string             `json:"name"`
+	Description            string             `json:"description"`
+	CreatedByActorID       string             `json:"created_by_actor_id"`
+	LocalRuntimeType       pgtype.Text        `json:"local_runtime_type"`
+	RuntimeModel           string             `json:"runtime_model"`
+	RuntimeReasoningEffort pgtype.Text        `json:"runtime_reasoning_effort"`
+	ComputerID             pgtype.Text        `json:"computer_id"`
+	WorkspaceGrantID       pgtype.Text        `json:"workspace_grant_id"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) ListAgentSponsorAvailableAgents(ctx context.Context, arg ListAgentSponsorAvailableAgentsParams) ([]ListAgentSponsorAvailableAgentsRow, error) {
@@ -128,6 +140,12 @@ func (q *Queries) ListAgentSponsorAvailableAgents(ctx context.Context, arg ListA
 			&i.ActorID,
 			&i.Name,
 			&i.Description,
+			&i.CreatedByActorID,
+			&i.LocalRuntimeType,
+			&i.RuntimeModel,
+			&i.RuntimeReasoningEffort,
+			&i.ComputerID,
+			&i.WorkspaceGrantID,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

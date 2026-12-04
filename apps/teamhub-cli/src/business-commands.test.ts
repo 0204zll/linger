@@ -670,6 +670,47 @@ describe("agent commands", () => {
     }
   }
 
+  it("lists saved runtime settings on request in text and JSON", async () => {
+    const agent = {
+      actor_id: "actor_two",
+      name: "Reviewer",
+      description: "Reviews patches",
+    };
+    const ordinary = await run(["agent", "list"], { agents: [agent] });
+    expect(ordinary.exitCode).toBe(0);
+    expect(ordinary.body()).toEqual({ limit: 50 });
+    expect(ordinary.stdout).not.toContain("RUNTIME");
+
+    const configured = {
+      ...agent,
+      runtime: "claude",
+      model: "claude-sonnet-4-6",
+      reasoning_effort: "high",
+      computer_id: "computer_one",
+      workspace_grant_id: "grant_one",
+    };
+    const listed = await run(
+      ["agent", "list", "--show-runtime", "--cursor", "actor_previous"],
+      { agents: [configured], next_cursor: "actor_two" },
+    );
+    expect(listed.exitCode).toBe(0);
+    expect(listed.path()).toBe("/api/agent/v1/available-agents");
+    expect(listed.body()).toEqual({
+      cursor: "actor_previous",
+      include_runtime: true,
+      limit: 50,
+    });
+    expect(listed.stdout).toContain(
+      "claude  claude-sonnet-4-6  high  computer_one  grant_one",
+    );
+    expect(listed.stdout).toContain("Next cursor: actor_two");
+    const json = await run(["agent", "list", "--show-runtime", "--json"], {
+      agents: [configured],
+    });
+    expect(json.exitCode).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual({ agents: [configured] });
+  });
+
   it("reads one Agent with its complete prompt", async () => {
     const result = await run(["agent", "get", "--agent-id", "actor_two"], {
       actor_id: "actor_two",

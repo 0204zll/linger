@@ -2155,6 +2155,8 @@ export interface components {
     };
     /** @description Manifest-attested pagination input for Sponsor-authorized Agent discovery. Sponsor, Human, Tenant, and candidate Agent identifiers are derived by TeamHub rather than accepted as authority from the caller. */
     AgentListAvailableAgentsRequest: {
+      /** @description Include saved runtime settings for Agents owned by the calling Agent's Sponsor. */
+      include_runtime?: boolean;
       /** @description Opaque continuation cursor returned by the preceding page. */
       cursor?: components["schemas"]["Id"];
       /**
@@ -2164,6 +2166,9 @@ export interface components {
        */
       limit: number;
     };
+    /** @enum {string} */
+    LocalRuntimeType: "codex" | "claude" | "pi" | "antigravity";
+    AgentReasoningEffort: string;
     /** @description One active General Agent that the calling Agent's Human Sponsor is authorized to use. */
     AgentAvailableAgent: {
       /** @description Exact TeamHub Actor identifier accepted by create_room and create_task. */
@@ -2172,6 +2177,12 @@ export interface components {
       name: string;
       /** @description Current Human-facing description of the Agent's role and capability. */
       description: string;
+      runtime?: components["schemas"]["LocalRuntimeType"];
+      /** @description Saved model ID when set. */
+      model?: string;
+      reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      computer_id?: components["schemas"]["Id"];
+      workspace_grant_id?: components["schemas"]["Id"];
     };
     /** @description One stable page of active General Agents authorized for the calling Agent's exact Human Sponsor, plus the Manifest attested in the same authorization transaction. */
     AgentListAvailableAgentsResponse: {

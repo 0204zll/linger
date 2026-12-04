@@ -17,6 +17,12 @@ FOR SHARE OF registration;
 SELECT registration.actor_id,
        actor.display_name AS name,
        registration.description,
+       registration.created_by_actor_id,
+       registration.local_runtime_type,
+       registration.runtime_model,
+       registration.runtime_reasoning_effort,
+       registration.computer_id,
+       registration.workspace_grant_id,
        registration.created_at
 FROM agent_registrations registration
 JOIN actors actor

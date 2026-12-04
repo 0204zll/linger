@@ -237,16 +237,21 @@ export function renderBusinessResult(command: string, result: Json): string {
         "No available agents.",
         ...optionalLine("Next cursor", result.next_cursor),
       ].join("\n");
-    return list(
-      "agent",
-      items,
-      [
-        ["ACTOR ID", "actor_id"],
-        ["NAME", "name"],
-        ["DESCRIPTION", "description"],
-      ],
-      result.next_cursor,
-    );
+    const columns: [string, string][] = [
+      ["ACTOR ID", "actor_id"],
+      ["NAME", "name"],
+      ["DESCRIPTION", "description"],
+    ];
+    const runtimeColumns: [string, string][] = [
+      ["RUNTIME", "runtime"],
+      ["MODEL", "model"],
+      ["REASONING EFFORT", "reasoning_effort"],
+      ["COMPUTER ID", "computer_id"],
+      ["WORKSPACE GRANT ID", "workspace_grant_id"],
+    ];
+    if (items.some((item) => runtimeColumns.some(([, key]) => key in item)))
+      columns.push(...runtimeColumns);
+    return list("agent", items, columns, result.next_cursor);
   }
   if (command === "tracking-items list")
     return list(
