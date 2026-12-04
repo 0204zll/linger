@@ -2,17 +2,17 @@
 set -eu
 
 # >>> release pin
-STACK_VERSION='0.1.0.dev109'
-STACK_SOURCE_COMMIT='3ea7b87c6bd1d57d383c803d5ea2682ba98cefa9'
-STACK_NPM_VERSION='0.1.0-dev.109'
+STACK_VERSION='0.1.0.dev111'
+STACK_SOURCE_COMMIT='8c8199ad13c2d3a8726dadef935fd75b5e196a27'
+STACK_NPM_VERSION='0.1.0-dev.111'
 # shellcheck disable=SC2034
 STACK_RUNTIMES='claude=2.1.326 codex=0.171.0 pi=1.5.2'
 # shellcheck disable=SC2034
 STACK_RUNTIME_BASELINES='claude=2.1.282 codex=0.166.0 pi=1.2.0'
-STACK_KIT_darwin_arm64='371c86f680430327fa95063484f5675ffab5180b6dd447ed6ca8e658e9a37f48'
-STACK_KIT_darwin_x64='e5f95d52a6580de2fff65187b81d87c01c8663024c309d834576e9a68640d27a'
-STACK_KIT_linux_arm64='88be09f1e3b719e546aadbd3bd06bd0aead51bb2fd3edd10caab1763ee5c3607'
-STACK_KIT_linux_x64='a09abf86863db014a8b61a3331eac5e59999fd60f83a68c6c31ff9a304d119f6'
+STACK_KIT_darwin_arm64='8fbc1d17e3cda47af3cda44aedbe090a717885f8840340eb1622afcadc71c541'
+STACK_KIT_darwin_x64='fbabcf1de9ae06c3f505d2e5c6753a0832b2cd74035277fed582779bd227ab1f'
+STACK_KIT_linux_arm64='9d4b11b5e14bb334b94bad9acb4259ea5f75e33e367be8fbe8c08f4a9451fb2f'
+STACK_KIT_linux_x64='95fe1b05b270f8ece4c75ceeed777fe31bea5f35720373df7ee59214fcdc2639'
 # <<< release pin
 
 die() {
@@ -21,11 +21,21 @@ die() {
 }
 
 [ -n "${STACK_VERSION}" ] || die 'this is the unpinned template; use a released launcher'
+# forced_region is exported to the child only for an explicit cn|global. An auto npm race
+# picks the kit tarball mirror and must not override Python's multi-signal probe.
+forced_region=
+case ${SIMPLEX_REGION:-} in
+  cn|global) forced_region=$SIMPLEX_REGION ;;
+esac
 region=${SIMPLEX_REGION:-auto}
 if [ "${1:-}" = --region ]; then
   [ "$#" -ge 2 ] || die '--region requires auto, global or cn'
   region=$2
   shift 2
+  case "$region" in
+    cn|global) forced_region=$region ;;
+    auto) forced_region= ;;
+  esac
 fi
 case "$region" in auto | global | cn) ;; *) die '--region requires auto, global or cn' ;; esac
 bootstrap=false
@@ -50,10 +60,10 @@ esac
 manifest='' inventory='' bytes='' files='' entries='' python='' modules=''
 # >>> bootstrap targets
 case "$target" in
-  darwin-arm64) manifest='44165bb557bc429e98c2cd0226636cb7281c3f5cd272e0a55d4c2d1672652605'; inventory='74c6ee8e37ecaf73f8883e2d6170466694782426b956a78084770be4d0c85f01'; bytes='15242942'; files='1406'; entries='1548'; python='python/bin/python3.12'; modules='modules' ;;
-  darwin-x64) manifest='e02b47d85bbcb480eb44f158890a3f9ba8988e85ad19d134dadece35a2b0b302'; inventory='1e70bb174dfaa6e338884c69034476582372894860ab1ce17f694e89afb92b2e'; bytes='15073511'; files='1403'; entries='1544'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-arm64) manifest='f6840a6c3c289ba5ba067e131efdd3c7d9c74d666e4e492e273a54ab7cfed1e8'; inventory='41d065cff7d052a39ff9bfa8370165cf148a30e0f48e9752f89211940d0400d5'; bytes='17754431'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-x64) manifest='97fad029541557b185c28c413260fdac3435d93a17cd679c7fdb4ebe7090bf13'; inventory='18cf29b14daaf882e3108568b3493b58340edf25c85e7c321eb12867ca2d4478'; bytes='21076504'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-arm64) manifest='dba88a28064004c3e06ace461447770744bc8f7d73a849448a7a0cbd7f3e9e1f'; inventory='030817896b2f1662e63532955006951e301bc3c47fc5fd502a1bbd8f4f65dc2b'; bytes='15257148'; files='1406'; entries='1548'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-x64) manifest='fcd5fa853099f46b25cf45b567936a7097c3ef5213099d6db36f0b0478b38314'; inventory='a1291353bd15e8184d92b9fca29e99391ab91560ed1c19e5cd0ab7757a4fc88f'; bytes='15087254'; files='1403'; entries='1544'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-arm64) manifest='91b8de93aa3772343d10e25740d7e3f7bb2d93380858f75972ceaae877c74afe'; inventory='d6b5f154c91b35cea788db9daa130ad4f92ff0168fd9be07d23f879ef54554b9'; bytes='17767516'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-x64) manifest='2cd7d0c80446f777e2dbe9de1c4e4ebf386b9a3c93b4ec5101d6e42667548b2f'; inventory='d0ea7b5be07de20c5717e04631ca674d24aabbbc45bc2f926eb929a960be0d24'; bytes='21091873'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
   *) die 'release lacks bootstrap pins' ;;
 esac
 # <<< bootstrap targets
@@ -327,7 +337,11 @@ fi
 cleanup
 staging=''
 lock=''
-SIMPLEX_REGION=$region
+if [ -n "$forced_region" ]; then
+  SIMPLEX_REGION=$forced_region
+else
+  SIMPLEX_REGION=auto
+fi
 export SIMPLEX_REGION
 final=$(cd "$final" && pwd -P) || die 'could not resolve verified kit location'
 if "$bootstrap"; then
