@@ -2,6 +2,64 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.1",
+      "publishedAt": "2026-12-04",
+      "zh": {
+        "headline": "本地模型升级至 0.1.0.dev111、下载源可选与 Qwen4 修复",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "本地模型运行时升级至 0.1.0.dev111",
+            "summary": "全部 PolyStrata 配方升级至 v0.2.20-poly.10，llama.cpp 配方继续使用 llama.cpp；Qwen4-35B-A3B 新增 BasinKV 档位，8–12 GB 显卡保持 128K 上下文，16 GB 及以上可到 256K；/health 探测超时改为重试而不是直接失败，引擎重载后保留已固定的 API Key，并新增待用模型状态对齐与更稳健的 ModelScope 下载源识别。"
+          },
+          {
+            "icon": "plug",
+            "title": "本地模型下载源可选可切换",
+            "summary": "新增下载源控件，可在 Auto、ModelScope 与 Hugging Face 之间切换，并就地重新探测；本地电脑离线时控件会锁定并拒绝修改；临时的 SIMPLEX_REGION 不会写入已保存的区域缓存，已保存的选择也不会被探测结果覆盖。"
+          },
+          {
+            "icon": "message",
+            "title": "Kokoro INT8 音色与更稳妥的 Live 浏览",
+            "summary": "语音模型切换为 Kokoro v1.0 INT8 并简化音色选择；Live 遇到反爬路由或机器人拦截时会立即停止，把页面交回用户，或等站点冷却结束；双通道同步个人资料活动并加压缩保护；裸链接在随后出现的 CJK 标点处结束，不再把后面的文字吞进链接。"
+          }
+        ],
+        "fixes": [
+          "Qwen4 等本地模型把不支持的推理强度向下收敛而不是向上提升，显式选择 none 时保持 none",
+          "8–16 GB 显卡优先展示 Inkling IQ3_S 候选，recommended 标识仍留在原推荐构建上",
+          "第三方与本地 Pi 端点不再声明 supportsDeveloperRole 能力",
+          "语音与朗读控制改走 sidecar HTTP，并改为监听磁盘任务而不是轮询",
+          "修复区域缓存污染并恢复 TTL 过期：过期缓存不再继续生效，回退探测一小时后失效"
+        ]
+      },
+      "en": {
+        "headline": "Local models 0.1.0.dev111, selectable download sources, and Qwen4 fixes",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "Local models runtime is now 0.1.0.dev111",
+            "summary": "All PolyStrata recipes upgrade to v0.2.20-poly.10 while llama.cpp recipes stay on llama.cpp, Qwen4-35B-A3B gains BasinKV tiers that hold 128K context on 8-12 GB cards and reach 256K on 16 GB and up, a transient /health probe is retried instead of failing the sidecar, a pinned API key survives engine reloads, standby models reconcile, and ModelScope download source detection is hardened."
+          },
+          {
+            "icon": "plug",
+            "title": "Choose your local model download source",
+            "summary": "Adds a Download source control for Auto, ModelScope, and Hugging Face with an inline Re-detect, locks itself and refuses changes while the Local Computer is offline, and keeps a temporary SIMPLEX_REGION override out of the saved region cache, so a saved choice resists probe overwrites."
+          },
+          {
+            "icon": "message",
+            "title": "Kokoro INT8 voices and safer Live browsing",
+            "summary": "Selects Kokoro v1.0 INT8 voice models with simplified voice selectors, makes Live stop and hand the page back to you (or wait out the site's cooldown) when it meets an anti-bot route or bot wall, syncs profile activity across both channels behind a compaction guard, and ends bare autolinks at trailing CJK punctuation instead of swallowing the text after them."
+          }
+        ],
+        "fixes": [
+          "Qwen4 and other local models clamp an unsupported reasoning effort downward instead of upward, and an explicit choice of none stays none",
+          "The Inkling IQ3_S candidate is presented first on 8-16 GB GPUs while the recommended build keeps its badge",
+          "Third-party and local Pi endpoints no longer advertise supportsDeveloperRole",
+          "Speech and Read aloud control now travels over sidecar HTTP and watches disk-backed jobs instead of polling",
+          "Fixed region cache poisoning and restored TTL expiry: a stale cached region no longer outlives the probe that wrote it and a fallback probe expires after one hour"
+        ]
+      }
+    },
+    {
       "version": "0.2.0",
       "publishedAt": "2026-12-04",
       "zh": {
