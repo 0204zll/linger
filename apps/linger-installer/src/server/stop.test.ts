@@ -9,7 +9,11 @@ import { withLocalModelsLock } from "@linger/local-installation/local-models";
 import { parseInstallerArguments } from "../main.js";
 import { launchInstaller } from "./launch.js";
 import { privateDirectory, privateWrite } from "./storage.js";
-import { stopDesktopInstallation, type StopDependencies } from "./stop.js";
+import {
+  stopDesktopInstallation,
+  stopDiagnosticsHome,
+  type StopDependencies,
+} from "./stop.js";
 
 const clean: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -409,4 +413,68 @@ test("forwards deadlineAt to stopModels", async () => {
   );
   expect(outcome.failed).toEqual([]);
   expect(receivedDeadlineAt).toBe(deadlineAt);
+});
+
+test("stops orphaned Windows cua-driver.exe under appDir without touching other processes", async () => {
+  const value = await home();
+  const appDir = "C:\\Program Files\\Linger";
+  const killed: number[] = [];
+  const logs: string[] = [];
+  const outcome = await stopDesktopInstallation(
+    { ...options(value), appDir, log: (line) => logs.push(line) },
+    {
+      load: async () => undefined,
+      stopModels: async () => {},
+      listWindowsProcesses: async () => [
+        {
+          pid: 5100,
+          parent: 1,
+          created: 100,
+          command: `"${appDir}\\resources\\cli\\computer-tools\\cua\\cua-driver.exe" mcp --direct`,
+        },
+        {
+          pid: 5101,
+          parent: 1,
+          created: 100,
+          command: `${appDir}\\resources\\cli\\computer-tools\\cua\\cua-driver.exe mcp --direct`,
+        },
+        {
+          pid: 5150,
+          parent: 1,
+          created: 101,
+          command: `powershell.exe -Command "${appDir}\\resources\\cli\\computer-tools\\cua\\cua-driver.exe"`,
+        },
+        {
+          pid: 5200,
+          parent: 1,
+          created: 101,
+          command: '"C:\\Other\\cua-driver.exe" mcp --direct',
+        },
+      ],
+      killProcess: (pid) => {
+        killed.push(pid);
+      },
+    },
+  );
+  expect(outcome.failed).toEqual([]);
+  expect(killed).toEqual([5100, 5101]);
+  expect(logs).toContain("Stopped orphaned cua-driver.exe (PID 5100).");
+  expect(logs).toContain("Stopped orphaned cua-driver.exe (PID 5101).");
+});
+
+test("stopDiagnosticsHome prefers the recorded or active custom home over an unused default home", async () => {
+  const defaultHome = await home();
+  const customHome = await home();
+
+  expect(await stopDiagnosticsHome(defaultHome)).toBe(defaultHome);
+  expect(await stopDiagnosticsHome(defaultHome, [customHome])).toBe(
+    path.resolve(customHome),
+  );
+
+  await mkdir(path.join(defaultHome, "desktop"), { recursive: true });
+  await writeFile(
+    path.join(defaultHome, "desktop", "local-server.json"),
+    JSON.stringify({ home: customHome }),
+  );
+  expect(await stopDiagnosticsHome(defaultHome)).toBe(path.resolve(customHome));
 });

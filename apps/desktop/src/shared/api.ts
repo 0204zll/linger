@@ -232,6 +232,9 @@ export interface LingerDesktopApi {
     // Refreshes local-account.json with the owner email verified directly from
     // the installed TeamHub server (never accepts an email from the renderer).
     syncEmail?(): Promise<void>;
+    // Updates local-account.json with a changed password only after the
+    // installed TeamHub server verifies it.
+    syncPassword?(password: string): Promise<void>;
   };
   // Whether the window is pointed at this app's own local installation,
   // independent of startup/resume readiness.
@@ -396,6 +399,7 @@ export const IPC = {
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localAccountSyncEmail: "local-account.sync-email",
+  localAccountSyncPassword: "local-account.sync-password",
   localServerOwned: "local-server.owned",
   updateState: "update.state",
   updateStateEvent: "update.state.event",

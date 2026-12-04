@@ -4809,6 +4809,7 @@ describe("LocalServerModule install location", () => {
           path: f.home,
           custom: false,
           error: "Linger can't write to this folder. Choose another one.",
+          errorDetail: { code: "not_writable" },
           rejectedPath: locked,
         });
       } finally {
@@ -5614,6 +5615,14 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
     await f.module.stopLocalServicesOnQuit();
     await installPromise;
+    expect(existsSync(path.join(f.home, "installer", "quit-stop.log"))).toBe(
+      false,
+    );
+    expect(
+      existsSync(
+        path.join(path.resolve(chosenHome), "installer", "quit-stop.log"),
+      ),
+    ).toBe(true);
     expect(
       JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
     ).toEqual({
@@ -10161,6 +10170,69 @@ describe("LocalServerModule owner account", () => {
         "/v0/auth/logout",
       ]);
       expect(info).toHaveBeenCalledWith("local_server.account_email_synced");
+    } finally {
+      info.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("syncs local-account.json password after verifying with the installed TeamHub server", async () => {
+    const updatedPassword = "updated-web-password-1";
+    const seenPaths: string[] = [];
+    const baseFetcher = passwordTeamhub(
+      updatedPassword,
+      () => new Response(null, { status: 204 }),
+    );
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        seenPaths.push(url.pathname);
+        return baseFetcher(input, init);
+      },
+    );
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const info = vi.spyOn(silentLog, "info");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      seenPaths.length = 0;
+      await f.module.syncAccountPassword(updatedPassword);
+      const file = path.join(
+        f.home,
+        "instances",
+        LOCAL_INSTANCE,
+        "local-account.json",
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        ...OWNER,
+        password: updatedPassword,
+      });
+      expect(seenPaths).toEqual([
+        "/v0/local/identity",
+        "/v0/auth/login",
+        "/v0/auth/logout",
+      ]);
+      expect(info).toHaveBeenCalledWith("local_server.account_password_synced");
+
+      // A wrong password is rejected without overwriting local-account.json.
+      await expect(
+        f.module.syncAccountPassword("wrong-password-123"),
+      ).rejects.toThrow();
+      expect(JSON.parse(readFileSync(file, "utf8")).password).toBe(
+        updatedPassword,
+      );
     } finally {
       info.mockRestore();
       await f.host.stop("quit");

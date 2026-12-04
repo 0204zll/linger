@@ -60,3 +60,43 @@ test("revokeFoundationGpuSharing clears legacy model-services.json without spawn
   expect(run).not.toHaveBeenCalled();
   await expect(stat(legacyFile)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+test("prepareFoundationServices retires a legacy Bifrost process and removes stale bifrost-addr on upgrade", async () => {
+  const { home, instance } = await fixture();
+  const runtimeDir = path.join(home, "runtime", "localmodels");
+  const bifrostDir = path.join(runtimeDir, "bifrost");
+  await mkdir(bifrostDir, { recursive: true, mode: 0o700 });
+  const addrFile = path.join(runtimeDir, "bifrost-addr");
+  await writeFile(addrFile, "http://127.0.0.1:18480\n", { mode: 0o600 });
+  const killed: number[] = [];
+  await prepareFoundationServices(
+    instance,
+    "local-models",
+    {
+      home,
+      signal: new AbortController().signal,
+    },
+    {
+      listWindowsProcesses: async () => [
+        {
+          pid: 6200,
+          parent: 1,
+          created: 100,
+          command: `"${path.join(bifrostDir, "bifrost-http.exe")}" -app-dir "${bifrostDir}" -port 18480`,
+        },
+        {
+          pid: 6201,
+          parent: 1,
+          created: 101,
+          command:
+            '"C:\\Other\\bifrost-http.exe" -app-dir "C:\\Other" -port 18480',
+        },
+      ],
+      killProcess: (pid) => {
+        killed.push(pid);
+      },
+    },
+  );
+  expect(killed).toEqual([6200]);
+  await expect(stat(addrFile)).rejects.toMatchObject({ code: "ENOENT" });
+});

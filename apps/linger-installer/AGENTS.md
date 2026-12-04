@@ -152,7 +152,7 @@ but fails verification is a stop failure, so the helper logs the repair
 guidance, prints a JSON failure and exits nonzero without running or
 downloading that tool; Windows uninstall aborts on that failure, replacement
 setup reports it and proceeds, and Desktop explicit Quit logs it in
-`<home>/installer/quit-stop.log`. A missing pinned kit has nothing to stop.
+`<active home>/installer/quit-stop.log`. A missing pinned kit has nothing to stop.
 
 The desktop setup page's headless commands run before anything is installed
 (`src/server/setup-commands.ts`), each answering in JSON lines on stdout:

@@ -423,9 +423,13 @@ func TestUnloadAndRemoveAnswerWhenTheToolFinishes(t *testing.T) {
 	if refusal, _ := library.Act(context.Background(), Action{Name: ActionUnload, Model: testModel}, soon()); refusal != nil {
 		t.Fatalf("unload refused: %+v", refusal)
 	}
-	waitFor(t, "the idle snapshot and a diagnostics re-run", func() bool {
-		model := modelState(record.last(), testModel)
-		return model != nil && model.State == "idle" && model.Endpoint == nil && record.changes() > 0
+	// The refreshed idle snapshot must already be committed when Act returns so
+	// callers refetching immediately never observe the stale loaded state.
+	if state := modelState(record.last(), testModel); state == nil || state.State != "idle" || state.Endpoint != nil {
+		t.Fatalf("model state immediately after unload = %+v, want idle without endpoint", state)
+	}
+	waitFor(t, "a diagnostics re-run", func() bool {
+		return record.changes() > 0
 	})
 	refusal, _ := library.Act(context.Background(), Action{Name: ActionRemove, Model: testModel}, soon())
 	if refusal == nil || refusal.Code != "INVALID_STATE" || refusal.Detail != "refused by the fake" {

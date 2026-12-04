@@ -66,6 +66,7 @@ export interface SetupLocalServer {
     readonly path: string;
     readonly custom: boolean;
     readonly error?: string;
+    readonly errorDetail?: SetupLocationError;
     readonly rejectedPath?: string;
     readonly freeBytes?: number;
     readonly minFreeBytes?: number;
@@ -456,6 +457,14 @@ export type SetupDiagnosticsSend =
       readonly phase: "failed";
       readonly error: string;
       readonly retry: boolean;
+    };
+
+export type SetupLocationError =
+  | { readonly code: "not_local" | "not_found" | "not_writable" }
+  | {
+      readonly code: "space_low";
+      readonly neededGb: number;
+      readonly freeGb: number;
     };
 
 export interface SetupState {

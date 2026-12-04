@@ -80,16 +80,29 @@ Function SkipWhenUpdating
   Abort
 FunctionEnd
 
-; A running Linger holds its files open. On Retry, install forces a full
-; --stop (even during /update) before retrying in case services or an earlier
-; release still hold Linger.exe; uninstall always runs the full --stop.
+; A running Linger or bundled Computer helper holds its files open. Probe
+; helpers non-destructively (append-mode open fails on running images without
+; deleting them) before deleting Linger.exe, so canceling never breaks an
+; existing install and Linger.exe stays available for fallback --stop.
+!define CUA_DRIVER_EXE "$INSTDIR\resources\cli\computer-tools\cua\cua-driver.exe"
+!define COMPUTER_DAEMON_EXE "$INSTDIR\resources\computer\linger-computer-daemon.exe"
+
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
   retry:
   ClearErrors
+  IfFileExists "${CUA_DRIVER_EXE}" 0 +4
+  FileOpen $3 "${CUA_DRIVER_EXE}" a
+  IfErrors locked
+  FileClose $3
+  IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
+  FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors locked
+  FileClose $3
   IfFileExists "$INSTDIR\Linger.exe" 0 done
   Delete "$INSTDIR\Linger.exe"
   IfErrors 0 done
+  locked:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Linger is running. Quit it from its icon in the notification area, then select Retry." IDRETRY again
   Abort
   again:
@@ -181,12 +194,23 @@ Function ${UN}StopLinger
 !if "${UN}" == ""
   wait_start:
 !endif
-  ; The app takes a moment to quit; CloseLinger asks after that.
+  ; The app takes a moment to quit; CloseLinger asks after that. Probe bundled
+  ; helpers non-destructively first so Linger.exe and helpers stay intact if
+  ; fallback --stop runs or the user cancels.
   StrCpy $1 0
   wait:
   ClearErrors
+  IfFileExists "${CUA_DRIVER_EXE}" 0 +4
+  FileOpen $3 "${CUA_DRIVER_EXE}" a
+  IfErrors wait_locked
+  FileClose $3
+  IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
+  FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors wait_locked
+  FileClose $3
   Delete "$INSTDIR\Linger.exe"
   IfErrors 0 done
+  wait_locked:
   IntOp $1 $1 + 1
 !if "${UN}" == ""
   IntCmp $1 20 wait_expired

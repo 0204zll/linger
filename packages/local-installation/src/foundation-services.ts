@@ -7,10 +7,14 @@
 import path from "node:path";
 import { rm } from "node:fs/promises";
 import type { Instance } from "./instance.js";
-import type { runLocalmodels } from "./localmodels-tool.js";
+import {
+  retireLegacyBifrost,
+  type runLocalmodels,
+} from "./localmodels-tool.js";
 import type { InstallerEvent } from "./events.js";
 import type { SetupChoice } from "./setup-plan.js";
 import { retireLegacyFoundationsController } from "./model-gateway.js";
+import type { WindowsProcess } from "./native-process-identity.js";
 import { writeGpuSharing } from "./setup-selection.js";
 
 /** Clears any stale legacy controller descriptor and stops any lingering legacy controller when GPU sharing is revoked. */
@@ -37,11 +41,20 @@ export async function prepareFoundationServices(
     signal: AbortSignal;
     onEvent?: (event: InstallerEvent) => void;
   },
-  _dependencies: { run?: typeof runLocalmodels } = {},
+  dependencies: {
+    run?: typeof runLocalmodels;
+    listWindowsProcesses?: () => Promise<WindowsProcess[]>;
+    killProcess?: (pid: number) => void;
+  } = {},
 ): Promise<void> {
   options.signal.throwIfAborted();
   if (options.shareGpu !== undefined)
     await writeGpuSharing(instance, options.shareGpu);
   await retireLegacyFoundationsController(options.home, options.signal);
+  await retireLegacyBifrost(
+    options.home,
+    { signal: options.signal },
+    dependencies,
+  );
   await rm(path.join(instance.root, "model-services.json"), { force: true });
 }

@@ -225,3 +225,22 @@ func platformEntry(args []string) (bool, error) {
 	}
 	return false, nil
 }
+
+// protectDesktopDirectories strips inherited Windows ACLs from the Desktop
+// config/credential directory and state directory after Node writes them.
+func protectDesktopDirectories(configPath, stateDirectory string) error {
+	var errs []error
+	if configDir, err := filepath.Abs(filepath.Dir(configPath)); err != nil {
+		errs = append(errs, err)
+	} else if err := privatefs.ProtectDirectory(configDir); err != nil {
+		errs = append(errs, err)
+	}
+	if stateDirectory != "" {
+		if stateDir, err := filepath.Abs(stateDirectory); err != nil {
+			errs = append(errs, err)
+		} else if err := privatefs.ProtectDirectory(stateDir); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

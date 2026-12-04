@@ -12,6 +12,7 @@ export interface DesktopLocalAccount {
   available(): Promise<boolean>;
   signIn(): Promise<DesktopLocalAccountSignIn>;
   syncEmail?(): Promise<void>;
+  syncPassword?(password: string): Promise<void>;
 }
 
 function desktopLocalAccount(): DesktopLocalAccount | undefined {
@@ -25,6 +26,14 @@ export async function syncDesktopLocalAccountEmail(): Promise<void> {
   const api = desktopLocalAccount();
   if (!api?.syncEmail) return;
   await api.syncEmail().catch(() => undefined);
+}
+
+export async function syncDesktopLocalAccountPassword(
+  password: string,
+): Promise<void> {
+  const api = desktopLocalAccount();
+  if (!api?.syncPassword) return;
+  await api.syncPassword(password).catch(() => undefined);
 }
 
 // How often the page asks again whether the desktop can still sign it in:

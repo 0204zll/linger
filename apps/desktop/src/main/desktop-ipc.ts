@@ -286,6 +286,21 @@ export class DesktopIpcModule implements Module {
         });
       }
     });
+    handle(
+      IPC.localAccountSyncPassword,
+      async (password: unknown): Promise<void> => {
+        if (typeof password !== "string" || !password) return;
+        try {
+          await localServer.syncAccountPassword(password);
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          ctx.log.warn("local_server.account_password_sync_failed", {
+            error: message,
+          });
+        }
+      },
+    );
 
     // The language picked in the page's Settings, for the shell's own text.
     handle(IPC.languageSet, (tag) => {

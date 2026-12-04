@@ -407,4 +407,131 @@ describe("native-process-worker Windows stop_requested fast exit", () => {
     expect(result.log).toContain("restart=no reason=not_supervised");
     expect(result.leaseChecked).toBe(true);
   });
+
+  it("stops a live win32 child via stopPoll and does not restart when .stop is removed mid-shutdown", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "worker-win32-poll-"));
+    try {
+      const processesDir = path.join(root, "native", "processes");
+      const logsDir = path.join(root, "native", "logs");
+      await mkdir(processesDir, { recursive: true, mode: 0o700 });
+      await mkdir(logsDir, { recursive: true, mode: 0o700 });
+      const jobFile = path.join(processesDir, `web.${lease}.job`);
+      const stopFile = path.join(processesDir, `web.${lease}.stop`);
+      const logFile = path.join(logsDir, "web.log");
+      const probeFile = path.join(root, "lease-probe.log");
+      // Keep the child alive until signaled; on POSIX wait briefly until the
+      // test removes `.stop` so exit settles after `.stop` disappears.
+      const childScript = `
+        const fs = require("node:fs");
+        const stopFile = ${JSON.stringify(stopFile)};
+        process.on("SIGTERM", () => {
+          const deadline = Date.now() + 2000;
+          const wait = () => {
+            if (!fs.existsSync(stopFile) || Date.now() >= deadline) process.exit(0);
+            setTimeout(wait, 20);
+          };
+          wait();
+        });
+        setTimeout(() => process.exit(0), 10000);
+      `;
+      await writeFile(
+        jobFile,
+        JSON.stringify({
+          name: "web",
+          executable: process.execPath,
+          args: ["-e", childScript],
+          cwd: root,
+          env: {
+            PATH: process.env.PATH ?? "",
+            LINGER_NATIVE_PROCESS_LEASE: lease,
+          },
+          restart: {
+            delaysMs: [50],
+            windowMs: 10_000,
+            limit: 3,
+            armAfterMs: 0,
+          },
+          log: logFile,
+          redactions: [],
+        }),
+        { mode: 0o600 },
+      );
+      const workerUrl = new URL("./native-process-worker.mjs", import.meta.url)
+        .href;
+      const identityUrl = new URL(
+        "./native-process-identity.ts",
+        import.meta.url,
+      ).href;
+      const harness = `
+        import { registerHooks } from "node:module";
+        Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+        const identityUrl = ${JSON.stringify(identityUrl)};
+        const probeFile = ${JSON.stringify(probeFile)};
+        registerHooks({
+          load(url, context, nextLoad) {
+            if (url === identityUrl) {
+              return {
+                format: "module",
+                shortCircuit: true,
+                source: \`
+                  import { appendFileSync } from "node:fs";
+                  export async function nativeLeaseProcesses() {
+                    appendFileSync(\${JSON.stringify(probeFile)}, "checked\\\\n");
+                    return [];
+                  }
+                  export async function nativeProcessIdentity() {
+                    return undefined;
+                  }
+                \`,
+              };
+            }
+            return nextLoad(url, context);
+          },
+        });
+        process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(workerUrl))}, ${JSON.stringify(jobFile)}];
+        await import(${JSON.stringify(workerUrl)});
+      `;
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", harness],
+        {
+          env: {
+            ...process.env,
+            LINGER_NATIVE_PROCESS_LEASE: lease,
+          },
+          stdio: ["ignore", "ignore", "pipe"],
+        },
+      );
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      const waitForLog = async (needle: string) => {
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+          const text = await readFile(logFile, "utf8").catch(() => "");
+          if (text.includes(needle)) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error(`Timed out waiting for log entry: ${needle}`);
+      };
+      await waitForLog("started pid=");
+      await writeFile(stopFile, "", { mode: 0o600 });
+      await waitForLog("reason=stop_requested");
+      await rm(stopFile, { force: true });
+      const code = await new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+      const log = await readFile(logFile, "utf8");
+      const probe = await readFile(probeFile, "utf8").catch(() => "");
+      expect(code, stderr).toBe(0);
+      expect(log).toContain("stopping pid=");
+      expect(log).toContain("restart=no reason=stop_requested");
+      expect(log).not.toContain("restarting_in_ms");
+      expect(probe).toBe("");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

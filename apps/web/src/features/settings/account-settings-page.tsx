@@ -5,7 +5,10 @@ import { useParams } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import { syncDesktopLocalAccountEmail } from "@/features/auth/desktop-local-account";
+import {
+  syncDesktopLocalAccountEmail,
+  syncDesktopLocalAccountPassword,
+} from "@/features/auth/desktop-local-account";
 import {
   teamHubIdentityQueryKey,
   teamHubSessionQueryKey,
@@ -169,16 +172,17 @@ export function AccountSettingsPage() {
 
       {changePasswordOpen ? (
         <ChangePasswordDialog
-          changePassword={({ currentPassword, newPassword }) =>
-            teamHubDone(
+          changePassword={async ({ currentPassword, newPassword }) => {
+            await teamHubDone(
               client.api.POST("/v0/account/password", {
                 body: {
                   current_password: currentPassword,
                   new_password: newPassword,
                 },
               }),
-            )
-          }
+            );
+            await syncDesktopLocalAccountPassword(newPassword);
+          }}
           onChanged={() =>
             setStatusMessage(t(accountSettingsMessages.passwordChanged))
           }

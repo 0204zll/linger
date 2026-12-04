@@ -190,10 +190,61 @@ try {
   const stopRequested = () => existsSync(stopRequest);
   const policy = job.restart;
   const exits = [];
+  const WINDOWS_TASKKILL_WAIT_MS = 2_000;
   let armed = false;
+  let stopObserved = false;
+  let stopDone;
   let stopReason;
+  const stopChildOnWindows = (child) => {
+    if (!child.pid) return Promise.resolve();
+    note(`stopping pid=${child.pid} reason=stop_requested`);
+    const taskkill = path.win32.join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "taskkill.exe",
+    );
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, WINDOWS_TASKKILL_WAIT_MS);
+      timer.unref();
+      const killer = spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.once("error", () => {
+        try {
+          child.kill();
+        } catch {
+          // Already exited.
+        }
+        finish();
+      });
+      killer.once("close", finish);
+    });
+  };
   for (;;) {
+    // On Windows an unelevated stop cannot signal an elevated supervisor or
+    // its children, so poll the lease-keyed `.stop` file and end the child
+    // tree with our own token.
+    let stopPoll;
+    if (process.platform === "win32") {
+      stopPoll = setInterval(() => {
+        if (stopObserved || !stopRequested()) return;
+        stopObserved = true;
+        clearInterval(stopPoll);
+        stopDone = stopChildOnWindows(run.child);
+      }, 250);
+      stopPoll.unref();
+    }
     const { code, signal } = await run.exited;
+    if (stopPoll) clearInterval(stopPoll);
+    if (stopDone) await stopDone;
     for (const stream of streams) stream.flush();
     const now = Date.now();
     const exit = `exited code=${code} signal=${signal} uptime_ms=${now - run.startedAt}`;
@@ -202,7 +253,7 @@ try {
     armed ||= !!policy && now - run.startedAt >= policy.armAfterMs;
     let reason;
     if (!policy) reason = "not_supervised";
-    else if (stopRequested()) reason = "stop_requested";
+    else if (stopObserved || stopRequested()) reason = "stop_requested";
     else if (!armed) reason = "startup";
     else {
       exits.push(now);
@@ -251,7 +302,7 @@ try {
       note(`restart failed error=${error?.code ?? "unknown"}`);
     }
   }
-  if (stopReason === "stop_requested" || stopRequested()) {
+  if (stopReason === "stop_requested" || stopObserved || stopRequested()) {
     // Once `.stop` is on disk, `stopNativeProcess` owns stopping every leased
     // descendant (including separate groups on POSIX and the full tree on
     // Windows), so flush and exit immediately instead of running a slow

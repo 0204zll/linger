@@ -2624,6 +2624,9 @@
         pointer-events: none;
       }
       .fld[data-bad="true"] {
+        height: auto;
+        min-height: 64px;
+        padding-block: 10px;
         box-shadow: inset 2px 0 0 var(--error);
       }
       .fld .eye {
@@ -2645,20 +2648,20 @@
       }
       body[data-look="wizard"] .fld .byok-status {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 5px;
         margin: 2px 0 0;
         padding: 0;
         font-size: 12px;
         line-height: 16px;
         color: var(--error);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       body[data-look="wizard"] .fld .byok-status svg {
         width: 13px;
         height: 13px;
+        margin-top: 1.5px;
         flex: none;
       }
       .fld .byok-status[hidden] {
@@ -7331,8 +7334,21 @@
           location.freeBytes != null &&
           neededBytes > 0 &&
           location.freeBytes < neededBytes;
+        const locationErrorText = (detail, fallback) => {
+          if (!detail) return fallback ?? "";
+          if (detail.code === "not_local") return t("locationNotLocal");
+          if (detail.code === "not_found") return t("locationNotFound");
+          if (detail.code === "not_writable") return t("locationNotWritable");
+          if (detail.code === "space_low") {
+            return t("locationSpaceLow", {
+              needed: String(detail.neededGb),
+              free: String(detail.freeGb),
+            });
+          }
+          return fallback ?? "";
+        };
         const locationWarning =
-          location.error ??
+          locationErrorText(location.errorDetail, location.error) ||
           (spaceLow
             ? t("locationSpaceLow", {
                 needed: String(Math.ceil(neededBytes / GB)),

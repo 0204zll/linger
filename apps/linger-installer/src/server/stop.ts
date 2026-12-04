@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -7,6 +8,10 @@ import {
 } from "@linger/local-installation/instance";
 import { withExistingLocalModelsLock } from "@linger/local-installation/local-models";
 import { stopLocalmodels } from "@linger/local-installation/localmodels-tool";
+import {
+  windowsProcesses,
+  type WindowsProcess,
+} from "@linger/local-installation/native-process-identity";
 import { stopNativeSource } from "@linger/local-installation/native-source";
 import { sleep } from "@linger/service-kit";
 
@@ -20,6 +25,9 @@ export interface StopOptions {
   // Additional homes to stop (for example a custom install folder chosen in
   // Setup before desktop/local-server.json has been written).
   extraHomes?: readonly string[];
+  // App install folder on Windows, used to clear orphaned bundled Cua drivers
+  // locking `$INSTDIR\resources` during upgrade or uninstall.
+  appDir?: string;
   instanceName: string;
   signal: AbortSignal;
   deadlineAt?: number;
@@ -50,6 +58,8 @@ export interface StopDependencies {
     },
   ) => Promise<void>;
   fetch?: typeof fetch;
+  listWindowsProcesses?: () => Promise<WindowsProcess[]>;
+  killProcess?: (pid: number) => void;
 }
 
 /**
@@ -67,6 +77,8 @@ export async function stopDesktopInstallation(
     stopInstance = stopNativeSource,
     stopModels = stopLocalmodels,
     fetch: fetcher = fetch,
+    listWindowsProcesses,
+    killProcess,
   }: StopDependencies = {},
 ): Promise<StopOutcome> {
   const { failed, attempt } = attempts(
@@ -141,7 +153,69 @@ export async function stopDesktopInstallation(
       `Stop timings (s): ${stageTimings.map(([stage, elapsed]) => `${stage} ${elapsed}`).join(", ")}.`,
     );
   }
+  await stopOrphanedWindowsCuaDrivers(options, {
+    listWindowsProcesses,
+    killProcess,
+  });
   return { failed };
+}
+
+function defaultWindowsAppDir(): string | undefined {
+  if (process.platform !== "win32") return undefined;
+  return path.basename(process.execPath).toLowerCase() === "linger.exe"
+    ? path.dirname(process.execPath)
+    : undefined;
+}
+
+function matchesWindowsExecutable(command: string, target: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    const quoted = (end > 1 ? trimmed.slice(1, end) : trimmed.slice(1))
+      .replaceAll("\\", "/")
+      .toLowerCase();
+    return quoted === target;
+  }
+  const normalized = trimmed.replaceAll("\\", "/").toLowerCase();
+  return (
+    normalized === target ||
+    normalized.startsWith(`${target} `) ||
+    normalized.startsWith(`${target}\t`)
+  );
+}
+
+async function stopOrphanedWindowsCuaDrivers(
+  options: Pick<StopOptions, "appDir" | "signal" | "log">,
+  dependencies: Pick<StopDependencies, "listWindowsProcesses" | "killProcess">,
+): Promise<void> {
+  const appDir = options.appDir ?? defaultWindowsAppDir();
+  if (!appDir) return;
+  if (process.platform !== "win32" && !dependencies.listWindowsProcesses)
+    return;
+  options.signal.throwIfAborted();
+  const target = path
+    .join(appDir, "resources", "cli", "computer-tools", "cua", "cua-driver.exe")
+    .replaceAll("\\", "/")
+    .toLowerCase();
+  const list = dependencies.listWindowsProcesses ?? windowsProcesses;
+  const kill =
+    dependencies.killProcess ?? ((pid: number) => process.kill(pid, "SIGKILL"));
+  let processes: WindowsProcess[];
+  try {
+    processes = await list();
+  } catch {
+    return;
+  }
+  for (const candidate of processes) {
+    if (!matchesWindowsExecutable(candidate.command, target)) continue;
+    try {
+      kill(candidate.pid);
+      options.log(`Stopped orphaned cua-driver.exe (PID ${candidate.pid}).`);
+    } catch {
+      // Already exited or not permitted.
+    }
+  }
 }
 
 // Runs each step and records the ones that failed, so every home is tried.
@@ -168,6 +242,40 @@ function attempts(
   return { failed, attempt };
 }
 
+async function readRecordedHome(home: string): Promise<string | undefined> {
+  try {
+    const record = JSON.parse(
+      await readFile(path.join(home, "desktop", "local-server.json"), "utf8"),
+    ) as { home?: unknown };
+    return typeof record.home === "string" && path.isAbsolute(record.home)
+      ? path.resolve(record.home)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Keep stop diagnostics in the active installation home so a custom install
+// folder does not create `<default home>/installer/stop-latest.json` on quit.
+export async function stopDiagnosticsHome(
+  home: string,
+  extraHomes?: readonly string[],
+): Promise<string> {
+  const recorded = await readRecordedHome(home);
+  if (recorded) return recorded;
+  const firstExtra = extraHomes?.find((candidate) =>
+    path.isAbsolute(candidate),
+  );
+  if (
+    firstExtra &&
+    !existsSync(path.join(home, "instances")) &&
+    !existsSync(path.join(home, "runtime"))
+  ) {
+    return path.resolve(firstExtra);
+  }
+  return home;
+}
+
 // The default home, the install location the desktop chose under Customize
 // (desktop/local-server.json), and any extra homes passed explicitly.
 async function installationHomes(
@@ -183,14 +291,7 @@ async function installationHomes(
     seen.add(resolved);
     homes.push(resolved);
   };
-  try {
-    const record = JSON.parse(
-      await readFile(path.join(home, "desktop", "local-server.json"), "utf8"),
-    ) as { home?: unknown };
-    addHome(record.home);
-  } catch {
-    // No record: nothing was installed elsewhere yet.
-  }
+  addHome(await readRecordedHome(home));
   for (const extra of extraHomes ?? []) addHome(extra);
   return homes;
 }

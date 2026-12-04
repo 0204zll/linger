@@ -1402,16 +1402,20 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		defer cancel()
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
-		answer.give(refusal)
 		slog.Info("local_models.action_finished", "action", action.Name, "model", action.Model,
 			"exit_code", exitCode, "refused", refusal != nil)
-		switch {
-		case refusal == nil:
+		// Publish the refreshed snapshot before answering a successful action so
+		// the gateway receives the updated state ahead of the reply.
+		if refusal == nil {
 			l.Refresh(l.ctx)
+			answer.give(nil)
 			if action.Name != ActionCancel {
 				l.runtimeChanged()
 			}
-		case answer.missed() || cancelledProbe:
+			return
+		}
+		answer.give(refusal)
+		if answer.missed() || cancelledProbe {
 			// Nobody heard the refusal, or an active concurrency probe was
 			// cancelled before the refused call: refresh so the owner sees
 			// accurate state.

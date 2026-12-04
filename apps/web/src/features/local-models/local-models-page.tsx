@@ -689,6 +689,11 @@ function ComputerModels({
     setTab(next);
     setRefreshError(null);
     switcher.clearFeedback();
+    if (next === "local") {
+      void queryClient.invalidateQueries({
+        queryKey: localModelsQueryKey(tenantId, computerId),
+      });
+    }
   }
 
   const showHeaderUtilities =

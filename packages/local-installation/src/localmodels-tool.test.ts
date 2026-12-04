@@ -1111,6 +1111,7 @@ test.for([false, true])(
 
 test("a kit disappearing after verification is not downloaded during stop", async () => {
   const f = await fixture();
+  await mkdir(localmodelsStateDirectory(f.home), { recursive: true });
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
   const fetcher = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", fetcher);
@@ -1523,6 +1524,7 @@ test("isolates state and tools dir per home without setting LOCALMODELS_DIRECT",
 
 test("stopLocalmodels and read-only commands stay isolated per home", async () => {
   const f = await fixture();
+  await mkdir(localmodelsStateDirectory(f.home), { recursive: true });
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
   vi.stubEnv("LOCALMODELS_TOOLS_DIR", "/foreign/tools");
   const invokedEnvs: NodeJS.ProcessEnv[] = [];
@@ -2344,6 +2346,7 @@ test("ensurePinnedKitOrSkip aborts slow uncached downloads on timeout and skips 
 
 test("stopLocalmodels records active models before unloading, preserves pending list across chained stops, and marks explicit empty stops", async () => {
   const f = await fixture();
+  await mkdir(localmodelsStateDirectory(f.home), { recursive: true });
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
   let statusCalls = 0;
   const runProc = vi.fn<typeof import("./process.js").runProcess>(
@@ -3128,4 +3131,127 @@ test("stopLocalmodels skips retired INVALID_STATE failed models when recording r
     "--json",
   ]);
   expect(await readResumeLocalModels(f.home)).toEqual(["qwen3-8b:Q4_K_M"]);
+});
+
+test("stopLocalmodels skips untouched homes without creating runtime/localmodels", async () => {
+  const f = await fixture();
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const runProc = vi.fn<typeof import("./process.js").runProcess>(async () => ({
+    code: 0,
+    stdout: "{}",
+    stderr: "",
+  }));
+
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000) },
+    { runProcess: runProc },
+  );
+
+  expect(runProc).not.toHaveBeenCalled();
+  expect(existsSync(path.join(f.home, "runtime", "localmodels"))).toBe(false);
+});
+
+test("stopLocalmodels runs stack down with LOCALMODELS_BIFROST_DIR and retires leftover home-scoped bifrost-http", async () => {
+  const f = await fixture();
+  const spacedHome = path.join(f.home, "John Doe");
+  const bifrostDir = path.join(spacedHome, "runtime", "localmodels", "bifrost");
+  const addrFile = path.join(
+    spacedHome,
+    "runtime",
+    "localmodels",
+    "bifrost-addr",
+  );
+  await mkdir(bifrostDir, { recursive: true });
+  await writeFile(addrFile, "127.0.0.1:18480\n");
+
+  const seenCalls: Array<{ args: string[]; bifrostEnv?: string }> = [];
+  const killed: number[] = [];
+  await stopLocalmodels(
+    spacedHome,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    {
+      installed: async () => true,
+      run: async (_home, args, options) => {
+        seenCalls.push({
+          args,
+          bifrostEnv: options?.legacyBifrostDir,
+        });
+        if (args[0] === "library" && args[1] === "status") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ models: [] }),
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+      listWindowsProcesses: async () => [
+        {
+          pid: 4100,
+          parent: 1,
+          created: 100,
+          command: `"${path.join(bifrostDir, "bifrost-http.exe")}" --port 18480`,
+        },
+        {
+          pid: 4101,
+          parent: 1,
+          created: 100,
+          command: `${path.join(bifrostDir, "bifrost-http.exe")} --port 18480`,
+        },
+        {
+          pid: 4150,
+          parent: 1,
+          created: 101,
+          command: `powershell.exe -Command "${path.join(bifrostDir, "bifrost-http.exe")}"`,
+        },
+        {
+          pid: 4151,
+          parent: 1,
+          created: 101,
+          command: `powershell -Command ${path.join(bifrostDir, "bifrost-http.exe")}`,
+        },
+        {
+          pid: 4152,
+          parent: 1,
+          created: 101,
+          command: `cmd /c "${path.join(bifrostDir, "bifrost-http.exe")} --port 18480"`,
+        },
+        {
+          pid: 4153,
+          parent: 1,
+          created: 101,
+          command: `node script.js ${path.join(bifrostDir, "bifrost-http.exe")}`,
+        },
+        {
+          pid: 4154,
+          parent: 1,
+          created: 101,
+          command: `C:\\Program Files\\nodejs\\node script.js ${path.join(bifrostDir, "bifrost-http.exe")}`,
+        },
+        {
+          pid: 4155,
+          parent: 1,
+          created: 101,
+          command: `"${path.join(spacedHome, "runtime", "localmodels-other", "bifrost", "bifrost-http.exe")}" --port 18480`,
+        },
+        {
+          pid: 4200,
+          parent: 1,
+          created: 101,
+          command: '"C:\\other\\bifrost-http.exe" --port 18480',
+        },
+      ],
+      killProcess: (pid) => {
+        killed.push(pid);
+      },
+    },
+  );
+
+  expect(seenCalls).toContainEqual({
+    args: ["stack", "down", "--json"],
+    bifrostEnv: bifrostDir,
+  });
+  expect(killed).toEqual([4100, 4101]);
+  expect(existsSync(addrFile)).toBe(false);
 });

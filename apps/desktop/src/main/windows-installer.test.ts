@@ -285,6 +285,29 @@ it("forces a full --stop on Retry in CloseLinger for installs only", () => {
   order(closeUninstall, "again:", "Call un.StopLinger", "Goto retry");
 });
 
+it("probes bundled computer helpers non-destructively before deleting Linger.exe during StopLinger and CloseLinger", () => {
+  const close = block("Function ${UN}CloseLinger", "FunctionEnd");
+  order(
+    close,
+    'FileOpen $3 "${CUA_DRIVER_EXE}" a',
+    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'Delete "$INSTDIR\\Linger.exe"',
+  );
+  expect(close.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(close).not.toContain('Delete "${CUA_DRIVER_EXE}"');
+  expect(close).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+  const stopWait = block("wait:", "IntOp $1 $1 + 1");
+  order(
+    stopWait,
+    'FileOpen $3 "${CUA_DRIVER_EXE}" a',
+    'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'Delete "$INSTDIR\\Linger.exe"',
+  );
+  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(stopWait).not.toContain('Delete "${CUA_DRIVER_EXE}"');
+  expect(stopWait).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+});
+
 it("always runs --stop for manual overwrite installs and uninstalls", () => {
   const stopRaw = block("Function ${UN}StopLinger", "FunctionEnd");
   // Manual overwrite installs leave $Updating unset, so StrCmp $Updating 1 0 stop

@@ -267,6 +267,47 @@ func OpenRead(path string, ownerOnly bool) (*os.File, error) {
 	return file, nil
 }
 
+// hasProtectedOwnerOnlyDACL reports whether the object already carries a
+// protected (non-inheriting) DACL granting access only to the current user,
+// SYSTEM, or Administrators, without inherited ACEs from parent directories.
+func hasProtectedOwnerOnlyDACL(handle windows.Handle) bool {
+	user, err := CurrentSID()
+	if err != nil {
+		return false
+	}
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return false
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return false
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return false
+		}
+		if ace.Header.AceFlags&windows.INHERITED_ACE != 0 {
+			return false
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !windows.EqualSid(sid, user) &&
+			!sid.IsWellKnown(windows.WinLocalSystemSid) &&
+			!sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+			return false
+		}
+	}
+	return true
+}
+
 func EnsureDir(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("private directory must be absolute")
@@ -311,7 +352,7 @@ func EnsureDir(path string) error {
 		return err
 	}
 	defer file.Close()
-	if validateHandle(file, "directory", true) == nil {
+	if validateHandle(file, "directory", true) == nil && hasProtectedOwnerOnlyDACL(windows.Handle(file.Fd())) {
 		return nil
 	}
 	var info windows.ByHandleFileInformation
@@ -378,7 +419,7 @@ func ProtectFile(path string) error {
 		return err
 	}
 	defer file.Close()
-	if validateHandle(file, "file", true) == nil {
+	if validateHandle(file, "file", true) == nil && hasProtectedOwnerOnlyDACL(windows.Handle(file.Fd())) {
 		return nil
 	}
 	handle := windows.Handle(file.Fd())

@@ -245,7 +245,14 @@ Gateway and runs Agents. The daemon exits with the app.
   the server, probing `POST /v0/local/session` for `identity.account.email`,
   and immediately logging that probe session out) to update `local-account.json`
   through `writeLocalLoginEmail` without trusting any renderer-supplied email
-  and logs `local_server.account_email_synced`. On a 401 from TeamHub, the SPA silently calls
+  and logs `local_server.account_email_synced`. After changing the password in
+  Settings (`POST /v0/account/password`), the SPA calls
+  `window.lingerDesktop.localAccount.syncPassword(newPassword)`
+  (`local-account.sync-password`), which verifies the new password directly
+  against the installed TeamHub server (`POST /v0/auth/login`, immediately
+  logging the verification session out) before updating `local-account.json`
+  through `writeLocalLoginPassword` and logging
+  `local_server.account_password_synced`. On a 401 from TeamHub, the SPA silently calls
   `localAccount.signIn()` (with a 30 s failure cooldown and concurrent
   deduplication) unless the person explicitly logged out (persisted in
   `localStorage` across app restarts and new windows until the user signs back
@@ -1027,7 +1034,7 @@ Gateway and runs Agents. The daemon exits with the app.
   left alone and it gives up after about two minutes. When the stop fails,
   the uninstaller offers Retry; Cancel (the default when silent) ends it with
   exit code 1 before anything is removed, so the uninstall can be run again.
-  The stop helper records its latest outcome in `<home>/installer/stop-latest.json`
+  The stop helper records its latest outcome in `<active home>/installer/stop-latest.json`
   and retains the first failure in `stop-first-failure.json`. These bounded
   records contain only allowlisted failure stages, codes and service names,
   never error text or paths; a successful retry keeps the first failure.
@@ -1074,7 +1081,7 @@ Gateway and runs Agents. The daemon exits with the app.
   outside `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
   `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
   escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
-  under `ELECTRON_RUN_AS_NODE` with output in `<home>/installer/quit-stop.log`.
+  under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`.
   That stops every local background service (`teamhub`, `livekit`,
   `node-services`, `web`, `postgres`), unloads local models, and performs
   best-effort retirement of any legacy foundations controller. Desktop waits up

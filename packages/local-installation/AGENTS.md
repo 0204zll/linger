@@ -487,8 +487,12 @@ to no recorded service, with its wrappers up to its supervisor. Never by a
 program name alone, and never the installer or what started it. If the
 recorded PID and creation time still exist but the command line is missing,
 stop checks a fresh process listing: CIM can report that incomplete row once
-for an exiting process. If the same process remains without a matching lease,
-stop fails without signalling it and keeps the record. A start cannot replace
+for an exiting process. If the same process remains with an unreadable command
+line (for example an elevated launch stopped from an unelevated process), stop
+writes the lease-keyed `.stop` file and waits briefly so a Windows supervisor
+polling `.stop` can terminate its own child tree with its own token; if the
+process stays alive, stop removes `.stop`, fails without signalling it, and
+keeps the record. A start cannot replace
 it, and a PID reused by another process does not prevent discarding a stale
 record. Readiness on Windows also needs each
 port's listener inside that service's tree: an

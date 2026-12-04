@@ -38,6 +38,7 @@ const fixture = async (
     servesWindow?: () => Promise<boolean>;
     signInWithAccount?: () => Promise<void>;
     syncAccountEmail?: () => Promise<void>;
+    syncAccountPassword?: (password: string) => Promise<void>;
   } = {},
   options: {
     config?: Partial<DesktopConfig>;
@@ -71,6 +72,9 @@ const fixture = async (
     servesWindow: vi.fn(localServer.servesWindow ?? (async () => true)),
     signInWithAccount: vi.fn(localServer.signInWithAccount ?? (async () => {})),
     syncAccountEmail: vi.fn(localServer.syncAccountEmail ?? (async () => {})),
+    syncAccountPassword: vi.fn(
+      localServer.syncAccountPassword ?? (async () => {}),
+    ),
   };
   let updateState: UpdateState = { kind: "idle" };
   const updater = {
@@ -268,8 +272,16 @@ describe("DesktopIpcModule local account", () => {
     expect(() =>
       f.invoke(IPC.localAccountSyncEmail, "https://evil.example.com"),
     ).toThrow("Not allowed");
+    expect(() =>
+      f.invoke(
+        IPC.localAccountSyncPassword,
+        "https://evil.example.com",
+        "next-password-123",
+      ),
+    ).toThrow("Not allowed");
     expect(f.local.signInWithAccount).not.toHaveBeenCalled();
     expect(f.local.syncAccountEmail).not.toHaveBeenCalled();
+    expect(f.local.syncAccountPassword).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
 
@@ -279,6 +291,33 @@ describe("DesktopIpcModule local account", () => {
     expect(f.local.syncAccountEmail).toHaveBeenCalledOnce();
     f.local.syncAccountEmail.mockRejectedValueOnce(new Error("offline"));
     expect(await f.invoke(IPC.localAccountSyncEmail)).toBeUndefined();
+    await f.host.stop("quit");
+  });
+
+  it("syncs local account password for valid strings and swallows sync errors", async () => {
+    const f = await fixture();
+    expect(
+      await f.invoke(
+        IPC.localAccountSyncPassword,
+        undefined,
+        "new-password-123",
+      ),
+    ).toBeUndefined();
+    expect(f.local.syncAccountPassword).toHaveBeenCalledWith(
+      "new-password-123",
+    );
+    expect(
+      await f.invoke(IPC.localAccountSyncPassword, undefined, ""),
+    ).toBeUndefined();
+    expect(f.local.syncAccountPassword).toHaveBeenCalledTimes(1);
+    f.local.syncAccountPassword.mockRejectedValueOnce(new Error("rejected"));
+    expect(
+      await f.invoke(
+        IPC.localAccountSyncPassword,
+        undefined,
+        "another-password-123",
+      ),
+    ).toBeUndefined();
     await f.host.stop("quit");
   });
 

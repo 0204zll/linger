@@ -4039,4 +4039,50 @@ describe("setup page intent-triggered Pi prewarm", () => {
       { op: "local.pi.prewarm", source: "byok" },
     ]);
   });
+
+  it("localizes rejected install folder errors under zh-CN and wraps wizard BYOK error text", async () => {
+    const base = welcome(capable, {
+      location: {
+        path: "~/.simplexai",
+        custom: false,
+        error: "Linger can't write to this folder. Choose another one.",
+        errorDetail: { code: "not_writable" },
+        rejectedPath: "/readonly/linger",
+      },
+    });
+    const page = await openPage(base, "welcome", "zh-CN");
+    expect($("location-sub").textContent).toBe(zhCN.setup.locationNotWritable);
+
+    page.push(
+      welcome(capable, {
+        location: {
+          path: "~/.simplexai",
+          custom: false,
+          error: "Needs 15 GB free; this disk has 4 GB.",
+          errorDetail: { code: "space_low", neededGb: 15, freeGb: 4 },
+          rejectedPath: "/small/linger",
+        },
+      }),
+    );
+    expect($("location-sub").textContent).toBe(
+      zhCN.setup.locationSpaceLow
+        .replace("{needed}", "15")
+        .replace("{free}", "4"),
+    );
+
+    const byokRule =
+      /body\[data-look="wizard"\]\s+\.fld\s+\.byok-status\s*\{([^}]*)\}/.exec(
+        rawPage,
+      )?.[1];
+    expect(byokRule).toBeDefined();
+    expect(byokRule).toContain("white-space: normal");
+    expect(byokRule).toContain("overflow-wrap: anywhere");
+    expect(byokRule).not.toContain("white-space: nowrap");
+    const badFieldRule = /\.fld\[data-bad="true"\]\s*\{([^}]*)\}/.exec(
+      rawPage,
+    )?.[1];
+    expect(badFieldRule).toBeDefined();
+    expect(badFieldRule).toContain("height: auto");
+    expect(badFieldRule).toContain("min-height: 64px");
+  });
 });

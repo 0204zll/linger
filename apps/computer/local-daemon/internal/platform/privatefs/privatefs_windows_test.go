@@ -575,3 +575,29 @@ func TestWindowsEnsureDirLongPath(t *testing.T) {
 		t.Fatalf("ReadFile = %q, want %q", string(got), "long-path-secret")
 	}
 }
+
+func TestProtectDirectoryStripsInheritedDACL(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "computer")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "credential.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProtectDirectory(dir); err != nil {
+		t.Fatalf("ProtectDirectory: %v", err)
+	}
+	for _, target := range []string{dir, file} {
+		h, err := openHandle(target, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, nil)
+		if err != nil {
+			t.Fatalf("openHandle(%s): %v", target, err)
+		}
+		protected := hasProtectedOwnerOnlyDACL(windows.Handle(h.Fd()))
+		_ = h.Close()
+		if !protected {
+			t.Fatalf("%s retained inherited or non-owner-only DACL after ProtectDirectory", target)
+		}
+	}
+}

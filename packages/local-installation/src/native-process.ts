@@ -939,6 +939,21 @@ function toError(error: unknown): Error {
     : new Error(String(error), { cause: error });
 }
 
+const WINDOWS_ELEVATED_STOP_WAIT_MS = 2_500;
+
+function unverifiedIdentityError(
+  name: NativeService,
+  pid: number,
+  unreadableCommand: boolean,
+): Error {
+  const message = unreadableCommand
+    ? `Native ${name} (PID ${pid}) process identity cannot be verified (it may have been started with elevated privileges); identity record retained. Quit Linger as administrator or stop PID ${pid}, then retry.`
+    : `Native ${name} process identity cannot be verified; identity record retained.`;
+  return Object.assign(new Error(message), {
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+  });
+}
+
 async function windowsStopSnapshot(
   name: NativeService,
   lease: string,
@@ -955,11 +970,10 @@ async function windowsStopSnapshot(
   if (current.unverified?.command === "")
     current = inspectWindowsStopEntry(await windowsProcesses(), lease, record);
   if (current.unverified) {
-    throw Object.assign(
-      new Error(
-        `Native ${name} process identity cannot be verified; identity record retained.`,
-      ),
-      { code: NATIVE_PROCESS_IDENTITY_UNVERIFIED },
+    throw unverifiedIdentityError(
+      name,
+      record.pid,
+      current.unverified.command === "",
     );
   }
   return current;
@@ -1147,21 +1161,71 @@ async function stopWindowsBatch(
       // Truncate at the first service that fails identity verification so
       // earlier services finish and the error surfaces at that service; on
       // Pass 1 this leaves it and all downstream services untouched.
+      // When recorded PIDs and births match live processes whose command lines
+      // are unreadable (for example services started by an elevated launch),
+      // write their lease-keyed `.stop` files together and share one bounded
+      // wait so elevated supervisors stop their own trees concurrently without
+      // exhausting the batch deadline.
+      const unreadableEntries: Array<WindowsBatchEntry & { record: Lease }> =
+        [];
       for (let index = 0; index < limit; index++) {
         const entry = entries[index]!;
         if (entry.done || !entry.record) continue;
         const result = inspected.get(entry)!;
-        if (result.unverified) {
-          entry.error = Object.assign(
-            new Error(
-              `Native ${entry.name} process identity cannot be verified; identity record retained.`,
-            ),
-            { code: NATIVE_PROCESS_IDENTITY_UNVERIFIED },
+        if (!result.unverified) continue;
+        if (result.unverified.command !== "") break;
+        if (!entry.stopWritten) {
+          unreadableEntries.push(
+            entry as WindowsBatchEntry & { record: Lease },
           );
-          entry.finishedAt = Date.now();
-          limit = index;
-          break;
         }
+      }
+      if (unreadableEntries.length) {
+        const writtenEntries: Array<WindowsBatchEntry & { record: Lease }> = [];
+        await Promise.all(
+          unreadableEntries.map(async (entry) => {
+            try {
+              await requestStop(entry.request!);
+              writtenEntries.push(entry);
+            } catch {
+              // Fall through to report unverified identity.
+            }
+          }),
+        );
+        if (writtenEntries.length) {
+          const allExited = await waitWindowsPidsExited(
+            writtenEntries.map((entry) => entry.record.pid),
+            WINDOWS_ELEVATED_STOP_WAIT_MS,
+            deadline,
+          );
+          await Promise.all(
+            writtenEntries.map(async (entry) => {
+              const exited = allExited || !(await stillLive(entry.record.pid));
+              if (exited) {
+                entry.stopWritten = true;
+                inspected.get(entry)!.unverified = undefined;
+              } else {
+                await rm(entry.request!, { force: true }).catch(
+                  () => undefined,
+                );
+              }
+            }),
+          );
+        }
+      }
+      for (let index = 0; index < limit; index++) {
+        const entry = entries[index]!;
+        if (entry.done || !entry.record) continue;
+        const result = inspected.get(entry)!;
+        if (!result.unverified) continue;
+        entry.error = unverifiedIdentityError(
+          entry.name,
+          entry.record.pid,
+          result.unverified.command === "",
+        );
+        entry.finishedAt = Date.now();
+        limit = index;
+        break;
       }
 
       const cleared: Array<WindowsBatchEntry & { record: Lease }> = [];

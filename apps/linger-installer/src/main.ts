@@ -495,13 +495,18 @@ async function byokEndpointCommand(
 async function stopInstallation(
   options: ReturnType<typeof parseInstallerArguments>,
 ) {
-  const { stopDesktopInstallation } = await import("./server/stop.js");
+  const { stopDesktopInstallation, stopDiagnosticsHome } =
+    await import("./server/stop.js");
   const { recordStopOutcome, stopFailure } =
     await import("./server/stop-diagnostics.js");
+  const diagnosticsHome = await stopDiagnosticsHome(
+    options.home,
+    options.extraHomes,
+  );
   const failures: ReturnType<typeof stopFailure>[] = [];
   const save = () =>
     Promise.race([
-      recordStopOutcome(options.home, failures).catch(() => {
+      recordStopOutcome(diagnosticsHome, failures).catch(() => {
         process.stderr.write("Could not save stop diagnostics.\n");
       }),
       new Promise<void>((resolve) => setTimeout(resolve, 6_000)),

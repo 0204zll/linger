@@ -145,6 +145,11 @@ func run(args []string) (resultErr error) {
 	if err := privatefs.EnsureDir(computer.StateDirectory); err != nil {
 		return err
 	}
+	if computer.Desktop != nil {
+		if err := protectDesktopDirectories(args[1], computer.StateDirectory); err != nil {
+			slog.Warn("desktop.protect_private_directories_failed", "error", err)
+		}
+	}
 	instanceLease, err := lingercontrol.AcquireLease(context.Background(), computer.StateDirectory)
 	if err != nil {
 		return err

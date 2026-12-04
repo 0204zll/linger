@@ -206,36 +206,83 @@ test("stop ends the whole tree leaves first and forgets the record without liste
   ).rejects.toThrow();
 });
 
-test.each([
-  ["a different lease", () => worker(10, "web", "c".repeat(64))],
-  ["an unreadable command line", () => row(10, 1, 100)],
-])(
-  "stop retains the live record with %s, writes no .stop file, and signals nothing",
-  async (_, supervisor) => {
-    await record("web", 10);
-    host.processes.push(supervisor(), row(11, 10, 101, "web.exe"));
-    const file = path.join(root, "native/processes/web.json");
-    const original = await readFile(file, "utf8");
-    const written: string[] = [];
-    fsHooks.onWriteFile = (target) => {
-      written.push(target);
-    };
+test("stop retains the live record with a different lease, writes no .stop file, and signals nothing", async () => {
+  await record("web", 10);
+  host.processes.push(
+    worker(10, "web", "c".repeat(64)),
+    row(11, 10, 101, "web.exe"),
+  );
+  const file = path.join(root, "native/processes/web.json");
+  const original = await readFile(file, "utf8");
+  const written: string[] = [];
+  fsHooks.onWriteFile = (target) => {
+    written.push(target);
+  };
 
-    await expect(stopNativeProcess(root, "web")).rejects.toMatchObject({
-      code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
-      message: expect.stringMatching(
-        /identity cannot be verified.*record retained/i,
-      ),
-    });
-    expect(host.ended).toEqual([]);
-    expect(taskkill.calls).toEqual([]);
-    expect(written).toEqual([]);
-    await expect(readFile(file, "utf8")).resolves.toBe(original);
-    expect(await readdir(path.join(root, "native", "processes"))).toEqual([
-      "web.json",
-    ]);
-  },
-);
+  await expect(stopNativeProcess(root, "web")).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    message: expect.stringMatching(
+      /identity cannot be verified.*record retained/i,
+    ),
+  });
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(written).toEqual([]);
+  await expect(readFile(file, "utf8")).resolves.toBe(original);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([
+    "web.json",
+  ]);
+});
+
+test("stop writes .stop for elevated supervisors with unreadable command lines concurrently and completes once they exit", async () => {
+  await record("web", 10, "a".repeat(64));
+  await record("postgres", 20, "b".repeat(64));
+  host.processes.push(
+    row(10, 1, 100),
+    row(11, 10, 101, "web.exe"),
+    row(20, 1, 100),
+    row(21, 20, 101, "postgres.exe"),
+  );
+  const written: string[] = [];
+  fsHooks.onWriteFile = (target) => {
+    if (!target.endsWith(".stop")) return;
+    written.push(path.basename(target));
+    if (written.length === 2) {
+      host.processes = host.processes.filter(
+        (entry) => entry.pid !== 10 && entry.pid !== 20,
+      );
+    }
+  };
+
+  await stopNativeProcesses(root, ["web", "postgres"]);
+  expect(written.sort()).toEqual([
+    `postgres.${"b".repeat(64)}.stop`,
+    `web.${"a".repeat(64)}.stop`,
+  ]);
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
+});
+
+test("stop cleans up .stop, retains record, and diagnoses elevated process when unreadable command line stays alive", async () => {
+  await record("web", 10);
+  host.processes.push(row(10, 1, 100), row(11, 10, 101, "web.exe"));
+  const file = path.join(root, "native/processes/web.json");
+  const original = await readFile(file, "utf8");
+
+  await expect(stopNativeProcess(root, "web")).rejects.toMatchObject({
+    code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
+    message: expect.stringMatching(
+      /PID 10.*identity cannot be verified.*elevated privileges.*record retained/i,
+    ),
+  });
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  await expect(readFile(file, "utf8")).resolves.toBe(original);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([
+    "web.json",
+  ]);
+});
 
 test("stopNativeProcess skips PowerShell without a record and skips .stop when already exited", async () => {
   const written: string[] = [];
