@@ -48,6 +48,7 @@ import {
   extractKvAndTokenUsage,
   inspectCodexRollout,
 } from "./harness_lib.mjs";
+import { buildWinTaskXmlPowerShellLines } from "./fixture_common.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1996,6 +1997,7 @@ export async function runRemoteEvalLeg({
   );
   const runToken = `run-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   let remoteDir = "";
+  let winTaskName = "";
 
   try {
     const stageBinDir = path.join(stageRoot, "bin");
@@ -2070,18 +2072,62 @@ export async function runRemoteEvalLeg({
       const psArgs = allArgs
         .map((a) => `'${String(a).replace(/'/g, "''")}'`)
         .join(", ");
-      const runPs = [
-        "$ErrorActionPreference = 'Stop'",
-        `$dir = '${remoteDir.replace(/'/g, "''")}'`,
-        "$env:LINGER_BENCH_BIN = Join-Path $dir 'bin\\localtools-bench.exe'",
-        "$env:LINGER_STAGED_GUIDES_JSON = Join-Path $dir 'staged-guides.json'",
-        "$env:LINGER_STAGED_PROMPT_BUNDLE_DIR = Join-Path $dir 'staged-prompt-bundle'",
-        ...psEnvLines,
-        `$script = Join-Path $dir '${runnerRelPath.replace(/\//g, "\\\\")}'`,
-        `& node $script @(${psArgs})`,
-        "$code = $LASTEXITCODE",
-        "exit $code",
-      ].join("; ");
+      const isDryRun = runnerArgs.includes("--dry-run");
+      winTaskName = `LingerEvalLeg_${runToken.replace(/[^A-Za-z0-9_]/g, "_")}`;
+      const runPs = isDryRun
+        ? [
+            "$ErrorActionPreference = 'Stop'",
+            `$dir = '${remoteDir.replace(/'/g, "''")}'`,
+            "$env:LINGER_BENCH_BIN = Join-Path $dir 'bin\\localtools-bench.exe'",
+            "$env:LINGER_STAGED_GUIDES_JSON = Join-Path $dir 'staged-guides.json'",
+            "$env:LINGER_STAGED_PROMPT_BUNDLE_DIR = Join-Path $dir 'staged-prompt-bundle'",
+            ...psEnvLines,
+            `$script = Join-Path $dir '${runnerRelPath.replace(/\//g, "\\\\")}'`,
+            `& node $script @(${psArgs})`,
+            "exit $LASTEXITCODE",
+          ].join("; ")
+        : [
+            "$ErrorActionPreference = 'Stop'",
+            `$dir = '${remoteDir.replace(/'/g, "''")}'`,
+            '$dirEsc = $dir.Replace("\'", "\'\'")',
+            "$inner = Join-Path $dir 'run-interactive.ps1'",
+            "$xmlFile = Join-Path $dir 'run-interactive.xml'",
+            "$doneFile = Join-Path $dir 'exit.code'",
+            '$doneEsc = $doneFile.Replace("\'", "\'\'")',
+            "$logFile = Join-Path $dir 'runner.log'",
+            '$logEsc = $logFile.Replace("\'", "\'\'")',
+            `$taskName = '${winTaskName}'`,
+            "$lines = @(",
+            `  '$env:LINGER_BENCH_BIN = Join-Path ''' + $dirEsc + ''' ''bin\\localtools-bench.exe'''`,
+            `  '$env:LINGER_STAGED_GUIDES_JSON = Join-Path ''' + $dirEsc + ''' ''staged-guides.json'''`,
+            `  '$env:LINGER_STAGED_PROMPT_BUNDLE_DIR = Join-Path ''' + $dirEsc + ''' ''staged-prompt-bundle'''`,
+            ...psEnvLines.map((l) => `  '${l.replace(/'/g, "''")}'`),
+            `  '& node (Join-Path ''' + $dirEsc + ''' ''${runnerRelPath.replace(/\//g, "\\\\")}'') @(${psArgs.replace(/'/g, "''")}) *> ''' + $logEsc + ''''`,
+            "  'Set-Content -Path ''' + $doneEsc + ''' -Value $LASTEXITCODE -Encoding UTF8'",
+            ")",
+            'Set-Content -Path $inner -Value ($lines -join "`r`n") -Encoding UTF8',
+            "try {",
+            ...buildWinTaskXmlPowerShellLines({
+              scriptPathVar: "$inner",
+              xmlPathVar: "$xmlFile",
+              executionTimeLimit: "PT2H",
+            }).map((l) => `  ${l}`),
+            "  schtasks /Create /TN $taskName /F /XML $xmlFile | Out-Null",
+            "  if ($LASTEXITCODE -ne 0) { throw ('schtasks /Create failed with exit code ' + $LASTEXITCODE) }",
+            "  schtasks /Run /TN $taskName | Out-Null",
+            "  if ($LASTEXITCODE -ne 0) { throw ('schtasks /Run failed with exit code ' + $LASTEXITCODE) }",
+            `  $deadline = [DateTime]::UtcNow.AddMilliseconds(${Math.max(30_000, timeoutMs - 5_000)})`,
+            "  while (-not (Test-Path $doneFile) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 1000 }",
+            "  if (Test-Path $logFile) { Get-Content -Raw $logFile | Write-Host }",
+            "  if (-not (Test-Path $doneFile)) { exit 124 }",
+            "  $rc = [int]((Get-Content -Raw $doneFile).Trim())",
+            "  exit $rc",
+            "} finally {",
+            "  $ErrorActionPreference = 'Continue'",
+            "  schtasks /End /TN $taskName 2>$null | Out-Null",
+            "  schtasks /Delete /TN $taskName /F 2>$null | Out-Null",
+            "}",
+          ].join("\n");
       let exitCode = 0;
       try {
         await sshExecAsync(safeHost, buildRemotePowerShellEncoded(runPs), {
@@ -2114,6 +2160,7 @@ export async function runRemoteEvalLeg({
 
     const remoteOutPosix = `${remoteDir}/out.json`;
     const envExports = [
+      'if [ -x "$HOME/.local/node26/bin/node" ]; then export PATH="$HOME/.local/node26/bin:$PATH"; export LINGER_NODE="$HOME/.local/node26/bin/node"; fi',
       `export LINGER_BENCH_BIN=${shQuote(`${remoteDir}/bin/${benchBinName}`)}`,
       `export LINGER_STAGED_GUIDES_JSON=${shQuote(`${remoteDir}/staged-guides.json`)}`,
       `export LINGER_STAGED_PROMPT_BUNDLE_DIR=${shQuote(`${remoteDir}/staged-prompt-bundle`)}`,
@@ -2124,7 +2171,24 @@ export async function runRemoteEvalLeg({
     const quotedArgs = [...runnerArgs, "--out", remoteOutPosix]
       .map(shQuote)
       .join(" ");
-    const remoteCmd = `${envExports}; node ${shQuote(`${remoteDir}/${runnerRelPath}`)} ${quotedArgs}`;
+    const isDryRunPosix = runnerArgs.includes("--dry-run");
+    const nodeInvoke = `node ${shQuote(`${remoteDir}/${runnerRelPath}`)} ${quotedArgs}`;
+    const linuxWrappedInvoke =
+      normalizedTargetOs === "linux" && !isDryRunPosix
+        ? [
+            'if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1 && command -v dbus-run-session >/dev/null 2>&1 && command -v openbox >/dev/null 2>&1; then',
+            `  DBUS_DIR=${shQuote(`${remoteDir}/dbus`)}`,
+            '  mkdir -p "$DBUS_DIR/services"',
+            '  [ -f /usr/share/dbus-1/services/org.a11y.Bus.service ] && ln -sf /usr/share/dbus-1/services/org.a11y.Bus.service "$DBUS_DIR/services/"',
+            '  printf "%s\\n" \'<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd"><busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><servicedir>\'"$DBUS_DIR"\'/services</servicedir><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>\' > "$DBUS_DIR/session.conf"',
+            "  export GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0 QT_ACCESSIBILITY=1",
+            `  xvfb-run -a -s "-screen 0 1440x900x24" -- dbus-run-session --config-file="$DBUS_DIR/session.conf" -- sh -c ${shQuote(`openbox >/dev/null 2>&1 & OB=$!; trap 'kill "$OB" 2>/dev/null || true' EXIT; sleep 0.6; ${nodeInvoke}`)}`,
+            "else",
+            `  ${nodeInvoke}`,
+            "fi",
+          ].join("\n")
+        : nodeInvoke;
+    const remoteCmd = `${envExports}\n${linuxWrappedInvoke}`;
     let exitCode = 0;
     try {
       await sshExecAsync(safeHost, `sh -lc ${shQuote(remoteCmd)}`, {
@@ -2145,7 +2209,17 @@ export async function runRemoteEvalLeg({
     if (remoteDir) {
       try {
         if (isWin) {
-          const cleanPs = `Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '${remoteDir.replace(/'/g, "''")}'`;
+          const cleanPs = [
+            "$ErrorActionPreference = 'Continue'",
+            winTaskName
+              ? `schtasks /End /TN '${winTaskName}' 2>$null | Out-Null; schtasks /Delete /TN '${winTaskName}' /F 2>$null | Out-Null`
+              : "",
+            `$targetDir = [IO.Path]::GetFullPath('${remoteDir.replace(/\//g, "\\").replace(/'/g, "''")}')`,
+            "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($targetDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+            `Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '${remoteDir.replace(/'/g, "''")}'`,
+          ]
+            .filter(Boolean)
+            .join("; ");
           await sshExecAsync(safeHost, buildRemotePowerShellEncoded(cleanPs), {
             timeout: 15_000,
           });

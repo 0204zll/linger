@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -82,6 +82,16 @@ import {
   writeSamplePNG,
   writeSampleThreePagePDF,
 } from "./lib/macos_fixtures.mjs";
+import {
+  LINUX_GTK_FIXTURES_PY,
+  computePngMeanLuma,
+} from "./lib/linux_fixtures.mjs";
+import {
+  buildWinTaskXmlPowerShellLines,
+  readPngDimensions,
+  writeSolidRgbPng,
+} from "./lib/fixture_common.mjs";
+import { readPossiblyUtf16File } from "./lib/win11_fixtures.mjs";
 import { parseAbArgs, runSingleArmRound } from "./runners/run_ab.mjs";
 import { parse3OsArgs } from "./runners/run_3os.mjs";
 import {
@@ -909,6 +919,9 @@ test("OS-scoped tool guides, shell guards, JSON node-services trace parsing, and
     );
     const checkDir = (dir) => {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name === "__pycache__" || ent.name.endsWith(".pyc")) {
+          continue;
+        }
         const full = path.join(dir, ent.name);
         if (ent.isDirectory()) {
           checkDir(full);
@@ -1765,4 +1778,182 @@ test("macOS core (S1-S14) and daily (M1-M12) suites register de-hinted English p
     else process.env.CODEX_BIN = origCodexBin;
     fs.rmSync(tmpArtifact, { force: true });
   }
+});
+
+test("Windows 11 (W1-W10) and Linux (L1-L8) daily suites register de-hinted prompts, PNG/UTF-16 helpers, and valid GTK3 fixture syntax", async () => {
+  const pyCandidates =
+    process.platform === "win32"
+      ? [
+          ["python3", []],
+          ["python", []],
+          ["py", ["-3"]],
+        ]
+      : [["python3", []]];
+  let pySpec = null;
+  for (const [bin, prefixArgs] of pyCandidates) {
+    const probe = spawnSync(
+      bin,
+      [
+        ...prefixArgs,
+        "-B",
+        "-c",
+        "import sys; assert sys.version_info >= (3, 9)",
+      ],
+      { stdio: "ignore", timeout: 5_000 },
+    );
+    if (!probe.error && probe.status === 0) {
+      pySpec = { bin, prefixArgs };
+      break;
+    }
+  }
+  if (process.platform === "linux") {
+    assert.ok(pySpec, "Python 3 must be available on Linux");
+  }
+  if (pySpec) {
+    execFileSync(
+      pySpec.bin,
+      [
+        ...pySpec.prefixArgs,
+        "-B",
+        "-c",
+        "import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), filename=sys.argv[1])",
+        LINUX_GTK_FIXTURES_PY,
+      ],
+      {
+        stdio: "ignore",
+        timeout: 10_000,
+      },
+    );
+  }
+
+  const xmlLines = buildWinTaskXmlPowerShellLines({
+    scriptPathVar: "$inner",
+    xmlPathVar: "$xmlFile",
+  }).join("\n");
+  assert.ok(
+    xmlLines.includes("<StartBoundary>2099-01-01T00:00:00</StartBoundary>"),
+  );
+  assert.ok(xmlLines.includes("[System.Text.Encoding]::Unicode"));
+
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "linger-win-linux-fixtures-"),
+  );
+  try {
+    const pDark = path.join(tmpDir, "dark.png");
+    const pBright = path.join(tmpDir, "bright.png");
+    writeSolidRgbPng(pDark, 400, 300, [40, 50, 60]);
+    writeSolidRgbPng(pBright, 200, 150, [180, 190, 200]);
+    assert.deepEqual(readPngDimensions(pDark), {
+      exists: true,
+      width: 400,
+      height: 300,
+    });
+    assert.deepEqual(readPngDimensions(pBright), {
+      exists: true,
+      width: 200,
+      height: 150,
+    });
+    assert.ok(computePngMeanLuma(pBright) > computePngMeanLuma(pDark) + 50);
+
+    const utf16LePath = path.join(tmpDir, "utf16le.txt");
+    fs.writeFileSync(
+      utf16LePath,
+      Buffer.concat([
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from("Caf\u00e9 Win11", "utf16le"),
+      ]),
+    );
+    assert.equal(readPossiblyUtf16File(utf16LePath), "Caf\u00e9 Win11");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const winCatalog = await loadSuiteCatalog({ platform: "windows" });
+  const linuxCatalog = await loadSuiteCatalog({ platform: "linux" });
+  assert.ok(winCatalog.scenariosById.size >= 10);
+  assert.ok(linuxCatalog.scenariosById.size >= 8);
+  assert.equal(
+    selectScenarios(winCatalog, { selector: "WIN11_DAILY" }).length,
+    10,
+  );
+  assert.equal(
+    selectScenarios(linuxCatalog, { selector: "LINUX_DAILY" }).length,
+    8,
+  );
+  assert.equal(
+    selectScenarios(linuxCatalog, { selector: "LINUX_DAILY", split: "holdout" })
+      .length,
+    2,
+  );
+  assert.equal(
+    selectScenarios(linuxCatalog, { selector: "LINUX_DAILY", split: "dev" })
+      .length,
+    6,
+  );
+  assert.equal(winCatalog.scenariosById.get("W10")?.tier, "E4");
+  assert.equal(winCatalog.scenariosById.get("W10")?.holdout, false);
+
+  const forbiddenApiHintRe =
+    /\b(?:tool_search|ui_exec|ui_reset|ui\.page|ui\.app|ui\.window|ui\.computer|ui\.humanPage|v\.clickMany|browser_navigate|mcp__computer)\b/;
+
+  for (const cat of [winCatalog, linuxCatalog]) {
+    for (const sc of cat.scenariosById.values()) {
+      const promptTexts = [];
+      if (typeof sc.prompt === "string") promptTexts.push(sc.prompt);
+      if (Array.isArray(sc.prompts)) promptTexts.push(...sc.prompts);
+      if (typeof sc.promptFor === "function") {
+        promptTexts.push(sc.promptFor("unit-check"));
+      }
+      if (typeof sc.promptsFor === "function") {
+        promptTexts.push(...sc.promptsFor("unit-check"));
+      }
+      assert.ok(promptTexts.length > 0, `Scenario ${sc.id} missing prompt`);
+      for (const pt of promptTexts) {
+        assert.equal(
+          forbiddenApiHintRe.test(pt),
+          false,
+          `Scenario ${sc.id} leaked internal API hint: ${pt}`,
+        );
+        assert.equal(
+          /\bundefined\b/.test(pt),
+          false,
+          `Scenario ${sc.id} prompt interpolated undefined: ${pt}`,
+        );
+      }
+    }
+  }
+
+  // Soundness check: W1, W7, L1, and L8 must reject mental math / unverified UI claims
+  assert.equal(
+    winCatalog.scenariosById
+      .get("W1")
+      .verify("5192", "unit", { uiExecCalls: 0 }).passed,
+    false,
+  );
+  assert.equal(
+    winCatalog.scenariosById
+      .get("W7")
+      .verify("Display", "unit", { uiExecCalls: 0 }).passed,
+    false,
+  );
+  assert.equal(
+    linuxCatalog.scenariosById
+      .get("L1")
+      .verify("5192", "unit-no-fixture", { uiExecCalls: 2 }).passed,
+    false,
+  );
+  assert.equal(
+    linuxCatalog.scenariosById
+      .get("L8")
+      .verify("ready", "unit", { runtime: "codex", uiExecCalls: 0 }).passed,
+    false,
+  );
+  assert.equal(
+    linuxCatalog.scenariosById.get("L8").verify("ready", "unit", {
+      runtime: "small-model",
+      toolSearchCalls: 0,
+      uiExecCalls: 1,
+    }).passed,
+    false,
+  );
 });

@@ -4,13 +4,29 @@
  * for `suites/macos_core.mjs` (`S1-S14`) and `suites/macos_daily.mjs` (`M1-M12`).
  */
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { resolveEvalOutDir } from "./env.mjs";
+import {
+  collectToolCallInputsTrace,
+  collectTraceText,
+  extractCodexToolTraceFromJsonl,
+  hasUiToolEvidence,
+  makeNonce,
+  sha256File,
+  writeRgbPng,
+} from "./fixture_common.mjs";
+
+export {
+  collectToolCallInputsTrace,
+  collectTraceText,
+  extractCodexToolTraceFromJsonl,
+  hasUiToolEvidence,
+  makeNonce,
+  sha256File,
+};
 
 const EVAL_AUTOSAVE_MARKERS = [
   "cua-eval-",
@@ -34,23 +50,6 @@ export function getEvalTmpPath(fileName) {
 
 export function escapeRegExp(str) {
   return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function hasUiToolEvidence(verifyCtx = {}) {
-  if (verifyCtx.chain === "product") {
-    return (
-      Number(verifyCtx.uiExecCalls || 0) > 0 ||
-      (Array.isArray(verifyCtx.daemonSignals) &&
-        verifyCtx.daemonSignals.length > 0)
-    );
-  }
-  if (verifyCtx.arm === "codex") {
-    return (
-      Number(verifyCtx.rolloutStats?.codexCuaCalls || 0) > 0 ||
-      Number(verifyCtx.uiExecCalls || 0) > 0
-    );
-  }
-  return Number(verifyCtx.uiExecCalls || 0) > 0;
 }
 
 export function hasTracePayloads(verifyCtx = {}) {
@@ -81,21 +80,6 @@ export function sleepMs(ms) {
   Atomics.wait(view, 0, 0, ms);
 }
 
-export function makeNonce(len = 6) {
-  return crypto
-    .randomBytes(Math.ceil(len / 2))
-    .toString("hex")
-    .slice(0, len)
-    .toUpperCase();
-}
-
-export function sha256File(filePath) {
-  return crypto
-    .createHash("sha256")
-    .update(fs.readFileSync(filePath))
-    .digest("hex");
-}
-
 export function pathTotalBytes(targetPath) {
   const st = fs.statSync(targetPath);
   if (st.isFile()) return st.size;
@@ -110,53 +94,11 @@ export function pathTotalBytes(targetPath) {
 export function writeSamplePNG(targetPath) {
   const width = 240;
   const height = 160;
-  const crcTable = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    crcTable[n] = c >>> 0;
-  }
-  const crc32 = (buf) => {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) {
-      c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type, data) => {
-    const t = Buffer.from(type, "ascii");
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-    return Buffer.concat([len, t, data, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const raw = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const row = y * (width * 3 + 1);
-    raw[row] = 0;
-    for (let x = 0; x < width; x++) {
-      const off = row + 1 + x * 3;
-      raw[off] = Math.floor((x / width) * 200) + 30;
-      raw[off + 1] = Math.floor((y / height) * 180) + 40;
-      raw[off + 2] = 160;
-    }
-  }
-  const png = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", zlib.deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
+  writeRgbPng(targetPath, width, height, (x, y) => [
+    Math.floor((x / width) * 200) + 30,
+    Math.floor((y / height) * 180) + 40,
+    160,
   ]);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, png);
 }
 
 export function writeSampleThreePagePDF(targetPath, sealToken) {
@@ -513,115 +455,6 @@ export function deleteExactEvalNote(exactTitle) {
   } catch (_err) {
     void _err;
   }
-}
-
-const CODEX_TOOL_INPUT_TYPES = new Set([
-  "function_call",
-  "custom_tool_call",
-  "computer_call",
-  "tool_search_call",
-]);
-
-const CODEX_TOOL_PAYLOAD_TYPES = new Set([
-  ...CODEX_TOOL_INPUT_TYPES,
-  "function_call_output",
-  "custom_tool_call_output",
-  "computer_call_output",
-  "tool_search_output",
-]);
-
-export function extractCodexToolTraceFromJsonl(rawJsonl, inputsOnly = false) {
-  const allowed = inputsOnly
-    ? CODEX_TOOL_INPUT_TYPES
-    : CODEX_TOOL_PAYLOAD_TYPES;
-  const chunks = [];
-  for (const line of String(rawJsonl || "").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed);
-      if (obj?.type === "response_item" && allowed.has(obj?.payload?.type)) {
-        chunks.push(JSON.stringify(obj.payload));
-      }
-    } catch {
-      // ignore malformed JSONL lines
-    }
-  }
-  return chunks.join("\n");
-}
-
-export function collectToolCallInputsTrace(verifyCtx = {}) {
-  if (verifyCtx.rolloutText) {
-    return extractCodexToolTraceFromJsonl(verifyCtx.rolloutText, true).replace(
-      /\\+"/g,
-      '"',
-    );
-  }
-  if (verifyCtx.rolloutPath && fs.existsSync(verifyCtx.rolloutPath)) {
-    return extractCodexToolTraceFromJsonl(
-      fs.readFileSync(verifyCtx.rolloutPath, "utf8"),
-      true,
-    ).replace(/\\+"/g, '"');
-  }
-  const toolList = Array.isArray(verifyCtx.tools)
-    ? verifyCtx.tools
-    : Array.isArray(verifyCtx.toolCalls)
-      ? verifyCtx.toolCalls
-      : [];
-  const toolsWithArgs = toolList.filter(
-    (t) => t && t.args !== undefined && t.args !== null && t.args !== "",
-  );
-  if (toolsWithArgs.length > 0) {
-    return toolsWithArgs
-      .map((t) =>
-        JSON.stringify({
-          name: t.toolName || t.name,
-          args: t.args,
-        }),
-      )
-      .join("\n")
-      .replace(/\\+"/g, '"');
-  }
-  return "";
-}
-
-export function collectTraceText(verifyCtx = {}) {
-  const parts = [];
-  if (verifyCtx.daemonLogPath && fs.existsSync(verifyCtx.daemonLogPath)) {
-    parts.push(fs.readFileSync(verifyCtx.daemonLogPath, "utf8"));
-  }
-  let hasRollout = false;
-  if (verifyCtx.rolloutText) {
-    parts.push(extractCodexToolTraceFromJsonl(verifyCtx.rolloutText));
-    hasRollout = true;
-  } else if (verifyCtx.rolloutPath && fs.existsSync(verifyCtx.rolloutPath)) {
-    parts.push(
-      extractCodexToolTraceFromJsonl(
-        fs.readFileSync(verifyCtx.rolloutPath, "utf8"),
-      ),
-    );
-    hasRollout = true;
-  }
-  if (!hasRollout) {
-    const toolList = Array.isArray(verifyCtx.tools)
-      ? verifyCtx.tools
-      : Array.isArray(verifyCtx.toolCalls)
-        ? verifyCtx.toolCalls
-        : [];
-    for (const t of toolList) {
-      parts.push(
-        JSON.stringify({
-          name: t.toolName || t.name,
-          args: t.args,
-          res: t.resultPreview || "",
-        }),
-      );
-    }
-  }
-  if (Array.isArray(verifyCtx.daemonSignals)) {
-    parts.push(...verifyCtx.daemonSignals);
-  }
-  return parts.join("\n").replace(/\\+"/g, '"');
 }
 
 function isMacProcessRunning(processName) {

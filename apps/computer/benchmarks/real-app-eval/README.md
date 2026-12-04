@@ -27,12 +27,18 @@ For deterministic synthetic benchmarks (Tier 0-3), see
   disposable Agent lifecycle + `node-services.log` and time-windowed
   `computer-daemon.log` harvesting) and genuine `node-services` developer-prompt
   and bootstrap built-in Skill catalog exporter.
+- `lib/fixture_common.mjs`: Shared OS-agnostic nonce, SHA-256, PNG, trace-input
+  filtering, UI tool evidence, and Windows Task Scheduler XML helpers.
 - `lib/macos_fixtures.mjs`: Shared macOS application state isolation, PNG/PDF
   fixture generators, and trace inspection helpers.
+- `lib/win11_fixtures.mjs` / `lib/linux_fixtures.mjs`: Windows 11 interactive
+  console pre-flight, Notepad `TabState` cleanup, pure-Node PNG helpers, and
+  Linux X11 / GTK3 / AT-SPI fixture lifecycle (`suites/linux_gtk_fixtures.py`).
 - `lib/trace_diff.mjs`: Side-by-side Codex vs Linger trace gap analyzer CLI.
 - `suites/`: Pluggable OS, negative/safety (`E4`), and live SaaS canary (`E5`)
   scenario modules discovered dynamically through `suites/index.mjs` (including
-  `macos_core.mjs` `S1-S14` and `macos_daily.mjs` `M1-M12`).
+  `macos_core.mjs` `S1-S14`, `macos_daily.mjs` `M1-M12`, `win11_daily.mjs`
+  `W1-W10`, and `linux_daily.mjs` `L1-L8`).
 - `runners/`: `run_ab.mjs`, `run_small_model.mjs`, `run_3os.mjs`, and
   `summarize_3os.mjs`.
 
