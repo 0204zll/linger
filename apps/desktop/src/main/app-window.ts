@@ -56,6 +56,7 @@ export class AppLifecycle {
       if (!this.#replacing && !this.#updating) this.#relaunch = true;
       return;
     }
+    if (this.#replacing || this.#updating || this.#relaunch) return;
     if (this.#phase === "starting") {
       this.#pendingShow = true;
       return;
@@ -112,10 +113,6 @@ export class AppLifecycle {
       this.#relaunch ||
       this.#phase === "quitting"
     );
-  }
-
-  isQuitting(): boolean {
-    return this.#phase === "quitting";
   }
 
   shouldRelaunch(): boolean {

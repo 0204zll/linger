@@ -73,12 +73,12 @@ describe("AppLifecycle", () => {
     lifecycle.handleSecondInstance(["Linger.exe", "--quit"]);
 
     expect(lifecycle.shouldAbortStart()).toBe(true);
-    expect(lifecycle.isQuitting()).toBe(false);
     expect(lifecycle.shouldRelaunch()).toBe(false);
     expect(quit).toHaveBeenCalledTimes(1);
 
     lifecycle.markStarted(showApp);
     expect(showApp).not.toHaveBeenCalled();
+    expect(lifecycle.beginQuit()).toBe("update");
   });
 
   it("drops pending shows on markStartFailed and ignores later launch or activate calls", () => {
@@ -93,7 +93,7 @@ describe("AppLifecycle", () => {
     lifecycle.markStarted(showApp);
 
     expect(showApp).not.toHaveBeenCalled();
-    expect(lifecycle.isQuitting()).toBe(false);
+    expect(lifecycle.shouldAbortStart()).toBe(false);
     expect(lifecycle.shouldRelaunch()).toBe(false);
   });
 
@@ -103,13 +103,15 @@ describe("AppLifecycle", () => {
     const explicitQuit = new AppLifecycle({ quit: vi.fn() });
     explicitQuit.handleActivate();
     expect(explicitQuit.beginQuit()).toBe("quit");
-    expect(explicitQuit.isQuitting()).toBe(true);
     expect(explicitQuit.shouldAbortStart()).toBe(true);
     expect(explicitQuit.beginQuit()).toBeUndefined();
     explicitQuit.markStarted(showApp);
     // Start failure while quitting keeps the quitting phase intact.
     explicitQuit.markStartFailed();
-    expect(explicitQuit.isQuitting()).toBe(true);
+    expect(explicitQuit.shouldAbortStart()).toBe(true);
+    expect(explicitQuit.beginQuit()).toBeUndefined();
+    explicitQuit.handleActivate();
+    expect(explicitQuit.shouldRelaunch()).toBe(true);
     expect(showApp).not.toHaveBeenCalled();
 
     const replacingQuit = new AppLifecycle({ quit: vi.fn() });
@@ -230,5 +232,31 @@ describe("AppLifecycle", () => {
     expect(restartLifecycle.shouldAbortStart()).toBe(true);
     restartLifecycle.markStarted(restartShow);
     expect(restartShow).not.toHaveBeenCalled();
+  });
+
+  it("suppresses activate and second-instance shows once shutdown is requested even before beginQuit", () => {
+    const updateShow = vi.fn();
+    const updateLifecycle = new AppLifecycle({ quit: vi.fn() });
+    updateLifecycle.markStarted(updateShow);
+    updateLifecycle.requestUpdateQuit();
+    updateLifecycle.handleActivate();
+    updateLifecycle.handleSecondInstance(["Linger.exe"]);
+    expect(updateShow).not.toHaveBeenCalled();
+
+    const restartShow = vi.fn();
+    const restartLifecycle = new AppLifecycle({ quit: vi.fn() });
+    restartLifecycle.markStarted(restartShow);
+    restartLifecycle.requestRestart();
+    restartLifecycle.handleActivate();
+    restartLifecycle.handleSecondInstance(["Linger.exe"]);
+    expect(restartShow).not.toHaveBeenCalled();
+
+    const replacingShow = vi.fn();
+    const replacingLifecycle = new AppLifecycle({ quit: vi.fn() });
+    replacingLifecycle.markStarted(replacingShow);
+    replacingLifecycle.handleSecondInstance(["Linger.exe", "--quit"]);
+    replacingLifecycle.handleActivate();
+    replacingLifecycle.handleSecondInstance(["Linger.exe"]);
+    expect(replacingShow).not.toHaveBeenCalled();
   });
 });
