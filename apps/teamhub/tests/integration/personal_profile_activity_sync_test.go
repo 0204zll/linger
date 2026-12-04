@@ -296,10 +296,13 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 
 	// 2. Channel 2 style-only run + concurrent daily memory revision v4:
 	// - synced_memory_version stays at 3 (v4 is NOT skipped).
-	// - Because v3 was reconciled at rev3 and v4 is a concurrent daily revision
-	//   with base=rev3, commitActivitySync advances v4.base_profile_revision_id
-	//   to rev4 so the reverse-diff baseline never falls behind.
-	if _, err := pool.Exec(ctx, `UPDATE user_memory_revisions SET base_profile_revision_id=$1 WHERE tenant_id='tenant_acme' AND owner_actor_id='actor_acme_alice' AND version=3`, rev3); err != nil {
+	// - Set v3 and v4's base_profile_revision_id to rev_2 (human-edit-v1,
+	//   immediately preceding rev3 which is activity-sync-v1) so baseMatches
+	//   (rev_2 == rev3) is false and commitActivitySync must exercise
+	//   HasPendingNonActivityProfileRevisionsSince("rev_2") == false to catch up
+	//   across rev3 to rev4.
+	rev2 := "rev_2"
+	if _, err := pool.Exec(ctx, `UPDATE user_memory_revisions SET base_profile_revision_id=$1 WHERE tenant_id='tenant_acme' AND owner_actor_id='actor_acme_alice' AND version=3`, rev2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -326,7 +329,7 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 		// Simulate nightly dreaming committing v4 concurrently while model runs.
 		insertUserMemoryRevision(t, pool, 4, "daily",
 			`{"career":[{"text":"Joined Acme","date":"2026-12-03"}],"communication_and_working_style":[{"text":"Prefers bullets","date":"2026-12-03"}],"interests":[{"text":"Likes bouldering","date":"2026-12-04"}]}`,
-			"# Memory\n\n## Interests\n- Likes bouldering [2026-12-04]\n", &rev3)
+			"# Memory\n\n## Interests\n- Likes bouldering [2026-12-04]\n", &rev2)
 		doc := req.BaselineProfile
 		doc.WritingStyle.Overview = "Alice writes concise, action-oriented messages."
 		return personalprofile.ActivitySyncResult{Changed: true, ChangeSummary: "Added writing style.", Profile: doc}, nil
@@ -336,6 +339,9 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 	}
 	if err := runJobsOnce(ctx, pool, register, "personal_profile.activity_sync"); err != nil {
 		t.Fatal(err)
+	}
+	if rev3 == rev2 {
+		t.Fatalf("expected rev3 to differ from rev_2")
 	}
 	var rev4 string
 	if err := pool.QueryRow(ctx, `SELECT revision_id FROM personal_profile_currents WHERE tenant_id='tenant_acme' AND owner_actor_id='actor_acme_alice'`).Scan(&rev4); err != nil {

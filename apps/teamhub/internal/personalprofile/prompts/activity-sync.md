@@ -70,10 +70,13 @@ Return one JSON object matching the schema:
      structure, and differences between `"direct"` and `"group"` contexts), and
      observed behavioral habits in `working_style` ONLY when `human_messages`
      is non-empty and shows consistent patterns across multiple messages.
-   - **Strict guard:** when `human_messages` is empty, NEVER modify
-     `writing_style` and NEVER invent observed communication or working habits
-     from `memory_delta` summaries alone (only apply explicit standing
-     preferences stated in `memory_delta`).
+   - **Strict guard:** when `human_messages` is empty, `writing_style` is
+     read-only (copy it verbatim, even during compaction) and NEVER invent
+     observed communication or working habits from `memory_delta` summaries
+     alone (only apply explicit standing preferences stated in `memory_delta`).
+   - **Style-only guard:** when `memory_delta` is empty, `name`, `background`,
+     and `preferences` are read-only and must be copied verbatim (do not modify
+     or compact them on a style-only run).
    - Describe communication and writing patterns generally by audience context
      (such as direct chat vs. group conversations); never anchor style traits
      to one specific chat partner's name.
@@ -94,10 +97,12 @@ Return one JSON object matching the schema:
      `communication_style` and `writing_style`.
    - **Retire stale short-term items:** drop outdated short-term plans,
      superseded past errands or one-off events, and low-signal filler phrases.
-   - **Tighten prose toward `capacity.target_bytes`:** condense
-     `background.overview` toward 3–4 sentences (~80 words) and other module
-     `overview` fields toward 2–3 sentences while keeping all durable facts.
-     Never let rendered output exceed `max(capacity.max_bytes, capacity.current_bytes)`.
+   - **Tighten prose toward `capacity.target_bytes`:** condense mutable
+     modules only (respecting read-only channel guards above)—`background.overview`
+     toward 3–4 sentences (~80 words) when `memory_delta` is non-empty, and
+     other mutable module `overview` fields toward 2–3 sentences while keeping
+     all durable facts. Never let rendered output exceed
+     `max(capacity.max_bytes, capacity.current_bytes)`.
 
 5. **Profile publication constraints.**
    - Write all Profile text in English in name-based third person (never "you"

@@ -344,23 +344,28 @@ function emptyModuleNames(doc: PersonalProfileDocument): string[] {
   return empty;
 }
 
-function evaluateActivitySyncCapacity(doc: PersonalProfileDocument) {
+function evaluateActivitySyncCapacity(
+  doc: PersonalProfileDocument,
+  allowMemoryModules: boolean,
+  allowStyleOnlyModules: boolean,
+) {
   const currentBytes = Buffer.byteLength(renderProfileMarkdown(doc), "utf8");
   const overBudgetModules: string[] = [];
   if (
-    doc.background.points.length > 0 ||
-    Buffer.byteLength(doc.background.overview, "utf8") >
-      ACTIVITY_SYNC_MAX_BG_OVERVIEW_BYTES
+    allowMemoryModules &&
+    (doc.background.points.length > 0 ||
+      Buffer.byteLength(doc.background.overview, "utf8") >
+        ACTIVITY_SYNC_MAX_BG_OVERVIEW_BYTES)
   ) {
     overBudgetModules.push("background");
   }
-  for (const [name, mod] of [
-    ["communication_style", doc.communication_style],
-    ["working_style", doc.working_style],
-    ["preferences", doc.preferences],
-    ["writing_style", doc.writing_style],
+  for (const [name, mod, mutable] of [
+    ["communication_style", doc.communication_style, true],
+    ["working_style", doc.working_style, true],
+    ["preferences", doc.preferences, allowMemoryModules],
+    ["writing_style", doc.writing_style, allowStyleOnlyModules],
   ] as const) {
-    if (mod.points.length > ACTIVITY_SYNC_MAX_MODULE_POINTS) {
+    if (mutable && mod.points.length > ACTIVITY_SYNC_MAX_MODULE_POINTS) {
       overBudgetModules.push(name);
     }
   }
@@ -872,7 +877,11 @@ async function main(): Promise<void> {
           input: JSON.stringify({
             subject_display_name: human,
             baseline_profile: currentProfile,
-            capacity: evaluateActivitySyncCapacity(currentProfile),
+            capacity: evaluateActivitySyncCapacity(
+              currentProfile,
+              memoryDelta.length > 0,
+              styleSample.length > 0,
+            ),
             memory_delta: memoryDelta,
             current_memory: memoryMarkdown,
             human_messages: styleSample,

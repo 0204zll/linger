@@ -131,23 +131,28 @@ type ActivitySyncCapacity struct {
 }
 
 // EvaluateActivitySyncCapacity inspects a baseline Profile against the activity
-// sync target size and per-module point caps.
+// sync target size and per-module point caps across all five modules.
 func EvaluateActivitySyncCapacity(doc Document) ActivitySyncCapacity {
+	return evaluateActivitySyncCapacityForChannels(doc, true, true)
+}
+
+func evaluateActivitySyncCapacityForChannels(doc Document, allowMemoryModules, allowStyleOnlyModules bool) ActivitySyncCapacity {
 	currentBytes := len(renderProfileMarkdown(doc))
 	over := []string{}
-	if len(doc.Background.Points) > 0 || len(doc.Background.Overview) > ActivitySyncMaxBackgroundOverviewBytes {
+	if allowMemoryModules && (len(doc.Background.Points) > 0 || len(doc.Background.Overview) > ActivitySyncMaxBackgroundOverviewBytes) {
 		over = append(over, "background")
 	}
 	for _, mod := range []struct {
-		name string
-		mod  Module
+		name    string
+		mod     Module
+		mutable bool
 	}{
-		{"communication_style", doc.CommunicationStyle},
-		{"working_style", doc.WorkingStyle},
-		{"preferences", doc.Preferences},
-		{"writing_style", doc.WritingStyle},
+		{"communication_style", doc.CommunicationStyle, true},
+		{"working_style", doc.WorkingStyle, true},
+		{"preferences", doc.Preferences, allowMemoryModules},
+		{"writing_style", doc.WritingStyle, allowStyleOnlyModules},
 	} {
-		if len(mod.mod.Points) > ActivitySyncMaxModulePoints {
+		if mod.mutable && len(mod.mod.Points) > ActivitySyncMaxModulePoints {
 			over = append(over, mod.name)
 		}
 	}
@@ -807,7 +812,11 @@ func (s *Service) commitActivitySync(
 // SyncFromActivity merges incremental memory.md edits and optional Human style
 // messages into an existing Personal Profile using KindProfile structured output.
 func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySyncRequest) (ActivitySyncResult, error) {
-	capacity := EvaluateActivitySyncCapacity(input.BaselineProfile)
+	capacity := evaluateActivitySyncCapacityForChannels(
+		input.BaselineProfile,
+		len(input.MemoryDelta) > 0,
+		len(input.HumanMessages) > 0,
+	)
 	payload, err := json.Marshal(struct {
 		SubjectDisplayName string               `json:"subject_display_name"`
 		BaselineProfile    Document             `json:"baseline_profile"`
@@ -874,7 +883,7 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 	if err := validateActivitySyncBudget(input.BaselineProfile, preserved); err != nil {
 		return ActivitySyncResult{}, err
 	}
-	if input.RevisionID != "" && bytes.Equal(CanonicalJSON(input.BaselineProfile), CanonicalJSON(preserved)) {
+	if !documentHasContent(preserved) || bytes.Equal(CanonicalJSON(input.BaselineProfile), CanonicalJSON(preserved)) {
 		return ActivitySyncResult{
 			Changed:       false,
 			ChangeSummary: "",

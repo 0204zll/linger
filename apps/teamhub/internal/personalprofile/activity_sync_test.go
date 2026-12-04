@@ -323,6 +323,64 @@ func TestEvaluateActivitySyncCapacity(t *testing.T) {
 	if !capOverBytes.Compact || capOverBytes.CurrentBytes <= ActivitySyncTargetBytes {
 		t.Fatalf("expected compact=true over byte target, got %+v", capOverBytes)
 	}
+
+	// Channel-scoped capacity omits read-only modules so the model is never told
+	// to compact modules that enforceActivitySyncPreservation will restore.
+	overAll := validActivitySyncDoc()
+	overAll.Background.Points = []Point{{Title: "Extra", Text: "Should fold"}}
+	overAll.Preferences.Points = []Point{
+		{Title: "P1", Text: "1"}, {Title: "P2", Text: "2"}, {Title: "P3", Text: "3"}, {Title: "P4", Text: "4"},
+	}
+	overAll.WritingStyle.Points = []Point{
+		{Title: "W1", Text: "1"}, {Title: "W2", Text: "2"}, {Title: "W3", Text: "3"}, {Title: "W4", Text: "4"},
+	}
+	styleOnlyCap := evaluateActivitySyncCapacityForChannels(overAll, false, true)
+	if strings.Join(styleOnlyCap.OverBudgetModules, ",") != "writing_style" {
+		t.Fatalf("style-only OverBudgetModules = %v, want [writing_style]", styleOnlyCap.OverBudgetModules)
+	}
+	memOnlyCap := evaluateActivitySyncCapacityForChannels(overAll, true, false)
+	if strings.Join(memOnlyCap.OverBudgetModules, ",") != "background,preferences" {
+		t.Fatalf("memory-only OverBudgetModules = %v, want [background preferences]", memOnlyCap.OverBudgetModules)
+	}
+}
+
+func TestHTTPGeneratorSyncFromActivityColdStartStrippedToEmptyReturnsUnchanged(t *testing.T) {
+	baseline := emptyProfileDocument("Ada")
+	writingOnly := emptyProfileDocument("Ada")
+	writingOnly.WritingStyle.Overview = "Invented writing style from memory_delta alone."
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"output": map[string]any{
+				"changed":        true,
+				"change_summary": "Added writing style.",
+				"profile":        writingOnly,
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := roomagent.NewModelCallClient(server.URL, "secret")
+	if err != nil {
+		t.Fatalf("NewModelCallClient error: %v", err)
+	}
+	gen := NewHTTPGenerator(client, 30*time.Second)
+	res, err := gen.SyncFromActivity(context.Background(), ActivitySyncRequest{
+		TenantID:           "t1",
+		OwnerActorID:       "a1",
+		RevisionID:         "",
+		SubjectDisplayName: "Ada",
+		BaselineProfile:    baseline,
+		MemoryDelta:        []MemoryDeltaEdit{{Op: "add", Section: "interests", Text: "Mentions hiking"}},
+	})
+	if err != nil {
+		t.Fatalf("expected stripped cold-start output to downgrade cleanly to changed=false, got error: %v", err)
+	}
+	if res.Changed {
+		t.Fatalf("expected Changed=false when cold-start output is stripped empty, got %+v", res)
+	}
 }
 
 func TestValidateActivitySyncBudget(t *testing.T) {
