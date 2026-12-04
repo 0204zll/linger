@@ -275,10 +275,11 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
     state.setStopFailure = vi.fn();
     state.setTranscriptItems = vi.fn();
     state.setVoiceSessionId = vi.fn();
+    const activeSession = { id: "sess-active" } as never;
     state.refs.bindingRef.current = { ...microphone, manual: true };
     state.refs.composerLeaseRef = { current: true };
     state.refs.publisherLeaseRef = { current: vi.fn() };
-    state.refs.voiceSessionRef = { current: undefined };
+    state.refs.voiceSessionRef = { current: activeSession };
     state.refs.voiceSessionGenerationRef = { current: 0 };
     state.refs.startControllerRef = { current: undefined };
     state.refs.leavePageRef = { current: vi.fn(async () => undefined) };
@@ -312,6 +313,8 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
       window.localStorage.getItem(deviceStorageKey("tenant-1")),
     ).toBeNull();
     expect(disable).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
+    expect(state.refs.voiceSessionRef.current).toBe(activeSession);
     expect(state.setCapture).not.toHaveBeenCalled();
     expect(state.setTranscriptItems).not.toHaveBeenCalled();
     expect(state.refs.publisherLeaseRef.current).toBeDefined();
@@ -321,16 +324,20 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
     state.refs.composerLeaseRef.current = false;
     state.refs.startControllerRef.current = startController;
     state.refs.startPromiseRef.current = new Promise(() => undefined);
+    state.refs.enablePromiseRef.current = new Promise(() => undefined);
     state.refs.bindingRef.current = { ...microphone, manual: true };
     await act(async () => {
       await lifecycle.clearDeviceBinding();
     });
     expect(state.refs.bindingRef.current).toBeUndefined();
     expect(startController.signal.aborted).toBe(false);
+    expect(state.refs.voiceSessionRef.current).toBe(activeSession);
     expect(disable).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
 
     // Recovering capture: binding clears, capture and transcript items remain untouched.
     state.refs.startPromiseRef.current = undefined;
+    state.refs.enablePromiseRef.current = undefined;
     state.refs.captureRef.current = {
       id: "cap-recovering",
       status: "finalized",
@@ -340,7 +347,9 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
       await lifecycle.clearDeviceBinding();
     });
     expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(state.refs.voiceSessionRef.current).toBe(activeSession);
     expect(disable).not.toHaveBeenCalled();
+    expect(deleteSession).not.toHaveBeenCalled();
     expect(state.setCapture).not.toHaveBeenCalled();
     expect(state.setTranscriptItems).not.toHaveBeenCalled();
 
@@ -354,6 +363,7 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
       await lifecycle.clearDeviceBinding();
     });
     expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(state.refs.voiceSessionRef.current).toBeUndefined();
     expect(disable).toHaveBeenCalledOnce();
     expect(deleteSession).toHaveBeenCalledOnce();
     expect(state.setCapture).not.toHaveBeenCalled();
