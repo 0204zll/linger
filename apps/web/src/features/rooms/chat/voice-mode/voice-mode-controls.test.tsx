@@ -721,4 +721,75 @@ describe("Voice Mode without a voice key", () => {
       window.localStorage.removeItem(liveModeStorageKey("tenant-northstar"));
     }
   });
+
+  it("persists asrEnabled when enabling Soniox from VoiceKeyDialog after ASR was disabled", async () => {
+    const { asrEnabledStorageKey, readAsrEnabled, writeAsrEnabled } =
+      await import("@/features/rooms/voice-control/voice-control-storage");
+    writeAsrEnabled("tenant-northstar", false);
+    try {
+      const runtime = createTestTeamHubRuntime();
+      const missing = { source: "none" as const, can_save: true };
+      let saved = false;
+      runtime.server
+        .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+          saved
+            ? {
+                voice_available: true,
+                voice_media_supported: true,
+                live_supported: false,
+                soniox_key: { source: "stored", can_save: true },
+                xai_key: missing,
+              }
+            : {
+                voice_available: true,
+                voice_media_supported: false,
+                live_supported: false,
+                soniox_key: missing,
+                xai_key: missing,
+              },
+        )
+        .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
+          expect(params.provider).toBe("soniox");
+          saved = true;
+          return { source: "stored", can_save: true };
+        });
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <VoiceModeSessionProvider>
+              <BoundControls
+                target={{
+                  tenantId: "tenant-northstar",
+                  roomId: "room-another-me",
+                }}
+                disabled={false}
+                empty
+                onChange={vi.fn()}
+                onSend={vi.fn()}
+              />
+            </VoiceModeSessionProvider>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Start Voice Mode" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Turn on voice",
+      });
+      fireEvent.click(within(dialog).getByRole("radio", { name: "Soniox" }));
+      fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
+        target: { value: "soniox-key" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+
+      await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+      expect(readAsrEnabled("tenant-northstar")).toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      window.localStorage.removeItem(asrEnabledStorageKey("tenant-northstar"));
+    }
+  });
 });

@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
+import { voiceSettingsQueryKey } from "@/features/voice-settings/voice-settings-queries";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
@@ -1093,5 +1094,499 @@ describe("VoiceKeyDialog", () => {
       screen.queryByRole("radio", { name: /On this computer/ }),
     ).toBeNull();
     expect(screen.getByLabelText("Soniox API key")).toBeVisible();
+  });
+
+  it("offers direct cloud activation when a stored Soniox key is inactive under local-only speech", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    const settingsUpdates: unknown[] = [];
+    let switched = false;
+    runtime.server
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, storedInactive);
+    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+    expect(dialog.querySelector(".app-dialog-description")).toBeNull();
+    expect(within(dialog).queryByLabelText("Soniox API key")).toBeNull();
+    expect(
+      within(dialog).getByText(
+        "A Soniox API key is already saved. Switch transcription to Soniox to use it now.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("button", { name: "Replace key" }),
+    ).toBeEnabled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
+  });
+
+  it("lets the user replace a stored Soniox key from the ready notice and switches to cloud on save", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    const settingsUpdates: unknown[] = [];
+    let switched = false;
+    runtime.server
+      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ body, params }) => {
+        expect(params.provider).toBe("soniox");
+        expect(body).toEqual({ api_key: "replacement-key" });
+        return { source: "stored", can_save: true };
+      })
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, storedInactive);
+    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Replace key" }),
+    );
+
+    expect(dialog.querySelector(".app-dialog-description")).toHaveTextContent(
+      "A key is active. Save a new key to replace it.",
+    );
+    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
+      target: { value: "replacement-key" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
+    expect(
+      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
+    ).toHaveLength(1);
+  });
+
+  it("offers direct cloud activation for an environment Soniox key when voice media is off", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const envInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "environment", can_save: false },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    const envReady: TeamHubVoiceMediaPolicy = {
+      ...envInactive,
+      active_speech_provider: "cloud",
+      voice_media_supported: true,
+    };
+    const settingsUpdates: unknown[] = [];
+    let switched = false;
+    runtime.server
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? envReady : envInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, envInactive);
+    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+    expect(within(dialog).getByText("SONIOX_API_KEY").tagName).toBe("CODE");
+    expect(
+      within(dialog).queryByRole("button", { name: "Replace key" }),
+    ).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", envReady),
+    );
+    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
+  });
+
+  it("surfaces a switch error on Use Soniox and succeeds idempotently on retry", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    let attempts = 0;
+    runtime.server
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return teamHubErrorResponse(503, "UNAVAILABLE");
+        }
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        attempts >= 2 ? sonioxSaved : storedInactive,
+      );
+
+    const { onClose, onReady } = renderDialog(runtime, storedInactive);
+    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Could not switch transcription to Soniox. Try again.",
+    );
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+    expect(attempts).toBe(2);
+  });
+
+  it("switches speech_provider to cloud automatically after saving a new Soniox key in activation mode", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    const settingsUpdates: unknown[] = [];
+    let switched = false;
+    runtime.server
+      .on("PUT", "/v0/voice-provider-keys/{provider}", () => ({
+        source: "stored",
+        can_save: true,
+      }))
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, noKeys);
+    fireEvent.change(screen.getByLabelText("Soniox API key"), {
+      target: { value: "soniox-key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retries switching to cloud via Try again without re-saving the Soniox key", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    let switchAttempts = 0;
+    runtime.server
+      .on("PUT", "/v0/voice-provider-keys/{provider}", () => ({
+        source: "stored",
+        can_save: true,
+      }))
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
+        switchAttempts += 1;
+        if (switchAttempts === 1) {
+          return teamHubErrorResponse(503, "UNAVAILABLE");
+        }
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switchAttempts >= 2 ? sonioxSaved : storedInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, noKeys);
+    fireEvent.change(screen.getByLabelText("Soniox API key"), {
+      target: { value: "soniox-key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The key is saved, but voice could not be turned on. Try again.",
+    );
+    expect(onReady).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+    expect(switchAttempts).toBe(2);
+    expect(
+      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
+    ).toHaveLength(1);
+  });
+
+  it("defaults a multi-provider dialog to a configured Soniox key and disables tabs while Use Soniox is pending", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      local_speech_available: false,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { source: "stored", can_save: true },
+      xai_key: missing,
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    let resolveSwitch: (() => void) | undefined;
+    let switched = false;
+    runtime.server
+      .on(
+        "PUT",
+        "/v0/tenants/{tenantId}/voice-settings",
+        () =>
+          new Promise((resolve) => {
+            resolveSwitch = () => {
+              switched = true;
+              resolve({
+                keep_loaded_seconds: 900,
+                language: "auto",
+                local_computer_id: null,
+                local_model_id: null,
+                silence_timeout_seconds: 0,
+                speech_provider: "cloud" as const,
+                use_gpu: true,
+              });
+            };
+          }),
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const { onReady } = renderDialog(runtime, storedInactive, vi.fn(), {
+      providers: ["xai", "soniox"],
+    });
+    const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
+    const sonioxTab = within(dialog).getByRole("radio", { name: "Soniox" });
+    const xaiTab = within(dialog).getByRole("radio", { name: "xAI" });
+    expect(sonioxTab).toBeChecked();
+    expect(xaiTab).not.toBeChecked();
+    expect(
+      within(dialog).getByRole("button", { name: "Use Soniox" }),
+    ).toBeVisible();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    await waitFor(() => expect(xaiTab).toBeDisabled());
+    expect(sonioxTab).toBeDisabled();
+    fireEvent.click(xaiTab);
+    expect(sonioxTab).toBeChecked();
+
+    resolveSwitch!();
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+  });
+
+  it("disables provider tabs while Save key is pending", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let resolveSave: (() => void) | undefined;
+    let saved = false;
+    const xaiReady: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      live_supported: true,
+      xai_key: { source: "stored", can_save: true },
+    };
+    runtime.server
+      .on(
+        "PUT",
+        "/v0/voice-provider-keys/{provider}",
+        () =>
+          new Promise((resolve) => {
+            resolveSave = () => {
+              saved = true;
+              resolve({ source: "stored", can_save: true });
+            };
+          }),
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        saved ? xaiReady : noKeys,
+      );
+
+    const { onReady } = renderDialog(runtime, noKeys, vi.fn(), {
+      providers: ["xai", "soniox"],
+    });
+    const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
+    const xaiTab = within(dialog).getByRole("radio", { name: "xAI" });
+    const sonioxTab = within(dialog).getByRole("radio", { name: "Soniox" });
+    expect(xaiTab).toBeChecked();
+
+    fireEvent.change(within(dialog).getByLabelText("xAI API key"), {
+      target: { value: "xai-key" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+
+    await waitFor(() => expect(sonioxTab).toBeDisabled());
+    expect(xaiTab).toBeDisabled();
+    fireEvent.click(sonioxTab);
+    expect(xaiTab).toBeChecked();
+
+    resolveSave!();
+    await waitFor(() => expect(onReady).toHaveBeenCalledWith("xai", xaiReady));
+  });
+
+  it("syncs voice settings cache and media policy when unmounted during Use Soniox without calling onReady", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const queryClient = new QueryClient();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    const updatedSettings = {
+      keep_loaded_seconds: 900,
+      language: "auto",
+      local_computer_id: null,
+      local_model_id: null,
+      silence_timeout_seconds: 0,
+      speech_provider: "cloud" as const,
+      use_gpu: true,
+    };
+    let resolveSwitch: (() => void) | undefined;
+    let switched = false;
+    runtime.server
+      .on(
+        "PUT",
+        "/v0/tenants/{tenantId}/voice-settings",
+        () =>
+          new Promise((resolve) => {
+            resolveSwitch = () => {
+              switched = true;
+              resolve(updatedSettings);
+            };
+          }),
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const published: Array<[string, TeamHubVoiceMediaPolicy]> = [];
+    const unsubscribe = subscribeVoiceMediaPolicy((tenantId, next) => {
+      published.push([tenantId, next]);
+    });
+    const onReady = vi.fn();
+    try {
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <VoiceKeyDialog
+              onClose={vi.fn()}
+              onReady={onReady}
+              policy={storedInactive}
+              providers={["soniox"]}
+              tenantId="tenant-northstar"
+            />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Use Soniox" }));
+      await waitFor(() => expect(resolveSwitch).toBeDefined());
+
+      view.unmount();
+      resolveSwitch!();
+
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData(voiceSettingsQueryKey("tenant-northstar")),
+        ).toEqual(updatedSettings),
+      );
+      await waitFor(() =>
+        expect(published).toEqual([["tenant-northstar", sonioxSaved]]),
+      );
+      expect(onReady).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
   });
 });

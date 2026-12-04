@@ -2951,7 +2951,11 @@
     "storageUnavailable": "这台服务器无法保存密钥。需要由运行它的人设置 {storageVariable}。",
     "providerUnreachable": "无法连接 {provider} 来检查密钥。请稍后再试。",
     "voiceOff": "这台服务器已关闭语音。",
-    "saveFailed": "无法保存密钥，请再试一次。"
+    "saveFailed": "无法保存密钥，请再试一次。",
+    "savedKeyReadyNotice": "已保存 {provider} API 密钥。将语音转文字切换到 {provider} 即可立即使用。",
+    "useProvider": "使用 {provider}",
+    "replaceKey": "替换密钥",
+    "switchFailed": "无法将语音转文字切换到 {provider}。请再试一次。"
   },
   "meetings": {
     "whenFormat": "{day} {time}",

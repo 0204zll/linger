@@ -69,7 +69,7 @@ export function useProviderKeyForm({
   placeholder?: string;
   resetKey?: string;
   save: (apiKey: string) => Promise<unknown>;
-}): { fields: ReactNode; actions: ReactNode } {
+}): { actions: ReactNode; fields: ReactNode; pending: boolean } {
   const t = useT();
   const formId = useId();
   const [draft, setDraft] = useState({ for: resetKey, value: "" });
@@ -153,7 +153,7 @@ export function useProviderKeyForm({
     </>
   );
 
-  return { actions, fields };
+  return { actions, fields, pending: mutation.isPending };
 }
 
 // A private deployment without COMPOSIO_API_KEY saves its key here.

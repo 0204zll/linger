@@ -6,6 +6,7 @@ import {
   startVoiceService,
   VOICE_READY_WAIT_MS,
   VOICE_RECONCILE_POLL_MS,
+  VOICE_STARTUP_RECONCILE_BASE_MS,
   type VoiceWorker,
   type VoiceWorkerSpawn,
 } from "../src/voice/service.js";
@@ -315,6 +316,100 @@ describe("voice worker reconcile", () => {
     teamHub.failure = undefined;
     await vi.advanceTimersByTimeAsync(VOICE_RECONCILE_POLL_MS);
     expect(spawned).toHaveLength(2);
+    await shutdown();
+  });
+
+  it("retries a failed startup reconcile with exponential backoff before the poll", async () => {
+    const { spawned, of, teamHub, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+      failure: "network",
+    });
+    expect(teamHub.calls).toBe(1);
+    expect(spawned).toHaveLength(0);
+
+    // First retry fires at 1s and still fails, scheduling the next retry at +2s.
+    await vi.advanceTimersByTimeAsync(VOICE_STARTUP_RECONCILE_BASE_MS - 1);
+    expect(teamHub.calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(teamHub.calls).toBe(2);
+    expect(spawned).toHaveLength(0);
+
+    // TeamHub recovers before the 2s retry; workers spawn promptly well before 60s.
+    teamHub.failure = undefined;
+    await vi.advanceTimersByTimeAsync(VOICE_STARTUP_RECONCILE_BASE_MS * 2 - 1);
+    expect(teamHub.calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(teamHub.calls).toBe(3);
+    expect(of("asr")).toHaveLength(1);
+    expect(of("recorder")).toHaveLength(1);
+
+    // No further startup retry fires after initial reconcile succeeded.
+    await vi.advanceTimersByTimeAsync(VOICE_STARTUP_RECONCILE_BASE_MS * 4);
+    expect(teamHub.calls).toBe(3);
+    await shutdown();
+  });
+
+  it("cancels a pending startup retry once an explicit reconcile succeeds", async () => {
+    const { of, teamHub, service, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+      failure: "network",
+    });
+    expect(teamHub.calls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(500);
+    teamHub.failure = undefined;
+    expect(await service.reconcile()).toBe(true);
+    expect(teamHub.calls).toBe(2);
+    expect(of("asr")).toHaveLength(1);
+    expect(of("recorder")).toHaveLength(1);
+
+    // Crossing the old 1s backoff deadline does not trigger another fetch.
+    await vi.advanceTimersByTimeAsync(VOICE_STARTUP_RECONCILE_BASE_MS * 4);
+    expect(teamHub.calls).toBe(2);
+    await shutdown();
+  });
+
+  it("cancels a pending startup retry cleanly when stopped", async () => {
+    const { teamHub, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+      failure: "network",
+    });
+    expect(teamHub.calls).toBe(1);
+
+    await shutdown();
+    await vi.advanceTimersByTimeAsync(VOICE_RECONCILE_POLL_MS * 2);
+    expect(teamHub.calls).toBe(1);
+  });
+
+  it("hands repeated startup failures over to the 60s poll once backoff reaches the poll interval", async () => {
+    const { of, teamHub, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+      failure: "network",
+    });
+    expect(teamHub.calls).toBe(1);
+
+    // Startup backoff retries at 1s, 2s, 4s, 8s, 16s (t=31s) and schedules 32s (t=63s).
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+      const before = teamHub.calls;
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(teamHub.calls).toBe(before + 1);
+    }
+    expect(teamHub.calls).toBe(6);
+
+    // t=60s poll + t=63s final 32s startup retry both run; after that backoff >= 60s stops.
+    await vi.advanceTimersByTimeAsync(33_000);
+    expect(teamHub.calls).toBe(8);
+
+    // From t=64s to t=180s, only the two 60s polls (t=120s and t=180s) fire.
+    await vi.advanceTimersByTimeAsync(VOICE_RECONCILE_POLL_MS * 2);
+    expect(teamHub.calls).toBe(10);
+
+    // Recovery after handing over to the poll still spawns workers on the next poll.
+    teamHub.failure = undefined;
+    await vi.advanceTimersByTimeAsync(VOICE_RECONCILE_POLL_MS);
+    expect(teamHub.calls).toBe(11);
+    expect(of("asr")).toHaveLength(1);
+    expect(of("recorder")).toHaveLength(1);
     await shutdown();
   });
 

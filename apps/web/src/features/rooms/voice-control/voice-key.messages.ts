@@ -30,4 +30,9 @@ export const voiceKeyMessages = defineMessages("voiceKey", {
     "Could not reach {provider} to check the key. Try again in a moment.",
   voiceOff: "Voice is turned off on this server.",
   saveFailed: "Could not save the key. Try again.",
+  savedKeyReadyNotice:
+    "A {provider} API key is already saved. Switch transcription to {provider} to use it now.",
+  useProvider: "Use {provider}",
+  replaceKey: "Replace key",
+  switchFailed: "Could not switch transcription to {provider}. Try again.",
 });

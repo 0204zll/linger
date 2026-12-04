@@ -259,7 +259,13 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   voice reads it again and, while the saved choice is local speech, waits up
   to 15 seconds for the Computer to report it (the control's hint or status
   says so) before asking for a cloud key, so a Room opened before the Computer
-  reconnects after a restart still starts local speech. The voice backend
+  reconnects after a restart still starts local speech. In activation mode,
+  `VoiceKeyDialog` offers direct cloud switching (`Use Soniox`) when a Soniox
+  key is already configured while `speech_provider` is `local` and local speech
+  is unavailable, and switches `speech_provider` to `cloud` automatically after
+  saving a new Soniox key; key-management mode (`preferCloud`) accepts a saved
+  key without changing `speech_provider`. Completing Soniox activation from
+  `VoiceModeControls` also persists `asr_enabled` as `true`. The voice backend
   loads its engine from the first policy that offers transcription and keeps
   it for the Tenant; later reads change only the capabilities, so a new active
   Room or a Computer dropping mid-meeting never ends a running recording.

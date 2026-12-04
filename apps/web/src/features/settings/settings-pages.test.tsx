@@ -371,6 +371,49 @@ describe("Voice API keys", () => {
     ).toBeVisible();
   });
 
+  it("saves a Soniox key in Account settings without overwriting local-only speech_provider when voice_media_supported stays false", async () => {
+    const runtime = await testRuntime();
+    let saved = false;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
+        active_speech_provider: "none" as const,
+        live_supported: false,
+        local_speech_available: false,
+        local_speech_enabled: true,
+        local_speech_ready: false,
+        soniox_key: saved
+          ? { source: "stored" as const, can_save: true }
+          : { source: "none" as const, can_save: true },
+        voice_available: true,
+        voice_media_supported: false,
+        xai_key: { source: "none" as const, can_save: true },
+      }))
+      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
+        expect(params.provider).toBe("soniox");
+        saved = true;
+        return { source: "stored", can_save: true };
+      });
+    renderSettings(runtime);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add Soniox key" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Soniox key" });
+    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
+      target: { value: "soniox-key" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
+
+    expect(await screen.findByText("Soniox key saved")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Soniox key" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Replace Soniox key" }),
+    ).toBeVisible();
+    expect(
+      runtime.server.requestsTo("PUT", "/v0/tenants/{tenantId}/voice-settings"),
+    ).toHaveLength(0);
+  });
+
   it("hides the voice rows where the deployment cannot run voice", async () => {
     const runtime = await testRuntime();
     runtime.server.on(

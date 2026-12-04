@@ -39,6 +39,8 @@ import {
   localSpeechQueryKey,
   localSpeechQueryOptions,
   resolveSpeechComputer,
+  updateVoiceSettings,
+  voiceSettingsQueryKey,
   voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 import {
@@ -83,6 +85,14 @@ function voiceReady(
     : policy.live_supported === true;
 }
 
+function keyConfigured(
+  policy: TeamHubVoiceMediaPolicy,
+  provider: TeamHubVoiceProvider,
+) {
+  const status = voiceProviderKeyStatus(policy, provider);
+  return Boolean(status && status.source !== "none");
+}
+
 /**
  * Unified voice setup dialog: when local speech is available on an online
  * Computer and transcription is not yet configured, offers On this computer
@@ -114,6 +124,14 @@ export function VoiceKeyDialog({
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const localAvailable =
     policy?.local_speech_enabled === true &&
     policy.local_speech_available === true;
@@ -126,12 +144,26 @@ export function VoiceKeyDialog({
   const options: readonly DialogSelection[] = offerLocal
     ? ["local", ...providers]
     : providers;
-  const [selection, setSelection] = useState<DialogSelection>(
-    offerLocal ? "local" : (providers[0] ?? "soniox"),
-  );
+  const defaultSelection: DialogSelection = offerLocal
+    ? "local"
+    : !preferCloud &&
+        providers.includes("soniox") &&
+        policy?.voice_media_supported === false &&
+        policy.voice_available !== false &&
+        keyConfigured(policy, "soniox") &&
+        (!providers[0] || !keyConfigured(policy, providers[0]))
+      ? "soniox"
+      : (providers[0] ?? "soniox");
+  const [selection, setSelection] = useState<DialogSelection>(defaultSelection);
   // Set when the key is saved but the fresh policy did not turn voice on.
-  const [turnOnFailed, setTurnOnFailed] = useState(false);
+  const [turnOnFailedProvider, setTurnOnFailedProvider] =
+    useState<TeamHubVoiceProvider | null>(null);
+  const turnOnFailed = turnOnFailedProvider !== null;
   const [retrying, setRetrying] = useState(false);
+  const [replacingKey, setReplacingKey] = useState(false);
+  const [switchingToCloud, setSwitchingToCloud] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const switchingRef = useRef(false);
   const [pendingLicense, setPendingLicense] = useState<{
     model: TeamHubLocalSpeechModel;
     onConfirm: () => void;
@@ -146,20 +178,113 @@ export function VoiceKeyDialog({
         params: { path: { tenantId } },
       }),
     ).catch(() => undefined);
+    if (preferCloud) {
+      if (
+        next &&
+        (voiceReady(next, targetProvider) ||
+          keyConfigured(next, targetProvider))
+      ) {
+        publishVoiceMediaPolicy(tenantId, next);
+        if (!mountedRef.current) return;
+        setTurnOnFailedProvider(null);
+        onReady(targetProvider, next);
+        return;
+      }
+      if (!mountedRef.current) return;
+      setTurnOnFailedProvider(targetProvider);
+      return;
+    }
     if (next && voiceReady(next, targetProvider)) {
-      setTurnOnFailed(false);
       publishVoiceMediaPolicy(tenantId, next);
+      if (!mountedRef.current) return;
+      setTurnOnFailedProvider(null);
       onReady(targetProvider, next);
       return;
     }
-    setTurnOnFailed(true);
+    if (
+      targetProvider === "soniox" &&
+      next &&
+      next.voice_available !== false &&
+      keyConfigured(next, "soniox")
+    ) {
+      if (!mountedRef.current) {
+        publishVoiceMediaPolicy(tenantId, next);
+        return;
+      }
+      // Saving a Soniox key in activation mode switches away from an unready
+      // local-only preference so transcription activates immediately.
+      const updated = await updateVoiceSettings(client, tenantId, {
+        speech_provider: "cloud",
+      }).catch(() => undefined);
+      if (updated) {
+        queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
+        const switched = await teamHubData(
+          client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
+            params: { path: { tenantId } },
+          }),
+        ).catch(() => undefined);
+        if (switched && voiceReady(switched, "soniox")) {
+          publishVoiceMediaPolicy(tenantId, switched);
+          if (!mountedRef.current) return;
+          setTurnOnFailedProvider(null);
+          onReady("soniox", switched);
+          return;
+        }
+      }
+    }
+    if (!mountedRef.current) return;
+    setTurnOnFailedProvider(targetProvider);
   }
 
   const details = VOICE_PROVIDER_DETAILS[cloudProvider];
   const status = voiceProviderKeyStatus(policy, cloudProvider);
+  const canUseConfiguredSoniox =
+    !preferCloud &&
+    selection === "soniox" &&
+    !turnOnFailed &&
+    policy?.voice_media_supported === false &&
+    policy.voice_available !== false &&
+    Boolean(status && status.source !== "none");
+  const useConfiguredMode = canUseConfiguredSoniox && !replacingKey;
+
+  async function activateConfiguredSoniox() {
+    if (switchingRef.current) return;
+    switchingRef.current = true;
+    setSwitchingToCloud(true);
+    setSwitchError(null);
+    const providerName = VOICE_PROVIDER_DETAILS.soniox.name;
+    try {
+      const updated = await updateVoiceSettings(client, tenantId, {
+        speech_provider: "cloud",
+      });
+      queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
+      const next = await teamHubData(
+        client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
+          params: { path: { tenantId } },
+        }),
+      ).catch(() => undefined);
+      if (next && voiceReady(next, "soniox")) {
+        publishVoiceMediaPolicy(tenantId, next);
+        if (!mountedRef.current) return;
+        onReady("soniox", next);
+        return;
+      }
+      if (!mountedRef.current) return;
+      setSwitchError(t(m.switchFailed, { provider: providerName }));
+    } catch {
+      if (mountedRef.current) {
+        setSwitchError(t(m.switchFailed, { provider: providerName }));
+      }
+    } finally {
+      switchingRef.current = false;
+      if (mountedRef.current) setSwitchingToCloud(false);
+    }
+  }
+
   const canSaveForm =
     selection !== "local" &&
     !turnOnFailed &&
+    !useConfiguredMode &&
     status?.source !== "environment" &&
     status?.can_save !== false;
   // One form for every provider: switching starts a new draft instead of
@@ -175,16 +300,18 @@ export function VoiceKeyDialog({
     pendingLabel: t(m.turningOn),
     resetKey: cloudProvider,
     save: async (apiKey) => {
+      const targetProvider = cloudProvider;
       await teamHubData(
         client.api.PUT("/v0/voice-provider-keys/{provider}", {
           body: { api_key: apiKey },
-          params: { path: { provider: cloudProvider } },
+          params: { path: { provider: targetProvider } },
         }),
       );
       // The Save button stays pending through this read.
-      await turnOn(cloudProvider);
+      await turnOn(targetProvider);
     },
   });
+  const tabsDisabled = switchingToCloud || keyForm.pending;
   const dialogTitle =
     options.length > 1
       ? t(m.turnOnVoice)
@@ -197,13 +324,14 @@ export function VoiceKeyDialog({
         description={
           selection !== "local" &&
           !turnOnFailed &&
+          !useConfiguredMode &&
           status?.source === "stored" &&
           status.can_save !== false
             ? t(m.keyReplaceHint)
             : undefined
         }
         footer={
-          turnOnFailed ? (
+          turnOnFailedProvider ? (
             <>
               <Button disabled={retrying} onClick={onClose} tone="secondary">
                 {t(commonMessages.cancel)}
@@ -212,11 +340,32 @@ export function VoiceKeyDialog({
                 loading={retrying}
                 onClick={() => {
                   setRetrying(true);
-                  void turnOn(cloudProvider).finally(() => setRetrying(false));
+                  void turnOn(turnOnFailedProvider).finally(() => {
+                    if (mountedRef.current) setRetrying(false);
+                  });
                 }}
                 tone="primary"
               >
                 {t(commonMessages.tryAgain)}
+              </Button>
+            </>
+          ) : useConfiguredMode ? (
+            <>
+              <Button
+                disabled={switchingToCloud}
+                onClick={onClose}
+                tone="secondary"
+              >
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                loading={switchingToCloud}
+                onClick={() => void activateConfiguredSoniox()}
+                tone="primary"
+              >
+                {switchingToCloud
+                  ? t(m.turningOn)
+                  : t(m.useProvider, { provider: details.name })}
               </Button>
             </>
           ) : canSaveForm ? (
@@ -241,13 +390,19 @@ export function VoiceKeyDialog({
                   {options.map((option) => (
                     <button
                       aria-checked={option === selection}
-                      className={`h-7 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
+                      className={`h-7 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none ${
                         option === selection
                           ? "bg-card text-foreground shadow-sm"
                           : "text-muted-foreground hover:text-foreground"
                       }`}
+                      disabled={tabsDisabled}
                       key={option}
-                      onClick={() => setSelection(option)}
+                      onClick={() => {
+                        if (tabsDisabled) return;
+                        setSelection(option);
+                        setReplacingKey(false);
+                        setSwitchError(null);
+                      }}
                       role="radio"
                       type="button"
                     >
@@ -269,6 +424,43 @@ export function VoiceKeyDialog({
                   preferLocal={preferLocal}
                   tenantId={tenantId}
                 />
+              ) : useConfiguredMode ? (
+                <div className="space-y-3">
+                  {switchError ? (
+                    <FormFeedback tone="danger">{switchError}</FormFeedback>
+                  ) : null}
+                  {status?.source === "environment" ? (
+                    <p className="text-muted-foreground">
+                      <RichMessage
+                        message={m.keyFromEnvironmentNotice}
+                        tags={CODE_TAGS}
+                        values={{
+                          provider: details.name,
+                          variable: details.environmentVariable,
+                        }}
+                      />
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-muted-foreground">
+                        {t(m.savedKeyReadyNotice, { provider: details.name })}
+                      </p>
+                      {status?.can_save !== false ? (
+                        <Button
+                          disabled={switchingToCloud}
+                          onClick={() => {
+                            setSwitchError(null);
+                            setReplacingKey(true);
+                          }}
+                          size="compact"
+                          tone="ghost"
+                        >
+                          {t(m.replaceKey)}
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
               ) : status?.source === "environment" ? (
                 <p className="text-muted-foreground">
                   <RichMessage
