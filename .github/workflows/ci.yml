@@ -453,12 +453,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          fixture_root="$(cygpath -w "$RUNNER_TEMP/teamhub-link-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")"
+          cleanup() {
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File apps/teamhub-cli/scripts/windows-link-fixture.ps1 \
+              -Action Clean -Root "$fixture_root" || true
+          }
+          trap cleanup EXIT
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+            -File apps/teamhub-cli/scripts/windows-link-fixture.ps1 \
+            -Action Prepare -Root "$fixture_root"
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+            -File apps/teamhub-cli/scripts/windows-link-fixture.ps1 \
+            -Action Links -Root "$fixture_root"
+          export LINGER_TEST_WINDOWS_FILE_LINKS="$fixture_root"
           pnpm --filter @linger/service-kit check
           pnpm --filter @linger/teamhub-cli exec vitest run \
             src/files/host-file-system.test.ts \
             src/files/working-copy-state-files.test.ts \
             src/files/teamhub-workspace-files.test.ts \
             src/files/teamhub-workspace-files.host.test.ts \
+            src/file-executor.test.ts \
             src/cli.errors.test.ts
           pnpm --filter @linger/local-installation exec vitest run src/windows-private.native.test.ts
           pnpm --filter @linger/teamhub-cli build
