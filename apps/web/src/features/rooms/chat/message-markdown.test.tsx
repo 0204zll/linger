@@ -819,4 +819,347 @@ describe("Message Markdown", () => {
       document.execCommand = originalExecCommand;
     }
   });
+
+  it("ends a bare autolink at a fullwidth comma and keeps the text", () => {
+    const body = "ひらいて http://localhost:3100，ブラウザがたちあがります";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    const link = screen.getByRole("link", { name: "http://localhost:3100" });
+    expect(link).toHaveAttribute("href", "http://localhost:3100");
+    expect(container.textContent).toBe(body);
+  });
+
+  it.each([
+    ["https://example.com/path。", "https://example.com/path"],
+    ["（http://example.com/a）", "http://example.com/a"],
+    ["http://example.com/q？", "http://example.com/q"],
+    ["http://example.com/answer；", "http://example.com/answer"],
+    ["http://example.com/a」，おわり", "http://example.com/a"],
+    ["http://example.com/a、つづき", "http://example.com/a"],
+    ["http://example.com/a］あと", "http://example.com/a"],
+    ["http://example.com/a»la suite", "http://example.com/a"],
+    ["http://example.com/a، وبعد ذلك", "http://example.com/a"],
+    ["http://example.com/a। और आगे", "http://example.com/a"],
+    ["http://example.com/a＜つづき", "http://example.com/a"],
+    ["http://example.com/a＞つづき", "http://example.com/a"],
+    ["http://example.com/a～おわり", "http://example.com/a"],
+  ])("ends a bare autolink before the CJK punctuation in %s", (raw, url) => {
+    const body = `みて ${raw} ここまで`;
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+      "href",
+      url,
+    );
+    expect(container.textContent).toBe(body);
+  });
+
+  it.each([",", ";", "!", '"'])(
+    "ends a bare autolink at %s directly followed by CJK text",
+    (mark) => {
+      const body = `http://localhost:3100${mark}つづき`;
+      const { container } = render(
+        <MessageMarkdown authorKind="agent" body={body} />,
+      );
+      expect(
+        screen.getByRole("link", { name: "http://localhost:3100" }),
+      ).toHaveAttribute("href", "http://localhost:3100");
+      expect(container.textContent).toBe(body);
+    },
+  );
+
+  it("keeps ASCII punctuation before ASCII text in the URL", () => {
+    const { container } = render(
+      <MessageMarkdown
+        authorKind="agent"
+        body={"See http://example.com/a,b and more"}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://example.com/a,b" }),
+    ).toHaveAttribute("href", "http://example.com/a,b");
+    expect(container.textContent).toBe("See http://example.com/a,b and more");
+  });
+
+  it("does not regress ASCII punctuation followed by whitespace", () => {
+    const body = "See http://example.com/a, plus more";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://example.com/a" }),
+    ).toHaveAttribute("href", "http://example.com/a");
+    expect(container.textContent).toBe(body);
+  });
+
+  it.each([
+    "https://www.über.de",
+    "https://zh.wikipedia.org/wiki/Wikipedia:\u9996\u9875",
+    "https://de.wikipedia.org/wiki/Die_Ärzte",
+    "https://fr.wikipedia.org/wiki/L'État",
+    "https://fr.wikipedia.org/wiki/Ch\u00e2teau,_\u00c9vreux",
+    "https://de.wikipedia.org/wiki/A,_\u00c4rzte",
+    "https://example.com/a,]\u00c4rzte",
+    "https://example.com/a,&value=\u00c4rzte",
+    "https://example.com/a(b.)\u3064\u3065\u304d",
+    "https://en.wikipedia.org/wiki/Foo_(bar)せつめい",
+  ])("keeps the international URL %s whole", (url) => {
+    render(<MessageMarkdown authorKind="agent" body={`みて ${url} おわり`} />);
+    expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+      "href",
+      encodeURI(url),
+    );
+  });
+
+  it("keeps CJK characters inside a URL path and cuts at its fullwidth tail", () => {
+    const body = "しんしゅつ https://ja.wikipedia.org/wiki/テスト，つづき";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", {
+        name: "https://ja.wikipedia.org/wiki/テスト",
+      }),
+    ).toHaveAttribute(
+      "href",
+      encodeURI("https://ja.wikipedia.org/wiki/テスト"),
+    );
+    expect(container.textContent).toBe(body);
+  });
+
+  it("keeps non-ASCII labels in a www autolink domain", () => {
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        body={"みて www.テスト.com つづき"}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "www.テスト.com" }),
+    ).toHaveAttribute("href", encodeURI("http://www.テスト.com"));
+  });
+
+  it("ends www autolinks at CJK punctuation", () => {
+    const body = "ひらく www.example.com，テキスト";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "www.example.com" }),
+    ).toHaveAttribute("href", "http://www.example.com");
+    expect(container.textContent).toBe(body);
+  });
+
+  it("links two bare URLs separated by an ideographic comma", () => {
+    const body = "http://example.com/one、http://example.com/two。";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://example.com/one" }),
+    ).toHaveAttribute("href", "http://example.com/one");
+    expect(
+      screen.getByRole("link", { name: "http://example.com/two" }),
+    ).toHaveAttribute("href", "http://example.com/two");
+    expect(container.textContent).toBe(body);
+  });
+
+  it("ends a bare autolink at CJK punctuation behind an unclosed bracket", () => {
+    const body = "メモ [きおく http://example.com/a，つづき ここまで";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://example.com/a" }),
+    ).toHaveAttribute("href", "http://example.com/a");
+    expect(container.textContent).toBe(body);
+  });
+
+  it.each([
+    ["www.info@example.com", "", ""],
+    ["WWW.sales@example.org", "", ""],
+    ["www.admin@example.com", "\uff1a", "\uff0c\u3064\u3065\u304d"],
+  ])("keeps mailto priority for %s", (email, prefix, suffix) => {
+    const body = prefix + email + suffix;
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(screen.getByRole("link", { name: email })).toHaveAttribute(
+      "href",
+      "mailto:" + email,
+    );
+    expect(container.textContent).toBe(body);
+  });
+
+  it.each(["http://a_b.com", "www.a_b.com"])(
+    "does not retry the unpatched GFM tokenizer for %s",
+    (url) => {
+      const body = url + ".\uff0c\u3064\u3065\u304d";
+      const { container } = render(
+        <MessageMarkdown authorKind="agent" body={body} />,
+      );
+      expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+        "href",
+        url.startsWith("www.") ? "http://" + url : url,
+      );
+      expect(container.textContent).toBe(body);
+    },
+  );
+
+  it.each([
+    ["&amp;", "&"],
+    ["&lt;", "<"],
+    ["&#38;", "&"],
+    ["&#x3C;", "<"],
+    ["&frac12;", "\u00bd"],
+  ])("keeps the entire %s reference outside the URL", (entity, decoded) => {
+    const url = "https://example.com/a";
+    const prose = "\u3064\u3065\u304d";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={url + entity + prose} />,
+    );
+    expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+      "href",
+      url,
+    );
+    expect(container.textContent).toBe(url + decoded + prose);
+  });
+
+  it.each([
+    ["(", "http://localhost:3100", ")\u3064\u3065\u304d"],
+    ["(", "https://example.com/a(b)", ")\u3064\u3065\u304d"],
+    ["[(", "http://example.com/a", ")\u3064\u3065\u304d"],
+    ["[(", "http://example.com/a(b.)", ")\u3064\u3065\u304d"],
+    ["[", "http://example.com/a(b)\u3064\u3065\u304d", "\uff0c\u3042\u3068"],
+    ["[", "http://example.com/a", ".\uff0c\u3064\u3065\u304d"],
+    ["[", "HTTP://example.com/a", ".\uff0c\u3064\u3065\u304d"],
+  ])(
+    "keeps prose punctuation outside the URL in %s%s%s",
+    (prefix, url, tail) => {
+      const body = prefix + url + tail;
+      const { container } = render(
+        <MessageMarkdown authorKind="agent" body={body} />,
+      );
+      expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+        "href",
+        encodeURI(url),
+      );
+      expect(container.textContent).toBe(body);
+    },
+  );
+
+  it.each([
+    ["\uff08www.example.com.\uff09", ["www.example.com"]],
+    [
+      "\uff1awww.one.com\u3001www.two.com\u3002",
+      ["www.one.com", "www.two.com"],
+    ],
+    [
+      "\uff08www.one.com\u3001www.two.com\uff09",
+      ["www.one.com", "www.two.com"],
+    ],
+    [
+      "\uff1awww.one.com\u3001HTTP://two.com\u3002",
+      ["www.one.com", "HTTP://two.com"],
+    ],
+  ])("links punctuation-separated URLs in %s", (body, urls) => {
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(
+      urls,
+    );
+    for (const url of urls) {
+      expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+        "href",
+        url.startsWith("www.") ? "http://" + url : url,
+      );
+    }
+    expect(container.textContent).toBe(body);
+  });
+
+  it("ends a bare autolink at CJK punctuation inside emphasis", () => {
+    const body = "**けっか http://localhost:3100，つづき**";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://localhost:3100" }),
+    ).toHaveAttribute("href", "http://localhost:3100");
+    expect(container.querySelector("strong")?.textContent).toBe(
+      "けっか http://localhost:3100，つづき",
+    );
+    expect(container.textContent).toBe("けっか http://localhost:3100，つづき");
+  });
+
+  it("parses emphasis and inline code that follow CJK punctuation after a URL", () => {
+    const body =
+      "じっこう http://localhost:3100、**だいじ** そして `pnpm dev` をつかって";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://localhost:3100" }),
+    ).toHaveAttribute("href", "http://localhost:3100");
+    expect(container.querySelector("strong")?.textContent).toBe("だいじ");
+    expect(container.querySelector("code")?.textContent).toBe("pnpm dev");
+    expect(container.textContent).toBe(
+      "じっこう http://localhost:3100、だいじ そして pnpm dev をつかって",
+    );
+  });
+
+  it("parses an explicit link that follows CJK punctuation after a URL", () => {
+    const body =
+      "どうぞ http://localhost:3100、[ドキュメント](https://example.com/docs) をみて";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "http://localhost:3100" }),
+    ).toHaveAttribute("href", "http://localhost:3100");
+    expect(screen.getByRole("link", { name: "ドキュメント" })).toHaveAttribute(
+      "href",
+      "https://example.com/docs",
+    );
+    expect(container.textContent).toBe(
+      "どうぞ http://localhost:3100、ドキュメント をみて",
+    );
+  });
+
+  it("does not affect explicit links with CJK punctuation inside", () => {
+    const url = "http://example.com/a，つづき";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={`[ラベル](${url})`} />,
+    );
+    expect(screen.getByRole("link", { name: "ラベル" })).toHaveAttribute(
+      "href",
+      encodeURI(url),
+    );
+    expect(container.textContent).toBe("ラベル");
+  });
+
+  it("does not affect angle autolinks with CJK punctuation inside", () => {
+    const url = "http://example.com/a，つづき";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={`<${url}>`} />,
+    );
+    expect(screen.getByRole("link", { name: url })).toHaveAttribute(
+      "href",
+      encodeURI(url),
+    );
+    expect(container.textContent).toBe(url);
+  });
+
+  it("does not touch URLs inside code blocks", () => {
+    const body = "```sh\nopen http://example.com/inside，なかみ\n```";
+    const { container } = render(
+      <MessageMarkdown authorKind="agent" body={body} />,
+    );
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(container.querySelector("code")).toHaveTextContent(
+      "open http://example.com/inside，なかみ",
+    );
+  });
 });

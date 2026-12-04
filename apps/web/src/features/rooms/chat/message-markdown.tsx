@@ -36,6 +36,7 @@ import { teamHubMentionTokenAliases } from "@/features/teamhub/teamhub-message-c
 import { useAgentMentionStyle } from "./agent-mention-style";
 import { chatMessages } from "./chat.messages";
 import { followChatExternalLink } from "./chat-external-link";
+import { remarkAutolinkCjkBoundary } from "./remark-autolink-cjk-boundary";
 
 const mentionUrlPrefix = "linger-actor:";
 const documentUrlPrefix = "linger-document:";
@@ -181,7 +182,9 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
             // CommonMark ignores ** next to CJK punctuation, such as a fullwidth colon
             // (U+FF1A) right before the closing ** that CJK text follows directly.
             remarkCjkFriendly,
-            ...(authorKind === "agent" ? [remarkGfmPlugin] : []),
+            ...(authorKind === "agent"
+              ? [remarkGfmPlugin, remarkAutolinkCjkBoundary]
+              : []),
             ...(authorKind === "agent"
               ? [
                   unavailableCitationPlugin(

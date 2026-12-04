@@ -569,6 +569,9 @@ importers:
       mermaid:
         specifier: ^11.16.0
         version: 11.16.0
+      micromark-util-character:
+        specifier: 2.1.1
+        version: 2.1.1
       motion:
         specifier: ^13.1.0
         version: 13.1.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -654,12 +657,18 @@ importers:
       jsdom:
         specifier: 29.1.1
         version: 29.1.1(@noble/hashes@2.2.0)
+      micromark-util-types:
+        specifier: 2.0.2
+        version: 2.0.2
       motion-utils:
         specifier: ^13.0.0
         version: 13.0.0
       typescript:
         specifier: 6.0.3
         version: 6.0.3
+      unified:
+        specifier: 11.0.5
+        version: 11.0.5
       vite:
         specifier: 8.1.5
         version: 8.1.5(@types/node@26.0.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)

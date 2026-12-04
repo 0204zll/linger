@@ -518,6 +518,8 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
 - Input hints use `--app-placeholder` / `text-app-placeholder` across native
   fields, chat composers, select prompts, and editable empty states. Keep
   entered text and adjacent labels on their own text tokens.
+- Chat Markdown ends bare URLs at CJK prose punctuation without changing
+  explicit links, email autolinks, or code spans.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out

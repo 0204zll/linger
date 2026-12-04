@@ -50,6 +50,7 @@
     "livekit-client": "2.22.2",
     "lucide-react": "1.21.0",
     "mermaid": "^11.16.0",
+    "micromark-util-character": "2.1.1",
     "motion": "^13.1.0",
     "negotiator": "1.0.0",
     "openapi-fetch": "0.17.0",
@@ -80,8 +81,10 @@
     "esbuild": "0.28.1",
     "fake-indexeddb": "6.2.5",
     "jsdom": "29.1.1",
+    "micromark-util-types": "2.0.2",
     "motion-utils": "^13.0.0",
     "typescript": "6.0.3",
+    "unified": "11.0.5",
     "vite": "8.1.5",
     "vitest": "4.1.9"
   }
