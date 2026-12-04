@@ -1,4 +1,3 @@
-import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import {
@@ -116,13 +115,18 @@ const hardware = {
     { id: "inkling-2-mini-iq3xxs", quant: "UD-IQ3_XXS", role: "fastest" },
   ],
 };
-const answer = (args: string[]) => {
-  if (args[0] === "library" && args[1] === "status")
-    return { code: 0, stdout: JSON.stringify(library), stderr: "" };
-  if (args[0] === "stack" && args[1] === "hardware")
-    return { code: 0, stdout: JSON.stringify(hardware), stderr: "" };
-  return { code: 2, stdout: "", stderr: "unexpected" };
-};
+function daemonDocuments(libraryDoc: unknown, hardwareDoc?: unknown) {
+  return vi.fn(async () => ({
+    code: 0,
+    stdout: JSON.stringify({
+      schema: "linger.localmodels-setup-inspect/v1",
+      ok: true,
+      library: libraryDoc,
+      ...(hardwareDoc === undefined ? {} : { hardware: hardwareDoc }),
+    }),
+    stderr: "",
+  }));
+}
 
 it("validates and splits library ids", () => {
   expect(isLibraryModel("inkling-2-mini:UD-Q4_K_M")).toBe(true);
@@ -146,23 +150,22 @@ it("validates and splits library ids", () => {
 });
 
 it("lists every catalog model with the kit's estimates and whether it fits", async () => {
-  const localmodels = vi.fn(async (_home: string, args: string[]) =>
-    answer(args),
-  );
+  const runDaemon = daemonDocuments(library, hardware);
   const home = path.resolve("/owned");
   const listing = await listSetupModels(home, {
-    localmodels,
+    runDaemon,
     baseDir: "/target/models",
   });
-  expect(localmodels).toHaveBeenCalledWith(
-    home,
-    ["library", "status", "--base-dir", "/target/models", "--json"],
-    expect.objectContaining({ bundledPi: null }),
-  );
-  expect(localmodels).toHaveBeenCalledWith(
-    home,
-    ["stack", "hardware", "--json"],
-    expect.objectContaining({ bundledPi: null }),
+  expect(runDaemon).toHaveBeenCalledWith(
+    "linger-computer-daemon",
+    expect.arrayContaining([
+      "localmodels",
+      "setup-inspect",
+      "--json",
+      "--base-dir",
+      "/target/models",
+    ]),
+    expect.objectContaining({ timeoutMs: 120000 }),
   );
   expect(listing.totalMemoryBytes).toBe(68719476736);
   expect(listing.availableMemoryBytes).toBe(41231686041);
@@ -222,13 +225,11 @@ it("lists every catalog model with the kit's estimates and whether it fits", asy
 
 it("keeps the list empty when the library report fails, and estimates optional", async () => {
   const failing = vi.fn(async () => ({ code: 1, stdout: "", stderr: "no" }));
-  expect(await listSetupModels("/owned", { localmodels: failing })).toEqual({
+  expect(await listSetupModels("/owned", { runDaemon: failing })).toEqual({
     models: [],
   });
-  const noHardware = vi.fn(async (_home: string, args: string[]) =>
-    args[0] === "stack" ? { code: 1, stdout: "", stderr: "" } : answer(args),
-  );
-  const listing = await listSetupModels("/owned", { localmodels: noHardware });
+  const noHardware = daemonDocuments(library);
+  const listing = await listSetupModels("/owned", { runDaemon: noHardware });
   expect(listing.models[0]?.quality).toBeUndefined();
   expect(listing.models[0]?.role).toBeUndefined();
   expect(listing.models).toHaveLength(4);
@@ -287,12 +288,9 @@ it("preserves engine, hybrid host RAM, context tokens, and catalog v2 presentati
       },
     ],
   };
-  const localmodels = vi.fn(async (_home: string, args: string[]) =>
-    args[0] === "library"
-      ? { code: 0, stdout: JSON.stringify(v2Library), stderr: "" }
-      : { code: 1, stdout: "", stderr: "" },
-  );
-  const listing = await listSetupModels("/owned", { localmodels });
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(v2Library),
+  });
   expect(listing.models).toEqual([
     {
       library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
@@ -337,282 +335,44 @@ it("preserves engine, hybrid host RAM, context tokens, and catalog v2 presentati
   ]);
 });
 
-const plan = (model: object, budget: object) =>
-  JSON.stringify({
-    schema: "localmodels.stack-plan/v1",
-    llm: { model },
-    budget,
-  });
-
-it("prices a picked model with an offline plan into a temporary file", async () => {
-  let out = "";
-  const localmodels = vi.fn(async (_home: string, args: string[]) => {
-    out = args[args.indexOf("--out") + 1]!;
-    await writeFile(
-      out,
-      plan(
-        { id: "qwen3.6-35b-a3b", quant: "UD-IQ4_XS" },
-        {
-          ram_available_bytes: 58e9,
-          ram_needed_bytes: 34e9,
-          disk_free_bytes: 1e12,
-          disk_needed_bytes: 19.5e9,
-          download_bytes: 19.3e9,
-        },
-      ),
-    );
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  const check = await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-IQ4_XS", {
-    localmodels,
-    shareGpu: false,
-    baseDir: "/target/models",
-  });
-  expect(localmodels.mock.calls[0]?.[1]).toEqual([
-    "stack",
-    "plan",
-    "--llm",
-    "qwen3.6-35b-a3b",
-    "--decision",
-    "none",
-    "--defer-services",
-    "--offline",
-    "--base-dir",
-    "/target/models",
-    "--out",
-    out,
-    "--json",
-  ]);
-  expect(localmodels).toHaveBeenCalledTimes(1);
-  expect(check).toEqual({
-    library: "qwen3.6-35b-a3b:UD-IQ4_XS",
-    fits: true,
-    memoryBytes: 34e9,
-    ramAvailableBytes: 58e9,
-    downloadBytes: 19.3e9,
-    diskBytes: 19.5e9,
-    diskFreeBytes: 1e12,
-  });
-  // The plan file does not outlive the check.
-  await expect(
-    import("node:fs/promises").then((fs) => fs.stat(out)),
-  ).rejects.toThrow();
-});
-
-it("omits --quant for Strata recipes and pins --quant only when a multi-variant model defaults elsewhere", async () => {
-  const strata = vi.fn(async (_home: string, args: string[]) => {
-    if (args.includes("--quant")) {
-      return {
-        code: 2,
-        stdout: "",
-        stderr:
-          "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
-      };
-    }
-    await writeFile(
-      args[args.indexOf("--out") + 1]!,
-      plan(
-        { id: "inkling-2-mini-q3-poly", quant: "UD-Q3_K_XL" },
-        {
-          ram_needed_bytes: 16e9,
-          disk_needed_bytes: 15e9,
-          disk_free_bytes: 1e12,
-        },
-      ),
-    );
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  expect(
-    await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
-      localmodels: strata,
-    }),
-  ).toMatchObject({ fits: true, memoryBytes: 16e9 });
-  expect(strata).toHaveBeenCalledTimes(1);
-  expect(strata.mock.calls[0]?.[1]).not.toContain("--quant");
-
-  // Multi-variant llama.cpp: default returns UD-IQ4_XS, so retry pins --quant UD-Q4_K_M.
-  const multiVariant = vi.fn(async (_home: string, args: string[]) => {
-    const quantIdx = args.indexOf("--quant");
-    const quant = quantIdx >= 0 ? args[quantIdx + 1]! : "UD-IQ4_XS";
-    await writeFile(
-      args[args.indexOf("--out") + 1]!,
-      plan(
-        { id: "qwen3.6-35b-a3b", quant },
-        { ram_needed_bytes: quant === "UD-Q4_K_M" ? 38e9 : 34e9 },
-      ),
-    );
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  expect(
-    await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-Q4_K_M", {
-      localmodels: multiVariant,
-    }),
-  ).toMatchObject({ fits: true, memoryBytes: 38e9 });
-  expect(multiVariant).toHaveBeenCalledTimes(2);
-  expect(multiVariant.mock.calls[0]?.[1]).not.toContain("--quant");
-  expect(multiVariant.mock.calls[1]?.[1]).toEqual(
-    expect.arrayContaining([
-      "--llm",
-      "qwen3.6-35b-a3b",
-      "--quant",
-      "UD-Q4_K_M",
-    ]),
-  );
-
-  // Strata refusal is preserved instead of being overwritten by the --quant guard error.
-  const strataMemoryRefused = vi.fn(async (_home: string, args: string[]) => {
-    if (args.includes("--quant")) {
-      return {
-        code: 2,
-        stdout: JSON.stringify({
-          schema: "localmodels.stack-plan-error/v1",
-          event: "error",
-          code: "STACK_PLAN_FAILED",
-        }),
-        stderr:
-          "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
-      };
-    }
-    return {
-      code: 2,
-      stdout: JSON.stringify({
-        schema: "localmodels.stack-plan-error/v1",
-        event: "error",
-        code: "MEMORY_INSUFFICIENT",
-      }),
-      stderr: "stack: not enough RAM",
-    };
-  });
-  expect(
-    await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
-      localmodels: strataMemoryRefused,
-    }),
-  ).toEqual({
-    library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
-    fits: false,
-    code: "MEMORY_INSUFFICIENT",
-  });
-
-  // When the default quant refuses MEMORY_INSUFFICIENT, retrying with --quant
-  // can still succeed for a smaller variant.
-  const smallerVariantFits = vi.fn(async (_home: string, args: string[]) => {
-    if (!args.includes("--quant")) {
-      return {
-        code: 2,
-        stdout: JSON.stringify({
-          schema: "localmodels.stack-plan-error/v1",
-          event: "error",
-          code: "MEMORY_INSUFFICIENT",
-        }),
-        stderr: "stack: default quant needs more RAM",
-      };
-    }
-    const out = args[args.indexOf("--out") + 1]!;
-    await writeFile(
-      out,
-      plan(
-        { id: "qwen3.6-35b-a3b", quant: "UD-IQ3_XXS" },
-        {
-          ram_needed_bytes: 20e9,
-          download_bytes: 16e9,
-          disk_needed_bytes: 17e9,
-        },
-      ),
-    );
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  expect(
-    await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-IQ3_XXS", {
-      localmodels: smallerVariantFits,
-    }),
-  ).toMatchObject({ fits: true, memoryBytes: 20e9 });
-  expect(smallerVariantFits).toHaveBeenCalledTimes(2);
-  expect(smallerVariantFits.mock.calls[0]?.[1]).not.toContain("--quant");
-  expect(smallerVariantFits.mock.calls[1]?.[1]).toEqual(
-    expect.arrayContaining([
-      "--llm",
-      "qwen3.6-35b-a3b",
-      "--quant",
-      "UD-IQ3_XXS",
-    ]),
-  );
-
-  // Non-resource refusals (such as HUB_UNREACHABLE or STACK_PLAN_FAILED) fail
-  // immediately without paying a second --quant probe.
-  for (const code of ["HUB_UNREACHABLE", "STACK_PLAN_FAILED"] as const) {
-    const nonRetryable = vi.fn(async () => ({
-      code: 2,
-      stdout: JSON.stringify({
-        schema: "localmodels.stack-plan-error/v1",
-        event: "error",
-        code,
-      }),
-      stderr: `stack: ${code}`,
-    }));
-    expect(
-      await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
-        localmodels: nonRetryable,
-      }),
-    ).toEqual({
-      library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
-      fits: false,
-      code,
-    });
-    expect(nonRetryable).toHaveBeenCalledTimes(1);
-  }
-
-  // Non-empty malformed plan JSON throws instead of being misreported as MODEL_SUBSTITUTED.
-  const corruptPlan = vi.fn(async (_home: string, args: string[]) => {
-    await writeFile(args[args.indexOf("--out") + 1]!, "{not-json");
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  await expect(
-    checkSetupModel("/owned", "inkling-2-mini:UD-Q4_K_M", {
-      localmodels: corruptPlan,
-    }),
-  ).rejects.toThrow(SyntaxError);
-});
-
-it("reports the kit's refusal, a substituted model and a short disk", async () => {
-  const refused = vi.fn(async () => ({
-    code: 2,
+it("delegates a picked model check to the Computer daemon", async () => {
+  const runDaemon = vi.fn(async () => ({
+    code: 0,
     stdout: JSON.stringify({
-      schema: "localmodels.stack-plan-error/v1",
-      event: "error",
+      schema: "linger.localmodels-setup-check/v1",
+      ok: true,
+      library: "inkling-2-mini:UD-Q4_K_M",
+      fits: false,
       code: "MEMORY_INSUFFICIENT",
+      memoryBytes: 16e9,
+      diskBytes: 20e9,
+      diskFreeBytes: 5e9,
     }),
-    stderr: "stack: does not fit",
+    stderr: "",
   }));
   expect(
-    await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-Q4_K_M", {
-      localmodels: refused,
-    }),
+    await checkSetupModel("/owned", "inkling-2-mini:UD-Q4_K_M", { runDaemon }),
   ).toEqual({
-    library: "qwen3.6-35b-a3b:UD-Q4_K_M",
+    library: "inkling-2-mini:UD-Q4_K_M",
     fits: false,
     code: "MEMORY_INSUFFICIENT",
+    memoryBytes: 16e9,
+    diskBytes: 20e9,
+    diskFreeBytes: 5e9,
   });
-  const writes = (model: object, budget: object) =>
-    vi.fn(async (_home: string, args: string[]) => {
-      await writeFile(args[args.indexOf("--out") + 1]!, plan(model, budget));
-      return { code: 0, stdout: "{}", stderr: "" };
-    });
-  expect(
-    await checkSetupModel("/owned", "inkling-2-mini:UD-Q4_K_M", {
-      localmodels: writes({ id: "inkling-2-mini", quant: "UD-IQ3_XXS" }, {}),
-    }),
-  ).toMatchObject({ fits: false, code: "MODEL_SUBSTITUTED" });
-  expect(
-    await checkSetupModel("/owned", "inkling-2-mini:UD-Q4_K_M", {
-      localmodels: writes(
-        { id: "inkling-2-mini", quant: "UD-Q4_K_M" },
-        { disk_needed_bytes: 20e9, disk_free_bytes: 5e9 },
-      ),
-    }),
-  ).toMatchObject({ fits: false, code: "DISK_INSUFFICIENT" });
-  await expect(checkSetupModel("/owned", "--help:x")).rejects.toThrow(
-    "Invalid local model id.",
+  expect(runDaemon).toHaveBeenCalledWith(
+    "linger-computer-daemon",
+    expect.arrayContaining([
+      "localmodels",
+      "setup-check",
+      "inkling-2-mini:UD-Q4_K_M",
+      "--json",
+    ]),
+    expect.anything(),
   );
+  expect(
+    await checkSetupModel("/owned", "--help:x", { runDaemon }),
+  ).toMatchObject({ fits: false, code: "MODEL_UNKNOWN" });
 });
 
 it("propagates known inference engines and labels from library status", async () => {
@@ -666,12 +426,9 @@ it("propagates known inference engines and labels from library status", async ()
       },
     ],
   };
-  const localmodels = vi.fn(async (_home: string, args: string[]) =>
-    args[0] === "library"
-      ? { code: 0, stdout: JSON.stringify(dualMac), stderr: "" }
-      : { code: 1, stdout: "", stderr: "" },
-  );
-  const listing = await listSetupModels("/owned", { localmodels });
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments(dualMac),
+  });
   expect(listing.models).toEqual([
     expect.objectContaining({
       library: "inkling-2-mini:UD-Q4_K_M",

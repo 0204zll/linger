@@ -31,21 +31,28 @@ type localModelsStopCLIResponse struct {
 	Errors           []string `json:"errors,omitempty"`
 }
 
-// runLocalModelsCLI executes stateless localmodels lifecycle subcommands
-// (currently `stop`). If a live Daemon owns the target state directory via its
-// owner-only control endpoint, `stop` delegates to POST /localmodels/stop;
-// otherwise it runs StopAll directly under a lightweight offline file lock.
+// runLocalModelsCLI executes stateless localmodels subcommands: stop,
+// setup-inspect, setup-check, and prepare. stop delegates to a live Daemon.
+// prepare fences when that Daemon owns the state directory and never creates
+// operation.sqlite.
 func runLocalModelsCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
 	if len(args) == 0 {
-		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop.")
+		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop, setup-inspect, setup-check, or prepare.")
 		return 2
 	}
-	verb := args[0]
-	if verb != "stop" {
-		writeLocalModelsCLIError(stdout, true, fmt.Sprintf("Unsupported localmodels subcommand %q.", verb))
+	switch args[0] {
+	case "stop":
+		return runLocalModelsStopCLI(ctx, args[1:], environment, stdout)
+	case "setup-inspect":
+		return runLocalModelsSetupInspectCLI(ctx, args[1:], environment, stdout)
+	case "setup-check":
+		return runLocalModelsSetupCheckCLI(ctx, args[1:], environment, stdout)
+	case "prepare":
+		return runLocalModelsPrepareCLI(ctx, args[1:], environment, stdout)
+	default:
+		writeLocalModelsCLIError(stdout, true, fmt.Sprintf("Unsupported localmodels subcommand %q.", args[0]))
 		return 2
 	}
-	return runLocalModelsStopCLI(ctx, args[1:], environment, stdout)
 }
 
 func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {

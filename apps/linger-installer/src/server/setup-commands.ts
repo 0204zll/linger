@@ -12,14 +12,16 @@ import {
 } from "@linger/local-installation/managed-runtimes";
 import type { InstallOutcome } from "@linger/local-installation/events";
 import {
-  localmodelsBaseDirectory,
-  runLocalmodels,
-} from "@linger/local-installation/localmodels-tool";
+  PREPARE_EVENT_SCHEMA,
+  runDaemonSetup,
+  type DaemonSetupRun,
+} from "@linger/local-installation/daemon-setup";
 import { LIBRARY_MODEL_ID } from "@linger/local-installation/setup-plan";
 import {
   checkSetupModel,
   type SetupModelCheck,
 } from "@linger/local-installation/setup-models";
+import { sleep } from "@linger/service-kit";
 import {
   RuntimeLoginManager,
   type LoginMethod,
@@ -264,19 +266,26 @@ export async function setupRuntimeLogin(
 export async function checkLocalModel(
   home: string,
   model: string,
-  options: { signal: AbortSignal; localmodels?: typeof runLocalmodels },
+  options: {
+    signal: AbortSignal;
+    runDaemon?: DaemonSetupRun;
+    daemonStateDirectory?: string;
+  },
 ): Promise<SetupModelCheck> {
   return checkSetupModel(home, model, {
     signal: options.signal,
-    ...(options.localmodels ? { localmodels: options.localmodels } : {}),
+    ...(options.runDaemon ? { runDaemon: options.runDaemon } : {}),
+    ...(options.daemonStateDirectory
+      ? { daemonStateDirectory: options.daemonStateDirectory }
+      : {}),
   });
 }
 
 /**
  * Downloads a model into the model library, as Settings › Models does,
  * without loading it. Progress goes out as {"event":"progress"} lines; the
- * last line is the outcome. A busy library (exit 2) is retried a few times,
- * since an installation that just stopped may still hold it.
+ * last line is the outcome. A busy library (`JOB_RUNNING`) is retried a few
+ * times, since an installation that just stopped may still hold it.
  */
 export async function downloadLocalModel(
   home: string,
@@ -284,11 +293,11 @@ export async function downloadLocalModel(
   options: {
     signal: AbortSignal;
     write: Write;
-    localmodels?: typeof runLocalmodels;
+    runDaemon?: DaemonSetupRun;
+    daemonStateDirectory?: string;
     retryMs?: number;
   },
 ): Promise<{ state: "done" | "failed"; code?: string; message?: string }> {
-  const invoke = options.localmodels ?? runLocalmodels;
   let sent = 0;
   for (let attempt = 0; ; attempt++) {
     let buffer = "";
@@ -301,7 +310,11 @@ export async function downloadLocalModel(
       } catch {
         return;
       }
-      if (event?.schema !== "localmodels.library-event/v1") return;
+      if (
+        event?.schema !== PREPARE_EVENT_SCHEMA &&
+        event?.schema !== "localmodels.library-event/v1"
+      )
+        return;
       if (event.event === "progress") {
         const count = (value: unknown) =>
           typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -331,18 +344,15 @@ export async function downloadLocalModel(
         };
       }
     };
-    const outcome = await invoke(
-      home,
-      [
-        "library",
-        "download",
-        model,
-        "--base-dir",
-        localmodelsBaseDirectory(home),
-        "--jsonl",
-      ],
+    const outcome = await runDaemonSetup(
+      ["prepare", model, "--jsonl", "--download-only"],
       {
+        home,
         signal: options.signal,
+        ...(options.runDaemon ? { run: options.runDaemon } : {}),
+        ...(options.daemonStateDirectory
+          ? { daemonStateDirectory: options.daemonStateDirectory }
+          : {}),
         capture: false,
         onOutput: (chunk) => {
           buffer += chunk;
@@ -356,12 +366,16 @@ export async function downloadLocalModel(
         },
       },
     );
+    if (!outcome) {
+      return {
+        state: "failed",
+        message: "The Computer daemon could not prepare the local model.",
+      };
+    }
     if (buffer.trim()) line(buffer.trim());
     if (outcome.code === 0 && (result || !error)) return { state: "done" };
-    if (outcome.code === 2 && attempt < 5) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, options.retryMs ?? 3000),
-      );
+    if (error?.code === "JOB_RUNNING" && attempt < 5) {
+      await sleep(options.retryMs ?? 3000, options.signal);
       options.signal.throwIfAborted();
       continue;
     }

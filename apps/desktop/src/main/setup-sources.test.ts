@@ -542,4 +542,57 @@ describe("BackgroundModel", () => {
     await model.start("qwen3-8b:Q4_K_M");
     expect(started).toHaveLength(2);
   });
+
+  it("stopAndWait stops an active download, waits for process exit, and bounds stuck exits", async () => {
+    let exited = false;
+    let stopCalled = false;
+    const asyncStopRun: SetupCommandRunner = async () => {
+      let resolveDone!: (code: number) => void;
+      const done = new Promise<number>((resolve) => {
+        resolveDone = resolve;
+      });
+      return {
+        write: () => undefined,
+        stop: () => {
+          stopCalled = true;
+          setTimeout(() => {
+            exited = true;
+            resolveDone(143);
+          }, 20);
+        },
+        done,
+      };
+    };
+    const model = new BackgroundModel({
+      run: asyncStopRun,
+      changed: () => undefined,
+    });
+    const downloading = model.start("qwen3-8b:Q4_K_M");
+    await vi.waitFor(() => expect(model.state()?.state).toBe("downloading"));
+    await model.stopAndWait(1_000);
+    expect(stopCalled).toBe(true);
+    expect(exited).toBe(true);
+    await downloading;
+
+    let stuckStopCalled = false;
+    const stuckRun: SetupCommandRunner = async () => ({
+      write: () => undefined,
+      stop: () => {
+        stuckStopCalled = true;
+      },
+      done: new Promise<number>(() => undefined),
+    });
+    const stuckModel = new BackgroundModel({
+      run: stuckRun,
+      changed: () => undefined,
+    });
+    void stuckModel.start("qwen3-8b:Q4_K_M");
+    await vi.waitFor(() =>
+      expect(stuckModel.state()?.state).toBe("downloading"),
+    );
+    const startedAt = Date.now();
+    await stuckModel.stopAndWait(50);
+    expect(stuckStopCalled).toBe(true);
+    expect(Date.now() - startedAt).toBeLessThan(500);
+  });
 });

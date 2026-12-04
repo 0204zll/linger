@@ -1414,6 +1414,9 @@ async function runNativeSource(
         );
       const controller = new AbortController();
       const signal = AbortSignal.any([options.signal, controller.signal]);
+      const runtimeSignal = options.runtimeSignal
+        ? AbortSignal.any([signal, options.runtimeSignal])
+        : signal;
       const started: NativeService[] = [];
       let regionProbeController: AbortController | undefined;
       const abortRegionProbe = () => {
@@ -1511,7 +1514,7 @@ async function runNativeSource(
       const startRuntimeRecovery = (work: () => Promise<void>) => {
         runtimeRecovery = (async () => {
           try {
-            signal.throwIfAborted();
+            runtimeSignal.throwIfAborted();
             await work();
           } catch (error) {
             runtimeRecoveryFailed = true;
@@ -1523,19 +1526,26 @@ async function runNativeSource(
         if (!runtimeRecovery) return;
         await runtimeRecovery;
         if (runtimeRecoveryFailed) throw runtimeRecoveryError;
-        signal.throwIfAborted();
+        runtimeSignal.throwIfAborted();
       };
       const resumeLocalModels =
         Boolean(options.resume || options.degradeLocalModels) &&
         !options.setupChoice &&
         !options.localModelsApproval &&
         !options.localModelsReplan;
-      const initialDaemonExecutable = resolveSourceDaemonExecutable(current);
+      const initialDaemonExecutable =
+        options.daemonExecutable ?? resolveSourceDaemonExecutable(current);
       const isMissingDaemonOutcome = (
         outcome: InstallOutcome | undefined,
-      ): boolean =>
-        (outcome?.details as { code?: string } | undefined)?.code ===
-        "MODEL_SOURCE_UNAVAILABLE";
+      ): boolean => {
+        const details = outcome?.details as
+          | { code?: string; causeCode?: string }
+          | undefined;
+        return (
+          details?.code === "MODEL_SOURCE_UNAVAILABLE" ||
+          details?.causeCode === "DAEMON_UNAVAILABLE"
+        );
+      };
       let deferredSourceApply:
         | ((daemonExecutable: string | undefined) => Promise<void>)
         | undefined;
@@ -1554,10 +1564,10 @@ async function runNativeSource(
         daemonExecutable
           ? restoreByokSource(
               home,
-              { signal, onEvent: emit },
+              { signal: runtimeSignal, onEvent: emit },
               { daemonExecutable },
             )
-          : restoreByokSource(home, { signal, onEvent: emit });
+          : restoreByokSource(home, { signal: runtimeSignal, onEvent: emit });
       const lazyManagedRuntimeEnv = () =>
         managedRuntimeEnvironment(home, current.root);
       const reuseOptions = options.resume
@@ -1573,7 +1583,7 @@ async function runNativeSource(
           if (restoredByok) {
             runtimeOutcome = await prepareByokNativeRuntime("pi", {
               home,
-              signal,
+              signal: runtimeSignal,
               onEvent: emit,
               ...reuseOptions,
               onDescriptor: (descriptor) =>
@@ -1605,7 +1615,7 @@ async function runNativeSource(
               onDescriptor: (descriptor: RuntimeDescriptor) =>
                 options.onRuntimeDescriptors?.([descriptor]),
               home,
-              signal,
+              signal: runtimeSignal,
               onEvent: emit,
               resolveEnv: lazyManagedRuntimeEnv,
             };
@@ -1634,7 +1644,7 @@ async function runNativeSource(
               restoredSubscription.runtime,
               {
                 home,
-                signal,
+                signal: runtimeSignal,
                 onEvent: emit,
                 ...reuseOptions,
                 onDescriptor: (descriptor) =>
@@ -1650,7 +1660,7 @@ async function runNativeSource(
             if (!switchedAway) {
               runtimeOutcome = await prepareByokNativeRuntime("pi", {
                 home,
-                signal,
+                signal: runtimeSignal,
                 onEvent: emit,
                 ...reuseOptions,
                 onDescriptor: (descriptor) =>
@@ -1661,50 +1671,65 @@ async function runNativeSource(
               // Cold resumes leave local model startup restore to the Go Daemon
               // so TypeScript never dual-supervises local models.
               if (!runtimeOutcome && (!resumeLocalModels || explicitLocal)) {
-                runtimeOutcome = await prepareLocalModels(current, {
-                  shareGpu: options.shareGpu,
-                  signal,
-                  onEvent: emit,
-                  ...(options.localModel
-                    ? { localModel: options.localModel }
-                    : {}),
-                  localModelsApproval: options.localModelsApproval,
-                  localModelsReplan: options.localModelsReplan,
-                });
-                signal.throwIfAborted();
-                // A person who chose local models just now makes them the
-                // source, replacing one an earlier setup left.
-                if (
-                  !runtimeOutcome &&
-                  (options.setupChoice === "local-models" ||
-                    options.localModelsApproval)
-                ) {
-                  const localModelTarget =
-                    options.localModel ?? (await readSavedLocalModelId(home));
-                  const localApplyOptions = {
-                    signal,
-                    onEvent: emit,
-                    ...(localModelTarget ? { model: localModelTarget } : {}),
-                  };
-                  runtimeOutcome = await callApplyNativeSource(
-                    "local",
-                    "pi",
-                    localApplyOptions,
-                    initialDaemonExecutable,
+                const prepareAndApply = async (
+                  daemonExecutable: string | undefined,
+                ) => {
+                  runtimeOutcome = await prepareLocalModels(
+                    current,
+                    {
+                      shareGpu: options.shareGpu,
+                      signal: runtimeSignal,
+                      onEvent: emit,
+                      ...(options.localModel
+                        ? { localModel: options.localModel }
+                        : {}),
+                      localModelsApproval: options.localModelsApproval,
+                      localModelsReplan: options.localModelsReplan,
+                    },
+                    {
+                      ...(daemonExecutable ? { daemonExecutable } : {}),
+                      ...(options.daemonStateDirectory
+                        ? {
+                            daemonStateDirectory: options.daemonStateDirectory,
+                          }
+                        : {}),
+                    },
                   );
+                  runtimeSignal.throwIfAborted();
+                  // A person who chose local models just now makes them the
+                  // source, replacing one an earlier setup left.
+                  if (
+                    !runtimeOutcome &&
+                    (options.setupChoice === "local-models" ||
+                      options.localModelsApproval)
+                  ) {
+                    const localModelTarget =
+                      options.localModel ?? (await readSavedLocalModelId(home));
+                    const localApplyOptions = {
+                      signal: runtimeSignal,
+                      onEvent: emit,
+                      ...(localModelTarget ? { model: localModelTarget } : {}),
+                    };
+                    runtimeOutcome = await callApplyNativeSource(
+                      "local",
+                      "pi",
+                      localApplyOptions,
+                      daemonExecutable,
+                    );
+                  }
+                };
+                // A standalone checkout has no daemon until the Computer
+                // release is built. Defer download and load until then.
+                if (!options.externalComputer && !initialDaemonExecutable) {
+                  deferredSourceApply = prepareAndApply;
+                } else {
+                  await prepareAndApply(initialDaemonExecutable);
                   if (
                     !options.externalComputer &&
                     isMissingDaemonOutcome(runtimeOutcome)
                   ) {
                     runtimeOutcome = undefined;
-                    deferredSourceApply = async (installedDaemon) => {
-                      runtimeOutcome = await callApplyNativeSource(
-                        "local",
-                        "pi",
-                        localApplyOptions,
-                        installedDaemon,
-                      );
-                    };
+                    deferredSourceApply = prepareAndApply;
                   }
                 }
               }
@@ -1715,7 +1740,7 @@ async function runNativeSource(
             // available; the Go Computer Daemon restores local models on launch.
             runtimeOutcome = await prepareByokNativeRuntime("pi", {
               home,
-              signal,
+              signal: runtimeSignal,
               onEvent: emit,
               ...reuseOptions,
               onDescriptor: (descriptor) =>
@@ -1724,7 +1749,7 @@ async function runNativeSource(
           } else {
             runtimeOutcome = await prepareRuntime(choice, {
               home,
-              signal,
+              signal: runtimeSignal,
               onEvent: emit,
               ...reuseOptions,
               onDescriptor: (descriptor) =>
@@ -1744,7 +1769,7 @@ async function runNativeSource(
                   "subscription",
                   choice,
                   {
-                    signal,
+                    signal: runtimeSignal,
                     onEvent: emit,
                   },
                   daemonExecutable,
@@ -1760,7 +1785,7 @@ async function runNativeSource(
                         "subscription",
                         choice,
                         {
-                          signal,
+                          signal: runtimeSignal,
                           onEvent: emit,
                         },
                         installedDaemon,
@@ -1793,7 +1818,14 @@ async function runNativeSource(
           }
         } catch (error) {
           runtimeError = error;
-          if (!controller.signal.aborted) {
+          // If only `options.runtimeSignal` aborted (cancelling parallel
+          // runtime/local-model work while `services`/`account` finish cleanly),
+          // keep `controller` unaborted so `branch2` finishes cleanly and
+          // cancellation surfaces immediately afterward.
+          if (
+            !controller.signal.aborted &&
+            !(options.runtimeSignal?.aborted && !options.signal.aborted)
+          ) {
             runtimeAborted = true;
             controller.abort();
           }
@@ -2649,7 +2681,7 @@ async function runNativeSource(
               () =>
                 prepareFoundationServices(current, choice, {
                   home,
-                  signal,
+                  signal: runtimeSignal,
                   onEvent: emit,
                   shareGpu: options.shareGpu,
                   mainPlan: foundationMainPlan,
@@ -2670,7 +2702,7 @@ async function runNativeSource(
                   : choice,
               {
                 home,
-                signal,
+                signal: runtimeSignal,
                 onEvent: emit,
               },
             );
@@ -2681,12 +2713,14 @@ async function runNativeSource(
           stageForLogs?: InstallStage,
         ) => {
           await awaitRuntimeRecovery();
+          if (options.runtimeSignal?.aborted && !signal.aborted) return;
           await prepareLocalStackServices(stageForLogs);
         };
         const prepareRuntimeSide = async (stageForLogs?: InstallStage) => {
           await timed("Waiting for runtime preparation", () => runtime, {
             stage: stageForLogs,
           });
+          if (options.runtimeSignal?.aborted && !signal.aborted) return;
           signal.throwIfAborted();
           await prepareLocalStackWithRecovery(stageForLogs);
         };
@@ -2735,6 +2769,7 @@ async function runNativeSource(
             try {
               await branch1Work();
             } catch (error) {
+              if (options.runtimeSignal?.aborted && !signal.aborted) return;
               return failBranch(error, "runtime");
             }
           })();
@@ -2754,8 +2789,15 @@ async function runNativeSource(
             return result;
           });
           const [result2] = await Promise.allSettled([branch2]);
-          if (branch1Pending && result2.status === "fulfilled")
+          if (branch1Pending && result2.status === "fulfilled") {
             timer.enter("runtime");
+            emit({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Finishing AI runtime setup…",
+            });
+          }
           const result1 = await settled1;
           if (result1.status === "rejected" || result2.status === "rejected") {
             stage = runtimeAborted
@@ -2794,15 +2836,34 @@ async function runNativeSource(
               return probed;
             },
           );
+          if (options.runtimeSignal?.aborted) {
+            emit({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Stopping installation…",
+            });
+            options.runtimeSignal.throwIfAborted();
+          }
           await servicesSucceeded();
           stage = "account";
           accountSucceeded();
+          signal.throwIfAborted();
         } else {
           // The runtime is ready before the checkout's migrations run: when it is
           // not, services still running from an earlier checkout keep the
           // schema they know. Count only the runtime wait beyond the parallel work.
           if (runtimePending) timer.enter("runtime");
           await timed("Waiting for runtime preparation", () => runtime);
+          if (options.runtimeSignal?.aborted) {
+            emit({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Stopping installation…",
+            });
+            options.runtimeSignal.throwIfAborted();
+          }
           signal.throwIfAborted();
           timer.enter("services");
           await migrate();
@@ -2828,6 +2889,15 @@ async function runNativeSource(
               return probed;
             },
           );
+          if (options.runtimeSignal?.aborted) {
+            emit({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Stopping installation…",
+            });
+            options.runtimeSignal.throwIfAborted();
+          }
           await servicesSucceeded();
           stage = "account";
           accountSucceeded();
@@ -2885,8 +2955,11 @@ async function runNativeSource(
         }
         step("computer", "Connecting this Computer to the native workspace…");
         try {
-          await prepareSourceComputer(current, signal, (value) =>
-            output.write(value),
+          await prepareSourceComputer(
+            current,
+            signal,
+            (value) => output.write(value),
+            { reinstall: Boolean(deferredSourceApply) },
           );
           if (deferredSourceApply) {
             const installedDaemon = resolveSourceDaemonExecutable(current);
@@ -2964,6 +3037,7 @@ async function runNativeSource(
           };
         } catch (error) {
           options.signal.throwIfAborted();
+          options.runtimeSignal?.throwIfAborted();
           const detail = safe(
             error instanceof Error
               ? error.message
@@ -3015,6 +3089,7 @@ async function runNativeSource(
           }
         }
         options.signal.throwIfAborted();
+        options.runtimeSignal?.throwIfAborted();
         if (runtimeFailedFirst) {
           stage = "runtime";
           // eslint-disable-next-line @typescript-eslint/only-throw-error -- rethrows the first failure unchanged
@@ -3054,7 +3129,8 @@ async function runNativeSource(
       }
     });
   } catch (error) {
-    const interrupted = options.signal.aborted;
+    const interrupted =
+      options.signal.aborted || Boolean(options.runtimeSignal?.aborted);
     const versionFailure = runtimeVersionFailure(error);
     // An abort nobody asked for has no cause of its own to show; name the
     // step instead of the bare "This operation was aborted".

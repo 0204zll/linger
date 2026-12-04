@@ -66,6 +66,11 @@ export interface SourceInstallOptions {
   model?: { baseUrl: string; model: string; apiKey: string };
   runtimeModel?: { baseUrl: string; model: string; apiKey: string };
   signal: AbortSignal;
+  // Optional immediate cancellation signal for parallel runtime/local-model
+  // work (e.g. `localmodels prepare` holding `daemon-localmodels.lock`) that
+  // aborts right away on job cancellation even while `services` or `account`
+  // completes cleanly.
+  runtimeSignal?: AbortSignal;
   onEvent: (event: InstallerEvent) => void;
   repo: string;
   // The desktop client is this machine's Computer: source installs skip the
@@ -93,6 +98,8 @@ export interface SourceInstallOptions {
         options: BackgroundVoiceToolsLaunchOptions,
       ) => BackgroundVoiceToolsHandle | undefined)
     | false;
+  daemonExecutable?: string;
+  daemonStateDirectory?: string;
   // Maximum milliseconds to wait for an in-flight operation (such as a detached
   // quit `--stop`) to release the instance lock before failing with INSTANCE_BUSY.
   // Defaults to 30 s on resume/update paths and 0 otherwise.

@@ -460,6 +460,7 @@ export class BackgroundModel {
   readonly #changed: () => void;
   #state: SetupBackgroundModel | undefined;
   #process: SetupCommandProcess | undefined;
+  #active: Promise<void> | undefined;
   #starting = false;
   #stopped = false;
 
@@ -475,7 +476,7 @@ export class BackgroundModel {
   // Starts the download once; a failed one starts again. `seed` is how far
   // the install had got before the person left its wait, shown until the
   // download's own first count arrives.
-  async start(
+  start(
     model: string,
     seed?: { readonly completed: number; readonly total?: number },
   ): Promise<void> {
@@ -484,8 +485,19 @@ export class BackgroundModel {
       this.#stopped ||
       (this.#state?.model === model && this.#state.state === "done")
     )
-      return;
+      return Promise.resolve();
     this.#starting = true;
+    const run = this.#start(model, seed).finally(() => {
+      if (this.#active === run) this.#active = undefined;
+    });
+    this.#active = run;
+    return run;
+  }
+
+  async #start(
+    model: string,
+    seed?: { readonly completed: number; readonly total?: number },
+  ): Promise<void> {
     const earlier =
       this.#state?.model === model
         ? { completed: this.#state.completed, total: this.#state.total }
@@ -553,5 +565,25 @@ export class BackgroundModel {
   stop(): void {
     this.#stopped = true;
     this.#process?.stop();
+  }
+
+  // Stops any active download and waits briefly for its child process to exit
+  // so it releases `daemon-localmodels.lock` before quit stops local models.
+  async stopAndWait(timeoutMs = 3_000): Promise<void> {
+    this.stop();
+    const active = this.#active;
+    if (!active) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        active.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 }

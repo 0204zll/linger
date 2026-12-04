@@ -363,22 +363,26 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"l
         env: probeEnv,
         daemonExecutable: daemonExe,
         probeRuntimes: probeRuntimesWithDaemon,
-        localmodels: vi.fn(async () => ({
+        runDaemon: vi.fn(async () => ({
           code: 0,
           stdout: JSON.stringify({
-            schema: "localmodels.setup-report/v1",
-            facts: {
-              platform: process.platform,
-              arch: process.arch,
-              ram: { total_bytes: 16 * 1024 ** 3 },
-              disk: { free_bytes: 100 * 1024 ** 3 },
-              gpus: [],
-            },
-            stack: {
-              available: false,
-              state: "unavailable",
-              reasons: [{ code: "ram-insufficient", message: "too small" }],
-              plan: null,
+            schema: "linger.localmodels-setup-inspect/v1",
+            ok: true,
+            report: {
+              schema: "localmodels.setup-report/v1",
+              facts: {
+                platform: process.platform,
+                arch: process.arch,
+                ram: { total_bytes: 16 * 1024 ** 3 },
+                disk: { free_bytes: 100 * 1024 ** 3 },
+                gpus: [],
+              },
+              stack: {
+                available: false,
+                state: "unavailable",
+                reasons: [{ code: "ram-insufficient", message: "too small" }],
+                plan: null,
+              },
             },
           }),
           stderr: "",

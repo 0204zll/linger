@@ -31,6 +31,13 @@ func Prepare(cmd *exec.Cmd) { prepareScriptLauncher(cmd); preparePlatform(cmd) }
 // per-launch mutex keeps cancellation from racing Windows job assignment.
 func Start(cmd *exec.Cmd) error { return start(cmd, runOptions{}) }
 
+// StartDirectChild is Start with silent breakaway. A descendant that must
+// outlive the direct child, such as a loaded inference server, is not killed
+// when the Windows job closes. Unix process-group ownership is unchanged.
+func StartDirectChild(cmd *exec.Cmd) error {
+	return start(cmd, runOptions{directChildOnly: true})
+}
+
 type runOptions struct{ windowed, directChildOnly bool }
 
 func start(cmd *exec.Cmd, options runOptions) error {

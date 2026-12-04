@@ -189,6 +189,37 @@ test.each(["0.39.0", "dev"])(
   },
 );
 
+test("reinstall replaces a Computer that already meets the admission minimum", async () => {
+  const instance = await fixture();
+  const windows = process.platform === "win32";
+  const shell = windows ? "powershell.exe" : "bash";
+  vi.mocked(runProcess).mockImplementation(async (command) => ({
+    code: 0,
+    stdout: command === shell ? "installed" : "linger-computer 0.39.0\n",
+    stderr: "",
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () => new Response(windows ? "exit 0\n" : "#!/bin/bash\nexit 0\n"),
+    ),
+  );
+  await prepareSourceComputer(
+    instance,
+    new AbortController().signal,
+    undefined,
+    { reinstall: true },
+  );
+  expect(instance.computerExecutable).toBe(
+    path.join(
+      instance.root,
+      "computer",
+      "bin",
+      windows ? "linger-computer.exe" : "linger-computer",
+    ),
+  );
+});
+
 test("resolveSourceDaemonExecutable locates the active release bundle daemon binary", async () => {
   const instance = await fixture();
   const binary =

@@ -56,6 +56,7 @@ export async function prepareSourceComputer(
   instance: Instance,
   signal: AbortSignal,
   onOutput?: (value: string) => void,
+  options: { reinstall?: boolean } = {},
 ): Promise<void> {
   signal.throwIfAborted();
   if (!instance.source?.repo)
@@ -89,8 +90,10 @@ export async function prepareSourceComputer(
       return false;
     }
   };
-  if (await suitable(instance.computerExecutable)) return;
+  if (!options.reinstall && (await suitable(instance.computerExecutable)))
+    return;
   if (
+    !options.reinstall &&
     instance.computerExecutable !== "linger-computer" &&
     (await suitable("linger-computer"))
   ) {

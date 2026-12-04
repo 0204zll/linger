@@ -35,6 +35,13 @@ type LocalModelsStopController interface {
 	StopLocalModels(context.Context, LocalModelsStopOptions) (any, error)
 }
 
+// LocalModelsOwner is optionally implemented by a Controller that can name
+// the localmodels state directory it owns. Stateless setup CLIs use it to
+// fence offline prepare when a live Daemon already owns that directory.
+type LocalModelsOwner interface {
+	LocalModelsStateDirectory() string
+}
+
 // ShutdownOptionsController is optionally implemented by a Controller that
 // honors ShutdownOptions on POST /shutdown and POST /shutdown-if-idle.
 type ShutdownOptionsController interface {
@@ -154,6 +161,20 @@ func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeResult(writer, data, nil)
+	case "/localmodels/owner":
+		if request.Method != http.MethodGet {
+			writeMethod(writer)
+			return
+		}
+		if !requireEmptyBody(writer, request) {
+			return
+		}
+		owner, supported := s.controller.(LocalModelsOwner)
+		if !supported {
+			writeError(writer, http.StatusNotFound, "not_found", "Local models owner is not available")
+			return
+		}
+		writeResult(writer, map[string]string{"state_dir": owner.LocalModelsStateDirectory()}, nil)
 	case "/localmodels/stop":
 		if request.Method != http.MethodPost {
 			writeMethod(writer)

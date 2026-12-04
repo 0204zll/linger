@@ -5559,6 +5559,113 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
+  it("omits --skip-localmodels in stopLocalServicesOnQuit when stopLocalModelsOnQuit fails for any home", async () => {
+    const stopped = (home: string) => path.join(home, "stop-services.json");
+
+    // 1. Rejection on default home falls back to letting `--stop` stop local models.
+    const failedStop = vi.fn(async () => {
+      throw new Error("context deadline exceeded");
+    });
+    const failed = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: failedStop as never,
+      },
+      enrolled,
+      record,
+    );
+    await failed.host.start();
+    await waitForInstaller(() =>
+      expect(failed.module.status().phase).toBe("ready"),
+    );
+    await failed.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    await failed.host.stop("quit");
+    await failed.module.stopLocalServicesOnQuit();
+    expect(JSON.parse(readFileSync(stopped(failed.home), "utf8"))).toEqual({
+      args: ["--home", failed.home, "--stop", "--instance", LOCAL_INSTANCE],
+      runAsNode: "1",
+    });
+
+    // 2. Custom home returning ok=false also omits `--skip-localmodels`.
+    const customStop = vi.fn(async (targetHome: string) =>
+      path.resolve(targetHome) === path.resolve(custom.home)
+        ? undefined
+        : {
+            ok: false,
+            delegated: false,
+            usedFullShutdown: false,
+            resumableModels: [],
+            unloadedModels: [],
+            stoppedSidecars: [],
+            errors: ["lock busy"],
+          },
+    );
+    const custom = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: customStop as never,
+        signIn: async () => {
+          throw new Error("sign-in failed after services started");
+        },
+      }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(custom.root, "custom-failed-models-home");
+    await custom.host.start();
+    await custom.module.chooseLocation(otherHome);
+    const chosenHome = path.resolve(custom.module.status().location.path);
+    await custom.module.begin().catch(() => undefined);
+    await custom.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    await custom.host.stop("quit");
+    await custom.module.stopLocalServicesOnQuit();
+    expect(JSON.parse(readFileSync(stopped(custom.home), "utf8"))).toEqual({
+      args: [
+        "--home",
+        custom.home,
+        "--extra-home",
+        chosenHome,
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+
+    // 3. When stopLocalModelsOnQuit succeeds for all homes, `--skip-localmodels` is preserved.
+    const okStop = vi.fn(async () => undefined);
+    const ok = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: okStop as never,
+      },
+      enrolled,
+      record,
+    );
+    await ok.host.start();
+    await waitForInstaller(() =>
+      expect(ok.module.status().phase).toBe("ready"),
+    );
+    await ok.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    await ok.host.stop("quit");
+    await ok.module.stopLocalServicesOnQuit();
+    expect(JSON.parse(readFileSync(stopped(ok.home), "utf8"))).toEqual({
+      args: [
+        "--home",
+        ok.home,
+        "--stop",
+        "--skip-localmodels",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+  });
+
   it("allows stopLocalServicesOnQuit waits longer than ModuleHost's 5 s stop timeout", async () => {
     const restoreClock = fakeClock();
     try {
@@ -5831,6 +5938,56 @@ describe("LocalServerModule after a restart", () => {
     expect(
       existsSync(path.join(alreadyStopped.home, "installer", "quit-stop.log")),
     ).toBe(false);
+
+    // When stopLocalModelsOnQuit fails, a services-only completion record must
+    // NOT skip stopLocalServicesOnQuit because `--stop` still needs to stop
+    // local models.
+    const failedModelsStop = vi.fn(async () => {
+      throw new Error("daemon busy");
+    });
+    const servicesOnlyCompleted = fixture(
+      { stopLocalModels: failedModelsStop as never },
+      enrolled,
+      record,
+    );
+    await servicesOnlyCompleted.host.start();
+    await waitForInstaller(() =>
+      expect(servicesOnlyCompleted.module.status().phase).toBe("ready"),
+    );
+    await writeStopCompletion(
+      path.join(servicesOnlyCompleted.home, "installer"),
+      {
+        instanceName: LOCAL_INSTANCE,
+        homes: [servicesOnlyCompleted.home],
+        completedAt: Date.now(),
+        includesLocalModels: false,
+      },
+    );
+    await servicesOnlyCompleted.module.stopLocalModelsOnQuit(
+      "/tmp/linger-daemon/state",
+      { requestedAt },
+    );
+    await servicesOnlyCompleted.host.stop("quit");
+    await servicesOnlyCompleted.module.stopLocalServicesOnQuit({ requestedAt });
+    expect(
+      JSON.parse(
+        readFileSync(
+          path.join(servicesOnlyCompleted.home, "stop-services.json"),
+          "utf8",
+        ),
+      ),
+    ).toEqual({
+      args: [
+        "--home",
+        servicesOnlyCompleted.home,
+        "--requested-at",
+        String(requestedAt),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
   });
 
   it("moves the keys of the unpacked source's .env into the instance's user.env once", async () => {
@@ -12034,6 +12191,191 @@ describe("LocalServerModule setup sources", () => {
       total: 10,
     });
     await f.host.stop("quit");
+  });
+
+  it("cancels an active Setup local-model install before stopLocalModelsOnQuit invokes stopModels", async () => {
+    const events: string[] = [];
+    const baseApi = installerApi(
+      [
+        {
+          id: "job",
+          instance: LOCAL_INSTANCE,
+          setupChoice: "local-models",
+          state: "running",
+          stage: "runtime",
+          createdAt: "2026-11-03T00:00:00Z",
+          stages: [],
+        },
+      ],
+      DONE,
+      undefined,
+      Array.from({ length: 10_000 }, () => ({
+        state: "running",
+        stage: "runtime",
+      })),
+    );
+    const api = {
+      ...baseApi,
+      handle: async (url: URL, init?: RequestInit) => {
+        if (
+          url.pathname === "/api/jobs/job/cancel" &&
+          init?.method === "POST"
+        ) {
+          events.push("cancel-job");
+        }
+        return baseApi.handle(url, init);
+      },
+    };
+    const stopLocalModels = vi.fn(async () => {
+      events.push("stop-models");
+      return undefined;
+    });
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: stopLocalModels as never,
+      }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({ state: "checked" }),
+    );
+    const install = f.module.beginSetup({ runtime: "local" });
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        phase: "installing",
+        step: "services",
+        source: "local",
+      }),
+    );
+
+    await f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    await install;
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+
+    expect(baseApi.canceled).toEqual(["job"]);
+    expect(events).toEqual(["cancel-job", "stop-models"]);
+    expect(
+      JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
+    ).toEqual({
+      args: [
+        "--home",
+        f.home,
+        "--stop",
+        "--skip-localmodels",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+  });
+
+  it("stops an active background local-model download before stopLocalModelsOnQuit invokes stopModels", async () => {
+    const events: string[] = [];
+    const run: SetupCommandRunner = async (args, options) => {
+      if (args[0] === "--download-local-model") {
+        options.onLine({
+          event: "progress",
+          phase: "download",
+          completed: 4,
+          total: 10,
+        });
+        let resolveDone!: (code: number) => void;
+        const done = new Promise<number>((resolve) => {
+          resolveDone = resolve;
+        });
+        return {
+          write: () => undefined,
+          stop: () => {
+            events.push("bg-stop-requested");
+            setTimeout(() => {
+              events.push("bg-exited");
+              resolveDone(143);
+            }, 20);
+          },
+          done,
+        };
+      }
+      return {
+        write: () => undefined,
+        stop: () => undefined,
+        done: Promise.resolve(0),
+      };
+    };
+    const api = installerApi(
+      [
+        {
+          id: "job",
+          instance: LOCAL_INSTANCE,
+          setupChoice: "local-models",
+          state: "running",
+          stage: "runtime",
+          createdAt: "2026-11-03T00:00:00Z",
+          stages: [],
+        },
+      ],
+      DONE,
+      undefined,
+      Array.from({ length: 10_000 }, () => ({
+        state: "running",
+        stage: "runtime",
+      })),
+    );
+    const stopLocalModels = vi.fn(async () => {
+      events.push("stop-models");
+      return undefined;
+    });
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        setupCommand: run,
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: stopLocalModels as never,
+      }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({ state: "checked" }),
+    );
+    const install = f.module.beginSetup({ runtime: "local" });
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        phase: "installing",
+        step: "services",
+        source: "local",
+      }),
+    );
+    await f.module.leaveLocalModel();
+    await install;
+    await waitForInstaller(() =>
+      expect(f.module.status().backgroundModel).toMatchObject({
+        model: "qwen3-8b:Q4_K_M",
+        state: "downloading",
+      }),
+    );
+
+    await f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    await f.host.stop("quit");
+
+    expect(events).toEqual(["bg-stop-requested", "bg-exited", "stop-models"]);
   });
 
   it("stops in-flight runtime commands and rechecks runtimes when chooseLocation changes the home", async () => {

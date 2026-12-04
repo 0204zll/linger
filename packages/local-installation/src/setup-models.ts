@@ -1,6 +1,3 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import {
   LOCAL_MODEL_ID_PATTERN,
@@ -8,9 +5,11 @@ import {
   isLocalModelId,
 } from "@linger/service-kit/local-model-id";
 import {
-  localmodelsBaseDirectory,
-  runLocalmodels,
-} from "./localmodels-tool.js";
+  parseSetupInspect,
+  runDaemonSetup,
+  SETUP_CHECK_SCHEMA,
+  type DaemonSetupRun,
+} from "./daemon-setup.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 
 /** The id `localmodels` uses for a model (aligned with Go `ValidModelID`). */
@@ -158,7 +157,9 @@ interface ModelsOptions {
   baseDir?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
-  localmodels?: typeof runLocalmodels;
+  daemonExecutable?: string;
+  daemonStateDirectory?: string;
+  runDaemon?: DaemonSetupRun;
 }
 
 const byteCount = (value: unknown): value is number =>
@@ -314,26 +315,6 @@ const huggingFaceOrg = (value: unknown): string | undefined => {
   }
 };
 
-async function json(
-  tool: typeof runLocalmodels,
-  home: string,
-  args: string[],
-  options: ModelsOptions,
-): Promise<Record<string, unknown> | undefined> {
-  const result = await tool(home, args, {
-    signal: options.signal,
-    ...(options.env ? { env: options.env } : {}),
-    timeoutMs: 60000,
-    bundledPi: null,
-  });
-  if (result.code !== 0) return undefined;
-  try {
-    return record(JSON.parse(result.stdout));
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Every model in the kit's catalog for this computer, fitting or not. Reads
  * only; a missing or failing report leaves the list empty, and the page then
@@ -343,30 +324,16 @@ export async function listSetupModels(
   home: string,
   options: Omit<ModelsOptions, "shareGpu"> = {},
 ): Promise<SetupModels> {
-  const tool = options.localmodels ?? runLocalmodels;
-  const [library, hardware] = await Promise.all([
-    json(
-      tool,
-      home,
-      [
-        "library",
-        "status",
-        "--base-dir",
-        options.baseDir ?? localmodelsBaseDirectory(home),
-        "--json",
-      ],
-      options,
-    ).catch(() => undefined),
-    json(
-      tool,
-      home,
-      // The hardware report takes no GPU-sharing flag: its estimates are
-      // for the model alone.
-      ["stack", "hardware", "--json"],
-      options,
-    ).catch(() => undefined),
-  ]);
+  const inspected = await readDaemonSetupPayload(home, options);
   options.signal?.throwIfAborted();
+  return setupModelsFromDocuments(inspected?.library, inspected?.hardware);
+}
+
+/** Maps a library-status document and an optional stack-hardware document. */
+export function setupModelsFromDocuments(
+  library: Record<string, unknown> | undefined,
+  hardware: Record<string, unknown> | undefined,
+): SetupModels {
   if (library?.schema !== "localmodels.library-status/v1" || !library)
     return { models: [] };
   // Estimates per `<catalog id>:<quant>`: the best card's, which on a Mac is
@@ -546,103 +513,6 @@ export async function listSetupModels(
   };
 }
 
-export interface StackPlanResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-const QUANT_RETRYABLE_REFUSALS = new Set([
-  "MEMORY_INSUFFICIENT",
-  "DISK_INSUFFICIENT",
-]);
-
-function parseStackPlanErrorCode(stdout: string): string | undefined {
-  try {
-    const refusal = record(JSON.parse(stdout));
-    const named = text(refusal?.code, 60);
-    return named && /^[A-Z0-9_]+$/.test(named) ? named : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Plans one chosen `<id>:<quant>` library model.
- *
- * Calls `runPlan(["--llm", id])` first (without `--quant`) because upstream
- * `localmodels stack plan` rejects `--quant` on Strata/PolyStrata recipes,
- * while single-variant llama.cpp entries and default variants already match
- * without marking the plan as a debug override. Retries with
- * `["--llm", id, "--quant", quant]` only when the first call planned another
- * quant of the same model id or refused with `MEMORY_INSUFFICIENT` /
- * `DISK_INSUFFICIENT` (where a smaller or cached variant may fit). If that
- * refusal retry fails with `STACK_PLAN_FAILED` or no structured error code,
- * preserves the first call's refusal so real hardware/disk errors are never
- * masked.
- */
-export async function planChosenLibraryModel(
-  chosen: { readonly id: string; readonly quant: string },
-  runPlan: (modelArgs: string[]) => Promise<StackPlanResult>,
-  readPlanText: () => Promise<string | undefined>,
-  clearPlanFile?: () => Promise<void>,
-): Promise<
-  | { readonly ok: true; readonly raw: string }
-  | { readonly ok: false; readonly substituted: true }
-  | {
-      readonly ok: false;
-      readonly substituted: false;
-      readonly result: StackPlanResult;
-    }
-> {
-  const inspect = (
-    raw: string | undefined,
-  ): "match" | "quant_mismatch" | "id_mismatch" => {
-    if (!raw) throw new Error("The upstream planner did not save a plan.");
-    const plan = record(JSON.parse(raw));
-    const model = record(record(plan?.llm)?.model);
-    if (model?.id !== chosen.id) return "id_mismatch";
-    return !chosen.quant || model?.quant === chosen.quant
-      ? "match"
-      : "quant_mismatch";
-  };
-
-  const tryPinned = async (fallback?: StackPlanResult) => {
-    if (!chosen.quant) {
-      return fallback
-        ? ({ ok: false, substituted: false, result: fallback } as const)
-        : ({ ok: false, substituted: true } as const);
-    }
-    await clearPlanFile?.();
-    const pinned = await runPlan(["--llm", chosen.id, "--quant", chosen.quant]);
-    if (pinned.code !== 0) {
-      if (fallback) {
-        const pinnedCode = parseStackPlanErrorCode(pinned.stdout);
-        if (!pinnedCode || pinnedCode === "STACK_PLAN_FAILED")
-          return { ok: false, substituted: false, result: fallback } as const;
-      }
-      return { ok: false, substituted: false, result: pinned } as const;
-    }
-    const pinnedRaw = await readPlanText();
-    const pinnedState = inspect(pinnedRaw);
-    if (pinnedState === "match") return { ok: true, raw: pinnedRaw! } as const;
-    return { ok: false, substituted: true } as const;
-  };
-
-  const first = await runPlan(["--llm", chosen.id]);
-  if (first.code === 0) {
-    const raw = await readPlanText();
-    const state = inspect(raw);
-    if (state === "match") return { ok: true, raw: raw! };
-    if (state === "quant_mismatch") return tryPinned();
-    return { ok: false, substituted: true };
-  }
-  const firstCode = parseStackPlanErrorCode(first.stdout);
-  if (firstCode && QUANT_RETRYABLE_REFUSALS.has(firstCode))
-    return tryPinned(first);
-  return { ok: false, substituted: false, result: first };
-}
-
 /** Whether one model fits now, priced by an offline install plan. */
 export interface SetupModelCheck {
   library: string;
@@ -657,93 +527,99 @@ export interface SetupModelCheck {
 }
 
 /**
- * Plans the install for one picked model, offline and without writing the
- * installation's plan: the same `stack plan` the install runs, into a private
- * temporary file that is removed afterwards. A model the kit would swap for
- * another, or a plan short of disk, does not fit.
+ * Plans the install for one picked model through
+ * `linger-computer-daemon localmodels setup-check`. A model the kit would
+ * swap for another, or a plan short of disk, does not fit.
  */
 export async function checkSetupModel(
   home: string,
   library: string,
   options: ModelsOptions = {},
 ): Promise<SetupModelCheck> {
-  const chosen = splitLibraryModel(library);
-  const tool = options.localmodels ?? runLocalmodels;
-  const directory = await mkdtemp(path.join(tmpdir(), "linger-model-check-"));
-  const out = path.join(directory, "plan.json");
-  try {
-    const planned = await planChosenLibraryModel(
-      chosen,
-      async (modelArgs) => {
-        const result = await tool(
-          home,
-          [
-            "stack",
-            "plan",
-            ...modelArgs,
-            "--decision",
-            "none",
-            "--defer-services",
-            ...((options.shareGpu ?? DEFAULT_GPU_SHARING)
-              ? ["--share-gpu"]
-              : []),
-            "--offline",
-            "--base-dir",
-            options.baseDir ?? localmodelsBaseDirectory(home),
-            "--out",
-            out,
-            "--json",
-          ],
-          {
-            signal: options.signal,
-            ...(options.env ? { env: options.env } : {}),
-            timeoutMs: 60000,
-            bundledPi: null,
-          },
-        );
-        options.signal?.throwIfAborted();
-        return result;
-      },
-      () => readFile(out, "utf8").catch(() => undefined),
-      () => rm(out, { force: true }),
-    );
-    if (!planned.ok) {
-      if (planned.substituted)
-        return { library, fits: false, code: "MODEL_SUBSTITUTED" };
-      const code =
-        parseStackPlanErrorCode(planned.result.stdout) ?? "PLAN_FAILED";
-      return { library, fits: false, code };
+  if (!isLibraryModel(library)) {
+    return { library, fits: false, code: "MODEL_UNKNOWN" };
+  }
+  const result = await runDaemonSetup(["setup-check", library, "--json"], {
+    home,
+    ...(options.baseDir ? { baseDir: options.baseDir } : {}),
+    signal: options.signal,
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.daemonExecutable
+      ? { daemonExecutable: options.daemonExecutable }
+      : {}),
+    shareGpu: options.shareGpu ?? DEFAULT_GPU_SHARING,
+    ...(options.runDaemon ? { run: options.runDaemon } : {}),
+    ...(options.daemonStateDirectory
+      ? { daemonStateDirectory: options.daemonStateDirectory }
+      : {}),
+    timeoutMs: 60000,
+  });
+  options.signal?.throwIfAborted();
+  const parsed = record(parseDaemonJson(result?.stdout));
+  if (!parsed || parsed.schema !== SETUP_CHECK_SCHEMA) {
+    return { library, fits: false, code: "PLAN_FAILED" };
+  }
+  const code =
+    text(parsed.code, 60) ??
+    text(record(parsed.error)?.code, 60) ??
+    (parsed.fits === true ? undefined : "PLAN_FAILED");
+  return {
+    library,
+    fits: parsed.fits === true,
+    ...(code ? { code } : {}),
+    ...(byteCount(parsed.memoryBytes)
+      ? { memoryBytes: parsed.memoryBytes }
+      : {}),
+    ...(byteCount(parsed.ramAvailableBytes)
+      ? { ramAvailableBytes: parsed.ramAvailableBytes }
+      : {}),
+    ...(byteCount(parsed.downloadBytes)
+      ? { downloadBytes: parsed.downloadBytes }
+      : {}),
+    ...(byteCount(parsed.diskBytes) ? { diskBytes: parsed.diskBytes } : {}),
+    ...(byteCount(parsed.diskFreeBytes)
+      ? { diskFreeBytes: parsed.diskFreeBytes }
+      : {}),
+  };
+}
+
+async function readDaemonSetupPayload(
+  home: string,
+  options: ModelsOptions,
+): Promise<
+  | {
+      library?: Record<string, unknown>;
+      hardware?: Record<string, unknown>;
     }
-    const plan = record(JSON.parse(planned.raw));
-    const budget = record(plan?.budget);
-    const numbers = {
-      ...(byteCount(budget?.ram_needed_bytes)
-        ? { memoryBytes: budget.ram_needed_bytes }
-        : {}),
-      ...(byteCount(budget?.ram_available_bytes)
-        ? { ramAvailableBytes: budget.ram_available_bytes }
-        : {}),
-      ...(byteCount(budget?.download_bytes)
-        ? { downloadBytes: budget.download_bytes }
-        : {}),
-      ...(byteCount(budget?.disk_needed_bytes)
-        ? { diskBytes: budget.disk_needed_bytes }
-        : {}),
-      ...(byteCount(budget?.disk_free_bytes)
-        ? { diskFreeBytes: budget.disk_free_bytes }
-        : {}),
-    };
-    const diskShort =
-      numbers.diskBytes !== undefined &&
-      numbers.diskFreeBytes !== undefined &&
-      numbers.diskBytes > numbers.diskFreeBytes;
-    return {
-      library,
-      fits: !diskShort,
-      ...(diskShort ? { code: "DISK_INSUFFICIENT" } : {}),
-      ...numbers,
-    };
-  } finally {
-    await rm(directory, { recursive: true, force: true });
+  | undefined
+> {
+  const result = await runDaemonSetup(["setup-inspect", "--json"], {
+    home,
+    ...(options.baseDir ? { baseDir: options.baseDir } : {}),
+    signal: options.signal,
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.daemonExecutable
+      ? { daemonExecutable: options.daemonExecutable }
+      : {}),
+    ...(options.runDaemon ? { run: options.runDaemon } : {}),
+    ...(options.daemonStateDirectory
+      ? { daemonStateDirectory: options.daemonStateDirectory }
+      : {}),
+    timeoutMs: 120000,
+  }).catch((error: unknown) => {
+    options.signal?.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return undefined;
+  });
+  options.signal?.throwIfAborted();
+  return parseSetupInspect(result?.stdout ?? "");
+}
+
+function parseDaemonJson(stdout: string | undefined): unknown {
+  if (!stdout?.trim()) return undefined;
+  try {
+    return JSON.parse(stdout.trim());
+  } catch {
+    return undefined;
   }
 }

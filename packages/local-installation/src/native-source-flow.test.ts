@@ -10,6 +10,7 @@ vi.mock("./model-gateway.js", () => ({
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -6765,6 +6766,62 @@ test("cold resume waits boundedly on INSTANCE_BUSY until an in-flight stop relea
   expect(outcome.code).toBe(0);
 });
 
+test("standalone installer defers local model prepare until a current daemon exists", async () => {
+  const f = await fixture();
+  const callOrder: string[] = [];
+  const olderDaemon = path.join(f.home, "older-daemon");
+  await writeFile(olderDaemon, "");
+  await chmod(olderDaemon, 0o755);
+  let prepareAttempt = 0;
+  vi.mocked(prepareLocalModels).mockImplementation(async () => {
+    prepareAttempt += 1;
+    callOrder.push(`prepare-${prepareAttempt}`);
+    if (prepareAttempt === 1) {
+      return {
+        code: 4,
+        state: "action_required",
+        message: "The Computer daemon cannot prepare local models yet.",
+        details: {
+          code: "LOCAL_MODELS_UNAVAILABLE",
+          causeCode: "DAEMON_UNAVAILABLE",
+        },
+      };
+    }
+    return undefined;
+  });
+  vi.mocked(applyNativeSource).mockImplementation(async () => {
+    callOrder.push("apply");
+    return undefined;
+  });
+  vi.mocked(prepareSourceComputer).mockImplementation(async () => {
+    callOrder.push("prepareSourceComputer");
+  });
+
+  const outcome = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-flow-standalone-prepare",
+    setupChoice: "local-models",
+    daemonExecutable: olderDaemon,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  expect(outcome.code).toBe(0);
+  expect(callOrder).toEqual([
+    "prepare-1",
+    "prepareSourceComputer",
+    "prepare-2",
+    "apply",
+  ]);
+  expect(vi.mocked(prepareSourceComputer)).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    expect.any(Function),
+    { reinstall: true },
+  );
+});
+
 test("standalone installer defers model-source apply until after prepareSourceComputer installs the daemon", async () => {
   const f = await fixture();
   const callOrder: string[] = [];
@@ -6816,4 +6873,130 @@ test("restoredLocal with legacy non-Pi runtime always prepares pi", async () => 
     expect.objectContaining({ managedHarness: true }),
     expect.anything(),
   );
+});
+
+test("overlapWithRuntime emits a runtime stage event after account finishes while prepareLocalModels is still running", async () => {
+  const f = await fixture();
+  const daemon = path.join(f.home, "linger-computer-daemon");
+  await writeFile(daemon, "");
+  await chmod(daemon, 0o755);
+  let releasePrepare!: () => void;
+  const prepareHeld = new Promise<void>(
+    (resolve) => (releasePrepare = resolve),
+  );
+  let sawAccount = false;
+  let markRuntimeAfterAccount!: () => void;
+  const runtimeAfterAccount = new Promise<void>(
+    (resolve) => (markRuntimeAfterAccount = resolve),
+  );
+  const stageTransitions: string[] = [];
+
+  vi.mocked(prepareLocalModels).mockImplementation(async () => {
+    await prepareHeld;
+    return undefined;
+  });
+
+  const running = installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-flow-overlap-runtime-stage",
+    setupChoice: "local-models",
+    externalComputer: true,
+    daemonExecutable: daemon,
+    signal: new AbortController().signal,
+    onEvent: (event) => {
+      if (event.kind === "stage" && event.stage) {
+        stageTransitions.push(`${event.stage}:${event.state ?? ""}`);
+        if (event.stage === "account" && event.state === "running") {
+          sawAccount = true;
+        } else if (
+          sawAccount &&
+          event.stage === "runtime" &&
+          event.state === "running"
+        ) {
+          markRuntimeAfterAccount();
+        }
+      }
+    },
+  });
+
+  await runtimeAfterAccount;
+  releasePrepare();
+  const outcome = await running;
+  expect(outcome.code).toBe(0);
+  const accountIdx = stageTransitions.indexOf("account:running");
+  const runtimeIdx = stageTransitions.indexOf("runtime:running", accountIdx);
+  expect(accountIdx).toBeGreaterThanOrEqual(0);
+  expect(runtimeIdx).toBeGreaterThan(accountIdx);
+});
+
+test("overlapWithRuntime aborts prepareLocalModels immediately when runtimeSignal cancels during account", async () => {
+  const f = await fixture();
+  const daemon = path.join(f.home, "linger-computer-daemon");
+  await writeFile(daemon, "");
+  await chmod(daemon, 0o755);
+  const mainController = new AbortController();
+  const runtimeController = new AbortController();
+  let prepareSignalAborted = false;
+  let markPrepareStarted!: () => void;
+  const prepareStarted = new Promise<void>(
+    (resolve) => (markPrepareStarted = resolve),
+  );
+  let markPrepareAborted!: () => void;
+  const prepareAborted = new Promise<void>(
+    (resolve) => (markPrepareAborted = resolve),
+  );
+
+  vi.mocked(prepareLocalModels).mockImplementation(async (_inst, opts) => {
+    markPrepareStarted();
+    await new Promise<void>((_resolve, reject) => {
+      if (opts.signal.aborted) {
+        prepareSignalAborted = true;
+        markPrepareAborted();
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      opts.signal.addEventListener(
+        "abort",
+        () => {
+          prepareSignalAborted = true;
+          markPrepareAborted();
+          reject(new DOMException("Aborted", "AbortError"));
+        },
+        { once: true },
+      );
+    });
+    return undefined;
+  });
+
+  const running = installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-flow-overlap-runtime-cancel",
+    setupChoice: "local-models",
+    externalComputer: true,
+    daemonExecutable: daemon,
+    signal: mainController.signal,
+    runtimeSignal: runtimeController.signal,
+    onEvent: (event) => {
+      if (
+        event.kind === "stage" &&
+        event.stage === "account" &&
+        event.state === "running"
+      ) {
+        // Simulate JobManager.cancel() aborting runtimeSignal during account
+        // while keeping mainController.signal unaborted until account ends.
+        runtimeController.abort();
+      }
+    },
+  });
+
+  await prepareStarted;
+  await prepareAborted;
+  expect(prepareSignalAborted).toBe(true);
+  expect(mainController.signal.aborted).toBe(false);
+
+  const outcome = await running;
+  expect(outcome.state).toBe("cancelled");
+  expect(outcome.code).toBe(130);
 });

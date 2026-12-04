@@ -1098,10 +1098,13 @@ Gateway and runs Agents. The daemon exits with the app.
   tray, or `Linger.exe --quit`) hides the window and closes any floating voice window right away
   (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
   stops local models via `LocalServer.stopLocalModelsOnQuit(computerDaemon.stateDirectory(), { requestedAt })`
-  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (calling the live
-  Daemon's owner-only `POST /localmodels/stop` under a 15 s budget, falling back
-  automatically to stateless `linger-computer-daemon localmodels stop` when the
-  Daemon is unreachable or during pre-enrollment Setup, and skipping when
+  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (first stopping
+  any background local-model download and cancelling any active Setup install
+  job so in-flight `localmodels prepare` releases `daemon-localmodels.lock`,
+  then calling the live Daemon's owner-only `POST /localmodels/stop` under a
+  15 s budget, falling back automatically to stateless
+  `linger-computer-daemon localmodels stop` when the Daemon is unreachable or
+  during pre-enrollment Setup, and skipping when
   `<active home>/installer/stop-completed.json` already records a full clean
   stop including local models since quit began), stops all modules in
   `ModuleHost.stop("quit")` (`ComputerDaemon` and `WindowManager`), and then
@@ -1109,14 +1112,17 @@ Gateway and runs Agents. The daemon exits with the app.
   `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
   `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
   escalation), then runs
-  `installer.js --home <default home> [--extra-home <custom>] [--requested-at <epoch-ms>] --stop --skip-localmodels --instance desktop`
+  `installer.js --home <default home> [--extra-home <custom>] [--requested-at <epoch-ms>] --stop [--skip-localmodels] --instance desktop`
   under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`
   (skipping the spawn if `<active home>/installer/stop-completed.json` already
-  records a clean stop covering every target home since quit began, so a
-  preserved older Windows `Uninstall Linger.exe` that sends bare `--quit` and
-  runs its own `--stop` never races or outruns its 10 s lock-wait loop) to stop
-  only the installation manager and native services (`teamhub`, `livekit`,
-  `node-services`, `web`, `postgres`). Desktop waits up to `QUIT_STOP_WAIT_MS`
+  records a clean stop covering every target home — and local models too when
+  `--skip-localmodels` is omitted — since quit began, so a preserved older
+  Windows `Uninstall Linger.exe` that sends bare `--quit` and runs its own
+  `--stop` never races or outruns its 10 s lock-wait loop) to stop the
+  installation manager and native services (`teamhub`, `livekit`,
+  `node-services`, `web`, `postgres`), omitting `--skip-localmodels` when
+  `stopLocalModelsOnQuit()` failed for any home so local models still stop
+  after the installer manager exits. Desktop waits up to `QUIT_STOP_WAIT_MS`
   (20 s) so processes and ports release cleanly before `app.exit(0)`, detaching
   only if teardown exceeds that budget. It runs only when
   `desktop/local-server.json` names an installation or an install is active. On

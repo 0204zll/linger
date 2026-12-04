@@ -83,7 +83,7 @@ test("the stop command accepts repeatable --extra-home and rejects it without --
   ).toThrow(/--extra-home requires --stop/);
 });
 
-test("the stop command accepts --skip-localmodels and --daemon-state-dir and rejects them without --stop", () => {
+test("the stop command accepts --skip-localmodels and --daemon-state-dir, and setup accepts --daemon-state-dir", () => {
   expect(
     parseInstallerArguments([
       "--instance",
@@ -106,14 +106,16 @@ test("the stop command accepts --skip-localmodels and --daemon-state-dir and rej
       "--skip-localmodels",
     ]),
   ).toThrow(/--skip-localmodels requires --stop/);
-  expect(() =>
+  expect(
     parseInstallerArguments([
       "--source-repo",
       "/tmp/repo",
       "--daemon-state-dir",
       "/tmp/daemon/state",
     ]),
-  ).toThrow(/--daemon-state-dir requires --stop/);
+  ).toMatchObject({
+    daemonStateDirectory: path.resolve("/tmp/daemon/state"),
+  });
 });
 
 test("stops the desktop's manager while a job runs, then the instance's services", async () => {

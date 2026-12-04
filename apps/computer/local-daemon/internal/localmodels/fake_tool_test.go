@@ -56,6 +56,9 @@ func runFakeTool(args []string) int {
 	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels stack" {
 		return runFakeStackTool(state, args[5:])
 	}
+	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels setup" {
+		return runFakeSetupTool(state, args[5:])
+	}
 	if len(args) < 6 || strings.Join(args[:5], " ") != "-P -s -m localmodels library" {
 		fmt.Fprintln(os.Stderr, "unexpected invocation", args)
 		return 3
@@ -375,6 +378,38 @@ func runFakeTtsTool(state string, args []string) int {
 	}
 }
 
+func runFakeSetupTool(state string, args []string) int {
+	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	_, _ = fmt.Fprintf(log, "setup %s\n", strings.Join(args, " "))
+	_ = log.Close()
+	include := false
+	for _, arg := range args {
+		if arg == "--include-models" {
+			include = true
+			break
+		}
+	}
+	if include {
+		if _, err := os.Stat(filepath.Join(state, "setup-inspect-reject-include")); err == nil {
+			fmt.Fprintln(os.Stderr, "localmodels setup inspect: error: unrecognized arguments: --include-models")
+			return 2
+		}
+	}
+	name := "setup-inspect.json"
+	if include {
+		if _, err := os.Stat(filepath.Join(state, "setup-inspect-include.json")); err == nil {
+			name = "setup-inspect-include.json"
+		}
+	}
+	data, err := readFileRetrying(filepath.Join(state, name))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "missing setup inspect fixture")
+		return 1
+	}
+	_, _ = os.Stdout.Write(data)
+	return 0
+}
+
 func runFakeStackTool(state string, args []string) int {
 	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	_, _ = fmt.Fprintf(
@@ -385,6 +420,9 @@ func runFakeStackTool(state string, args []string) int {
 		os.Getenv("LOCALMODELS_BIFROST_ADDR"),
 	)
 	_ = log.Close()
+	if len(args) > 0 && (args[0] == "hardware" || args[0] == "plan") {
+		return runFakeStackRead(state, args)
+	}
 
 	hasAll := false
 	for _, arg := range args {
@@ -423,6 +461,38 @@ func runFakeStackTool(state string, args []string) int {
 	}
 	fmt.Println(`{"schema":"localmodels.stack-down/v1","ok":true,"parts":[],"notes":[]}`)
 	return 0
+}
+
+func runFakeStackRead(state string, args []string) int {
+	verb := args[0]
+	if verb == "hardware" {
+		data, err := readFileRetrying(filepath.Join(state, "stack-hardware.json"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "missing stack hardware fixture")
+			return 1
+		}
+		_, _ = os.Stdout.Write(data)
+		return 0
+	}
+	exitCode := 0
+	if raw, err := os.ReadFile(filepath.Join(state, "stack-plan-exit")); err == nil {
+		_, _ = fmt.Sscan(string(raw), &exitCode)
+	}
+	if data, err := readFileRetrying(filepath.Join(state, "stack-plan-stdout.json")); err == nil {
+		_, _ = os.Stdout.Write(data)
+	}
+	out := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--out" {
+			out = args[i+1]
+		}
+	}
+	if out != "" {
+		if data, err := readFileRetrying(filepath.Join(state, "stack-plan.json")); err == nil && exitCode == 0 {
+			_ = os.WriteFile(out, data, 0o600)
+		}
+	}
+	return exitCode
 }
 
 func runFakeSidecarScript(state, statusFile string, encoded []byte) int {

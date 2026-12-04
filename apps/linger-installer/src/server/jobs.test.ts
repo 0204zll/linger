@@ -1098,3 +1098,92 @@ test("a step update without a counter clears the finished download's bytes", asy
   release();
   await jobs.wait(job.id);
 });
+
+test("cancel aborts parallel runtimeSignal immediately during account while deferring main signal until runtime stage", async () => {
+  let releaseAccount!: () => void;
+  const accountHeld = new Promise<void>(
+    (resolve) => (releaseAccount = resolve),
+  );
+  let mainSignal!: AbortSignal;
+  let parallelRuntimeSignal!: AbortSignal;
+  let markInAccount!: () => void;
+  const inAccount = new Promise<void>((resolve) => (markInAccount = resolve));
+  const { jobs } = await setup(
+    async (_input, signal, emit, _publishRuntime, runtimeSignal) => {
+      mainSignal = signal;
+      parallelRuntimeSignal = runtimeSignal!;
+      emit({
+        kind: "stage",
+        stage: "account",
+        state: "running",
+        message: "Preparing local account and workspace…",
+      });
+      markInAccount();
+      await accountHeld;
+      emit({
+        kind: "stage",
+        stage: "runtime",
+        state: "running",
+        message: "Finishing AI runtime setup…",
+      });
+      signal.throwIfAborted();
+      return { code: 0, state: "ready", message: "Ready" };
+    },
+  );
+  const job = await jobs.start({
+    instance: "default",
+    setupChoice: "local-models",
+  });
+  cleanup.push(async () => releaseAccount());
+  await inAccount;
+
+  const canceled = await jobs.cancel(job.id);
+  expect(canceled?.state).toBe("waiting_user");
+  expect(parallelRuntimeSignal.aborted).toBe(true);
+  expect(mainSignal.aborted).toBe(false);
+
+  releaseAccount();
+  await jobs.wait(job.id);
+  expect(mainSignal.aborted).toBe(true);
+  expect(jobs.get(job.id)?.state).toBe("canceled");
+});
+
+test("shutdown immediately aborts both runtimeSignal and main signal during account even after an earlier cancel", async () => {
+  let mainSignal!: AbortSignal;
+  let parallelRuntimeSignal!: AbortSignal;
+  let markInAccount!: () => void;
+  const inAccount = new Promise<void>((resolve) => (markInAccount = resolve));
+  const { jobs } = await setup(
+    async (_input, signal, emit, _publishRuntime, runtimeSignal) => {
+      mainSignal = signal;
+      parallelRuntimeSignal = runtimeSignal!;
+      emit({
+        kind: "stage",
+        stage: "account",
+        state: "running",
+        message: "Preparing local account and workspace…",
+      });
+      markInAccount();
+      await new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("stopped")), {
+          once: true,
+        }),
+      );
+      return { code: 0, state: "ready", message: "Ready" };
+    },
+  );
+  const job = await jobs.start({
+    instance: "default",
+    setupChoice: "local-models",
+  });
+  await inAccount;
+
+  const canceled = await jobs.cancel(job.id);
+  expect(canceled?.state).toBe("waiting_user");
+  expect(parallelRuntimeSignal.aborted).toBe(true);
+  expect(mainSignal.aborted).toBe(false);
+
+  await settled(jobs.shutdown());
+  expect(mainSignal.aborted).toBe(true);
+  expect(jobs.get(job.id)?.state).toBe("canceled");
+});

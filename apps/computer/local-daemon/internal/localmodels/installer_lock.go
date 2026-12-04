@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -134,9 +135,48 @@ func (l *Library) awaitInstallerIdle(ctx context.Context) bool {
 	}
 }
 
+// WaitForExistingInstallerLock waits while a pre-existing operation.sqlite
+// beside stateDir is locked by an older installer. It never creates the file.
+// A missing or untrusted file returns immediately so a current release does
+// not recreate the legacy lock.
+func WaitForExistingInstallerLock(ctx context.Context, stateDir string) error {
+	path := installerLockPath(&Tool{StateDirectory: strings.TrimSpace(stateDir)})
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	started := time.Now()
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !installerLockFileBusy(ctx, path) {
+			return nil
+		}
+		if time.Since(started) >= defaultInstallerLockWait {
+			return fmt.Errorf("timed out waiting for the legacy installer lock")
+		}
+		timer := time.NewTimer(defaultInstallerLockRetry)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 // installerLockBusy takes the lock and releases it at once: holding it
 // while a model loads would make the installer's own resume fail.
 func (l *Library) installerLockBusy(ctx context.Context, path string) bool {
+	return installerLockFileBusy(ctx, path)
+}
+
+// installerLockFileBusy reports whether a pre-existing operation.sqlite is
+// locked. It never creates the file.
+func installerLockFileBusy(ctx context.Context, path string) bool {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false

@@ -228,8 +228,6 @@ export function parseInstallerArguments(args: string[]) {
     throw new Error("--extra-home requires --stop.");
   if (options.skipLocalModels && !options.stop)
     throw new Error("--skip-localmodels requires --stop.");
-  if (options.daemonStateDirectory && !options.stop)
-    throw new Error("--daemon-state-dir requires --stop.");
   if (options.requestedAt !== undefined && !options.stop)
     throw new Error("--requested-at requires --stop.");
   if (options.stopServices && !options.instanceName)
@@ -388,6 +386,9 @@ async function inspect(options: ReturnType<typeof parseInstallerArguments>) {
   try {
     report = await inspectSetup({
       home: options.home,
+      ...(options.daemonStateDirectory
+        ? { daemonStateDirectory: options.daemonStateDirectory }
+        : {}),
       targetHome: options.inspectTarget,
       signal: AbortSignal.any([
         controller.signal,
@@ -768,7 +769,9 @@ async function runSetupCommand(
 ) {
   const commands = await import("./server/setup-commands.js");
   const controller = new AbortController();
-  process.once("SIGTERM", () => controller.abort());
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
   const write = (line: Record<string, unknown>) =>
     process.stdout.write(`${JSON.stringify(line)}\n`);
   const finish = (line: Record<string, unknown>, code: number) =>
@@ -805,14 +808,25 @@ async function runSetupCommand(
       const check = await commands.checkLocalModel(
         options.home,
         commands.libraryModel(options.checkModel),
-        { signal: controller.signal },
+        {
+          signal: controller.signal,
+          ...(options.daemonStateDirectory
+            ? { daemonStateDirectory: options.daemonStateDirectory }
+            : {}),
+        },
       );
       finish({ ...check }, 0);
     } else if (options.downloadModel) {
       const outcome = await commands.downloadLocalModel(
         options.home,
         commands.libraryModel(options.downloadModel),
-        { signal: controller.signal, write },
+        {
+          signal: controller.signal,
+          write,
+          ...(options.daemonStateDirectory
+            ? { daemonStateDirectory: options.daemonStateDirectory }
+            : {}),
+        },
       );
       finish({ outcome }, outcome.state === "done" ? 0 : 1);
     }

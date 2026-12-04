@@ -66,9 +66,13 @@ const report = (model: Record<string, unknown>) => ({
 const inspectWith = (model: Record<string, unknown>) =>
   inspectSetup({
     probeRuntimes: async () => null,
-    localmodels: vi.fn(async () => ({
+    runDaemon: vi.fn(async () => ({
       code: 0,
-      stdout: JSON.stringify(report(model)),
+      stdout: JSON.stringify({
+        schema: "linger.localmodels-setup-inspect/v1",
+        ok: true,
+        report: report(model),
+      }),
       stderr: "",
     })),
   });

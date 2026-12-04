@@ -1,20 +1,22 @@
-import { homedir } from "node:os";
+import { arch, homedir } from "node:os";
 import path from "node:path";
 import type { InstallerEvent } from "./events.js";
-import { localmodelsFailure } from "./localmodels-failure.js";
 import {
-  localmodelsBaseDirectory,
-  runLocalmodels,
-} from "./localmodels-tool.js";
+  parseSetupInspect,
+  runDaemonSetup,
+  type DaemonSetupRun,
+} from "./daemon-setup.js";
+
 import {
   probeRuntimesWithDaemon,
   recommendRuntimeFromDaemon,
+  type DaemonRuntimeObservation,
   type DaemonRuntimeStatus,
 } from "./daemon-runtime-probe.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 import {
   isLibraryModel,
-  listSetupModels,
+  setupModelsFromDocuments,
   type SetupModelOption,
   type SetupModels,
 } from "./setup-models.js";
@@ -173,8 +175,9 @@ export interface SetupOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   daemonExecutable?: string;
+  daemonStateDirectory?: string;
   signal?: AbortSignal;
-  localmodels?: typeof runLocalmodels;
+  runDaemon?: DaemonSetupRun;
   probeRuntimes?: typeof probeRuntimesWithDaemon;
   onEvent?: (event: InstallerEvent) => void;
 }
@@ -239,6 +242,13 @@ interface UpstreamReport {
   };
 }
 export { LIBRARY_MODEL_ID } from "./setup-models.js";
+
+function modelsFromInspectPayload(payload: {
+  library?: Record<string, unknown>;
+  hardware?: Record<string, unknown>;
+}): SetupModels {
+  return setupModelsFromDocuments(payload.library, payload.hardware);
+}
 function planLibraryModel(plan: UpstreamPlan): string | undefined {
   const { id, quant } = plan.llm.model;
   if (typeof id !== "string" || typeof quant !== "string") return undefined;
@@ -254,6 +264,74 @@ export const setupChoices: readonly SetupChoice[] = [
   "claude",
   "pi",
 ];
+
+function defaultEstimate(budget?: SetupEstimate): SetupEstimate {
+  return {
+    downloadBytes: budget?.downloadBytes ?? null,
+    diskBytes: budget?.diskBytes ?? null,
+    memoryBytes: budget?.memoryBytes ?? null,
+    durationSeconds: budget?.durationSeconds ?? null,
+    assumption:
+      budget?.assumption ??
+      "Resource estimates are unavailable from localmodels.",
+  };
+}
+
+function buildReportedRuntimes(
+  observations: readonly DaemonRuntimeObservation[] | null,
+): SetupReport["runtimes"] {
+  return (["codex", "claude", "pi"] as const).map((choice) => {
+    const obs = observations?.find((item) => item.type === choice);
+    const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";
+    return {
+      choice,
+      installed: obs?.installed ?? false,
+      auth:
+        status === "ready"
+          ? ("authenticated" as const)
+          : status === "error"
+            ? ("unknown" as const)
+            : ("unauthenticated" as const),
+      status,
+      ...(obs?.version ? { version: obs.version } : {}),
+      ...(obs?.requiredVersion ? { requiredVersion: obs.requiredVersion } : {}),
+      estimate: defaultEstimate(),
+    };
+  });
+}
+
+function setupReportWithoutDaemon(
+  observations: readonly DaemonRuntimeObservation[] | null,
+  host: NodeJS.Platform,
+): SetupReport {
+  const runtimes = buildReportedRuntimes(observations);
+  return {
+    hardware: {
+      platform: host,
+      arch: arch(),
+      totalMemoryBytes: 0,
+      diskFreeBytes: null,
+      gpus: [],
+    },
+    choices: [...setupChoices],
+    localModels: {
+      eligible: false,
+      state: "unavailable",
+      reasons: [],
+      selectedGpuIndex: null,
+      estimate: {
+        ...defaultEstimate(),
+        model: "",
+        assumption:
+          "The Computer daemon cannot inspect local models yet, so inspection waits until a current daemon is installed.",
+      },
+    },
+    runtimes,
+    recommendation: observations
+      ? recommendRuntimeFromDaemon(observations, "claude")
+      : "claude",
+  };
+}
 /**
  * Combines local-model hardware evaluation from `localmodels setup inspect`
  * with authoritative CLI Runtime discovery, minimum-version checks, and
@@ -283,30 +361,25 @@ export async function inspectSetup(
   let failure: string | undefined;
   try {
     const probeEnv = options.env ?? process.env;
-    const args = [
-      "setup",
-      "inspect",
-      "--model-base-dir",
-      path.join(targetHome, "runtime", "localmodels", "models"),
-      "--decision",
-      "none",
-      "--offline",
-      "--defer-services",
-      ...((options.shareGpu ?? DEFAULT_GPU_SHARING) ? ["--share-gpu"] : []),
-      // Reason messages and the summary in English, as the app shows them.
-      "--lang",
-      "en",
-      "--json",
-    ];
-    const tool = options.localmodels ?? runLocalmodels;
     const probeRuntimes = options.probeRuntimes ?? probeRuntimesWithDaemon;
-    const [result, daemonObservations] = await Promise.all([
-      tool(home, args, {
+    const host = options.platform ?? process.platform;
+    const [inspected, daemonObservations] = await Promise.all([
+      runDaemonSetup(["setup-inspect", "--json"], {
+        home,
+        baseDir: path.join(targetHome, "runtime", "localmodels", "models"),
         signal: options.signal,
         ...(options.env ? { env: options.env } : {}),
-        timeoutMs: 120000,
-        bundledPi: null,
+        ...(options.daemonExecutable
+          ? { daemonExecutable: options.daemonExecutable }
+          : {}),
+        ...(options.platform ? { platform: options.platform } : {}),
+        shareGpu: options.shareGpu ?? DEFAULT_GPU_SHARING,
+        ...(options.runDaemon ? { run: options.runDaemon } : {}),
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
+        ...(options.daemonStateDirectory
+          ? { daemonStateDirectory: options.daemonStateDirectory }
+          : {}),
+        timeoutMs: 120000,
       }),
       // Omit includeBundled during setup inspection so non-local machines
       // without Claude or Codex do not recommend bundled Pi.
@@ -319,32 +392,22 @@ export async function inspectSetup(
       }),
     ]);
     options.signal?.throwIfAborted();
-    if (result.code !== 0) {
-      const { cause, log } = localmodelsFailure(args, result);
-      // The cause goes first: the desktop logs only the first stderr lines,
-      // and the full output after it can be a long traceback.
+    if (!inspected) {
+      return setupReportWithoutDaemon(daemonObservations, host);
+    }
+    const payload = parseSetupInspect(inspected.stdout ?? "");
+    if (inspected.code !== 0 || !payload?.ok || !payload.report) {
+      const cause = payload?.error?.message;
       if (cause)
         options.onEvent?.({
           kind: "log",
           message: `localmodels setup inspect failed: ${cause}`,
         });
-      for (const message of log) options.onEvent?.({ kind: "log", message });
       failure = cause;
       throw new Error("Upstream setup failed");
     }
-    // The picker's list: every catalog model with the kit's estimates for
-    // this computer. Read after the report, once the tool is in place (the
-    // first check downloads it); a failure only leaves the list out.
-    const choices = await listSetupModels(home, {
-      baseDir: localmodelsBaseDirectory(targetHome),
-      signal: options.signal,
-      ...(options.env ? { env: options.env } : {}),
-      localmodels: tool,
-    }).catch((): SetupModels => {
-      options.signal?.throwIfAborted();
-      return { models: [] };
-    });
-    const value = JSON.parse(result.stdout) as UpstreamReport;
+    const choices = modelsFromInspectPayload(payload);
+    const value = payload.report as unknown as UpstreamReport;
     if (
       value.schema !== "localmodels.setup-report/v1" ||
       typeof value.stack?.available !== "boolean"
@@ -353,15 +416,7 @@ export async function inspectSetup(
     const plan = value.stack.plan;
     if (value.stack.available && !plan)
       throw new Error("Missing upstream plan");
-    const estimate = (budget?: SetupEstimate): SetupEstimate => ({
-      downloadBytes: budget?.downloadBytes ?? null,
-      diskBytes: budget?.diskBytes ?? null,
-      memoryBytes: budget?.memoryBytes ?? null,
-      durationSeconds: budget?.durationSeconds ?? null,
-      assumption:
-        budget?.assumption ??
-        "Resource estimates are unavailable from localmodels.",
-    });
+    const estimate = defaultEstimate;
     // Either structured mark means the plan needs memory other programs
     // hold now, which the install-time plan refuses.
     const capacity =
@@ -514,30 +569,7 @@ export async function inspectSetup(
     // Single source of truth: local-daemon owns AI Runtime discovery, version
     // checks and authentication status; localmodels owns hardware and local
     // model eligibility.
-    const reportedRuntimes: SetupReport["runtimes"] = (
-      ["codex", "claude", "pi"] as const
-    ).map((choice) => {
-      const obs = daemonObservations?.find((item) => item.type === choice);
-      const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";
-      const installed = obs?.installed ?? false;
-      const auth =
-        status === "ready"
-          ? ("authenticated" as const)
-          : status === "error"
-            ? ("unknown" as const)
-            : ("unauthenticated" as const);
-      return {
-        choice,
-        installed,
-        auth,
-        status,
-        ...(obs?.version ? { version: obs.version } : {}),
-        ...(obs?.requiredVersion
-          ? { requiredVersion: obs.requiredVersion }
-          : {}),
-        estimate: estimate(),
-      };
-    });
+    const reportedRuntimes = buildReportedRuntimes(daemonObservations);
     const recommendation: SetupChoice =
       state === "ready" && value.stack.available
         ? "local-models"

@@ -43,6 +43,15 @@
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
+  - Stateless `linger-computer-daemon localmodels setup-inspect`,
+    `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
+    prefers one `setup inspect --include-models` fork and falls back to
+    `setup inspect` plus `library status` plus `stack hardware` on older kits.
+    `prepare` downloads and loads under the offline lifecycle lock, waits
+    read-only on a pre-existing `operation.sqlite`, never creates that file,
+    and refuses with `DAEMON_OWNS_STATE` when `GET /localmodels/owner` reports
+    that a live Daemon owns the same state directory. Model-source writes stay
+    on `model-source apply`.
   - Otherwise it never chooses a model on its own: it loads only the downloaded
     model a Run names, never downloads a model, and never unloads another one to
     make room. Fit, placement and recommendation come from `localmodels`.

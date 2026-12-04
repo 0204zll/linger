@@ -59,18 +59,19 @@ it("parses the setup commands without a source checkout and refuses bad values",
 
 it("prices a picked local model with an offline plan in the install home", async () => {
   const home = path.resolve("/owned");
-  const localmodels = vi.fn(async () => ({
-    code: 2,
+  const runDaemon = vi.fn(async () => ({
+    code: 0,
     stdout: JSON.stringify({
-      schema: "localmodels.stack-plan-error/v1",
-      event: "error",
+      schema: "linger.localmodels-setup-check/v1",
+      library: "qwen3.6-35b-a3b:UD-Q4_K_M",
+      fits: false,
       code: "MEMORY_INSUFFICIENT",
     }),
     stderr: "",
   }));
   const check = await checkLocalModel(home, "qwen3.6-35b-a3b:UD-Q4_K_M", {
     signal: new AbortController().signal,
-    localmodels,
+    runDaemon,
   });
   expect(check).toEqual({
     library: "qwen3.6-35b-a3b:UD-Q4_K_M",
@@ -78,30 +79,20 @@ it("prices a picked local model with an offline plan in the install home", async
     code: "MEMORY_INSUFFICIENT",
   });
   const firstArgs = (
-    localmodels.mock.calls[0] as unknown as [string, string[]]
+    runDaemon.mock.calls[0] as unknown as [string, string[]]
   )[1];
-  expect(firstArgs.slice(0, 4)).toEqual([
-    "stack",
-    "plan",
-    "--llm",
-    "qwen3.6-35b-a3b",
+  expect(firstArgs.slice(0, 3)).toEqual([
+    "localmodels",
+    "setup-check",
+    "--json",
   ]);
-  expect(firstArgs).not.toContain("--quant");
-  expect(firstArgs).toContain("--offline");
+  expect(firstArgs.at(-1)).toBe("qwen3.6-35b-a3b:UD-Q4_K_M");
+  expect(firstArgs.indexOf("--state-dir")).toBeLessThan(
+    firstArgs.indexOf("qwen3.6-35b-a3b:UD-Q4_K_M"),
+  );
   expect(firstArgs[firstArgs.indexOf("--base-dir") + 1]).toBe(
     path.join(home, "runtime", "localmodels", "models"),
   );
-  const pinnedArgs = (
-    localmodels.mock.calls[1] as unknown as [string, string[]]
-  )[1];
-  expect(pinnedArgs.slice(0, 6)).toEqual([
-    "stack",
-    "plan",
-    "--llm",
-    "qwen3.6-35b-a3b",
-    "--quant",
-    "UD-Q4_K_M",
-  ]);
 });
 
 it("accepts a picked local model only with the local-models choice", () => {
@@ -432,17 +423,20 @@ it("downloads the planned model into the library with throttled progress", async
     await downloadLocalModel(home, "qwen3-8b:Q4_K_M", {
       signal: new AbortController().signal,
       write: (line) => lines.push(line),
-      localmodels: localmodels as never,
+      runDaemon: localmodels as never,
     }),
   ).toEqual({ state: "done" });
-  expect(localmodels.mock.calls[0]![1]).toEqual([
-    "library",
-    "download",
-    "qwen3-8b:Q4_K_M",
-    "--base-dir",
-    path.join(home, "runtime", "localmodels", "models"),
-    "--jsonl",
-  ]);
+  expect(localmodels.mock.calls[0]![1]).toEqual(
+    expect.arrayContaining([
+      "localmodels",
+      "prepare",
+      "qwen3-8b:Q4_K_M",
+      "--jsonl",
+      "--download-only",
+      "--base-dir",
+      path.join(home, "runtime", "localmodels", "models"),
+    ]),
+  );
   expect(lines).toEqual([
     {
       event: "progress",
@@ -464,10 +458,20 @@ it("retries a busy model library and reports a failed download", async () => {
       options: { onOutput?: (chunk: string) => void },
     ) => {
       calls++;
-      if (calls === 1) return { code: 2, stdout: "", stderr: "" };
+      if (calls === 1) {
+        options.onOutput?.(
+          `${JSON.stringify({
+            schema: "linger.localmodels-prepare/v1",
+            event: "error",
+            code: "JOB_RUNNING",
+            detail: "The library is busy.",
+          })}\n`,
+        );
+        return { code: 1, stdout: "", stderr: "" };
+      }
       options.onOutput?.(
         `${JSON.stringify({
-          schema: "localmodels.library-event/v1",
+          schema: "linger.localmodels-prepare/v1",
           event: "error",
           code: "disk_full",
           detail: "Not enough disk space",
@@ -480,7 +484,7 @@ it("retries a busy model library and reports a failed download", async () => {
     await downloadLocalModel("/home", "qwen3-8b:Q4_K_M", {
       signal: new AbortController().signal,
       write: () => undefined,
-      localmodels: busyThenFail as never,
+      runDaemon: busyThenFail as never,
       retryMs: 1,
     }),
   ).toEqual({

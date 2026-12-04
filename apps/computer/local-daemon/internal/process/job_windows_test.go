@@ -39,6 +39,45 @@ func TestHiddenConsoleAndJobAreEstablishedBeforeExecution(t *testing.T) {
 	}
 }
 
+func TestDirectChildBreakawaySurvivesJobRelease(t *testing.T) {
+	cmd := fixture(t, "orphan")
+	marker := filepath.Join(t.TempDir(), "ready")
+	cmd.Env = append(cmd.Env, "LINGER_OWNERSHIP_READY="+marker)
+	if err := StartDirectChild(cmd); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if data, err := os.ReadFile(marker); err == nil && len(data) > 0 {
+			pid, err = strconv.Atoi(string(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture failed to signal readiness")
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	Release(cmd)
+	grandchild, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(grandchild)
+	defer func() { _ = windows.TerminateProcess(grandchild, 1) }()
+	event, err := windows.WaitForSingleObject(grandchild, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event == windows.WAIT_OBJECT_0 {
+		t.Fatalf("grandchild %d died when the direct-child job closed", pid)
+	}
+}
+
 func TestUnstartedWindowsCommandIsNotOwned(t *testing.T) {
 	cmd := exec.Command("not-started")
 	if WaitEmpty(cmd, 0) {

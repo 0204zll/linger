@@ -78,7 +78,10 @@ func main() {
 	}
 	// Stateless localmodels lifecycle CLI used by Desktop quit and installer --stop.
 	if len(os.Args) >= 2 && os.Args[1] == "localmodels" {
-		os.Exit(runLocalModelsCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdout))
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := runLocalModelsCLI(ctx, os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdout)
+		stop()
+		os.Exit(code)
 	}
 	if handoff := recoverPendingUpgrade(os.Args[1:]); handoff != nil {
 		if execErr := handoff.Exec(); execErr != nil {
@@ -841,6 +844,12 @@ func (c *controlController) ShutdownWithOptions(opts lingercontrol.ShutdownOptio
 
 func (c *controlController) ShutdownIfIdle() int {
 	return c.daemon.DrainIfIdle()
+}
+
+// LocalModelsStateDirectory names the localmodels state directory this
+// Daemon owns, for the stateless setup CLI ownership fence.
+func (c *controlController) LocalModelsStateDirectory() string {
+	return c.localModelsStateDir
 }
 
 func (c *controlController) StopLocalModels(ctx context.Context, opts lingercontrol.LocalModelsStopOptions) (any, error) {

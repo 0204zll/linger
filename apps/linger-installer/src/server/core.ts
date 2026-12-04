@@ -44,6 +44,7 @@ export function coreAdapter(
   sourceRepo: string,
   externalComputer = false,
   launchVoiceToolsBackground?: SourceInstallOptions["launchVoiceToolsBackground"],
+  daemonStateDirectory?: string,
 ) {
   const instance = (name: string) => loadInstance({ name, home });
   const nativeLogin = new RuntimeLoginManager();
@@ -97,8 +98,12 @@ export function coreAdapter(
         : nativeLogin.status(input);
     },
     setup: () =>
-      inspectSetup({ home, signal: AbortSignal.timeout(10 * 60_000) }),
-    run: (async (input, signal, onEvent, publishRuntime) => {
+      inspectSetup({
+        home,
+        signal: AbortSignal.timeout(10 * 60_000),
+        ...(daemonStateDirectory ? { daemonStateDirectory } : {}),
+      }),
+    run: (async (input, signal, onEvent, publishRuntime, runtimeSignal) => {
       runtimes.invalidate(input.instance);
       let descriptors: RuntimeDescriptor[] | undefined;
       let outcome: unknown;
@@ -121,7 +126,9 @@ export function coreAdapter(
           ...(launchVoiceToolsBackground !== undefined
             ? { launchVoiceToolsBackground }
             : {}),
+          ...(daemonStateDirectory ? { daemonStateDirectory } : {}),
           signal,
+          ...(runtimeSignal ? { runtimeSignal } : {}),
           onEvent,
           onRuntimeDescriptors: (value) => {
             descriptors = value;

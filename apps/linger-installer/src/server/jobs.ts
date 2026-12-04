@@ -16,6 +16,7 @@ export type RunInstallation = (
   signal: AbortSignal,
   emit: (event: CoreEvent) => void,
   publishRuntime?: (runtime: NonNullable<Job["runtime"]>) => void,
+  runtimeSignal?: AbortSignal,
 ) => Promise<unknown>;
 const PROGRESS_PERSIST_MS = 1_000;
 // Two events of the same step and message, differing only in progress.
@@ -113,6 +114,7 @@ export class JobManager {
       events: Event[];
       input: Input;
       controller: AbortController;
+      runtimeController: AbortController;
       starting?: Promise<void>;
       task?: Promise<void>;
       cancelRequested?: boolean;
@@ -156,6 +158,7 @@ export class JobManager {
         ...saved,
         input,
         controller: new AbortController(),
+        runtimeController: new AbortController(),
       });
       await this.persist(saved.job.id);
     }
@@ -374,6 +377,7 @@ export class JobManager {
       input: structuredClone(input),
       events: [] as Event[],
       controller: new AbortController(),
+      runtimeController: new AbortController(),
       starting: undefined as Promise<void> | undefined,
       task: undefined as Promise<void> | undefined,
       cancelRequested: false,
@@ -442,6 +446,7 @@ export class JobManager {
         (runtime) => {
           record.runtime = runtime;
         },
+        record.runtimeController.signal,
       );
       const outcome = validOutcome(result) ? result : undefined;
       const state = outcome?.state;
@@ -580,7 +585,7 @@ export class JobManager {
     record.executing = false;
     await this.writes;
   }
-  async cancel(id: string) {
+  async cancel(id: string, options?: { immediate?: boolean }) {
     const record = this.records.get(id);
     if (!record) return undefined;
     if (active(record.job)) {
@@ -598,7 +603,12 @@ export class JobManager {
         await this.persist(id);
         return this.get(id);
       }
+      // Always abort parallel runtime work (such as `localmodels prepare`
+      // holding `daemon-localmodels.lock`) immediately even while `services`
+      // or `account` finishes cleanly.
+      record.runtimeController.abort();
       if (
+        !options?.immediate &&
         ["services", "account", "computer"].includes(record.job.stage ?? "")
       ) {
         record.job.state = "waiting_user";
@@ -608,6 +618,9 @@ export class JobManager {
           message: "Stopping after the current step.",
         });
       } else record.controller.abort();
+    } else if (options?.immediate && record.executing) {
+      record.runtimeController.abort();
+      record.controller.abort();
     }
     return this.get(id);
   }
@@ -629,7 +642,7 @@ export class JobManager {
       (record) => record.starting || record.waiting || record.executing,
     );
     const cancellations = await Promise.allSettled(
-      running.map((record) => this.cancel(record.job.id)),
+      running.map((record) => this.cancel(record.job.id, { immediate: true })),
     );
     await Promise.all(
       running.map(async (record) => {

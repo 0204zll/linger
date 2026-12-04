@@ -18,7 +18,6 @@ import { writeSetupChoice } from "./setup-selection.js";
 import {
   localmodelsStateDirectory,
   readResumeLocalModels,
-  type runLocalmodels,
 } from "./localmodels-tool.js";
 import { expectPrivate } from "./test-support/private.js";
 import {
@@ -108,57 +107,55 @@ async function fixture(
   const setModels = (next: FakeModelRow[]) => {
     models = next;
   };
-  const call = vi.fn<typeof runLocalmodels>(async (_home, args, options) => {
-    if (args[0] === "library" && args[1] === "status") {
-      return { code: 0, stdout: libraryStatusOutput(models), stderr: "" };
-    }
-    if (args[0] === "library" && args[1] === "download") {
-      options?.onOutput?.(
-        `${JSON.stringify({
-          schema: "localmodels.library-event/v1",
-          event: "progress",
-          model: args[2],
-          phase: "download",
-          done: 500,
-          total: 1000,
-          bytes_per_second: 250,
-        })}\n`,
-      );
-      const resultLine = JSON.stringify({
-        schema: "localmodels.library-event/v1",
-        event: "result",
-        ok: true,
-        model: { id: args[2], state: "loaded", pi_model: PI_MODEL },
-      });
-      options?.onOutput?.(`${resultLine}\n`);
-      models = models.map((m) =>
-        m.id === args[2] ? { ...m, state: "loaded" } : m,
-      );
-      return { code: 0, stdout: `${resultLine}\n`, stderr: "" };
-    }
-    if (args[0] === "library" && args[1] === "load") {
-      models = models.map((m) =>
-        m.id === args[2] ? { ...m, state: "loaded" } : m,
-      );
-      return {
-        code: 0,
-        stdout: `${JSON.stringify({
-          schema: "localmodels.library-event/v1",
+  const call = vi.fn(
+    async (
+      _executable: string,
+      args: string[],
+      options?: { onOutput?: (chunk: string) => void },
+    ) => {
+      if (args[1] === "setup-inspect") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            schema: "linger.localmodels-setup-inspect/v1",
+            ok: true,
+            library: JSON.parse(libraryStatusOutput(models)),
+          }),
+          stderr: "",
+        };
+      }
+      if (args[1] === "prepare") {
+        const modelId = args.find(
+          (arg, index) =>
+            index > 1 && !arg.startsWith("-") && arg.includes(":"),
+        );
+        options?.onOutput?.(
+          `${JSON.stringify({
+            schema: "linger.localmodels-prepare/v1",
+            event: "progress",
+            phase: "download",
+            done: 500,
+            total: 1000,
+            bytes_per_second: 250,
+          })}\n`,
+        );
+        models = models.map((m) =>
+          m.id === modelId ? { ...m, state: "loaded", pi_model: PI_MODEL } : m,
+        );
+        const resultLine = JSON.stringify({
+          schema: "linger.localmodels-prepare/v1",
           event: "result",
           ok: true,
-          model: { id: args[2], state: "loaded", pi_model: PI_MODEL },
-        })}\n`,
-        stderr: "",
-      };
-    }
-    if (args[0] === "library" && args[1] === "unload") {
-      models = models.map((m) =>
-        m.id === args[2] ? { ...m, state: "idle", error: undefined } : m,
-      );
-      return { code: 0, stdout: "{}", stderr: "" };
-    }
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
+          model: modelId,
+          state: "loaded",
+          pi_model: PI_MODEL,
+        });
+        options?.onOutput?.(`${resultLine}\n`);
+        return { code: 0, stdout: `${resultLine}\n`, stderr: "" };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected daemon command" };
+    },
+  );
   return {
     home,
     instance: { root } as Instance,
@@ -171,7 +168,7 @@ async function fixture(
 test("plans directly via library status without --direct or stack commands and requires approval", async () => {
   const f = await fixture();
   const result = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   expect(result).toMatchObject({
     code: 4,
@@ -195,11 +192,9 @@ test("plans directly via library status without --direct or stack commands and r
     .localModelsPlan;
   expect(plan.planId).toMatch(/^[a-f0-9]{64}$/);
   expect(f.call).toHaveBeenCalledTimes(1);
-  expect(f.call.mock.calls[0]?.[1]).toEqual([
-    "library",
-    "status",
-    "--base-dir",
-    path.join(f.home, "runtime", "localmodels", "models"),
+  expect(f.call.mock.calls[0]?.[1].slice(0, 3)).toEqual([
+    "localmodels",
+    "setup-inspect",
     "--json",
   ]);
   expect(await hasSavedLocalModelsPlan(f.home)).toBe(true);
@@ -219,7 +214,7 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   ]);
   const picked = { ...f.options, localModel: "inkling-2-mini:UD-Q4_K_M" };
   const first = await prepareLocalModels(f.instance, picked, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   const plan = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
     .localModelsPlan;
@@ -228,20 +223,20 @@ test("plans exactly the model picked in setup and keeps it through approval", as
     await prepareLocalModels(
       f.instance,
       { ...picked, localModelsApproval: plan.planId },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     ),
   ).toBeUndefined();
   expect(
     f.call.mock.calls.some(
       ([, args]) =>
-        args[1] === "download" && args[2] === "inkling-2-mini:UD-Q4_K_M",
+        args[1] === "prepare" && args.includes("inkling-2-mini:UD-Q4_K_M"),
     ),
   ).toBe(true);
   // Picking another model replans for it; an unknown model returns unavailable.
   const replanned = await prepareLocalModels(
     f.instance,
     { ...f.options, localModel: MODEL_ID },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   expect(
     (replanned?.details as { localModelsPlan: LocalModelsPlanSummary })
@@ -250,7 +245,7 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   const missing = await prepareLocalModels(
     f.instance,
     { ...f.options, localModel: "unknown-model:Q4_K_M" },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   expect(missing).toMatchObject({
     code: 4,
@@ -258,10 +253,38 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   });
 });
 
+test("an older daemon is DAEMON_UNAVAILABLE and a thrown inspect is not", async () => {
+  const f = await fixture();
+  const older = await prepareLocalModels(f.instance, f.options, {
+    runLocalModelsDaemon: async () => ({
+      code: 2,
+      stdout: 'Unsupported localmodels subcommand "setup-inspect".\n',
+      stderr: "",
+    }),
+  });
+  expect(older).toMatchObject({
+    details: {
+      code: "LOCAL_MODELS_UNAVAILABLE",
+      causeCode: "DAEMON_UNAVAILABLE",
+    },
+  });
+  const thrown = await prepareLocalModels(f.instance, f.options, {
+    runLocalModelsDaemon: async () => {
+      throw new Error("kit checksum mismatch");
+    },
+  });
+  expect(thrown).toMatchObject({
+    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+  expect(
+    (thrown?.details as { causeCode?: string } | undefined)?.causeCode,
+  ).toBeUndefined();
+});
+
 test("wrong approval never downloads and returns the saved plan summary", async () => {
   const f = await fixture();
   const first = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   const savedPlan = (
     first?.details as { localModelsPlan: LocalModelsPlanSummary }
@@ -271,7 +294,7 @@ test("wrong approval never downloads and returns the saved plan summary", async 
   const second = await prepareLocalModels(
     f.instance,
     { ...f.options, localModelsApproval: "c".repeat(64) },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   expect(second).toMatchObject({
     code: 4,
@@ -280,7 +303,7 @@ test("wrong approval never downloads and returns the saved plan summary", async 
       localModelsPlan: savedPlan,
     },
   });
-  expect(f.call.mock.calls.some(([, args]) => args[1] === "download")).toBe(
+  expect(f.call.mock.calls.some(([, args]) => args[1] === "prepare")).toBe(
     false,
   );
 });
@@ -291,7 +314,7 @@ test("downloads and loads the approved model with streaming byte progress, then 
   const first = await prepareLocalModels(
     f.instance,
     { ...f.options, onEvent: (e) => events.push(e) },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
     .localModelsPlan.planId;
@@ -305,26 +328,13 @@ test("downloads and loads the approved model with streaming byte progress, then 
         localModelsApproval: planId,
         onEvent: (e) => events.push(e),
       },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     ),
   ).toBeUndefined();
 
-  expect(f.call.mock.calls.map(([, args]) => args)).toEqual([
-    [
-      "library",
-      "status",
-      "--base-dir",
-      path.join(f.home, "runtime", "localmodels", "models"),
-      "--json",
-    ],
-    [
-      "library",
-      "download",
-      MODEL_ID,
-      "--base-dir",
-      path.join(f.home, "runtime", "localmodels", "models"),
-      "--jsonl",
-    ],
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
+    ["localmodels", "setup-inspect", "--json"],
+    ["localmodels", "prepare", "--jsonl"],
   ]);
   expect(events).toContainEqual({
     kind: "stage",
@@ -348,9 +358,13 @@ test("downloads and loads the approved model with streaming byte progress, then 
   // Subsequent run sees the approved plan's model already loaded and returns immediately.
   f.call.mockClear();
   expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+    await prepareLocalModels(f.instance, f.options, {
+      runLocalModelsDaemon: f.call,
+    }),
   ).toBeUndefined();
-  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual(["status"]);
+  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual([
+    "setup-inspect",
+  ]);
 });
 
 test("reloads an idle approved model instead of re-downloading", async () => {
@@ -358,7 +372,7 @@ test("reloads an idle approved model instead of re-downloading", async () => {
     { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
   ]);
   const first = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
     .localModelsPlan.planId;
@@ -368,12 +382,12 @@ test("reloads an idle approved model instead of re-downloading", async () => {
     await prepareLocalModels(
       f.instance,
       { ...f.options, localModelsApproval: planId },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     ),
   ).toBeUndefined();
   expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual([
-    "status",
-    "load",
+    "setup-inspect",
+    "prepare",
   ]);
 });
 
@@ -389,34 +403,33 @@ test("carries the free and needed GPU memory when a library load has no room on 
       { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
     ]);
     const first = await prepareLocalModels(f.instance, f.options, {
-      localmodels: f.call,
+      runLocalModelsDaemon: f.call,
     });
     const planId = (
       first?.details as { localModelsPlan: LocalModelsPlanSummary }
     ).localModelsPlan.planId;
     const original = f.call.getMockImplementation()!;
     f.call.mockImplementation(async (...a) => {
-      if (a[1][1] !== "load") return original(...a);
+      if (a[1][1] !== "prepare") return original(...a);
+      const gpu =
+        pool === "gpu:0" ? { freeBytes, requiredBytes: needBytes } : undefined;
       const line = JSON.stringify({
-        schema: "localmodels.library-event/v1",
+        schema: "linger.localmodels-prepare/v1",
         event: "error",
         code: "LOAD_NO_ROOM",
         detail: "not enough free memory to load the model",
-        model: MODEL_ID,
         pool,
         need_bytes: needBytes,
         free_bytes: freeBytes,
-        min_need_bytes: needBytes,
-        shortfall_bytes: 0,
-        can_force: false,
+        ...(gpu ? { gpuMemory: gpu } : {}),
       });
       a[2]?.onOutput?.(`${line}\n`);
-      return { code: 2, stdout: `${line}\n`, stderr: "" };
+      return { code: 1, stdout: `${line}\n`, stderr: "" };
     });
     const outcome = await prepareLocalModels(
       f.instance,
       { ...f.options, localModelsApproval: planId },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     );
     expect(outcome).toMatchObject({
       code: 4,
@@ -457,49 +470,76 @@ test("loads once more after a download stays idle for room, keeping a GPU refusa
   ] as const) {
     const f = await fixture();
     const first = await prepareLocalModels(f.instance, f.options, {
-      localmodels: f.call,
+      runLocalModelsDaemon: f.call,
     });
     const planId = (
       first?.details as { localModelsPlan: LocalModelsPlanSummary }
     ).localModelsPlan.planId;
-    f.call.mockImplementation(async (_home, args, options) => {
-      if (args[1] === "status") {
+    f.call.mockImplementation(async (_executable, args, options) => {
+      if (args[1] === "setup-inspect") {
         return {
           code: 0,
-          stdout: libraryStatusOutput([
-            {
-              id: MODEL_ID,
-              state: "absent",
-              recommended: true,
-              fits_now: true,
-            },
-          ]),
+          stdout: JSON.stringify({
+            schema: "linger.localmodels-setup-inspect/v1",
+            ok: true,
+            library: JSON.parse(
+              libraryStatusOutput([
+                {
+                  id: MODEL_ID,
+                  state: "absent",
+                  recommended: true,
+                  fits_now: true,
+                },
+              ]),
+            ),
+          }),
           stderr: "",
         };
       }
-      if (args[1] === "load") {
-        if (load !== "loaded") return load;
-        return { code: 0, stdout: "", stderr: "" };
+      if (load === "loaded") {
+        const line = JSON.stringify({
+          schema: "linger.localmodels-prepare/v1",
+          event: "result",
+          ok: true,
+          state: "loaded",
+          pi_model: PI_MODEL,
+        });
+        options?.onOutput?.(`${line}\n`);
+        return { code: 0, stdout: `${line}\n`, stderr: "" };
       }
+      const refused = load as { stdout: string };
+      const parsed = JSON.parse(refused.stdout) as {
+        pool?: string;
+        free_bytes?: number;
+        need_bytes?: number;
+      };
       const line = JSON.stringify({
-        schema: "localmodels.library-event/v1",
-        event: "result",
-        ok: true,
-        model: {
-          id: MODEL_ID,
-          state: "idle",
-          note: { code: "NO_ROOM_TO_LOAD" },
-        },
+        schema: "linger.localmodels-prepare/v1",
+        event: "error",
+        code: "NO_ROOM_TO_LOAD",
+        detail: "not enough free memory to load the model",
+        downloaded: true,
+        pool: parsed.pool,
+        free_bytes: parsed.free_bytes,
+        need_bytes: parsed.need_bytes,
+        ...(parsed.pool === "gpu:0"
+          ? {
+              gpuMemory: {
+                freeBytes: parsed.free_bytes,
+                requiredBytes: parsed.need_bytes,
+              },
+            }
+          : {}),
       });
       options?.onOutput?.(`${line}\n`);
-      return { code: 0, stdout: `${line}\n`, stderr: "" };
+      return { code: 1, stdout: `${line}\n`, stderr: "" };
     });
     const outcome = await prepareLocalModels(
       f.instance,
       { ...f.options, localModelsApproval: planId },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     );
-    expect(f.call.mock.calls.map(([, args]) => args[1])).toContain("load");
+    expect(f.call.mock.calls.map(([, args]) => args[1])).toContain("prepare");
     if (load === "loaded") {
       expect(outcome).toBeUndefined();
       continue;
@@ -522,39 +562,51 @@ test("keeps the GPU counts of a joined load that fails for room", async () => {
     { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
   ]);
   const first = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
     .localModelsPlan.planId;
-  let checks = 0;
-  f.call.mockImplementation(async (_home, args) => {
-    if (args[1] !== "status") return { code: 0, stdout: "{}", stderr: "" };
-    checks += 1;
-    return {
-      code: 0,
-      stdout: libraryStatusOutput([
-        checks === 1
-          ? { id: MODEL_ID, state: "loading", recommended: true }
-          : {
-              id: MODEL_ID,
-              state: "failed",
-              recommended: true,
-              error: {
-                code: "LOAD_NO_ROOM",
-                detail: "not enough free memory to load the model",
-                pool: "gpu:0",
-                need_bytes: 6 * 1024 ** 3,
-                free_bytes: 7 * 1024 ** 3,
+  f.call.mockImplementation(async (_executable, args, options) => {
+    if (args[1] === "setup-inspect") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          library: JSON.parse(
+            libraryStatusOutput([
+              {
+                id: MODEL_ID,
+                state: "idle",
+                recommended: true,
+                fits_now: true,
               },
-            },
-      ]),
-      stderr: "",
-    };
+            ]),
+          ),
+        }),
+        stderr: "",
+      };
+    }
+    const line = JSON.stringify({
+      schema: "linger.localmodels-prepare/v1",
+      event: "error",
+      code: "LOAD_NO_ROOM",
+      detail: "not enough free memory to load the model",
+      pool: "gpu:0",
+      free_bytes: 7 * 1024 ** 3,
+      need_bytes: 6 * 1024 ** 3,
+      gpuMemory: {
+        freeBytes: 7 * 1024 ** 3,
+        requiredBytes: 6 * 1024 ** 3,
+      },
+    });
+    options?.onOutput?.(`${line}\n`);
+    return { code: 1, stdout: `${line}\n`, stderr: "" };
   });
   const outcome = await prepareLocalModels(
     f.instance,
     { ...f.options, localModelsApproval: planId },
-    { localmodels: f.call, loadingPollMs: 1 },
+    { runLocalModelsDaemon: f.call },
   );
   expect(outcome).toMatchObject({
     details: {
@@ -568,35 +620,47 @@ test("keeps the GPU counts of a joined load that fails for room", async () => {
 test("reports recovery required when download finishes idle with NO_ROOM_TO_LOAD", async () => {
   const f = await fixture();
   const first = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
     .localModelsPlan.planId;
-  f.call.mockImplementation(async (_home, args, options) => {
-    if (args[1] === "status") {
+  f.call.mockImplementation(async (_executable, args, options) => {
+    if (args[1] === "setup-inspect") {
       return {
         code: 0,
-        stdout: libraryStatusOutput([
-          { id: MODEL_ID, state: "absent", recommended: true, fits_now: true },
-        ]),
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          library: JSON.parse(
+            libraryStatusOutput([
+              {
+                id: MODEL_ID,
+                state: "absent",
+                recommended: true,
+                fits_now: true,
+              },
+            ]),
+          ),
+        }),
         stderr: "",
       };
     }
-    if (args[1] === "load") return noRoom("system");
     const line = JSON.stringify({
-      schema: "localmodels.library-event/v1",
-      event: "result",
-      ok: true,
-      model: { id: MODEL_ID, state: "idle", note: "NO_ROOM_TO_LOAD" },
+      schema: "linger.localmodels-prepare/v1",
+      event: "error",
+      code: "NO_ROOM_TO_LOAD",
+      detail:
+        "The local model finished downloading, but there was not enough free memory to load it right now.",
+      downloaded: true,
     });
     options?.onOutput?.(`${line}\n`);
-    return { code: 0, stdout: `${line}\n`, stderr: "" };
+    return { code: 1, stdout: `${line}\n`, stderr: "" };
   });
 
   const outcome = await prepareLocalModels(
     f.instance,
     { ...f.options, localModelsApproval: planId },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   expect(outcome).toMatchObject({
     code: 4,
@@ -617,7 +681,7 @@ test("refuses simultaneous replan and approval, and refuses approval without a s
         localModelsReplan: true,
         localModelsApproval: "a".repeat(64),
       },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     ),
   ).toMatchObject({
     code: 4,
@@ -627,7 +691,7 @@ test("refuses simultaneous replan and approval, and refuses approval without a s
     await prepareLocalModels(
       f.instance,
       { ...f.options, localModelsApproval: "a".repeat(64) },
-      { localmodels: f.call },
+      { runLocalModelsDaemon: f.call },
     ),
   ).toMatchObject({
     code: 4,
@@ -648,7 +712,9 @@ test("reports STACK_PLAN_INVALID on corrupt saved plan until replanned", async (
     }),
   );
   expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+    await prepareLocalModels(f.instance, f.options, {
+      runLocalModelsDaemon: f.call,
+    }),
   ).toMatchObject({
     code: 4,
     details: {
@@ -660,7 +726,7 @@ test("reports STACK_PLAN_INVALID on corrupt saved plan until replanned", async (
   const replanned = await prepareLocalModels(
     f.instance,
     { ...f.options, localModelsReplan: true },
-    { localmodels: f.call },
+    { runLocalModelsDaemon: f.call },
   );
   expect(replanned).toMatchObject({
     code: 4,
@@ -688,12 +754,12 @@ test("migrates legacy localmodels.stack-plan/v1 seamlessly during upgrade withou
   );
 
   const outcome = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
+    runLocalModelsDaemon: f.call,
   });
   expect(outcome).toBeUndefined();
   expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
-    ["library", "status", "--base-dir"],
-    ["library", "load", MODEL_ID],
+    ["localmodels", "setup-inspect", "--json"],
+    ["localmodels", "prepare", "--jsonl"],
   ]);
 
   const migrated = JSON.parse(
@@ -717,7 +783,9 @@ test("returns LOCAL_MODELS_UNAVAILABLE when no catalog model fits", async () => 
     },
   ]);
   expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+    await prepareLocalModels(f.instance, f.options, {
+      runLocalModelsDaemon: f.call,
+    }),
   ).toMatchObject({
     code: 4,
     details: { code: "LOCAL_MODELS_UNAVAILABLE" },
@@ -934,9 +1002,13 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
     instance,
     { signal: new AbortController().signal, onEvent: (e) => events.push(e) },
     {
-      localmodels: vi.fn(async () => ({
+      runLocalModelsDaemon: vi.fn(async () => ({
         code: 0,
-        stdout: JSON.stringify(baseStatus),
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          library: baseStatus,
+        }),
         stderr: "",
       })),
     },
@@ -954,25 +1026,27 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
       onEvent: (e) => events.push(e),
     },
     {
-      localmodels: vi.fn(async (_h, args, opts) => {
-        if (args[1] === "status") {
-          return { code: 0, stdout: JSON.stringify(baseStatus), stderr: "" };
+      runLocalModelsDaemon: vi.fn(async (_executable, args, opts) => {
+        if (args[1] === "setup-inspect") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              schema: "linger.localmodels-setup-inspect/v1",
+              ok: true,
+              library: baseStatus,
+            }),
+            stderr: "",
+          };
         }
-        if (args[1] === "load") return noRoom("system");
         const line = JSON.stringify({
-          event: "result",
-          model: {
-            id: "qwen3-4b:Q4_K_M",
-            state: "idle",
-            note: { code: "NO_ROOM_TO_LOAD", detail: "not enough free memory" },
-          },
+          schema: "linger.localmodels-prepare/v1",
+          event: "error",
+          code: "NO_ROOM_TO_LOAD",
+          detail: "not enough free memory",
+          downloaded: true,
         });
         opts?.onOutput?.(`${line}\n`);
-        return {
-          code: 0,
-          stdout: "",
-          stderr: "",
-        };
+        return { code: 1, stdout: `${line}\n`, stderr: "" };
       }),
     },
   );
@@ -999,7 +1073,6 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
     ...baseStatus,
     models: [{ ...baseStatus.models[0], state: "loaded" }],
   };
-  let statusChecks = 0;
   const loadingOutcome = await prepareLocalModels(
     instance,
     {
@@ -1008,21 +1081,33 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
       onEvent: (e) => events.push(e),
     },
     {
-      loadingPollMs: 5,
-      localmodels: vi.fn(async () => {
-        statusChecks += 1;
+      runLocalModelsDaemon: vi.fn(async (_executable, args) => {
+        if (args[1] === "setup-inspect") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              schema: "linger.localmodels-setup-inspect/v1",
+              ok: true,
+              library: loadingStatus,
+            }),
+            stderr: "",
+          };
+        }
         return {
           code: 0,
-          stdout: JSON.stringify(
-            statusChecks === 1 ? loadingStatus : loadedStatus,
-          ),
+          stdout: `${JSON.stringify({
+            schema: "linger.localmodels-prepare/v1",
+            event: "result",
+            ok: true,
+            state: "loaded",
+            pi_model: loadedStatus.models[0]?.pi_model,
+          })}\n`,
           stderr: "",
         };
       }),
     },
   );
   expect(loadingOutcome).toBeUndefined();
-  expect(statusChecks).toBe(2);
   const savedPlan = JSON.parse(
     await readFile(
       path.join(home, "runtime", "localmodels", "plan.json"),
@@ -1079,15 +1164,54 @@ test("prepareLocalModels legacy plan adoption matches legacy localmodels-library
 
   expect(
     await prepareLocalModels(f.instance, f.options, {
-      localmodels: f.call,
+      runLocalModelsDaemon: f.call,
     }),
   ).toBeUndefined();
   expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
-    ["library", "status", "--base-dir"],
-    ["library", "load", secondId],
+    ["localmodels", "setup-inspect", "--json"],
+    ["localmodels", "prepare", "--jsonl"],
   ]);
   const migrated = JSON.parse(
     await readFile(path.join(root, "plan.json"), "utf8"),
   ) as { model_id: string; approved: boolean };
   expect(migrated).toMatchObject({ model_id: secondId, approved: true });
+});
+
+test("prepareLocalModels emits a runtime stage running event before invoking localmodels prepare", async () => {
+  const f = await fixture([
+    { id: MODEL_ID, pi_model: PI_MODEL, state: "idle" },
+  ]);
+  const events: Array<{ kind: string; stage?: string; state?: string }> = [];
+  const options = {
+    ...f.options,
+    onEvent: (event: { kind: string; stage?: string; state?: string }) => {
+      events.push(event);
+    },
+  };
+  let sawRunningBeforePrepare = false;
+  const first = await prepareLocalModels(f.instance, options, {
+    runLocalModelsDaemon: f.call,
+  });
+  const planId = (first?.details as { localModelsPlan: { planId: string } })
+    .localModelsPlan.planId;
+
+  const outcome = await prepareLocalModels(
+    f.instance,
+    { ...options, localModelsApproval: planId },
+    {
+      runLocalModelsDaemon: async (executable, args, runOptions) => {
+        if (args[1] === "prepare") {
+          sawRunningBeforePrepare = events.some(
+            (event) =>
+              event.kind === "stage" &&
+              event.stage === "runtime" &&
+              event.state === "running",
+          );
+        }
+        return f.call(executable, args, runOptions);
+      },
+    },
+  );
+  expect(outcome).toBeUndefined();
+  expect(sawRunningBeforePrepare).toBe(true);
 });
