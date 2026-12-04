@@ -496,4 +496,15 @@ describe("Settings › Phones", () => {
     fireEvent.click(within(list).getByRole("button", { name: "Hide guide" }));
     expect(list).not.toHaveTextContent("Install Tailscale on this computer");
   });
+
+  it("hides the direct connection section when older TeamHub omits direct address fields", async () => {
+    renderPage(
+      () => [iphone],
+      () => officialNodes,
+    );
+    await screen.findByRole("list", { name: "Relay nodes" });
+    expect(
+      screen.queryByRole("list", { name: "Direct connection" }),
+    ).toBeNull();
+  });
 });

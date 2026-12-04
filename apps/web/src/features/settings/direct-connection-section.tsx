@@ -20,7 +20,13 @@ export function DirectConnectionSection() {
   const nodes = useQuery(relayNodesQueryOptions(client));
   const [guideOpen, setGuideOpen] = useState(false);
 
-  if (!nodes.data) return null;
+  if (
+    !nodes.data ||
+    (nodes.data.lan_addresses === undefined &&
+      nodes.data.tailscale_addresses === undefined)
+  ) {
+    return null;
+  }
 
   const lanAddresses = nodes.data.lan_addresses ?? [];
   const tailscaleAddresses = nodes.data.tailscale_addresses ?? [];
@@ -101,7 +107,6 @@ export function DirectConnectionSection() {
             {!tailscaleReady ? (
               <Button
                 aria-expanded={guideOpen}
-                data-voice-close={guideOpen ? "" : undefined}
                 onClick={() => setGuideOpen((open) => !open)}
                 size="compact"
                 tone="ghost"
