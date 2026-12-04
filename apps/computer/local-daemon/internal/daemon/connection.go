@@ -416,6 +416,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
 	d.modelGatewayUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelGatewayUnavailable))
+	d.byokAuthenticationFailed.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokAuthenticationFailed))
 	d.runtimeFailureDetail.Store(slices.Contains(command.ServiceFeatures, serviceFeatureRuntimeFailureDetail))
 	d.operationBackgroundWait.Store(slices.Contains(command.ServiceFeatures, serviceFeatureOperationBackgroundWait))
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
@@ -602,6 +603,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.sentDiagnosticsRevision = 0
 		d.modelInvokeOutcomes.Store(false)
 		d.modelGatewayUnavailable.Store(false)
+		d.byokAuthenticationFailed.Store(false)
 		d.runtimeFailureDetail.Store(false)
 		d.operationBackgroundWait.Store(false)
 		d.dynamicReasoningEfforts.Store(false)
@@ -734,8 +736,10 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 		return err
 	}
 	usageFeatures := d.usageProviderFeatures()
+	allowByokAuthFailed := d.byokAuthenticationFailed.Load()
 	for _, event := range events {
 		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
+		event = downgradeUnsupportedFailureCode(event, allowByokAuthFailed)
 		if err := stream.Send(ctx, event); err != nil {
 			return err
 		}
@@ -876,6 +880,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 		return connectionLockWait, 0
 	}
 	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
+	event = downgradeUnsupportedFailureCode(event, d.byokAuthenticationFailed.Load())
 	sendStartedAt := time.Now()
 	_ = d.operationStream.Send(ctx, event)
 	return connectionLockWait, time.Since(sendStartedAt)

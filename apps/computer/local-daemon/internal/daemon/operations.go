@@ -98,8 +98,12 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		terminalType = protocol.EventOperationCancelled
 	} else if result.Status != "completed" {
 		terminalType = protocol.EventOperationFailed
-		if d.onModelUnavailable != nil && spec.Model != "" && !result.ModelLoadFailed && provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics).Code == "model_unavailable" {
+		classified := provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics)
+		if d.onModelUnavailable != nil && spec.Model != "" && !result.ModelLoadFailed && classified.Code == "model_unavailable" {
 			d.onModelUnavailable(spec.Provider, spec.Model)
+		}
+		if classified.Code == "authentication_required" && d.isByokRun(spec) {
+			result.FailureCode = "byok_authentication_failed"
 		}
 	}
 	slog.Info("runner.operation.finished", "operation_id", command.OperationID, "kind", spec.OperationKind,
@@ -299,6 +303,44 @@ func operationIdentity(command protocol.Command) OperationIdentity {
 		}
 	}
 	return identity
+}
+
+// downgradeUnsupportedFailureCode rewrites newly added failure codes
+// ("byok_authentication_failed") to their backward-compatible fallback
+// ("authentication_required") on operation.failed events when delivering or
+// replaying to an Agent Service whose welcome omitted the matching feature flag.
+func downgradeUnsupportedFailureCode(event protocol.Event, allowByokAuthFailed bool) protocol.Event {
+	if allowByokAuthFailed || event.Type != protocol.EventOperationFailed || len(event.Payload) == 0 {
+		return event
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(event.Payload, &top) != nil {
+		return event
+	}
+	rawFailure, ok := top["failure"]
+	if !ok {
+		return event
+	}
+	var failure map[string]json.RawMessage
+	if json.Unmarshal(rawFailure, &failure) != nil {
+		return event
+	}
+	var code string
+	if json.Unmarshal(failure["code"], &code) != nil || code != "byok_authentication_failed" {
+		return event
+	}
+	failure["code"] = json.RawMessage(`"authentication_required"`)
+	encodedFailure, err := json.Marshal(failure)
+	if err != nil {
+		return event
+	}
+	top["failure"] = encodedFailure
+	encoded, err := json.Marshal(top)
+	if err != nil {
+		return event
+	}
+	event.Payload = encoded
+	return event
 }
 
 func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, includeDetail bool, features usageProviderFeatures) json.RawMessage {

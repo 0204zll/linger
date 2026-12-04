@@ -8,6 +8,7 @@ const messages: Record<RuntimeExecutionFailure["code"], Message<string>> = {
   session_not_found: m.failureSessionNotFound,
   protocol_incompatible: m.failureProtocolIncompatible,
   authentication_required: m.failureAuthenticationRequired,
+  byok_authentication_failed: m.failureByokAuthenticationFailed,
   network_error: m.failureNetworkError,
   rate_limited: m.failureRateLimited,
   model_unavailable: m.failureModelUnavailable,

@@ -36,6 +36,7 @@ func TestExecutionFailureClassificationUsesStructuredSignals(t *testing.T) {
 		{"empty", "failed", "", native.RuntimeFailureDiagnostics{}, "execution_failed"},
 		{"local model not loaded", "failed", "local_model_unavailable", native.RuntimeFailureDiagnostics{}, "local_model_unavailable"},
 		{"model gateway unavailable", "failed", "model_gateway_unavailable", native.RuntimeFailureDiagnostics{}, "model_gateway_unavailable"},
+		{"byok auth failed", "failed", "byok_authentication_failed", native.RuntimeFailureDiagnostics{}, "byok_authentication_failed"},
 		{"adapter code wins", "failed", "session_not_found", native.RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: status(401)}, "session_not_found"},
 		{"pi context too long with exit zero", "failed", "context_too_long", native.RuntimeFailureDiagnostics{Code: "contextWindowExceeded", ExitCode: status(0)}, "context_too_long"},
 		{"pi rate limited", "failed", "rate_limited", native.RuntimeFailureDiagnostics{ExitCode: status(0)}, "rate_limited"},

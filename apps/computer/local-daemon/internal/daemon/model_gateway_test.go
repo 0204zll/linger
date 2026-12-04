@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
@@ -44,7 +44,9 @@ func TestDaemonEnsuresTheModelGatewayBeforeARun(t *testing.T) {
 		{"gateway up", []string{serviceFeatureModelGatewayUnavailable}, false, nil, protocol.EventOperationCompleted, ""},
 		{"endpoint unreachable", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "BYOK_UNREACHABLE", Message: "Could not reach the endpoint."}, protocol.EventOperationFailed, "network_error"},
 		{"network unavailable", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "NETWORK_UNAVAILABLE", Message: "Network is unavailable."}, protocol.EventOperationFailed, "network_error"},
-		{"key rejected", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The endpoint rejected the key."}, protocol.EventOperationFailed, "authentication_required"},
+		{"key rejected without feature", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The endpoint rejected the key."}, protocol.EventOperationFailed, "authentication_required"},
+		{"key rejected with feature", []string{serviceFeatureModelGatewayUnavailable, serviceFeatureByokAuthenticationFailed}, false, &localmodels.ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The endpoint rejected the key."}, protocol.EventOperationFailed, "byok_authentication_failed"},
+		{"key rejected after stream close preserves canonical code on ledger replay", []string{serviceFeatureModelGatewayUnavailable, serviceFeatureByokAuthenticationFailed}, true, &localmodels.ModelSourceError{Code: "BYOK_AUTH_FAILED", Message: "The endpoint rejected the key."}, protocol.EventOperationFailed, "byok_authentication_failed"},
 		{"gateway failed with feature", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "BYOK_GATEWAY_FAILED", Message: "Bifrost did not start."}, protocol.EventOperationFailed, "model_gateway_unavailable"},
 		{"gateway failed after stream close keeps admitted feature", []string{serviceFeatureModelGatewayUnavailable}, true, &localmodels.ModelSourceError{Code: "BYOK_GATEWAY_FAILED", Message: "Bifrost did not start."}, protocol.EventOperationFailed, "model_gateway_unavailable"},
 		{"gateway timeout with feature", []string{serviceFeatureModelGatewayUnavailable}, false, &localmodels.ModelSourceError{Code: "MODEL_SOURCE_TIMEOUT", Message: "Timed out starting the BYOK gateway on this Computer."}, protocol.EventOperationFailed, "model_gateway_unavailable"},
@@ -85,6 +87,15 @@ func TestDaemonEnsuresTheModelGatewayBeforeARun(t *testing.T) {
 			var release chan struct{}
 			if tc.waitForDisconnect {
 				release = make(chan struct{})
+			} else {
+				stream.idle = func() bool {
+					for _, event := range stream.snapshotEvents() {
+						if event.Type == protocol.EventOperationCompleted || event.Type == protocol.EventOperationFailed {
+							return true
+						}
+					}
+					return false
+				}
 			}
 			source := &gatewayModelSource{err: tc.err, release: release}
 			started := false
@@ -106,21 +117,31 @@ func TestDaemonEnsuresTheModelGatewayBeforeARun(t *testing.T) {
 			if err := daemon.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
 				t.Fatalf("Run() error = %v, want EOF from fake stream", err)
 			}
+			var events []protocol.Event
 			if release != nil {
 				if daemon.modelGatewayUnavailable.Load() {
 					t.Fatal("modelGatewayUnavailable was not cleared after stream close")
 				}
+				if daemon.byokAuthenticationFailed.Load() {
+					t.Fatal("byokAuthenticationFailed was not cleared after stream close")
+				}
 				close(release)
+				daemon.operationWG.Wait()
+				replayStream := &fakeStream{}
+				daemon.byokAuthenticationFailed.Store(slices.Contains(tc.serviceFeatures, serviceFeatureByokAuthenticationFailed))
+				if err := daemon.replayRetainedEvents(context.Background(), replayStream, []string{"op-1"}); err != nil {
+					t.Fatalf("replayRetainedEvents() error = %v", err)
+				}
+				events = replayStream.snapshotEvents()
+			} else {
+				daemon.operationWG.Wait()
+				events = stream.snapshotEvents()
 			}
 			var terminal protocol.Event
-			deadline := time.Now().Add(5 * time.Second)
-			for terminal.Type == "" && time.Now().Before(deadline) {
-				for _, event := range stream.snapshotEvents() {
-					if event.Type == protocol.EventOperationCompleted || event.Type == protocol.EventOperationFailed {
-						terminal = event
-					}
+			for _, event := range events {
+				if event.Type == protocol.EventOperationCompleted || event.Type == protocol.EventOperationFailed {
+					terminal = event
 				}
-				time.Sleep(10 * time.Millisecond)
 			}
 			if terminal.Type != tc.terminal {
 				t.Fatalf("terminal = %s, want %s", terminal.Type, tc.terminal)

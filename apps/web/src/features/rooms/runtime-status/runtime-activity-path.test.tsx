@@ -113,6 +113,73 @@ describe("Runtime activity path", () => {
     );
     expect(container.querySelector("[data-runtime-failure-detail]")).toBeNull();
   });
+  it("renders BYOK API key guidance for byok_authentication_failed and preserves sign-in guidance for authentication_required", () => {
+    const byokDetail =
+      '401: {"type":"authentication_error","message":"missing or wrong API key"}';
+    const { container, rerender } = render(
+      <RuntimeActivityPath
+        records={[
+          record("1", {
+            type: "status.changed",
+            status: "stopped",
+            outcome: "failed",
+            failure: {
+              code: "byok_authentication_failed",
+              runtime_type: "pi",
+              runtime_version: "1.5.2",
+              detail: byokDetail,
+            },
+          }),
+        ]}
+        lifecycle="ended"
+        embedded
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Its BYOK API key was rejected. Check Settings › Models.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Its AI app needs you to sign in again."),
+    ).toBeNull();
+    expect(
+      container.querySelector("[data-runtime-failure-diagnostic]"),
+    ).toHaveTextContent("pi 1.5.2 · byok_authentication_failed");
+    expect(
+      container.querySelector("[data-runtime-failure-detail]"),
+    ).toHaveTextContent(byokDetail);
+
+    rerender(
+      <RuntimeActivityPath
+        records={[
+          record("2", {
+            type: "status.changed",
+            status: "stopped",
+            outcome: "failed",
+            failure: {
+              code: "authentication_required",
+              runtime_type: "codex",
+              runtime_version: "0.170.0",
+            },
+          }),
+        ]}
+        lifecycle="ended"
+        embedded
+      />,
+    );
+    expect(
+      screen.getByText("Its AI app needs you to sign in again."),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(
+        "Its BYOK API key was rejected. Check Settings › Models.",
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector("[data-runtime-failure-diagnostic]"),
+    ).toHaveTextContent("codex 0.170.0 · authentication_required");
+  });
   it("keeps each Task step its own item whatever kind the Computer gave it", () => {
     const input = (command: string) => [
       {

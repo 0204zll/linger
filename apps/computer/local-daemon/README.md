@@ -625,8 +625,13 @@ modifies `codex` or `claude` catalogs. Before a Pi Run or model call,
 `EnsureGateway` (`source_gateway.go`) verifies that any saved BYOK provider is
 materialized in Pi's unified profile (and ensures the in-process custom-path
 proxy is listening if that endpoint requires one), translating failures to
-`network_error`, `authentication_required`, or
-`model_gateway_unavailable` (`execution_failed` for older services).
+`network_error`, `byok_authentication_failed` (`authentication_required` for
+older services), or `model_gateway_unavailable` (`execution_failed` for older
+services). Pi Runs targeting a BYOK model (`localmodels-byok/*`, legacy
+`localmodels/localmodels-byok`, or default model while BYOK is active) likewise
+report upstream authentication failures (`authentication_required` / HTTP 401
+or 403) as `byok_authentication_failed` (downgraded on the wire to
+`authentication_required` for older Agent Services).
 
 ## Codex models cache
 

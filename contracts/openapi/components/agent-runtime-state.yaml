@@ -1201,6 +1201,9 @@ components:
         Public classified failure; contains no credentials, raw secrets, or task input.
         Each code is set where the failure is observed, from structured signals only.
         detail is an optional redacted, single-line diagnostic summary for Activity display.
+        byok_authentication_failed means a BYOK model endpoint rejected the Computer's
+        configured API key, so the person can check or update the API key in Settings > Models
+        rather than signing in to the AI app again.
         model_unavailable means the model service refused the selected model for the
         Runtime's account, so the Agent needs another model or another sign-in.
         model_not_offered means the Agent's Computer does not offer the selected model for
@@ -1249,6 +1252,7 @@ components:
               session_not_found,
               protocol_incompatible,
               authentication_required,
+              byok_authentication_failed,
               network_error,
               rate_limited,
               model_unavailable,

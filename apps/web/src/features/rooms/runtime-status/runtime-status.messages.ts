@@ -145,6 +145,8 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   failureProtocolIncompatible:
     "Its AI app version isn't supported. Update the app or Linger.",
   failureAuthenticationRequired: "Its AI app needs you to sign in again.",
+  failureByokAuthenticationFailed:
+    "Its BYOK API key was rejected. Check Settings › Models.",
   failureNetworkError: "Couldn't reach the model service.",
   failureRateLimited: "Hit the model's rate limit or quota.",
   failureModelUnavailable: "Its account can't use the selected model.",

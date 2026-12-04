@@ -70,6 +70,12 @@ const serviceFeatureLocalModelUnavailable = "local_model_unavailable"
 // execution_failed to it instead.
 const serviceFeatureModelGatewayUnavailable = "model_gateway_unavailable"
 
+// serviceFeatureByokAuthenticationFailed in runner.welcome's service_features
+// says the Agent Service accepts the byok_authentication_failed Run failure
+// code. An older service rejects the frame, so the Daemon downgrades it to
+// authentication_required on the wire.
+const serviceFeatureByokAuthenticationFailed = "byok_authentication_failed"
+
 // serviceFeatureRuntimeFailureDetail in runner.welcome's service_features says
 // the Agent Service accepts the optional detail property on
 // RuntimeExecutionFailure. Older services reject unknown properties on that
@@ -284,6 +290,25 @@ func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
 	}
 	if schemaProvider, ok := d.localModels.(localModelNativeSchemaProvider); ok {
 		return schemaProvider.SupportsNativeJSONSchema(normalized)
+	}
+	return false
+}
+
+// isByokRun reports whether a Run targets a Daemon-managed BYOK model, either
+// explicitly by model ID or implicitly through Pi's default model / active BYOK
+// model source when no explicit non-BYOK model was selected.
+func (d *Daemon) isByokRun(spec provider.OperationSpec) bool {
+	if spec.Provider != "pi" {
+		return false
+	}
+	if localmodels.IsByokRuntimeModel(spec.Model) {
+		return true
+	}
+	if spec.Model == "" || spec.Model == "default" || spec.Model == "pi-default" {
+		if localmodels.IsByokRuntimeModel(spec.DefaultModel) {
+			return true
+		}
+		return d.modelSource != nil && d.modelSource.GatewayMode(spec.Provider) == "byok"
 	}
 	return false
 }

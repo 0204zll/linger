@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { translate } from "@/i18n/language";
+import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
   runtimeFailureDiagnostic,
@@ -8,6 +9,10 @@ import {
   runtimeFailureMessage,
 } from "./runtime-failure-message";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
+
+afterEach(() => {
+  resetLanguageForTest();
+});
 
 describe("Runtime failure messages", () => {
   it.each(["claude", "codex"] as const)(
@@ -25,6 +30,7 @@ describe("Runtime failure messages", () => {
   );
 
   it.each([
+    ["byok_authentication_failed", m.failureByokAuthenticationFailed],
     ["model_unavailable", m.failureModelUnavailable],
     ["model_not_offered", m.failureModelNotOffered],
     ["local_model_unavailable", m.failureLocalModelUnavailable],
@@ -66,6 +72,7 @@ describe("Runtime failure messages", () => {
     const codes = [
       "protocol_incompatible",
       "authentication_required",
+      "byok_authentication_failed",
       "network_error",
       "rate_limited",
       "execution_failed",
@@ -74,6 +81,43 @@ describe("Runtime failure messages", () => {
       runtimeFailureMessage(translate, { code, runtime_type: "codex" }),
     );
     expect(new Set(texts).size).toBe(codes.length);
+  });
+
+  it("distinguishes BYOK API key rejection from interactive app sign-in expiration", async () => {
+    const byokFailure = {
+      code: "byok_authentication_failed" as const,
+      runtime_type: "pi" as const,
+      runtime_version: "1.5.2",
+      detail:
+        '401: {"type":"authentication_error","message":"missing or wrong API key"}',
+    };
+    const oauthFailure = {
+      code: "authentication_required" as const,
+      runtime_type: "codex" as const,
+      runtime_version: "0.170.0",
+    };
+
+    const byokMessage = runtimeFailureMessage(translate, byokFailure);
+    expect(byokMessage).toBe(translate(m.failureByokAuthenticationFailed));
+    expect(byokMessage).not.toBe(translate(m.failureAuthenticationRequired));
+    expect(runtimeFailureLineReason(translate, byokFailure)).toBe(byokMessage);
+    expect(runtimeFailureDiagnostic(byokFailure)).toBe(
+      "pi 1.5.2 \u00b7 byok_authentication_failed",
+    );
+
+    const oauthMessage = runtimeFailureMessage(translate, oauthFailure);
+    expect(oauthMessage).toBe(translate(m.failureAuthenticationRequired));
+    expect(runtimeFailureLineReason(translate, oauthFailure)).toBe(
+      oauthMessage,
+    );
+
+    await setLanguage("zh-CN");
+    expect(runtimeFailureMessage(translate, byokFailure)).toBe(
+      zhCN.runtimeStatus.failureByokAuthenticationFailed,
+    );
+    expect(runtimeFailureMessage(translate, oauthFailure)).toBe(
+      zhCN.runtimeStatus.failureAuthenticationRequired,
+    );
   });
 
   it("does not render raw version data and falls back for unknown causes", () => {

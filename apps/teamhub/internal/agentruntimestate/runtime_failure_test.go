@@ -20,6 +20,7 @@ func TestTerminalRuntimeFailure(t *testing.T) {
 		{"Computer does not offer the model", `{"type":"failed","error":"Local Computer model is unavailable","failure":{"code":"model_not_offered","runtime_type":"codex"}}`, true},
 		{"Computer could not load the local model", `{"type":"failed","failure":{"code":"local_model_unavailable","runtime_type":"pi"}}`, true},
 		{"Computer could not start the local model gateway", `{"type":"failed","failure":{"code":"model_gateway_unavailable","runtime_type":"codex"}}`, true},
+		{"BYOK endpoint rejected API key", `{"type":"failed","failure":{"code":"byok_authentication_failed","runtime_type":"pi","runtime_version":"1.5.2","detail":"401: {\"type\":\"authentication_error\",\"message\":\"missing or wrong API key\"}"}}`, true},
 		{"redacted diagnostic detail", `{"type":"failed","failure":{"code":"execution_failed","runtime_type":"antigravity","runtime_version":"1.5.16","detail":"FAILED_PRECONDITION (code 400): User location is not supported for the API use."}}`, true},
 		{"blank detail rejected", `{"type":"failed","failure":{"code":"execution_failed","runtime_type":"antigravity","detail":"   "}}`, false},
 		{"control char detail rejected", `{"type":"failed","failure":{"code":"execution_failed","runtime_type":"antigravity","detail":"line1\nline2"}}`, false},

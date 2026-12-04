@@ -485,6 +485,7 @@ export interface RuntimeExecutionFailure {
     | "session_not_found"
     | "protocol_incompatible"
     | "authentication_required"
+    | "byok_authentication_failed"
     | "network_error"
     | "rate_limited"
     | "model_unavailable"

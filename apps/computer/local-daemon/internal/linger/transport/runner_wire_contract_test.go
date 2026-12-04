@@ -530,6 +530,75 @@ func TestOperationFailedEncodesModelGatewayUnavailable(t *testing.T) {
 	}
 }
 
+func TestOperationFailedEncodesByokAuthenticationFailed(t *testing.T) {
+	detail := `401: {"type":"authentication_error","message":"missing or wrong API key"}`
+	payload, err := json.Marshal(map[string]any{
+		"code":      "RUNTIME_EXECUTION_FAILED",
+		"message":   "Runtime execution failed",
+		"retryable": false,
+		"failure": map[string]any{
+			"code":            "byok_authentication_failed",
+			"runtime_type":    "pi",
+			"runtime_version": "1.5.2",
+			"detail":          detail,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := replyFrame(protocol.Event{
+		Type:                protocol.EventOperationFailed,
+		ProtocolVersion:     "2",
+		HostAccess:          "trusted",
+		CommandID:           "command-1",
+		TenantID:            "tenant-1",
+		RunnerID:            "computer-1",
+		AgentID:             "agent-1",
+		RegistrationID:      "registration-1",
+		AssignmentRevision:  1,
+		OperationID:         "operation-1",
+		ConnectionEpoch:     1,
+		RunnerRevision:      1,
+		Generation:          1,
+		ExecutionLeaseID:    "lease-1",
+		WorkspaceGrantID:    "grant-1",
+		RuntimeType:         "pi",
+		ExecutionContextKey: "context-1",
+		RuntimeInstanceID:   "runtime-1",
+		ContextViewRef:      json.RawMessage(`{"view_digest":"` + strings.Repeat("a", 64) + `"}`),
+		Sequence:            1,
+		Payload:             payload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wireFrame struct {
+		Type  string `json:"type"`
+		Error struct {
+			Failure struct {
+				Code           string `json:"code"`
+				RuntimeType    string `json:"runtime_type"`
+				RuntimeVersion string `json:"runtime_version"`
+				Detail         string `json:"detail"`
+			} `json:"failure"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(encoded, &wireFrame); err != nil {
+		t.Fatal(err)
+	}
+	if wireFrame.Type != "operation.failed" ||
+		wireFrame.Error.Failure.Code != "byok_authentication_failed" ||
+		wireFrame.Error.Failure.RuntimeType != "pi" ||
+		wireFrame.Error.Failure.RuntimeVersion != "1.5.2" ||
+		wireFrame.Error.Failure.Detail != detail {
+		t.Fatalf("encoded frame = %s", encoded)
+	}
+}
+
 func TestDebugInspectedColdDetachedOmitsZeroIdentityFields(t *testing.T) {
 	payload, err := json.Marshal(map[string]any{
 		"status":        "available",

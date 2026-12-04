@@ -119,7 +119,8 @@ Progress and outcomes travel back only as snapshots:
    features); otherwise the Daemon strips it. `[]` means localmodels found no
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
-   `model_gateway_unavailable`, `dynamic_reasoning_efforts`,
+   `model_gateway_unavailable`, `byok_authentication_failed`,
+   `dynamic_reasoning_efforts`,
    `antigravity_usage_provider`, `pi_usage_provider`,
    `model_invoke_usage_details`, and `session_compact_usage` to every Computer
    that receives the field: a Daemon ignores a feature it does not know, one
@@ -127,7 +128,9 @@ Progress and outcomes travel back only as snapshots:
    could not load with that Run failure code instead of `model_unavailable`,
    one that knows `model_gateway_unavailable` reports a Run whose local model
    gateway it could not start or reach with `model_gateway_unavailable` instead
-   of `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
+   of `execution_failed`, one that knows `byok_authentication_failed` reports a
+   BYOK Run whose upstream endpoint rejected its API key with
+   `byok_authentication_failed` instead of `authentication_required`, one that knows `dynamic_reasoning_efforts` publishes
    model-advertised reasoning efforts beyond the legacy 7-value set in
    `runner.runtime_diagnostics` (and `ModelSourceStatus`) after filtering
    `runner.hello` to legacy values for older Agent Services, one that knows

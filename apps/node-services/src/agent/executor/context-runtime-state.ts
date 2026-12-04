@@ -703,6 +703,34 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           body = withoutSession;
           continue;
         }
+        // An older TeamHub rejects newly added failure codes with HTTP 400.
+        // Downgrade byok_authentication_failed to authentication_required once
+        // and retry (preserving detail) so rolling upgrades keep settling
+        // failed Runs.
+        if (
+          body?.terminal.type === "failed" &&
+          body.terminal.failure?.code === "byok_authentication_failed" &&
+          error instanceof TeamHubRuntimeStateError &&
+          error.status === 400
+        ) {
+          logAgentEvent("warn", "local_run.failure_code_rejected", {
+            runId,
+            writeAttempt,
+            code: body.terminal.failure.code,
+            error,
+          });
+          body = {
+            ...body,
+            terminal: {
+              ...body.terminal,
+              failure: {
+                ...body.terminal.failure,
+                code: "authentication_required",
+              },
+            },
+          };
+          continue;
+        }
         // An older TeamHub rejects unknown properties on terminal.failure.
         // Drop the optional detail once and retry so rolling upgrades keep
         // settling failed Runs.

@@ -61,7 +61,7 @@ func (d *Daemon) ensureModelGateway(ctx context.Context, runtimeType, model stri
 	case "BYOK_UNREACHABLE", "NETWORK_UNAVAILABLE":
 		return "network_error", err
 	case "BYOK_AUTH_FAILED":
-		return "authentication_required", err
+		return "byok_authentication_failed", err
 	}
 	if modelGatewayUnavailable {
 		return "model_gateway_unavailable", err

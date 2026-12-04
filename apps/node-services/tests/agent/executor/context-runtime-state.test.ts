@@ -1592,6 +1592,62 @@ describe("TeamHub Context Runtime state", () => {
     }
   });
 
+  it("downgrades byok_authentication_failed to authentication_required while preserving detail when an older TeamHub rejects it with HTTP 400", async () => {
+    const detail =
+      '401: {"type":"authentication_error","message":"missing or wrong API key"}';
+    const seenTerminals: unknown[] = [];
+    const finishRun = vi.fn<TeamHubRuntimeStateClient["finishRun"]>(
+      async (body) => {
+        seenTerminals.push(body.terminal);
+        if (seenTerminals.length === 1) {
+          throw new TeamHubRuntimeStateError(
+            400,
+            "unknown failure code",
+            "INVALID_REQUEST",
+          );
+        }
+        return { run: terminalRun("failed") };
+      },
+    );
+    const { state } = await terminalFixture({ finishRun });
+    try {
+      await state.finishLocalRun("run-1", {
+        type: "failed",
+        error: "Runtime execution failed",
+        failure: {
+          code: "byok_authentication_failed",
+          runtime_type: "pi",
+          runtime_version: "1.5.2",
+          detail,
+        },
+      });
+      expect(seenTerminals).toEqual([
+        {
+          type: "failed",
+          error: "Runtime execution failed",
+          failure: {
+            code: "byok_authentication_failed",
+            runtime_type: "pi",
+            runtime_version: "1.5.2",
+            detail,
+          },
+        },
+        {
+          type: "failed",
+          error: "Runtime execution failed",
+          failure: {
+            code: "authentication_required",
+            runtime_type: "pi",
+            runtime_version: "1.5.2",
+            detail,
+          },
+        },
+      ]);
+    } finally {
+      await state.close();
+    }
+  });
+
   it("reads Local Run reply delivery status from TeamHub", async () => {
     const getRunReplyStatus = vi.fn<
       TeamHubRuntimeStateClient["getRunReplyStatus"]

@@ -551,6 +551,7 @@ export class RunnerConnections {
               // need no release gate.
               "local_model_unavailable",
               "model_gateway_unavailable",
+              "byok_authentication_failed",
               "local_models_external_holders",
               "local_models_storage",
               "runtime_failure_detail",

@@ -246,7 +246,7 @@ func modelGatewayInvokeFailure(ctx context.Context, failureCode string, err erro
 		reason += " (" + sourceErr.Code + ")"
 	}
 	switch failureCode {
-	case "authentication_required":
+	case "authentication_required", "byok_authentication_failed":
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeAuthRequired, Reason: reason}
 	case "network_error":
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeUnavailable, Reason: reason}
