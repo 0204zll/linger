@@ -466,7 +466,8 @@ describe("protectWindowsDirectories", () => {
           SystemRoot: "C:\\Windows",
           LINGER_COMPUTER_DAEMON: daemonPath,
         },
-        existsSync: () => true,
+        existsSync: (candidate) =>
+          candidate === "teamhub.exe" || candidate === daemonPath,
         execFile: execHelper,
       });
       expect(execHelper).toHaveBeenCalledTimes(1);
