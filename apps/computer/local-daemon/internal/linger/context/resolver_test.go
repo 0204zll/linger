@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -591,15 +592,44 @@ func TestShellToolGuideAndWindowsStaticPrefixPlacement(t *testing.T) {
 	if got := shellToolGuide("codex", "windows", true); got != codexWindowsPowerShellGuide {
 		t.Fatalf("shellToolGuide(codex, windows, true) = %q", got)
 	}
-	for _, want := range []string{"powershell", "PowerShell 5.1", "--questions", "--message-id", "write", "$q", "@args"} {
+	for _, want := range []string{
+		"powershell",
+		"(PowerShell)",
+		"$6.4M",
+		"teamhub message send --file <path>",
+		"--message-file <path>",
+		"--questions-file <path>",
+		"--arguments-file <path>",
+		"--file -",
+		"one allowed stdin pipe form",
+		"write",
+		"-Encoding utf8",
+		"--message-id",
+	} {
 		if !strings.Contains(piWindowsPowerShellGuide, want) {
 			t.Errorf("piWindowsPowerShellGuide missing %q", want)
 		}
 	}
-	for _, want := range []string{"PowerShell 5.1", "$OutputEncoding", "--questions", "--message-id", "-Encoding utf8", "$q", "@args"} {
+	if strings.Contains(piWindowsPowerShellGuide, "--<name>-file") {
+		t.Errorf("piWindowsPowerShellGuide should use concrete flags instead of abstract --<name>-file: %q", piWindowsPowerShellGuide)
+	}
+	for _, want := range []string{
+		"runs PowerShell, not bash",
+		"$6.4M",
+		"$OutputEncoding",
+		"teamhub message send --file <path>",
+		"--message-file <path>",
+		"--questions-file <path>",
+		"--arguments-file <path>",
+		"-Encoding utf8",
+		"--message-id",
+	} {
 		if !strings.Contains(codexWindowsPowerShellGuide, want) {
 			t.Errorf("codexWindowsPowerShellGuide missing %q", want)
 		}
+	}
+	if strings.Contains(codexWindowsPowerShellGuide, "--<name>-file") {
+		t.Errorf("codexWindowsPowerShellGuide should use concrete flags instead of abstract --<name>-file: %q", codexWindowsPowerShellGuide)
 	}
 	for _, tc := range []struct {
 		runtimeType, goos string
@@ -786,6 +816,85 @@ func TestExecutionResolverPlacesHostEnvironmentGuideInStaticPrefix(t *testing.T)
 	}
 }
 
+func TestWindowsHostEnvironmentGuideFollowsRuntimeShell(t *testing.T) {
+	root := t.TempDir()
+	resolver := ExecutionResolver{
+		ToolGuide:            "StaticToolGuide",
+		HostEnvironmentGuide: WindowsHostEnvironmentGuide,
+		Providers: map[string]ProviderInstallation{
+			"claude": {Type: "claude", ExecutablePath: `/local/bin/claude`},
+			"pi":     {Type: "pi", ExecutablePath: `/local/bin/pi`},
+			"codex":  {Type: "codex", ExecutablePath: `/local/bin/codex`},
+		},
+		WorkspaceGrants: map[string]WorkspaceGrant{
+			"grant-local": {GrantID: "grant-local", TenantID: "tenant", Path: root},
+		},
+		Views: testContextViews{root: root},
+		Registrations: map[string]RegistrationBinding{
+			"registration-claude": {RegistrationID: "registration-claude", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "claude", Status: registration.StatusOnline},
+			"registration-pi":     {RegistrationID: "registration-pi", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "pi", Status: registration.StatusOnline},
+			"registration-codex":  {RegistrationID: "registration-codex", TenantID: "tenant", OwnerActorID: "actor-alice", ProviderType: "codex", Status: registration.StatusOnline},
+		},
+		goos: "windows",
+	}
+	resolveFor := func(runtimeType, sessionJSON string) provider.OperationSpec {
+		t.Helper()
+		cmd := protocol.Command{
+			TenantID: "tenant", AgentID: "agent", RegistrationID: "registration-" + runtimeType, AssignmentRevision: 1,
+			WorkspaceGrantID: "grant-local", RuntimeType: runtimeType,
+			ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+		}
+		req := json.RawMessage(`{
+			"kind":"run.start",
+			"runtime":{"type":"` + runtimeType + `","model":"model-a"},
+			"session_options":{"thread_name":"Agent A","developer_instructions":"StaticCore\n\n` + StaticPrefixEndMarker + `\n\nDynamicTail"},
+			"session":` + sessionJSON + `,
+			"input":{"type":"text","text":"Hi"}
+		}`)
+		spec, err := resolver.Resolve(context.Background(), cmd, req)
+		if err != nil {
+			t.Fatalf("Resolve(%s) error: %v", runtimeType, err)
+		}
+		return spec
+	}
+
+	claudeSpec := resolveFor("claude", `{}`)
+	if !strings.Contains(claudeSpec.SystemPrompt, windowsBashHostEnvironmentGuide) {
+		t.Fatalf("Windows claude SystemPrompt missing windowsBashHostEnvironmentGuide: %q", claudeSpec.SystemPrompt)
+	}
+	if strings.Contains(claudeSpec.SystemPrompt, WindowsHostEnvironmentGuide) {
+		t.Fatalf("Windows claude SystemPrompt unexpectedly got PowerShell WindowsHostEnvironmentGuide: %q", claudeSpec.SystemPrompt)
+	}
+	for _, want := range []string{"Bash on Windows", "command -v", "find -L", `NODE_PATH="$(pwd)/agent/node_modules"`} {
+		if !strings.Contains(windowsBashHostEnvironmentGuide, want) {
+			t.Errorf("windowsBashHostEnvironmentGuide missing %q", want)
+		}
+	}
+
+	for _, runtimeType := range []string{"pi", "codex"} {
+		sessionJSON := `{}`
+		if runtimeType == "codex" {
+			sessionJSON = `{"threadId":""}`
+		}
+		spec := resolveFor(runtimeType, sessionJSON)
+		if !strings.Contains(spec.SystemPrompt, WindowsHostEnvironmentGuide) {
+			t.Fatalf("Windows %s SystemPrompt missing WindowsHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
+		}
+		if strings.Contains(spec.SystemPrompt, windowsBashHostEnvironmentGuide) {
+			t.Fatalf("Windows %s SystemPrompt unexpectedly got windowsBashHostEnvironmentGuide: %q", runtimeType, spec.SystemPrompt)
+		}
+	}
+
+	piDirect := daemonStaticGuidesFor("trusted", "pi", "windows", nil, "Tool", WindowsHostEnvironmentGuide, false, false, false)
+	if !slices.Contains(piDirect, WindowsHostEnvironmentGuide) {
+		t.Fatalf("daemonStaticGuidesFor(pi, windows) = %v, want WindowsHostEnvironmentGuide", piDirect)
+	}
+	customClaude := daemonStaticGuidesFor("trusted", "claude", "windows", nil, "Tool", "CustomGuide", false, false, false)
+	if !slices.Contains(customClaude, "CustomGuide") {
+		t.Fatalf("daemonStaticGuidesFor(claude, windows, custom) = %v, want CustomGuide", customClaude)
+	}
+}
+
 type fakeCLICredentialLookup struct{ installed bool }
 
 func (f fakeCLICredentialLookup) Lookup(string, string) (clicredential.Installation, error) {
@@ -845,15 +954,45 @@ func TestAssembleWarmupSystemPromptMatchesExecutionResolverPrefix(t *testing.T) 
 		t.Fatalf("warmup prefix is not an exact byte prefix of ExecutionResolver SystemPrompt:\nwarmupBeforeAnchor=%q\nsystemPrompt=%q", warmupBeforeAnchor, spec.SystemPrompt)
 	}
 
-	// Verify Windows host shell guide alignment explicitly across OS boundaries.
-	winGuides := daemonStaticGuidesFor("trusted", "pi", "windows", serviceCommand, toolGuide, WindowsHostEnvironmentGuide, true, true, true)
-	resolver.goos = "windows"
-	winSpec, err := resolver.Resolve(context.Background(), cmd, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	winWarmup := strings.TrimSuffix(AssembleWarmupSystemPrompt(staticPart, winGuides), StaticPrefixEndMarker)
-	if !strings.Contains(winWarmup, piWindowsPowerShellGuide) || !strings.HasPrefix(winSpec.SystemPrompt, winWarmup) {
-		t.Fatalf("windows warmup prefix mismatch:\nwinWarmup=%q\nwinSystem=%q", winWarmup, winSpec.SystemPrompt)
+	// Verify byte-for-byte warmup prefix alignment across OS (posix vs windows),
+	// context kind (meta vs alter_ego), and all 3 tiers (full, compact, minimal).
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		hostGuide := ""
+		if goos == "windows" {
+			hostGuide = WindowsHostEnvironmentGuide
+		}
+		resolver.goos = goos
+		resolver.HostEnvironmentGuide = hostGuide
+		guidesForOS := daemonStaticGuidesFor("trusted", "pi", goos, serviceCommand, toolGuide, hostGuide, true, true, true)
+		for _, contextKind := range []string{"meta", "alter_ego"} {
+			for _, tier := range []string{"full", "compact", "minimal"} {
+				variantStatic := fmt.Sprintf("StaticCore:%s:%s:%s", goos, contextKind, tier)
+				variantReq := json.RawMessage(`{
+					"kind":"run.start",
+					"runtime":{"type":"pi","model":"localmodels/model-a"},
+					"session_options":{"thread_name":"Agent A","base_instructions":"Agent A Prompt","developer_instructions":"` + variantStatic + `\n\n` + StaticPrefixEndMarker + `\n\nDynamicA"},
+					"session":{},
+					"input":{"type":"text","text":"Hi"}
+				}`)
+				variantSpec, err := resolver.Resolve(context.Background(), cmd, variantReq)
+				if err != nil {
+					t.Fatalf("Resolve(%s, %s, %s) error: %v", goos, contextKind, tier, err)
+				}
+				variantWarmup := AssembleWarmupSystemPrompt(variantStatic, guidesForOS)
+				if !strings.HasSuffix(variantWarmup, "\n\n"+StaticPrefixEndMarker) {
+					t.Fatalf("warmup (%s, %s, %s) missing trailing marker: %q", goos, contextKind, tier, variantWarmup)
+				}
+				variantPrefix := strings.TrimSuffix(variantWarmup, StaticPrefixEndMarker)
+				if !strings.HasPrefix(variantSpec.SystemPrompt, variantPrefix) {
+					t.Fatalf("warmup prefix mismatch (%s, %s, %s):\nwarmup=%q\nsystem=%q", goos, contextKind, tier, variantPrefix, variantSpec.SystemPrompt)
+				}
+				if goos == "windows" && !strings.Contains(variantPrefix, piWindowsPowerShellGuide) {
+					t.Fatalf("windows warmup (%s, %s) missing piWindowsPowerShellGuide", contextKind, tier)
+				}
+				if goos != "windows" && strings.Contains(variantPrefix, piWindowsPowerShellGuide) {
+					t.Fatalf("posix warmup (%s, %s, %s) unexpectedly contained piWindowsPowerShellGuide", goos, contextKind, tier)
+				}
+			}
+		}
 	}
 }

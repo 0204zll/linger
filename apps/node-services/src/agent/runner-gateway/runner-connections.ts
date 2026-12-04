@@ -1273,6 +1273,10 @@ export class RunnerConnections {
     return this.#connections.get(computerId);
   }
 
+  localComputerPlatform(computerId: string): string | undefined {
+    return this.#connections.get(computerId)?.hello.platform;
+  }
+
   hasConnection(computerId: string): boolean {
     return this.#connections.has(computerId);
   }

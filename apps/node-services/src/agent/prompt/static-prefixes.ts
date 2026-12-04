@@ -11,6 +11,10 @@ import {
   MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   type InstructionTier,
 } from "./instruction-tier.js";
+import {
+  isWindowsShellDialect,
+  type ShellDialect,
+} from "./environment-knowledge.js";
 import { STATIC_PREFIX_END_MARKER } from "./prefix-boundary.js";
 
 export { COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW };
@@ -35,6 +39,7 @@ export interface StaticPrefixBundle {
 export interface RenderStaticPrefixBundleOptions {
   readonly connectedApps: boolean;
   readonly permissionReview: boolean;
+  readonly shellDialect?: ShellDialect;
 }
 
 const STATIC_WARMUP_SPONSOR = {
@@ -107,6 +112,9 @@ function renderStaticPrefixVariant(
       connectedAppKeys: [],
       connectableAppKeys: [],
       instructionTier: tier,
+      ...(isWindowsShellDialect(options.shellDialect)
+        ? { shellDialect: options.shellDialect }
+        : {}),
     });
   const delimiter = `\n\n${STATIC_PREFIX_END_MARKER}`;
   const markerIndex = composed?.indexOf(delimiter) ?? -1;

@@ -14,6 +14,7 @@ import {
   MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   STATIC_PREFIX_END_MARKER,
   type InstructionTier,
+  type ShellDialect,
   renderStaticPrefixBundle,
 } from "../../../src/agent/prompt/index.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
@@ -29,18 +30,22 @@ interface PrefixCase {
   readonly tier: InstructionTier;
   readonly connectedApps: boolean;
   readonly permissionReview: boolean;
+  readonly shellDialect: ShellDialect;
 }
 
 const cases: readonly PrefixCase[] = (["meta", "alter_ego"] as const).flatMap(
   (contextKind) =>
     (["full", "compact", "minimal"] as const).flatMap((tier) =>
-      [false, true].flatMap((connectedApps) =>
-        [false, true].map((permissionReview) => ({
-          contextKind,
-          tier,
-          connectedApps,
-          permissionReview,
-        })),
+      (["posix", "windows", "windows-pi"] as const).flatMap((shellDialect) =>
+        [false, true].flatMap((connectedApps) =>
+          [false, true].map((permissionReview) => ({
+            contextKind,
+            tier,
+            connectedApps,
+            permissionReview,
+            shellDialect,
+          })),
+        ),
       ),
     ),
 );
@@ -136,6 +141,9 @@ function renderComposedStaticPrefix(entry: PrefixCase): string {
       connectedAppKeys: [],
       connectableAppKeys: [],
       instructionTier: entry.tier,
+      ...(entry.shellDialect !== "posix"
+        ? { shellDialect: entry.shellDialect }
+        : {}),
     });
   if (!composed) {
     throw new Error("Expected composed context instructions");
@@ -193,31 +201,61 @@ describe("renderStaticPrefixBundle", () => {
     );
   });
 
-  it("keeps minimal static prefixes well within the 16K context budget", () => {
-    const bundle = renderStaticPrefixBundle({
-      connectedApps: true,
-      permissionReview: true,
-    });
-    // Minimal Meta static prefix (~1,800 tok max) leaves room for dynamic tail,
-    // Daemon ToolGuide, minimal skill index, and ~1,450 tok Pi/MCP tool schemas.
-    expect(bundle.prefixes.meta.minimal.length).toBeLessThanOrEqual(7_600);
-    expect(bundle.prefixes.alter_ego.minimal.length).toBeLessThanOrEqual(4_200);
-    expect(bundle.prefixes.meta.minimal.length).toBeLessThan(
-      bundle.prefixes.meta.compact.length * 0.5,
-    );
-  });
+  it.each(["posix", "windows", "windows-pi"] as const)(
+    "keeps minimal static prefixes well within the 16K context budget (shellDialect=%s)",
+    (shellDialect) => {
+      const bundle = renderStaticPrefixBundle({
+        connectedApps: true,
+        permissionReview: true,
+        shellDialect,
+      });
+      // Minimal Meta static prefix (~1,800 tok max) leaves room for dynamic tail,
+      // Daemon ToolGuide, minimal skill index, and ~1,450 tok Pi/MCP tool schemas.
+      expect(bundle.prefixes.meta.minimal.length).toBeLessThanOrEqual(7_600);
+      expect(bundle.prefixes.alter_ego.minimal.length).toBeLessThanOrEqual(
+        4_200,
+      );
+      expect(bundle.prefixes.meta.minimal.length).toBeLessThan(
+        bundle.prefixes.meta.compact.length * 0.5,
+      );
+    },
+  );
 
   it.each(cases)(
-    "matches full builtin feature composition byte-for-byte ($contextKind, tier=$tier, connectedApps=$connectedApps, permissionReview=$permissionReview)",
+    "matches full builtin feature composition byte-for-byte ($contextKind, tier=$tier, dialect=$shellDialect, connectedApps=$connectedApps, permissionReview=$permissionReview)",
     (entry) => {
       const bundle = renderStaticPrefixBundle({
         connectedApps: entry.connectedApps,
         permissionReview: entry.permissionReview,
+        shellDialect: entry.shellDialect,
       });
       const rendered = bundle.prefixes[entry.contextKind][entry.tier];
       expect(rendered).toBe(renderComposedStaticPrefix(entry));
       for (const placeholder of WARMUP_PLACEHOLDERS) {
         expect(rendered).not.toContain(placeholder);
+      }
+      if (entry.shellDialect !== "posix") {
+        if (entry.shellDialect === "windows-pi") {
+          expect(rendered).toContain("powershell");
+        } else {
+          expect(rendered).not.toContain("powershell");
+          expect(rendered).not.toContain("here-string");
+        }
+        expect(rendered).toContain("$6.4M");
+        expect(rendered).not.toContain("<<'EOF'");
+        expect(rendered).not.toContain("find -L");
+        expect(rendered).not.toContain("bash -lc");
+        expect(rendered).not.toContain("tar --no-same-owner");
+        expect(rendered).not.toContain('NODE_PATH="$(pwd)');
+        if (entry.contextKind === "meta") {
+          expect(rendered).toContain(
+            "teamhub message send --content 'Doing well, you?'",
+          );
+          expect(rendered).not.toContain("send one complete --message instead");
+          expect(rendered).not.toContain("send one complete --message without");
+        }
+      } else {
+        expect(rendered).not.toContain("powershell");
       }
     },
   );

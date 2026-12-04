@@ -6,7 +6,11 @@ import {
   createContextInstructionsFeature,
   type ExecutionContextDeveloperInstructionsInput,
 } from "../../../src/agent/agent-features/context-instructions/index.js";
-import { STATIC_PREFIX_END_MARKER } from "../../../src/agent/prompt/index.js";
+import {
+  STATIC_PREFIX_END_MARKER,
+  shellDialectFromPlatform,
+  type ShellDialect,
+} from "../../../src/agent/prompt/index.js";
 import { createToolApprovalFeature } from "../../../src/agent/agent-features/tool-approval/index.js";
 import type { AgentCapability } from "../../../src/agent/executor/types.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
@@ -59,6 +63,8 @@ interface Deployment {
   readonly connectableAppKeys: readonly string[];
   /** Selected 3-tier prompt sizing for the placed model. */
   readonly instructionTier?: "full" | "compact" | "minimal";
+  /** Shell syntax dialect matching the connected Local Computer OS. */
+  readonly shellDialect?: ShellDialect;
 }
 
 /** `.env.example`: a permission judge and no Composio key. */
@@ -116,6 +122,9 @@ const renderComposed = (
     connectedAppKeys: deployment.connectedAppKeys,
     connectableAppKeys: deployment.connectableAppKeys,
     instructionTier: deployment.instructionTier ?? "full",
+    ...(deployment.shellDialect
+      ? { shellDialect: deployment.shellDialect }
+      : {}),
   });
 };
 
@@ -642,4 +651,138 @@ describe("16K minimal instruction tier", () => {
     expect(docPrompt).not.toContain("<personal-knowledge>");
     expect(docPrompt.length).toBeLessThanOrEqual(2_900);
   });
+});
+
+describe("Windows vs POSIX conditional prompt rendering", () => {
+  it("maps Local Computer platforms and runtime types to prompt shell dialects", () => {
+    expect(shellDialectFromPlatform("win32")).toBe("windows");
+    expect(shellDialectFromPlatform("windows")).toBe("windows");
+    expect(shellDialectFromPlatform("win32", "pi")).toBe("windows-pi");
+    expect(shellDialectFromPlatform("windows", "pi")).toBe("windows-pi");
+    expect(shellDialectFromPlatform("win32", "codex")).toBe("windows");
+    expect(shellDialectFromPlatform("windows", "codex")).toBe("windows");
+    expect(shellDialectFromPlatform("win32", "antigravity")).toBe("windows");
+    expect(shellDialectFromPlatform("win32", "claude")).toBe("posix");
+    expect(shellDialectFromPlatform("windows", "claude")).toBe("posix");
+    expect(shellDialectFromPlatform("darwin", "pi")).toBe("posix");
+    expect(shellDialectFromPlatform("linux", "codex")).toBe("posix");
+    expect(shellDialectFromPlatform(undefined, "pi")).toBe("posix");
+    expect(shellDialectFromPlatform(undefined)).toBe("posix");
+  });
+
+  const tiers = ["full", "compact", "minimal"] as const;
+  const contextScenes: readonly Scene[] = [
+    {
+      agentType: "anotherme",
+      contextKind: "meta",
+      roomId: "room-1",
+      roomKind: "direct",
+    },
+    {
+      agentType: "general",
+      contextKind: "alter_ego",
+      taskId: "task-1",
+    },
+    {
+      agentType: "anotherme",
+      contextKind: "document",
+    },
+  ];
+
+  const forbiddenOnWindows = [
+    "<<'EOF'",
+    "find -L",
+    "bash -lc",
+    "tar --no-same-owner",
+    'NODE_PATH="$(pwd)/agent/node_modules"',
+    "exec_command, Bash, bash, or powershell",
+    "exec_command, Bash, or bash",
+    "never joined with &&, pipes",
+    "not joined with cd, mkdir, cat, pipes",
+    "send one complete --message instead",
+    "send one complete --message without",
+  ] as const;
+
+  it.each(
+    (["windows-pi", "windows"] as const).flatMap((dialect) =>
+      tiers.flatMap((tier) =>
+        contextScenes.map(
+          (scene) => [dialect, tier, scene.contextKind, scene] as const,
+        ),
+      ),
+    ),
+  )(
+    "renders clean Windows PowerShell guidance with no POSIX contradictions (dialect=%s, tier=%s, context=%s)",
+    (shellDialect, instructionTier, contextKind, scene) => {
+      const prompt = renderComposed(scene, {
+        ...fullDeployment,
+        instructionTier,
+        shellDialect,
+      })!;
+
+      for (const forbidden of forbiddenOnWindows) {
+        expect(prompt).not.toContain(forbidden);
+      }
+
+      if (shellDialect === "windows-pi") {
+        expect(prompt).toContain("powershell");
+      } else {
+        expect(prompt).not.toContain("powershell");
+        expect(prompt).not.toContain("here-string");
+      }
+      expect(prompt).toContain("$6.4M");
+      expect(prompt).toContain("'ARR is $6.4M'");
+      expect(prompt).toContain("--file <path>");
+
+      if (contextKind === "meta") {
+        expect(prompt).toContain(
+          "teamhub message send --content 'Doing well, you?'",
+        );
+        expect(prompt).not.toContain(
+          'teamhub message send --content "Doing well, you?"',
+        );
+        expect(prompt).toContain("--questions-file");
+        expect(prompt).not.toContain(`--questions '[{"question":`);
+        expect(prompt).toContain("--message-file <path>");
+        if (shellDialect === "windows-pi" && instructionTier !== "minimal") {
+          expect(prompt).toContain("here-string");
+        }
+      }
+
+      if (instructionTier === "full") {
+        expect(prompt).toContain("$env:NODE_PATH");
+      }
+      if (instructionTier === "minimal" && contextKind === "meta") {
+        expect(prompt.length).toBeLessThanOrEqual(9_200);
+      }
+    },
+  );
+
+  it.each(
+    tiers.flatMap((tier) =>
+      contextScenes.map((scene) => [tier, scene.contextKind, scene] as const),
+    ),
+  )(
+    "keeps POSIX shell wording free of powershell tool references (tier=%s, context=%s)",
+    (instructionTier, contextKind, scene) => {
+      const prompt = renderComposed(scene, {
+        ...fullDeployment,
+        instructionTier,
+        shellDialect: "posix",
+      })!;
+
+      expect(prompt).not.toContain("powershell");
+      if (contextKind === "meta") {
+        expect(prompt).toContain(
+          'teamhub message send --content "Doing well, you?"',
+        );
+        expect(prompt).toContain("<<'EOF'");
+        if (instructionTier !== "full") {
+          expect(prompt).toContain("exec_command, Bash, or bash");
+        }
+      } else if (instructionTier === "compact") {
+        expect(prompt).toContain("exec_command, Bash, or bash");
+      }
+    },
+  );
 });

@@ -85,16 +85,20 @@ const teamHubWebOverOwnTools = "Use them instead of your built-in web search and
 // piWindowsPowerShellGuide tells Windows Pi Agents to use PowerShell syntax
 // and file/here-string inputs that avoid Windows PowerShell 5.1 argument
 // corruption.
-const piWindowsPowerShellGuide = "Shell on Windows: your shell tool is `powershell` (PowerShell), not bash; do not use POSIX heredocs (`<<'EOF'`), `&&`/`||` (unsupported in Windows PowerShell 5.1), or inline `VAR=val cmd`. Windows PowerShell 5.1 strips embedded `\"` from native command arguments, breaking inline JSON and quoted text: never pass inline JSON (`--questions`, `--message`, `--item`, `--schedule`, `--arguments`, `--segments`) or strings containing `\"`, newlines, `$`, `%`, `&`, or backticks on the command line; assigning JSON to a PowerShell variable (such as `$q` or `@args`) and passing it to an inline flag is corrupted the same way. Instead pipe a PowerShell single-quoted here-string (`@'` on its own line, the text or JSON, then `'@ | teamhub ... --<name>-file -` with `'@` at column 0), or write a UTF-8 file with the `write` tool (never PowerShell `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`) and pass `--<name>-file <path>`. Quote comma-separated values or use repeatable flags such as `--message-id`, since unquoted `,` splits arguments in PowerShell."
+const piWindowsPowerShellGuide = "Shell on Windows: your shell tool is `powershell` (PowerShell), not bash; do not use `<<'EOF'`, `&&`/`||`, or inline `VAR=val cmd`. Use single quotes `'...'` for short args (double quotes expand `$` like `\"$6.4M\"`, and PowerShell strips embedded `\"` from native args and `$var` JSON args). Prefer writing a UTF-8 file with `write` (never `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`) and passing `--file <path>`, `--message-file <path>`, `--questions-file <path>`, or `--arguments-file <path>` (e.g. `teamhub message send --file <path>`). The one allowed stdin pipe form is a single-quoted here-string (`@'` on its own line, content, then `'@ | teamhub message send --file -` with `'@` at column 0). Quote commas or repeat flags like `--message-id`."
 
 // codexWindowsPowerShellGuide tells Windows Codex Agents to avoid PowerShell
 // 5.1 argument quote stripping and default ASCII stdin piping when invoking
 // teamhub.
-const codexWindowsPowerShellGuide = "Shell on Windows: your shell runs PowerShell, not bash; do not use POSIX heredocs (`<<'EOF'`), `&&`/`||` (unsupported in Windows PowerShell 5.1), or inline `VAR=val cmd`. Windows PowerShell 5.1 strips embedded `\"` from native command arguments and defaults piped stdin `$OutputEncoding` to ASCII, so for JSON (`--questions`, `--message`, `--item`, `--schedule`, `--arguments`, `--segments`) or text containing `\"`, newlines, non-ASCII characters, `$`, `%`, `&`, or backticks, never pass it inline or through a PowerShell variable (such as `$q` or `@args`, which is corrupted the same way) — write a UTF-8 file (never PowerShell `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`) and pass `--<name>-file <path>` (or `--file <path>`). Quote comma-separated values or use repeatable flags such as `--message-id`, since unquoted `,` splits arguments in PowerShell."
+const codexWindowsPowerShellGuide = "Shell on Windows: your shell runs PowerShell, not bash; do not use `<<'EOF'`, `&&`/`||`, or inline `VAR=val cmd`. Use single quotes `'...'` for short args (double quotes expand `$` like `\"$6.4M\"`, PowerShell strips embedded `\"` from native args and `$var` JSON args, and piped stdin defaults `$OutputEncoding` to ASCII). For multi-line text, non-ASCII text, JSON, or text with quotes/backticks/`$`, write a UTF-8 file (never `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`) and pass `--file <path>`, `--message-file <path>`, `--questions-file <path>`, or `--arguments-file <path>` (e.g. `teamhub message send --file <path>`). Quote commas or repeat flags like `--message-id`."
 
 // WindowsHostEnvironmentGuide describes Windows shell and Python
 // conventions for Operations running on a Windows Local Computer.
-const WindowsHostEnvironmentGuide = "Windows environment: prefer `python` or `py -3` over `python3`, because Windows Python and Miniconda installs often lack `python3.exe` and `python3` may hit the Microsoft Store stub (`Python was not found`). If Python is not on PATH, check `py -3` or common Miniconda/Anaconda paths such as `%USERPROFILE%\\miniconda3\\python.exe`. Avoid piping commands whose failure matters through `| head` or `| tail`, because pipes can mask non-zero exit codes."
+const WindowsHostEnvironmentGuide = "Windows environment: prefer `python` or `py -3` over `python3`, because Windows Python and Miniconda installs often lack `python3.exe` and `python3` may hit the Microsoft Store stub (`Python was not found`). If Python is not on PATH, check `py -3` or common Miniconda/Anaconda paths such as `$env:USERPROFILE\\miniconda3\\python.exe`. Do not run `find -L`; list Task or symlinked directories directly with `Get-ChildItem -LiteralPath './playground/<task-id>/'` rather than bare `Get-ChildItem -Recurse` over `./playground/` (which skips NTFS junctions by default). Use `Get-Command <name>` instead of `command -v`, set `$env:NODE_PATH = \"$PWD\\agent\\node_modules\"` in PowerShell rather than inline `VAR=val cmd`, and avoid piping commands whose failure matters through `| head` or `| tail`, because pipes can mask non-zero exit codes."
+
+// windowsBashHostEnvironmentGuide describes Windows Python and Bash
+// conventions for Claude Operations running in Bash on a Windows Local Computer.
+const windowsBashHostEnvironmentGuide = "Windows environment: prefer `python` or `py -3` over `python3`, because Windows Python and Miniconda installs often lack `python3.exe` and `python3` may hit the Microsoft Store stub (`Python was not found`). If Python is not on PATH, check `py -3` or common Miniconda/Anaconda paths such as `\"$USERPROFILE/miniconda3/python.exe\"` (`%USERPROFILE%\\miniconda3\\python.exe`, e.g. `/c/Users/<user>/miniconda3/python.exe`). Your shell runs Bash on Windows (use POSIX commands such as `command -v`, `find -L`, and `NODE_PATH=\"$(pwd)/agent/node_modules\"`), and avoid piping commands whose failure matters through `| head` or `| tail`, because pipes can mask non-zero exit codes."
 
 // StaticPrefixEndMarker is the internal insertion slot emitted between the
 // static prefix and volatile context sections by node-services. It is consumed
@@ -116,7 +120,11 @@ func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand 
 		guides = append(guides, toolGuide)
 	}
 	if hostEnvironmentGuide != "" {
-		guides = append(guides, hostEnvironmentGuide)
+		if goos == "windows" && runtimeType == "claude" && hostEnvironmentGuide == WindowsHostEnvironmentGuide {
+			guides = append(guides, windowsBashHostEnvironmentGuide)
+		} else {
+			guides = append(guides, hostEnvironmentGuide)
+		}
 	}
 	if webGuide := webToolGuide(runtimeType, apiLink, modelGateway, teamHubCLI); webGuide != "" {
 		guides = append(guides, webGuide)

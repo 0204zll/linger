@@ -48,6 +48,10 @@ import {
   instructionTierForContextWindow,
   type InstructionTier,
 } from "../prompt/instruction-tier.js";
+import {
+  isWindowsShellDialect,
+  shellDialectFromPlatform,
+} from "../prompt/index.js";
 
 type CliRunContextScope = CliRunContext["scope"];
 
@@ -190,6 +194,7 @@ export interface LocalContextRuntimeGateway
       "ensureReadyLocalAgentRunner" | "requireLocalPlacement"
     > {
   readonly readReadyLocalAgentRunnerRevision?: RunnerGateway["readReadyLocalAgentRunnerRevision"];
+  readonly localComputerPlatform?: RunnerGateway["localComputerPlatform"];
   readonly contextViewContent?: ContextViewContent;
   readonly awaitLocalComputerReconnect?: RunnerGateway["awaitLocalComputerReconnect"];
   readonly inspectDetachedLocalHistory?: RunnerContextDebugInspector["inspectDetachedLocalHistory"];
@@ -234,8 +239,15 @@ export function createLocalContextRuntimeBackend(
           ? { onLoadingLocalModel: request.onLoadingLocalModel }
           : {}),
       });
+      const shellDialect = shellDialectFromPlatform(
+        options.gateway.localComputerPlatform?.(
+          request.runtime.placement.computerId,
+        ),
+        request.runtime.placement.runtimeType,
+      );
       return {
         instructionTier,
+        ...(isWindowsShellDialect(shellDialect) ? { shellDialect } : {}),
       };
     },
     activate: (request) => activateLocalContextRuntime(options, request),

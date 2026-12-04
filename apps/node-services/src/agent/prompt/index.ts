@@ -10,6 +10,11 @@ export type { InboxNotificationPromptVariables } from "./inbox-notification.js";
 export { STATIC_PREFIX_END_MARKER } from "./prefix-boundary.js";
 export type { SplitInstructions } from "./prefix-boundary.js";
 export {
+  isWindowsShellDialect,
+  shellDialectFromPlatform,
+  type ShellDialect,
+} from "./environment-knowledge.js";
+export {
   COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   instructionTierForContextWindow,

@@ -1221,17 +1221,21 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       );
       expect(response.status).toBe(200);
       return (await response.json()) as {
-        prefixes: { meta: { full: string } };
+        prefixes: {
+          meta: { full: string; compact: string; minimal: string };
+          alter_ego: { full: string; compact: string; minimal: string };
+        };
       };
     };
 
     const conn1 = await acceptReadyConnection(gateway, new RecordingPeer());
     const first = await fetchPrefixes(1);
-    expect(first.prefixes.meta.full).toBe(
+    expect(first.prefixes).toEqual(
       renderStaticPrefixBundle({
         connectedApps: false,
         permissionReview: true,
-      }).prefixes.meta.full,
+        shellDialect: "posix",
+      }).prefixes,
     );
     expect(first.prefixes.meta.full).toContain("<tool-approval-protocol>");
     conn1.disconnect();
@@ -1239,14 +1243,37 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     flags = { connectedApps: true, permissionReview: false };
     const conn2 = await acceptReadyConnection(gateway, new RecordingPeer());
     const second = await fetchPrefixes(2);
-    expect(second.prefixes.meta.full).toBe(
+    expect(second.prefixes).toEqual(
       renderStaticPrefixBundle({
         connectedApps: true,
         permissionReview: false,
-      }).prefixes.meta.full,
+        shellDialect: "posix",
+      }).prefixes,
     );
     expect(second.prefixes.meta.full).not.toContain("<tool-approval-protocol>");
     expect(second.prefixes.meta.full).not.toBe(first.prefixes.meta.full);
     conn2.disconnect();
+
+    const winConn = await acceptReadyConnection(gateway, new RecordingPeer(), {
+      ...hello(),
+      platform: "win32",
+    });
+    const windows = await fetchPrefixes(3);
+    expect(windows.prefixes).toEqual(
+      renderStaticPrefixBundle({
+        connectedApps: true,
+        permissionReview: false,
+        shellDialect: "windows-pi",
+      }).prefixes,
+    );
+    expect(windows.prefixes.meta.full).toContain("$env:NODE_PATH");
+    expect(windows.prefixes.meta.full).toContain("'Doing well, you?'");
+    expect(windows.prefixes.meta.compact).toContain("'ARR is $6.4M'");
+    expect(windows.prefixes.meta.minimal).toContain("'ARR is $6.4M'");
+    expect(windows.prefixes.meta.full).not.toContain("<<'EOF'");
+    expect(windows.prefixes.meta.compact).not.toContain("<<'EOF'");
+    expect(windows.prefixes.meta.minimal).not.toContain("<<'EOF'");
+    expect(windows.prefixes.alter_ego.minimal).not.toContain("find -L");
+    winConn.disconnect();
   });
 });

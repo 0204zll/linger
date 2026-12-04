@@ -128,7 +128,7 @@ export function createContextViewContent(options: {
     connectionEpoch: number,
   ) => boolean;
   /** Optional deployment-wide static system-prompt prefixes for warm-up. */
-  readonly staticPrefixes?: () => StaticPrefixBundle;
+  readonly staticPrefixes?: (computerId: string) => StaticPrefixBundle;
 }): ContextViewContent {
   const publicOrigin = new URL(options.publicOrigin).origin;
   if (Buffer.byteLength(options.signingKey) < 32)
@@ -351,12 +351,15 @@ export function createContextViewContent(options: {
       if (!principal) return notFound();
       if (kind === "static-prefixes" && id === "v1") {
         if (!options.staticPrefixes) return notFound();
-        return new Response(JSON.stringify(options.staticPrefixes()), {
-          headers: {
-            "content-type": "application/json",
-            "cache-control": "no-store",
+        return new Response(
+          JSON.stringify(options.staticPrefixes(principal.computerId)),
+          {
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "no-store",
+            },
           },
-        });
+        );
       }
       if (!SHA256.test(id)) return notFound();
       const views = published.get(principal.computerId);

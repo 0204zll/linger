@@ -122,6 +122,7 @@ function backendFixture(
   inspectLocalContext?: RunnerContextDebugInspector["inspectLocalContext"],
   readRevision: () => number = () => 7,
   credential?: (input: { runnerRevision: number }) => Promise<void>,
+  platform?: string,
 ) {
   const targets: RunnerOperationTarget[] = [];
   const relay = { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() };
@@ -131,6 +132,9 @@ function backendFixture(
       requireLocalPlacement: placement,
       ensureReadyLocalAgentRunner: ensureReady,
       readReadyLocalAgentRunnerRevision: readRevision,
+      ...(platform === undefined
+        ? {}
+        : { localComputerPlatform: () => platform }),
       ...(credential ? { ensureAgentCliCredential: credential } : {}),
       ...(inspectLocalContext ? { inspectLocalContext } : {}),
       async startOperation(target) {
@@ -310,6 +314,49 @@ describe("Local Context Runtime backend", () => {
           signal: requestFixture().signal,
         }),
       ).toEqual({ instructionTier });
+    },
+  );
+
+  it.each([
+    ["win32", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
+    ["win32", "codex", { instructionTier: "full", shellDialect: "windows" }],
+    [
+      "win32",
+      "antigravity",
+      { instructionTier: "full", shellDialect: "windows" },
+    ],
+    ["windows", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
+    ["windows", "codex", { instructionTier: "full", shellDialect: "windows" }],
+    ["win32", "claude", { instructionTier: "full" }],
+    ["windows", "claude", { instructionTier: "full" }],
+    ["darwin", "pi", { instructionTier: "full" }],
+    ["linux", "codex", { instructionTier: "full" }],
+  ] as const)(
+    "returns %s (%s) platform shell dialect from preflight",
+    async (platform, runtimeType, expected) => {
+      const base = requestFixture();
+      const { backend } = backendFixture(
+        viewContent(FIRST).content,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        platform,
+      );
+      expect(
+        await backend.preflight?.({
+          ref: base.ref,
+          runtime: {
+            ...base.runtime,
+            placement: {
+              ...base.runtime.placement,
+              runtimeType,
+            },
+          },
+          signal: base.signal,
+        }),
+      ).toEqual(expected);
     },
   );
 

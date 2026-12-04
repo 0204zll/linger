@@ -854,6 +854,7 @@ describe("Context Runtime Activator", () => {
         request: ContextRuntimeBackendRequest<{ type: string }>,
       ) => Promise<ContextRuntimeBackendActivation>;
       readonly instructionTier?: "full" | "compact" | "minimal";
+      readonly shellDialect?: "posix" | "windows" | "windows-pi";
     }) => {
       const events: string[] = [];
       const ref = metaRef();
@@ -867,11 +868,15 @@ describe("Context Runtime Activator", () => {
           async releaseRuntimeView() {},
         },
         resolveBackend: () => ({
-          ...(input?.instructionTier === undefined
+          ...(input?.instructionTier === undefined &&
+          input?.shellDialect === undefined
             ? {}
             : {
                 preflight: () => ({
-                  instructionTier: input.instructionTier!,
+                  instructionTier: input.instructionTier ?? "full",
+                  ...(input.shellDialect === undefined
+                    ? {}
+                    : { shellDialect: input.shellDialect }),
                 }),
               }),
           async activate(request) {
@@ -1112,6 +1117,24 @@ describe("Context Runtime Activator", () => {
         await active.deactivate();
       }
     });
+
+    it.each(["windows", "windows-pi"] as const)(
+      "passes %s shellDialect from preflight even without an agentResourcesResolver",
+      async (shellDialect) => {
+        const harness = wired({ shellDialect });
+        const active = await harness.activate({
+          renderDeveloperInstructions: (facts) =>
+            `dialect:${facts.shellDialect ?? "posix"}`,
+        });
+        try {
+          expect(harness.requests[0]!.agent.developerInstructions).toBe(
+            `dialect:${shellDialect}`,
+          );
+        } finally {
+          await active.deactivate();
+        }
+      },
+    );
 
     it("keeps Agent Memory out of the instructions and maps its files", async () => {
       const prepare = vi.fn(async () => ({
