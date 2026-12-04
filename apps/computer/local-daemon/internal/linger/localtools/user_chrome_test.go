@@ -1151,7 +1151,7 @@ func TestUserChromeCallAnnotatesBotWallWithoutAutoPersistingRoute(t *testing.T) 
 	}
 }
 
-func TestLiveAnnotateBotWallKeepsMetaWithoutUIExecHint(t *testing.T) {
+func TestLiveAnnotateBotWallKeepsMetaAndSafeFallbackHint(t *testing.T) {
 	m := newConnectionManager(t)
 	op := &operation{
 		manager: m,
@@ -1182,8 +1182,17 @@ func TestLiveAnnotateBotWallKeepsMetaWithoutUIExecHint(t *testing.T) {
 	if reply.Meta.BotWall == nil || !reply.Meta.BotWall.Detected || reply.Meta.BotWall.Family != "xiaohongshu_verify" || reply.Meta.BotWall.Channel != botWallChannelAgentCDP {
 		t.Fatalf("unexpected live bot_wall meta: %+v", reply.Meta.BotWall)
 	}
-	if len(reply.Content) != 1 || strings.Contains(reply.Content[0].Text, "COMPUTER_BOT_WALL") || strings.Contains(reply.Content[0].Text, "ui.humanPage") {
-		t.Fatalf("live annotateBotWall must not append ui_exec hint text: %+v", reply.Content)
+	if len(reply.Content) != 2 {
+		t.Fatalf("expected page text plus safe fallback hint for older TeamHub, got %+v", reply.Content)
+	}
+	hint := reply.Content[1].Text
+	if !strings.HasPrefix(hint, "COMPUTER_BOT_WALL:") || !strings.Contains(hint, "Stop interacting") || !strings.Contains(hint, "take over") {
+		t.Fatalf("unexpected live fallback hint: %q", hint)
+	}
+	for _, forbidden := range []string{"ui.humanPage", "launch_app", "report_blocker", "start_task", "https://"} {
+		if strings.Contains(hint, forbidden) {
+			t.Fatalf("live fallback hint must not contain %q: %q", forbidden, hint)
+		}
 	}
 	if got := m.DomainRoute("tenant", "owner", "https://www.xiaohongshu.com/"); got != domainRouteHumanlike {
 		t.Fatalf("DomainRoute = %q, want %q", got, domainRouteHumanlike)

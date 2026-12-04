@@ -166,7 +166,7 @@ describe("localTimeRule", () => {
     expect(withBrowser).toContain("a site they name");
     expect(withBrowser).toContain("that is computer_browser");
     expect(withBrowser).not.toContain("Xiaohongshu");
-    expect(withBrowser).toContain("anti-bot browser route");
+    expect(withBrowser).not.toContain("social and marketplace");
     const without = realtimeInstructions("base", [{ name: "web_search" }]);
     expect(without).not.toContain("computer_browser");
   });

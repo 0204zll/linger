@@ -159,24 +159,33 @@ func TestBrowserConnectionDetailSendsTheUserToConnectChrome(t *testing.T) {
 	if detail, ok := BrowserConnectionDetail("browser_unavailable"); !ok || !strings.Contains(detail, "Google Chrome") || strings.Contains(detail, "Connect Chrome") {
 		t.Fatalf("browser_unavailable: %q", detail)
 	}
-	if detail, ok := BrowserConnectionDetail("browser_route_humanlike"); !ok || !strings.Contains(detail, "start_task") || strings.Contains(detail, "ui.humanPage") {
-		t.Fatalf("browser_route_humanlike: %q", detail)
-	}
-	if detail, ok := BrowserConnectionDetail("browser_site_cooldown"); !ok || !strings.Contains(detail, "cooldown") || strings.Contains(detail, "ui.humanPage") {
-		t.Fatalf("browser_site_cooldown: %q", detail)
+	for _, code := range []string{"browser_route_humanlike", "browser_site_cooldown"} {
+		detail, ok := BrowserConnectionDetail(code)
+		if !ok || !strings.HasPrefix(detail, "Nothing was done:") || strings.Contains(detail, "start_task") || strings.Contains(detail, "ui.humanPage") {
+			t.Fatalf("%s: %q", code, detail)
+		}
+		if !strings.Contains(detail, "Do not retry") && !strings.Contains(detail, "do not retry") {
+			t.Fatalf("%s must forbid retrying: %q", code, detail)
+		}
 	}
 	if _, ok := BrowserConnectionDetail("outcome_unknown"); ok {
 		t.Fatal("an unknown outcome is not a missing connection")
 	}
+	if strings.Contains(BrowserTool.Description, "social and marketplace") || !strings.Contains(BrowserTool.Description, "bot_wall") {
+		t.Fatalf("BrowserTool.Description = %q", BrowserTool.Description)
+	}
 }
 
-func TestBrowserBotWallDetailMatchesChannel(t *testing.T) {
-	connected := BrowserBotWallDetail("user_chrome_extension")
-	if !strings.Contains(connected, "desktop") || !strings.Contains(connected, "start_task") || strings.Contains(connected, "ui.humanPage") {
-		t.Fatalf("connected bot wall detail: %q", connected)
-	}
-	localCDP := BrowserBotWallDetail("agent_cdp")
-	if !strings.Contains(localCDP, "start_task") || !strings.Contains(localCDP, "surface web") || strings.Contains(localCDP, "ui.humanPage") {
-		t.Fatalf("local CDP bot wall detail: %q", localCDP)
+func TestBrowserBotWallDetailStopsAndWaitsWithoutReplayOrDelegation(t *testing.T) {
+	for _, channel := range []string{"user_chrome_extension", "agent_cdp"} {
+		detail := BrowserBotWallDetail(channel)
+		if !strings.Contains(detail, "take over") || !strings.Contains(detail, "Stop") || !strings.Contains(detail, "replay") {
+			t.Fatalf("%s bot wall detail must stop, wait for takeover, and forbid replay: %q", channel, detail)
+		}
+		for _, forbidden := range []string{"Nothing was done", "start_task", "ui.humanPage"} {
+			if strings.Contains(detail, forbidden) {
+				t.Fatalf("%s bot wall detail must not contain %q: %q", channel, forbidden, detail)
+			}
+		}
 	}
 }

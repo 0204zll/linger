@@ -187,11 +187,18 @@ func closesLiveBrowserTab(action, lastPage string, cameFrom int, landing string)
 		action == "back" && cameFrom >= 0 && landing != "" && voicelive.BrowserPageURL(lastPage) == landing
 }
 
+// hasBotWall reports whether a browser call observed a structured anti-bot or
+// verification challenge that requires stopping immediately for the user.
+func hasBotWall(result roomagent.LocalBrowserToolResult) bool {
+	return result.BotWall != nil && result.BotWall.Detected
+}
+
 // closeLiveBrowserTab closes the current tab and reads the one it came from,
-// or the tab before it when that is unknown.
+// or the tab before it when that is unknown. Any intermediate bot-wall signal
+// returns immediately without sending further browser actions.
 func (s *Service) closeLiveBrowserTab(ctx context.Context, browser roomagent.LocalBrowserTool, call roomagent.LocalBrowserToolCall, current, cameFrom, count int) (roomagent.LocalBrowserToolResult, error) {
 	call.ToolName, call.Arguments = "browser_tabs", map[string]any{"action": "close", "index": current}
-	if closed, err := browser.CallLocalBrowserTool(ctx, call); err != nil || closed.IsError {
+	if closed, err := browser.CallLocalBrowserTool(ctx, call); err != nil || closed.IsError || hasBotWall(closed) {
 		return closed, err
 	}
 	back := max(current-1, 0)
@@ -202,7 +209,7 @@ func (s *Service) closeLiveBrowserTab(ctx context.Context, browser roomagent.Loc
 		back--
 	}
 	call.ToolName, call.Arguments = "browser_tabs", map[string]any{"action": "select", "index": back}
-	if selected, err := browser.CallLocalBrowserTool(ctx, call); err != nil || selected.IsError {
+	if selected, err := browser.CallLocalBrowserTool(ctx, call); err != nil || selected.IsError || hasBotWall(selected) {
 		return selected, err
 	}
 	call.ToolName, call.Arguments = "browser_snapshot", map[string]any{}
@@ -212,9 +219,10 @@ func (s *Service) closeLiveBrowserTab(ctx context.Context, browser roomagent.Loc
 // followLiveBrowserTab keeps the live voice on the tab the user sees, as a
 // person would: a click that opens a new tab moves to it. Leaving that tab is
 // closesLiveBrowserTab's. It returns the page to show and the tab the current
-// one came from, or -1. A follow-up step that fails leaves the first result.
+// one came from, or -1. A detected bot wall or error stops immediately with no
+// follow-up calls; a follow-up step that fails leaves the first result.
 func (s *Service) followLiveBrowserTab(ctx context.Context, session voicelive.Session, browser roomagent.LocalBrowserTool, call roomagent.LocalBrowserToolCall, action, lastPage string, cameFrom int, result roomagent.LocalBrowserToolResult) (roomagent.LocalBrowserToolResult, int) {
-	if result.IsError {
+	if result.IsError || hasBotWall(result) {
 		return result, -1
 	}
 	beforeCount, beforeCurrent := voicelive.BrowserTabs(lastPage)
@@ -235,9 +243,13 @@ func (s *Service) followLiveBrowserTab(ctx context.Context, session voicelive.Se
 // switchLiveBrowserTab brings a tab to the front and reads its page.
 func (s *Service) switchLiveBrowserTab(ctx context.Context, session voicelive.Session, browser roomagent.LocalBrowserTool, call roomagent.LocalBrowserToolCall, index int) (roomagent.LocalBrowserToolResult, bool) {
 	call.ToolName, call.Arguments = "browser_tabs", map[string]any{"action": "select", "index": index}
-	if selected, err := browser.CallLocalBrowserTool(ctx, call); err != nil || selected.IsError {
+	selected, err := browser.CallLocalBrowserTool(ctx, call)
+	if err != nil || selected.IsError {
 		s.logger.Warn("live browser could not select a tab", "voice_session_id", session.ID, "error", err)
 		return roomagent.LocalBrowserToolResult{}, false
+	}
+	if hasBotWall(selected) {
+		return selected, true
 	}
 	call.ToolName, call.Arguments = "browser_snapshot", map[string]any{}
 	page, err := browser.CallLocalBrowserTool(ctx, call)

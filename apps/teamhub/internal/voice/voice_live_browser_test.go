@@ -15,10 +15,16 @@ import (
 type fakeLiveBrowser struct {
 	calls   []roomagent.LocalBrowserToolCall
 	answers map[string]string
+	results []roomagent.LocalBrowserToolResult
 }
 
 func (b *fakeLiveBrowser) CallLocalBrowserTool(_ context.Context, call roomagent.LocalBrowserToolCall) (roomagent.LocalBrowserToolResult, error) {
 	b.calls = append(b.calls, call)
+	if len(b.results) > 0 {
+		next := b.results[0]
+		b.results = b.results[1:]
+		return next, nil
+	}
 	return roomagent.LocalBrowserToolResult{Text: b.answers[call.ToolName]}, nil
 }
 
@@ -67,6 +73,61 @@ func TestLiveBrowserStaysOnATabWithoutANewOne(t *testing.T) {
 	}
 }
 
+func TestLiveBrowserStopsInsteadOfFollowingNewTabOnBotWall(t *testing.T) {
+	service := &Service{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	browser := &fakeLiveBrowser{answers: map[string]string{"browser_snapshot": articlePage}}
+	blocked := roomagent.LocalBrowserToolResult{
+		Text: clickedPage,
+		BotWall: &roomagent.LocalBrowserBotWall{
+			Detected: true,
+			Family:   "cloudflare",
+			Channel:  "user_chrome_extension",
+		},
+	}
+	result, cameFrom := service.followLiveBrowserTab(t.Context(), voicelive.Session{}, browser,
+		roomagent.LocalBrowserToolCall{ToolName: "browser_click"}, "click", searchPage, -1, blocked)
+	if len(browser.calls) != 0 {
+		t.Fatalf("expected 0 follow-up calls on bot wall, got %d: %+v", len(browser.calls), browser.calls)
+	}
+	if cameFrom != -1 || result.BotWall == nil || !result.BotWall.Detected || result.BotWall.Family != "cloudflare" {
+		t.Fatalf("bot wall result was lost or altered: result=%+v cameFrom=%d", result, cameFrom)
+	}
+	raw := formatLiveBrowserOutput(result, 0, "", cameFrom, "")
+	var payload struct {
+		BotWall       bool   `json:"bot_wall"`
+		BotWallFamily string `json:"bot_wall_family"`
+		Detail        string `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.BotWall || payload.BotWallFamily != "cloudflare" || strings.Contains(payload.Detail, "start_task") || strings.Contains(payload.Detail, "Nothing was done") {
+		t.Fatalf("unexpected bot wall output: %+v", payload)
+	}
+}
+
+func TestLiveBrowserCloseStopsImmediatelyOnIntermediateBotWall(t *testing.T) {
+	service := &Service{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	wall := &roomagent.LocalBrowserBotWall{Detected: true, Family: "geetest", Channel: "agent_cdp"}
+
+	closeBlocked := &fakeLiveBrowser{results: []roomagent.LocalBrowserToolResult{
+		{Text: articlePage, BotWall: wall},
+	}}
+	got, err := service.closeLiveBrowserTab(t.Context(), closeBlocked, roomagent.LocalBrowserToolCall{}, 1, 0, 2)
+	if err != nil || len(closeBlocked.calls) != 1 || got.BotWall == nil || !got.BotWall.Detected {
+		t.Fatalf("close bot wall: err=%v calls=%d botWall=%+v", err, len(closeBlocked.calls), got.BotWall)
+	}
+
+	selectBlocked := &fakeLiveBrowser{results: []roomagent.LocalBrowserToolResult{
+		{Text: searchPage},
+		{Text: searchPage, BotWall: wall},
+	}}
+	got, err = service.closeLiveBrowserTab(t.Context(), selectBlocked, roomagent.LocalBrowserToolCall{}, 1, 0, 2)
+	if err != nil || len(selectBlocked.calls) != 2 || got.BotWall == nil || !got.BotWall.Detected {
+		t.Fatalf("select bot wall: err=%v calls=%d botWall=%+v", err, len(selectBlocked.calls), got.BotWall)
+	}
+}
+
 func TestFormatLiveBrowserOutputSurfacesBotWallOnFirstPart(t *testing.T) {
 	var snapshot strings.Builder
 	for range 300 {
@@ -93,7 +154,7 @@ func TestFormatLiveBrowserOutputSurfacesBotWallOnFirstPart(t *testing.T) {
 	if !payload.BotWall || payload.BotWallFamily != "xiaohongshu_verify" || payload.Part != 1 || payload.Parts < 2 {
 		t.Fatalf("unexpected bot wall payload: %+v", payload)
 	}
-	if !strings.Contains(payload.Detail, "start_task") || strings.Contains(payload.Detail, "ui.humanPage") {
+	if !strings.Contains(payload.Detail, "take over") || strings.Contains(payload.Detail, "start_task") || strings.Contains(payload.Detail, "Nothing was done") || strings.Contains(payload.Detail, "ui.humanPage") {
 		t.Fatalf("unexpected bot wall detail: %q", payload.Detail)
 	}
 }

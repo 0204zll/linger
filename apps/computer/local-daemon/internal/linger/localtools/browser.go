@@ -1187,7 +1187,7 @@ func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedU
 		return result
 	}
 	lastURL := op.getLastBrowserURL()
-	annotated, signal, observedURL, recordURL, isErr := annotateBotWallForChannelWithHint(result, channel, requestedURL, lastURL, op == nil || !op.live)
+	annotated, signal, observedURL, recordURL, isErr := annotateBotWallForChannelMode(result, channel, requestedURL, lastURL, op != nil && op.live)
 	if isErr {
 		return result
 	}
@@ -1209,11 +1209,13 @@ func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedU
 	return annotated
 }
 
+const liveBotWallFallbackHint = "COMPUTER_BOT_WALL: this page hit an anti-bot or verification check. Stop interacting with this page, tell the user, and wait for them to take over on their desktop; do not retry, replay, or start a background task."
+
 func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, lastURL string) (json.RawMessage, *botWallSignal, string, string, bool) {
-	return annotateBotWallForChannelWithHint(result, channel, requestedURL, lastURL, true)
+	return annotateBotWallForChannelMode(result, channel, requestedURL, lastURL, false)
 }
 
-func annotateBotWallForChannelWithHint(result json.RawMessage, channel, requestedURL, lastURL string, includeHint bool) (json.RawMessage, *botWallSignal, string, string, bool) {
+func annotateBotWallForChannelMode(result json.RawMessage, channel, requestedURL, lastURL string, live bool) (json.RawMessage, *botWallSignal, string, string, bool) {
 	var reply map[string]any
 	if json.Unmarshal(result, &reply) != nil {
 		return result, nil, "", "", false
@@ -1256,26 +1258,29 @@ func annotateBotWallForChannelWithHint(result json.RawMessage, channel, requeste
 	}
 	meta["bot_wall"] = signal
 	reply["_meta"] = meta
-	if includeHint {
-		var hint string
-		if channel == botWallChannelUserChrome {
-			if observedURL != "" {
-				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
-			} else {
-				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
-			}
+	var hint string
+	if live {
+		// Older TeamHub builds ignore _meta.bot_wall and read only content text,
+		// so Live calls still receive a short stop-and-wait-for-user fallback
+		// without ui_exec scripts, URLs, or background-task instructions.
+		hint = liveBotWallFallbackHint
+	} else if channel == botWallChannelUserChrome {
+		if observedURL != "" {
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
 		} else {
-			switch {
-			case observedURL != "" && recordURL != "":
-				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
-			case observedURL != "":
-				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
-			default:
-				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
-			}
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
 		}
-		reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
+	} else {
+		switch {
+		case observedURL != "" && recordURL != "":
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
+		case observedURL != "":
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
+		default:
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
+		}
 	}
+	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
 	encoded, err := json.Marshal(reply)
 	if err != nil {
 		return result, signal, observedURL, recordURL, false
