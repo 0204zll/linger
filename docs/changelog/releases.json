@@ -2,54 +2,62 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.1.16",
-      "publishedAt": "2026-12-02",
+      "version": "0.2.0",
+      "publishedAt": "2026-12-04",
       "zh": {
-        "headline": "2+1 增量热更新与体验焕新",
+        "headline": "本地语音朗读、直连内置 Pi 与体验全面升级",
         "highlights": [
           {
-            "icon": "zap",
-            "title": "支持 2+1 拆包增量更新",
-            "summary": "前端与本地服务支持按模块增量升级与自动健康回滚，日常小版本更新更快更稳。"
+            "icon": "message",
+            "title": "本地语音朗读（TTS）与流式语音回复",
+            "summary": "重构设置 → 语音页面，新增本地 TTS（Kokoro / MOSS-TTS-Nano）与消息朗读悬浮控制条，并在标准语音模式下流式播报回复。"
+          },
+          {
+            "icon": "cpu",
+            "title": "直连内置 Pi 与 macOS 双引擎本地模型",
+            "summary": "本地模型与 BYOK 无需独立网关即可直连内置 Pi，支持 Apple 芯片 llama.cpp 与 PolyStrata 双引擎、量化保真度展示与更快启动。"
           },
           {
             "icon": "sparkles",
-            "title": "连接异常页与启动恢复页焕新",
-            "summary": "统一极简视觉与自动重连体验，启动失败页将冗长日志路径收进折叠排障抽屉。"
-          },
-          {
-            "icon": "message",
-            "title": "代码块复制更可靠",
-            "summary": "修复深色消息气泡内复制按钮对比度问题，并补齐剪贴板降级复制与完成反馈。"
+            "title": "Wiki 日周报热力图、24 款动效头像与 3 端桌面操控",
+            "summary": "Wiki 升级为按月竖向报告流与热力图，Agent 头像焕新为 24 款轻量 WebP 动效形象，Linux 桌面操控对齐三端并引入 2+1 增量更新基座。"
           }
         ],
         "fixes": [
-          "修复显式退出应用后部分本地后台服务未完全停止的问题",
-          "修复无系统托盘环境下关闭安装向导或主窗口后进程残留的问题"
+          "显式退出应用或无托盘关闭窗口时彻底停止全部本地后台服务、模型与语音进程",
+          "焕新桌面启动失败页与连接异常页，提供折叠排障诊断与自动恢复体验",
+          "新增 Windows 一键确认品牌安装页，并在打包版 Linux 启动时自动注册桌面快捷方式",
+          "自动继承系统代理设置，并将本地模型端口占用转为可重试提示",
+          "修复输入法（IME）组字期间在聊天框、表格与下拉框误触发回车提交的问题",
+          "修复深色气泡代码块复制与降级反馈，新增文件下载进度/取消控件与夜间静默推迟提醒"
         ]
       },
       "en": {
-        "headline": "2+1 incremental updates and recovery polish",
+        "headline": "Local Read aloud TTS, direct built-in Pi, and major upgrades",
         "highlights": [
           {
-            "icon": "zap",
-            "title": "2+1 modular incremental updates",
-            "summary": "Web and local services now update independently with health gates and automatic rollback."
+            "icon": "message",
+            "title": "Local Read aloud (TTS) and streaming Voice Mode",
+            "summary": "Reorganized Settings → Voice with local TTS (Kokoro / MOSS-TTS-Nano), a floating Read aloud mini-bar, and low-latency streamed voice replies."
+          },
+          {
+            "icon": "cpu",
+            "title": "Direct built-in Pi and dual-engine macOS local models",
+            "summary": "Connects local models and BYOK directly to bundled Pi without a separate gateway, adding dual llama.cpp + PolyStrata engines on Apple silicon and faster startup."
           },
           {
             "icon": "sparkles",
-            "title": "Refreshed connection and startup recovery",
-            "summary": "Unified serene recovery canvas with auto-reconnect and a collapsible diagnostics drawer."
-          },
-          {
-            "icon": "message",
-            "title": "More reliable code block copy",
-            "summary": "Improved copy button contrast on dark bubbles with fallback clipboard support."
+            "title": "Wiki report heatmap, 24 WebP avatars, and 3-OS Computer Use",
+            "summary": "Adds a vertical Wiki report stream with heatmap, 24 lightweight animated WebP Agent avatars, Linux Computer Use parity, and the 2+1 incremental update foundation."
           }
         ],
         "fixes": [
-          "Fixed local background services lingering after an explicit Quit",
-          "Fixed desktop process lingering when closing setup or the main window without a tray"
+          "Explicit Quit and closing without a tray now cleanly stop all local background services, models, and TTS sidecars",
+          "Redesigned startup-failed offline and unreachable pages with collapsible diagnostics and auto-recovery",
+          "Added a 1-step branded Windows installer confirmation page and automatic Linux XDG desktop launcher registration",
+          "Propagates OS system proxy settings and treats busy local-model ports as retryable during setup",
+          "Prevented Enter from firing prematurely during IME composition across chat, table cells, and comboboxes",
+          "Improved dark-bubble code copy, added inline Room file download controls, and deferred quiet-hours non-urgent wakes"
         ]
       }
     }

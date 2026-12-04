@@ -1053,21 +1053,26 @@ describe("desktop-release.sh publish", () => {
   });
 
   it("auto-renders release notes from docs/changelog/releases.json when --notes-file is omitted", () => {
+    const changelog = JSON.parse(
+      readFileSync(join(process.cwd(), "docs/changelog/releases.json"), "utf8"),
+    ) as { releases: Array<{ version: string }> };
+    const latestVersion = changelog.releases[0]!.version;
+
     const { bin, log } = setupPublish([
-      "Linger-0.1.16-macos-arm64.dmg",
-      "Linger-0.1.16-linux-x64.tar.gz",
-      "Linger-0.1.16-windows-x64-setup.exe",
+      `Linger-${latestVersion}-macos-arm64.dmg`,
+      `Linger-${latestVersion}-linux-x64.tar.gz`,
+      `Linger-${latestVersion}-windows-x64-setup.exe`,
       "SHA256SUMS.txt",
     ]);
 
-    const result = run(["publish", "desktop-v0.1.16"], {
+    const result = run(["publish", `desktop-v${latestVersion}`], {
       PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
     });
 
     expect(result.status).toBe(0);
     const calls = readFileSync(log, "utf8");
     expect(calls).toContain(
-      "release edit desktop-v0.1.16 --repo simplexai-labs/linger --notes-file ",
+      `release edit desktop-v${latestVersion} --repo simplexai-labs/linger --notes-file `,
     );
     expect(calls).toContain(" --draft=false --latest");
 
