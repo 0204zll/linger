@@ -1,9 +1,15 @@
+import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import path from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   probeLinuxStatusNotifierHost,
   type ProbeCommandRunner,
 } from "./linux-tray-probe.js";
+import { tempDirectory } from "./test-support.js";
 
 const missingTool = { code: 1, errorCode: "ENOENT", stdout: "", stderr: "" };
 const failed = { code: 1, stdout: "", stderr: "Connection refused" };
@@ -15,14 +21,52 @@ describe("linux-tray-probe", () => {
   );
   afterEach(() => vi.unstubAllEnvs());
 
-  it("does not spawn a probe or autolaunch a bus without a session address", async () => {
+  it("does not spawn a probe without an explicit address or runtime bus socket", async () => {
     vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
+    const dir = tempDirectory();
     const runCommand = vi.fn<ProbeCommandRunner>();
+    for (const runtimeDir of [undefined, dir]) {
+      vi.stubEnv("XDG_RUNTIME_DIR", runtimeDir);
+      expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+        "session_bus_address_missing",
+      );
+    }
+    writeFileSync(path.join(dir, "bus"), "");
     expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
       "session_bus_address_missing",
     );
     expect(runCommand).not.toHaveBeenCalled();
   });
+
+  it.runIf(process.platform === "linux")(
+    "queries the host through an absolute runtime bus socket without an explicit address",
+    async () => {
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
+      const dir = tempDirectory();
+      const server = createServer();
+      server.listen(path.join(dir, "bus"));
+      await once(server, "listening");
+      try {
+        const runCommand = vi
+          .fn<ProbeCommandRunner>()
+          .mockResolvedValue(reply("boolean true"));
+        vi.stubEnv("XDG_RUNTIME_DIR", path.relative(process.cwd(), dir));
+        expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+          "session_bus_address_missing",
+        );
+        expect(runCommand).not.toHaveBeenCalled();
+        vi.stubEnv("XDG_RUNTIME_DIR", dir);
+        expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+          "registered",
+        );
+        expect(runCommand).toHaveBeenCalledTimes(2);
+      } finally {
+        const closed = once(server, "close");
+        server.close();
+        await closed;
+      }
+    },
+  );
 
   it("distinguishes a failed session connection from an unowned watcher", async () => {
     const runCommand = vi

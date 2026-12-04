@@ -756,9 +756,11 @@ Gateway and runs Agents. The daemon exits with the app.
   the window to the tray when a tray host can reopen it; on Linux,
   `TrayModule.checkAvailable()` probes `org.freedesktop.DBus.NameHasOwner` and
   `IsStatusNotifierHostRegistered` live on close (`src/main/linux-tray-probe.ts`),
-  and only a confirmed registered host allows hiding. Without a session bus
-  address, watcher, registered host, or successful probe, close requests an
-  orderly quit. `tray.linux_host_unavailable` records the reason. Closing the setup window quits the app while un-enrolled and
+  and only a confirmed registered host allows hiding. If `DBUS_SESSION_BUS_ADDRESS`
+  is unset, the probe runs only when an absolute `XDG_RUNTIME_DIR` contains
+  a `bus` socket. Without a reachable host, close requests an orderly quit
+  and `tray.linux_host_unavailable` records the reason. Closing the setup
+  window quits the app while un-enrolled and
   idle/failed, and stays alive when an installation (`preparing`/`installing`/`ready`),
   subscription runtime install/sign-in, Windows NVIDIA driver install, or visible
   main window is active; opening Linger again (a second launch, the Dock, the
