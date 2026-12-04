@@ -137,6 +137,16 @@ a few of its experts, so the most-used ones stay next to the GPU and the rest wa
 one level further away, in system RAM on a PC and on the SSD when a Mac runs out of
 memory.
 
+With [PolyStrata v0.2.20-poly.10](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.10),
+[BasinKV](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/BASINKV.md)
+adds sparse long-context KV offload: a fixed hot FP16 slab stays in VRAM while
+older KV blocks stream on demand from pinned host RAM, keeping 128K–256K
+contexts within 8–24 GB GPUs. PolyStrata also adds native
+[Qwen4-35B-A3B](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/models/qwen4.md)
+support across Windows/Linux CUDA and Apple Silicon Metal, including native
+vision (`mmproj-BF16`), embedded MTP speculative decoding, and `none`, `low`,
+`high`, and `xhigh` reasoning effort levels.
+
 ![On an NVIDIA PC, CUDA memory holds the most-used experts and the CPU computes the rest from system RAM at the same time; on Apple Silicon, Metal unified memory holds the model when it fits and the SSD serves the rest, with the next layer read ahead; the model can also draft a few tokens that one full pass checks](../assets/feature-local-engine.jpg)
 
 <sub>PolyStrata is open source (MIT) and runs Qwen3.8-Flash-Next on the Strata

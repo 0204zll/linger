@@ -27,6 +27,7 @@
 
 ## 📣 Latest news
 
+- 🚀 **2026-12:** Added [PolyStrata v0.2.20-poly.10](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.10) with **Qwen4-35B-A3B** (native vision, embedded MTP, true zero-thinking `none` reasoning effort) and **BasinKV** sparse long-context KV offload across Windows/Linux CUDA and Apple Silicon Metal — **82–94 tok/s** at **128K** (`UD-Q3_K_XL`, 8 GB NVIDIA VRAM cap), **131–191 tok/s** up to **256K** on an RTX 4090 D 24 GB (`UD-Q4_K_XL`), and **105 tok/s** at **256K** on Apple M5 Ultra Metal (`UD-Q4_K_XL`). Install it from **Settings › Models** in Linger Desktop `0.2.1`. ⚡
 - 🚀 **2026-11:** Added [PolyStrata v0.2.20-poly.6](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.6) with **Inkling 2 Mini** support — up to **53 tok/s** on an 8 GB laptop GPU, **68 tok/s** on a 12 GB RTX 3060, and **196 tok/s** on an RTX 5090. ⚡
 
 ## Cool features
@@ -35,10 +36,31 @@
 
 <a href="docs/local-inference.md"><img src="assets/feature-local-moe.webp" width="100%" alt="Local models: run a 125B model on a 12 GB GPU, powered by PolyStrata. Two panels compare the same model, Qwen3.8-Flash-Next (125B), whose 2-bit file is 39 GB. GPU only, the baseline: the whole model has to fit on the card; it slides onto a 12 GB GPU, only 12 GB fits and the other 27 GB has nowhere to go, so it needs 39 GB or more of VRAM, more than an RTX 5090. With PolyStrata: for each token a router picks a few experts and sends it down a wire to where they sit. The experts used most stay on the 12 GB GPU, those used sometimes wait in 64 GB of RAM and those used rarely on the SSD. An expert in RAM that keeps being picked moves up to the GPU, and one picked on the SSD is read into RAM. Result: 45.5 tokens per second on a 12 GB RTX 3060"></a>
 
-Efficient AI model–harness co-design brings a full local agent to consumer Macs and PCs. Our MoE inference engine, PolyStrata, keeps a model's busiest experts on your GPU and the rest in RAM or on SSD, so larger models run with less GPU memory: the **125B** Qwen3.8-Flash-Next runs on a **12 GB card** with 64 GB of RAM. The model runs on your own machine instead of a remote server, so there is no cloud bill and no token fee.
+Efficient AI model–harness co-design brings a full local agent to consumer Macs and PCs. Our MoE inference engine, PolyStrata, keeps a model's busiest experts on your GPU and the rest in RAM or on SSD, so larger models run with less GPU memory: the **125B** Qwen3.8-Flash-Next runs on a **12 GB card** with 64 GB of RAM. The model runs on your own machine instead of a remote server, so there is no cloud bill and no token fee. With **BasinKV** sparse KV offload in PolyStrata `v0.2.20-poly.10`, long conversations up to **128K–256K** also stay within consumer VRAM limits instead of running out of memory — including **Qwen4-35B-A3B** with native vision (`mmproj-BF16`), embedded MTP speculative decoding, and native Apple Silicon Metal support.
+
+<details open>
+<summary><b>New · Qwen4-35B-A3B (PolyStrata v0.2.20-poly.10):</b> 128K–256K long-context speeds across 8 GB, 24 GB and Apple Silicon</summary>
+
+<table>
+  <tr>
+    <th align="left" width="2400">Hardware</th>
+    <th align="left" width="3200">Quant &amp; config</th>
+    <th align="center" width="1300">Context</th>
+    <th align="center" width="2100">Decode, tok/s</th>
+    <th align="center" width="1000">NIAH</th>
+  </tr>
+  <tr><td>8 GB NVIDIA VRAM cap (CUDA 13)</td><td><code>UD-Q3_K_XL</code> · BasinKV + MTP (Linger 8–16 GB tier)</td><td align="center">8K → 128K</td><td align="center"><b>82–94</b></td><td align="center">PASS</td></tr>
+  <tr><td>Laptop RTX 5060 8 GB (Windows CUDA 13)</td><td><code>UD-IQ2_XS</code> · BasinKV (peak VRAM flat at 6.1 GiB)</td><td align="center">8K → 256K</td><td align="center"><b>50.0 → 33.6</b></td><td align="center">5/5 PASS</td></tr>
+  <tr><td>RTX 4090 D 24 GB (Linux CUDA 13)</td><td><code>UD-Q4_K_XL</code> · BasinKV + MTP (Linger 24 GB tier)</td><td align="center">8K → 256K</td><td align="center"><b>131–191</b> (short MTP 207–225)</td><td align="center">PASS</td></tr>
+  <tr><td>Apple M5 Ultra (macOS Metal)</td><td><code>UD-Q4_K_XL</code> · Native Metal FP16 KV + MTP</td><td align="center">8K → 256K</td><td align="center"><b>121 → 105</b> (short MTP 124–148)</td><td align="center">5/5 PASS</td></tr>
+</table>
+
+See [PolyStrata Qwen4](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/models/qwen4.md) and [BasinKV](https://github.com/simplexai-labs/PolyStrata/blob/main/docs/BASINKV.md) for methodology and settings; with DFlash2 speculative decoding, peak decode reaches **399 tok/s** on RTX 4090 D (`UD-IQ2_XS`) and **305 tok/s** on RTX PRO 6000 (`UD-Q4_K_XL`).
+
+</details>
 
 <details>
-<summary><b>Speed:</b> how fast seven MoE models write on 8, 12 and 32 GB GPUs</summary>
+<summary><b>Speed:</b> how fast eight MoE models write on 8, 12 and 32 GB GPUs</summary>
 
 <table>
   <tr>
@@ -54,9 +76,10 @@ Efficient AI model–harness co-design brings a full local agent to consumer Mac
   <tr><td>Ornith 1.5</td><td align="center">76–82</td><td align="center">80–82</td><td align="center">316–319</td></tr>
   <tr><td>Gemma 4 26B-A4B</td><td align="center">92–93</td><td align="center">78.0 (Q4 file)</td><td align="center">353–356</td></tr>
   <tr><td>Tiel Coder 35B-A3B</td><td align="center">83</td><td align="center">78.8</td><td align="center">337–345</td></tr>
+  <tr><td>Inkling 2 Mini</td><td align="center">53</td><td align="center">68</td><td align="center">196</td></tr>
 </table>
 
-Full results (**5 more models**!) can be found in [PolyStrata](https://github.com/simplexai-labs/PolyStrata#how-fast-is-it).
+Full results across all supported models can be found in [PolyStrata](https://github.com/simplexai-labs/PolyStrata#how-fast-is-it).
 
 </details>
 
@@ -92,6 +115,8 @@ Full benchmarks, test conditions, and scoring details: [docs.heylinger.com/hardw
 <!-- END GENERATED: public-tiers tiers -->
 
 </details>
+
+Want to try **Qwen4-35B-A3B** right away? Open **Settings › Models** and install it from the Model Library: `UD-Q3_K_XL` runs at 128K–256K with BasinKV on 8–16 GB NVIDIA GPUs, and `UD-Q4_K_XL` runs at 256K on 24 GB+ NVIDIA GPUs and 48 GB+ Apple Silicon Macs, with selectable **Hugging Face** and **ModelScope** download sources.
 
 ### Linger Benchmark: Local agents tested on real everyday work
 
@@ -149,7 +174,7 @@ No second time needed. Name the kind and it changes whether you are told; name t
 - **[Task delegation](docs/task-delegation.md):** Long work runs in the background while the chat stays with you. An agent hands long work to background copies of itself and keeps talking with you while the work runs.
 - **[Model scheduling](docs/model-scheduling.md):** One model, many agents, your work first. Every agent, approval and background job shares the local model, so work you are waiting for starts at once and background work waits until the model is quiet.
 - **[Bring your own runtime](docs/local-inference.md):** Claude Code, Codex, Pi or Antigravity, on your GPU or your subscription. Each runs as it always does, on local models or on the plan you already pay for.
-- **[Voice](docs/voice.md):** Record a meeting with a live transcript, ask what was said, and hand the follow-ups to Another Me.
+- **[Voice](docs/voice.md):** Record a meeting with a live transcript, ask what was said, and hand the follow-ups to Another Me — plus local Read aloud TTS and low-latency streaming voice replies paired with zero-thinking local models.
 
 ## Quick start
 
@@ -178,6 +203,10 @@ copy them or change the password.
 
 There is no package for Intel Macs; use Docker Compose there. Check each
 download against `SHA256SUMS.txt` from the same release.
+
+After installing, open **Settings › Models** to install **Qwen4-35B-A3B** from
+the Model Library and choose **Hugging Face** or **ModelScope** as your
+download source.
 
 See [Install the desktop app](https://docs.heylinger.com/install/desktop-app)
 for the install steps and for help when setup fails.
@@ -288,7 +317,7 @@ Star Linger on GitHub to follow along, and choose **Watch → Custom → Release
 
 Linger is built on these open-source projects:
 
-- **[PolyStrata](https://github.com/simplexai-labs/PolyStrata):** Runs local models, keeping the experts a model uses most on your GPU.
+- **[PolyStrata](https://github.com/simplexai-labs/PolyStrata):** Runs local models with GPU expert caching, sparse long-context KV offload (BasinKV), and native Apple Silicon Metal support.
 - **[Strata](https://github.com/Niko1221/Strata):** The inference engine PolyStrata is built on. It runs Qwen3.8-Flash-Next.
 - **[BlockNote](https://github.com/TypeCellOS/BlockNote), [Yjs](https://github.com/yjs/yjs) and [Hocuspocus](https://github.com/ueberdosis/hocuspocus):** Power the documents that people and agents edit together.
 - **[Hindsight](https://github.com/vectorize-io/hindsight):** Where agent memory's fact extraction and search come from.
