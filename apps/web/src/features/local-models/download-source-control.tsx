@@ -82,6 +82,9 @@ export function DownloadSourceControl({
   });
   const redetect = useMutation({
     mutationFn: () => redetectDownloadSource(client, tenantId, computerId),
+    onError: () => {
+      setOpen(false);
+    },
     onMutate: () => {
       mutation.reset();
     },
@@ -122,7 +125,7 @@ export function DownloadSourceControl({
     },
   ];
 
-  const redetectHint = state.env_forced
+  const redetectHint = locked
     ? undefined
     : state.preference !== "auto"
       ? t(m.downloadSourceRedetectAutoOnly)
@@ -392,8 +395,10 @@ function DownloadSourcePopover({
       >
         {options.map((option) => {
           const selected = option.id === value;
+          const hintId = `${listboxId}-${option.id}-hint`;
           return (
             <button
+              aria-describedby={hintId}
               aria-label={option.label}
               aria-selected={selected}
               className={cn(
@@ -423,7 +428,10 @@ function DownloadSourcePopover({
                 <span className="text-[13px] leading-snug font-medium text-foreground">
                   {option.label}
                 </span>
-                <span className="text-[11.5px] leading-snug text-muted-foreground">
+                <span
+                  className="text-[11.5px] leading-snug text-muted-foreground"
+                  id={hintId}
+                >
                   {option.hint}
                 </span>
               </span>
@@ -474,7 +482,9 @@ function autoOptionHint(
   resolvedMirror: string | undefined,
   t: Translate,
 ) {
-  if (!resolvedMirror) return t(m.downloadSourceAutoHint);
+  if (state.preference !== "auto" || !resolvedMirror) {
+    return t(m.downloadSourceAutoHint);
+  }
   if (state.method === "probe") {
     return t(m.downloadSourceAutoUsingDetected, { mirror: resolvedMirror });
   }

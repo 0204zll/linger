@@ -344,6 +344,7 @@ describe("DownloadSourceControl", () => {
     });
     expect(trigger).toBeDisabled();
     expect(screen.getByRole("button", { name: "Re-detect" })).toBeDisabled();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     expect(
       screen.getByText("SIMPLEX_REGION overrides this setting."),
     ).toBeVisible();
@@ -352,5 +353,214 @@ describe("DownloadSourceControl", () => {
     fireEvent.click(trigger);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(runtime.server.requestsTo("PUT", sourcePath)).toHaveLength(0);
+  });
+
+  it("keeps the generic Auto hint after selecting a manual mirror", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: true,
+      preference: "auto" as const,
+      viewer_is_owner: true,
+    }));
+    runtime.server.on("PUT", sourcePath, ({ body }) => {
+      const preference = (body as { preference: "auto" | "cn" | "global" })
+        .preference;
+      const effective_region = preference === "global" ? "global" : "cn";
+      return {
+        computer_id: computerId,
+        effective_region,
+        env_forced: false,
+        method: "user" as const,
+        online: true,
+        preference,
+        viewer_is_owner: true,
+      };
+    });
+    renderControl(runtime);
+
+    let opened = await openDropdown();
+    fireEvent.click(
+      within(opened.listbox).getByRole("option", { name: "ModelScope" }),
+    );
+    await waitFor(() => {
+      expect(opened.trigger).toHaveTextContent("Source:ModelScope");
+    });
+
+    opened = await openDropdown();
+    const autoAfterCn = within(opened.listbox).getByRole("option", {
+      name: "Auto",
+    });
+    expect(autoAfterCn).toHaveAttribute("aria-selected", "false");
+    expect(autoAfterCn).toHaveAccessibleDescription(
+      "Picks the fastest mirror automatically",
+    );
+    expect(
+      within(opened.listbox).queryByText("Using ModelScope"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(opened.listbox).getByRole("option", { name: "Hugging Face" }),
+    );
+    await waitFor(() => {
+      expect(opened.trigger).toHaveTextContent("Source:Hugging Face");
+    });
+
+    opened = await openDropdown();
+    const autoAfterGlobal = within(opened.listbox).getByRole("option", {
+      name: "Auto",
+    });
+    expect(autoAfterGlobal).toHaveAccessibleDescription(
+      "Picks the fastest mirror automatically",
+    );
+    expect(
+      within(opened.listbox).queryByText("Using Hugging Face"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("closes the popover and shows an alert when popover Re-detect fails", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: true,
+      preference: "auto" as const,
+      viewer_is_owner: true,
+    }));
+    runtime.server.on("POST", redetectPath, () =>
+      teamHubErrorResponse(
+        502,
+        "DOWNLOAD_SOURCE_FAILED",
+        "The Computer could not re-detect its download source",
+      ),
+    );
+    renderControl(runtime);
+
+    await openDropdown();
+    const popover = document.querySelector("[data-download-source-popover]");
+    expect(popover).not.toBeNull();
+    fireEvent.click(
+      within(popover as HTMLElement).getByRole("button", { name: "Re-detect" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    });
+    expect(document.querySelector("[data-download-source-popover]")).toBeNull();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent(
+      "The download source could not be changed.",
+    );
+  });
+
+  it("suppresses the Re-detect tooltip when offline or read-only and shows it when unlocked", async () => {
+    const offlineRuntime = createTestTeamHubRuntime();
+    offlineRuntime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: false,
+      preference: "auto" as const,
+      viewer_is_owner: true,
+    }));
+    renderControl(offlineRuntime);
+    expect(
+      await screen.findByRole("button", { name: "Re-detect" }),
+    ).toBeDisabled();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    cleanup();
+
+    const readOnlyRuntime = createTestTeamHubRuntime();
+    readOnlyRuntime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: true,
+      preference: "auto" as const,
+      viewer_is_owner: false,
+    }));
+    renderControl(readOnlyRuntime);
+    expect(
+      await screen.findByRole("button", { name: "Re-detect" }),
+    ).toBeDisabled();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    cleanup();
+
+    const unlockedRuntime = createTestTeamHubRuntime();
+    unlockedRuntime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: true,
+      preference: "auto" as const,
+      viewer_is_owner: true,
+    }));
+    renderControl(unlockedRuntime);
+    expect(
+      await screen.findByRole("button", { name: "Re-detect" }),
+    ).toBeEnabled();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Re-detect fastest mirror",
+    );
+
+    cleanup();
+
+    const manualRuntime = createTestTeamHubRuntime();
+    manualRuntime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "user" as const,
+      online: true,
+      preference: "cn" as const,
+      viewer_is_owner: true,
+    }));
+    renderControl(manualRuntime);
+    expect(
+      await screen.findByRole("button", { name: "Re-detect" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Available in Auto mode",
+    );
+  });
+
+  it("wires each option button aria-describedby to its hint element", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", sourcePath, () => ({
+      computer_id: computerId,
+      effective_region: "cn" as const,
+      env_forced: false,
+      method: "probe" as const,
+      online: true,
+      preference: "auto" as const,
+      viewer_is_owner: true,
+    }));
+    renderControl(runtime);
+
+    const { listbox } = await openDropdown();
+    const expected = [
+      { hint: "Using ModelScope (detected)", name: "Auto" },
+      { hint: "China mirror", name: "ModelScope" },
+      { hint: "Official global hub", name: "Hugging Face" },
+    ];
+    for (const item of expected) {
+      const option = within(listbox).getByRole("option", { name: item.name });
+      const hintId = option.getAttribute("aria-describedby");
+      expect(hintId).toBeTruthy();
+      const hintElement = hintId ? document.getElementById(hintId) : null;
+      expect(hintElement).toHaveTextContent(item.hint);
+      expect(option).toHaveAccessibleDescription(item.hint);
+    }
   });
 });
