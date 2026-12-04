@@ -51,6 +51,11 @@
       "types": "./src/node.ts",
       "linger-production": "./dist/node.js",
       "default": "./src/node.ts"
+    },
+    "./windows-private": {
+      "types": "./src/windows-private.ts",
+      "linger-production": "./dist/windows-private.js",
+      "default": "./src/windows-private.ts"
     }
   },
   "scripts": {

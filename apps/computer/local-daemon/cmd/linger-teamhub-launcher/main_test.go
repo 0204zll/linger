@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 func evalPath(t *testing.T, path string) string {
@@ -620,4 +622,57 @@ func TestRunPreservesMultilineArgsStdioEnvAndExitCode(t *testing.T) {
 			t.Fatalf("launcher process env mutated: ELECTRON_RUN_AS_NODE=%q", os.Getenv("ELECTRON_RUN_AS_NODE"))
 		}
 	})
+}
+
+func TestRunInterceptsProtectWindowsDirsFlag(t *testing.T) {
+	// Use a nonexistent launcher path with no teamhub.js or node to prove the
+	// internal flag is handled directly and never resolves or forwards to Node.
+	missingLauncher := filepath.Join(t.TempDir(), "missing", teamHubBinaryName())
+	targetDir := t.TempDir()
+	payload, err := json.Marshal(map[string][]string{"paths": {targetDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run(missingLauncher, []string{privatefs.ProtectDirsCLIFlag}, bytes.NewReader(payload), &stdout, &stderr); err != nil {
+		t.Fatalf("run(%s) failed: %v (stderr=%q)", privatefs.ProtectDirsCLIFlag, err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	var okResp struct {
+		Protocol string `json:"protocol"`
+		OK       bool   `json:"ok"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &okResp); err != nil {
+		t.Fatalf("decode stdout %q: %v", stdout.String(), err)
+	}
+	if okResp.Protocol != privatefs.ProtectDirsProtocol || !okResp.OK {
+		t.Fatalf("unexpected response: %+v", okResp)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err = run(missingLauncher, []string{privatefs.ProtectDirsCLIFlag}, strings.NewReader("{}"), &stdout, &stderr)
+	if !errors.Is(err, errSilentExit) {
+		t.Fatalf("err = %v, want errSilentExit", err)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	var failResp struct {
+		Protocol string `json:"protocol"`
+		OK       bool   `json:"ok"`
+		Failure  *struct {
+			Code  string `json:"code"`
+			Stage string `json:"stage"`
+		} `json:"failure"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &failResp); err != nil {
+		t.Fatalf("decode failure stdout %q: %v", stdout.String(), err)
+	}
+	if failResp.Protocol != privatefs.ProtectDirsProtocol || failResp.OK || failResp.Failure == nil || failResp.Failure.Code != "UNCHECKED" || failResp.Failure.Stage != "init" {
+		t.Fatalf("unexpected failure response: %+v", failResp)
+	}
 }

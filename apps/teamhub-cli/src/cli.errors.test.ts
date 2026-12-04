@@ -4,10 +4,29 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "./cli.js";
+import * as fileExecutor from "./file-executor.js";
+import { TeamHubFileError } from "./files/teamhub-working-copies.js";
 import { writeCliConfig } from "./test-support/cli-config.js";
+
+vi.mock("./file-executor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./file-executor.js")>();
+  return {
+    ...actual,
+    executeFileCommand: vi.fn(actual.executeFileCommand),
+  };
+});
+
+const actualFileExecutor =
+  await vi.importActual<typeof import("./file-executor.js")>(
+    "./file-executor.js",
+  );
+const executeFileCommand = vi.mocked(fileExecutor.executeFileCommand);
 
 const roots: string[] = [];
 afterEach(async () => {
+  executeFileCommand
+    .mockReset()
+    .mockImplementation(actualFileExecutor.executeFileCommand);
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -332,5 +351,34 @@ describe("command errors name what to fix", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("exits 126 immediately when invoked with the internal Windows directory protection flag", async () => {
+    const result = await run(["--linger-internal-protect-windows-dirs"]);
+    expect(result.code).toBe(126);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
+    expect(result.fetcher).not.toHaveBeenCalled();
+  });
+
+  it("preserves TeamHubFileError state_unavailable code and details.reason in JSON output", async () => {
+    executeFileCommand.mockRejectedValueOnce(
+      new TeamHubFileError(
+        "state_unavailable",
+        "Could not protect local recovery metadata (UNSAFE_OWNER). Check workspace ownership and permissions before retrying.",
+        { reason: "UNSAFE_OWNER" },
+      ),
+    );
+    const result = await run(["docs", "list", "--json"]);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stderr)).toEqual({
+      error: {
+        code: "state_unavailable",
+        message:
+          "Could not protect local recovery metadata (UNSAFE_OWNER). Check workspace ownership and permissions before retrying.",
+        command: "docs list",
+        details: { reason: "UNSAFE_OWNER" },
+      },
+    });
   });
 });

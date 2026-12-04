@@ -47,6 +47,28 @@ func attributes() (*windows.SecurityAttributes, error) {
 	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
 }
 
+// win32ExtendedPath prefixes cleaned local absolute paths at or above 248
+// bytes with \\?\ so Win32 file and security APIs succeed past MAX_PATH.
+// Callers must validate that cleanPath is a cleaned local absolute path
+// without a UNC prefix or alternate data stream separator before calling.
+func win32ExtendedPath(cleanPath string) string {
+	if len(cleanPath) < 248 || strings.HasPrefix(cleanPath, `\\?\`) {
+		return cleanPath
+	}
+	return `\\?\` + cleanPath
+}
+
+func win32LocalExtendedPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(absolute, `\\`) || hasUnsafeStreamSeparator(absolute) {
+		return "", errors.New("private state requires a local filesystem path")
+	}
+	return win32ExtendedPath(absolute), nil
+}
+
 // pinParents rejects every reparse point and keeps each ancestor open without
 // FILE_SHARE_DELETE until the target has been opened. A junction or parent
 // rename therefore cannot redirect the path between validation and opening it.
@@ -55,7 +77,7 @@ func pinParents(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(absolute, `\\`) || strings.Contains(strings.TrimPrefix(absolute, filepath.VolumeName(absolute)), ":") {
+	if strings.HasPrefix(absolute, `\\`) || hasUnsafeStreamSeparator(absolute) {
 		return nil, errors.New("private state requires a local filesystem path")
 	}
 	parent := filepath.Dir(absolute)
@@ -75,7 +97,7 @@ func pinParents(path string) (func(), error) {
 		}
 	}
 	for i := len(paths) - 1; i >= 0; i-- {
-		name, err := windows.UTF16PtrFromString(paths[i])
+		name, err := windows.UTF16PtrFromString(win32ExtendedPath(paths[i]))
 		if err != nil {
 			closeAll()
 			return nil, err
@@ -105,7 +127,11 @@ func openHandle(path string, access, disposition uint32, sa *windows.SecurityAtt
 		return nil, err
 	}
 	defer closeParents()
-	name, err := windows.UTF16PtrFromString(path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(win32ExtendedPath(absolute))
 	if err != nil {
 		return nil, err
 	}
@@ -245,9 +271,13 @@ func EnsureDir(path string) error {
 	if !filepath.IsAbs(path) {
 		return errors.New("private directory must be absolute")
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		parent := filepath.Dir(path)
-		if parent == path {
+	cleanPath := filepath.Clean(path)
+	if strings.HasPrefix(cleanPath, `\\`) || hasUnsafeStreamSeparator(cleanPath) {
+		return errors.New("private state requires a local filesystem path")
+	}
+	if _, err := os.Lstat(cleanPath); errors.Is(err, os.ErrNotExist) {
+		parent := filepath.Dir(cleanPath)
+		if parent == cleanPath {
 			return err
 		}
 		if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
@@ -257,7 +287,7 @@ func EnsureDir(path string) error {
 		} else if err != nil {
 			return err
 		}
-		release, err := pinParents(path)
+		release, err := pinParents(cleanPath)
 		if err != nil {
 			return err
 		}
@@ -266,7 +296,7 @@ func EnsureDir(path string) error {
 		if err != nil {
 			return err
 		}
-		name, err := windows.UTF16PtrFromString(path)
+		name, err := windows.UTF16PtrFromString(win32ExtendedPath(cleanPath))
 		if err != nil {
 			return err
 		}
@@ -276,7 +306,7 @@ func EnsureDir(path string) error {
 	} else if err != nil {
 		return err
 	}
-	file, err := openHandle(path, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.OPEN_EXISTING, nil)
+	file, err := openHandle(cleanPath, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.OPEN_EXISTING, nil)
 	if err != nil {
 		return err
 	}

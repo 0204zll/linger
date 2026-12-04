@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isRecord } from "@linger/service-kit";
 import {
   configurationDirectory,
   createLocalPathResolver,
@@ -112,13 +113,17 @@ function unexpectedFailure(error: unknown, operationId?: string): CliError {
     fileLayers.has(error.name) &&
     "code" in error &&
     typeof error.code === "string"
-  )
+  ) {
+    const details =
+      "details" in error && isRecord(error.details) ? { ...error.details } : {};
     return new CliError(
       fileLayerCodes.has(error.code)
         ? (error.code as ErrorCode)
         : "invalid_input",
       error.message,
+      details,
     );
+  }
   if (operationId)
     return new CliError(
       "outcome_unknown",
@@ -135,6 +140,10 @@ export async function runCli(
   args: readonly string[],
   dependencies: CliDependencies,
 ): Promise<number> {
+  // Older teamhub.exe launchers forward unknown flags to teamhub.js; exit
+  // immediately to prevent recursive invocation when probing native support.
+  if (args.length === 1 && args[0] === "--linger-internal-protect-windows-dirs")
+    return 126;
   let json = args.includes("--json");
   let selected = findCommand(args);
   let target: CommandTarget | undefined;

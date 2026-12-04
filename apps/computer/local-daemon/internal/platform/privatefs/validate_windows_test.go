@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -246,5 +247,36 @@ func TestVerifyTargetDACLEdgeCases(t *testing.T) {
 	}
 	if failure := verifyTargetDACL(callbackSD, false, userSID, systemSID); failure == nil || failure.Code != "SHARED_ACCESS" {
 		t.Fatalf("expected SHARED_ACCESS for unsupported callback ACE type, got %+v", failure)
+	}
+}
+
+func TestValidateOrRepairLongPath(t *testing.T) {
+	dir := t.TempDir()
+	for len(dir) <= 270 {
+		dir = filepath.Join(dir, "long-validate-segment-0123456789")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(%d-byte path): %v", len(dir), err)
+	}
+	if failure := ValidateOrRepair(dir, "directory", true); failure != nil {
+		t.Fatalf("ValidateOrRepair repair on %d-byte path failed: %+v", len(dir), failure)
+	}
+	if failure := ValidateOrRepair(dir, "directory", false); failure != nil {
+		t.Fatalf("ValidateOrRepair verify on %d-byte path failed: %+v", len(dir), failure)
+	}
+
+	// Verify ValidationFailure.Ancestor keeps the human-readable path without \\?\.
+	junction := filepath.Join(dir, "link")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", win32ExtendedPath(junction), t.TempDir()).CombinedOutput(); err != nil {
+		t.Fatalf("create junction: %v (%s)", err, string(out))
+	}
+	t.Cleanup(func() { _ = os.Remove(junction) })
+
+	failure := ValidateOrRepair(filepath.Join(junction, "nested"), "location", false)
+	if failure == nil || failure.Code != "UNSAFE_PARENT_LINK" {
+		t.Fatalf("expected UNSAFE_PARENT_LINK under long-path junction, got %+v", failure)
+	}
+	if strings.HasPrefix(failure.Ancestor, `\\?\`) || failure.Ancestor != junction {
+		t.Fatalf("failure.Ancestor = %q, want human-readable %q without extended prefix", failure.Ancestor, junction)
 	}
 }

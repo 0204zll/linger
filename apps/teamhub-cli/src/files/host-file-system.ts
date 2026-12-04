@@ -1,7 +1,18 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { copyFile, link, lstat, open, rename } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isRecord } from "@linger/service-kit";
+import {
+  WINDOWS_PRIVATE_SCRIPT,
+  parseWindowsPrivateFailure,
+  windowsPowerShellArguments,
+  windowsPowerShellEnv,
+  windowsPowerShellPath,
+  type ParsedWindowsPrivateFailure,
+} from "@linger/service-kit/windows-private";
+import { TeamHubFileError } from "./teamhub-working-copies.js";
 
 /** Node cannot open or fsync directory handles on Windows (EPERM). */
 export async function syncHostDirectory(directory: string): Promise<void> {
@@ -16,6 +27,8 @@ export async function syncHostDirectory(directory: string): Promise<void> {
 
 const WINDOWS_SHARING_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const REPLACE_RETRY_BUDGET_MS = 3_000;
+const WINDOWS_PROTECT_TIMEOUT_MS = 30_000;
+const WINDOWS_PROTECT_PROTOCOL = "linger-win-private-v1";
 
 /**
  * Windows refuses to replace a file another process holds open without
@@ -78,96 +91,294 @@ export async function createHostFileExclusive(
   }
 }
 
-/** mkdir's mode is ignored on Windows; protect recovery bytes with a DACL. */
-export async function protectWindowsDirectories(
-  directories: readonly string[],
-): Promise<void> {
-  if (process.platform !== "win32") return;
+export interface WindowsHelperExecOptions {
+  readonly input: string;
+  readonly timeoutMs: number;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface WindowsHelperExecResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly errorCode?: string;
+}
+
+export interface ProtectWindowsDirectoriesOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly entryPath?: string;
+  readonly execFile?: (
+    file: string,
+    args: readonly string[],
+    options: WindowsHelperExecOptions,
+  ) => Promise<WindowsHelperExecResult>;
+  readonly existsSync?: (filePath: string) => boolean;
+  readonly lstat?: typeof lstat;
+}
+
+function defaultIsExistingFile(candidate: string): boolean {
   try {
-    await protectWindowsDirectoryPermissions(directories);
+    return statSync(candidate).isFile();
   } catch {
-    throw Object.assign(
-      new Error(
-        "Could not protect local recovery metadata. Check workspace ownership and Windows PowerShell availability before retrying.",
-      ),
-      { code: "state_unavailable" },
-    );
+    return false;
   }
 }
 
-async function protectWindowsDirectoryPermissions(
-  directories: readonly string[],
-): Promise<void> {
-  const systemRoot = process.env.SystemRoot;
-  if (!systemRoot || !/^[a-z]:[\\/]/iu.test(systemRoot))
-    throw new Error("Windows system directory is unavailable");
-  // An absolute system path avoids executing a workspace powershell.exe.
-  const powershell = path.win32.join(
-    systemRoot,
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-  const identities = await Promise.all(
-    directories.map(async (directory) => {
-      const metadata = await lstat(directory, { bigint: true });
-      if (!metadata.isDirectory() || metadata.isSymbolicLink())
-        throw new Error("Recovery metadata is not a local directory");
-      return metadata;
-    }),
-  );
-  const script = `
-$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
-$directories = ConvertFrom-Json ([Console]::In.ReadToEnd())
-$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-foreach ($directory in $directories) {
-  if (([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    throw 'Recovery metadata must not be a reparse point'
-  }
-  $existing = [IO.Directory]::GetAccessControl($directory)
-  if ($existing.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) {
-    throw 'Recovery metadata belongs to a different user'
-  }
-  $acl = New-Object Security.AccessControl.DirectorySecurity
-  $acl.SetAccessRuleProtection($true, $false)
-  foreach ($sid in @($user.Value, 'S-1-5-18', 'S-1-5-32-544')) {
-    $identity = New-Object Security.Principal.SecurityIdentifier($sid)
-    $rule = New-Object Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', $inheritance, 'None', 'Allow')
-    $acl.AddAccessRule($rule)
-  }
-  [IO.Directory]::SetAccessControl($directory, $acl)
-}
-`;
-  await new Promise<void>((resolve, reject) => {
+function defaultExecWindowsHelper(
+  file: string,
+  args: readonly string[],
+  options: WindowsHelperExecOptions,
+): Promise<WindowsHelperExecResult> {
+  return new Promise((resolve) => {
     const child = execFile(
-      powershell,
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-      { windowsHide: true, encoding: "utf8" },
-      (error) =>
-        error
-          ? reject(error instanceof Error ? error : new Error(error.message))
-          : resolve(),
+      file,
+      [...args],
+      {
+        windowsHide: true,
+        encoding: "utf8",
+        timeout: options.timeoutMs,
+        ...(options.env ? { env: options.env } : {}),
+      },
+      (error, stdout) => {
+        if (!error) {
+          resolve({ code: 0, stdout: stdout ?? "" });
+          return;
+        }
+        const code = typeof error.code === "number" ? error.code : 1;
+        const errorCode =
+          typeof error.code === "string"
+            ? error.code
+            : error.killed
+              ? "TIMEOUT"
+              : undefined;
+        resolve({
+          code,
+          stdout: stdout ?? "",
+          ...(errorCode ? { errorCode } : {}),
+        });
+      },
     );
-    child.stdin?.on("error", reject);
-    // PowerShell 5.1/.NET otherwise fails above MAX_PATH, even when Node
-    // created the directory successfully. Avoid the legacy provider path APIs.
-    child.stdin?.end(
-      JSON.stringify(
-        directories.map((directory) => path.win32.toNamespacedPath(directory)),
-      ),
-    );
+    child.stdin?.on("error", () => {
+      // The exit callback settles the helper invocation.
+    });
+    child.stdin?.end(options.input);
   });
-  for (const [index, directory] of directories.entries()) {
-    const metadata = await lstat(directory, { bigint: true });
+}
+
+function parseJsonObject(stdout: string): Record<string, unknown> | undefined {
+  const trimmed = stdout.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatProtectFailureMessage(
+  parsed: ParsedWindowsPrivateFailure,
+): string {
+  const codeDetail =
+    parsed.reason === "UNCHECKED" && parsed.diagnostic
+      ? `${parsed.reason}: ${parsed.diagnostic}`
+      : parsed.reason;
+  return `Could not protect local recovery metadata (${codeDetail}). Check workspace ownership and permissions before retrying.`;
+}
+
+function throwNativeFailure(failure: unknown): never {
+  const payload = isRecord(failure) ? JSON.stringify(failure) : "";
+  const parsed = parseWindowsPrivateFailure(payload);
+  throw new TeamHubFileError(
+    "state_unavailable",
+    formatProtectFailureMessage(parsed),
+    { reason: parsed.reason },
+  );
+}
+
+function resolveColocatedTeamHubExe(
+  entryPath: string | undefined,
+  isExistingFile: (filePath: string) => boolean,
+): string | undefined {
+  const candidates: string[] = [];
+  if (entryPath) {
+    candidates.push(
+      path.win32.join(path.win32.dirname(entryPath), "teamhub.exe"),
+    );
+  }
+  try {
+    const modulePath = fileURLToPath(import.meta.url);
+    const moduleDir = path.win32.dirname(modulePath);
+    if (path.win32.basename(moduleDir) === "teamhub-chunks") {
+      candidates.push(
+        path.win32.join(path.win32.dirname(moduleDir), "teamhub.exe"),
+      );
+    }
+    candidates.push(path.win32.join(moduleDir, "teamhub.exe"));
+  } catch {
+    // Ignore non-file module URLs.
+  }
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (isExistingFile(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+async function readDirectoryIdentity(
+  directory: string,
+  statLstat: typeof lstat,
+): Promise<{ readonly dev: bigint; readonly ino: bigint }> {
+  let metadata;
+  try {
+    metadata = await statLstat(directory, { bigint: true });
+  } catch (error) {
+    const errno = (error as NodeJS.ErrnoException | undefined)?.code;
+    const diagnostic =
+      typeof errno === "string" && /^[A-Za-z0-9_]{1,32}$/.test(errno)
+        ? `lstat=${errno}`
+        : undefined;
+    const parsed: ParsedWindowsPrivateFailure = {
+      reason: "UNCHECKED",
+      ...(diagnostic ? { diagnostic } : {}),
+    };
+    throw new TeamHubFileError(
+      "state_unavailable",
+      formatProtectFailureMessage(parsed),
+      { reason: parsed.reason },
+    );
+  }
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+    const parsed: ParsedWindowsPrivateFailure = { reason: "UNSAFE_TYPE" };
+    throw new TeamHubFileError(
+      "state_unavailable",
+      formatProtectFailureMessage(parsed),
+      { reason: parsed.reason },
+    );
+  }
+  return { dev: metadata.dev, ino: metadata.ino };
+}
+
+/** mkdir's mode is ignored on Windows; protect recovery bytes with a DACL. */
+export async function protectWindowsDirectories(
+  directories: readonly string[],
+  options?: ProtectWindowsDirectoriesOptions,
+): Promise<void> {
+  if ((options?.platform ?? process.platform) !== "win32") return;
+  if (directories.length === 0) return;
+
+  const env = options?.env ?? process.env;
+  const runHelper = options?.execFile ?? defaultExecWindowsHelper;
+  const isExistingFile = options?.existsSync ?? defaultIsExistingFile;
+  const statLstat = options?.lstat ?? lstat;
+
+  const identities = await Promise.all(
+    directories.map((directory) => readDirectoryIdentity(directory, statLstat)),
+  );
+  const resolvedDirectories = directories.map((directory) =>
+    path.win32.resolve(directory),
+  );
+
+  let protectedByNative = false;
+
+  // Path 1: native Go helper in co-located teamhub.exe.
+  const teamhubExe = resolveColocatedTeamHubExe(
+    options?.entryPath ?? process.argv[1],
+    isExistingFile,
+  );
+  if (teamhubExe) {
+    const result = await runHelper(
+      teamhubExe,
+      ["--linger-internal-protect-windows-dirs"],
+      {
+        input: JSON.stringify({ paths: resolvedDirectories }),
+        timeoutMs: WINDOWS_PROTECT_TIMEOUT_MS,
+      },
+    );
+    const parsed = parseJsonObject(result.stdout);
+    if (parsed?.protocol === WINDOWS_PROTECT_PROTOCOL) {
+      if (parsed.ok === true) {
+        protectedByNative = true;
+      } else if (parsed.ok === false) {
+        throwNativeFailure(parsed.failure);
+      }
+    }
+  }
+
+  // Path 2: native Go helper in LINGER_COMPUTER_DAEMON if configured.
+  if (!protectedByNative) {
+    const daemonPath = env.LINGER_COMPUTER_DAEMON?.trim();
     if (
-      !metadata.isDirectory() ||
-      metadata.isSymbolicLink() ||
+      daemonPath &&
+      path.win32.isAbsolute(daemonPath) &&
+      isExistingFile(daemonPath)
+    ) {
+      let allSucceeded = true;
+      for (const resolved of resolvedDirectories) {
+        const result = await runHelper(daemonPath, ["platform"], {
+          input: JSON.stringify({
+            action: "validate-private-path",
+            path: resolved,
+            kind: "directory",
+            repair: true,
+          }),
+          timeoutMs: WINDOWS_PROTECT_TIMEOUT_MS,
+        });
+        const parsed = parseJsonObject(result.stdout);
+        if (parsed && typeof parsed.ok === "boolean") {
+          if (parsed.ok) continue;
+          throwNativeFailure(parsed.failure);
+        }
+        allSucceeded = false;
+        break;
+      }
+      if (allSucceeded) protectedByNative = true;
+    }
+  }
+
+  // Path 3: shared hardened Windows PowerShell 5.1 fallback.
+  if (!protectedByNative) {
+    const powershell = windowsPowerShellPath(env);
+    const powershellArgs = windowsPowerShellArguments(WINDOWS_PRIVATE_SCRIPT);
+    const powershellEnv = windowsPowerShellEnv(env);
+    for (const resolved of resolvedDirectories) {
+      const result = await runHelper(powershell, powershellArgs, {
+        input: JSON.stringify({
+          path: resolved,
+          kind: "directory",
+          repair: true,
+        }),
+        timeoutMs: WINDOWS_PROTECT_TIMEOUT_MS,
+        env: powershellEnv,
+      });
+      if (result.code !== 0) {
+        const workerDiag = result.errorCode
+          ? `exec=${result.errorCode}`
+          : `exit=${result.code}`;
+        const parsed = parseWindowsPrivateFailure(result.stdout, workerDiag);
+        throw new TeamHubFileError(
+          "state_unavailable",
+          formatProtectFailureMessage(parsed),
+          { reason: parsed.reason },
+        );
+      }
+    }
+  }
+
+  for (const [index, directory] of directories.entries()) {
+    const metadata = await readDirectoryIdentity(directory, statLstat);
+    if (
       metadata.dev !== identities[index]!.dev ||
       metadata.ino !== identities[index]!.ino
-    )
-      throw new Error("Recovery metadata directory changed");
+    ) {
+      const parsed: ParsedWindowsPrivateFailure = { reason: "UNSAFE_TYPE" };
+      throw new TeamHubFileError(
+        "state_unavailable",
+        formatProtectFailureMessage(parsed),
+        { reason: parsed.reason },
+      );
+    }
   }
 }

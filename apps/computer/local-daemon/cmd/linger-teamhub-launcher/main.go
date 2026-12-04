@@ -12,10 +12,13 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/winprocess"
 )
 
 const launcherName = "linger desktop teamhub"
+
+var errSilentExit = errors.New("silent exit")
 
 type teamHubTarget struct {
 	program   string
@@ -105,6 +108,16 @@ func resolveTeamHubTarget(executable string) (teamHubTarget, error) {
 }
 
 func run(executable string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 1 && args[0] == privatefs.ProtectDirsCLIFlag {
+		ok, err := privatefs.RunProtectDirsCLI(stdin, stdout)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errSilentExit
+		}
+		return nil
+	}
 	target, err := resolveTeamHubTarget(executable)
 	if err != nil {
 		return err
@@ -130,6 +143,9 @@ func main() {
 	}
 	if err == nil {
 		return
+	}
+	if errors.Is(err, errSilentExit) {
+		os.Exit(1)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {

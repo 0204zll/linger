@@ -29,6 +29,7 @@ import (
 const launcherIdentity = "linger-native-cli-launcher-v1"
 
 var (
+	errSilentExit   = errors.New("silent exit")
 	bundleName      = regexp.MustCompile(`^lib-[0-9a-f]{16}-[0-9a-f-]+$`)
 	environmentName = regexp.MustCompile(`^linger-computer-[a-z0-9][a-z0-9-]*$`)
 )
@@ -178,6 +179,20 @@ func resolveTarget(executable string) (launchTarget, error) {
 }
 
 func run(executable string, args []string) error {
+	return runWithIO(executable, args, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func runWithIO(executable string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 1 && args[0] == privatefs.ProtectDirsCLIFlag {
+		ok, err := privatefs.RunProtectDirsCLI(stdin, stdout)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errSilentExit
+		}
+		return nil
+	}
 	target, err := resolveTarget(executable)
 	if err != nil {
 		return err
@@ -205,7 +220,7 @@ func run(executable string, args []string) error {
 		}
 	}
 	command := exec.Command(target.program, append(slices.Clone(target.arguments), args...)...)
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
 	return command.Run()
 }
 
@@ -228,6 +243,9 @@ func main() {
 	}
 	if err == nil {
 		return
+	}
+	if errors.Is(err, errSilentExit) {
+		os.Exit(1)
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() >= 0 {

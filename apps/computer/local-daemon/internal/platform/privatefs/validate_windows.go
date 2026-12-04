@@ -93,7 +93,7 @@ func ValidateOrRepair(targetPath, kind string, repair bool) *ValidationFailure {
 }
 
 func validateLocation(cleanPath string, userSID *windows.SID) *ValidationFailure {
-	namePtr, err := windows.UTF16PtrFromString(cleanPath)
+	namePtr, err := windows.UTF16PtrFromString(win32ExtendedPath(cleanPath))
 	if err != nil {
 		return uncheckedFailure("target", err)
 	}
@@ -125,7 +125,7 @@ func validateLocation(cleanPath string, userSID *windows.SID) *ValidationFailure
 	} else if pathNotFound(err) {
 		probe := filepath.Dir(cleanPath)
 		for probe != "" {
-			probePtr, ptrErr := windows.UTF16PtrFromString(probe)
+			probePtr, ptrErr := windows.UTF16PtrFromString(win32ExtendedPath(probe))
 			if ptrErr != nil {
 				return uncheckedFailure("target", ptrErr)
 			}
@@ -209,7 +209,7 @@ func readTargetInfoAndSD(cleanPath string, namePtr *uint16, secInfo windows.SECU
 	if attrErr != nil {
 		return 0, nil, attrErr
 	}
-	sd, secErr := windows.GetNamedSecurityInfo(cleanPath, windows.SE_FILE_OBJECT, secInfo)
+	sd, secErr := windows.GetNamedSecurityInfo(win32ExtendedPath(cleanPath), windows.SE_FILE_OBJECT, secInfo)
 	if secErr != nil {
 		return 0, nil, secErr
 	}
@@ -220,7 +220,7 @@ func readTargetInfoAndSD(cleanPath string, namePtr *uint16, secInfo windows.SECU
 }
 
 func validateTarget(cleanPath string, expectDir, repair bool, userSID, systemSID *windows.SID) *ValidationFailure {
-	namePtr, err := windows.UTF16PtrFromString(cleanPath)
+	namePtr, err := windows.UTF16PtrFromString(win32ExtendedPath(cleanPath))
 	if err != nil {
 		return uncheckedFailure("target", err)
 	}
@@ -267,7 +267,7 @@ func validateTarget(cleanPath string, expectDir, repair bool, userSID, systemSID
 
 func checkAncestors(probe string) *ValidationFailure {
 	for probe != "" {
-		ptr, err := windows.UTF16PtrFromString(probe)
+		ptr, err := windows.UTF16PtrFromString(win32ExtendedPath(probe))
 		if err != nil {
 			return uncheckedFailure("ancestor", err)
 		}
@@ -402,7 +402,7 @@ func repairTargetDACL(cleanPath string, namePtr *uint16, isDir bool, userSID *wi
 		return nil, &ValidationFailure{Code: "UNSAFE_TYPE"}
 	}
 	if secErr := windows.SetNamedSecurityInfo(
-		cleanPath,
+		win32ExtendedPath(cleanPath),
 		windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil,
@@ -413,7 +413,7 @@ func repairTargetDACL(cleanPath string, namePtr *uint16, isDir bool, userSID *wi
 		return nil, uncheckedFailure("repair", secErr)
 	}
 	sd, secErr := windows.GetNamedSecurityInfo(
-		cleanPath,
+		win32ExtendedPath(cleanPath),
 		windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION,
 	)

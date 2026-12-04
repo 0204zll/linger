@@ -10,7 +10,11 @@ import (
 )
 
 func openLock(path string, exclusive bool) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
+	extended, err := win32LocalExtendedPath(path)
+	if err != nil {
+		return nil, err
+	}
+	name, err := windows.UTF16PtrFromString(extended)
 	if err != nil {
 		return nil, err
 	}

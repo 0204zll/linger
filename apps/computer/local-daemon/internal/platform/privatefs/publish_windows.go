@@ -20,11 +20,19 @@ var (
 )
 
 func publishExclusive(source, destination string) error {
-	from, err := windows.UTF16PtrFromString(source)
+	srcPath, err := win32LocalExtendedPath(source)
 	if err != nil {
 		return err
 	}
-	to, err := windows.UTF16PtrFromString(destination)
+	dstPath, err := win32LocalExtendedPath(destination)
+	if err != nil {
+		return err
+	}
+	from, err := windows.UTF16PtrFromString(srcPath)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(dstPath)
 	if err != nil {
 		return err
 	}

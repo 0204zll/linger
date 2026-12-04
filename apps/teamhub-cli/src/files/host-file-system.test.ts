@@ -12,9 +12,17 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  WINDOWS_PRIVATE_SCRIPT,
+  windowsPowerShellArguments,
+} from "@linger/service-kit/windows-private";
+import {
   createHostFileExclusive,
+  protectWindowsDirectories,
   replaceHostFile,
+  type WindowsHelperExecOptions,
+  type WindowsHelperExecResult,
 } from "./host-file-system.js";
+import { TeamHubFileError } from "./teamhub-working-copies.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -217,4 +225,222 @@ describe("replaceHostFile on Windows", () => {
     },
     20_000,
   );
+});
+
+describe("protectWindowsDirectories", () => {
+  it("uses co-located teamhub.exe native helper without invoking PowerShell", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub", "files");
+    await mkdir(stateDir, { recursive: true });
+    const teamhubExe = "C:\\Users\\person\\bin\\teamhub.exe";
+    const execHelper = vi.fn<
+      (
+        file: string,
+        args: readonly string[],
+        options: WindowsHelperExecOptions,
+      ) => Promise<WindowsHelperExecResult>
+    >(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        protocol: "linger-win-private-v1",
+        ok: true,
+      }),
+    }));
+
+    await protectWindowsDirectories([stateDir], {
+      platform: "win32",
+      entryPath: "C:\\Users\\person\\bin\\teamhub.js",
+      env: { SystemRoot: "C:\\Windows" },
+      existsSync: (candidate) => candidate === teamhubExe,
+      execFile: execHelper,
+    });
+
+    expect(execHelper).toHaveBeenCalledTimes(1);
+    expect(execHelper.mock.calls[0]![0]).toBe(teamhubExe);
+    expect(execHelper.mock.calls[0]![1]).toEqual([
+      "--linger-internal-protect-windows-dirs",
+    ]);
+    expect(JSON.parse(execHelper.mock.calls[0]![2].input)).toEqual({
+      paths: [path.win32.resolve(stateDir)],
+    });
+  });
+
+  it("throws TeamHubFileError with structured reason and does not fall back to PowerShell when native helper rejects", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub");
+    await mkdir(stateDir, { recursive: true });
+    const teamhubExe = "C:\\Users\\person\\bin\\teamhub.exe";
+    const execHelper = vi.fn<
+      (
+        file: string,
+        args: readonly string[],
+        options: WindowsHelperExecOptions,
+      ) => Promise<WindowsHelperExecResult>
+    >(async () => ({
+      code: 1,
+      stdout: JSON.stringify({
+        protocol: "linger-win-private-v1",
+        ok: false,
+        failure: { code: "UNSAFE_OWNER", sid: "S-1-5-21-1-2-3-1001" },
+      }),
+    }));
+
+    const error = await protectWindowsDirectories([stateDir], {
+      platform: "win32",
+      entryPath: "C:\\Users\\person\\bin\\teamhub.js",
+      env: { SystemRoot: "C:\\Windows" },
+      existsSync: (candidate) => candidate === teamhubExe,
+      execFile: execHelper,
+    }).catch((failure: unknown) => failure);
+
+    expect(execHelper).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(TeamHubFileError);
+    expect(error).toMatchObject({
+      name: "TeamHubFileError",
+      code: "state_unavailable",
+      details: { reason: "UNSAFE_OWNER" },
+    });
+    expect((error as Error).message).toContain("(UNSAFE_OWNER)");
+  });
+
+  it("falls back when older teamhub.exe exits 126 without protocol marker", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub");
+    await mkdir(stateDir, { recursive: true });
+    const teamhubExe = "C:\\Users\\person\\bin\\teamhub.exe";
+    const execHelper = vi
+      .fn<
+        (
+          file: string,
+          args: readonly string[],
+          options: WindowsHelperExecOptions,
+        ) => Promise<WindowsHelperExecResult>
+      >()
+      .mockResolvedValueOnce({ code: 126, stdout: "" })
+      .mockResolvedValueOnce({ code: 0, stdout: "" });
+
+    await protectWindowsDirectories([stateDir], {
+      platform: "win32",
+      entryPath: "C:\\Users\\person\\bin\\teamhub.js",
+      env: {
+        SystemRoot: "C:\\Windows",
+        PSModulePath: "C:\\Program Files\\PowerShell\\7\\Modules",
+      },
+      existsSync: (candidate) => candidate === teamhubExe,
+      execFile: execHelper,
+    });
+
+    expect(execHelper).toHaveBeenCalledTimes(2);
+    expect(execHelper.mock.calls[0]![0]).toBe(teamhubExe);
+    expect(execHelper.mock.calls[1]![0]).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(execHelper.mock.calls[1]![1]).toEqual(
+      windowsPowerShellArguments(WINDOWS_PRIVATE_SCRIPT),
+    );
+    expect(execHelper.mock.calls[1]![2].env?.PSModulePath).toBe(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+    );
+  });
+
+  it("falls back to LINGER_COMPUTER_DAEMON when teamhub.exe is absent", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub");
+    await mkdir(stateDir, { recursive: true });
+    const daemonExe = "C:\\Users\\person\\Linger\\linger-computer-daemon.exe";
+    const execHelper = vi.fn<
+      (
+        file: string,
+        args: readonly string[],
+        options: WindowsHelperExecOptions,
+      ) => Promise<WindowsHelperExecResult>
+    >(async () => ({
+      code: 0,
+      stdout: JSON.stringify({ ok: true }),
+    }));
+
+    await protectWindowsDirectories([stateDir], {
+      platform: "win32",
+      entryPath: "C:\\Users\\person\\bin\\teamhub.js",
+      env: {
+        SystemRoot: "C:\\Windows",
+        LINGER_COMPUTER_DAEMON: daemonExe,
+      },
+      existsSync: (candidate) => candidate === daemonExe,
+      execFile: execHelper,
+    });
+
+    expect(execHelper).toHaveBeenCalledTimes(1);
+    expect(execHelper.mock.calls[0]![0]).toBe(daemonExe);
+    expect(execHelper.mock.calls[0]![1]).toEqual(["platform"]);
+    expect(JSON.parse(execHelper.mock.calls[0]![2].input)).toEqual({
+      action: "validate-private-path",
+      path: path.win32.resolve(stateDir),
+      kind: "directory",
+      repair: true,
+    });
+  });
+
+  it("uses shared PowerShell script with isolated PSModulePath and plain path, throwing TeamHubFileError with parsed reason on failure", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub");
+    await mkdir(stateDir, { recursive: true });
+    const execHelper = vi.fn<
+      (
+        file: string,
+        args: readonly string[],
+        options: WindowsHelperExecOptions,
+      ) => Promise<WindowsHelperExecResult>
+    >(async () => ({
+      code: 1,
+      stdout: JSON.stringify({
+        code: "UNCHECKED",
+        stage: "owner",
+        errorType: "UnauthorizedAccessException",
+        hresult: "0x80070005",
+      }),
+    }));
+
+    const error = await protectWindowsDirectories([stateDir], {
+      platform: "win32",
+      entryPath: "C:\\Users\\person\\bin\\teamhub.js",
+      env: {
+        SystemRoot: "D:\\Windows",
+        psmodulepath: "C:\\Program Files\\PowerShell\\7\\Modules",
+      },
+      existsSync: () => false,
+      execFile: execHelper,
+    }).catch((failure: unknown) => failure);
+
+    expect(execHelper).toHaveBeenCalledTimes(1);
+    expect(execHelper.mock.calls[0]![0]).toBe(
+      "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(execHelper.mock.calls[0]![1]).toEqual(
+      windowsPowerShellArguments(WINDOWS_PRIVATE_SCRIPT),
+    );
+    expect(execHelper.mock.calls[0]![2].env?.PSModulePath).toBe(
+      "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+    );
+    const payload = JSON.parse(execHelper.mock.calls[0]![2].input) as {
+      path: string;
+      kind: string;
+      repair: boolean;
+    };
+    expect(payload).toEqual({
+      path: path.win32.resolve(stateDir),
+      kind: "directory",
+      repair: true,
+    });
+    expect(payload.path.startsWith("\\\\?\\")).toBe(false);
+    expect(error).toBeInstanceOf(TeamHubFileError);
+    expect(error).toMatchObject({
+      name: "TeamHubFileError",
+      code: "state_unavailable",
+      details: { reason: "UNCHECKED" },
+    });
+    expect((error as Error).message).toContain(
+      "UNCHECKED: stage=owner, type=UnauthorizedAccessException, hresult=0x80070005",
+    );
+  });
 });

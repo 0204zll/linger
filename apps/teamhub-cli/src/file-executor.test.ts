@@ -447,4 +447,41 @@ describe("independent CLI local files", () => {
     ).rejects.toMatchObject({ code: "file_exists" });
     expect(await readFile(target, "utf8")).toBe("local work");
   });
+
+  it("publishes a Skill folder without creating .teamhub working-copy state", async () => {
+    const f = await fixture();
+    const skillDir = path.join(f.cwd, "demo-skill");
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: demo-skill\ndescription: Demo skill fixture\n---\n\nHello.\n",
+    );
+    f.fetcher.mockResolvedValueOnce(
+      Response.json({
+        skill_id: "skill_1",
+        version_id: "ver_1",
+        replayed: false,
+      }),
+    );
+    const emit = vi.fn<(result: Record<string, unknown>) => Promise<void>>(
+      async () => {},
+    );
+    await executeFileCommand(
+      {
+        route: "skill/publish",
+        body: { folder_path: skillDir },
+      },
+      f.client,
+      emit,
+    );
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "published", skill_id: "skill_1" }),
+    );
+    await expect(
+      readFile(path.join(f.cwd, ".teamhub", "files")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(realpath(path.join(f.cwd, ".teamhub"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
 });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -132,5 +133,58 @@ func TestDispatcherRunsTheOnlyEnvironmentAndListsSeveral(t *testing.T) {
 	}
 	if _, err := resolveTarget(dispatcher); !errors.As(err, &dispatched) || dispatched.code != 1 {
 		t.Fatalf("no environment: %#v", err)
+	}
+}
+
+func TestRunInterceptsProtectWindowsDirsFlag(t *testing.T) {
+	// Use a nonexistent executable path to prove the internal flag is handled
+	// before resolveTarget and never forwards to node or teamhub.js.
+	missingLauncher := filepath.Join(t.TempDir(), "missing", "teamhub.exe")
+	targetDir := t.TempDir()
+	payload, err := json.Marshal(map[string][]string{"paths": {targetDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runWithIO(missingLauncher, []string{privatefs.ProtectDirsCLIFlag}, bytes.NewReader(payload), &stdout, &stderr); err != nil {
+		t.Fatalf("runWithIO(%s) failed: %v (stderr=%q)", privatefs.ProtectDirsCLIFlag, err, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	var okResp struct {
+		Protocol string `json:"protocol"`
+		OK       bool   `json:"ok"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &okResp); err != nil {
+		t.Fatalf("decode stdout %q: %v", stdout.String(), err)
+	}
+	if okResp.Protocol != privatefs.ProtectDirsProtocol || !okResp.OK {
+		t.Fatalf("unexpected response: %+v", okResp)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err = runWithIO(missingLauncher, []string{privatefs.ProtectDirsCLIFlag}, strings.NewReader("{}"), &stdout, &stderr)
+	if !errors.Is(err, errSilentExit) {
+		t.Fatalf("err = %v, want errSilentExit", err)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	var failResp struct {
+		Protocol string `json:"protocol"`
+		OK       bool   `json:"ok"`
+		Failure  *struct {
+			Code  string `json:"code"`
+			Stage string `json:"stage"`
+		} `json:"failure"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &failResp); err != nil {
+		t.Fatalf("decode failure stdout %q: %v", stdout.String(), err)
+	}
+	if failResp.Protocol != privatefs.ProtectDirsProtocol || failResp.OK || failResp.Failure == nil || failResp.Failure.Code != "UNCHECKED" || failResp.Failure.Stage != "init" {
+		t.Fatalf("unexpected failure response: %+v", failResp)
 	}
 }

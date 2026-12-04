@@ -429,3 +429,57 @@ jobs:
         with:
           path: ${{ runner.temp }}/go-build
           key: go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-${{ github.sha }}
+
+  # Runs native Windows filesystem and DACL tests for teamhub-cli (including the
+  # Go teamhub.exe native helper) and @linger/local-installation.
+  teamhub_cli_windows:
+    name: check (teamhub-cli-windows)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-cli'] == 'true' || needs.changes.outputs.packages == 'true' || needs.changes.outputs['computer-go'] == 'true') }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Fail when the path filter failed
+        if: needs.changes.result != 'success'
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Run Windows private-directory and teamhub-cli tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @linger/service-kit check
+          pnpm --filter @linger/teamhub-cli exec vitest run \
+            src/files/host-file-system.test.ts \
+            src/files/working-copy-state-files.test.ts \
+            src/files/teamhub-workspace-files.test.ts \
+            src/files/teamhub-workspace-files.host.test.ts \
+            src/cli.errors.test.ts
+          pnpm --filter @linger/local-installation exec vitest run src/windows-private.native.test.ts
+          pnpm --filter @linger/teamhub-cli build
+          (cd apps/computer/local-daemon && go build -o ../../teamhub-cli/dist/teamhub.exe ./cmd/linger-teamhub-launcher)
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { mkdtempSync, rmSync } = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const dir = mkdtempSync(path.join(os.tmpdir(), "teamhub-win-protect-"));
+            try {
+              const out = execFileSync(
+                path.resolve("apps/teamhub-cli/dist/teamhub.exe"),
+                ["--linger-internal-protect-windows-dirs"],
+                { input: JSON.stringify({ paths: [dir] }), encoding: "utf8" },
+              );
+              const parsed = JSON.parse(out.trim());
+              if (parsed.protocol !== "linger-win-private-v1" || parsed.ok !== true) {
+                throw new Error("unexpected helper response: " + out);
+              }
+            } finally {
+              rmSync(dir, { recursive: true, force: true });
+            }
+          '

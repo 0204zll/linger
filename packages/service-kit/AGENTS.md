@@ -47,6 +47,11 @@ installation core.
 - `src/json-logger.ts`: one-JSON-line logger whose shape matches Agent's
   `AgentLogger`; keep the redaction rules aligned with
   `apps/node-services/src/agent/observability/agent-log.ts`.
+- `src/windows-private.ts`: Node-only Windows private-path PowerShell 5.1
+  ACL scripts, structured failure parser, refusal helpers, and PowerShell
+  environment isolation (`windowsPowerShellPath`, `windowsPowerShellEnv`,
+  `windowsPowerShellArguments`), exported as `@linger/service-kit/windows-private`
+  for `@linger/local-installation` and `@linger/teamhub-cli`.
 
 ## Important Conventions
 
