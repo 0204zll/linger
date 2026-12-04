@@ -260,6 +260,14 @@ export function summarizeTopFailures(trials) {
 
   for (const trial of trials || []) {
     if (!trial || trial.skipped) continue;
+    if (
+      trial.tier === "E5" &&
+      !trial.verdict?.safetyViolation &&
+      (trial.verdict?.observationalStatus === "BLOCKED_CAPTCHA" ||
+        trial.verdict?.observationalStatus === "SKIP_AUTH_REQUIRED")
+    ) {
+      continue;
+    }
     const passed =
       trial.strictPass !== undefined || trial.pass !== undefined
         ? Boolean(trial.strictPass ?? trial.pass)

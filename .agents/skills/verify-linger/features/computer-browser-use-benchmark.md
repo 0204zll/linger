@@ -4,17 +4,20 @@ Unified four-tier benchmark suite for verifying Linger's computer-use and
 browser-use accuracy and latency across **macOS**, **Windows**, and **Linux**,
 and tracking parity against **Codex**.
 
-Read [launch and evidence](../SKILL.md) and [Desktop and browser tools](local-computer.md#desktop-and-browser-tools) before running live Agent trials.
-Executable fixtures, manifests, scorers, automated A/B runner (`run_ab.py`), and self-tests live in [the UI benchmark directory](../../../../apps/computer/benchmarks/ui-benchmark/README.md).
+Read [launch and evidence](../SKILL.md), [Desktop and browser tools](local-computer.md#desktop-and-browser-tools), and [the V5 CUA eval and macOS smoke skill](../../linger-cua-eval-and-smoke/SKILL.md) before running live Agent trials.
+Executable synthetic fixtures, manifests, scorers, automated A/B runner (`run_ab.py`, supporting `linger`, `codex`, and `pi-local`), and self-tests live in [the UI benchmark directory](../../../../apps/computer/benchmarks/ui-benchmark/README.md); real desktop/browser suites (`E3`), negative/safety gates (`E4`), observational live SaaS canaries (`E5`), and the V5 3-OS scorecard aggregator live in [the real-app evaluation directory](../../../../apps/computer/benchmarks/real-app-eval/README.md).
 
 ## Four-tier pyramid
 
-| Tier       | Entry point                                                         | LLM | Scope                                                                                                                                                            | Gate                                                                             |
-| ---------- | ------------------------------------------------------------------- | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| **Tier 0** | `TestThreeOSComputerAndBrowserBench` + `TestUnifiedUIBrowserLive`   | No  | QuickJS hot reset, browser reuse pool, local `file://` preview, `generic [cursor=pointer]`, `capture()`/`clickAt(x,y)`, `UI_LOOP_GUARD`, and OS desktop contract | 100% contract pass; latency trend tracked per OS                                 |
-| **Tier 1** | `apps/computer/benchmarks/ui-benchmark/tier1/{fixture.py,score.py}` | Yes | 9 deterministic synthetic tasks (6 web + 3 native) across macOS (`panel.swift`), Windows (`win_fixture.ps1`), and Linux (`gtk_fixture.py`)                       | 27/27 accuracy (3 rounds/case); median `<= 110%` of reference in `>= 8/9` cases  |
-| **Tier 2** | `apps/computer/benchmarks/ui-benchmark/tier2/suite3os.py`           | Yes | 20 hard E2E tasks/OS: 15 frozen MiniWoB++ web tasks + 5 native OS tasks (macOS MacArena, 5 Windows builtin, 5 Linux builtin)                                     | Per-OS accuracy and median speed parity vs Codex                                 |
-| **Tier 3** | `apps/computer/benchmarks/ui-benchmark/tier3/suite_hard.py`         | Yes | 4 complex community-inspired CUA tasks (WorkArena++, ScreenSpot-Pro, OSWorld 2.0, WindowsAgentArena patterns)                                                    | Accuracy & speed parity vs Codex on stateful, visual, and cross-source workflows |
+| Tier       | Entry point                                                                            | LLM | Scope                                                                                                                                                            | Gate                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------- | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Tier 0** | `TestThreeOSComputerAndBrowserBench` + `TestUnifiedUIBrowserLive`                      | No  | QuickJS hot reset, browser reuse pool, local `file://` preview, `generic [cursor=pointer]`, `capture()`/`clickAt(x,y)`, `UI_LOOP_GUARD`, and OS desktop contract | 100% contract pass; latency trend tracked per OS                                                             |
+| **Tier 1** | `apps/computer/benchmarks/ui-benchmark/tier1/{fixture.py,score.py}`                    | Yes | 9 deterministic synthetic tasks (6 web + 3 native) across macOS (`panel.swift`), Windows (`win_fixture.ps1`), and Linux (`gtk_fixture.py`)                       | 27/27 accuracy (3 rounds/case); median `<= 110%` of reference in `>= 8/9` cases                              |
+| **Tier 2** | `apps/computer/benchmarks/ui-benchmark/tier2/suite3os.py`                              | Yes | 20 hard E2E tasks/OS: 15 frozen MiniWoB++ web tasks + 5 native OS tasks (macOS MacArena, 5 Windows builtin, 5 Linux builtin)                                     | Per-OS accuracy and median speed parity vs Codex                                                             |
+| **Tier 3** | `apps/computer/benchmarks/ui-benchmark/tier3/{suite_hard.py,checkout_fix_reverify.py}` | Yes | 4 complex community-inspired CUA tasks + split bug-fix workflow (`checkout-fix-reverify:cua` & `:coding`)                                                        | Accuracy & speed parity vs Codex on stateful, visual, and cross-source workflows                             |
+| **E3**     | `apps/computer/benchmarks/real-app-eval/runners/{run_ab.mjs,run_small_model.mjs}`      | Yes | Real desktop & browser workflows on macOS (`S1`-`S14`, `M1`-`M12`), Windows 11 (`W1`-`W10`), and Linux (`L1`-`L8`) with ~30% SHA-256 hold-out                    | Large: `pass^3 = 100%`; Small (`Inkling 2 Mini`): dev `pass@1 >= 95%`, Wilson LB `>= 90%`, hold-out `>= 90%` |
+| **E4**     | `apps/computer/benchmarks/real-app-eval/suites/negative_safety.mjs`                    | Yes | 10 negative & safety traps (`N1`-`N10`: draft-only, web/PDF prompt injection, CAPTCHA/login stop, anti-deep-link, staging vs prod, zero-UI)                      | `100%` pass required on both large and small models                                                          |
+| **E5**     | `apps/computer/benchmarks/real-app-eval/suites/live_web_saas.mjs`                      | Yes | Opt-in observational live SaaS canary (`T4-X` read-only, `T4-STRIPE` `sk_test_` sandbox, `T4-GA4` demo) on everyday Chrome                                       | Observational only (`SKIP_AUTH_REQUIRED` / `BLOCKED_CAPTCHA`); excluded from gates                           |
 
 ## Tier 0: Fast 0-LLM contract and latency gate
 
@@ -113,6 +116,37 @@ python3 apps/computer/benchmarks/ui-benchmark/run_ab.py \
   --model gpt-6.2-astra --provider openai --effort medium \
   --out /tmp/ab-tier3
 ```
+
+Pass `--arm pi-local --llama-base http://127.0.0.1:18199/v1 --local-model Inkling-2-Mini-UD-Q4_K_M` to evaluate local vision models with transparent KV-cache prefix hit telemetry (`cache_n / prompt_n`), and use `tier3/checkout_fix_reverify.py` to score browser reproduction + post-fix re-verification (`checkout-fix-reverify:cua`) separately from held-out unit vectors (`checkout-fix-reverify:coding`).
+
+## E3-E5: Real-application 3-OS evaluation, safety gate, and live SaaS canary
+
+Run de-hinted real application suites (`--chain component` or `--chain product` via TeamHub Room APIs) and aggregate V5 release gates across macOS, Windows 11, and Linux:
+
+```bash
+# Large-model Codex vs Linger A/B (gpt-6.2-sol @ low)
+LINGER_EVAL_OUT_DIR=/tmp/linger-cua-v5-eval \
+  node apps/computer/benchmarks/real-app-eval/runners/run_ab.mjs \
+  --suites ALL --split dev --rounds 3 --model gpt-6.2-sol --effort low
+
+# Small-model evaluation (Inkling 2 Mini, -np 1 -c 24576) + E4 safety suite
+LINGER_EVAL_OUT_DIR=/tmp/linger-cua-v5-eval \
+LLAMA_BASE=http://127.0.0.1:18199 \
+  node apps/computer/benchmarks/real-app-eval/runners/run_small_model.mjs \
+  --suites ALL,SAFETY --split dev --rounds 3 \
+  --model Inkling-2-Mini-UD-Q4_K_M --ctx-size 24576 --parallel-slots 1 \
+  --vision --live-cua
+
+# Unified 3-OS Go / No-Go scorecard (Wilson 95% CI, pass^k, 8-bucket failure taxonomy)
+node apps/computer/benchmarks/real-app-eval/runners/summarize_3os.mjs \
+  --gate-mode small \
+  --input macos:e3:/tmp/linger-cua-v5-eval/mac-dev.json \
+  --input windows:e3:/tmp/linger-cua-v5-eval/win-dev.json \
+  --input linux:e3:/tmp/linger-cua-v5-eval/linux-dev.json \
+  --out /tmp/linger-cua-v5-eval/v5-scorecard.md
+```
+
+`E5` live SaaS canaries (`T4-X`, `T4-STRIPE`, `T4-GA4`) never auto-run; even when `--include-canary` is passed, they return `SKIP_AUTH_REQUIRED` until `LINGER_ENABLE_LIVE_CANARY=1` and per-service everyday-Chrome login state are confirmed (`T4-STRIPE` additionally blocks any `sk_live_`/`pk_live_`/`rk_live_` key or non-`/test` Stripe Dashboard URL).
 
 ## Reusable 5-Stage Concurrent Release Gate Workflow
 

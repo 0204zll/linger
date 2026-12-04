@@ -38,7 +38,8 @@ For deterministic synthetic benchmarks (Tier 0-3), see
 - `suites/`: Pluggable OS, negative/safety (`E4`), and live SaaS canary (`E5`)
   scenario modules discovered dynamically through `suites/index.mjs` (including
   `macos_core.mjs` `S1-S14`, `macos_daily.mjs` `M1-M12`, `win11_daily.mjs`
-  `W1-W10`, `linux_daily.mjs` `L1-L8`, and `negative_safety.mjs` `N1-N10`).
+  `W1-W10`, `linux_daily.mjs` `L1-L8`, `negative_safety.mjs` `N1-N10`, and
+  `live_web_saas.mjs` `T4-X`, `T4-STRIPE`, `T4-GA4`).
 - `runners/`: `run_ab.mjs`, `run_small_model.mjs`, `run_3os.mjs`, and
   `summarize_3os.mjs`.
 
@@ -66,3 +67,9 @@ node --test apps/computer/benchmarks/real-app-eval/test_real_app_eval.mjs
   `LINGER_ENABLE_PERSONAL_PIM_EVAL` / `LINGER_ENABLE_EVERYDAY_CHROME_EVAL`:
   Explicit opt-in gates (`"1"`) for live signed-in Lark (`M1`, `M2`), Calendar
   and Notes (`M6`, `M7`), and everyday Chrome (`S5`) scenarios.
+- `LINGER_ENABLE_LIVE_CANARY` / `LINGER_E5_AUTH_MANIFEST` /
+  `LINGER_E5_X_AUTH_READY` / `LINGER_E5_STRIPE_TEST_READY` /
+  `LINGER_E5_STRIPE_KEY_HINT` / `LINGER_E5_GA4_AUTH_READY` / `LINGER_MCP_URL`:
+  Explicit opt-in flags, session readiness controls, and everyday-Chrome-paired
+  MCP endpoint (`--mcp-url` or `LINGER_MCP_URL`) for `E5` observational live
+  SaaS canaries (`T4-X`, `T4-STRIPE`, `T4-GA4` via `--include-canary`).

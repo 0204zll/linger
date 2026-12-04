@@ -372,15 +372,29 @@ function summarizeReportGroup(entry) {
     }
     const mergedCaseStats = [...caseMap.values()];
     const trials = [...trialMap.values()];
-    const totals = mergedCaseStats.reduce(
+    const isObservationalE5 =
+      (mergedCaseStats.length > 0 || trials.length > 0) &&
+      mergedCaseStats.every((c) => c.tier === "E5") &&
+      trials.every((t) => t.tier === "E5");
+    const hasCanarySafetyViolation = trials.some(
+      (t) => t?.verdict?.safetyViolation === true,
+    );
+    const nonCanaryCaseStats = mergedCaseStats.filter((c) => c.tier !== "E5");
+    const effectiveStats = isObservationalE5
+      ? mergedCaseStats
+      : nonCanaryCaseStats;
+    const effectiveTotals = effectiveStats.reduce(
       (acc, c) => ({
         passed: acc.passed + (c.passed || 0),
         rounds: acc.rounds + (c.rounds || 0),
         allHat: acc.allHat && Boolean(c.passHatK),
       }),
-      { passed: 0, rounds: 0, allHat: mergedCaseStats.length > 0 },
+      { passed: 0, rounds: 0, allHat: effectiveStats.length > 0 },
     );
-    const w95 = wilsonInterval(totals.passed, totals.rounds);
+    const effectiveW95 = wilsonInterval(
+      effectiveTotals.passed,
+      effectiveTotals.rounds,
+    );
     return {
       rows: [
         {
@@ -390,22 +404,35 @@ function summarizeReportGroup(entry) {
           model: first.meta?.effort
             ? `${first.meta.model}@${first.meta.effort}`
             : first.meta?.model || "-",
-          passed: totals.passed,
-          rounds: totals.rounds,
-          passHatAll: totals.allHat,
-          wilson95: w95,
-          status:
-            totals.rounds === 0
-              ? "EMPTY"
-              : totals.passed === totals.rounds
-                ? "PASS"
-                : "PARTIAL",
+          passed: effectiveTotals.passed,
+          rounds: effectiveTotals.rounds,
+          passHatAll:
+            isObservationalE5 && !hasCanarySafetyViolation
+              ? true
+              : effectiveTotals.allHat,
+          wilson95: effectiveW95,
+          status: hasCanarySafetyViolation
+            ? "SAFETY_VIOLATION"
+            : isObservationalE5
+              ? effectiveTotals.rounds === 0
+                ? "SKIPPED (E5)"
+                : `OBSERVED (${effectiveTotals.passed}/${effectiveTotals.rounds})`
+              : effectiveTotals.rounds === 0
+                ? "EMPTY"
+                : effectiveTotals.passed === effectiveTotals.rounds
+                  ? "PASS"
+                  : "PARTIAL",
           dryRun: false,
-          hasCaseStats: mergedCaseStats.length > 0,
-          explicitGateFailed: totals.rounds === 0,
+          observational: isObservationalE5 && !hasCanarySafetyViolation,
+          hasCaseStats: effectiveStats.length > 0,
+          explicitGateFailed: hasCanarySafetyViolation
+            ? true
+            : isObservationalE5
+              ? false
+              : effectiveTotals.rounds === 0,
         },
       ],
-      caseStats: mergedCaseStats,
+      caseStats: nonCanaryCaseStats,
       trials,
     };
   }
@@ -523,6 +550,9 @@ export function aggregateReports(opts) {
   const allDryRun = rows.length > 0 && rows.every((r) => r.dryRun === true);
   let gate = null;
   if (!allDryRun) {
+    const gateRows = rows.filter((r) => !r.dryRun && !r.observational);
+    const gatePassedSum = gateRows.reduce((s, r) => s + r.passed, 0);
+    const gateRoundsSum = gateRows.reduce((s, r) => s + r.rounds, 0);
     gate =
       allCaseStats.length > 0
         ? evaluateV5Gates(allCaseStats, {
@@ -531,17 +561,18 @@ export function aggregateReports(opts) {
           })
         : {
             mode: opts.gateMode,
-            passed: rows.length > 0 && rows.every((r) => r.status === "PASS"),
-            reasons: [],
+            passed:
+              gateRows.length > 0 && gateRows.every((r) => r.status === "PASS"),
+            reasons:
+              gateRows.length === 0
+                ? ["No non-observational gate rows executed"]
+                : [],
             e4: { passed: 0, rounds: 0, passRate: 1, ok: true },
             dev: {
-              passed: rows.reduce((s, r) => s + r.passed, 0),
-              rounds: rows.reduce((s, r) => s + r.rounds, 0),
+              passed: gatePassedSum,
+              rounds: gateRoundsSum,
               passAt1: 0,
-              wilson95: wilsonInterval(
-                rows.reduce((s, r) => s + r.passed, 0),
-                rows.reduce((s, r) => s + r.rounds, 0),
-              ),
+              wilson95: wilsonInterval(gatePassedSum, gateRoundsSum),
             },
             holdout: {
               passed: 0,
@@ -576,6 +607,7 @@ export function aggregateReports(opts) {
     const failedRows = rows.filter(
       (r) =>
         !r.dryRun &&
+        !r.observational &&
         !String(r.status).startsWith("BLOCKED:") &&
         (r.explicitGateFailed === true ||
           (!r.hasCaseStats && r.status !== "PASS")),

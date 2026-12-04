@@ -864,16 +864,23 @@ export function startModelSpy(llamaBase) {
   });
 }
 
-function summarizeToolResult(result) {
+function extractToolResultText(result, maxLen = 65_536) {
   if (!result) return "";
-  if (typeof result === "string") return result.slice(0, 500);
+  if (typeof result === "string") return result.slice(0, maxLen);
   if (Array.isArray(result.content)) {
     return result.content
       .map((c) => (c?.type === "image" ? "<IMG>" : String(c?.text || "")))
       .join("\n")
-      .slice(0, 600);
+      .slice(0, maxLen);
   }
-  return JSON.stringify(result).slice(0, 500);
+  return JSON.stringify(result).slice(0, maxLen);
+}
+
+function summarizeToolResult(result) {
+  return extractToolResultText(
+    result,
+    Array.isArray(result?.content) ? 600 : 500,
+  );
 }
 
 export function buildPiSkillCliArgs(skillsDir) {
@@ -1281,6 +1288,7 @@ export async function runLocalPiAgainstMcp({
             endMs: null,
             isError: false,
             resultPreview: "",
+            resultText: "",
           };
           currentRun.tools.push(entry);
           pendingToolsById.set(entry.toolCallId, entry);
@@ -1294,6 +1302,7 @@ export async function runLocalPiAgainstMcp({
             entry.endMs = Date.now();
             entry.isError = Boolean(frame.isError);
             entry.resultPreview = summarizeToolResult(frame.result);
+            entry.resultText = extractToolResultText(frame.result);
           }
         }
         if (

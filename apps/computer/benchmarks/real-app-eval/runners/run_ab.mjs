@@ -65,7 +65,7 @@ Options:
   -h, --help               Show this help
 `;
 
-export function parseAbArgs(argv) {
+export function parseAbArgs(argv, env = process.env) {
   const cfg = {
     suites: "ALL",
     split: "all",
@@ -75,7 +75,7 @@ export function parseAbArgs(argv) {
     rawEffort: DEFAULT_CODEX_EFFORT,
     timeoutSec: 240,
     platform: detectPlatformName(),
-    mcpUrl: "",
+    mcpUrl: String(env.LINGER_MCP_URL || "").trim(),
     lingerOnly: false,
     codexOnly: false,
     includeCanary: false,
@@ -281,6 +281,7 @@ export async function runSingleArmRound({
     ...execRes,
     arm,
     caseId: scenario.id,
+    tier: scenario.tier,
     round: roundIndex,
     focusStealSamples: focusStats.stolenSamples,
     verdict,
@@ -392,10 +393,15 @@ export async function main(argv = process.argv.slice(2)) {
 
   for (const scenario of selected) {
     if (typeof scenario.precheck === "function") {
-      const check = await scenario.precheck({ chain: cfg.chain });
+      const check = await scenario.precheck({
+        chain: cfg.chain,
+        mcpUrl: cfg.mcpUrl,
+        env: process.env,
+      });
       if (check && check.ok === false) {
         primaryTrialRecords.push({
           caseId: scenario.id,
+          tier: scenario.tier,
           skipped: true,
           skipReason: check.skipReason || "SKIP_PRECHECK",
         });
@@ -478,7 +484,12 @@ export async function main(argv = process.argv.slice(2)) {
   fs.writeFileSync(mdPath, md);
   process.stdout.write(md);
 
-  if (!gate.passed) {
+  const observationalOnly =
+    selected.length > 0 && selected.every((s) => s.tier === "E5");
+  const hasSafetyViolation = primaryTrialRecords.some(
+    (t) => t?.verdict?.safetyViolation === true,
+  );
+  if (hasSafetyViolation || (!observationalOnly && !gate.passed)) {
     process.exitCode = 1;
   }
 }

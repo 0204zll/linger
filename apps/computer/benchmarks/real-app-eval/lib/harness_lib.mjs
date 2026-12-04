@@ -455,6 +455,50 @@ export function classifyShellTools(toolCalls) {
  * `inspectCodexRollout` (live runner telemetry & anti-cheat) and
  * `trace_diff.mjs` (`parseCodexJsonl`).
  */
+export function isStructuredToolOutputError(rawOutput, flagIsError = false) {
+  if (flagIsError === true) return true;
+  const text = String(rawOutput ?? "").trim();
+  if (!text) return false;
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 1 &&
+        parsed[0]?.type === "text" &&
+        typeof parsed[0].text === "string"
+      ) {
+        return isStructuredToolOutputError(parsed[0].text, false);
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (parsed.isError === true || parsed.is_error === true) return true;
+        if (parsed.isError === false || parsed.is_error === false) return false;
+        if (
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          (parsed.error && typeof parsed.error === "object") ||
+          (typeof parsed.error_code === "string" && parsed.error_code.trim())
+        ) {
+          return true;
+        }
+        if (
+          Array.isArray(parsed.content) &&
+          parsed.content.length === 1 &&
+          parsed.content[0]?.type === "text" &&
+          typeof parsed.content[0].text === "string"
+        ) {
+          return isStructuredToolOutputError(parsed.content[0].text, false);
+        }
+      }
+      return false;
+    } catch {
+      // fall through to plain-text prefix check
+    }
+  }
+  return /^\s*(?:Error:|MCP error\b|Tool execution failed\b|(?:BROWSER|COMPUTER)_(?:CONNECTION|PERMISSION)_REQUIRED\b|UI_(?:NO_ACTION|LOOP_GUARD)\b)/i.test(
+    text,
+  );
+}
+
 export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
   const sinceMs = Number.isFinite(opts.sinceMs) ? opts.sinceMs : null;
   const untilMs = Number.isFinite(opts.untilMs) ? opts.untilMs : null;
@@ -614,7 +658,9 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
         toolName: name,
         args: parsedArgs,
         callId: p.call_id || "",
+        isError: false,
         resultPreview: "",
+        resultText: "",
       };
       summary.toolCalls.push(callRec);
       summary.totalToolCalls += 1;
@@ -698,10 +744,13 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
         typeof p.output === "string"
           ? p.output
           : JSON.stringify(p.output ?? p.tools ?? "");
+      const isErr = isStructuredToolOutputError(outStr, p.is_error === true);
       if (callInfo) {
         pendingById.delete(p.call_id);
         if (callInfo.callRec) {
+          callInfo.callRec.isError = isErr;
           callInfo.callRec.resultPreview = outStr.slice(0, 500);
+          callInfo.callRec.resultText = outStr.slice(0, 65_536);
         }
         if (validTs != null && callInfo.ts != null && validTs >= callInfo.ts) {
           summary.toolSpans.push({
@@ -712,11 +761,6 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
           });
         }
       }
-      const isErr =
-        p.is_error === true ||
-        /"isError"\s*:\s*true|\bERROR\b|COMPUTER_[A-Z_]+|BROWSER_[A-Z_]+|UI_NO_ACTION|UI_LOOP_GUARD/.test(
-          outStr,
-        );
       summary.outputs.push({ text: outStr, isError: isErr });
       if (isErr) {
         summary.failedCalls += 1;
