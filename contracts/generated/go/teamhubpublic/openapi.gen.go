@@ -2213,6 +2213,30 @@ func (e LocalModelEngine) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelEngineDisplayName.
+const (
+	LocalModelEngineDisplayNameLlamaCpp   LocalModelEngineDisplayName = "llama.cpp"
+	LocalModelEngineDisplayNameMLX        LocalModelEngineDisplayName = "MLX"
+	LocalModelEngineDisplayNamePolyStrata LocalModelEngineDisplayName = "PolyStrata"
+	LocalModelEngineDisplayNameStrata     LocalModelEngineDisplayName = "Strata"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelEngineDisplayName enum.
+func (e LocalModelEngineDisplayName) Valid() bool {
+	switch e {
+	case LocalModelEngineDisplayNameLlamaCpp:
+		return true
+	case LocalModelEngineDisplayNameMLX:
+		return true
+	case LocalModelEngineDisplayNamePolyStrata:
+		return true
+	case LocalModelEngineDisplayNameStrata:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelErrorCause.
 const (
 	LocalModelErrorCauseGatewayHomeNotPrivate LocalModelErrorCause = "GATEWAY_HOME_NOT_PRIVATE"
@@ -2447,6 +2471,30 @@ func (e LocalModelNoteCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelOffloadMode.
+const (
+	LocalModelOffloadModeCpu          LocalModelOffloadMode = "cpu"
+	LocalModelOffloadModeGpuResident  LocalModelOffloadMode = "gpu_resident"
+	LocalModelOffloadModeHybridGpuRam LocalModelOffloadMode = "hybrid_gpu_ram"
+	LocalModelOffloadModeUnified      LocalModelOffloadMode = "unified"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelOffloadMode enum.
+func (e LocalModelOffloadMode) Valid() bool {
+	switch e {
+	case LocalModelOffloadModeCpu:
+		return true
+	case LocalModelOffloadModeGpuResident:
+		return true
+	case LocalModelOffloadModeHybridGpuRam:
+		return true
+	case LocalModelOffloadModeUnified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelPoolKind.
 const (
 	LocalModelPoolKindGpu     LocalModelPoolKind = "gpu"
@@ -2498,6 +2546,99 @@ func (e LocalModelPressureWarningLevel) Valid() bool {
 	case LocalModelPressureWarningLevelHigh:
 		return true
 	case LocalModelPressureWarningLevelSoft:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelQuantFidelity.
+const (
+	LocalModelQuantFidelityBalanced            LocalModelQuantFidelity = "balanced"
+	LocalModelQuantFidelityCompact             LocalModelQuantFidelity = "compact"
+	LocalModelQuantFidelityHighFidelityCompact LocalModelQuantFidelity = "high_fidelity_compact"
+	LocalModelQuantFidelityNearLossless        LocalModelQuantFidelity = "near_lossless"
+	LocalModelQuantFidelityUltraCompact        LocalModelQuantFidelity = "ultra_compact"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelQuantFidelity enum.
+func (e LocalModelQuantFidelity) Valid() bool {
+	switch e {
+	case LocalModelQuantFidelityBalanced:
+		return true
+	case LocalModelQuantFidelityCompact:
+		return true
+	case LocalModelQuantFidelityHighFidelityCompact:
+		return true
+	case LocalModelQuantFidelityNearLossless:
+		return true
+	case LocalModelQuantFidelityUltraCompact:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelQuantMethod.
+const (
+	LocalModelQuantMethodGsqRco         LocalModelQuantMethod = "gsq_rco"
+	LocalModelQuantMethodMlx            LocalModelQuantMethod = "mlx"
+	LocalModelQuantMethodQat            LocalModelQuantMethod = "qat"
+	LocalModelQuantMethodStandard       LocalModelQuantMethod = "standard"
+	LocalModelQuantMethodUnslothDynamic LocalModelQuantMethod = "unsloth_dynamic"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelQuantMethod enum.
+func (e LocalModelQuantMethod) Valid() bool {
+	switch e {
+	case LocalModelQuantMethodGsqRco:
+		return true
+	case LocalModelQuantMethodMlx:
+		return true
+	case LocalModelQuantMethodQat:
+		return true
+	case LocalModelQuantMethodStandard:
+		return true
+	case LocalModelQuantMethodUnslothDynamic:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelRecommendationReason.
+const (
+	LocalModelRecommendationReasonBestQualityForHardware   LocalModelRecommendationReason = "best_quality_for_hardware"
+	LocalModelRecommendationReasonFitsLowVram              LocalModelRecommendationReason = "fits_low_vram"
+	LocalModelRecommendationReasonHighFidelityCompactQuant LocalModelRecommendationReason = "high_fidelity_compact_quant"
+	LocalModelRecommendationReasonHybridGpuRamOffload      LocalModelRecommendationReason = "hybrid_gpu_ram_offload"
+	LocalModelRecommendationReasonLongContext              LocalModelRecommendationReason = "long_context"
+	LocalModelRecommendationReasonNearLosslessQuant        LocalModelRecommendationReason = "near_lossless_quant"
+	LocalModelRecommendationReasonPolystrataEngine         LocalModelRecommendationReason = "polystrata_engine"
+	LocalModelRecommendationReasonPrefixCache              LocalModelRecommendationReason = "prefix_cache"
+	LocalModelRecommendationReasonSmallerFootprint         LocalModelRecommendationReason = "smaller_footprint"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelRecommendationReason enum.
+func (e LocalModelRecommendationReason) Valid() bool {
+	switch e {
+	case LocalModelRecommendationReasonBestQualityForHardware:
+		return true
+	case LocalModelRecommendationReasonFitsLowVram:
+		return true
+	case LocalModelRecommendationReasonHighFidelityCompactQuant:
+		return true
+	case LocalModelRecommendationReasonHybridGpuRamOffload:
+		return true
+	case LocalModelRecommendationReasonLongContext:
+		return true
+	case LocalModelRecommendationReasonNearLosslessQuant:
+		return true
+	case LocalModelRecommendationReasonPolystrataEngine:
+		return true
+	case LocalModelRecommendationReasonPrefixCache:
+		return true
+	case LocalModelRecommendationReasonSmallerFootprint:
 		return true
 	default:
 		return false
@@ -7915,6 +8056,15 @@ type LocalModel struct {
 	Architecture *LocalModelArchitecture `json:"architecture,omitempty"`
 	Availability LocalModelAvailability  `json:"availability"`
 
+	// BaselineComparison Savings against the larger Q4-class sibling in the same model group.
+	BaselineComparison *LocalModelBaselineComparison `json:"baseline_comparison,omitempty"`
+
+	// BestForHost True on the top pick for this host, also after it is downloaded or loaded.
+	BestForHost *bool `json:"best_for_host,omitempty"`
+
+	// BitsPerWeight Average bits per weight of the quantization.
+	BitsPerWeight *float32 `json:"bits_per_weight,omitempty"`
+
 	// Capabilities Capabilities verified by localmodels on this platform.
 	Capabilities *[]LocalModelCapability `json:"capabilities,omitempty"`
 
@@ -7929,8 +8079,11 @@ type LocalModel struct {
 	DegradationReason *LocalModelDegradationReason `json:"degradation_reason,omitempty"`
 
 	// Degraded True when loaded on a lower-memory posture rung than requested or after an OOM retry.
-	Degraded      *bool                       `json:"degraded,omitempty"`
-	Description   string                      `json:"description"`
+	Degraded    *bool  `json:"degraded,omitempty"`
+	Description string `json:"description"`
+
+	// DisplayName Clean base model title without a trailing quantization label.
+	DisplayName   *string                     `json:"display_name,omitempty"`
 	Download      *LocalModelDownloadProgress `json:"download,omitempty"`
 	DownloadBytes int64                       `json:"download_bytes"`
 
@@ -7941,9 +8094,15 @@ type LocalModel struct {
 	// Engine Inference engine family that runs this model entry. Never inferred from name or description.
 	Engine *LocalModelEngine `json:"engine,omitempty"`
 
+	// EngineDisplayName Display name of the inference engine serving this model row.
+	EngineDisplayName *LocalModelEngineDisplayName `json:"engine_display_name,omitempty"`
+
 	// EngineLabel Display-only engine version and backend for this model, such as PolyStrata 0.2.19-poly.1 · CUDA.
 	EngineLabel *string          `json:"engine_label,omitempty"`
 	Error       *LocalModelError `json:"error,omitempty"`
+
+	// EstimatedTokensPerSecond Estimated single-stream decode speed on this host; absent when unknown.
+	EstimatedTokensPerSecond *float32 `json:"estimated_tokens_per_second,omitempty"`
 
 	// Family Model family for brand presentation; never inferred from name.
 	Family *LocalModelFamily `json:"family,omitempty"`
@@ -7951,8 +8110,14 @@ type LocalModel struct {
 	// Fit Where the model can live, judged on total capacity so it stays stable across loads. system means localmodels can run it from RAM, slower.
 	Fit LocalModelFit `json:"fit"`
 
+	// FitsNow Whether the model fits the memory free right now, counting hybrid host RAM; absent from Computers that do not report it.
+	FitsNow *bool `json:"fits_now,omitempty"`
+
 	// Forced True when loaded via --force overriding normal memory headroom checks; omitted when false.
 	Forced *bool `json:"forced,omitempty"`
+
+	// GroupId Stable base-model group identifier shared by sibling quantizations and engines.
+	GroupId *string `json:"group_id,omitempty"`
 
 	// HostRamBytes Additional host system RAM used alongside GPU VRAM for hybrid offload engines (such as PolyStrata); absent when all weights stay in the model's primary pool.
 	HostRamBytes *int64 `json:"host_ram_bytes,omitempty"`
@@ -7974,6 +8139,9 @@ type LocalModel struct {
 	Name               string          `json:"name"`
 	Note               *LocalModelNote `json:"note,omitempty"`
 
+	// OffloadMode How the planned or loaded deployment uses memory: all in VRAM, VRAM plus host RAM, unified memory, or CPU only.
+	OffloadMode *LocalModelOffloadMode `json:"offload_mode,omitempty"`
+
 	// OomRetries Number of automatic OOM step-down retries taken before this load succeeded; omitted when 0.
 	OomRetries *int `json:"oom_retries,omitempty"`
 
@@ -7991,7 +8159,19 @@ type LocalModel struct {
 
 	// Publisher Organization or author that published the weights.
 	Publisher *string `json:"publisher,omitempty"`
-	Quant     string  `json:"quant"`
+
+	// QualityScore Intelligence score from 0 to 100; absent when unscored.
+	QualityScore *int   `json:"quality_score,omitempty"`
+	Quant        string `json:"quant"`
+
+	// QuantFidelity Plain-language fidelity tier of the quantization, decided by localmodels; the client words it and never infers it from quant.
+	QuantFidelity *LocalModelQuantFidelity `json:"quant_fidelity,omitempty"`
+
+	// QuantMethod Quantization method family of the weights this row installs.
+	QuantMethod *LocalModelQuantMethod `json:"quant_method,omitempty"`
+
+	// RecommendationReasons Structured reasons for this row's fit and strengths on this host.
+	RecommendationReasons *[]LocalModelRecommendationReason `json:"recommendation_reasons,omitempty"`
 
 	// Recommended True on at most one model, an absent downloadable one.
 	Recommended bool `json:"recommended"`
@@ -8007,6 +8187,9 @@ type LocalModel struct {
 
 	// Storage On-disk storage location and files for a model on the Computer. Present only for non-absent models when reported by localmodels and service_features declares local_models_storage; omitted for non-owners in the public view.
 	Storage *LocalModelStorage `json:"storage,omitempty"`
+
+	// SuitabilityRank 1-based preference rank of this row within its group_id for this host.
+	SuitabilityRank *int64 `json:"suitability_rank,omitempty"`
 
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
@@ -8090,6 +8273,14 @@ type LocalModelAvailabilityReasonGpuVendor string
 // LocalModelAvailabilityReasonMemoryKind With MEMORY_INSUFFICIENT: which memory space was short.
 type LocalModelAvailabilityReasonMemoryKind string
 
+// LocalModelBaselineComparison Savings against the larger Q4-class sibling in the same model group.
+type LocalModelBaselineComparison struct {
+	ContextDeltaTokens int64  `json:"context_delta_tokens"`
+	DownloadSavedBytes int64  `json:"download_saved_bytes"`
+	MemorySavedBytes   int64  `json:"memory_saved_bytes"`
+	ReferenceQuant     string `json:"reference_quant"`
+}
+
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
 
@@ -8114,6 +8305,9 @@ type LocalModelEndpoint struct {
 
 // LocalModelEngine Inference engine family that runs this model entry. Never inferred from name or description.
 type LocalModelEngine string
+
+// LocalModelEngineDisplayName Display name of the inference engine serving this model row.
+type LocalModelEngineDisplayName string
 
 // LocalModelError defines model for LocalModelError.
 type LocalModelError struct {
@@ -8203,6 +8397,9 @@ type LocalModelNote struct {
 // LocalModelNoteCode defines model for LocalModelNote.Code.
 type LocalModelNoteCode string
 
+// LocalModelOffloadMode How the planned or loaded deployment uses memory: all in VRAM, VRAM plus host RAM, unified memory, or CPU only.
+type LocalModelOffloadMode string
+
 // LocalModelPool One place models load into. The system and unified budgets are 80% of RAM, as localmodels computes them.
 type LocalModelPool struct {
 	// ExternalHolders Closeable desktop applications holding this pool's memory, as localmodels reports them. An empty list means localmodels looked and found no closeable app; absent means not reported, and the rest of used_bytes is then not known to be other apps.
@@ -8263,6 +8460,15 @@ type LocalModelPressureWarning struct {
 
 // LocalModelPressureWarningLevel defines model for LocalModelPressureWarning.Level.
 type LocalModelPressureWarningLevel string
+
+// LocalModelQuantFidelity Plain-language fidelity tier of the quantization, decided by localmodels; the client words it and never infers it from quant.
+type LocalModelQuantFidelity string
+
+// LocalModelQuantMethod Quantization method family of the weights this row installs.
+type LocalModelQuantMethod string
+
+// LocalModelRecommendationReason One structured reason explaining a row's fit and strengths on this host.
+type LocalModelRecommendationReason string
 
 // LocalModelState absent: not on disk. idle: on disk, holding no memory. loading reserves its memory before it finishes; loaded is registered with the local gateway and Pi.
 type LocalModelState string

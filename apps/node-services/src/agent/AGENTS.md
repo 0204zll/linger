@@ -249,6 +249,13 @@ take precedence.
   unknown feature); a Daemon talking to an older Agent Service strips
   `host.models_dir`, `host.models_dir_exists`, and per-model `storage` from
   `LocalModelsSnapshot` frames.
+- `local_models_catalog_v2` is advertised to every Computer (a Daemon ignores an
+  unknown feature); a Daemon talking to an older Agent Service strips catalog v2
+  presentation fields (`fits_now`, `group_id`, `display_name`,
+  `suitability_rank`, `best_for_host`, `quant_method`, `bits_per_weight`,
+  `quant_fidelity`, `engine_display_name`, `offload_mode`,
+  `recommendation_reasons`, `baseline_comparison`, `quality_score`,
+  `estimated_tokens_per_second`) from `LocalModel` rows.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

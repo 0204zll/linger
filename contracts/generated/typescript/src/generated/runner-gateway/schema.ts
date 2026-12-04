@@ -286,6 +286,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_model_loading_status",
         "browser_pairing",
         "direct_pi_model_source",
+        "local_models_catalog_v2",
       ],
     },
     ReasoningEffort: {
@@ -2816,6 +2817,82 @@ export const runnerGatewayEnvelopeSchema = {
       type: "string",
       enum: ["llama.cpp", "polystrata", "strata"],
     },
+    LocalModelEngineDisplayName: {
+      description:
+        "Display name of the inference engine serving this model row.",
+      type: "string",
+      enum: ["llama.cpp", "PolyStrata", "Strata", "MLX"],
+    },
+    LocalModelQuantMethod: {
+      description:
+        "Quantization method family of the weights this row installs.",
+      type: "string",
+      enum: ["gsq_rco", "unsloth_dynamic", "qat", "mlx", "standard"],
+    },
+    LocalModelQuantFidelity: {
+      description:
+        "Plain-language fidelity tier of the quantization, from localmodels.",
+      type: "string",
+      enum: [
+        "near_lossless",
+        "high_fidelity_compact",
+        "balanced",
+        "compact",
+        "ultra_compact",
+      ],
+    },
+    LocalModelOffloadMode: {
+      description:
+        "How the planned or loaded deployment uses memory: all in VRAM, VRAM plus host RAM, unified memory, or CPU only.",
+      type: "string",
+      enum: ["gpu_resident", "hybrid_gpu_ram", "unified", "cpu"],
+    },
+    LocalModelRecommendationReason: {
+      description:
+        "One structured reason explaining a row's fit and strengths on this host.",
+      type: "string",
+      enum: [
+        "polystrata_engine",
+        "high_fidelity_compact_quant",
+        "near_lossless_quant",
+        "hybrid_gpu_ram_offload",
+        "fits_low_vram",
+        "smaller_footprint",
+        "long_context",
+        "best_quality_for_hardware",
+        "prefix_cache",
+      ],
+    },
+    LocalModelBaselineComparison: {
+      description:
+        "Savings against the larger Q4-class sibling in the same model group.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "reference_quant",
+        "download_saved_bytes",
+        "memory_saved_bytes",
+        "context_delta_tokens",
+      ],
+      properties: {
+        reference_quant: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        download_saved_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        memory_saved_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        context_delta_tokens: {
+          type: "integer",
+          minimum: -9007199254740991,
+          maximum: 9007199254740991,
+        },
+      },
+    },
     LocalModelStorageFile: {
       description:
         "One local weight or companion file belonging to a model on disk.",
@@ -3184,6 +3261,94 @@ export const runnerGatewayEnvelopeSchema = {
           description:
             "True when loaded via --force overriding normal memory headroom checks; omitted when false. Sent only when runner.welcome service_features names local_models_admission_v2.",
           type: "boolean",
+        },
+        fits_now: {
+          description:
+            "Whether the model fits the memory free right now, counting hybrid host RAM. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "boolean",
+        },
+        group_id: {
+          description:
+            "Stable base-model group identifier shared by sibling quantizations and engines. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          pattern: "^[a-z0-9][a-z0-9._-]*$",
+        },
+        display_name: {
+          description:
+            "Clean base model title without a trailing quantization label. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        suitability_rank: {
+          description:
+            "1-based preference rank of this row within its group_id for this host. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "integer",
+          minimum: 1,
+          maximum: 9007199254740991,
+        },
+        best_for_host: {
+          description:
+            "True on the top pick for this host, also after it is downloaded or loaded. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "boolean",
+        },
+        quant_method: {
+          description:
+            "Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          $ref: "#/$defs/LocalModelQuantMethod",
+        },
+        bits_per_weight: {
+          description:
+            "Average bits per weight of the quantization. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "number",
+          minimum: 0,
+          maximum: 32,
+        },
+        quant_fidelity: {
+          description:
+            "Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          $ref: "#/$defs/LocalModelQuantFidelity",
+        },
+        engine_display_name: {
+          description:
+            "Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          $ref: "#/$defs/LocalModelEngineDisplayName",
+        },
+        offload_mode: {
+          description:
+            "Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          $ref: "#/$defs/LocalModelOffloadMode",
+        },
+        recommendation_reasons: {
+          description:
+            "Structured reasons for this row's fit and strengths on this host. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "array",
+          uniqueItems: true,
+          minItems: 1,
+          maxItems: 16,
+          items: {
+            $ref: "#/$defs/LocalModelRecommendationReason",
+          },
+        },
+        baseline_comparison: {
+          description:
+            "Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          $ref: "#/$defs/LocalModelBaselineComparison",
+        },
+        quality_score: {
+          description:
+            "Intelligence score from 0 to 100; absent when unscored. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "integer",
+          minimum: 0,
+          maximum: 100,
+        },
+        estimated_tokens_per_second: {
+          description:
+            "Estimated single-stream decode speed on this host; absent when unknown. Sent only when runner.welcome service_features names local_models_catalog_v2.",
+          type: "number",
+          minimum: 0,
         },
       },
     },

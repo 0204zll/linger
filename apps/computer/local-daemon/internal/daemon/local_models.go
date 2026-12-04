@@ -92,6 +92,15 @@ const serviceFeatureDynamicReasoningEfforts = "dynamic_reasoning_efforts"
 // connection on unknown properties.
 const serviceFeatureLocalModelsAdmissionV2 = "local_models_admission_v2"
 
+// serviceFeatureLocalModelsCatalogV2 in runner.welcome's service_features says
+// the Agent Service accepts the localmodels presentation metadata on
+// LocalModel rows (fits_now, group_id, display_name, suitability_rank,
+// best_for_host, quant_method, bits_per_weight, quant_fidelity,
+// engine_display_name, offload_mode, recommendation_reasons,
+// baseline_comparison, quality_score, estimated_tokens_per_second). Older
+// services close the connection on unknown LocalModel properties.
+const serviceFeatureLocalModelsCatalogV2 = "local_models_catalog_v2"
+
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
 // says the Agent Service accepts pre-run.started status.changed events carrying
 // stage loading_local_model while EnsureLoaded wakes a standby model.
@@ -411,6 +420,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsAdmissionV2.Load() {
 		snapshot = stripLocalModelsAdmissionV2(snapshot)
 	}
+	if !d.localModelsCatalogV2.Load() {
+		snapshot = stripLocalModelsCatalogV2(snapshot)
+	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
 	frame := wire.RunnerLocalModels{
@@ -670,6 +682,35 @@ func stripLocalModelsAdmissionV2(snapshot wire.LocalModelsSnapshot) wire.LocalMo
 			copied.CanForce = nil
 			model.Error = &copied
 		}
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
+// stripLocalModelsCatalogV2 omits the localmodels presentation metadata when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsCatalogV2.
+func stripLocalModelsCatalogV2(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.FitsNow = nil
+		model.GroupID = ""
+		model.DisplayName = ""
+		model.SuitabilityRank = nil
+		model.BestForHost = nil
+		model.QuantMethod = ""
+		model.BitsPerWeight = nil
+		model.QuantFidelity = ""
+		model.EngineDisplayName = ""
+		model.OffloadMode = ""
+		model.RecommendationReasons = nil
+		model.BaselineComparison = nil
+		model.QualityScore = nil
+		model.EstimatedTokensPerSecond = nil
 		models[i] = model
 	}
 	snapshot.Models = models

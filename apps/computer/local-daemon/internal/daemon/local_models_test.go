@@ -722,3 +722,57 @@ func TestLocalModelsForceLoadAndAdmissionV2Gating(t *testing.T) {
 		t.Fatalf("v2 snapshot lost admission v2 fields: %+v", v2Snap.Models)
 	}
 }
+
+func TestPublishLocalModelsGatesCatalogV2(t *testing.T) {
+	rank, score, bits, speed, fits, best := uint64(1), uint64(53), 3.5, 95.0, true, true
+	snapshot := wire.LocalModelsSnapshot{
+		Models: []wire.LocalModel{{
+			ID: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S", Name: "Inkling 2 Mini (GSQ-RCO IQ3_S)", Quant: "GSQ-RCO-IQ3_S",
+			Fit: "gpu", Pool: "gpu:0", State: "absent",
+			FitsNow: &fits, GroupID: "inkling-2-mini", DisplayName: "Inkling 2 Mini", SuitabilityRank: &rank,
+			BestForHost: &best, QuantMethod: "gsq_rco", BitsPerWeight: &bits, QuantFidelity: "high_fidelity_compact",
+			EngineDisplayName: "PolyStrata", OffloadMode: "gpu_resident",
+			RecommendationReasons: []string{"best_quality_for_hardware", "polystrata_engine"},
+			BaselineComparison: &wire.LocalModelBaselineComparison{
+				ReferenceQuant: "UD-Q4_K_XL", DownloadSavedBytes: 6206228070, MemorySavedBytes: 5476083302,
+			},
+			QualityScore: &score, EstimatedTokensPerSecond: &speed,
+		}},
+	}
+	publish := func(feature bool) map[string]any {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsCatalogV2.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels struct {
+				Models []map[string]any `json:"models"`
+			} `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels.Models[0]
+	}
+	catalogKeys := []string{
+		"fits_now", "group_id", "display_name", "suitability_rank", "best_for_host", "quant_method",
+		"bits_per_weight", "quant_fidelity", "engine_display_name", "offload_mode", "recommendation_reasons",
+		"baseline_comparison", "quality_score", "estimated_tokens_per_second",
+	}
+	legacy := publish(false)
+	for _, key := range catalogKeys {
+		if _, ok := legacy[key]; ok {
+			t.Fatalf("legacy service received %s: %+v", key, legacy)
+		}
+	}
+	if snapshot.Models[0].GroupID != "inkling-2-mini" || snapshot.Models[0].BaselineComparison == nil {
+		t.Fatalf("stripping mutated the caller's snapshot: %+v", snapshot.Models[0])
+	}
+	current := publish(true)
+	for _, key := range catalogKeys {
+		if _, ok := current[key]; !ok {
+			t.Fatalf("catalog_v2 service lost %s: %+v", key, current)
+		}
+	}
+}

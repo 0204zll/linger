@@ -161,6 +161,9 @@ type Daemon struct {
 	// localModelsAdmissionV2 holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsAdmissionV2 in its welcome.
 	localModelsAdmissionV2 atomic.Bool
+	// localModelsCatalogV2 holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsCatalogV2 in its welcome.
+	localModelsCatalogV2 atomic.Bool
 	// localModelLoadingStatus holds whether the current Agent Service declared
 	// serviceFeatureLocalModelLoadingStatus in its welcome.
 	localModelLoadingStatus atomic.Bool

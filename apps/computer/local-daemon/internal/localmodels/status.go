@@ -78,11 +78,26 @@ func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
 }
 
 // libraryModel decodes one localmodels.library-status/v1 model row while
-// keeping storage raw so negative or malformed storage payloads sanitize
-// leniently instead of failing the whole snapshot decode.
+// keeping storage and the presentation metadata raw so negative or malformed
+// payloads sanitize leniently instead of failing the whole snapshot decode.
+// These fields sit at depth 0, so they shadow the embedded wire fields.
 type libraryModel struct {
 	wire.LocalModel
-	Storage json.RawMessage `json:"storage"`
+	Storage                  json.RawMessage `json:"storage"`
+	FitsNow                  json.RawMessage `json:"fits_now"`
+	GroupID                  json.RawMessage `json:"group_id"`
+	DisplayName              json.RawMessage `json:"display_name"`
+	SuitabilityRank          json.RawMessage `json:"suitability_rank"`
+	BestForHost              json.RawMessage `json:"best_for_host"`
+	QuantMethod              json.RawMessage `json:"quant_method"`
+	BitsPerWeight            json.RawMessage `json:"bits_per_weight"`
+	QuantFidelity            json.RawMessage `json:"quant_fidelity"`
+	EngineDisplayName        json.RawMessage `json:"engine_display_name"`
+	OffloadMode              json.RawMessage `json:"offload_mode"`
+	RecommendationReasons    json.RawMessage `json:"recommendation_reasons"`
+	BaselineComparison       json.RawMessage `json:"baseline_comparison"`
+	QualityScore             json.RawMessage `json:"quality_score"`
+	EstimatedTokensPerSecond json.RawMessage `json:"estimated_tokens_per_second"`
 }
 
 // libraryStatus is localmodels.library-status/v1. Its host and model entries
@@ -193,6 +208,7 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		}
 		model := entry.LocalModel
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
+		applyCatalogMeta(&model, entry)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
 			return wire.LocalModelsSnapshot{}, nil, err

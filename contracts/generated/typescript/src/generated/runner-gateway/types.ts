@@ -62,7 +62,8 @@ export type ServiceFeature =
   | "local_models_admission_v2"
   | "local_model_loading_status"
   | "browser_pairing"
-  | "direct_pi_model_source";
+  | "direct_pi_model_source"
+  | "local_models_catalog_v2";
 export type JsonValue =
   | null
   | boolean
@@ -525,6 +526,19 @@ export type LocalModelCapability =
  * Symmetric KV-cache quantization of a model posture; omitted when asymmetric or unknown.
  */
 export type LocalModelKvQuant = "f16" | "q8_0" | "q4_0";
+/**
+ * One structured reason explaining a row's fit and strengths on this host.
+ */
+export type LocalModelRecommendationReason =
+  | "polystrata_engine"
+  | "high_fidelity_compact_quant"
+  | "near_lossless_quant"
+  | "hybrid_gpu_ram_offload"
+  | "fits_low_vram"
+  | "smaller_footprint"
+  | "long_context"
+  | "best_quality_for_hardware"
+  | "prefix_cache";
 export type LocalSpeechRuntimeState =
   | "stopped"
   | "standby"
@@ -1974,6 +1988,230 @@ export interface LocalModel {
    * True when loaded via --force overriding normal memory headroom checks; omitted when false. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   forced?: boolean;
+  /**
+   * Whether the model fits the memory free right now, counting hybrid host RAM. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  fits_now?: boolean;
+  /**
+   * Stable base-model group identifier shared by sibling quantizations and engines. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  group_id?: string;
+  /**
+   * Clean base model title without a trailing quantization label. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  display_name?: string;
+  /**
+   * 1-based preference rank of this row within its group_id for this host. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  suitability_rank?: number;
+  /**
+   * True on the top pick for this host, also after it is downloaded or loaded. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  best_for_host?: boolean;
+  /**
+   * Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  quant_method?: "gsq_rco" | "unsloth_dynamic" | "qat" | "mlx" | "standard";
+  /**
+   * Average bits per weight of the quantization. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  bits_per_weight?: number;
+  /**
+   * Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  quant_fidelity?:
+    | "near_lossless"
+    | "high_fidelity_compact"
+    | "balanced"
+    | "compact"
+    | "ultra_compact";
+  /**
+   * Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  engine_display_name?: "llama.cpp" | "PolyStrata" | "Strata" | "MLX";
+  /**
+   * Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  offload_mode?: "gpu_resident" | "hybrid_gpu_ram" | "unified" | "cpu";
+  /**
+   * Structured reasons for this row's fit and strengths on this host. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   *
+   * @minItems 1
+   * @maxItems 16
+   */
+  recommendation_reasons?:
+    | [LocalModelRecommendationReason]
+    | [LocalModelRecommendationReason, LocalModelRecommendationReason]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ]
+    | [
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+        LocalModelRecommendationReason,
+      ];
+  baseline_comparison?: LocalModelBaselineComparison;
+  /**
+   * Intelligence score from 0 to 100; absent when unscored. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  quality_score?: number;
+  /**
+   * Estimated single-stream decode speed on this host; absent when unknown. Sent only when runner.welcome service_features names local_models_catalog_v2.
+   */
+  estimated_tokens_per_second?: number;
 }
 export interface LocalModelAvailability {
   downloadable: boolean;
@@ -2260,6 +2498,15 @@ export interface LocalModelPressureWarning {
   pool?: LocalModelPoolId;
   free_bytes?: NonNegativeInteger;
   budget_bytes?: NonNegativeInteger;
+}
+/**
+ * Sent only when runner.welcome service_features names local_models_catalog_v2.
+ */
+export interface LocalModelBaselineComparison {
+  reference_quant: string;
+  download_saved_bytes: NonNegativeInteger;
+  memory_saved_bytes: NonNegativeInteger;
+  context_delta_tokens: number;
 }
 /**
  * Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.

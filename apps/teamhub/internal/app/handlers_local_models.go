@@ -83,6 +83,7 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 var (
 	localModelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
 	localModelSourceURLPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	localModelGroupIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
 )
 
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
@@ -487,6 +488,7 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		if model.MinimumMemoryBytes != nil && *model.MinimumMemoryBytes < 0 {
 			model.MinimumMemoryBytes = nil
 		}
+		sanitizeLocalModelCatalogMeta(model)
 		if model.State != teamhubinternal.LocalModelStateLoaded {
 			model.Degraded = nil
 			model.RequestedPosture = nil
@@ -571,6 +573,65 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		if model.Note != nil && !model.Note.Code.Valid() {
 			model.Note = nil
 		}
+	}
+}
+
+// sanitizeLocalModelCatalogMeta drops presentation metadata a newer
+// localmodels catalog may send outside the enums and ranges this TeamHub
+// knows, so the field disappears rather than the snapshot.
+func sanitizeLocalModelCatalogMeta(model *teamhubinternal.LocalModel) {
+	if model.GroupId != nil && !localModelGroupIDPattern.MatchString(*model.GroupId) {
+		model.GroupId = nil
+	}
+	if model.DisplayName != nil {
+		name := clipLocalModelString(strings.TrimSpace(*model.DisplayName), 120)
+		if name == "" {
+			model.DisplayName = nil
+		} else {
+			model.DisplayName = &name
+		}
+	}
+	if model.SuitabilityRank != nil && *model.SuitabilityRank < 1 {
+		model.SuitabilityRank = nil
+	}
+	if model.QuantMethod != nil && !model.QuantMethod.Valid() {
+		model.QuantMethod = nil
+	}
+	if model.BitsPerWeight != nil && (*model.BitsPerWeight <= 0 || *model.BitsPerWeight > 32) {
+		model.BitsPerWeight = nil
+	}
+	if model.QuantFidelity != nil && !model.QuantFidelity.Valid() {
+		model.QuantFidelity = nil
+	}
+	if model.EngineDisplayName != nil && !model.EngineDisplayName.Valid() {
+		model.EngineDisplayName = nil
+	}
+	if model.OffloadMode != nil && !model.OffloadMode.Valid() {
+		model.OffloadMode = nil
+	}
+	if model.RecommendationReasons != nil {
+		reasons := make([]teamhubinternal.LocalModelRecommendationReason, 0, len(*model.RecommendationReasons))
+		for _, reason := range *model.RecommendationReasons {
+			if reason.Valid() && !slices.Contains(reasons, reason) && len(reasons) < 16 {
+				reasons = append(reasons, reason)
+			}
+		}
+		if len(reasons) > 0 {
+			model.RecommendationReasons = &reasons
+		} else {
+			model.RecommendationReasons = nil
+		}
+	}
+	if comparison := model.BaselineComparison; comparison != nil &&
+		(comparison.ReferenceQuant == "" || utf8.RuneCountInString(comparison.ReferenceQuant) > 64 ||
+			comparison.DownloadSavedBytes < 0 || comparison.MemorySavedBytes < 0) {
+		model.BaselineComparison = nil
+	}
+	if model.QualityScore != nil && (*model.QualityScore < 0 || *model.QualityScore > 100) {
+		model.QualityScore = nil
+	}
+	if model.EstimatedTokensPerSecond != nil && *model.EstimatedTokensPerSecond <= 0 {
+		model.EstimatedTokensPerSecond = nil
 	}
 }
 

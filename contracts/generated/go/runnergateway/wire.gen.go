@@ -1434,6 +1434,22 @@ func (LocalModelNote) FixedFields() map[string]string { return nil }
 // RequiredFields lists the keys a LocalModelNote must carry.
 func (LocalModelNote) RequiredFields() []string { return []string{"code"} }
 
+// LocalModelBaselineComparison mirrors the LocalModelBaselineComparison schema shape.
+type LocalModelBaselineComparison struct {
+	ReferenceQuant     string `json:"reference_quant"`
+	DownloadSavedBytes uint64 `json:"download_saved_bytes"`
+	MemorySavedBytes   uint64 `json:"memory_saved_bytes"`
+	ContextDeltaTokens int64  `json:"context_delta_tokens"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBaselineComparison.
+func (LocalModelBaselineComparison) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBaselineComparison must carry.
+func (LocalModelBaselineComparison) RequiredFields() []string {
+	return []string{"reference_quant", "download_saved_bytes", "memory_saved_bytes", "context_delta_tokens"}
+}
+
 // LocalModelStorageFile mirrors the LocalModelStorageFile schema shape.
 type LocalModelStorageFile struct {
 	Path      string `json:"path"`
@@ -1498,48 +1514,62 @@ func (LocalModelPressureWarning) RequiredFields() []string { return []string{"le
 
 // LocalModel mirrors the LocalModel schema shape.
 type LocalModel struct {
-	ID                    string                      `json:"id"`
-	Name                  string                      `json:"name"`
-	Description           string                      `json:"description"`
-	Quant                 string                      `json:"quant"`
-	ContextTokens         uint64                      `json:"context_tokens"`
-	Vision                bool                        `json:"vision"`
-	DownloadBytes         uint64                      `json:"download_bytes"`
-	MemoryBytes           uint64                      `json:"memory_bytes"`
-	Fit                   string                      `json:"fit"`
-	Recommended           bool                        `json:"recommended"`
-	Availability          LocalModelAvailability      `json:"availability"`
-	Pool                  string                      `json:"pool,omitempty"`
-	State                 string                      `json:"state"`
-	Download              *LocalModelDownloadProgress `json:"download,omitempty"`
-	Endpoint              *LocalModelEndpoint         `json:"endpoint,omitempty"`
-	PiModel               string                      `json:"pi_model,omitempty"`
-	TokensPerSecond       *float64                    `json:"tokens_per_second,omitempty"`
-	Error                 *LocalModelError            `json:"error,omitempty"`
-	Note                  *LocalModelNote             `json:"note,omitempty"`
-	Family                string                      `json:"family,omitempty"`
-	Publisher             string                      `json:"publisher,omitempty"`
-	Architecture          string                      `json:"architecture,omitempty"`
-	Parameters            string                      `json:"parameters,omitempty"`
-	ActiveParameters      string                      `json:"active_parameters,omitempty"`
-	Capabilities          []string                    `json:"capabilities,omitempty"`
-	License               string                      `json:"license,omitempty"`
-	SourceURL             string                      `json:"source_url,omitempty"`
-	PromptTokensPerSecond *float64                    `json:"prompt_tokens_per_second,omitempty"`
-	Engine                string                      `json:"engine,omitempty"`
-	EngineLabel           string                      `json:"engine_label,omitempty"`
-	Concurrency           *uint64                     `json:"concurrency,omitempty"`
-	ConcurrencyProbing    *bool                       `json:"concurrency_probing,omitempty"`
-	HostRamBytes          *uint64                     `json:"host_ram_bytes,omitempty"`
-	Storage               *LocalModelStorage          `json:"storage,omitempty"`
-	MinimumMemoryBytes    *uint64                     `json:"minimum_memory_bytes,omitempty"`
-	Degraded              *bool                       `json:"degraded,omitempty"`
-	RequestedPosture      *LocalModelPosture          `json:"requested_posture,omitempty"`
-	EffectivePosture      *LocalModelPosture          `json:"effective_posture,omitempty"`
-	DegradationReason     string                      `json:"degradation_reason,omitempty"`
-	MemoryPressureWarning *LocalModelPressureWarning  `json:"memory_pressure_warning,omitempty"`
-	OomRetries            *uint64                     `json:"oom_retries,omitempty"`
-	Forced                *bool                       `json:"forced,omitempty"`
+	ID                       string                        `json:"id"`
+	Name                     string                        `json:"name"`
+	Description              string                        `json:"description"`
+	Quant                    string                        `json:"quant"`
+	ContextTokens            uint64                        `json:"context_tokens"`
+	Vision                   bool                          `json:"vision"`
+	DownloadBytes            uint64                        `json:"download_bytes"`
+	MemoryBytes              uint64                        `json:"memory_bytes"`
+	Fit                      string                        `json:"fit"`
+	Recommended              bool                          `json:"recommended"`
+	Availability             LocalModelAvailability        `json:"availability"`
+	Pool                     string                        `json:"pool,omitempty"`
+	State                    string                        `json:"state"`
+	Download                 *LocalModelDownloadProgress   `json:"download,omitempty"`
+	Endpoint                 *LocalModelEndpoint           `json:"endpoint,omitempty"`
+	PiModel                  string                        `json:"pi_model,omitempty"`
+	TokensPerSecond          *float64                      `json:"tokens_per_second,omitempty"`
+	Error                    *LocalModelError              `json:"error,omitempty"`
+	Note                     *LocalModelNote               `json:"note,omitempty"`
+	Family                   string                        `json:"family,omitempty"`
+	Publisher                string                        `json:"publisher,omitempty"`
+	Architecture             string                        `json:"architecture,omitempty"`
+	Parameters               string                        `json:"parameters,omitempty"`
+	ActiveParameters         string                        `json:"active_parameters,omitempty"`
+	Capabilities             []string                      `json:"capabilities,omitempty"`
+	License                  string                        `json:"license,omitempty"`
+	SourceURL                string                        `json:"source_url,omitempty"`
+	PromptTokensPerSecond    *float64                      `json:"prompt_tokens_per_second,omitempty"`
+	Engine                   string                        `json:"engine,omitempty"`
+	EngineLabel              string                        `json:"engine_label,omitempty"`
+	Concurrency              *uint64                       `json:"concurrency,omitempty"`
+	ConcurrencyProbing       *bool                         `json:"concurrency_probing,omitempty"`
+	HostRamBytes             *uint64                       `json:"host_ram_bytes,omitempty"`
+	Storage                  *LocalModelStorage            `json:"storage,omitempty"`
+	MinimumMemoryBytes       *uint64                       `json:"minimum_memory_bytes,omitempty"`
+	Degraded                 *bool                         `json:"degraded,omitempty"`
+	RequestedPosture         *LocalModelPosture            `json:"requested_posture,omitempty"`
+	EffectivePosture         *LocalModelPosture            `json:"effective_posture,omitempty"`
+	DegradationReason        string                        `json:"degradation_reason,omitempty"`
+	MemoryPressureWarning    *LocalModelPressureWarning    `json:"memory_pressure_warning,omitempty"`
+	OomRetries               *uint64                       `json:"oom_retries,omitempty"`
+	Forced                   *bool                         `json:"forced,omitempty"`
+	FitsNow                  *bool                         `json:"fits_now,omitempty"`
+	GroupID                  string                        `json:"group_id,omitempty"`
+	DisplayName              string                        `json:"display_name,omitempty"`
+	SuitabilityRank          *uint64                       `json:"suitability_rank,omitempty"`
+	BestForHost              *bool                         `json:"best_for_host,omitempty"`
+	QuantMethod              string                        `json:"quant_method,omitempty"`
+	BitsPerWeight            *float64                      `json:"bits_per_weight,omitempty"`
+	QuantFidelity            string                        `json:"quant_fidelity,omitempty"`
+	EngineDisplayName        string                        `json:"engine_display_name,omitempty"`
+	OffloadMode              string                        `json:"offload_mode,omitempty"`
+	RecommendationReasons    []string                      `json:"recommendation_reasons,omitempty"`
+	BaselineComparison       *LocalModelBaselineComparison `json:"baseline_comparison,omitempty"`
+	QualityScore             *uint64                       `json:"quality_score,omitempty"`
+	EstimatedTokensPerSecond *float64                      `json:"estimated_tokens_per_second,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModel.

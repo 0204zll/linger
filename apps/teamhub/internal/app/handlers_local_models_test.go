@@ -663,6 +663,72 @@ func TestSanitizeAndValidateElasticAdmissionSnapshotFields(t *testing.T) {
 	}
 }
 
+func TestSanitizeLocalModelsSnapshotCatalogMetadata(t *testing.T) {
+	var snapshot teamhubinternal.LocalModelsSnapshot
+	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	group, name := "inkling-2-mini", "  Inkling 2 Mini  "
+	rank, score := int64(1), 53
+	bits, speed := float32(3.5), float32(95)
+	fits, best := true, true
+	method := teamhubinternal.LocalModelQuantMethodGsqRco
+	fidelity := teamhubinternal.LocalModelQuantFidelityHighFidelityCompact
+	engineName := teamhubinternal.LocalModelEngineDisplayNamePolyStrata
+	mode := teamhubinternal.LocalModelOffloadModeGpuResident
+	reasons := []teamhubinternal.LocalModelRecommendationReason{
+		teamhubinternal.LocalModelRecommendationReasonBestQualityForHardware,
+		"future_reason",
+		teamhubinternal.LocalModelRecommendationReasonPolystrataEngine,
+		teamhubinternal.LocalModelRecommendationReasonPolystrataEngine,
+	}
+	model := &snapshot.Models[0]
+	model.FitsNow, model.BestForHost = &fits, &best
+	model.GroupId, model.DisplayName = &group, &name
+	model.SuitabilityRank, model.QualityScore = &rank, &score
+	model.BitsPerWeight, model.EstimatedTokensPerSecond = &bits, &speed
+	model.QuantMethod, model.QuantFidelity = &method, &fidelity
+	model.EngineDisplayName, model.OffloadMode = &engineName, &mode
+	model.RecommendationReasons = &reasons
+	model.BaselineComparison = &teamhubinternal.LocalModelBaselineComparison{
+		ReferenceQuant: "UD-Q4_K_XL", DownloadSavedBytes: 6206228070, MemorySavedBytes: 5476083302, ContextDeltaTokens: -1024,
+	}
+	sanitizeLocalModelsSnapshot(&snapshot)
+	if !validLocalModelsSnapshot(snapshot) {
+		t.Fatal("catalog metadata snapshot was rejected")
+	}
+	if *model.DisplayName != "Inkling 2 Mini" || *model.GroupId != group || model.BaselineComparison == nil ||
+		len(*model.RecommendationReasons) != 2 || model.QuantFidelity == nil || model.EstimatedTokensPerSecond == nil {
+		t.Fatalf("valid catalog metadata was not kept: %+v", model)
+	}
+
+	// Values a newer catalog sends outside this TeamHub's enums or ranges drop the field.
+	badGroup := "Not A Slug"
+	badRank, badScore := int64(0), 101
+	badBits, badSpeed := float32(40), float32(0)
+	badMethod := teamhubinternal.LocalModelQuantMethod("future_method")
+	badFidelity := teamhubinternal.LocalModelQuantFidelity("future_tier")
+	badEngine := teamhubinternal.LocalModelEngineDisplayName("FutureEngine")
+	badMode := teamhubinternal.LocalModelOffloadMode("future_mode")
+	onlyUnknown := []teamhubinternal.LocalModelRecommendationReason{"future_reason"}
+	model.GroupId, model.SuitabilityRank, model.QualityScore = &badGroup, &badRank, &badScore
+	model.BitsPerWeight, model.EstimatedTokensPerSecond = &badBits, &badSpeed
+	model.QuantMethod, model.QuantFidelity = &badMethod, &badFidelity
+	model.EngineDisplayName, model.OffloadMode = &badEngine, &badMode
+	model.RecommendationReasons = &onlyUnknown
+	model.BaselineComparison = &teamhubinternal.LocalModelBaselineComparison{ReferenceQuant: "UD-Q4_K_XL", DownloadSavedBytes: -1}
+	sanitizeLocalModelsSnapshot(&snapshot)
+	if !validLocalModelsSnapshot(snapshot) {
+		t.Fatal("sanitized catalog metadata snapshot was rejected")
+	}
+	if model.GroupId != nil || model.SuitabilityRank != nil || model.QualityScore != nil || model.BitsPerWeight != nil ||
+		model.EstimatedTokensPerSecond != nil || model.QuantMethod != nil || model.QuantFidelity != nil ||
+		model.EngineDisplayName != nil || model.OffloadMode != nil || model.RecommendationReasons != nil ||
+		model.BaselineComparison != nil {
+		t.Fatalf("unexpected remaining invalid catalog fields: %+v", model)
+	}
+}
+
 func TestLocalModelRefusalDetailsIncludesInvalidStateDetail(t *testing.T) {
 	details := localModelRefusalDetails(&roomagent.LocalModelActionRefusal{
 		Code:   "INVALID_STATE",

@@ -452,7 +452,14 @@ before a Run, the downloaded model that Run's Agent names.
   `pool`, `need_bytes`, `free_bytes`, `shortfall_bytes`, `can_force` on
   `LocalModelError` and `shortfall_bytes`, `can_force` on
   `LocalModelActionRefusal`) is sanitized forward-compatibly and sent only when
-  `runner.welcome`'s `service_features` names `local_models_admission_v2`. When
+  `runner.welcome`'s `service_features` names `local_models_admission_v2`.
+  Catalog v2 presentation metadata (`fits_now`, `group_id`, `display_name`,
+  `suitability_rank`, `best_for_host`, `quant_method`, `bits_per_weight`,
+  `quant_fidelity`, `engine_display_name`, `offload_mode`,
+  `recommendation_reasons`, `baseline_comparison`, `quality_score`,
+  `estimated_tokens_per_second` on `LocalModel`) is similarly sanitized
+  forward-compatibly and sent only when `runner.welcome`'s `service_features`
+  names `local_models_catalog_v2` (and stripped otherwise). When
   `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
   `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
   concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)

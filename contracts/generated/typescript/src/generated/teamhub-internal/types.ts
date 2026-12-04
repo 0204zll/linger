@@ -3011,6 +3011,64 @@ export interface components {
       /** Format: int64 */
       budget_bytes?: number;
     };
+    /**
+     * @description Quantization method family of the weights this row installs.
+     * @enum {string}
+     */
+    LocalModelQuantMethod:
+      | "gsq_rco"
+      | "unsloth_dynamic"
+      | "qat"
+      | "mlx"
+      | "standard";
+    /**
+     * @description Plain-language fidelity tier of the quantization, decided by localmodels; the client words it and never infers it from quant.
+     * @enum {string}
+     */
+    LocalModelQuantFidelity:
+      | "near_lossless"
+      | "high_fidelity_compact"
+      | "balanced"
+      | "compact"
+      | "ultra_compact";
+    /**
+     * @description Display name of the inference engine serving this model row.
+     * @enum {string}
+     */
+    LocalModelEngineDisplayName: "llama.cpp" | "PolyStrata" | "Strata" | "MLX";
+    /**
+     * @description How the planned or loaded deployment uses memory: all in VRAM, VRAM plus host RAM, unified memory, or CPU only.
+     * @enum {string}
+     */
+    LocalModelOffloadMode:
+      | "gpu_resident"
+      | "hybrid_gpu_ram"
+      | "unified"
+      | "cpu";
+    /**
+     * @description One structured reason explaining a row's fit and strengths on this host.
+     * @enum {string}
+     */
+    LocalModelRecommendationReason:
+      | "polystrata_engine"
+      | "high_fidelity_compact_quant"
+      | "near_lossless_quant"
+      | "hybrid_gpu_ram_offload"
+      | "fits_low_vram"
+      | "smaller_footprint"
+      | "long_context"
+      | "best_quality_for_hardware"
+      | "prefix_cache";
+    /** @description Savings against the larger Q4-class sibling in the same model group. */
+    LocalModelBaselineComparison: {
+      reference_quant: string;
+      /** Format: int64 */
+      download_saved_bytes: number;
+      /** Format: int64 */
+      memory_saved_bytes: number;
+      /** Format: int64 */
+      context_delta_tokens: number;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -3091,6 +3149,32 @@ export interface components {
       oom_retries?: number;
       /** @description True when loaded via --force overriding normal memory headroom checks; omitted when false. */
       forced?: boolean;
+      /** @description Whether the model fits the memory free right now, counting hybrid host RAM; absent from Computers that do not report it. */
+      fits_now?: boolean;
+      /** @description Stable base-model group identifier shared by sibling quantizations and engines. */
+      group_id?: string;
+      /** @description Clean base model title without a trailing quantization label. */
+      display_name?: string;
+      /**
+       * Format: int64
+       * @description 1-based preference rank of this row within its group_id for this host.
+       */
+      suitability_rank?: number;
+      /** @description True on the top pick for this host, also after it is downloaded or loaded. */
+      best_for_host?: boolean;
+      quant_method?: components["schemas"]["LocalModelQuantMethod"];
+      /** @description Average bits per weight of the quantization. */
+      bits_per_weight?: number;
+      quant_fidelity?: components["schemas"]["LocalModelQuantFidelity"];
+      engine_display_name?: components["schemas"]["LocalModelEngineDisplayName"];
+      offload_mode?: components["schemas"]["LocalModelOffloadMode"];
+      /** @description Structured reasons for this row's fit and strengths on this host. */
+      recommendation_reasons?: components["schemas"]["LocalModelRecommendationReason"][];
+      baseline_comparison?: components["schemas"]["LocalModelBaselineComparison"];
+      /** @description Intelligence score from 0 to 100; absent when unscored. */
+      quality_score?: number;
+      /** @description Estimated single-stream decode speed on this host; absent when unknown. */
+      estimated_tokens_per_second?: number;
     };
     /** @description Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner. */
     LocalModelsDebugInfo: {
