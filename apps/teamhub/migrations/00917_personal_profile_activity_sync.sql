@@ -12,9 +12,10 @@ CREATE TABLE IF NOT EXISTS public.personal_profile_activity_sync_state (
     FOREIGN KEY (owner_actor_id, tenant_id) REFERENCES public.actors(id, tenant_id) ON DELETE CASCADE
 );
 
--- Initialize existing Profile owners past already-reconciled source='profile'
--- memory.md versions so upgrading does not replay historical daily/weekly edits
--- that predate the latest Profile publication (including manual deletions).
+-- Initialize existing Profile owners past any leading profile-only prefix of
+-- user_memory_revisions so upgrading avoids replaying pure profile syncs while
+-- never skipping an earlier daily/weekly/rollback revision that predates an
+-- unrelated manual Profile edit.
 INSERT INTO public.personal_profile_activity_sync_state (
     tenant_id,
     owner_actor_id,
@@ -30,6 +31,14 @@ SELECT c.tenant_id,
            WHERE umr.tenant_id = c.tenant_id
              AND umr.owner_actor_id = c.owner_actor_id
              AND umr.source = 'profile'
+             AND NOT EXISTS (
+               SELECT 1
+               FROM public.user_memory_revisions earlier
+               WHERE earlier.tenant_id = umr.tenant_id
+                 AND earlier.owner_actor_id = umr.owner_actor_id
+                 AND earlier.version < umr.version
+                 AND earlier.source <> 'profile'
+             )
          ),
          0
        )::integer,

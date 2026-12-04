@@ -47,15 +47,6 @@ const (
 	StyleWeeklyMinTotalBytes = 1200
 	// StyleInitialLookback bounds the first style scan when no watermark exists.
 	StyleInitialLookback = 30 * 24 * time.Hour
-	// MemoryDeltaRevisionLimit bounds how many unsynced user_memory_revisions
-	// rows one activity sync run inspects so large backlogs drain incrementally.
-	MemoryDeltaRevisionLimit = 25
-	// MemoryDeltaMaxEdits and MemoryDeltaMaxBytes bound the Channel 1 payload
-	// sent in one activity sync call so long offline backlogs cannot overflow
-	// local model context windows.
-	MemoryDeltaMaxEdits           = 60
-	MemoryDeltaMaxBytes           = 12 << 10
-	MemoryDeltaMaxChangeNoteBytes = 200
 
 	// ActivitySyncTargetBytes is the rendered Markdown size target for automated
 	// activity sync; crossing it sets capacity.compact=true.
@@ -335,147 +326,173 @@ func truncateUTF8Bytes(text string, maxBytes int) string {
 	return strings.TrimSpace(text[:end])
 }
 
-// ExtractMemoryEdits parses bounded structured edits from daily and weekly
-// user_memory_revisions rows in ascending version order. Revisions written by
-// profile sync or rollback drop earlier edits in the batch so undone or
-// superseded edits are never replayed. Large backlogs stop on a revision
-// boundary so remaining versions drain on subsequent runs.
-func ExtractMemoryEdits(revisions []store.ListUnsyncedUserMemoryRevisionsRow) ([]MemoryDeltaEdit, int32, string) {
-	if len(revisions) == 0 {
-		return nil, 0, ""
-	}
-	startIdx := 0
-	var (
-		consumedVersion int32
-		latestMarkdown  string
-	)
-	for i, rev := range revisions {
-		if rev.Source == "rollback" || rev.Source == "profile" {
-			startIdx = i + 1
-			consumedVersion = rev.Version
-			latestMarkdown = rev.Markdown
-		}
-	}
-	var (
-		edits     []MemoryDeltaEdit
-		usedBytes int
-	)
-	for _, rev := range revisions[startIdx:] {
-		if rev.Source != "daily" && rev.Source != "weekly" {
-			consumedVersion = rev.Version
-			latestMarkdown = rev.Markdown
-			continue
-		}
-		revEdits, revBytes := parseRevisionMemoryEdits(rev)
-		if len(edits) > 0 && (len(edits)+len(revEdits) > MemoryDeltaMaxEdits || usedBytes+revBytes > MemoryDeltaMaxBytes) {
-			break
-		}
-		if len(edits) == 0 && (len(revEdits) > MemoryDeltaMaxEdits || revBytes > MemoryDeltaMaxBytes) {
-			revEdits, revBytes = capRevisionMemoryEdits(revEdits, MemoryDeltaMaxEdits, MemoryDeltaMaxBytes)
-		}
-		edits = append(edits, revEdits...)
-		usedBytes += revBytes
-		consumedVersion = rev.Version
-		latestMarkdown = rev.Markdown
-	}
-	return edits, consumedVersion, latestMarkdown
+var userMemorySectionOrder = []string{
+	"profile",
+	"communication_and_working_style",
+	"career",
+	"interests",
+	"milestones",
 }
 
-func parseRevisionMemoryEdits(rev store.ListUnsyncedUserMemoryRevisionsRow) ([]MemoryDeltaEdit, int) {
-	date := ""
-	if rev.CreatedAt.Valid {
-		date = rev.CreatedAt.Time.UTC().Format("2006-01-02")
+type userMemoryEntry struct {
+	Text string `json:"text"`
+	Date string `json:"date"`
+}
+
+type userMemorySnapshot map[string]map[string]string // section -> text -> date
+
+// ComputeNetMemoryDelta computes the exact net non-profile changes between
+// syncedMemoryVersion and the newest snapshot in snapshots. Snapshot diffing
+// keeps the delta strictly bounded by memory.md's 5 KB capacity (never dropping
+// tail edits on large revisions), preserves non-profile edits across unrelated
+// source='profile' writes, and reflects partial or cross-page rollbacks
+// accurately. When coldStartDisplayName is non-empty, a standalone profile
+// entry matching only the display name (initialUserMemory seeding) is ignored.
+func ComputeNetMemoryDelta(
+	snapshots []store.ListUserMemorySyncSnapshotsRow,
+	syncedMemoryVersion int32,
+	coldStartDisplayName string,
+) ([]MemoryDeltaEdit, int32, string) {
+	if len(snapshots) == 0 {
+		return nil, syncedMemoryVersion, ""
 	}
-	changeNote := truncateUTF8Bytes(strings.TrimSpace(rev.ChangeNote), MemoryDeltaMaxChangeNoteBytes)
-	var evidence []json.RawMessage
-	if err := json.Unmarshal(rev.Evidence, &evidence); err != nil {
-		return nil, 0
+	latest := snapshots[len(snapshots)-1]
+	if latest.Version <= syncedMemoryVersion {
+		return nil, syncedMemoryVersion, latest.Markdown
 	}
-	var (
-		edits      []MemoryDeltaEdit
-		totalBytes int
-	)
-	for _, item := range evidence {
-		var envelope struct {
-			Edits []struct {
-				Op      string          `json:"op"`
-				Section string          `json:"section"`
-				Old     json.RawMessage `json:"old"`
-				Text    string          `json:"text"`
-			} `json:"edits"`
+
+	parsed := make([]userMemorySnapshot, len(snapshots))
+	for i, snap := range snapshots {
+		parsed[i] = parseUserMemorySnapshot(snap.Sections)
+	}
+
+	syncedSet := newUserMemorySnapshot()
+	for i, snap := range snapshots {
+		if snap.Version == syncedMemoryVersion {
+			syncedSet = cloneUserMemorySnapshot(parsed[i])
+			break
 		}
-		if err := json.Unmarshal(item, &envelope); err != nil || len(envelope.Edits) == 0 {
+	}
+
+	// Subtract every source='profile' transition (prev -> cur) after
+	// syncedMemoryVersion by applying that same transition onto syncedSet.
+	// Profile-originated additions and deletions cancel out against latest,
+	// while intervening daily/weekly/rollback changes remain in the net diff.
+	for i, snap := range snapshots {
+		if snap.Version <= syncedMemoryVersion || snap.Source != "profile" {
 			continue
 		}
-		for _, raw := range envelope.Edits {
-			if raw.Op == "" || raw.Section == "" {
+		prev := newUserMemorySnapshot()
+		if i > 0 {
+			prev = parsed[i-1]
+		}
+		applySnapshotTransition(syncedSet, prev, parsed[i])
+	}
+
+	latestSnap := parsed[len(parsed)-1]
+	latestDate := ""
+	if latest.CreatedAt.Valid {
+		latestDate = latest.CreatedAt.Time.UTC().Format("2006-01-02")
+	}
+	coldName := strings.TrimSpace(coldStartDisplayName)
+
+	var edits []MemoryDeltaEdit
+	for _, sec := range userMemorySectionOrder {
+		oldSec := syncedSet[sec]
+		newSec := latestSnap[sec]
+		var removed []string
+		for text := range oldSec {
+			if _, ok := newSec[text]; !ok {
+				removed = append(removed, text)
+			}
+		}
+		slices.Sort(removed)
+		for _, text := range removed {
+			edits = append(edits, MemoryDeltaEdit{
+				Op:      "delete",
+				Section: sec,
+				Old:     []string{text},
+				Date:    latestDate,
+			})
+		}
+		var added []string
+		for text := range newSec {
+			if _, ok := oldSec[text]; !ok {
+				if coldName != "" && sec == "profile" && strings.EqualFold(strings.TrimSpace(text), coldName) {
+					continue
+				}
+				added = append(added, text)
+			}
+		}
+		slices.Sort(added)
+		for _, text := range added {
+			date := newSec[text]
+			if date == "" {
+				date = latestDate
+			}
+			edits = append(edits, MemoryDeltaEdit{
+				Op:      "add",
+				Section: sec,
+				Text:    text,
+				Date:    date,
+			})
+		}
+	}
+	return edits, latest.Version, latest.Markdown
+}
+
+func newUserMemorySnapshot() userMemorySnapshot {
+	snap := make(userMemorySnapshot, len(userMemorySectionOrder))
+	for _, sec := range userMemorySectionOrder {
+		snap[sec] = make(map[string]string)
+	}
+	return snap
+}
+
+func cloneUserMemorySnapshot(src userMemorySnapshot) userMemorySnapshot {
+	dst := newUserMemorySnapshot()
+	for _, sec := range userMemorySectionOrder {
+		for k, v := range src[sec] {
+			dst[sec][k] = v
+		}
+	}
+	return dst
+}
+
+func parseUserMemorySnapshot(raw []byte) userMemorySnapshot {
+	snap := newUserMemorySnapshot()
+	if len(raw) == 0 {
+		return snap
+	}
+	var decoded map[string][]userMemoryEntry
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return snap
+	}
+	for _, sec := range userMemorySectionOrder {
+		for _, entry := range decoded[sec] {
+			text := strings.TrimSpace(entry.Text)
+			if text == "" {
 				continue
 			}
-			edit := MemoryDeltaEdit{
-				Op:         raw.Op,
-				Section:    raw.Section,
-				Old:        decodeEditOld(raw.Old),
-				Text:       strings.TrimSpace(raw.Text),
-				Date:       date,
-				ChangeNote: changeNote,
-			}
-			totalBytes += memoryDeltaEditBytes(edit)
-			edits = append(edits, edit)
+			snap[sec][text] = strings.TrimSpace(entry.Date)
 		}
 	}
-	return edits, totalBytes
+	return snap
 }
 
-func capRevisionMemoryEdits(edits []MemoryDeltaEdit, maxEdits, maxBytes int) ([]MemoryDeltaEdit, int) {
-	if len(edits) == 0 {
-		return nil, 0
-	}
-	capped := make([]MemoryDeltaEdit, 0, min(len(edits), maxEdits))
-	usedBytes := 0
-	for _, edit := range edits {
-		if len(capped) >= maxEdits {
-			break
-		}
-		n := memoryDeltaEditBytes(edit)
-		if len(capped) > 0 && usedBytes+n > maxBytes {
-			break
-		}
-		capped = append(capped, edit)
-		usedBytes += n
-	}
-	return capped, usedBytes
-}
-
-func memoryDeltaEditBytes(edit MemoryDeltaEdit) int {
-	n := len(edit.Op) + len(edit.Section) + len(edit.Text) + len(edit.Date) + len(edit.ChangeNote)
-	for _, old := range edit.Old {
-		n += len(old)
-	}
-	return n
-}
-
-func decodeEditOld(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var single string
-	if err := json.Unmarshal(raw, &single); err == nil {
-		if trimmed := strings.TrimSpace(single); trimmed != "" {
-			return []string{trimmed}
-		}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(raw, &many); err == nil {
-		out := make([]string, 0, len(many))
-		for _, item := range many {
-			if trimmed := strings.TrimSpace(item); trimmed != "" {
-				out = append(out, trimmed)
+func applySnapshotTransition(target, prev, cur userMemorySnapshot) {
+	for _, sec := range userMemorySectionOrder {
+		for text := range prev[sec] {
+			if _, stillPresent := cur[sec][text]; !stillPresent {
+				delete(target[sec], text)
 			}
 		}
-		return out
+		for text, date := range cur[sec] {
+			if _, existed := prev[sec][text]; !existed {
+				target[sec][text] = date
+			}
+		}
 	}
-	return nil
 }
 
 func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, createdAt time.Time) error {
@@ -537,23 +554,22 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 		baselineProfile = current.Profile
 	}
 
-	unsyncedMemory, err := queries.ListUnsyncedUserMemoryRevisions(ctx, store.ListUnsyncedUserMemoryRevisionsParams{
-		TenantID:      args.TenantID,
-		OwnerActorID:  args.OwnerActorID,
-		Version:       syncedMemoryVersion,
-		RevisionLimit: MemoryDeltaRevisionLimit,
+	snapshots, err := queries.ListUserMemorySyncSnapshots(ctx, store.ListUserMemorySyncSnapshotsParams{
+		TenantID:            args.TenantID,
+		OwnerActorID:        args.OwnerActorID,
+		SyncedMemoryVersion: syncedMemoryVersion,
 	})
 	if err != nil {
 		return err
 	}
-	memoryDelta, consumedVersion, currentMemory := ExtractMemoryEdits(unsyncedMemory)
-	targetMemoryVersion := syncedMemoryVersion
-	if consumedVersion > targetMemoryVersion {
-		targetMemoryVersion = consumedVersion
+	coldStartName := ""
+	if baseRevisionID == "" && syncedMemoryVersion == 0 {
+		coldStartName = baselineProfile.Name
 	}
+	memoryDelta, targetMemoryVersion, currentMemory := ComputeNetMemoryDelta(snapshots, syncedMemoryVersion, coldStartName)
 	if currentMemory == "" {
 		// Read-only context only: never advance targetMemoryVersion from a
-		// concurrent revision that ListUnsyncedUserMemoryRevisions did not read.
+		// concurrent revision that ListUserMemorySyncSnapshots did not read.
 		if latestMem, memErr := queries.GetLatestUserMemoryRevision(ctx, store.GetLatestUserMemoryRevisionParams{
 			TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
 		}); memErr == nil {
@@ -590,6 +606,7 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 				OwnerActorID:    args.OwnerActorID,
 				MinMessageBytes: StyleMinMessageBytes,
 				SinceAt:         pgtype.Timestamptz{Time: sinceAt, Valid: true},
+				UntilAt:         styleStats.NewestAt,
 				SampleLimit:     StyleSampleLimit,
 			})
 			if listErr != nil {
@@ -736,8 +753,9 @@ func (s *Service) commitActivitySync(
 	}
 
 	// Keep user_memory_revisions.base_profile_revision_id aligned with the newly
-	// published Profile Revision only when memory.md was already reconciled with
-	// baseRevisionID; never swallow a pending Profile-to-memory sync.
+	// published Profile Revision when memory.md either already points at
+	// baseRevisionID or lags behind only via earlier activity-sync-v1 revisions.
+	// Never swallow a pending manual edit, Profile generation, or agent write.
 	if newRevisionID != "" {
 		if err := qtx.AcquireAdvisoryTransactionLock(ctx, "user-memory:"+args.TenantID+":"+args.OwnerActorID); err != nil {
 			return err
@@ -745,19 +763,34 @@ func (s *Service) commitActivitySync(
 		latestMem, memErr := qtx.GetLatestUserMemoryRevision(ctx, store.GetLatestUserMemoryRevisionParams{
 			TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
 		})
-		baseMatches := (!latestMem.BaseProfileRevisionID.Valid && baseRevisionID == "") ||
-			(latestMem.BaseProfileRevisionID.Valid && latestMem.BaseProfileRevisionID.String == baseRevisionID)
-		if memErr == nil && latestMem.Version <= targetMemoryVersion && baseMatches {
-			if err := qtx.AdvanceUserMemoryBaseProfileRevision(ctx, store.AdvanceUserMemoryBaseProfileRevisionParams{
-				BaseProfileRevisionID: pgtype.Text{String: newRevisionID, Valid: true},
-				TenantID:              args.TenantID,
-				OwnerActorID:          args.OwnerActorID,
-				Version:               latestMem.Version,
-			}); err != nil {
-				return err
-			}
-		} else if memErr != nil && !errors.Is(memErr, pgx.ErrNoRows) {
+		switch {
+		case errors.Is(memErr, pgx.ErrNoRows):
+		case memErr != nil:
 			return memErr
+		default:
+			canAdvance := (!latestMem.BaseProfileRevisionID.Valid && baseRevisionID == "") ||
+				(latestMem.BaseProfileRevisionID.Valid && latestMem.BaseProfileRevisionID.String == baseRevisionID)
+			if !canAdvance {
+				hasPendingNonActivity, pendErr := qtx.HasPendingNonActivityProfileRevisionsSince(ctx, store.HasPendingNonActivityProfileRevisionsSinceParams{
+					TenantID:        args.TenantID,
+					OwnerActorID:    args.OwnerActorID,
+					SinceRevisionID: latestMem.BaseProfileRevisionID,
+				})
+				if pendErr != nil {
+					return pendErr
+				}
+				canAdvance = !hasPendingNonActivity
+			}
+			if canAdvance {
+				if err := qtx.AdvanceUserMemoryBaseProfileRevision(ctx, store.AdvanceUserMemoryBaseProfileRevisionParams{
+					BaseProfileRevisionID: pgtype.Text{String: newRevisionID, Valid: true},
+					TenantID:              args.TenantID,
+					OwnerActorID:          args.OwnerActorID,
+					Version:               latestMem.Version,
+				}); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
@@ -834,14 +867,82 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 	if err != nil {
 		return ActivitySyncResult{}, err
 	}
-	if err := validateActivitySyncBudget(input.BaselineProfile, normalized); err != nil {
+	preserved, err := enforceActivitySyncPreservation(input, normalized)
+	if err != nil {
 		return ActivitySyncResult{}, err
+	}
+	if err := validateActivitySyncBudget(input.BaselineProfile, preserved); err != nil {
+		return ActivitySyncResult{}, err
+	}
+	if input.RevisionID != "" && bytes.Equal(CanonicalJSON(input.BaselineProfile), CanonicalJSON(preserved)) {
+		return ActivitySyncResult{
+			Changed:       false,
+			ChangeSummary: "",
+			Profile:       input.BaselineProfile,
+		}, nil
 	}
 	return ActivitySyncResult{
 		Changed:       true,
 		ChangeSummary: strings.TrimSpace(raw.ChangeSummary),
-		Profile:       normalized,
+		Profile:       preserved,
 	}, nil
+}
+
+// enforceActivitySyncPreservation applies deterministic Go-side channel and
+// content-retention guards so style-only runs and background compaction cannot
+// silently drop verified history or unrelated modules.
+func enforceActivitySyncPreservation(input ActivitySyncRequest, candidate Document) (Document, error) {
+	out := candidate
+	if len(input.MemoryDelta) == 0 {
+		out.Name = input.BaselineProfile.Name
+		out.Background = input.BaselineProfile.Background
+		out.Preferences = input.BaselineProfile.Preferences
+	}
+	if len(input.HumanMessages) == 0 {
+		out.WritingStyle = input.BaselineProfile.WritingStyle
+	}
+	if len(input.MemoryDelta) > 0 {
+		if input.BaselineProfile.Name != "" && !hasMemorySectionEdit(input.MemoryDelta, "profile") {
+			out.Name = input.BaselineProfile.Name
+		}
+		if !hasTimelineCorrection(input.MemoryDelta) {
+			if len(input.BaselineProfile.Background.Timeline) > 0 {
+				keptOrgs := make(map[string]struct{}, len(out.Background.Timeline))
+				for _, entry := range out.Background.Timeline {
+					keptOrgs[strings.ToLower(strings.TrimSpace(entry.Organization))] = struct{}{}
+				}
+				for _, baseEntry := range input.BaselineProfile.Background.Timeline {
+					orgKey := strings.ToLower(strings.TrimSpace(baseEntry.Organization))
+					if _, ok := keptOrgs[orgKey]; !ok {
+						return Document{}, fmt.Errorf("activity sync dropped verified background.timeline entry %q without correction evidence", baseEntry.Organization)
+					}
+				}
+			}
+			if strings.TrimSpace(input.BaselineProfile.Background.Overview) != "" && strings.TrimSpace(out.Background.Overview) == "" {
+				return Document{}, errors.New("activity sync cleared background.overview without deletion evidence")
+			}
+		}
+	}
+	return out, nil
+}
+
+func hasMemorySectionEdit(edits []MemoryDeltaEdit, section string) bool {
+	for _, edit := range edits {
+		if edit.Section == section {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTimelineCorrection(edits []MemoryDeltaEdit) bool {
+	for _, edit := range edits {
+		if (edit.Op == "delete" || edit.Op == "replace") &&
+			(edit.Section == "career" || edit.Section == "profile" || edit.Section == "milestones") {
+			return true
+		}
+	}
+	return false
 }
 
 func nonNilSlice[T any](values []T) []T {

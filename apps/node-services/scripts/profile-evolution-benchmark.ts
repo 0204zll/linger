@@ -988,24 +988,49 @@ async function main(): Promise<void> {
     }
 
     // Final check: simulate a Human deleting a preference point on the Profile
-    // page (rev_N -> rev_N+1) and verify Profile -> memory.md removes it cleanly.
+    // page (rev_N -> rev_N+1) using production baseProfileRevisionId selection
+    // and verify the deleted fact was present before, absent after, and causes
+    // zero bounce-back on a subsequent snapshot-diff sweep.
     let manualEditCheck: {
       removedText: string;
+      baseProfileRevisionIdBefore: string | null;
+      baseProfileRevisionIdAfter: string | null;
+      presentInMemoryBefore: boolean;
+      presentInMemoryAfter: boolean;
       memoryVersionBefore: number;
       memoryVersionAfter: number;
       memoryEdits: UserMemoryEdit[];
       loopedBackToProfile: boolean;
     } | null = null;
     if (currentProfile.preferences.points.length > 0) {
-      const prevRevId = `rev_${currentProfileRev}`;
-      const prevProfileMd = renderProfileMarkdown(currentProfile);
+      const latestBefore = await memoryStore.latest();
+      const baseProfileRevisionIdBefore =
+        latestBefore?.baseProfileRevisionId ?? null;
+      const baseProfileDoc = baseProfileRevisionIdBefore
+        ? profileHistory.get(baseProfileRevisionIdBefore)
+        : undefined;
+      const baseProfileMd = baseProfileDoc
+        ? renderProfileMarkdown(baseProfileDoc)
+        : "";
+      const memoryBeforeMd = renderUserMemory(
+        latestBefore?.sections ?? emptyUserMemory(),
+      );
       const editedProfile = structuredClone(currentProfile);
       const removed = editedProfile.preferences.points.pop()!;
       const removedText = `${removed.title}: ${removed.text || removed.items.join("; ")}`;
+      const probeToken = (removed.text || removed.items[0] || removed.title)
+        .split(/\s+/u)
+        .find((w) => w.replace(/[^a-zA-Z0-9]/gu, "").length >= 5)
+        ?.replace(/[^a-zA-Z0-9]/gu, "")
+        .toLowerCase();
+      const presentInMemoryBefore = Boolean(
+        probeToken && memoryBeforeMd.toLowerCase().includes(probeToken),
+      );
       currentProfileRev++;
       const nextRevId = `rev_${currentProfileRev}`;
       const nextProfileMd = renderProfileMarkdown(editedProfile);
-      const memBefore = (await memoryStore.latest())?.version ?? 0;
+      profileHistory.set(nextRevId, structuredClone(editedProfile));
+      const memBefore = latestBefore?.version ?? 0;
 
       await maintainUserMemory(
         {
@@ -1016,25 +1041,39 @@ async function main(): Promise<void> {
           parts: [
             profileEvidence(
               { id: nextRevId, markdown: nextProfileMd },
-              { id: prevRevId, markdown: prevProfileMd },
+              baseProfileRevisionIdBefore && baseProfileMd
+                ? { id: baseProfileRevisionIdBefore, markdown: baseProfileMd }
+                : null,
             ),
           ],
           profileRevisionId: nextRevId,
         },
         memoryStore,
       );
-      const memAfter = (await memoryStore.latest())?.version ?? memBefore;
+      const latestAfter = await memoryStore.latest();
+      const memAfter = latestAfter?.version ?? memBefore;
+      const memoryAfterMd = renderUserMemory(
+        latestAfter?.sections ?? emptyUserMemory(),
+      );
+      const presentInMemoryAfter = Boolean(
+        probeToken && memoryAfterMd.toLowerCase().includes(probeToken),
+      );
       const latestEntry = memoryStore.history.find(
         (h) => h.version === memAfter,
       );
-      // Verify Channel 1 ignores source === "profile" (no loop back!).
       const unsyncedAfterManual = memoryStore.history.filter(
         (h) =>
           h.version > syncedMemoryVersion &&
-          (h.source === "daily" || h.source === "weekly"),
+          (h.source === "daily" ||
+            h.source === "weekly" ||
+            h.source === "rollback"),
       );
       manualEditCheck = {
         removedText,
+        baseProfileRevisionIdBefore,
+        baseProfileRevisionIdAfter: latestAfter?.baseProfileRevisionId ?? null,
+        presentInMemoryBefore,
+        presentInMemoryAfter,
         memoryVersionBefore: memBefore,
         memoryVersionAfter: memAfter,
         memoryEdits: latestEntry?.edits ?? [],

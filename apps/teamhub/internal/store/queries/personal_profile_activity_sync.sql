@@ -29,7 +29,7 @@ WHERE registration.agent_type = 'anotherme'
       WHERE umr.tenant_id = registration.tenant_id
         AND umr.owner_actor_id = registration.represented_human_actor_id
         AND umr.version > coalesce(state.synced_memory_version, 0)
-        AND umr.source IN ('daily', 'weekly')
+        AND umr.source IN ('daily', 'weekly', 'rollback')
     )
     OR (
       current.revision_id IS NOT NULL
@@ -105,14 +105,48 @@ FROM personal_profile_currents
 WHERE tenant_id = $1
   AND owner_actor_id = $2;
 
--- name: ListUnsyncedUserMemoryRevisions :many
-SELECT version, source, markdown, change_note, evidence, created_at
-FROM user_memory_revisions
-WHERE tenant_id = $1
-  AND owner_actor_id = $2
-  AND version > $3
-ORDER BY version ASC
-LIMIT sqlc.arg(revision_limit)::integer;
+-- name: ListUserMemorySyncSnapshots :many
+WITH latest AS (
+  SELECT max(version)::integer AS max_version
+  FROM user_memory_revisions
+  WHERE tenant_id = sqlc.arg(tenant_id)
+    AND owner_actor_id = sqlc.arg(owner_actor_id)
+),
+profile_versions AS (
+  SELECT version
+  FROM user_memory_revisions
+  WHERE tenant_id = sqlc.arg(tenant_id)
+    AND owner_actor_id = sqlc.arg(owner_actor_id)
+    AND version > sqlc.arg(synced_memory_version)::integer
+    AND source = 'profile'
+),
+boundary_versions AS (
+  SELECT sqlc.arg(synced_memory_version)::integer AS version
+  WHERE sqlc.arg(synced_memory_version)::integer > 0
+  UNION
+  SELECT max_version AS version
+  FROM latest
+  WHERE max_version IS NOT NULL
+    AND max_version > sqlc.arg(synced_memory_version)::integer
+  UNION
+  SELECT version FROM profile_versions
+  UNION
+  SELECT (
+    SELECT max(prev.version)
+    FROM user_memory_revisions prev
+    WHERE prev.tenant_id = sqlc.arg(tenant_id)
+      AND prev.owner_actor_id = sqlc.arg(owner_actor_id)
+      AND prev.version < pv.version
+  ) AS version
+  FROM profile_versions pv
+)
+SELECT umr.version, umr.source, umr.sections, umr.markdown, umr.created_at
+FROM user_memory_revisions umr
+JOIN boundary_versions bv
+  ON bv.version = umr.version
+WHERE umr.tenant_id = sqlc.arg(tenant_id)
+  AND umr.owner_actor_id = sqlc.arg(owner_actor_id)
+ORDER BY umr.version ASC;
 
 -- name: GetLatestUserMemoryRevision :one
 SELECT version, markdown, base_profile_revision_id
@@ -121,6 +155,39 @@ WHERE tenant_id = $1
   AND owner_actor_id = $2
 ORDER BY version DESC
 LIMIT 1;
+
+-- name: HasPendingNonActivityProfileRevisionsSince :one
+SELECT (
+  CASE
+    WHEN sqlc.narg(since_revision_id)::text IS NULL THEN EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions r
+      WHERE r.tenant_id = sqlc.arg(tenant_id)
+        AND r.owner_actor_id = sqlc.arg(owner_actor_id)
+        AND r.prompt_version <> 'activity-sync-v1'
+    )
+    WHEN NOT EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions base
+      WHERE base.id = sqlc.narg(since_revision_id)::text
+        AND base.tenant_id = sqlc.arg(tenant_id)
+        AND base.owner_actor_id = sqlc.arg(owner_actor_id)
+    ) THEN true
+    ELSE EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions r
+      JOIN personal_profile_revisions base
+        ON base.id = sqlc.narg(since_revision_id)::text
+       AND base.tenant_id = r.tenant_id
+       AND base.owner_actor_id = r.owner_actor_id
+      WHERE r.tenant_id = sqlc.arg(tenant_id)
+        AND r.owner_actor_id = sqlc.arg(owner_actor_id)
+        AND r.prompt_version <> 'activity-sync-v1'
+        AND r.id <> base.id
+        AND r.created_at >= base.created_at
+    )
+  END
+)::boolean;
 
 -- name: CountHumanStyleMessages :one
 SELECT count(*)::integer AS msg_count,
@@ -154,6 +221,7 @@ WHERE message.tenant_id = sqlc.arg(tenant_id)
   AND room.deleted_at IS NULL
   AND octet_length(btrim(message.body)) >= sqlc.arg(min_message_bytes)::integer
   AND message.created_at > sqlc.arg(since_at)::timestamptz
+  AND message.created_at <= sqlc.arg(until_at)::timestamptz
 ORDER BY message.created_at DESC, message.id DESC
 LIMIT sqlc.arg(sample_limit)::integer;
 

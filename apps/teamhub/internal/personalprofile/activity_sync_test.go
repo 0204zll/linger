@@ -66,71 +66,159 @@ func TestBuildStyleSampleTruncatesUTF8AndReversesToChronological(t *testing.T) {
 	}
 }
 
-func TestExtractMemoryEditsFiltersResetsOnRollbackAndBoundsBacklog(t *testing.T) {
+func TestComputeNetMemoryDeltaHandlesLargeRevisionsProfileEchoAndRollbacks(t *testing.T) {
 	ts := pgtype.Timestamptz{Time: time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC), Valid: true}
 
-	// Edits before a profile or rollback revision are dropped; only daily/weekly
-	// edits after the last reset are emitted.
-	revisions := []store.ListUnsyncedUserMemoryRevisionsRow{
+	// 1. Unrelated source='profile' echo after a daily edit must preserve the
+	// daily career edit while subtracting the profile-originated preference edit.
+	snapshots := []store.ListUserMemorySyncSnapshotsRow{
 		{
-			Version: 1, Source: "daily", Markdown: "v1", ChangeNote: "superseded daily", CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"Should be dropped by rollback"}]}]`),
+			Version: 6, Source: "profile", Markdown: "v6", CreatedAt: ts,
+			Sections: []byte(`{"profile":[{"text":"Ada","date":"2026-12-01"}],"career":[{"text":"Engineer at Beta","date":"2026-12-01"}]}`),
 		},
 		{
-			Version: 2, Source: "rollback", Markdown: "v2", ChangeNote: "rollback", CreatedAt: ts,
-			Evidence: []byte(`[]`),
+			Version: 7, Source: "daily", Markdown: "v7", CreatedAt: ts,
+			Sections: []byte(`{"profile":[{"text":"Ada","date":"2026-12-01"}],"career":[{"text":"Staff engineer at Acme","date":"2026-12-02"}]}`),
 		},
 		{
-			Version: 3, Source: "daily", Markdown: "v3", ChangeNote: strings.Repeat("n", 350), CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"replace","section":"career","old":"Old role","text":"Staff engineer at Acme"}]}]`),
-		},
-		{
-			Version: 4, Source: "weekly", Markdown: "v4", ChangeNote: "consolidated milestones", CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"replace","section":"milestones","old":["2026-10: A","2026-11: B"],"text":"2026-11: Shipped AB"}]}]`),
+			Version: 8, Source: "profile", Markdown: "v8", CreatedAt: ts,
+			Sections: []byte(`{"profile":[{"text":"Ada","date":"2026-12-01"}],"career":[{"text":"Staff engineer at Acme","date":"2026-12-02"}],"communication_and_working_style":[{"text":"Prefers bullet summaries","date":"2026-12-03"}]}`),
 		},
 	}
-	edits, consumed, md := ExtractMemoryEdits(revisions)
-	if consumed != 4 || md != "v4" {
-		t.Fatalf("consumed=%d md=%q, want 4/v4", consumed, md)
+	edits, consumed, md := ComputeNetMemoryDelta(snapshots, 6, "")
+	if consumed != 8 || md != "v8" {
+		t.Fatalf("consumed=%d md=%q, want 8/v8", consumed, md)
 	}
 	if len(edits) != 2 {
-		t.Fatalf("len(ExtractMemoryEdits) = %d, want 2: %+v", len(edits), edits)
+		t.Fatalf("expected 2 net career edits (delete Beta, add Acme) with profile echo subtracted, got %+v", edits)
 	}
-	if edits[0].Op != "replace" || edits[0].Section != "career" || len(edits[0].Old) != 1 || edits[0].Old[0] != "Old role" {
-		t.Fatalf("unexpected first edit: %+v", edits[0])
+	if edits[0].Op != "delete" || edits[0].Section != "career" || edits[0].Old[0] != "Engineer at Beta" {
+		t.Fatalf("unexpected delete edit: %+v", edits[0])
 	}
-	if len(edits[0].ChangeNote) > MemoryDeltaMaxChangeNoteBytes {
-		t.Fatalf("expected ChangeNote capped to %d bytes, got %d", MemoryDeltaMaxChangeNoteBytes, len(edits[0].ChangeNote))
-	}
-	if edits[1].Section != "milestones" || len(edits[1].Old) != 2 || edits[1].Text != "2026-11: Shipped AB" {
-		t.Fatalf("unexpected second edit: %+v", edits[1])
+	if edits[1].Op != "add" || edits[1].Section != "career" || edits[1].Text != "Staff engineer at Acme" {
+		t.Fatalf("unexpected add edit: %+v", edits[1])
 	}
 
-	// Trailing rollback drops all earlier edits in the batch and still advances consumedVersion.
-	rollbackOnly := []store.ListUnsyncedUserMemoryRevisionsRow{
-		revisions[0],
-		revisions[1],
+	// 2. Partial rollback: v7 adds A, v8 adds B, v9 rolls back to v7.
+	// Net snapshot diff between v6 and v9 preserves A and omits rolled-back B.
+	partialRollback := []store.ListUserMemorySyncSnapshotsRow{
+		{
+			Version: 6, Source: "profile", Markdown: "v6", CreatedAt: ts,
+			Sections: []byte(`{"interests":[]}`),
+		},
+		{
+			Version: 9, Source: "rollback", Markdown: "v9", CreatedAt: ts,
+			Sections: []byte(`{"interests":[{"text":"Enjoys bouldering","date":"2026-12-02"}]}`),
+		},
 	}
-	noEdits, consumedRollback, mdRollback := ExtractMemoryEdits(rollbackOnly)
-	if len(noEdits) != 0 || consumedRollback != 2 || mdRollback != "v2" {
-		t.Fatalf("expected empty edits and consumed=2 after rollback, got len=%d consumed=%d md=%q", len(noEdits), consumedRollback, mdRollback)
+	rbEdits, rbConsumed, _ := ComputeNetMemoryDelta(partialRollback, 6, "")
+	if rbConsumed != 9 || len(rbEdits) != 1 || rbEdits[0].Op != "add" || rbEdits[0].Text != "Enjoys bouldering" {
+		t.Fatalf("partial rollback diff = %+v consumed=%d, want single surviving add", rbEdits, rbConsumed)
 	}
 
-	// Large backlogs stop on a revision boundary before exceeding MemoryDeltaMaxBytes.
-	largeText := strings.Repeat("x", 7000)
-	backlog := []store.ListUnsyncedUserMemoryRevisionsRow{
+	// 3. Cross-page full rollback (v26 restores v0): produces 0 edits and
+	// advances cleanly to v26 without ever emitting rolled-back v1..v25 facts.
+	fullRollback := []store.ListUserMemorySyncSnapshotsRow{
 		{
-			Version: 10, Source: "daily", Markdown: "v10", CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"` + largeText + `"}]}]`),
-		},
-		{
-			Version: 11, Source: "daily", Markdown: "v11", CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"add","section":"career","old":"","text":"` + largeText + `"}]}]`),
+			Version: 26, Source: "rollback", Markdown: "v26", CreatedAt: ts,
+			Sections: []byte(`{}`),
 		},
 	}
-	boundedEdits, boundedConsumed, boundedMD := ExtractMemoryEdits(backlog)
-	if len(boundedEdits) != 1 || boundedConsumed != 10 || boundedMD != "v10" {
-		t.Fatalf("expected backlog to stop at version 10, got len=%d consumed=%d md=%q", len(boundedEdits), boundedConsumed, boundedMD)
+	zeroEdits, fullConsumed, _ := ComputeNetMemoryDelta(fullRollback, 0, "Ada")
+	if fullConsumed != 26 || len(zeroEdits) != 0 {
+		t.Fatalf("full rollback diff = %+v consumed=%d, want empty/26", zeroEdits, fullConsumed)
+	}
+
+	// 4. Cold-start initialUserMemory seeding only the display name produces 0 edits.
+	coldSeed := []store.ListUserMemorySyncSnapshotsRow{
+		{
+			Version: 1, Source: "daily", Markdown: "v1", CreatedAt: ts,
+			Sections: []byte(`{"profile":[{"text":"Ada","date":"2026-12-01"}]}`),
+		},
+	}
+	coldEdits, coldConsumed, _ := ComputeNetMemoryDelta(coldSeed, 0, "Ada")
+	if coldConsumed != 1 || len(coldEdits) != 0 {
+		t.Fatalf("cold-start name-only seed diff = %+v consumed=%d, want empty/1", coldEdits, coldConsumed)
+	}
+
+	// 5. Large single revision (e.g. 61+ raw edits collapsed into a 33-entry snapshot)
+	// loses zero final entries when diffing snapshots.
+	largeEntries := make([]userMemoryEntry, 0, 33)
+	for i := range 33 {
+		largeEntries = append(largeEntries, userMemoryEntry{Text: strings.Repeat("a", 80) + string(rune('A'+i%26)) + string(rune('0'+i/26)), Date: "2026-12-03"})
+	}
+	rawLarge, _ := json.Marshal(map[string][]userMemoryEntry{"interests": largeEntries})
+	largeSnaps := []store.ListUserMemorySyncSnapshotsRow{
+		{Version: 7, Source: "daily", Markdown: "v7", CreatedAt: ts, Sections: rawLarge},
+	}
+	largeEdits, largeConsumed, _ := ComputeNetMemoryDelta(largeSnaps, 0, "")
+	if largeConsumed != 7 || len(largeEdits) != 33 {
+		t.Fatalf("large snapshot diff emitted %d edits (consumed=%d), want all 33/7", len(largeEdits), largeConsumed)
+	}
+}
+
+func TestEnforceActivitySyncPreservationGuards(t *testing.T) {
+	baseline := validActivitySyncDoc()
+
+	// 1. Style-only run: model omits Background (dropping verified Timeline)
+	// and Preferences and changes Name -> Go restores Name, Background, Preferences.
+	styleOnlyDropped := validActivitySyncDoc()
+	styleOnlyDropped.Name = "Wrong Name"
+	styleOnlyDropped.Background = Background{Points: []Point{}, Timeline: []TimelineEntry{}}
+	styleOnlyDropped.Preferences = Module{Points: []Point{}}
+	styleOnlyDropped.CommunicationStyle.Overview = "Warm and direct."
+
+	preserved, err := enforceActivitySyncPreservation(ActivitySyncRequest{
+		BaselineProfile: baseline,
+		HumanMessages:   []StyleSampleMessage{{Context: "direct", CreatedAt: "2026-12-04T00:00:00Z", Text: "Keep it brief."}},
+	}, styleOnlyDropped)
+	if err != nil {
+		t.Fatalf("style-only preservation returned unexpected error: %v", err)
+	}
+	if preserved.Name != baseline.Name || len(preserved.Background.Timeline) != 1 || preserved.Preferences.Overview != baseline.Preferences.Overview {
+		t.Fatalf("expected Name, Background.Timeline, and Preferences restored on style-only run, got %+v", preserved)
+	}
+	if preserved.CommunicationStyle.Overview != "Warm and direct." {
+		t.Fatalf("expected style update preserved, got %q", preserved.CommunicationStyle.Overview)
+	}
+
+	// 2. Memory-only run: model rewrites WritingStyle -> Go restores WritingStyle.
+	memOnlyMutated := validActivitySyncDoc()
+	memOnlyMutated.WritingStyle.Overview = "Invented poetic writing style."
+	preservedMem, err := enforceActivitySyncPreservation(ActivitySyncRequest{
+		BaselineProfile: baseline,
+		MemoryDelta:     []MemoryDeltaEdit{{Op: "add", Section: "interests", Text: "Enjoys cycling"}},
+	}, memOnlyMutated)
+	if err != nil {
+		t.Fatalf("memory-only preservation error: %v", err)
+	}
+	if preservedMem.WritingStyle.Overview != baseline.WritingStyle.Overview {
+		t.Fatalf("expected WritingStyle preserved when HumanMessages is empty, got %q", preservedMem.WritingStyle.Overview)
+	}
+
+	// 3. Compaction run (Background.Overview > 700 B triggers compact=true):
+	// model drops verified Background.Timeline without career/profile delete/replace -> REJECTED.
+	longBgBase := validActivitySyncDoc()
+	longBgBase.Background.Overview = strings.Repeat("Ada works on distributed systems. ", 25)
+	if !EvaluateActivitySyncCapacity(longBgBase).Compact {
+		t.Fatalf("expected compact=true for >700 B background overview")
+	}
+	droppedTimeline := longBgBase
+	droppedTimeline.Background.Overview = "Ada works on distributed systems."
+	droppedTimeline.Background.Timeline = []TimelineEntry{}
+	if _, err := enforceActivitySyncPreservation(ActivitySyncRequest{
+		BaselineProfile: longBgBase,
+		MemoryDelta:     []MemoryDeltaEdit{{Op: "add", Section: "interests", Text: "Enjoys chess"}},
+	}, droppedTimeline); err == nil {
+		t.Fatalf("expected compaction dropping verified timeline without correction evidence to be rejected")
+	}
+
+	// 4. Targeted career deletion in MemoryDelta allows removing the timeline entry.
+	if _, err := enforceActivitySyncPreservation(ActivitySyncRequest{
+		BaselineProfile: longBgBase,
+		MemoryDelta:     []MemoryDeltaEdit{{Op: "delete", Section: "career", Old: []string{"Engineer at Beta"}}},
+	}, droppedTimeline); err != nil {
+		t.Fatalf("expected timeline removal backed by career delete edit to succeed, got %v", err)
 	}
 }
 

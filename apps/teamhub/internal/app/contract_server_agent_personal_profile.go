@@ -71,17 +71,109 @@ func (a *App) startAgentPersonalProfileBuild(c *gin.Context) {
 	c.JSON(http.StatusOK, teamhubagentapi.AgentPersonalProfileBuildResponse{BuildingSince: startedAt.UTC()})
 }
 
+type agentProfileModuleEnvelope struct {
+	Overview *string                                 `json:"overview"`
+	Points   *[]teamhubagentapi.PersonalProfilePoint `json:"points"`
+}
+
+type agentProfileBackgroundEnvelope struct {
+	Overview *string                                         `json:"overview"`
+	Points   *[]teamhubagentapi.PersonalProfilePoint         `json:"points"`
+	Timeline *[]teamhubagentapi.PersonalProfileTimelineEntry `json:"timeline"`
+}
+
+type agentProfileDocumentEnvelope struct {
+	Name               *string                         `json:"name"`
+	Background         *agentProfileBackgroundEnvelope `json:"background"`
+	CommunicationStyle *agentProfileModuleEnvelope     `json:"communication_style"`
+	WorkingStyle       *agentProfileModuleEnvelope     `json:"working_style"`
+	Preferences        *agentProfileModuleEnvelope     `json:"preferences"`
+	WritingStyle       *agentProfileModuleEnvelope     `json:"writing_style"`
+}
+
+type agentPersonalProfileWriteEnvelope struct {
+	BaseRevisionId *string                       `json:"base_revision_id"`
+	InvocationId   string                        `json:"invocation_id"`
+	Profile        *agentProfileDocumentEnvelope `json:"profile"`
+	SourceApps     *[]string                     `json:"source_apps"`
+}
+
+func (e *agentProfileDocumentEnvelope) toDocument() (teamhubagentapi.PersonalProfileDocument, error) {
+	if e == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "profile"}
+	}
+	if e.Name == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "name"}
+	}
+	if e.Background == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "background"}
+	}
+	if e.Background.Overview == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "background.overview"}
+	}
+	if e.Background.Points == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "background.points"}
+	}
+	if e.Background.Timeline == nil {
+		return teamhubagentapi.PersonalProfileDocument{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: "background.timeline"}
+	}
+	toModule := func(field string, m *agentProfileModuleEnvelope) (teamhubagentapi.PersonalProfileModule, error) {
+		if m == nil {
+			return teamhubagentapi.PersonalProfileModule{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: field}
+		}
+		if m.Overview == nil {
+			return teamhubagentapi.PersonalProfileModule{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: field + ".overview"}
+		}
+		if m.Points == nil {
+			return teamhubagentapi.PersonalProfileModule{}, &personalprofile.DocumentError{Code: personalprofile.DocumentInvalid, Field: field + ".points"}
+		}
+		return teamhubagentapi.PersonalProfileModule{Overview: *m.Overview, Points: *m.Points}, nil
+	}
+	comm, err := toModule("communication_style", e.CommunicationStyle)
+	if err != nil {
+		return teamhubagentapi.PersonalProfileDocument{}, err
+	}
+	work, err := toModule("working_style", e.WorkingStyle)
+	if err != nil {
+		return teamhubagentapi.PersonalProfileDocument{}, err
+	}
+	pref, err := toModule("preferences", e.Preferences)
+	if err != nil {
+		return teamhubagentapi.PersonalProfileDocument{}, err
+	}
+	writing, err := toModule("writing_style", e.WritingStyle)
+	if err != nil {
+		return teamhubagentapi.PersonalProfileDocument{}, err
+	}
+	return teamhubagentapi.PersonalProfileDocument{
+		Name: *e.Name,
+		Background: teamhubagentapi.PersonalProfileBackground{
+			Overview: *e.Background.Overview,
+			Points:   *e.Background.Points,
+			Timeline: *e.Background.Timeline,
+		},
+		CommunicationStyle: comm,
+		WorkingStyle:       work,
+		Preferences:        pref,
+		WritingStyle:       writing,
+	}, nil
+}
+
 func (a *App) writeAgentPersonalProfile(c *gin.Context) {
-	var request teamhubagentapi.AgentPersonalProfileWriteRequest
+	var request agentPersonalProfileWriteEnvelope
 	tenantID, ownerActorID, ok := a.profileOwner(c, "write_personal_profile", &request)
 	if !ok {
+		return
+	}
+	profileDoc, err := request.Profile.toDocument()
+	if a.writeAgentProfileError(c, err) {
 		return
 	}
 	var sourceApps []string
 	if request.SourceApps != nil {
 		sourceApps = append([]string{}, (*request.SourceApps)...)
 	}
-	revision, err := a.personalProfile.WriteRevision(c.Request.Context(), tenantID, ownerActorID, request.InvocationId, valueOrEmpty(request.BaseRevisionId), agentProfileDocument(request.Profile), sourceApps)
+	revision, err := a.personalProfile.WriteRevision(c.Request.Context(), tenantID, ownerActorID, request.InvocationId, valueOrEmpty(request.BaseRevisionId), agentProfileDocument(profileDoc), sourceApps)
 	if a.writeAgentProfileError(c, err) {
 		return
 	}

@@ -195,6 +195,53 @@ func (q *Queries) GetPersonalProfileCurrentRevisionID(ctx context.Context, arg G
 	return revision_id, err
 }
 
+const hasPendingNonActivityProfileRevisionsSince = `-- name: HasPendingNonActivityProfileRevisionsSince :one
+SELECT (
+  CASE
+    WHEN $1::text IS NULL THEN EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions r
+      WHERE r.tenant_id = $2
+        AND r.owner_actor_id = $3
+        AND r.prompt_version <> 'activity-sync-v1'
+    )
+    WHEN NOT EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions base
+      WHERE base.id = $1::text
+        AND base.tenant_id = $2
+        AND base.owner_actor_id = $3
+    ) THEN true
+    ELSE EXISTS (
+      SELECT 1
+      FROM personal_profile_revisions r
+      JOIN personal_profile_revisions base
+        ON base.id = $1::text
+       AND base.tenant_id = r.tenant_id
+       AND base.owner_actor_id = r.owner_actor_id
+      WHERE r.tenant_id = $2
+        AND r.owner_actor_id = $3
+        AND r.prompt_version <> 'activity-sync-v1'
+        AND r.id <> base.id
+        AND r.created_at >= base.created_at
+    )
+  END
+)::boolean
+`
+
+type HasPendingNonActivityProfileRevisionsSinceParams struct {
+	SinceRevisionID pgtype.Text `json:"since_revision_id"`
+	TenantID        string      `json:"tenant_id"`
+	OwnerActorID    string      `json:"owner_actor_id"`
+}
+
+func (q *Queries) HasPendingNonActivityProfileRevisionsSince(ctx context.Context, arg HasPendingNonActivityProfileRevisionsSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPendingNonActivityProfileRevisionsSince, arg.SinceRevisionID, arg.TenantID, arg.OwnerActorID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listHumanStyleMessages = `-- name: ListHumanStyleMessages :many
 SELECT message.id,
        message.body,
@@ -211,8 +258,9 @@ WHERE message.tenant_id = $1
   AND room.deleted_at IS NULL
   AND octet_length(btrim(message.body)) >= $3::integer
   AND message.created_at > $4::timestamptz
+  AND message.created_at <= $5::timestamptz
 ORDER BY message.created_at DESC, message.id DESC
-LIMIT $5::integer
+LIMIT $6::integer
 `
 
 type ListHumanStyleMessagesParams struct {
@@ -220,6 +268,7 @@ type ListHumanStyleMessagesParams struct {
 	OwnerActorID    string             `json:"owner_actor_id"`
 	MinMessageBytes int32              `json:"min_message_bytes"`
 	SinceAt         pgtype.Timestamptz `json:"since_at"`
+	UntilAt         pgtype.Timestamptz `json:"until_at"`
 	SampleLimit     int32              `json:"sample_limit"`
 }
 
@@ -236,6 +285,7 @@ func (q *Queries) ListHumanStyleMessages(ctx context.Context, arg ListHumanStyle
 		arg.OwnerActorID,
 		arg.MinMessageBytes,
 		arg.SinceAt,
+		arg.UntilAt,
 		arg.SampleLimit,
 	)
 	if err != nil {
@@ -292,7 +342,7 @@ WHERE registration.agent_type = 'anotherme'
       WHERE umr.tenant_id = registration.tenant_id
         AND umr.owner_actor_id = registration.represented_human_actor_id
         AND umr.version > coalesce(state.synced_memory_version, 0)
-        AND umr.source IN ('daily', 'weekly')
+        AND umr.source IN ('daily', 'weekly', 'rollback')
     )
     OR (
       current.revision_id IS NOT NULL
@@ -408,52 +458,78 @@ func (q *Queries) ListPendingPersonalProfileActivitySyncs(ctx context.Context, a
 	return items, nil
 }
 
-const listUnsyncedUserMemoryRevisions = `-- name: ListUnsyncedUserMemoryRevisions :many
-SELECT version, source, markdown, change_note, evidence, created_at
-FROM user_memory_revisions
-WHERE tenant_id = $1
-  AND owner_actor_id = $2
-  AND version > $3
-ORDER BY version ASC
-LIMIT $4::integer
+const listUserMemorySyncSnapshots = `-- name: ListUserMemorySyncSnapshots :many
+WITH latest AS (
+  SELECT max(version)::integer AS max_version
+  FROM user_memory_revisions
+  WHERE tenant_id = $1
+    AND owner_actor_id = $2
+),
+profile_versions AS (
+  SELECT version
+  FROM user_memory_revisions
+  WHERE tenant_id = $1
+    AND owner_actor_id = $2
+    AND version > $3::integer
+    AND source = 'profile'
+),
+boundary_versions AS (
+  SELECT $3::integer AS version
+  WHERE $3::integer > 0
+  UNION
+  SELECT max_version AS version
+  FROM latest
+  WHERE max_version IS NOT NULL
+    AND max_version > $3::integer
+  UNION
+  SELECT version FROM profile_versions
+  UNION
+  SELECT (
+    SELECT max(prev.version)
+    FROM user_memory_revisions prev
+    WHERE prev.tenant_id = $1
+      AND prev.owner_actor_id = $2
+      AND prev.version < pv.version
+  ) AS version
+  FROM profile_versions pv
+)
+SELECT umr.version, umr.source, umr.sections, umr.markdown, umr.created_at
+FROM user_memory_revisions umr
+JOIN boundary_versions bv
+  ON bv.version = umr.version
+WHERE umr.tenant_id = $1
+  AND umr.owner_actor_id = $2
+ORDER BY umr.version ASC
 `
 
-type ListUnsyncedUserMemoryRevisionsParams struct {
-	TenantID      string `json:"tenant_id"`
-	OwnerActorID  string `json:"owner_actor_id"`
-	Version       int32  `json:"version"`
-	RevisionLimit int32  `json:"revision_limit"`
+type ListUserMemorySyncSnapshotsParams struct {
+	TenantID            string `json:"tenant_id"`
+	OwnerActorID        string `json:"owner_actor_id"`
+	SyncedMemoryVersion int32  `json:"synced_memory_version"`
 }
 
-type ListUnsyncedUserMemoryRevisionsRow struct {
-	Version    int32              `json:"version"`
-	Source     string             `json:"source"`
-	Markdown   string             `json:"markdown"`
-	ChangeNote string             `json:"change_note"`
-	Evidence   []byte             `json:"evidence"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+type ListUserMemorySyncSnapshotsRow struct {
+	Version   int32              `json:"version"`
+	Source    string             `json:"source"`
+	Sections  []byte             `json:"sections"`
+	Markdown  string             `json:"markdown"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) ListUnsyncedUserMemoryRevisions(ctx context.Context, arg ListUnsyncedUserMemoryRevisionsParams) ([]ListUnsyncedUserMemoryRevisionsRow, error) {
-	rows, err := q.db.Query(ctx, listUnsyncedUserMemoryRevisions,
-		arg.TenantID,
-		arg.OwnerActorID,
-		arg.Version,
-		arg.RevisionLimit,
-	)
+func (q *Queries) ListUserMemorySyncSnapshots(ctx context.Context, arg ListUserMemorySyncSnapshotsParams) ([]ListUserMemorySyncSnapshotsRow, error) {
+	rows, err := q.db.Query(ctx, listUserMemorySyncSnapshots, arg.TenantID, arg.OwnerActorID, arg.SyncedMemoryVersion)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListUnsyncedUserMemoryRevisionsRow{}
+	items := []ListUserMemorySyncSnapshotsRow{}
 	for rows.Next() {
-		var i ListUnsyncedUserMemoryRevisionsRow
+		var i ListUserMemorySyncSnapshotsRow
 		if err := rows.Scan(
 			&i.Version,
 			&i.Source,
+			&i.Sections,
 			&i.Markdown,
-			&i.ChangeNote,
-			&i.Evidence,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

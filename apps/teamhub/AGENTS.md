@@ -622,25 +622,34 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - Dual-channel Personal Profile activity sync
   (`internal/personalprofile/activity_sync.go`) runs a 10-minute sweep over
   online Another Me owners (including chat-only owners who have no Profile
-  Revision yet once they have at least one `daily`/`weekly` `user_memory_revisions`
-  row) with either unsynced `daily`/`weekly` `user_memory_revisions`
-  (above `personal_profile_activity_sync_state.synced_memory_version`, drained in
-  bounded batches of up to `25` revisions / `60` edits / `12 KiB`, dropping edits
-  superseded by a later `profile` or `rollback` revision) or, for owners with
-  an existing Profile Revision, accumulated substantive Human-authored
-  `public.messages` (trimmed UTF-8 length `>= 24` bytes, routine threshold
-  `>= 25` messages and `>= 2400` capped bytes, or weekly floor `>= 10` messages
-  and `>= 1200` bytes after `synced_style_at`, sampled newest first up to `600`
-  bytes/message and `16 KiB` total). It merges incremental changes via
-  `KindProfile` structured output with a capacity/compaction budget (`target_bytes`
-  `10 KiB`, `max_bytes` `12 KiB`, `<= 3` points per non-background module, and empty
-  `background.points`; existing larger manual/imported Profiles may shrink or stay
-  within their baseline size), allows partial Profiles (at least one
-  non-empty module; empty modules are omitted in rendered Markdown and on the
-  Web Profile page), publishes with `ActivitySyncPromptVersion`
-  (`activity-sync-v1`) and `syncMemory = false`, persists durable watermarks in
-  `personal_profile_activity_sync_state` even on cold-start `changed = false` or
-  empty-edit runs, and advances `user_memory_revisions.base_profile_revision_id`
-  under CAS only when `memory.md` was already reconciled with the sync's
-  `baseRevisionID` so pending Profile-to-memory syncs are never swallowed and
-  subsequent manual Profile edits propagate deletions back to `memory.md` without loops.
+  Revision yet once they have at least one `daily`/`weekly`/`rollback`
+  `user_memory_revisions` row) with either unsynced `user_memory_revisions`
+  (computing the exact net non-profile diff between
+  `personal_profile_activity_sync_state.synced_memory_version` and the latest
+  `sections` snapshot while subtracting intervening `source = 'profile'`
+  transitions so large revisions never drop tail edits, unrelated profile
+  syncs preserve pending daily edits, and partial/cross-page rollbacks stay
+  accurate) or, for owners with an existing Profile Revision, accumulated
+  substantive Human-authored `public.messages` (trimmed UTF-8 length `>= 24`
+  bytes, routine threshold `>= 25` messages and `>= 2400` capped bytes, or
+  weekly floor `>= 10` messages and `>= 1200` bytes in `(synced_style_at,
+newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
+  total). It merges incremental changes via `KindProfile` structured output
+  with deterministic Go preservation guards (preserving `name`, `background`,
+  and `preferences` on style-only runs, preserving `writing_style` when no
+  Human messages were sampled, and rejecting compaction that drops verified
+  `background.timeline` entries without correction evidence) and a compaction
+  budget (`target_bytes` `10 KiB`, `max_bytes` `12 KiB`, `<= 3` points per
+  non-background module, and empty `background.points`; existing larger
+  manual/imported Profiles may shrink or stay within their baseline size). It
+  allows partial Profiles (at least one non-empty module; empty modules are
+  omitted in rendered Markdown and on the Web Profile page, while the Agent
+  full-replace JSON API still requires all five module keys explicitly),
+  publishes with `ActivitySyncPromptVersion` (`activity-sync-v1`) and
+  `syncMemory = false`, persists durable watermarks in
+  `personal_profile_activity_sync_state` even on cold-start `changed = false`
+  or name-only seed runs, and advances
+  `user_memory_revisions.base_profile_revision_id` under CAS when `memory.md`
+  either already points at `baseRevisionID` or lags behind only via earlier
+  `activity-sync-v1` revisions (never swallowing pending human edits or Profile
+  generations).
