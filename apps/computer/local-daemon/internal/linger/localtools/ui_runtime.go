@@ -260,7 +260,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	budget := 165 * time.Second
 	if input.TimeoutMS != nil {
 		if *input.TimeoutMS < minUIExecutionBudget.Milliseconds() || *input.TimeoutMS > (9*time.Minute).Milliseconds() {
-			return nil, fmt.Errorf("UI execution budget timeout_ms=%d is outside the allowed range (%d..%d ms); omit timeout_ms to use the default 165000 ms", *input.TimeoutMS, minUIExecutionBudget.Milliseconds(), (9*time.Minute).Milliseconds())
+			return nil, fmt.Errorf("UI execution budget timeout_ms=%d is outside the allowed range (%d..%d ms); omit timeout_ms to use the default 165000 ms", *input.TimeoutMS, minUIExecutionBudget.Milliseconds(), (9 * time.Minute).Milliseconds())
 		}
 		// Add the internal dispatch reserve so a caller requesting e.g. 10000 ms
 		// receives the full requested script time before dispatch stops.
