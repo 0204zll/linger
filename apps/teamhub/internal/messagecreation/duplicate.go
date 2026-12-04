@@ -363,10 +363,24 @@ func resourceMatches(incoming, existing ResourceFingerprint) bool {
 	}
 }
 
-// CheckRunDuplicateVisibleMessages serializes duplicate checks for one Run and
-// Inbox and rejects candidates that visibly duplicate an already-committed
-// conversation Message, a queued presentation bubble, or an earlier candidate
-// in the same submission.
+// LockRunMessageDedup acquires the transaction-scoped advisory lock that
+// serializes same-Run duplicate checks for one Inbox. Callers must acquire it
+// at the start of the write transaction before taking any FOR SHARE or FOR
+// UPDATE row locks to prevent lock-upgrade deadlocks.
+func LockRunMessageDedup(ctx context.Context, queries *store.Queries, runID, roomID string) error {
+	if runID == "" || roomID == "" {
+		return nil
+	}
+	return queries.LockAgentRunMessageDedup(ctx, store.LockAgentRunMessageDedupParams{
+		RunID:  runID,
+		RoomID: roomID,
+	})
+}
+
+// CheckRunDuplicateVisibleMessages rejects candidates that visibly duplicate
+// an already-committed conversation Message, a queued presentation bubble, or
+// an earlier candidate in the same submission. Callers serializing concurrent
+// sends must hold LockRunMessageDedup from the start of the transaction.
 func CheckRunDuplicateVisibleMessages(
 	ctx context.Context,
 	queries *store.Queries,
@@ -376,10 +390,16 @@ func CheckRunDuplicateVisibleMessages(
 	if scope.RunID == "" || len(candidates) == 0 {
 		return nil
 	}
-	if err := queries.LockAgentRunMessageDedup(ctx, store.LockAgentRunMessageDedupParams{
-		RunID:  scope.RunID,
-		RoomID: scope.RoomID,
-	}); err != nil {
+	// Query pending presentation items before committed messages so a concurrent
+	// RunOnce delivery that transitions a bubble from pending to committed under
+	// READ COMMITTED cannot slip between the two snapshots.
+	pendingItems, err := queries.ListRunPendingPresentationItemsForDedup(ctx, store.ListRunPendingPresentationItemsForDedupParams{
+		LocalRunID:    scope.RunID,
+		TenantID:      scope.TenantID,
+		RoomID:        scope.RoomID,
+		AuthorActorID: scope.AuthorActorID,
+	})
+	if err != nil {
 		return err
 	}
 	existingRows, err := queries.ListRunVisibleMessagesForDedup(ctx, store.ListRunVisibleMessagesForDedupParams{
@@ -395,22 +415,14 @@ func CheckRunDuplicateVisibleMessages(
 	for _, row := range existingRows {
 		existingFingerprints = append(existingFingerprints, FingerprintFromStoredRow(row))
 	}
+	// Match committed rows first so ExistingMessageID is returned whenever the
+	// message is already persisted.
 	for _, candidate := range candidates {
 		for index, existing := range existingFingerprints {
 			if MatchesDuplicate(candidate, existing) {
 				return &DuplicateMessageError{ExistingMessageID: existingRows[index].ID}
 			}
 		}
-	}
-
-	pendingItems, err := queries.ListRunPendingPresentationItemsForDedup(ctx, store.ListRunPendingPresentationItemsForDedupParams{
-		LocalRunID:    scope.RunID,
-		TenantID:      scope.TenantID,
-		RoomID:        scope.RoomID,
-		AuthorActorID: scope.AuthorActorID,
-	})
-	if err != nil {
-		return err
 	}
 	for _, candidate := range candidates {
 		for _, item := range pendingItems {

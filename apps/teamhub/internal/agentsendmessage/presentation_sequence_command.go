@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // AgentPresentationSequence is an Another Me's request to send a paced
@@ -24,11 +26,16 @@ func (s *PresentationSequenceService) CreateForAgent(ctx context.Context, author
 		return PresentationSequenceResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	roomID := strings.TrimPrefix(request.InboxID, "room:")
+	if runClaim := messagecreation.RunClaim(ctx); runClaim != "" && roomID != "" {
+		if err := messagecreation.LockRunMessageDedup(ctx, store.New(tx), runClaim, roomID); err != nil {
+			return PresentationSequenceResult{}, err
+		}
+	}
 	authorization, err := authorizer.AuthorizeInTx(ctx, tx, token, "send_message_sequence")
 	if err != nil {
 		return PresentationSequenceResult{}, err
 	}
-	roomID := strings.TrimPrefix(request.InboxID, "room:")
 	if authorization.AgentType != "anotherme" ||
 		(authorization.ParticipantTaskID != "" || authorization.Target.Kind == "document") || authorization.RoomID == "" ||
 		authorization.RoomID != roomID || !agentauth.AllowsRoomTarget(authorization, roomID) {

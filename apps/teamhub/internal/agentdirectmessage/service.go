@@ -78,16 +78,34 @@ func (s *Service) Send(
 	if s == nil || s.pool == nil || s.authorizer == nil || s.createMessage == nil {
 		return Result{}, ErrUnavailable
 	}
-	// Creating the first Direct Room admits the Agent into a new Room, which
-	// takes the Agent lock before any row lock. The Agent is known only after
-	// authorization, so a send that must create the Room runs again holding
-	// that lock from the start.
-	result, err := s.send(ctx, contextToken, input, contents, normalizedMessages, "")
-	var required agentLockRequired
-	if errors.As(err, &required) {
-		result, err = s.send(ctx, contextToken, input, contents, normalizedMessages, required.agentID)
+	// Creating the first Direct Room admits the Agent into a new Room (which
+	// takes the Agent lock before any row lock), and same-Run duplicate
+	// detection requires the per-(run, inbox) advisory lock before any row
+	// lock. Both identities are known only after authorization, so a send that
+	// needs either lock rolls back and retries holding them from the start.
+	var locks sendLocks
+	for range 3 {
+		result, err := s.send(ctx, contextToken, input, contents, normalizedMessages, locks)
+		var needAgent agentLockRequired
+		if errors.As(err, &needAgent) {
+			locks.agentID = needAgent.agentID
+			continue
+		}
+		var needDedup dedupLockRequired
+		if errors.As(err, &needDedup) {
+			locks.dedupRunID = needDedup.runID
+			locks.dedupRoomID = needDedup.roomID
+			continue
+		}
+		return result, err
 	}
-	return result, err
+	return Result{}, ErrUnavailable
+}
+
+type sendLocks struct {
+	agentID     string
+	dedupRunID  string
+	dedupRoomID string
 }
 
 type agentLockRequired struct{ agentID string }
@@ -96,13 +114,22 @@ func (agentLockRequired) Error() string {
 	return "creating the Direct Room requires the Agent lock first"
 }
 
+type dedupLockRequired struct {
+	runID  string
+	roomID string
+}
+
+func (dedupLockRequired) Error() string {
+	return "same-Run duplicate check requires the Run dedup lock first"
+}
+
 func (s *Service) send(
 	ctx context.Context,
 	contextToken string,
 	input Input,
 	contents []messagecreation.Content,
 	normalizedMessages []string,
-	lockedAgentID string,
+	locks sendLocks,
 ) (Result, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -110,8 +137,13 @@ func (s *Service) send(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	queries := store.New(tx)
-	if lockedAgentID != "" {
-		if err := tenantmembership.LockAgent(ctx, queries, lockedAgentID); err != nil {
+	if locks.dedupRunID != "" && locks.dedupRoomID != "" {
+		if err := messagecreation.LockRunMessageDedup(ctx, queries, locks.dedupRunID, locks.dedupRoomID); err != nil {
+			return Result{}, err
+		}
+	}
+	if locks.agentID != "" {
+		if err := tenantmembership.LockAgent(ctx, queries, locks.agentID); err != nil {
 			return Result{}, err
 		}
 	}
@@ -141,7 +173,7 @@ func (s *Service) send(
 	if authority.Agent.ID != authorization.AgentActorID ||
 		authority.Agent.TenantID != tenantID ||
 		authority.Sponsor.TenantID != tenantID ||
-		lockedAgentID != "" && lockedAgentID != authority.Agent.ID {
+		locks.agentID != "" && locks.agentID != authority.Agent.ID {
 		return Result{}, ErrUnavailable
 	}
 
@@ -187,7 +219,7 @@ func (s *Service) send(
 	roomID := room.ID
 	roomCreated := false
 	if err != nil || room.DeletionStartedAt.Valid {
-		if lockedAgentID == "" {
+		if locks.agentID == "" {
 			return Result{}, agentLockRequired{agentID: authority.Agent.ID}
 		}
 		direct, err := roomcreation.OpenOrCreateDirectRoom(ctx, queries, roomcreation.DirectSpec{
@@ -228,6 +260,9 @@ func (s *Service) send(
 		return Result{}, err
 	}
 	if localRunID.Valid {
+		if locks.dedupRunID != localRunID.String || locks.dedupRoomID != roomID {
+			return Result{}, dedupLockRequired{runID: localRunID.String, roomID: roomID}
+		}
 		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(contents))
 		for _, content := range contents {
 			candidates = append(candidates, messagecreation.PlainTextFingerprint(content.RawMessage, ""))

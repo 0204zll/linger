@@ -61,7 +61,6 @@ SELECT pg_advisory_xact_lock(
 SELECT m.id,
        m.body,
        m.segments,
-       m.attachments,
        coalesce(m.card_title, '')::text AS card_title,
        coalesce(m.card_kind, '')::text AS card_kind,
        coalesce(m.reply_to_message_id, '')::text AS reply_to_message_id,
@@ -85,13 +84,13 @@ SELECT m.id,
                          WHERE att->>'document_version_id' IS NOT NULL
                      )
                      OR dv.id IN (
-                         SELECT d.current_version_id
+                         SELECT coalesce(d.current_version_id, d.native_import_source_version_id)
                          FROM jsonb_array_elements(m.segments) AS seg
                          JOIN documents d
                            ON d.id = seg->>'document_id'
                           AND d.tenant_id = m.tenant_id
                          WHERE seg->>'type' = 'document'
-                           AND d.current_version_id IS NOT NULL
+                           AND coalesce(d.current_version_id, d.native_import_source_version_id) IS NOT NULL
                      )
                  )
            ) dv

@@ -176,7 +176,6 @@ const listRunVisibleMessagesForDedup = `-- name: ListRunVisibleMessagesForDedup 
 SELECT m.id,
        m.body,
        m.segments,
-       m.attachments,
        coalesce(m.card_title, '')::text AS card_title,
        coalesce(m.card_kind, '')::text AS card_kind,
        coalesce(m.reply_to_message_id, '')::text AS reply_to_message_id,
@@ -200,13 +199,13 @@ SELECT m.id,
                          WHERE att->>'document_version_id' IS NOT NULL
                      )
                      OR dv.id IN (
-                         SELECT d.current_version_id
+                         SELECT coalesce(d.current_version_id, d.native_import_source_version_id)
                          FROM jsonb_array_elements(m.segments) AS seg
                          JOIN documents d
                            ON d.id = seg->>'document_id'
                           AND d.tenant_id = m.tenant_id
                          WHERE seg->>'type' = 'document'
-                           AND d.current_version_id IS NOT NULL
+                           AND coalesce(d.current_version_id, d.native_import_source_version_id) IS NOT NULL
                      )
                  )
            ) dv
@@ -236,7 +235,6 @@ type ListRunVisibleMessagesForDedupRow struct {
 	ID               string `json:"id"`
 	Body             string `json:"body"`
 	Segments         []byte `json:"segments"`
-	Attachments      []byte `json:"attachments"`
 	CardTitle        string `json:"card_title"`
 	CardKind         string `json:"card_kind"`
 	ReplyToMessageID string `json:"reply_to_message_id"`
@@ -264,7 +262,6 @@ func (q *Queries) ListRunVisibleMessagesForDedup(ctx context.Context, arg ListRu
 			&i.ID,
 			&i.Body,
 			&i.Segments,
-			&i.Attachments,
 			&i.CardTitle,
 			&i.CardKind,
 			&i.ReplyToMessageID,

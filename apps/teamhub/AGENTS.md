@@ -657,12 +657,14 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   for an Agent send whose `X-TeamHub-Run-Id` resolves to an active `running`
   Local Run in the target collaboration Room (`POST /api/agent/v1/messages/commit`,
   `/api/agent/v1/direct-messages`, and `/api/agent/v1/presentation-sequences`),
-  TeamHub serializes duplicate checks under a per-`(run_id, room_id)` advisory
-  transaction lock after exact idempotency replay checks and rejects a new
+  TeamHub acquires a per-`(run_id, room_id)` advisory transaction lock
+  (`LockRunMessageDedup`) at transaction start before any `FOR SHARE`/`FOR UPDATE`
+  row locks, then after exact idempotency replay checks rejects a new
   invocation whose normalized visible text, mentions, card metadata, and
-  resource fingerprints match an earlier visible conversation Message or pending
-  presentation bubble in that same Run and Inbox (including Thread vs parent
-  Room separation) with `409 Conflict`, code `duplicate_message`, and optional
+  resource fingerprints (including native-imported Markdown source versions)
+  match an earlier visible conversation Message or pending presentation bubble
+  in that same Run and Inbox (including Thread vs parent Room separation) with
+  `409 Conflict`, code `duplicate_message`, and optional
   `details.existing_message_id`. Different Runs, different Rooms/Inboxes,
   distinct reply targets, distinct text, or attachment/document/fragment
   differences are not rejected.

@@ -310,33 +310,151 @@ func TestAgentSameRunDuplicateVisibleMessageGuard(t *testing.T) {
 	code, body = commitAgentMessageForRun(t, env, token, "room", roomA, run2, fragmentMeta("dup-frag-2-repeat", "<div>v2</div>"))
 	assertDuplicateError(code, body, fragV2MsgID)
 
-	// 7. Concurrent duplicate sends in the same Run serialize cleanly: exactly
-	// one commits and the other receives duplicate_message.
-	var wg sync.WaitGroup
-	results := make([]int, 2)
-	bodies := make([][]byte, 2)
-	for index, seed := range []string{"dup-concurrent-a", "dup-concurrent-b"} {
-		wg.Add(1)
-		go func(i int, s string) {
-			defer wg.Done()
-			results[i], bodies[i] = commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("room:"+roomA, s, "Concurrent confirmation."))
-		}(index, seed)
-	}
-	wg.Wait()
-	okCount, conflictCount := 0, 0
-	for index, status := range results {
-		switch status {
-		case http.StatusOK:
-			okCount++
-		case http.StatusConflict:
-			assertDuplicateError(status, bodies[index], "")
-			conflictCount++
-		default:
-			t.Fatalf("concurrent send %d returned unexpected status=%d body=%s", index, status, bodies[index])
+	// Native Markdown uploads stay guarded even after native import clears
+	// documents.current_version_id and retains native_import_source_version_id.
+	markdownMeta := func(seed string) map[string]any {
+		return map[string]any{
+			"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte(seed)),
+			"inbox_id":      "room:" + roomA,
+			"segments": []map[string]any{
+				{"type": "text", "content": "Here is the Markdown report."},
+				{"type": "document", "upload_id": "upload_0"},
+			},
 		}
 	}
-	if okCount != 1 || conflictCount != 1 {
-		t.Fatalf("concurrent duplicate sends got ok=%d conflict=%d want 1/1", okCount, conflictCount)
+	markdownV1 := agentCommitUpload{ID: "upload_0", Filename: "report.md", Format: "markdown", MediaType: "text/markdown", Content: []byte("# Report\n\nVersion 1.\n")}
+	markdownV2 := agentCommitUpload{ID: "upload_0", Filename: "report.md", Format: "markdown", MediaType: "text/markdown", Content: []byte("# Report\n\nVersion 2.\n")}
+	code, body = commitAgentMessageForRun(t, env, token, "room", roomA, run2, markdownMeta("dup-md-v1"), markdownV1)
+	if code != http.StatusOK {
+		t.Fatalf("native Markdown upload v1 failed: %d %s", code, body)
+	}
+	var mdReceipt struct {
+		MessageID string `json:"message_id"`
+		Resources []struct {
+			DocumentID string `json:"document_id"`
+		} `json:"resources"`
+	}
+	decode(t, body, &mdReceipt)
+	if mdReceipt.MessageID == "" || len(mdReceipt.Resources) != 1 || mdReceipt.Resources[0].DocumentID == "" {
+		t.Fatalf("unexpected Markdown receipt: %s", body)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE documents
+		SET current_version_id = NULL, native_import_status = 'completed'
+		WHERE id = $1 AND native_import_source_version_id IS NOT NULL
+	`, mdReceipt.Resources[0].DocumentID); err != nil {
+		t.Fatal(err)
+	}
+	docsBeforeDupMarkdown := countRows(t, env, `SELECT count(*) FROM documents WHERE creator_actor_id='actor_acme_official'`)
+	code, body = commitAgentMessageForRun(t, env, token, "room", roomA, run2, markdownMeta("dup-md-v1-repeat"), markdownV1)
+	assertDuplicateError(code, body, mdReceipt.MessageID)
+	if docsAfter := countRows(t, env, `SELECT count(*) FROM documents WHERE creator_actor_id='actor_acme_official'`); docsAfter != docsBeforeDupMarkdown {
+		t.Fatalf("rejected duplicate native Markdown upload leaked Document rows: before=%d after=%d", docsBeforeDupMarkdown, docsAfter)
+	}
+	code, body = commitAgentMessageForRun(t, env, token, "room", roomA, run2, markdownMeta("dup-md-v2"), markdownV2)
+	if code != http.StatusOK {
+		t.Fatalf("modified native Markdown upload v2 should be allowed: %d %s", code, body)
+	}
+
+	// 7. Concurrent duplicate sends (parent Room, Thread Inbox, and
+	// attachment/fragment writes upgrading agent_registrations and rooms locks)
+	// serialize without PostgreSQL deadlocks.
+	assertConcurrentDuplicatePair := func(name string, sendA, sendB func() (int, []byte)) {
+		t.Helper()
+		var wg sync.WaitGroup
+		results := make([]int, 2)
+		bodies := make([][]byte, 2)
+		for index, fn := range []func() (int, []byte){sendA, sendB} {
+			wg.Add(1)
+			go func(i int, call func() (int, []byte)) {
+				defer wg.Done()
+				results[i], bodies[i] = call()
+			}(index, fn)
+		}
+		wg.Wait()
+		okCount, conflictCount := 0, 0
+		for index, status := range results {
+			switch status {
+			case http.StatusOK:
+				okCount++
+			case http.StatusConflict:
+				assertDuplicateError(status, bodies[index], "")
+				conflictCount++
+			default:
+				t.Fatalf("%s concurrent send %d returned unexpected status=%d body=%s", name, index, status, bodies[index])
+			}
+		}
+		if okCount != 1 || conflictCount != 1 {
+			t.Fatalf("%s concurrent duplicate sends got ok=%d conflict=%d want 1/1", name, okCount, conflictCount)
+		}
+	}
+
+	assertConcurrentDuplicatePair(
+		"parent-room text",
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("room:"+roomA, "dup-concurrent-a", "Concurrent confirmation."))
+		},
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("room:"+roomA, "dup-concurrent-b", "Concurrent confirmation."))
+		},
+	)
+
+	assertConcurrentDuplicatePair(
+		"thread text",
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("thread:"+threadID, "dup-concurrent-thread-a", "Concurrent thread confirmation."))
+		},
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("thread:"+threadID, "dup-concurrent-thread-b", "Concurrent thread confirmation."))
+		},
+	)
+
+	concurrentUpload := agentCommitUpload{ID: "upload_0", Filename: "bundle.html", Format: "html", MediaType: "text/html", Content: []byte("<html>concurrent</html>")}
+	concurrentAttachMeta := func(seed string) map[string]any {
+		return map[string]any{
+			"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte(seed)),
+			"inbox_id":      "room:" + roomA,
+			"segments": []map[string]any{
+				{"type": "text", "content": "Concurrent artifact delivery."},
+				{"type": "document", "upload_id": "upload_0", "mode": "file"},
+			},
+		}
+	}
+	assertConcurrentDuplicatePair(
+		"room attachment",
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, concurrentAttachMeta("dup-concurrent-file-a"), concurrentUpload)
+		},
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, concurrentAttachMeta("dup-concurrent-file-b"), concurrentUpload)
+		},
+	)
+
+	// Distinct concurrent fragment + plain text sends in the same Run both commit
+	// cleanly without deadlocking on agent_registrations lock upgrades.
+	var mixedWG sync.WaitGroup
+	mixedCodes := make([]int, 2)
+	mixedBodies := make([][]byte, 2)
+	mixedCalls := []func() (int, []byte){
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, fragmentMeta("dup-concurrent-mixed-frag", "<div>concurrent-mixed</div>"))
+		},
+		func() (int, []byte) {
+			return commitAgentMessageForRun(t, env, token, "room", roomA, run2, agentTextMessage("room:"+roomA, "dup-concurrent-mixed-text", "Distinct concurrent text update."))
+		},
+	}
+	for index, call := range mixedCalls {
+		mixedWG.Add(1)
+		go func(i int, fn func() (int, []byte)) {
+			defer mixedWG.Done()
+			mixedCodes[i], mixedBodies[i] = fn()
+		}(index, call)
+	}
+	mixedWG.Wait()
+	for index, status := range mixedCodes {
+		if status != http.StatusOK {
+			t.Fatalf("mixed concurrent send %d failed: status=%d body=%s", index, status, mixedBodies[index])
+		}
 	}
 
 	// 8. Presentation sequences also block bubbles that duplicate an already-sent
@@ -353,7 +471,8 @@ func TestAgentSameRunDuplicateVisibleMessageGuard(t *testing.T) {
 
 	finishRun(contextA, run2)
 
-	// 9. Direct messages in a Direct Room Run also reject same-Run duplicates.
+	// 9. Direct messages in a Direct Room Run also reject same-Run duplicates
+	// and serialize concurrent duplicate sends cleanly without deadlocks.
 	directRoom := createDirectRoomFixture(t, env, alice, "actor_acme_official")
 	contextDirect, runDirect := startRunningRoomRun(directRoom, "runDirect")
 	code, body = postJSONWithRun("/api/agent/v1/direct-messages", directRoom, runDirect, map[string]any{
@@ -368,6 +487,22 @@ func TestAgentSameRunDuplicateVisibleMessageGuard(t *testing.T) {
 		"messages":      []string{"Direct confirmation!"},
 	})
 	assertDuplicateError(code, body, "")
+
+	assertConcurrentDuplicatePair(
+		"direct-message",
+		func() (int, []byte) {
+			return postJSONWithRun("/api/agent/v1/direct-messages", directRoom, runDirect, map[string]any{
+				"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte("dup-dm-concurrent-a")),
+				"messages":      []string{"Concurrent direct update."},
+			})
+		},
+		func() (int, []byte) {
+			return postJSONWithRun("/api/agent/v1/direct-messages", directRoom, runDirect, map[string]any{
+				"invocation_id": "agent-invocation-sha256:" + semanticDigest([]byte("dup-dm-concurrent-b")),
+				"messages":      []string{"Concurrent direct update."},
+			})
+		},
+	)
 	finishRun(contextDirect, runDirect)
 }
 

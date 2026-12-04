@@ -98,6 +98,8 @@ func (s *PresentationSequenceService) Wake() {
 }
 
 // CreateAuthorizedInTx keeps business authorization locks through sequence admission.
+// Callers serializing concurrent same-Run sends must acquire
+// messagecreation.LockRunMessageDedup before taking row locks in tx.
 func (s *PresentationSequenceService) CreateAuthorizedInTx(ctx context.Context, tx pgx.Tx, input AuthorizedPresentationSequenceInput) (PresentationSequenceResult, error) {
 	if s == nil || s.pool == nil || tx == nil || input.RoomID == "" || input.TenantID == "" || input.AgentActorID == "" || input.AgentManagementID == "" || input.IdempotencyKey == "" || len(input.Items) < 2 || len(input.Items) > 8 || input.Items[0].PauseBefore != PresentationPauseNone {
 		return PresentationSequenceResult{}, ErrPresentationSequenceInvalid
