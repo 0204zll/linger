@@ -33,6 +33,40 @@ public static class LingerWithoutAdministrators {
   }
   [StructLayout(LayoutKind.Sequential)]
   struct ProcessInformation { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct JobObjectBasicLimitInformation {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct IoCounters {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct JobObjectExtendedLimitInformation {
+    public JobObjectBasicLimitInformation BasicLimitInformation;
+    public IoCounters IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+
+  const uint CREATE_SUSPENDED = 0x00000004u;
+  const int JobObjectExtendedLimitInfoClass = 9;
+  const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000u;
 
   [DllImport("advapi32.dll", SetLastError = true)]
   static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
@@ -45,6 +79,18 @@ public static class LingerWithoutAdministrators {
   static extern bool CreateProcessAsUserW(IntPtr token, string application, StringBuilder commandLine,
     IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment,
     string directory, ref StartupInfo startup, out ProcessInformation process);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern IntPtr CreateJobObjectW(IntPtr jobAttributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JobObjectExtendedLimitInformation info, uint length);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr thread);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(IntPtr process, uint exitCode);
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
   [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
@@ -96,18 +142,54 @@ public static class LingerWithoutAdministrators {
     startup.hStdInput = GetStdHandle(-10);
     startup.hStdOutput = GetStdHandle(-11);
     startup.hStdError = GetStdHandle(-12);
-    ProcessInformation child;
-    bool started = CreateProcessAsUserW(restricted, null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero,
-      true, 0, IntPtr.Zero, null, ref startup, out child);
-    int error = Marshal.GetLastWin32Error();
-    CloseHandle(restricted);
-    if (!started) throw new Win32Exception(error);
-    CloseHandle(child.hThread);
-    WaitForSingleObject(child.hProcess, 0xFFFFFFFF);
-    int code;
-    GetExitCodeProcess(child.hProcess, out code);
-    CloseHandle(child.hProcess);
-    return code;
+    // Bind the child and every descendant it spawns to a non-inheritable Job
+    // Object (lpJobAttributes = NULL so children never keep the job handle
+    // open despite inheritHandles = true). Closing this handle when the wrapper
+    // is terminated or exits atomically terminates postgres and all forked
+    // backend processes without PPID-snapshot races.
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) {
+      int jobError = Marshal.GetLastWin32Error();
+      CloseHandle(restricted);
+      throw new Win32Exception(jobError);
+    }
+    ProcessInformation child = new ProcessInformation();
+    bool assigned = false;
+    try {
+      JobObjectExtendedLimitInformation limits = new JobObjectExtendedLimitInformation();
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInfoClass, ref limits, (uint)Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation)))) {
+        int limitError = Marshal.GetLastWin32Error();
+        CloseHandle(restricted);
+        throw new Win32Exception(limitError);
+      }
+      bool started = CreateProcessAsUserW(restricted, null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero,
+        true, CREATE_SUSPENDED, IntPtr.Zero, null, ref startup, out child);
+      int error = Marshal.GetLastWin32Error();
+      CloseHandle(restricted);
+      if (!started) throw new Win32Exception(error);
+      if (!AssignProcessToJobObject(job, child.hProcess)) {
+        int assignError = Marshal.GetLastWin32Error();
+        TerminateProcess(child.hProcess, 1);
+        throw new Win32Exception(assignError);
+      }
+      assigned = true;
+      if (ResumeThread(child.hThread) == 0xFFFFFFFFu) {
+        int resumeError = Marshal.GetLastWin32Error();
+        throw new Win32Exception(resumeError);
+      }
+      CloseHandle(child.hThread);
+      child.hThread = IntPtr.Zero;
+      WaitForSingleObject(child.hProcess, 0xFFFFFFFFu);
+      int code;
+      GetExitCodeProcess(child.hProcess, out code);
+      return code;
+    } finally {
+      if (assigned) TerminateJobObject(job, 1);
+      if (child.hThread != IntPtr.Zero) CloseHandle(child.hThread);
+      if (child.hProcess != IntPtr.Zero) CloseHandle(child.hProcess);
+      CloseHandle(job);
+    }
   }
 }
 '@

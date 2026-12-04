@@ -276,7 +276,12 @@ the installer runs elevated (Run as administrator, the built-in
 Administrator), its supervisor starts `postgres` through a fixed PowerShell
 program (`windows-restricted-token.ts`) from a copy of its own token with
 Administrators and Power Users disabled, as `pg_ctl` does; `initdb` already
-does this itself. `postgres` stays the supervisor's descendant, so its lease
+does this itself. The wrapper creates `postgres` suspended, assigns it to an
+anonymous non-inheritable Win32 Job Object configured with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (no breakaway) before resuming, and calls
+`TerminateJobObject` in `finally`, so stopping the wrapper atomically cleans up
+`postgres` and every forked backend grandchild without PPID-snapshot races.
+`postgres` stays the supervisor's descendant, so its lease
 tree, log and stop work as before. What an elevated process creates is owned
 by Administrators; `windowsPrivatePath` accepts that owner as well as the
 user when the user is an administrator (Administrators enabled in the token
@@ -487,10 +492,14 @@ recorded PID and creation time still exist but the command line is missing,
 stop checks a fresh process listing: CIM can report that incomplete row once
 for an exiting process. If the same process remains with an unreadable command
 line (for example an elevated launch stopped from an unelevated process), stop
-writes the lease-keyed `.stop` file and waits briefly so a Windows supervisor
-polling `.stop` can terminate its own child tree with its own token; if the
-process stays alive, stop removes `.stop`, fails without signalling it, and
-keeps the record. A start cannot replace
+writes the lease-keyed `.stop` file and waits up to 6 seconds so a Windows
+supervisor polling `.stop` can terminate its own child tree with its own token.
+Inside `native-process-worker.mjs`, `.stop` polling tracks in-flight kills
+separately from the observed stop latch (so retry attempts remain re-entrant if
+a kill fails to clear the tree) and bounds post-exit stdio draining to 1 second
+once stop is requested (preventing orphaned grandchild pipe holders from hanging
+supervisor exit). If the process stays alive after the wait, stop removes
+`.stop`, fails without signalling it, and keeps the record. A start cannot replace
 it, and a PID reused by another process does not prevent discarding a stale
 record. Readiness on Windows also needs each
 port's listener inside that service's tree: an

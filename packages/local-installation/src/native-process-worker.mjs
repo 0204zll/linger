@@ -127,6 +127,14 @@ try {
   process.on("SIGINT", () => {});
   process.on("SIGTERM", () => {});
   const restricted = job.withoutAdministrators && process.platform === "win32";
+  // The installer writes this file before it signals an intended stop
+  // (stopNativeProcess), so an exit it caused is never restarted.
+  const stopRequest = file.replace(/\.job$/, ".stop");
+  const stopRequested = () => existsSync(stopRequest);
+  const WINDOWS_TASKKILL_WAIT_MS = 2_000;
+  const WINDOWS_STDIO_DRAIN_AFTER_EXIT_MS = 1_000;
+  const WINDOWS_STOP_RETRY_MS = 1_000;
+  let stopObserved = false;
   const launch = () => {
     const child = restricted
       ? spawn(
@@ -156,16 +164,56 @@ try {
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
+    let exitedSettled = false;
+    let exitResult = null;
+    let drainTimer;
+    let resolveExited;
+    const finishExited = (result) => {
+      if (exitedSettled) return;
+      exitedSettled = true;
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
+      resolveExited(result);
+    };
+    // On Windows a surviving grandchild holding inherited stdout/stderr pipes
+    // prevents Node's `close` event from firing even after `child` has exited.
+    // Once a stop has been requested, bound post-exit stdio drain so the
+    // supervisor flushes, records the exit, and releases its lease instead of
+    // hanging indefinitely.
+    const scheduleDrainAfterExit = () => {
+      if (
+        process.platform !== "win32" ||
+        exitedSettled ||
+        exitResult === null ||
+        drainTimer !== undefined ||
+        !(stopObserved || stopRequested())
+      )
+        return;
+      drainTimer = setTimeout(() => {
+        if (exitedSettled) return;
+        note(`stdio drain timeout after exit pid=${child.pid ?? "unknown"}`);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finishExited(exitResult);
+      }, WINDOWS_STDIO_DRAIN_AFTER_EXIT_MS);
+    };
     const run = {
       child,
       startedAt: Date.now(),
+      hasExited: () => exitResult !== null || exitedSettled,
+      onStopRequested: scheduleDrainAfterExit,
       spawned: new Promise((resolve, reject) => {
         child.once("spawn", resolve);
         child.once("error", reject);
       }),
       exited: new Promise((resolve) => {
-        child.once("error", () => resolve({ code: null, signal: null }));
-        child.once("close", (code, signal) => resolve({ code, signal }));
+        resolveExited = resolve;
+        child.once("error", () => finishExited({ code: null, signal: null }));
+        child.once("exit", (code, signal) => {
+          exitResult = { code, signal };
+          scheduleDrainAfterExit();
+        });
+        child.once("close", (code, signal) => finishExited({ code, signal }));
       }),
     };
     if (restricted)
@@ -184,17 +232,18 @@ try {
   process.on("disconnect", () => {});
   note(`started pid=${run.child.pid}`);
   const lease = process.env.LINGER_NATIVE_PROCESS_LEASE;
-  // The installer writes this file before it signals an intended stop
-  // (stopNativeProcess), so an exit it caused is never restarted.
-  const stopRequest = file.replace(/\.job$/, ".stop");
-  const stopRequested = () => existsSync(stopRequest);
   const policy = job.restart;
   const exits = [];
-  const WINDOWS_TASKKILL_WAIT_MS = 2_000;
   let armed = false;
-  let stopObserved = false;
   let stopDone;
   let stopReason;
+  const killDirectChild = (child) => {
+    try {
+      child.kill();
+    } catch {
+      // Already exited.
+    }
+  };
   const stopChildOnWindows = (child) => {
     if (!child.pid) return Promise.resolve();
     note(`stopping pid=${child.pid} reason=stop_requested`);
@@ -211,34 +260,70 @@ try {
         clearTimeout(timer);
         resolve();
       };
-      const timer = setTimeout(finish, WINDOWS_TASKKILL_WAIT_MS);
-      timer.unref();
       const killer = spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], {
         windowsHide: true,
         stdio: "ignore",
       });
-      killer.once("error", () => {
+      const timer = setTimeout(() => {
+        if (settled) return;
         try {
-          child.kill();
+          killer.kill();
         } catch {
           // Already exited.
         }
+        if (child.exitCode === null && child.signalCode === null)
+          killDirectChild(child);
+        finish();
+      }, WINDOWS_TASKKILL_WAIT_MS);
+      timer.unref();
+      killer.once("error", () => {
+        if (settled) return;
+        killDirectChild(child);
         finish();
       });
-      killer.once("close", finish);
+      killer.once("close", (exitCode) => {
+        if (settled) return;
+        if (
+          exitCode !== 0 &&
+          child.exitCode === null &&
+          child.signalCode === null
+        )
+          killDirectChild(child);
+        finish();
+      });
     });
   };
   for (;;) {
     // On Windows an unelevated stop cannot signal an elevated supervisor or
     // its children, so poll the lease-keyed `.stop` file and end the child
-    // tree with our own token.
+    // tree with our own token. Keep polling until the child exits so a retry
+    // that rewrites `.stop` (or a lingering `.stop`) can re-invoke tree kill.
     let stopPoll;
+    let stopInFlight = false;
+    let lastStopAttemptAt = 0;
+    let stopFileAbsentSinceAttempt = false;
     if (process.platform === "win32") {
       stopPoll = setInterval(() => {
-        if (stopObserved || !stopRequested()) return;
+        if (!stopRequested()) {
+          if (lastStopAttemptAt > 0) stopFileAbsentSinceAttempt = true;
+          return;
+        }
         stopObserved = true;
-        clearInterval(stopPoll);
-        stopDone = stopChildOnWindows(run.child);
+        run.onStopRequested();
+        if (stopInFlight || run.hasExited()) return;
+        const now = Date.now();
+        if (
+          lastStopAttemptAt > 0 &&
+          !stopFileAbsentSinceAttempt &&
+          now - lastStopAttemptAt < WINDOWS_STOP_RETRY_MS
+        )
+          return;
+        stopInFlight = true;
+        stopFileAbsentSinceAttempt = false;
+        lastStopAttemptAt = now;
+        stopDone = stopChildOnWindows(run.child).finally(() => {
+          stopInFlight = false;
+        });
       }, 250);
       stopPoll.unref();
     }

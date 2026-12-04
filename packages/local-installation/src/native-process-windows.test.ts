@@ -534,4 +534,306 @@ describe("native-process-worker Windows stop_requested fast exit", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  async function spawnSimulatedWin32LiveWorker(options: {
+    name: string;
+    childScript: string;
+  }) {
+    const root = await mkdtemp(path.join(tmpdir(), "worker-win32-live-"));
+    const processesDir = path.join(root, "native", "processes");
+    const logsDir = path.join(root, "native", "logs");
+    await mkdir(processesDir, { recursive: true, mode: 0o700 });
+    await mkdir(logsDir, { recursive: true, mode: 0o700 });
+    const jobFile = path.join(processesDir, `${options.name}.${lease}.job`);
+    const stopFile = path.join(processesDir, `${options.name}.${lease}.stop`);
+    const logFile = path.join(logsDir, `${options.name}.log`);
+    await writeFile(
+      jobFile,
+      JSON.stringify({
+        name: options.name,
+        executable: process.execPath,
+        args: ["-e", options.childScript],
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          LINGER_NATIVE_PROCESS_LEASE: lease,
+        },
+        restart: {
+          delaysMs: [50],
+          windowMs: 10_000,
+          limit: 3,
+          armAfterMs: 0,
+        },
+        log: logFile,
+        redactions: [],
+      }),
+      { mode: 0o600 },
+    );
+    const workerUrl = new URL("./native-process-worker.mjs", import.meta.url)
+      .href;
+    const identityUrl = new URL("./native-process-identity.ts", import.meta.url)
+      .href;
+    const harness = `
+      import { registerHooks } from "node:module";
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      const identityUrl = ${JSON.stringify(identityUrl)};
+      registerHooks({
+        load(url, context, nextLoad) {
+          if (url === identityUrl) {
+            return {
+              format: "module",
+              shortCircuit: true,
+              source: \`
+                export async function nativeLeaseProcesses() { return []; }
+                export async function nativeProcessIdentity() { return undefined; }
+              \`,
+            };
+          }
+          return nextLoad(url, context);
+        },
+      });
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(workerUrl))}, ${JSON.stringify(jobFile)}];
+      await import(${JSON.stringify(workerUrl)});
+    `;
+    const worker = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", harness],
+      {
+        env: {
+          ...process.env,
+          LINGER_NATIVE_PROCESS_LEASE: lease,
+        },
+        stdio: ["ignore", "ignore", "pipe"],
+      },
+    );
+    let stderr = "";
+    worker.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    const waitForLog = async (
+      predicate: (text: string) => boolean,
+      label: string,
+    ) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const text = await readFile(logFile, "utf8").catch(() => "");
+        if (predicate(text)) return text;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`Timed out waiting for log condition: ${label}`);
+    };
+    const exited = new Promise<number | null>((resolve, reject) => {
+      worker.once("error", reject);
+      worker.once("close", resolve);
+    });
+    return {
+      root,
+      stopFile,
+      logFile,
+      worker,
+      exited,
+      getStderr: () => stderr,
+      waitForLog,
+    };
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "exits after bounded stdio drain when a grandchild keeps stdout/stderr open during stop_requested",
+    async () => {
+      const pidFile = path.join(
+        tmpdir(),
+        `worker-win32-grandchild-${Date.now()}-${Math.random().toString(16).slice(2)}.pid`,
+      );
+      const childScript = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        detached: true,
+        stdio: ["ignore", 1, 2],
+      });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid));
+      holder.unref();
+      console.log("grandchild-ready");
+      process.on("SIGTERM", () => process.exit(0));
+      setTimeout(() => process.exit(0), 15000);
+    `;
+      const ctx = await spawnSimulatedWin32LiveWorker({
+        name: "postgres",
+        childScript,
+      });
+      try {
+        await ctx.waitForLog(
+          (text) => text.includes("grandchild-ready"),
+          "grandchild-ready",
+        );
+        await writeFile(ctx.stopFile, "", { mode: 0o600 });
+        const code = await Promise.race([
+          ctx.exited,
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Supervisor hung on inherited pipe")),
+              4_500,
+            ),
+          ),
+        ]);
+        const log = await readFile(ctx.logFile, "utf8");
+        expect(code, ctx.getStderr()).toBe(0);
+        expect(log).toContain("stdio drain timeout after exit pid=");
+        expect(log).toContain("restart=no reason=stop_requested");
+      } finally {
+        const rawPid = await readFile(pidFile, "utf8").catch(() => "");
+        const holderPid = Number.parseInt(rawPid.trim(), 10);
+        if (Number.isSafeInteger(holderPid) && holderPid > 0) {
+          try {
+            process.kill(holderPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+        await rm(pidFile, { force: true });
+        try {
+          ctx.worker.kill("SIGKILL");
+        } catch {
+          // Already exited.
+        }
+        await rm(ctx.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "exits when .stop arrives after child already exited with a grandchild holding pipes",
+    async () => {
+      const pidFile = path.join(
+        tmpdir(),
+        `worker-win32-postexit-${Date.now()}-${Math.random().toString(16).slice(2)}.pid`,
+      );
+      const childScript = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        detached: true,
+        stdio: ["ignore", 1, 2],
+      });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid));
+      holder.unref();
+      console.log("exiting-now");
+      process.exit(1);
+    `;
+      const ctx = await spawnSimulatedWin32LiveWorker({
+        name: "postgres",
+        childScript,
+      });
+      try {
+        const initialLog = await ctx.waitForLog(
+          (text) =>
+            text.includes("exiting-now") && /started pid=\d+/.test(text),
+          "exiting-now",
+        );
+        const childPidMatch = /started pid=(\d+)/.exec(initialLog);
+        expect(childPidMatch).not.toBeNull();
+        const childPid = Number.parseInt(childPidMatch![1]!, 10);
+        const reapDeadline = Date.now() + 4_000;
+        while (Date.now() < reapDeadline) {
+          try {
+            process.kill(childPid, 0);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESRCH") break;
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(() => process.kill(childPid, 0)).toThrow();
+        await writeFile(ctx.stopFile, "", { mode: 0o600 });
+        const code = await Promise.race([
+          ctx.exited,
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Supervisor hung after post-exit .stop")),
+              4_500,
+            ),
+          ),
+        ]);
+        const log = await readFile(ctx.logFile, "utf8");
+        expect(code, ctx.getStderr()).toBe(0);
+        expect(log).toContain("stdio drain timeout after exit pid=");
+        expect(log).toContain("restart=no reason=stop_requested");
+        expect(log).not.toContain("stopping pid=");
+      } finally {
+        const rawPid = await readFile(pidFile, "utf8").catch(() => "");
+        const holderPid = Number.parseInt(rawPid.trim(), 10);
+        if (Number.isSafeInteger(holderPid) && holderPid > 0) {
+          try {
+            process.kill(holderPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+        await rm(pidFile, { force: true });
+        try {
+          ctx.worker.kill("SIGKILL");
+        } catch {
+          // Already exited.
+        }
+        await rm(ctx.root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retries stopping a live win32 child when .stop is removed and rewritten on retry",
+    async () => {
+      const childScript = `
+      let terms = 0;
+      process.on("SIGTERM", () => {
+        terms += 1;
+        console.log("sigterm-" + terms);
+        if (terms >= 2) process.exit(0);
+      });
+      console.log("child-ready");
+      setTimeout(() => process.exit(0), 15000);
+    `;
+      const ctx = await spawnSimulatedWin32LiveWorker({
+        name: "postgres",
+        childScript,
+      });
+      try {
+        await ctx.waitForLog(
+          (text) => text.includes("child-ready"),
+          "child-ready",
+        );
+        // First stop attempt: child ignores SIGTERM, then caller deletes `.stop` on timeout.
+        await writeFile(ctx.stopFile, "", { mode: 0o600 });
+        await ctx.waitForLog((text) => text.includes("sigterm-1"), "sigterm-1");
+        await rm(ctx.stopFile, { force: true });
+        // Wait at least one 250ms poll interval so the supervisor observes `.stop` absence.
+        await new Promise((resolve) => setTimeout(resolve, 350));
+
+        // Retry: caller writes `.stop` again; supervisor must re-attempt immediately.
+        await writeFile(ctx.stopFile, "", { mode: 0o600 });
+        const code = await Promise.race([
+          ctx.exited,
+          new Promise<never>((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Supervisor ignored retried .stop")),
+              4_500,
+            ),
+          ),
+        ]);
+        const log = await readFile(ctx.logFile, "utf8");
+        const stopAttempts = (log.match(/stopping pid=/g) ?? []).length;
+        expect(code, ctx.getStderr()).toBe(0);
+        expect(stopAttempts).toBeGreaterThanOrEqual(2);
+        expect(log).toContain("sigterm-2");
+        expect(log).toContain("restart=no reason=stop_requested");
+      } finally {
+        try {
+          ctx.worker.kill("SIGKILL");
+        } catch {
+          // Already exited.
+        }
+        await rm(ctx.root, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -939,7 +939,7 @@ function toError(error: unknown): Error {
     : new Error(String(error), { cause: error });
 }
 
-const WINDOWS_ELEVATED_STOP_WAIT_MS = 2_500;
+const WINDOWS_ELEVATED_STOP_WAIT_MS = 6_000;
 
 function unverifiedIdentityError(
   name: NativeService,

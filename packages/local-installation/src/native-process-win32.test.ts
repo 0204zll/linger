@@ -264,11 +264,64 @@ test("stop writes .stop for elevated supervisors with unreadable command lines c
   expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
 });
 
+test("stop waits past 2.5s up to the 6s budget for a slow elevated supervisor", async () => {
+  await record("postgres", 20);
+  host.processes.push(row(20, 1, 100), row(21, 20, 101, "postgres.exe"));
+  const baseNow = Date.now();
+  let clock = baseNow;
+  let stopWrittenAt: number | undefined;
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  fsHooks.onWriteFile = (target) => {
+    if (target.endsWith(".stop")) stopWrittenAt = clock;
+  };
+  vi.spyOn(process, "kill").mockImplementation(
+    (pid: number, signal?: string | number) => {
+      if (signal === 0) {
+        if (pid === 20 && stopWrittenAt !== undefined) {
+          clock += 500;
+          if (clock - stopWrittenAt >= 3_500) {
+            host.processes = host.processes.filter(
+              (entry) => entry.pid !== 20 && entry.pid !== 21,
+            );
+          }
+        }
+        if (host.processes.some((entry) => entry.pid === pid)) return true;
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      }
+      throw new Error(`unexpected signal ${String(signal)}`);
+    },
+  );
+
+  await stopNativeProcess(root, "postgres");
+  expect(stopWrittenAt).toBeDefined();
+  expect(clock - stopWrittenAt!).toBeGreaterThanOrEqual(3_500);
+  expect(clock - stopWrittenAt!).toBeLessThan(6_000);
+  expect(host.ended).toEqual([]);
+  expect(taskkill.calls).toEqual([]);
+  expect(await readdir(path.join(root, "native", "processes"))).toEqual([]);
+});
+
 test("stop cleans up .stop, retains record, and diagnoses elevated process when unreadable command line stays alive", async () => {
   await record("web", 10);
   host.processes.push(row(10, 1, 100), row(11, 10, 101, "web.exe"));
   const file = path.join(root, "native/processes/web.json");
   const original = await readFile(file, "utf8");
+  let clock = Date.now();
+  let stopWrittenAt: number | undefined;
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  fsHooks.onWriteFile = (target) => {
+    if (target.endsWith(".stop")) stopWrittenAt = clock;
+  };
+  vi.spyOn(process, "kill").mockImplementation(
+    (pid: number, signal?: string | number) => {
+      if (signal === 0) {
+        if (pid === 10 && stopWrittenAt !== undefined) clock += 600;
+        if (host.processes.some((entry) => entry.pid === pid)) return true;
+        throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+      }
+      throw new Error(`unexpected signal ${String(signal)}`);
+    },
+  );
 
   await expect(stopNativeProcess(root, "web")).rejects.toMatchObject({
     code: NATIVE_PROCESS_IDENTITY_UNVERIFIED,
@@ -276,6 +329,8 @@ test("stop cleans up .stop, retains record, and diagnoses elevated process when 
       /PID 10.*identity cannot be verified.*elevated privileges.*record retained/i,
     ),
   });
+  expect(stopWrittenAt).toBeDefined();
+  expect(clock - stopWrittenAt!).toBeGreaterThanOrEqual(6_000);
   expect(host.ended).toEqual([]);
   expect(taskkill.calls).toEqual([]);
   await expect(readFile(file, "utf8")).resolves.toBe(original);
