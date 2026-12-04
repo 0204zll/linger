@@ -35,7 +35,7 @@ const USAGE = `Usage:
 Options:
   --os <csv>                 macos,windows,linux (default: macos,windows,linux)
   --runtime <mode>           codex | small-model (default: codex)
-  --chain <mode>             component (default: component)
+  --chain <mode>             component | product (default: component)
   --split <mode>             all | dev | holdout (default: all)
   --rounds <k>               Rounds per scenario (default: 3)
   --model <id>               Model ID (default: ${DEFAULT_CODEX_MODEL} or ${DEFAULT_LOCAL_MODEL})
@@ -132,6 +132,9 @@ export function parse3OsArgs(argv) {
   if (!["codex", "small-model"].includes(cfg.runtime)) {
     throw new Error(`--runtime must be "codex" or "small-model"`);
   }
+  if (!["component", "product"].includes(cfg.chain)) {
+    throw new Error(`--chain must be "component" or "product"`);
+  }
   if (!cfg.model) {
     cfg.model =
       cfg.runtime === "codex" ? DEFAULT_CODEX_MODEL : DEFAULT_LOCAL_MODEL;
@@ -178,6 +181,7 @@ export async function main(argv = process.argv.slice(2)) {
   let llamaHandle = { llamaBase: cfg.llamaBase, async stop() {} };
   if (
     cfg.runtime === "small-model" &&
+    cfg.chain === "component" &&
     cfg.autoM5 &&
     !cfg.dryRun &&
     cfg.oses.includes(localOs) &&

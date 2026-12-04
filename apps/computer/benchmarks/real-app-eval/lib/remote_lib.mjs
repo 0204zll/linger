@@ -875,7 +875,14 @@ function summarizeToolResult(result) {
   return JSON.stringify(result).slice(0, 500);
 }
 
-async function writeCrossPlatformFakeTeamhub(binDir) {
+export function buildPiSkillCliArgs(skillsDir) {
+  return [
+    "--no-skills",
+    ...(skillsDir && fs.existsSync(skillsDir) ? ["--skill", skillsDir] : []),
+  ];
+}
+
+export async function writeCrossPlatformFakeTeamhub(binDir) {
   const implPath = path.join(binDir, "fake-teamhub.mjs");
   await writeFile(
     implPath,
@@ -884,7 +891,36 @@ async function writeCrossPlatformFakeTeamhub(binDir) {
       'import fs from "node:fs";',
       "const args = process.argv.slice(2);",
       "const logPath = process.env.LINGER_FAKE_TEAMHUB_LOG;",
+      "const msgPath = process.env.LINGER_FAKE_TEAMHUB_MESSAGES;",
       'if (logPath) fs.appendFileSync(logPath, args.join(" ") + "\\n", "utf8");',
+      'if (args[0] === "message" && (args[1] === "send" || args[1] === "reply")) {',
+      '  let text = "";',
+      '  let fileRef = "";',
+      '  const continuing = args.includes("--continuing");',
+      "  for (let i = 2; i < args.length; i++) {",
+      '    if ((args[i] === "--content" || args[i] === "-c") && args[i + 1] !== undefined) {',
+      "      text = args[++i];",
+      '    } else if (args[i].startsWith("--content=")) {',
+      '      text = args[i].slice("--content=".length);',
+      '    } else if ((args[i] === "--content-file" || args[i] === "--file") && args[i + 1] !== undefined) {',
+      "      fileRef = args[++i];",
+      '    } else if (args[i].startsWith("--file=")) {',
+      '      fileRef = args[i].slice("--file=".length);',
+      '    } else if (args[i].startsWith("--content-file=")) {',
+      '      fileRef = args[i].slice("--content-file=".length);',
+      "    }",
+      "  }",
+      '  if (fileRef === "-") {',
+      "    try { text = fs.readFileSync(0, 'utf8'); } catch { text = ''; }",
+      "  } else if (fileRef) {",
+      "    try { text = fs.readFileSync(fileRef, 'utf8'); } catch {}",
+      "  }",
+      "  if (msgPath && text) {",
+      '    fs.appendFileSync(msgPath, JSON.stringify({ ts: Date.now(), content: text, continuing }) + "\\n", "utf8");',
+      "  }",
+      '  process.stdout.write(\'{"ok":true,"id":"msg_fake_eval"}\\n\');',
+      "  process.exit(0);",
+      "}",
       'if (args[0] === "web" && args[1] === "search") {',
       '  process.stdout.write(\'{"results":[{"title":"Sample Result","url":"https://example.com/news/1","snippet":"Sample search snippet."}]}\\n\');',
       "  process.exit(0);",
@@ -974,6 +1010,7 @@ export async function runLocalPiAgainstMcp({
     await mkdir(binDir, { recursive: true });
 
     const teamhubLogPath = path.join(root, "teamhub-calls.log");
+    const teamhubMessagesPath = path.join(root, "teamhub-messages.jsonl");
     await writeCrossPlatformFakeTeamhub(binDir);
 
     spy = await startModelSpy(llamaBase);
@@ -1124,9 +1161,7 @@ export async function runLocalPiAgainstMcp({
       "rpc",
       "--no-session",
       "--no-extensions",
-      ...(skillsDir && fs.existsSync(skillsDir)
-        ? ["--skill", skillsDir]
-        : ["--no-skills"]),
+      ...buildPiSkillCliArgs(skillsDir),
       "--no-prompt-templates",
       "--no-context-files",
       "--system-prompt",
@@ -1152,6 +1187,7 @@ export async function runLocalPiAgainstMcp({
           ? { NODE_PATH: nodePathParts.join(path.delimiter) }
           : {}),
         LINGER_FAKE_TEAMHUB_LOG: teamhubLogPath,
+        LINGER_FAKE_TEAMHUB_MESSAGES: teamhubMessagesPath,
         PI_CODING_AGENT_DIR: agentDir,
         LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
       },
@@ -1328,6 +1364,35 @@ export async function runLocalPiAgainstMcp({
         currentRun.startedAt,
         currentRun.finishedAt,
       );
+      if (fs.existsSync(teamhubMessagesPath)) {
+        const msgLines = fs
+          .readFileSync(teamhubMessagesPath, "utf8")
+          .split(/\r?\n/)
+          .filter(Boolean);
+        const parsedMsgs = msgLines
+          .map((l) => {
+            try {
+              return JSON.parse(l);
+            } catch {
+              return null;
+            }
+          })
+          .filter(
+            (m) =>
+              m &&
+              m.ts >= currentRun.startedAt &&
+              typeof m.content === "string" &&
+              m.content.trim().length > 0,
+          );
+        const nonContinuing = parsedMsgs.filter((m) => !m.continuing);
+        const selectedMsgs =
+          nonContinuing.length > 0 ? nonContinuing : parsedMsgs;
+        if (selectedMsgs.length > 0) {
+          currentRun.reply = selectedMsgs
+            .map((m) => m.content.trim())
+            .join("\n");
+        }
+      }
       runResults.push(currentRun);
       if (sessionError) break;
     }
@@ -1813,6 +1878,30 @@ export async function runRemoteEvalLeg({
         2,
       ) + "\n",
     );
+    const productChainUrl = new URL("./product_chain.mjs", import.meta.url);
+    if (fs.existsSync(fileURLToPath(productChainUrl))) {
+      try {
+        const { loadRealPromptBundle } = await import(productChainUrl.href);
+        const pb = await loadRealPromptBundle({
+          platform: normalizedTargetOs,
+        });
+        const stagePromptDir = path.join(stageRoot, "staged-prompt-bundle");
+        await mkdir(stagePromptDir, { recursive: true });
+        await writeFile(
+          path.join(stagePromptDir, "system-prompt.md"),
+          pb.systemPromptText,
+          "utf8",
+        );
+        fs.cpSync(pb.skillsDir, path.join(stagePromptDir, "skills"), {
+          recursive: true,
+        });
+        await pb.dispose?.();
+      } catch (stageErr) {
+        process.stderr.write(
+          `remote_lib warning: failed to pre-stage real prompt bundle for ${normalizedTargetOs}: ${stageErr instanceof Error ? stageErr.message : String(stageErr)}\n`,
+        );
+      }
+    }
     if (!isWin) await chmod(stagedBench, 0o755);
 
     if (isWin) {
@@ -1845,6 +1934,7 @@ export async function runRemoteEvalLeg({
         `$dir = '${remoteDir.replace(/'/g, "''")}'`,
         "$env:LINGER_BENCH_BIN = Join-Path $dir 'bin\\localtools-bench.exe'",
         "$env:LINGER_STAGED_GUIDES_JSON = Join-Path $dir 'staged-guides.json'",
+        "$env:LINGER_STAGED_PROMPT_BUNDLE_DIR = Join-Path $dir 'staged-prompt-bundle'",
         ...psEnvLines,
         `$script = Join-Path $dir '${runnerRelPath.replace(/\//g, "\\\\")}'`,
         `& node $script @(${psArgs})`,
@@ -1885,6 +1975,7 @@ export async function runRemoteEvalLeg({
     const envExports = [
       `export LINGER_BENCH_BIN=${shQuote(`${remoteDir}/bin/${benchBinName}`)}`,
       `export LINGER_STAGED_GUIDES_JSON=${shQuote(`${remoteDir}/staged-guides.json`)}`,
+      `export LINGER_STAGED_PROMPT_BUNDLE_DIR=${shQuote(`${remoteDir}/staged-prompt-bundle`)}`,
       ...Object.entries(envOverrides)
         .filter(([, v]) => v !== undefined && v !== null && String(v) !== "")
         .map(([k, v]) => `export ${k}=${shQuote(String(v))}`),

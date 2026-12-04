@@ -397,6 +397,24 @@ export function resolveRemoteHosts(env = process.env) {
   };
 }
 
+export function resolveTeamHubConfig(env = process.env) {
+  const explicitBaseUrl = (env.LINGER_EVAL_TEAMHUB_URL || "").trim();
+  const ambientBaseUrl = (env.TEAMHUB_BASE_URL || "").trim();
+  return {
+    explicitBaseUrl,
+    ambientBaseUrl,
+    baseUrl: explicitBaseUrl || ambientBaseUrl,
+    sshHost: (env.LINGER_EVAL_TEAMHUB_SSH_HOST || "").trim(),
+    m5FallbackHost: (env.LINGER_M5_HOST || "").trim(),
+    email: (env.LINGER_EVAL_TEAMHUB_EMAIL || "").trim(),
+    password: (env.LINGER_EVAL_TEAMHUB_PASSWORD || "").trim(),
+    ownerFile: (env.LINGER_EVAL_OWNER_FILE || "").trim(),
+    computerId: (env.LINGER_EVAL_COMPUTER_ID || "").trim(),
+    lingerHome:
+      (env.LINGER_HOME || "").trim() || path.join(os.homedir(), ".simplexai"),
+  };
+}
+
 export function inferQuantizationFromModelId(modelId, fallback = "UD-Q4_K_M") {
   const m = /(UD-Q[0-9A-Z_]+|Q[0-9]_[A-Z0-9_]+|BF16|FP16|F16|INT8|INT4)/i.exec(
     String(modelId || ""),

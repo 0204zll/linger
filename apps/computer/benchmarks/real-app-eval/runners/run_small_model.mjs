@@ -37,6 +37,10 @@ import {
   runLocalPiAgainstMcp,
   startLocalBenchHost,
 } from "../lib/remote_lib.mjs";
+import {
+  loadRealPromptBundle,
+  runScenario as runProductChainScenario,
+} from "../lib/product_chain.mjs";
 import { loadSuiteCatalog, selectScenarios } from "../suites/index.mjs";
 
 const USAGE = `Usage:
@@ -46,7 +50,7 @@ Options:
   --suites <csv|ALIAS>     Scenario IDs or alias (default: ALL)
   --split <mode>           all | dev | holdout (default: all)
   --rounds <k>             Rounds per scenario (default: 3)
-  --chain <mode>           component (default: component)
+  --chain <mode>           component | product (default: component)
   --model <id>             Local model ID (default: ${DEFAULT_LOCAL_MODEL})
   --llama-base <url>       Local llama-server / PolyStrata URL (default: ${DEFAULT_LLAMA_BASE})
   --ctx-size <tokens>      Context window size (default: ${DEFAULT_LLAMA_CTX})
@@ -145,8 +149,8 @@ export function parseSmallModelArgs(argv) {
     else throw new Error(`Unknown flag: ${a}. Use --help.`);
   }
 
-  if (cfg.chain !== "component") {
-    throw new Error(`--chain must be "component"`);
+  if (!["component", "product"].includes(cfg.chain)) {
+    throw new Error(`--chain must be "component" or "product"`);
   }
   return cfg;
 }
@@ -243,14 +247,28 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
-  const llamaHandle = await ensureLlamaServer({
-    modelId: cfg.model,
-    llamaBase: cfg.llamaBase,
-    autoRemote: cfg.autoM5,
-    ctxSize: cfg.ctxSize,
-    parallelSlots: cfg.parallelSlots,
-    enableVision: cfg.vision,
-  });
+  let llamaHandle = { llamaBase: cfg.llamaBase, async stop() {} };
+  let exportedPromptBundle = null;
+  if (cfg.chain === "component") {
+    llamaHandle = await ensureLlamaServer({
+      modelId: cfg.model,
+      llamaBase: cfg.llamaBase,
+      autoRemote: cfg.autoM5,
+      ctxSize: cfg.ctxSize,
+      parallelSlots: cfg.parallelSlots,
+      enableVision: cfg.vision,
+    });
+    try {
+      exportedPromptBundle = await loadRealPromptBundle({
+        platform: cfg.platform,
+      });
+    } catch (promptErr) {
+      process.stderr.write(
+        `run_small_model warning: falling back to synthetic prompt (${promptErr instanceof Error ? promptErr.message : String(promptErr)})\n`,
+      );
+      exportedPromptBundle = null;
+    }
+  }
 
   const { guide: toolGuide } = await loadRepoToolGuides(cfg.platform);
   const startedAt = new Date().toISOString();
@@ -301,36 +319,51 @@ export async function main(argv = process.argv.slice(2)) {
           (cfg.liveCua || Boolean(cfg.mcpUrl));
 
         try {
-          let effectiveMcpUrl = needsLiveHost ? cfg.mcpUrl : "";
-          let effectiveGuide = toolGuide;
-          if (needsLiveHost && !effectiveMcpUrl) {
-            benchHost = await startLocalBenchHost({
-              name: `${scenario.id}-sm-r${r}`,
+          if (cfg.chain === "product") {
+            execRes = await runProductChainScenario({
+              scenario,
+              prompt: prompts[0],
+              prompts,
+              roundIndex: r,
+              runtime: "small-model",
+              model: cfg.model,
+              timeoutSec,
               traceDir: cfg.traceDir,
             });
-            effectiveMcpUrl = benchHost.url;
-            if (benchHost.info?.tool_guide) {
-              effectiveGuide = benchHost.info.tool_guide;
+          } else {
+            let effectiveMcpUrl = needsLiveHost ? cfg.mcpUrl : "";
+            let effectiveGuide = toolGuide;
+            if (needsLiveHost && !effectiveMcpUrl) {
+              benchHost = await startLocalBenchHost({
+                name: `${scenario.id}-sm-r${r}`,
+                traceDir: cfg.traceDir,
+              });
+              effectiveMcpUrl = benchHost.url;
+              if (benchHost.info?.tool_guide) {
+                effectiveGuide = benchHost.info.tool_guide;
+              }
             }
-          }
 
-          execRes = await runLocalPiAgainstMcp({
-            name: `${scenario.id}-r${r}`,
-            platform: cfg.platform,
-            prompts,
-            mcpUrl: effectiveMcpUrl,
-            toolGuide: effectiveGuide,
-            modelId: cfg.model,
-            llamaBase: llamaHandle.llamaBase,
-            ctxSize: cfg.ctxSize,
-            enableVision: cfg.vision,
-            includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
-            timeoutSec,
-            traceDir: cfg.traceDir,
-            mockUiExecHandler: scenario.mockUiExecHandler || null,
-          });
-          if (benchHost?.daemonLogPath) {
-            execRes.daemonLogPath = benchHost.daemonLogPath;
+            execRes = await runLocalPiAgainstMcp({
+              name: `${scenario.id}-r${r}`,
+              platform: cfg.platform,
+              prompts,
+              mcpUrl: effectiveMcpUrl,
+              toolGuide: effectiveGuide,
+              systemPromptText: exportedPromptBundle?.systemPromptText || "",
+              skillsDir: exportedPromptBundle?.skillsDir || "",
+              modelId: cfg.model,
+              llamaBase: llamaHandle.llamaBase,
+              ctxSize: cfg.ctxSize,
+              enableVision: cfg.vision,
+              includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
+              timeoutSec,
+              traceDir: cfg.traceDir,
+              mockUiExecHandler: scenario.mockUiExecHandler || null,
+            });
+            if (benchHost?.daemonLogPath) {
+              execRes.daemonLogPath = benchHost.daemonLogPath;
+            }
           }
         } finally {
           if (benchHost) await benchHost.stop();
@@ -383,9 +416,14 @@ export async function main(argv = process.argv.slice(2)) {
       );
     }
   } finally {
+    await exportedPromptBundle?.dispose?.();
     await llamaHandle.stop();
   }
 
+  const promptSource =
+    cfg.chain === "product"
+      ? "product-chain"
+      : exportedPromptBundle?.source || "synthetic-fallback";
   const failureSummary = summarizeTopFailures(allTrialRecords);
   const gate = evaluateV5Gates(caseStats, { mode: "small" });
   const report = {
@@ -395,6 +433,7 @@ export async function main(argv = process.argv.slice(2)) {
       finishedAt: new Date().toISOString(),
       platform: cfg.platform,
       chain: cfg.chain,
+      promptSource,
       runtime: "small-model",
       model: cfg.model,
       engine: cfg.engine,

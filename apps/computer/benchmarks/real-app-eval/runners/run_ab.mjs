@@ -34,6 +34,7 @@ import {
   runLocalCodexAgainstMcp,
   startLocalBenchHost,
 } from "../lib/remote_lib.mjs";
+import { runScenario as runProductChainScenario } from "../lib/product_chain.mjs";
 import { loadSuiteCatalog, selectScenarios } from "../suites/index.mjs";
 
 const USAGE = `Usage:
@@ -43,7 +44,7 @@ Options:
   --suites <csv|ALIAS>     Scenario IDs or alias (default: ALL)
   --split <mode>           all | dev | holdout (default: all)
   --rounds <k>             Rounds per scenario (default: 3)
-  --chain <mode>           component (default: component)
+  --chain <mode>           component | product (default: component)
   --model <slug>           Model for both arms (default: ${DEFAULT_CODEX_MODEL})
   --effort <level>         Reasoning effort (default: ${DEFAULT_CODEX_EFFORT}; alias light->low)
   --timeout <sec>          Per-trial timeout in seconds (default: 240)
@@ -122,8 +123,8 @@ export function parseAbArgs(argv) {
   cfg.effort = eff.effort;
   cfg.mappedFromAlias = eff.mappedFromAlias;
   cfg.requestedEffort = eff.requestedEffort;
-  if (cfg.chain !== "component") {
-    throw new Error(`--chain must be "component"`);
+  if (!["component", "product"].includes(cfg.chain)) {
+    throw new Error(`--chain must be "component" or "product"`);
   }
   return cfg;
 }
@@ -139,17 +140,36 @@ async function runSingleArmRound({
   if (typeof scenario.prepare === "function") {
     await scenario.prepare(sideTag);
   }
-  const prompt =
-    typeof scenario.promptFor === "function"
-      ? scenario.promptFor(sideTag)
-      : scenario.prompt;
+  const prompts =
+    typeof scenario.promptsFor === "function"
+      ? scenario.promptsFor(sideTag)
+      : Array.isArray(scenario.prompts)
+        ? scenario.prompts
+        : [
+            typeof scenario.promptFor === "function"
+              ? scenario.promptFor(sideTag)
+              : scenario.prompt,
+          ];
+  const prompt = prompts.join("\n\n");
 
   const focusMon = startFocusMonitor(scenario.focusKeywords || []);
   let focusStats;
   let benchHost = null;
   let execRes;
   try {
-    if (arm === "linger") {
+    if (arm === "linger" && cfg.chain === "product") {
+      execRes = await runProductChainScenario({
+        scenario,
+        prompt: prompts[0],
+        prompts,
+        roundIndex,
+        runtime: "codex",
+        model: cfg.model,
+        effort: cfg.effort,
+        timeoutSec: cfg.timeoutSec,
+        traceDir: cfg.traceDir,
+      });
+    } else if (arm === "linger") {
       let effectiveMcpUrl = cfg.mcpUrl;
       let effectiveGuide = toolGuide;
       if (!effectiveMcpUrl) {

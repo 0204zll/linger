@@ -144,6 +144,7 @@ export function classifyTrialFailure(trial) {
     trial.error || "",
     trial.strictDetail || "",
     trial.detail || "",
+    ...(Array.isArray(trial.daemonSignals) ? trial.daemonSignals : []),
     ...toolPreviews,
   ].join("\n");
 

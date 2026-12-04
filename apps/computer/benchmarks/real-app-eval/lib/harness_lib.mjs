@@ -289,7 +289,87 @@ export function isReadOnlyShellCommand(rawCmd) {
 }
 
 const ROOM_PROTOCOL_TEAMHUB_RE =
-  /^\s*(?:["']?[^\s"']*\/)?teamhub(?:\.exe|\.cmd)?["']?\s+(?:message\s+(?:send|reply|edit|react)|computer\s+permissions|browser\s+connect|room\s+read)\b/i;
+  /^\s*(?:["']?[^\s"']*\/)?teamhub(?:\.exe|\.cmd)?["']?\s+(?:message\s+(?:send|reply|edit|react|ask-user|card|sequence)|computer\s+permissions|browser\s+connect|room\s+read)\b/i;
+
+export function isRoomProtocolTeamhubCommand(rawCmd) {
+  const cmd = String(rawCmd || "");
+  if (!ROOM_PROTOCOL_TEAMHUB_RE.test(cmd)) return false;
+
+  let head = cmd;
+  const usesStdinFile = /(?:^|\s)--(?:content-)?file(?:=|\s+)-(?=\s|$)/.test(
+    cmd,
+  );
+  if (usesStdinFile) {
+    const heredocMatch =
+      /<<-?\s*(?:'([A-Za-z0-9_]+)'|\\([A-Za-z0-9_]+)|"([A-Za-z0-9_]+)")[ \t]*\r?\n([\s\S]*?)\r?\n([A-Za-z0-9_]+)[ \t]*$/.exec(
+        cmd,
+      );
+    if (heredocMatch) {
+      const literalDelim = heredocMatch[1] || heredocMatch[2] || "";
+      const doubleDelim = heredocMatch[3] || "";
+      const body = heredocMatch[4] || "";
+      const endDelim = heredocMatch[5] || "";
+      const delim = literalDelim || doubleDelim;
+      if (!delim || delim !== endDelim) return false;
+      const isDash = cmd.slice(heredocMatch.index).startsWith("<<-");
+      for (const line of body.split(/\r?\n/)) {
+        const candidate = isDash ? line.replace(/^\t+/, "") : line;
+        if (candidate === delim) {
+          return false;
+        }
+      }
+      if (doubleDelim && (body.includes("`") || body.includes("$("))) {
+        return false;
+      }
+      head = cmd.slice(0, heredocMatch.index);
+    }
+  }
+
+  let quote = null;
+  for (let i = 0; i < head.length; i++) {
+    const ch = head[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      if (ch === "`" || (ch === "$" && head[i + 1] === "(")) {
+        return false;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (
+      ch === ";" ||
+      ch === "|" ||
+      ch === "&" ||
+      ch === "\n" ||
+      ch === "\r" ||
+      ch === "`" ||
+      ch === ">" ||
+      ch === "<" ||
+      (ch === "$" && head[i + 1] === "(")
+    ) {
+      return false;
+    }
+  }
+  return quote === null;
+}
 
 export function classifyShellTools(toolCalls) {
   const readOnlyTools = [];
@@ -326,10 +406,7 @@ export function classifyShellTools(toolCalls) {
         typeof objArgs === "string"
           ? objArgs
           : String(objArgs.command || objArgs.cmd || objArgs.script || "");
-      if (
-        ROOM_PROTOCOL_TEAMHUB_RE.test(cmd) &&
-        !/[;|&\n\r`]|(?<!-)>/.test(cmd)
-      ) {
+      if (isRoomProtocolTeamhubCommand(cmd)) {
         continue;
       }
       const isPowerShellOrCmd =

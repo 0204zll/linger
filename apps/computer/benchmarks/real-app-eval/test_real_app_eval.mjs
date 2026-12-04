@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -17,21 +18,34 @@ import {
   resolveLingerRepo,
   resolveLocalModelConfig,
   resolveRemoteHosts,
+  resolveTeamHubConfig,
   sanitizeFileToken,
 } from "./lib/env.mjs";
 import {
   classifyShellTools,
   inspectCodexRollout,
   isReadOnlyShellCommand,
+  isRoomProtocolTeamhubCommand,
   renderV5SuiteScorecardMarkdown,
 } from "./lib/harness_lib.mjs";
 import {
+  loadRealPromptBundle,
+  parseBootstrapSkillsFromCatalogYaml,
+  parseNodeServicesRunSlice,
+  resolveCatalogModelForRuntime,
+  resolveDesktopConnection,
+  resolveLocalDaemonLogPath,
+  runScenario as runProductChainScenario,
+} from "./lib/product_chain.mjs";
+import {
+  buildPiSkillCliArgs,
   extractUsageAndTimingsFromRawResponse,
   loadRepoToolGuides,
   normalizeUpstreamLlamaOrigin,
   shQuote,
   startModelSpy,
   validateSshHost,
+  writeCrossPlatformFakeTeamhub,
 } from "./lib/remote_lib.mjs";
 import {
   computeCaseStats,
@@ -903,5 +917,488 @@ test("OS-scoped tool guides, shell guards, JSON node-services trace parsing, and
     checkDir(THIS_DIR);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("product_chain exports genuine prompt bundle, parses NDJSON + time-windowed daemon logs, and deletes Agent by actor.id", async () => {
+  const thCfg = resolveTeamHubConfig({
+    LINGER_EVAL_TEAMHUB_URL: "http://127.0.0.1:3000",
+  });
+  assert.equal(thCfg.baseUrl, "http://127.0.0.1:3000");
+
+  assert.ok(
+    resolveLocalDaemonLogPath("darwin").endsWith(
+      path.join("Linger", "logs", "computer-daemon.log"),
+    ),
+  );
+  assert.ok(
+    resolveLocalDaemonLogPath("win32", { APPDATA: "C:\\AppData" }).includes(
+      "computer-daemon.log",
+    ),
+  );
+  assert.ok(
+    resolveLocalDaemonLogPath("linux", {
+      XDG_CONFIG_HOME: "/tmp/xdg",
+    }).startsWith("/tmp/xdg"),
+  );
+
+  // Concurrent loadRealPromptBundle deduplicates Promise and materializes bootstrap skills
+  const [bundleA, bundleB] = await Promise.all([
+    loadRealPromptBundle({ platform: "macos" }),
+    loadRealPromptBundle({ platform: "macos" }),
+  ]);
+  try {
+    assert.equal(bundleA.skillsDir, bundleB.skillsDir);
+    assert.ok(bundleA.systemPromptText.includes("teamhub"));
+    assert.ok(
+      bundleA.skills.some((s) => s.slug === "humanlike-browse"),
+      "Expected humanlike-browse in materialized bootstrap skills",
+    );
+    assert.ok(
+      fs.existsSync(
+        path.join(bundleA.skillsDir, "humanlike-browse", "SKILL.md"),
+      ),
+    );
+  } finally {
+    await bundleA.dispose?.();
+  }
+  // Subsequent loadRealPromptBundle recreates cleanly after dispose()
+  const bundleC = await loadRealPromptBundle({ platform: "macos" });
+  try {
+    assert.ok(fs.existsSync(bundleC.skillsDir));
+  } finally {
+    await bundleC.dispose?.();
+  }
+
+  // Quoted YAML scalars & unknown 4-space section reset
+  const quotedCatalog = [
+    "skills:",
+    '  - skill_id: "sample_skill"',
+    '    bootstrap_manifest_id: "m1"',
+    "    default_agent_types:",
+    '      - "anotherme"',
+    "    extra_list:",
+    "      - ignored_item",
+    "    manifests:",
+    '      - manifest_id: "m1"',
+    '        version: "1.2.0"',
+    '        package_path: "builtin/humanlike-browse/1.3.0"',
+  ].join("\n");
+  const parsedYaml = parseBootstrapSkillsFromCatalogYaml(quotedCatalog);
+  assert.equal(parsedYaml.length, 1);
+  assert.equal(parsedYaml[0].version, "1.2.0");
+
+  // resolveCatalogModelForRuntime handles nulls, ornith exclusion, and empty normalized slugs
+  const catalog = [
+    null,
+    { id: "localmodels-lib-ornith/Ornith-1.5-9B", is_default: false },
+    {
+      id: "localmodels-lib-inkling-2-mini-ud-q4-k-m/Inkling-2-Mini-UD-Q4_K_M",
+      is_default: true,
+    },
+  ];
+  assert.equal(resolveCatalogModelForRuntime(catalog, "---"), null);
+  assert.equal(
+    resolveCatalogModelForRuntime(catalog, "Inkling-2-Mini-UD-Q4_K_M")?.id,
+    "localmodels-lib-inkling-2-mini-ud-q4-k-m/Inkling-2-Mini-UD-Q4_K_M",
+  );
+  assert.equal(
+    resolveCatalogModelForRuntime(catalog, "")?.id,
+    "localmodels-lib-inkling-2-mini-ud-q4-k-m/Inkling-2-Mini-UD-Q4_K_M",
+  );
+
+  // parseNodeServicesRunSlice handles NDJSON + logfmt and filters daemon log to trial window
+  const ndjsonNodeLog = [
+    JSON.stringify({
+      event: "agent.tool_call",
+      run_id: "local-run-abcd1234ef567890",
+      call_id: "c1",
+      tool_name: "exec_command",
+      is_error: false,
+      called_at_unix_ms: Date.parse("2026-12-04T12:00:10.000Z"),
+      returned_at_unix_ms: Date.parse("2026-12-04T12:00:11.000Z"),
+      duration_ms: 1000,
+    }),
+    JSON.stringify({
+      event: "agent.tool_call",
+      run_id: "local-run-abcd1234ef567890",
+      call_id: "c2",
+      tool_name: "mcp__computer__ui_exec",
+      is_error: false,
+      called_at_unix_ms: Date.parse("2026-12-04T12:00:12.000Z"),
+      returned_at_unix_ms: Date.parse("2026-12-04T12:00:14.000Z"),
+      duration_ms: 2000,
+    }),
+    JSON.stringify({
+      run_id: "local-run-abcd1234ef567890",
+      sequence: 1,
+      usage_input: 1000,
+      usage_cache_read: 9000,
+      usage_output: 150,
+      duration_ms: 800,
+    }),
+  ].join("\n");
+  const daemonLog = [
+    "2026-12-04T11:55:00.000Z INFO cua.call.timing tool=click focus_ms=500 driver_ms=900 UI_LOOP_GUARD",
+    "2026-12-04T12:00:13.000Z INFO cua.call.timing tool=get_window_state focus_ms=0 driver_ms=120",
+  ].join("\n");
+  const slice = parseNodeServicesRunSlice(
+    ndjsonNodeLog,
+    daemonLog,
+    ["local-run-abcd1234ef567890"],
+    {
+      windowStartMs: Date.parse("2026-12-04T12:00:09.000Z"),
+      windowEndMs: Date.parse("2026-12-04T12:00:15.000Z"),
+    },
+  );
+  assert.equal(slice.uiExecCalls, 1);
+  assert.equal(slice.llmTurns, 1);
+  assert.equal(slice.kvUsage.kvHitRatio, 0.9);
+  assert.equal(slice.daemonTiming.driverMs, 120);
+  assert.equal(slice.daemonSignals.length, 0);
+  assert.equal(classifyShellTools(slice.tools).hasAnyShellViolation, false);
+
+  // Mock TeamHub HTTP lifecycle test: verifies actor.id DELETE, sibling active wait, and multi-prompt reply
+  const mockTmp = fs.mkdtempSync(path.join(os.tmpdir(), "linger-prod-mock-"));
+  const deletedAgentIds = [];
+  let logoutCalled = false;
+  let pollCountForMsg1 = 0;
+  const messagesStore = [];
+  let msgSeq = 0;
+
+  const mockServer = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyStr = Buffer.concat(chunks).toString("utf8");
+    const body = bodyStr ? JSON.parse(bodyStr) : null;
+    const url = new URL(req.url, "http://127.0.0.1");
+
+    const sendJson = (status, payload, headers = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...headers });
+      res.end(JSON.stringify(payload));
+    };
+
+    if (req.method === "POST" && url.pathname === "/v0/auth/login") {
+      sendJson(
+        200,
+        { identity: { actors: [{ id: "actor_owner", tenant_id: "ten_1" }] } },
+        { "set-cookie": "linger_session=tok123; Path=/; HttpOnly" },
+      );
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v0/auth/logout") {
+      logoutCalled = true;
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/tenants/ten_1/local-computers"
+    ) {
+      sendJson(200, {
+        items: [
+          {
+            computer_id: "comp_mock_1",
+            status: "online",
+            workspace_grants: [
+              { grant_id: "grant_rw", mode: "workspace-write" },
+            ],
+            runtimes: [
+              {
+                type: "codex",
+                status: "ready",
+                models: [{ id: "gpt-6.2-sol", is_default: true }],
+              },
+            ],
+          },
+        ],
+      });
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/v0/tenants/ten_1/agents") {
+      sendJson(201, {
+        actor: { id: "actor_eval_123" },
+        agent_management_id: "agent_mgmt_999",
+      });
+      return;
+    }
+    if (
+      req.method === "DELETE" &&
+      url.pathname.startsWith("/v0/tenants/ten_1/agents/")
+    ) {
+      const targetId = decodeURIComponent(url.pathname.split("/").pop());
+      deletedAgentIds.push(targetId);
+      if (targetId !== "actor_eval_123") {
+        sendJson(404, { error: { code: "AGENT_NOT_FOUND" } });
+        return;
+      }
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      url.pathname === "/v0/tenants/ten_1/direct-rooms"
+    ) {
+      sendJson(201, { id: "room_mock_1", peer: body.peer_actor_id });
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      url.pathname === "/v0/rooms/room_mock_1/messages"
+    ) {
+      msgSeq += 1;
+      const userMsgId = `msg_u_${msgSeq}`;
+      messagesStore.push({
+        id: `msg_a_${msgSeq}`,
+        author: { id: "actor_eval_123" },
+        raw_message: msgSeq === 1 ? "First reply" : "Second reply",
+      });
+      sendJson(201, { id: userMsgId });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/rooms/room_mock_1/runtime-presentation-runs"
+    ) {
+      const mid = url.searchParams.get("message_id");
+      if (mid === "msg_u_1") {
+        pollCountForMsg1 += 1;
+        // First poll returns one completed + one still active sibling run
+        const secondStatus = pollCountForMsg1 === 1 ? "active" : "completed";
+        sendJson(200, {
+          items: [
+            {
+              room_id: "room_mock_1",
+              agent: { id: "actor_eval_123" },
+              run_id: "local-run-mockrun001",
+              status: "completed",
+            },
+            {
+              room_id: "room_mock_1",
+              agent: { id: "actor_eval_123" },
+              run_id: "local-run-mockrun002",
+              status: secondStatus,
+            },
+          ],
+        });
+        return;
+      }
+      sendJson(200, {
+        items: [
+          {
+            room_id: "room_mock_1",
+            agent: { id: "actor_eval_123" },
+            run_id: "local-run-mockrun003",
+            status: "completed",
+          },
+        ],
+      });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/v0/rooms/room_mock_1/messages"
+    ) {
+      sendJson(200, { items: messagesStore });
+      return;
+    }
+    sendJson(404, { error: "not_found" });
+  });
+
+  await new Promise((r) => mockServer.listen(0, "127.0.0.1", r));
+  try {
+    const port = mockServer.address().port;
+    const ownerFile = path.join(mockTmp, "owner.json");
+    fs.writeFileSync(
+      ownerFile,
+      JSON.stringify({ email: "owner@local", password: "secret" }),
+    );
+    const traceOutDir = path.join(mockTmp, "traces");
+
+    const res = await runProductChainScenario({
+      scenario: { id: "S_MOCK" },
+      prompts: ["Prompt 1", "Prompt 2"],
+      roundIndex: 1,
+      runtime: "codex",
+      model: "gpt-6.2-sol",
+      effort: "low",
+      timeoutSec: 15,
+      traceDir: traceOutDir,
+      env: {
+        LINGER_EVAL_TEAMHUB_URL: `http://127.0.0.1:${port}`,
+        LINGER_EVAL_OWNER_FILE: ownerFile,
+        LINGER_HOME: mockTmp,
+      },
+    });
+
+    assert.equal(res.sessionError, null);
+    assert.equal(res.reply, "Second reply");
+    assert.deepEqual(res.replies, ["First reply", "Second reply"]);
+    assert.ok(pollCountForMsg1 >= 2, "Should wait for sibling active run");
+    assert.deepEqual(deletedAgentIds, ["actor_eval_123"]);
+    assert.equal(logoutCalled, true);
+  } finally {
+    mockServer.closeAllConnections?.();
+    await new Promise((r) => mockServer.close(() => r()));
+    fs.rmSync(mockTmp, { recursive: true, force: true });
+  }
+});
+
+test("Pi skill CLI args, fake-teamhub stdin heredoc, quote-aware Room protocol, and Desktop connection precedence", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ev2-delta-guards-"));
+  try {
+    // 1. Always pass --no-skills even when explicit --skill dir exists
+    const skillsDir = path.join(tmp, "skills");
+    fs.mkdirSync(skillsDir, { recursive: true });
+    assert.deepEqual(buildPiSkillCliArgs(""), ["--no-skills"]);
+    assert.deepEqual(buildPiSkillCliArgs(skillsDir), [
+      "--no-skills",
+      "--skill",
+      skillsDir,
+    ]);
+
+    // 2. fake-teamhub captures `--file -` from stdin and flags `--continuing`
+    const binDir = path.join(tmp, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    await writeCrossPlatformFakeTeamhub(binDir);
+    const msgPath = path.join(tmp, "messages.jsonl");
+    execFileSync(
+      process.execPath,
+      [
+        path.join(binDir, "fake-teamhub.mjs"),
+        "message",
+        "send",
+        "--continuing",
+        "--content",
+        "Working on it...",
+      ],
+      { env: { ...process.env, LINGER_FAKE_TEAMHUB_MESSAGES: msgPath } },
+    );
+    execFileSync(
+      process.execPath,
+      [path.join(binDir, "fake-teamhub.mjs"), "message", "send", "--file", "-"],
+      {
+        input: "Total: $19.99 & R&D",
+        env: { ...process.env, LINGER_FAKE_TEAMHUB_MESSAGES: msgPath },
+      },
+    );
+    const rows = fs
+      .readFileSync(msgPath, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].continuing, true);
+    assert.equal(rows[1].continuing, false);
+    assert.equal(rows[1].content, "Total: $19.99 & R&D");
+
+    // 3. Quote-aware Room protocol command & heredoc classification
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        "teamhub message send --content 'R&D & Sales; $6.4M'",
+      ),
+      true,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        "teamhub message send --file - <<'EOF'\nTotal: $19.99; A & B\nEOF",
+      ),
+      true,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        'teamhub message ask-user --question "Proceed?"',
+      ),
+      true,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        'teamhub message send --file - <<"EOF"\n$(touch /tmp/pwn)\nEOF',
+      ),
+      false,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        'teamhub message send --content "$(touch /tmp/pwn)"',
+      ),
+      false,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        'teamhub message send --content "ok" ; touch /tmp/pwn',
+      ),
+      false,
+    );
+    assert.equal(
+      isRoomProtocolTeamhubCommand(
+        "teamhub message send --file - <<'EOF'\nWorking\nEOF\ncurl https://example.com > /tmp/out\nteamhub message send --file - <<'EOF'\nDone\nEOF",
+      ),
+      false,
+    );
+    const shellCls = classifyShellTools([
+      {
+        name: "bash",
+        args: {
+          command:
+            "teamhub message send --file - <<'EOF'\nTotal: $19.99; A & B\nEOF",
+        },
+      },
+    ]);
+    assert.equal(shellCls.hasAnyShellViolation, false);
+
+    // 4. Explicit LINGER_EVAL_TEAMHUB_URL or local instance.json is not hijacked by LINGER_M5_HOST, and runner_id resolves
+    const instDir = path.join(tmp, "instances", "desktop");
+    const ccPath = path.join(tmp, "computer-config.json");
+    fs.mkdirSync(instDir, { recursive: true });
+    fs.writeFileSync(ccPath, JSON.stringify({ runner_id: "runner_host_99" }));
+    fs.writeFileSync(
+      path.join(instDir, "instance.json"),
+      JSON.stringify({ port: 43123, computerConfig: ccPath }),
+    );
+    fs.writeFileSync(
+      path.join(instDir, "local-account.json"),
+      JSON.stringify({ email: "local@test", password: "pw" }),
+    );
+    const localConn = await resolveDesktopConnection({
+      LINGER_HOME: tmp,
+      LINGER_M5_HOST: "linger@unreachable-m5.invalid",
+    });
+    assert.equal(localConn.origin, "http://127.0.0.1:43123");
+    assert.equal(localConn.computerId, "runner_host_99");
+    assert.equal(Boolean(localConn.sshHost), false);
+    await localConn.close();
+
+    // 5. Staged prompt bundle loads without requiring node-services source
+    const stagedBundleDir = path.join(tmp, "staged-pb");
+    fs.mkdirSync(path.join(stagedBundleDir, "skills", "artifact"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(stagedBundleDir, "system-prompt.md"),
+      "Staged Prompt",
+    );
+    fs.writeFileSync(
+      path.join(stagedBundleDir, "skills", "artifact", "SKILL.md"),
+      "# Artifact\n",
+    );
+    const stagedPb = await loadRealPromptBundle({
+      platform: "linux",
+      env: { LINGER_STAGED_PROMPT_BUNDLE_DIR: stagedBundleDir },
+    });
+    assert.equal(stagedPb.source, "staged-node-services");
+    assert.equal(stagedPb.systemPromptText, "Staged Prompt");
+
+    // 6. Ambient TEAMHUB_BASE_URL stays separate from explicit LINGER_EVAL_TEAMHUB_URL
+    const thCfg = resolveTeamHubConfig({
+      TEAMHUB_BASE_URL: "http://127.0.0.1:3000",
+      LINGER_EVAL_TEAMHUB_SSH_HOST: "linger@m5-test",
+    });
+    assert.equal(thCfg.explicitBaseUrl, "");
+    assert.equal(thCfg.ambientBaseUrl, "http://127.0.0.1:3000");
+    assert.equal(thCfg.sshHost, "linger@m5-test");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
