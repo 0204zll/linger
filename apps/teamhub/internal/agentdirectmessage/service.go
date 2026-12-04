@@ -223,10 +223,34 @@ func (s *Service) send(
 			}
 		}
 	}
+	localRunID, err := messagecreation.ResolveRunClaim(ctx, queries, tenantID, authority.Agent.ID, roomID)
+	if err != nil {
+		return Result{}, err
+	}
+	if localRunID.Valid {
+		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(contents))
+		for _, content := range contents {
+			candidates = append(candidates, messagecreation.PlainTextFingerprint(content.RawMessage, ""))
+		}
+		if err := messagecreation.CheckRunDuplicateVisibleMessages(
+			ctx,
+			queries,
+			messagecreation.RunDedupScope{
+				RunID:         localRunID.String,
+				TenantID:      tenantID,
+				RoomID:        roomID,
+				AuthorActorID: authority.Agent.ID,
+			},
+			candidates...,
+		); err != nil {
+			return Result{}, err
+		}
+	}
 	messageIDs := make([]string, 0, len(contents))
 	for _, content := range contents {
 		created, err := s.createMessage(ctx, queries, messagecreation.Draft{
 			TenantID: tenantID, RoomID: roomID, Author: authority.Agent, Content: content,
+			TrustedRunID: localRunID.String,
 		})
 		if err != nil {
 			return Result{}, err

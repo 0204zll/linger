@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 )
 
 func TestAtomicIntentHashIgnoresStagingIdentityButPreservesOrderedBusinessInput(t *testing.T) {
@@ -119,5 +121,59 @@ func TestAtomicFragmentNeedsOneShortTitleLine(t *testing.T) {
 		if _, err := normalizeAtomicInput(base); err == nil {
 			t.Fatalf("accepted fragment title %q", title)
 		}
+	}
+}
+
+func TestFingerprintAtomicInputDistinguishesResourcesAndNormalizesText(t *testing.T) {
+	hashA := strings.Repeat("a", 64)
+	hashB := strings.Repeat("b", 64)
+	plainA := Input{
+		InvocationID: "agent-invocation-sha256:" + hashA,
+		InboxID:      "room:room_example",
+		Atomic:       &AtomicInput{Segments: []PreparedSegment{{Type: "text", Content: "Got it, working on it now."}}},
+	}
+	plainB := Input{
+		InvocationID: "agent-invocation-sha256:" + hashB,
+		InboxID:      "room:room_example",
+		Continues:    true,
+		Atomic:       &AtomicInput{Segments: []PreparedSegment{{Type: "text", Content: "  **Got it** — working on it now!  "}}},
+	}
+	if !messagecreation.MatchesDuplicate(fingerprintAtomicInput(plainB), fingerprintAtomicInput(plainA)) {
+		t.Fatal("normalized text duplicate did not match")
+	}
+
+	withFileA := Input{
+		InvocationID: "agent-invocation-sha256:" + hashA,
+		InboxID:      "room:room_example",
+		Atomic: &AtomicInput{
+			Segments: []PreparedSegment{
+				{Type: "text", Content: "Here is the build."},
+				{Type: "document", UploadID: "upload_0", Mode: "file"},
+			},
+			Uploads: []PreparedUpload{{
+				UploadID: "upload_0", Filename: "app.html", RepresentationFormat: "html",
+				MediaType: "text/html", SizeBytes: 10, SHA256: hashA,
+			}},
+		},
+	}
+	withFileB := Input{
+		InvocationID: "agent-invocation-sha256:" + hashB,
+		InboxID:      "room:room_example",
+		Atomic: &AtomicInput{
+			Segments: []PreparedSegment{
+				{Type: "text", Content: "Here is the build."},
+				{Type: "document", UploadID: "upload_0", Mode: "file"},
+			},
+			Uploads: []PreparedUpload{{
+				UploadID: "upload_0", Filename: "app.html", RepresentationFormat: "html",
+				MediaType: "text/html", SizeBytes: 10, SHA256: hashB,
+			}},
+		},
+	}
+	if messagecreation.MatchesDuplicate(fingerprintAtomicInput(withFileB), fingerprintAtomicInput(withFileA)) {
+		t.Fatal("different upload SHA256 falsely matched")
+	}
+	if !messagecreation.MatchesDuplicate(fingerprintAtomicInput(withFileA), fingerprintAtomicInput(withFileA)) {
+		t.Fatal("identical upload fingerprint failed to match itself")
 	}
 }

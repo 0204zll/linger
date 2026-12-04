@@ -160,6 +160,25 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 	if err != nil {
 		return PresentationSequenceResult{}, err
 	}
+	if localRun.Valid {
+		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(items))
+		for _, item := range items {
+			candidates = append(candidates, messagecreation.PlainTextFingerprint(item.Content, sourceMessageID))
+		}
+		if err := messagecreation.CheckRunDuplicateVisibleMessages(
+			ctx,
+			q,
+			messagecreation.RunDedupScope{
+				RunID:         localRun.String,
+				TenantID:      tenantID,
+				RoomID:        roomID,
+				AuthorActorID: agentActorID,
+			},
+			candidates...,
+		); err != nil {
+			return PresentationSequenceResult{}, err
+		}
+	}
 	if _, err = q.CreateAgentPresentationSequence(ctx, store.CreateAgentPresentationSequenceParams{
 		ID: id, TenantID: tenantID, RoomID: roomID, AgentActorID: agentActorID,
 		LocalRunID:       localRun,

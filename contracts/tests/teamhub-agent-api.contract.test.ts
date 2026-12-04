@@ -327,6 +327,7 @@ describe("TeamHub Agent API contract", () => {
       "agent_credential_invalid",
       "operation_forbidden",
       "idempotency_conflict",
+      "duplicate_message",
       "version_conflict",
     ]) {
       expect(schemas.AgentApiErrorCode?.enum).toContain(code);

@@ -11,6 +11,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentdirectmessage"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	teamhubagentapi "github.com/simplexai-labs/linger/contracts-go/teamhubagentapi"
 )
 
@@ -111,6 +112,7 @@ func TestSendAgentDirectMessageErrorMapping(t *testing.T) {
 		{err: agentdirectmessage.ErrForbidden, status: http.StatusForbidden, code: teamhubagentapi.AgentApiErrorCodeOperationForbidden},
 		{err: agentdirectmessage.ErrSponsorUnavailable, status: http.StatusForbidden, code: teamhubagentapi.AgentApiErrorCodeForbidden},
 		{err: agentdirectmessage.ErrIdempotencyConflict, status: http.StatusConflict, code: teamhubagentapi.AgentApiErrorCodeIdempotencyConflict},
+		{err: &messagecreation.DuplicateMessageError{ExistingMessageID: "message_existing_1"}, status: http.StatusConflict, code: teamhubagentapi.AgentApiErrorCodeDuplicateMessage},
 		{err: agentdirectmessage.ErrUnavailable, status: http.StatusServiceUnavailable, code: teamhubagentapi.AgentApiErrorCodeDependencyUnavailable},
 		{err: errors.New("database failed"), status: http.StatusInternalServerError, code: teamhubagentapi.AgentApiErrorCodeInternalError},
 	}

@@ -227,6 +227,28 @@ func (s *Service) Send(
 			return Result{}, err
 		}
 	}
+	if s.documents == nil || s.objects == nil {
+		return Result{}, ErrUnavailable
+	}
+	localRunID, err := messagecreation.ResolveRunClaim(ctx, queries, resolved.tenantID, resolved.author.ID, resolved.roomID)
+	if err != nil {
+		return Result{}, err
+	}
+	if localRunID.Valid {
+		if err := messagecreation.CheckRunDuplicateVisibleMessages(
+			ctx,
+			queries,
+			messagecreation.RunDedupScope{
+				RunID:         localRunID.String,
+				TenantID:      resolved.tenantID,
+				RoomID:        resolved.roomID,
+				AuthorActorID: resolved.author.ID,
+			},
+			fingerprintAtomicInput(input),
+		); err != nil {
+			return Result{}, err
+		}
+	}
 	content, resources, preparedVersions, err := s.prepareAtomic(ctx, tx, authorization, resolved, input, idempotencyKey)
 	if err != nil {
 		return Result{}, err
@@ -248,6 +270,7 @@ func (s *Service) Send(
 		CardTitle:      input.CardTitle,
 		CardKind:       input.CardKind,
 		Continues:      input.Continues,
+		TrustedRunID:   localRunID.String,
 	})
 	if err != nil {
 		if errors.Is(err, messagecreation.ErrInvalid) ||

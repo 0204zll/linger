@@ -43,7 +43,7 @@ The code says what kind of failure it is, and the exit status what to do next:
 | Exit | Meaning                                     | Codes                                                                                                                                         |
 | ---- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2    | Fix the command or its input.               | `usage`, `invalid_input`, `configuration_error`, `target_ambiguous`, `account_ambiguous`, TeamHub's `invalid_request` and other input codes   |
-| 3    | The current state conflicts; read it again. | `conflict`, `version_conflict`, `idempotency_conflict`, `tracking_item_conflict`, limits such as `task_limit_reached`                         |
+| 3    | The current state conflicts; read it again. | `conflict`, `version_conflict`, `idempotency_conflict`, `duplicate_message`, `tracking_item_conflict`, limits such as `task_limit_reached`    |
 | 4    | Not authorized, or waiting for the user.    | `unauthenticated`, `forbidden`, `authorization_required`, `provider_key_required`, `search_key_requested`                                     |
 | 5    | Not found or not visible.                   | `not_found`, `tracking_item_not_found`, `connection_not_found`, `tool_not_found`                                                              |
 | 1    | Anything else.                              | `connection_failed` (nothing was sent), `outcome_unknown` (a write may have happened), `internal_error` (a CLI bug), `dependency_unavailable` |

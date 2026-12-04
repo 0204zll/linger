@@ -61,6 +61,8 @@ func (a *App) writeAgentPresentationSequenceError(c *gin.Context, err error) {
 		a.writeAgentAPIError(c, http.StatusForbidden, teamhubagentapi.AgentApiErrorCodeForbidden, "Room is unavailable or not authorized")
 	case errors.Is(err, agentsendmessage.ErrPresentationSequenceIdempotencyConflict):
 		a.writeAgentAPIError(c, http.StatusConflict, teamhubagentapi.AgentApiErrorCodeIdempotencyConflict, "Agent presentation sequence invocation conflicts with an existing request")
+	case a.writeDuplicateMessageError(c, err):
+		return
 	default:
 		if a.logger != nil {
 			a.logger.Error("send Agent presentation sequence", "request_id", c.GetString("request_id"), "error_type", fmt.Sprintf("%T", err))

@@ -381,4 +381,42 @@ describe("command errors name what to fix", () => {
       },
     });
   });
+
+  it("exits 3 with actionable guidance when message send hits duplicate_message", async () => {
+    const duplicateResponse = () =>
+      Response.json(
+        {
+          error: {
+            code: "duplicate_message",
+            message: "server prose that should be replaced by CLI template",
+            request_id: "req_dup_1",
+            details: { existing_message_id: "message_prev_1" },
+          },
+        },
+        { status: 409 },
+      );
+    const jsonResult = await run(
+      ["message", "send", "--content", "Got it, starting now.", "--json"],
+      duplicateResponse,
+    );
+    expect(jsonResult.code).toBe(3);
+    expect(jsonResult.stdout).toBe("");
+    const parsed = JSON.parse(jsonResult.stderr);
+    expect(parsed.error.code).toBe("duplicate_message");
+    expect(parsed.error.message).toContain("Do not repeat acknowledgements");
+    expect(parsed.error.message).toContain("teamhub task create");
+    expect(parsed.error.message).not.toContain("server prose");
+    expect(parsed.error.details.http_status).toBe(409);
+    expect(parsed.error.details.request_id).toBe("req_dup_1");
+    expect(parsed.error.details.existing_message_id).toBe("message_prev_1");
+
+    const textResult = await run(
+      ["message", "send", "--content", "Got it, starting now."],
+      duplicateResponse,
+    );
+    expect(textResult.code).toBe(3);
+    expect(textResult.stderr).toContain("teamhub: duplicate_message:");
+    expect(textResult.stderr).toContain("Existing message: message_prev_1");
+    expect(textResult.stderr).not.toContain("Authorization card:");
+  });
 });

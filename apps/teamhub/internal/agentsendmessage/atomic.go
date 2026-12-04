@@ -306,6 +306,80 @@ func hasFragment(input *AtomicInput) bool {
 	return false
 }
 
+func fingerprintAtomicInput(input Input) messagecreation.VisibleMessageFingerprint {
+	uploads := make(map[string]PreparedUpload, len(input.Atomic.Uploads))
+	for _, upload := range input.Atomic.Uploads {
+		uploads[upload.UploadID] = upload
+	}
+	var textBuilder strings.Builder
+	var mentions []string
+	var resources []messagecreation.ResourceFingerprint
+	for _, prepared := range input.Atomic.Segments {
+		switch prepared.Type {
+		case "text":
+			textBuilder.WriteString(prepared.Content)
+		case "reference":
+			textBuilder.WriteString(prepared.Content)
+			mentions = append(mentions, prepared.TargetType+":"+prepared.Target)
+		case "document":
+			if prepared.Mode == "tree" {
+				resources = append(resources, messagecreation.ResourceFingerprint{
+					Kind: messagecreation.ResourceKindUncomparable,
+				})
+				continue
+			}
+			if prepared.UploadID != "" {
+				upload := uploads[prepared.UploadID]
+				label := prepared.Content
+				if label == "" {
+					label = upload.Filename
+				}
+				kind := messagecreation.ResourceKindUploadFile
+				if prepared.Mode != "file" && upload.RepresentationFormat == "markdown" {
+					kind = messagecreation.ResourceKindUploadNative
+				}
+				resources = append(resources, messagecreation.ResourceFingerprint{
+					Kind:      kind,
+					Filename:  upload.Filename,
+					MediaType: upload.MediaType,
+					SHA256:    upload.SHA256,
+					SizeBytes: upload.SizeBytes,
+					Label:     messagecreation.NormalizeVisibleText(label),
+				})
+				continue
+			}
+			resources = append(resources, messagecreation.ResourceFingerprint{
+				Kind:         messagecreation.ResourceKindDocumentRef,
+				DocumentID:   prepared.DocumentID,
+				Presentation: prepared.Presentation,
+				Label:        messagecreation.NormalizeVisibleText(prepared.Content),
+			})
+		case "fragment":
+			var htmlSHA string
+			if prepared.UploadID != "" {
+				htmlSHA = uploads[prepared.UploadID].SHA256
+			} else {
+				sum := sha256.Sum256([]byte(prepared.Content))
+				htmlSHA = hex.EncodeToString(sum[:])
+			}
+			resources = append(resources, messagecreation.ResourceFingerprint{
+				Kind:   messagecreation.ResourceKindFragment,
+				SHA256: htmlSHA,
+				Label:  messagecreation.NormalizeVisibleText(prepared.Title),
+			})
+		}
+	}
+	return messagecreation.VisibleMessageFingerprint{
+		NormalizedText:   messagecreation.NormalizeVisibleText(textBuilder.String()),
+		Mentions:         mentions,
+		Resources:        resources,
+		HasCard:          input.CardTitle != "",
+		CardTitle:        messagecreation.NormalizeVisibleText(input.CardTitle),
+		CardKind:         input.CardKind,
+		ReplyToMessageID: input.SourceMessageID,
+	}
+}
+
 func (s *Service) prepareAtomic(ctx context.Context, tx pgx.Tx, authorization agentauth.Authorization, target resolvedTarget, input Input, idempotencyKey string) (messagecreation.Content, []Resource, []string, error) {
 	if s.documents == nil || s.objects == nil {
 		return messagecreation.Content{}, nil, nil, ErrUnavailable

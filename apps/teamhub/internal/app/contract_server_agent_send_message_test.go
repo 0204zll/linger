@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	teamhubagentapi "github.com/simplexai-labs/linger/contracts-go/teamhubagentapi"
 )
 
@@ -26,6 +27,7 @@ func TestAgentSendMessageErrorMapping(t *testing.T) {
 		{err: agentsendmessage.ErrReplySourceUnavailable, status: http.StatusForbidden, code: teamhubagentapi.AgentApiErrorCodeForbidden},
 		{err: agentsendmessage.ErrInboxUnavailable, status: http.StatusForbidden, code: teamhubagentapi.AgentApiErrorCodeForbidden},
 		{err: agentsendmessage.ErrIdempotencyConflict, status: http.StatusConflict, code: teamhubagentapi.AgentApiErrorCodeIdempotencyConflict},
+		{err: &messagecreation.DuplicateMessageError{ExistingMessageID: "message_existing_1"}, status: http.StatusConflict, code: teamhubagentapi.AgentApiErrorCodeDuplicateMessage},
 		{err: agentsendmessage.ErrUnavailable, status: http.StatusServiceUnavailable, code: teamhubagentapi.AgentApiErrorCodeDependencyUnavailable},
 		{err: errors.New("database failed"), status: http.StatusInternalServerError, code: teamhubagentapi.AgentApiErrorCodeInternalError},
 	}
@@ -49,5 +51,10 @@ func assertAgentSendMessageErrorCode(t *testing.T, body []byte, code teamhubagen
 	var envelope teamhubagentapi.AgentApiErrorEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Error.Code != code {
 		t.Fatalf("error body=%s code=%q want=%q error=%v", body, envelope.Error.Code, code, err)
+	}
+	if code == teamhubagentapi.AgentApiErrorCodeDuplicateMessage {
+		if envelope.Error.Details == nil || envelope.Error.Details.ExistingMessageId == nil || *envelope.Error.Details.ExistingMessageId != "message_existing_1" {
+			t.Fatalf("duplicate_message missing existing_message_id detail: %s", body)
+		}
 	}
 }

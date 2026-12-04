@@ -74,6 +74,8 @@ func (a *App) writeAgentDirectMessageError(c *gin.Context, err error) bool {
 		a.writeAgentAPIError(c, http.StatusForbidden, teamhubagentapi.AgentApiErrorCodeForbidden, "Agent Human sponsor is unavailable")
 	case errors.Is(err, agentdirectmessage.ErrIdempotencyConflict):
 		a.writeAgentAPIError(c, http.StatusConflict, teamhubagentapi.AgentApiErrorCodeIdempotencyConflict, "Agent Direct Message invocation was reused with different input")
+	case a.writeDuplicateMessageError(c, err):
+		return true
 	case errors.Is(err, agentdirectmessage.ErrUnavailable):
 		a.writeAgentAPIError(c, http.StatusServiceUnavailable, teamhubagentapi.AgentApiErrorCodeDependencyUnavailable, "Agent Direct Message service is unavailable")
 	default:

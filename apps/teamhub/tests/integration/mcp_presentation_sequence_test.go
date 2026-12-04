@@ -410,7 +410,7 @@ func sequenceReplyProvenanceSurvivesTerminalAndRollback(t *testing.T) {
 	}
 	service := agentsendmessage.NewPresentationSequenceService(env.pool)
 	// runClaim is the Run the CLI names in its Run header.
-	admitRun := func(key, sourceMessageID, runClaim string) (agentsendmessage.PresentationSequenceResult, error) {
+	admitRun := func(key, sourceMessageID, runClaim string, items []agentsendmessage.PresentationItem) (agentsendmessage.PresentationSequenceResult, error) {
 		tx, err := env.pool.Begin(ctx)
 		if err != nil {
 			return agentsendmessage.PresentationSequenceResult{}, err
@@ -423,7 +423,7 @@ func sequenceReplyProvenanceSurvivesTerminalAndRollback(t *testing.T) {
 		result, err := service.CreateAuthorizedInTx(messagecreation.WithRunClaim(ctx, runClaim), tx, agentsendmessage.AuthorizedPresentationSequenceInput{
 			RoomID: testRuntimeInboxRoom, TenantID: authority.TenantID, AgentActorID: authority.AgentActorID, AgentManagementID: authority.AgentID,
 			SourceMessageID: sourceMessageID, IdempotencyKey: key,
-			Items: []agentsendmessage.PresentationItem{{Content: "first", PauseBefore: agentsendmessage.PresentationPauseNone}, {Content: "second", PauseBefore: agentsendmessage.PresentationPauseNone}},
+			Items: items,
 		})
 		if err != nil {
 			return agentsendmessage.PresentationSequenceResult{}, err
@@ -434,9 +434,19 @@ func sequenceReplyProvenanceSurvivesTerminalAndRollback(t *testing.T) {
 		_, err = env.pool.Exec(ctx, `UPDATE agent_presentation_sequence_items SET not_before=clock_timestamp()+interval '1 hour' WHERE sequence_id=$1 AND delivered_at IS NULL`, result.SequenceID)
 		return result, err
 	}
+	defaultItems := []agentsendmessage.PresentationItem{{Content: "first", PauseBefore: agentsendmessage.PresentationPauseNone}, {Content: "second", PauseBefore: agentsendmessage.PresentationPauseNone}}
+	legacyItems := []agentsendmessage.PresentationItem{{Content: "legacy first", PauseBefore: agentsendmessage.PresentationPauseNone}, {Content: "legacy second", PauseBefore: agentsendmessage.PresentationPauseNone}}
 	admit := func(key, sourceMessageID, runClaim string) agentsendmessage.PresentationSequenceResult {
 		t.Helper()
-		result, err := admitRun(key, sourceMessageID, runClaim)
+		result, err := admitRun(key, sourceMessageID, runClaim, defaultItems)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	admitWithItems := func(key, sourceMessageID, runClaim string, items []agentsendmessage.PresentationItem) agentsendmessage.PresentationSequenceResult {
+		t.Helper()
+		result, err := admitRun(key, sourceMessageID, runClaim, items)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -447,7 +457,7 @@ func sequenceReplyProvenanceSurvivesTerminalAndRollback(t *testing.T) {
 	// A current Run never supplies missing or ambiguous CLI business provenance.
 	missing := admit("sequence-provenance-missing-source", "", "")
 	// A Run-linked sequence without a reply source still answers only through its Run.
-	legacy := admit("sequence-provenance-legacy", "", submitted.RunID)
+	legacy := admitWithItems("sequence-provenance-legacy", "", submitted.RunID, legacyItems)
 	// The Run is not part of the operation: a replay naming no Run returns the
 	// admitted sequence, which keeps its Run.
 	if replay := admit("sequence-provenance-known", inputMessageID, ""); !replay.Replay || replay.SequenceID != sequence.SequenceID {
@@ -486,7 +496,7 @@ func sequenceReplyProvenanceSurvivesTerminalAndRollback(t *testing.T) {
 	if replay := admit("sequence-provenance-known", inputMessageID, submitted.RunID); !replay.Replay || replay.SequenceID != sequence.SequenceID {
 		t.Fatalf("replay changed the admitted sequence: %+v", replay)
 	}
-	if replay := admit("sequence-provenance-legacy", "", submitted.RunID); !replay.Replay || replay.SequenceID != legacy.SequenceID {
+	if replay := admitWithItems("sequence-provenance-legacy", "", submitted.RunID, legacyItems); !replay.Replay || replay.SequenceID != legacy.SequenceID {
 		t.Fatalf("legacy receipt replay drifted: %+v", replay)
 	}
 	if _, err = env.service.FinishLocalRun(ctx, agentruntimestate.FinishLocalRunInput{ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,

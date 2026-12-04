@@ -20,6 +20,7 @@ components:
         - context_identity_invalid
         - agent_configuration_updating
         - idempotency_conflict
+        - duplicate_message
         - profile_revision_conflict
         - profile_document_invalid
         - profile_module_empty
@@ -130,6 +131,12 @@ components:
         message_id:
           type: string
           maxLength: 128
+        existing_message_id:
+          type: string
+          maxLength: 128
+          description: >-
+            Identifier of the earlier visible Message in the same Run that
+            matched a rejected duplicate_message send.
         interaction_id:
           type: string
           maxLength: 128

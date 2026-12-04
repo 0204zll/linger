@@ -1698,6 +1698,7 @@ export interface components {
       | "context_identity_invalid"
       | "agent_configuration_updating"
       | "idempotency_conflict"
+      | "duplicate_message"
       | "profile_revision_conflict"
       | "profile_document_invalid"
       | "profile_module_empty"
@@ -1737,6 +1738,8 @@ export interface components {
       reason?: "missing" | "rejected" | "free_limit";
       room_id?: string;
       message_id?: string;
+      /** @description Identifier of the earlier visible Message in the same Run that matched a rejected duplicate_message send. */
+      existing_message_id?: string;
       interaction_id?: string;
       ready_backends?: string[];
       retry_after_seconds?: number;
