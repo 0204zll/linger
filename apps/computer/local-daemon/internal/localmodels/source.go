@@ -1495,11 +1495,7 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 				return "", ""
 			}
 			model := catalog[index]
-			effort := model.DefaultReasoningEffort
-			if effort == "" && len(model.AllowedReasoningEffort) > 0 {
-				effort = model.AllowedReasoningEffort[0]
-			}
-			return model.ID, effort
+			return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 		}
 		localCandidates := make([]RuntimeModelOption, 0, len(catalog))
 		for _, model := range catalog {
@@ -1521,11 +1517,7 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 			index = 0
 		}
 		model := localCandidates[index]
-		effort := model.DefaultReasoningEffort
-		if effort == "" && len(model.AllowedReasoningEffort) > 0 {
-			effort = model.AllowedReasoningEffort[0]
-		}
-		return model.ID, effort
+		return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 	}
 	avoidByok := mode == "subscription"
 	if avoidByok && isByokRuntimeModel(target) {
@@ -1552,11 +1544,7 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 		index = max(0, slices.IndexFunc(candidates, func(model RuntimeModelOption) bool { return model.IsDefault }))
 	}
 	model := candidates[index]
-	effort := model.DefaultReasoningEffort
-	if effort == "" && len(model.AllowedReasoningEffort) > 0 {
-		effort = model.AllowedReasoningEffort[0]
-	}
-	return model.ID, effort
+	return model.ID, ResolveLocalDefaultEffort(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 }
 
 func (m *ModelSource) readExecutableRuntimePaths() map[string]string {

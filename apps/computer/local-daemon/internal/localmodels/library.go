@@ -353,6 +353,22 @@ func (l *Library) Specs() []DirectPiModelSpec {
 	return slices.Clone(l.specs)
 }
 
+// PiSpecForModel returns the cached DirectPiModelSpec for a loaded local model
+// matching piModel, if any.
+func (l *Library) PiSpecForModel(piModel string) (DirectPiModelSpec, bool) {
+	if l == nil || strings.TrimSpace(piModel) == "" {
+		return DirectPiModelSpec{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, spec := range l.specs {
+		if sameLocalPiModel(spec.PiModel, piModel) {
+			return spec, true
+		}
+	}
+	return DirectPiModelSpec{}, false
+}
+
 // RefreshAsync schedules a coalesced background Refresh off the caller's
 // critical path so full catalog and pool metadata are populated without
 // blocking user requests. If another RefreshAsync arrives while one is already

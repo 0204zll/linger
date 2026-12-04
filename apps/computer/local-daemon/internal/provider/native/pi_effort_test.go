@@ -38,11 +38,74 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 			want:          "low",
 		},
 		{
-			name:          "spark medium without default clamps upward to high",
+			name:          "spark medium without default clamps downward to low",
 			requested:     "medium",
 			allowed:       []string{"low", "high"},
 			defaultEffort: "",
+			want:          "low",
+		},
+		{
+			name:          "qwen4 medium without default clamps downward to low",
+			requested:     "medium",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "",
+			want:          "low",
+		},
+		{
+			name:          "qwen4 medium with low default clamps downward to low",
+			requested:     "medium",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "low",
+		},
+		{
+			name:          "qwen4 preserves none",
+			requested:     "none",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "none",
+		},
+		{
+			name:          "qwen4 preserves low",
+			requested:     "low",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "low",
+		},
+		{
+			name:          "qwen4 preserves high",
+			requested:     "high",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
 			want:          "high",
+		},
+		{
+			name:          "qwen4 preserves xhigh",
+			requested:     "xhigh",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "xhigh",
+		},
+		{
+			name:          "qwen4 clamps minimal to nearest low",
+			requested:     "minimal",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "low",
+		},
+		{
+			name:          "qwen4 clamps max to nearest xhigh",
+			requested:     "max",
+			allowed:       []string{"none", "low", "high", "xhigh"},
+			defaultEffort: "low",
+			want:          "xhigh",
+		},
+		{
+			name:          "binary none/high clamps low downward to none on tie",
+			requested:     "low",
+			allowed:       []string{"none", "high"},
+			defaultEffort: "",
+			want:          "none",
 		},
 		{
 			name:          "spark preserves allowed low",
@@ -181,11 +244,17 @@ func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 			"reasoning": true,
 			"thinkingLevelMap": {"minimal": null, "low": null, "medium": null, "high": null}
 		}`),
+		json.RawMessage(`{
+			"provider": "localmodels-lib-qwen4",
+			"id": "Qwen4-35B-A3B",
+			"reasoning": true,
+			"thinkingLevelMap": {"off": "none", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh", "max": null}
+		}`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Models) != 3 {
+	if len(list.Models) != 4 {
 		t.Fatalf("models = %+v", list.Models)
 	}
 	effortValues := func(m ModelOption) []string {
@@ -201,14 +270,46 @@ func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 	if got := effortValues(list.Models[0]); !slices.Equal(got, []string{"none", "low", "high"}) {
 		t.Fatalf("bifrost spark efforts = %v; want [none low high]", got)
 	}
-	if list.Models[0].Effort.Default != "high" {
-		t.Fatalf("bifrost spark default = %q; want high", list.Models[0].Effort.Default)
+	if list.Models[0].Effort.Default != "low" {
+		t.Fatalf("bifrost spark default = %q; want low", list.Models[0].Effort.Default)
 	}
 	if got := effortValues(list.Models[1]); !slices.Equal(got, []string{"low", "high"}) {
 		t.Fatalf("no-off spark efforts = %v; want [low high]", got)
 	}
 	if got := effortValues(list.Models[2]); !slices.Equal(got, []string{"none"}) {
 		t.Fatalf("none-only model efforts = %v; want [none]", got)
+	}
+	if got := effortValues(list.Models[3]); !slices.Equal(got, []string{"none", "low", "high", "xhigh"}) {
+		t.Fatalf("qwen4 model efforts = %v; want [none low high xhigh]", got)
+	}
+	// Verify piStateThinkingLevel clamps unsupported medium on Qwen4 downward to low
+	// even if Pi itself reported high after its own upward clamp.
+	qwen4State := piCatalogState{
+		Model: piCatalogModel{
+			Provider:  "localmodels-lib-qwen4",
+			ID:        "Qwen4-35B-A3B",
+			Reasoning: true,
+			ThinkingLevelMap: map[string]json.RawMessage{
+				"off":     json.RawMessage(`"none"`),
+				"minimal": json.RawMessage(`null`),
+				"low":     json.RawMessage(`"low"`),
+				"medium":  json.RawMessage(`null`),
+				"high":    json.RawMessage(`"high"`),
+				"xhigh":   json.RawMessage(`"xhigh"`),
+				"max":     json.RawMessage(`null`),
+			},
+		},
+		ThinkingLevel: "high",
+	}
+	if clamped, needSet := piStateThinkingLevel(qwen4State, "medium"); !needSet || clamped != "low" {
+		t.Fatalf("piStateThinkingLevel(qwen4, medium) = (%q, %v); want (low, true)", clamped, needSet)
+	}
+	for _, level := range []string{"off", "low", "high", "xhigh"} {
+		s := qwen4State
+		s.ThinkingLevel = level
+		if clamped, needSet := piStateThinkingLevel(s, level); needSet {
+			t.Fatalf("piStateThinkingLevel(qwen4, %s) = (%q, %v); want no change", level, clamped, needSet)
+		}
 	}
 }
 
@@ -217,12 +318,12 @@ func TestPiRuntimeClampsRegularTurnViaGetState(t *testing.T) {
 		commandsFile := filepath.Join(t.TempDir(), "commands")
 		h := piNewHarness(t, "clamp-state", map[string]string{piFakeLogEnv: commandsFile})
 		_, outcome := piCollect(t, h.start(t.Context(), "hello", RunSpec{Effort: ""}))
-		if outcome.Status != statusCompleted || outcome.Output != "effort:high" {
-			t.Fatalf("outcome = %+v; want completed with effort:high", outcome)
+		if outcome.Status != statusCompleted || outcome.Output != "effort:low" {
+			t.Fatalf("outcome = %+v; want completed with effort:low", outcome)
 		}
 		commands, _ := os.ReadFile(commandsFile)
-		if !strings.Contains(string(commands), "set_thinking_level:high\n") {
-			t.Fatalf("commands = %q; want set_thinking_level:high", commands)
+		if !strings.Contains(string(commands), "set_thinking_level:low\n") {
+			t.Fatalf("commands = %q; want set_thinking_level:low", commands)
 		}
 	})
 
@@ -230,12 +331,12 @@ func TestPiRuntimeClampsRegularTurnViaGetState(t *testing.T) {
 		commandsFile := filepath.Join(t.TempDir(), "commands")
 		h := piNewHarness(t, "clamp-state", map[string]string{piFakeLogEnv: commandsFile})
 		_, outcome := piCollect(t, h.start(t.Context(), "hello", RunSpec{Effort: "medium"}))
-		if outcome.Status != statusCompleted || outcome.Output != "effort:high" {
-			t.Fatalf("outcome = %+v; want completed with effort:high", outcome)
+		if outcome.Status != statusCompleted || outcome.Output != "effort:low" {
+			t.Fatalf("outcome = %+v; want completed with effort:low", outcome)
 		}
 		commands, _ := os.ReadFile(commandsFile)
-		if !strings.Contains(string(commands), "set_thinking_level:high\n") {
-			t.Fatalf("commands = %q; want set_thinking_level:high", commands)
+		if !strings.Contains(string(commands), "set_thinking_level:low\n") {
+			t.Fatalf("commands = %q; want set_thinking_level:low", commands)
 		}
 	})
 
@@ -271,12 +372,12 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
 			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
 		}
-		if !strings.Contains(outcome.Output, `"effort":"high"`) {
-			t.Fatalf("output = %q; want clamped high effort", outcome.Output)
+		if !strings.Contains(outcome.Output, `"effort":"low"`) {
+			t.Fatalf("output = %q; want clamped low effort", outcome.Output)
 		}
 		commands, _ := os.ReadFile(commandsFile)
-		if !strings.Contains(string(commands), "set_thinking_level:high\n") {
-			t.Fatalf("commands = %q; want set_thinking_level:high before prompt", commands)
+		if !strings.Contains(string(commands), "set_thinking_level:low\n") {
+			t.Fatalf("commands = %q; want set_thinking_level:low before prompt", commands)
 		}
 	})
 

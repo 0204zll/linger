@@ -26,7 +26,8 @@ var canonicalEffortOrder = []string{
 // An empty requested effort or an empty allowed list returns requested
 // unchanged. When requested is not allowed, the nearest allowed effort on the
 // canonical ladder is selected; equal-distance ties prefer defaultEffort when
-// tied, and otherwise prefer the higher effort.
+// tied, and otherwise prefer the lower effort so unsupported levels never
+// escalate upward.
 func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort string) string {
 	requested = strings.TrimSpace(requested)
 	if requested == "" || len(allowed) == 0 {
@@ -87,7 +88,7 @@ func NormalizeReasoningEffort(requested string, allowed []string, defaultEffort 
 		isDefault := defaultCanonical != "" && canonicalEffortName(trimmed) == defaultCanonical
 		if dist < bestDist ||
 			(dist == bestDist && isDefault && !bestIsDefault) ||
-			(dist == bestDist && isDefault == bestIsDefault && idx > bestIdx) {
+			(dist == bestDist && isDefault == bestIsDefault && idx < bestIdx) {
 			bestOption = trimmed
 			bestDist = dist
 			bestIdx = idx

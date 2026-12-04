@@ -463,20 +463,21 @@ function defaultRuntimeModel(
 }
 
 /**
- * Resolves the wire reasoning effort for one model call. Interactive calls keep
- * what they asked for. Background calls on API/local models never run above
- * medium, and any background call whose requested effort is omitted from the
- * model's allowed list clamps downward instead of letting the Daemon tie-break
- * upward to high.
+ * Resolves the wire reasoning effort for one model call. Background calls on
+ * API/local models never run above medium, while interactive calls keep
+ * supported high effort. Whenever the target effort is omitted from the model's
+ * allowed list, both interactive and background calls clamp downward first so
+ * unsupported efforts are never sent or promoted upward to high.
  */
 function resolveModelCallEffort(
   requested: ModelCallEffort,
   interactive: boolean,
   model: RuntimeModelInfo | undefined,
 ): ModelCallEffort {
-  if (interactive) return requested;
   const target: ModelCallEffort =
-    requested === "high" && model?.link === "api" ? "medium" : requested;
+    !interactive && requested === "high" && model?.link === "api"
+      ? "medium"
+      : requested;
   const allowed = model?.allowedReasoningEffort;
   if (!allowed?.length) return target;
   const normalizedAllowed = new Set(
@@ -487,6 +488,10 @@ function resolveModelCallEffort(
   for (let i = targetIdx - 1; i >= 0; i -= 1) {
     const lower = modelCallEfforts[i]!;
     if (normalizedAllowed.has(lower)) return lower;
+  }
+  for (let i = targetIdx + 1; i < modelCallEfforts.length; i += 1) {
+    const higher = modelCallEfforts[i]!;
+    if (normalizedAllowed.has(higher)) return higher;
   }
   return target;
 }

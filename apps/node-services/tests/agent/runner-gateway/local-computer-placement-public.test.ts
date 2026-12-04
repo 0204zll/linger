@@ -1048,6 +1048,16 @@ describe("RunnerGateway", () => {
                 allowed_reasoning_effort: ["none", "low", "high"] as const,
               },
               {
+                id: "local/qwen4-35b-a3b",
+                label: "Qwen4-35B-A3B",
+                allowed_reasoning_effort: [
+                  "none",
+                  "low",
+                  "high",
+                  "xhigh",
+                ] as const,
+              },
+              {
                 id: "local/qwen3.6-35b-a3b",
                 label: "Qwen3.6-35B-A3B",
                 allowed_reasoning_effort: [
@@ -1111,6 +1121,11 @@ describe("RunnerGateway", () => {
       expect.objectContaining({
         id: "local/spark-x2.6-4b",
         allowedReasoningEffort: ["none", "low", "high"],
+        defaultReasoningEffort: "low",
+      }),
+      expect.objectContaining({
+        id: "local/qwen4-35b-a3b",
+        allowedReasoningEffort: ["none", "low", "high", "xhigh"],
         defaultReasoningEffort: "low",
       }),
       expect.objectContaining({
@@ -1193,6 +1208,68 @@ describe("RunnerGateway", () => {
     );
     await acknowledgeEnsuredAgent(connection, peer);
     await expect(omittedReadiness).resolves.toBe(1);
+
+    const qwen4MediumReadiness = gateway.ensureReadyLocalAgentRunner({
+      placement,
+      modelId: "local/qwen4-35b-a3b",
+      reasoningEffort: "medium",
+      agentId: "agent-qwen4-medium",
+    });
+    await vi.waitFor(() =>
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "agent_runner.ensure",
+        agent_id: "agent-qwen4-medium",
+        runtime: {
+          type: "pi",
+          model: "local/qwen4-35b-a3b",
+          reasoning_effort: "low",
+        },
+      }),
+    );
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(qwen4MediumReadiness).resolves.toBe(1);
+
+    const qwen4OmittedReadiness = gateway.ensureReadyLocalAgentRunner({
+      placement,
+      modelId: "local/qwen4-35b-a3b",
+      agentId: "agent-qwen4-default",
+    });
+    await vi.waitFor(() =>
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "agent_runner.ensure",
+        agent_id: "agent-qwen4-default",
+        runtime: {
+          type: "pi",
+          model: "local/qwen4-35b-a3b",
+          reasoning_effort: "low",
+        },
+      }),
+    );
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(qwen4OmittedReadiness).resolves.toBe(1);
+
+    for (const effort of ["none", "low", "high", "xhigh"] as const) {
+      const agentId = `agent-qwen4-${effort}`;
+      const preservedReadiness = gateway.ensureReadyLocalAgentRunner({
+        placement,
+        modelId: "local/qwen4-35b-a3b",
+        reasoningEffort: effort,
+        agentId,
+      });
+      await vi.waitFor(() =>
+        expect(peer.sent.at(-1)).toMatchObject({
+          type: "agent_runner.ensure",
+          agent_id: agentId,
+          runtime: {
+            type: "pi",
+            model: "local/qwen4-35b-a3b",
+            reasoning_effort: effort,
+          },
+        }),
+      );
+      await acknowledgeEnsuredAgent(connection, peer);
+      await expect(preservedReadiness).resolves.toBe(1);
+    }
     connection.disconnect();
   });
 

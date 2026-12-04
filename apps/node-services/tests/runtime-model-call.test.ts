@@ -1880,7 +1880,7 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     );
   });
 
-  it("clamps background reasoning effort downward on local models that omit medium and caps high background effort", async () => {
+  it("clamps unsupported reasoning efforts downward on local models that omit medium and caps high background effort", async () => {
     const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
     const { modelCall, invokeModel } = setup({
       placements: [piPlacement],
@@ -1891,14 +1891,14 @@ describe("Structured model invoke outcomes and interactive-isolated background b
                 id: "localmodels/qwen-27b",
                 isDefault: true,
                 link: "api",
-                allowedReasoningEffort: ["none", "low", "high"],
+                allowedReasoningEffort: ["none", "low", "high", "xhigh"],
               },
             ]
           : [],
     });
 
-    // Background wiki/memory asking for medium on a [none, low, high] model must
-    // clamp downward to low so the Daemon never upgrades it to high.
+    // Background wiki/memory asking for medium on a [none, low, high, xhigh] model
+    // must clamp downward to low so medium is never sent or promoted upward to high.
     await modelCall.text({
       kind: "wiki",
       key: "wiki:effort:1",
@@ -1918,7 +1918,8 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     });
     expect(invokeModel.mock.calls[1]![1].reasoningEffort).toBe("low");
 
-    // Interactive calls keep their requested effort.
+    // Interactive calls clamp unsupported medium downward to low instead of
+    // sending medium over the wire, while preserving supported high effort.
     await modelCall.text({
       kind: "voice_ask",
       key: "voice:effort:1",
@@ -1926,7 +1927,25 @@ describe("Structured model invoke outcomes and interactive-isolated background b
       effort: "medium",
       input: "question",
     });
-    expect(invokeModel.mock.calls[2]![1].reasoningEffort).toBe("medium");
+    expect(invokeModel.mock.calls[2]![1].reasoningEffort).toBe("low");
+
+    await modelCall.text({
+      kind: "voice_ask",
+      key: "voice:effort:2",
+      placement: piPlacement,
+      effort: "high",
+      input: "deep question",
+    });
+    expect(invokeModel.mock.calls[3]![1].reasoningEffort).toBe("high");
+
+    await modelCall.text({
+      kind: "voice_ask",
+      key: "voice:effort:3",
+      placement: piPlacement,
+      effort: "none",
+      input: "quick question",
+    });
+    expect(invokeModel.mock.calls[4]![1].reasoningEffort).toBe("none");
 
     // On a local/API model that supports medium, background high caps to medium
     // while medium is preserved.

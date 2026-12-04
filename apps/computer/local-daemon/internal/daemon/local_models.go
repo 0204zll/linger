@@ -249,6 +249,29 @@ type localModelNativeSchemaProvider interface {
 	SupportsNativeJSONSchema(piModel string) bool
 }
 
+type localModelPiSpecProvider interface {
+	PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool)
+}
+
+func (d *Daemon) resolveLocalPiThinkingLevel(runtimeType, model, requested string) string {
+	if runtimeType != "pi" || model == "" {
+		return requested
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		return requested
+	}
+	specProvider, ok := d.localModels.(localModelPiSpecProvider)
+	if !ok {
+		return requested
+	}
+	piSpec, found := specProvider.PiSpecForModel(normalized)
+	if !found || len(piSpec.Efforts) == 0 {
+		return requested
+	}
+	return localmodels.ResolveLocalSpecThinkingLevel(piSpec, requested)
+}
+
 // piSupportsNativeJSONSchema reports whether runtimeType and model target a
 // managed local llama.cpp model that supports GBNF response_format json_schema.
 func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
@@ -292,7 +315,8 @@ func (d *Daemon) managedPiDirForModel(runtimeType, model string) (piDir, normali
 // applyLocalModelPiProfile ensures a Pi Run targeting a local library model
 // inherits the managed pi-home profile even when the Run was admitted before
 // EnsureLoaded materialized that provider into pi-home/.pi/agent/models.json,
-// and rewrites legacy Bifrost localmodels-library/ selectors to direct form.
+// rewrites legacy Bifrost localmodels-library/ selectors to direct form, and
+// aligns omitted or unsupported thinking levels with the loaded model's spec.
 func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	if spec == nil || spec.Provider != "pi" || spec.Model == "" {
 		return
@@ -301,6 +325,7 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	if normalized != "" && normalized != spec.Model {
 		spec.Model = normalized
 	}
+	spec.ThinkingLevel = d.resolveLocalPiThinkingLevel(spec.Provider, spec.Model, spec.ThinkingLevel)
 	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
 		return
 	}

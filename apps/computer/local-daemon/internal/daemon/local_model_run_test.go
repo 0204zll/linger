@@ -769,3 +769,64 @@ func TestManagedPiDirForByokWorksWithoutLocalModelsKit(t *testing.T) {
 		t.Fatalf("external Pi subscription model unexpectedly received managed piDir = %q", otherDir)
 	}
 }
+
+type fakeLocalModelPiSpecProvider struct {
+	fakeLocalModels
+	piDir string
+	specs map[string]localmodels.DirectPiModelSpec
+}
+
+func (f *fakeLocalModelPiSpecProvider) ManagedPiDirFor(piModel string) string {
+	if _, ok := f.specs[localmodels.NormalizeLocalPiModel(piModel)]; ok {
+		return f.piDir
+	}
+	return ""
+}
+
+func (f *fakeLocalModelPiSpecProvider) PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool) {
+	spec, ok := f.specs[localmodels.NormalizeLocalPiModel(piModel)]
+	return spec, ok
+}
+
+func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
+	const qwen4PiModel = "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B"
+	d := &Daemon{
+		localModels: &fakeLocalModelPiSpecProvider{
+			piDir: "/tmp/managed-pi",
+			specs: map[string]localmodels.DirectPiModelSpec{
+				qwen4PiModel: {
+					Provider:      "localmodels-lib-qwen4-35b-a3b",
+					Model:         "Qwen4-35B-A3B",
+					PiModel:       qwen4PiModel,
+					Efforts:       []string{"none", "low", "high", "xhigh"},
+					DefaultEffort: "low",
+				},
+			},
+		},
+	}
+
+	for requested, want := range map[string]string{
+		"":       "low",
+		"medium": "low",
+		"none":   "none",
+		"low":    "low",
+		"high":   "high",
+		"xhigh":  "xhigh",
+	} {
+		spec := provider.OperationSpec{
+			Provider:      "pi",
+			Model:         qwen4PiModel,
+			ThinkingLevel: requested,
+		}
+		d.applyLocalModelPiProfile(&spec)
+		if spec.ThinkingLevel != want {
+			t.Fatalf("applyLocalModelPiProfile(requested=%q) ThinkingLevel = %q, want %q", requested, spec.ThinkingLevel, want)
+		}
+		if spec.Environment["PI_CODING_AGENT_DIR"] != "/tmp/managed-pi" {
+			t.Fatalf("PI_CODING_AGENT_DIR = %q, want /tmp/managed-pi", spec.Environment["PI_CODING_AGENT_DIR"])
+		}
+		if got := d.resolveLocalPiThinkingLevel("pi", qwen4PiModel, requested); got != want {
+			t.Fatalf("resolveLocalPiThinkingLevel(%q) = %q, want %q", requested, got, want)
+		}
+	}
+}

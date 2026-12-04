@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -160,9 +161,104 @@ type piModelCost struct {
 }
 
 type piSettingsFile struct {
-	DefaultProvider      string `json:"defaultProvider,omitempty"`
-	DefaultModel         string `json:"defaultModel,omitempty"`
-	DefaultThinkingLevel string `json:"defaultThinkingLevel,omitempty"`
+	DefaultProvider      string            `json:"defaultProvider,omitempty"`
+	DefaultModel         string            `json:"defaultModel,omitempty"`
+	DefaultThinkingLevel string            `json:"defaultThinkingLevel,omitempty"`
+	ModelThinkingLevels  map[string]string `json:"modelThinkingLevels,omitempty"`
+}
+
+var preferredDefaultReasoningEfforts = []string{"medium", "low", "high"}
+
+// ResolveLocalDefaultEffort picks a supported default reasoning effort from
+// allowed, preferring an allowed explicit preferred value, then medium -> low
+// -> high -> first non-none level -> first allowed level.
+func ResolveLocalDefaultEffort(allowed []string, preferred string) string {
+	normalized := make([]string, 0, len(allowed))
+	for _, raw := range allowed {
+		effort := strings.ToLower(strings.TrimSpace(raw))
+		if effort == "" || slices.Contains(normalized, effort) {
+			continue
+		}
+		normalized = append(normalized, effort)
+	}
+	if len(normalized) == 0 {
+		return ""
+	}
+	pref := strings.ToLower(strings.TrimSpace(preferred))
+	if pref == "off" {
+		pref = "none"
+	}
+	if pref != "" && slices.Contains(normalized, pref) {
+		return pref
+	}
+	for _, candidate := range preferredDefaultReasoningEfforts {
+		if slices.Contains(normalized, candidate) {
+			return candidate
+		}
+	}
+	for _, effort := range normalized {
+		if effort != "none" && effort != "off" {
+			return effort
+		}
+	}
+	return normalized[0]
+}
+
+// piDefaultThinkingLevel resolves Pi's settings.json thinking level token
+// ("off", "minimal", "low", "medium", "high", "xhigh", "max") for a local
+// model spec. Empty efforts mean a non-reasoning model and return "".
+func piDefaultThinkingLevel(efforts []string, preferred string) string {
+	if len(efforts) == 0 {
+		return ""
+	}
+	pref := strings.ToLower(strings.TrimSpace(preferred))
+	if pref == "off" || pref == "none" {
+		return "off"
+	}
+	resolved := ResolveLocalDefaultEffort(efforts, pref)
+	if resolved == "none" {
+		return "off"
+	}
+	return resolved
+}
+
+// ResolveLocalSpecThinkingLevel resolves a Run or model-call reasoning effort
+// against a loaded local model's DirectPiModelSpec. Models without declared
+// efforts leave the level empty; omitted efforts select the model's default
+// effort, supported levels (including "none"/"off") are preserved, and
+// unsupported efforts clamp downward on ties via NormalizeReasoningEffort.
+func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) string {
+	if len(spec.Efforts) == 0 {
+		return ""
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(requested))
+	if trimmed == "off" {
+		trimmed = "none"
+	}
+	defaultEffort := ResolveLocalDefaultEffort(spec.Efforts, spec.DefaultEffort)
+	if trimmed == "" {
+		return defaultEffort
+	}
+	// Pi always allows "off"/"none" on managed local models because
+	// piThinkingLevelMap never emits "off": null.
+	if trimmed == "none" {
+		return "none"
+	}
+	allowed := make([]string, 0, len(spec.Efforts)+1)
+	allowed = append(allowed, "none")
+	for _, raw := range spec.Efforts {
+		effort := strings.ToLower(strings.TrimSpace(raw))
+		if effort == "" {
+			continue
+		}
+		if effort == trimmed {
+			return trimmed
+		}
+		if !slices.Contains(allowed, effort) {
+			allowed = append(allowed, effort)
+		}
+	}
+	return native.NormalizeReasoningEffort(trimmed, allowed, defaultEffort)
 }
 
 func piMaxTokens(contextWindow uint64) uint64 {
@@ -180,9 +276,29 @@ func piMaxTokens(contextWindow uint64) uint64 {
 }
 
 func piThinkingLevelMap(efforts []string) map[string]*string {
-	result := make(map[string]*string, len(piThinkingLevels))
+	normalized := make([]string, 0, len(efforts))
+	hasNone := false
+	for _, raw := range efforts {
+		effort := strings.ToLower(strings.TrimSpace(raw))
+		if effort == "" {
+			continue
+		}
+		if effort == "none" {
+			hasNone = true
+			continue
+		}
+		normalized = append(normalized, effort)
+	}
+	result := make(map[string]*string, len(piThinkingLevels)+1)
+	if hasNone {
+		// Emit an explicit wire value for Pi's "off" level so models whose
+		// templates treat an omitted reasoning_effort as "high" receive
+		// top-level reasoning_effort="none" instead of omitting the field.
+		noneValue := "none"
+		result["off"] = &noneValue
+	}
 	for _, level := range piThinkingLevels {
-		if slices.Contains(efforts, level) {
+		if slices.Contains(normalized, level) {
 			value := level
 			result[level] = &value
 		} else {
@@ -190,6 +306,25 @@ func piThinkingLevelMap(efforts []string) map[string]*string {
 		}
 	}
 	return result
+}
+
+func thinkingLevelMapsEqual(a, b map[string]*string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, av := range a {
+		bv, ok := b[key]
+		if !ok {
+			return false
+		}
+		if (av == nil) != (bv == nil) {
+			return false
+		}
+		if av != nil && *av != *bv {
+			return false
+		}
+	}
+	return true
 }
 
 // acquirePiFileLock coordinates cross-process writes to models.json and
@@ -317,6 +452,29 @@ func writeManagedPiSettings(piDir string, next piSettingsFile) error {
 		doc["defaultThinkingLevel"] = next.DefaultThinkingLevel
 	} else {
 		delete(doc, "defaultThinkingLevel")
+	}
+	if next.ModelThinkingLevels != nil {
+		merged := make(map[string]string, len(next.ModelThinkingLevels))
+		if rawLevels, ok := doc["modelThinkingLevels"].(map[string]any); ok {
+			for key, rawVal := range rawLevels {
+				if strings.HasPrefix(key, localPiProviderPrefix) {
+					continue
+				}
+				if strVal, ok := rawVal.(string); ok && strings.TrimSpace(strVal) != "" {
+					merged[key] = strVal
+				}
+			}
+		}
+		for key, level := range next.ModelThinkingLevels {
+			if strings.TrimSpace(level) != "" {
+				merged[key] = level
+			}
+		}
+		if len(merged) > 0 {
+			doc["modelThinkingLevels"] = merged
+		} else {
+			delete(doc, "modelThinkingLevels")
+		}
 	}
 	return writePrivateJSON(settingsPath, doc)
 }
@@ -540,6 +698,16 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 		return "", "", err
 	}
 
+	localLevels := make(map[string]string, len(sortedSpecs))
+	specByKey := make(map[string]DirectPiModelSpec, len(sortedSpecs))
+	for _, spec := range sortedSpecs {
+		key := spec.Provider + "/" + spec.Model
+		specByKey[key] = spec
+		if level := piDefaultThinkingLevel(spec.Efforts, spec.DefaultEffort); level != "" {
+			localLevels[key] = level
+		}
+	}
+
 	existingSettings := readManagedPiSettings(piDir)
 	keepExistingDefault := preferredPiModel == "" &&
 		providerHasModel(providers, existingSettings.DefaultProvider, existingSettings.DefaultModel) &&
@@ -549,23 +717,30 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 	case preferredPiModel != "" && selected != nil && selected.PiModel == preferredPiModel:
 		defaultPiModel = selected.PiModel
 		settingsDoc = piSettingsFile{
-			DefaultProvider: selected.Provider,
-			DefaultModel:    selected.Model,
-		}
-		if selected.DefaultEffort != "" && selected.DefaultEffort != "off" {
-			settingsDoc.DefaultThinkingLevel = selected.DefaultEffort
+			DefaultProvider:      selected.Provider,
+			DefaultModel:         selected.Model,
+			DefaultThinkingLevel: piDefaultThinkingLevel(selected.Efforts, selected.DefaultEffort),
+			ModelThinkingLevels:  localLevels,
 		}
 	case keepExistingDefault:
 		settingsDoc = existingSettings
+		settingsDoc.ModelThinkingLevels = localLevels
 		defaultPiModel = existingSettings.DefaultProvider + "/" + existingSettings.DefaultModel
+		if keptSpec, ok := specByKey[defaultPiModel]; ok {
+			existingLevel := strings.ToLower(strings.TrimSpace(existingSettings.DefaultThinkingLevel))
+			if existingLevel == "" || !specAllowsThinkingLevel(keptSpec.Efforts, existingLevel) {
+				settingsDoc.DefaultThinkingLevel = piDefaultThinkingLevel(keptSpec.Efforts, keptSpec.DefaultEffort)
+			} else {
+				settingsDoc.DefaultThinkingLevel = existingLevel
+			}
+		}
 	case selected != nil:
 		defaultPiModel = selected.PiModel
 		settingsDoc = piSettingsFile{
-			DefaultProvider: selected.Provider,
-			DefaultModel:    selected.Model,
-		}
-		if selected.DefaultEffort != "" && selected.DefaultEffort != "off" {
-			settingsDoc.DefaultThinkingLevel = selected.DefaultEffort
+			DefaultProvider:      selected.Provider,
+			DefaultModel:         selected.Model,
+			DefaultThinkingLevel: piDefaultThinkingLevel(selected.Efforts, selected.DefaultEffort),
+			ModelThinkingLevels:  localLevels,
 		}
 	case allowByokDefault && len(providers[byokPiProviderID].Models) > 0:
 		byokModel := providers[byokPiProviderID].Models[0].ID
@@ -573,6 +748,7 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 			DefaultProvider:      byokPiProviderID,
 			DefaultModel:         byokModel,
 			DefaultThinkingLevel: "off",
+			ModelThinkingLevels:  localLevels,
 		}
 	default:
 		if existingSettings.DefaultProvider != "" &&
@@ -580,11 +756,30 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 			existingSettings.DefaultProvider != byokPiProviderID {
 			return piDir, defaultPiModel, nil
 		}
+		settingsDoc = piSettingsFile{ModelThinkingLevels: localLevels}
 	}
 	if err := writeManagedPiSettings(piDir, settingsDoc); err != nil {
 		return "", "", err
 	}
 	return piDir, defaultPiModel, nil
+}
+
+func specAllowsThinkingLevel(efforts []string, level string) bool {
+	if len(efforts) == 0 {
+		return false
+	}
+	if level == "off" {
+		return true
+	}
+	if level == "none" {
+		return false
+	}
+	for _, raw := range efforts {
+		if strings.ToLower(strings.TrimSpace(raw)) == level {
+			return true
+		}
+	}
+	return false
 }
 
 // RemoveProxyByokPiProvider removes a loopback-proxy-backed localmodels-byok

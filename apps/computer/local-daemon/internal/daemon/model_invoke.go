@@ -205,8 +205,9 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Comm
 	if piDir != "" {
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
+	reasoningEffort := d.resolveLocalPiThinkingLevel(command.RuntimeType, model, request.ReasoningEffort)
 	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
-		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: request.ReasoningEffort,
+		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
 		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,

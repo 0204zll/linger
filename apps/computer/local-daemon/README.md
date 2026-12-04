@@ -526,6 +526,12 @@ before a Run, the downloaded model that Run's Agent names.
   env vars. Each model's `pi_model`
   (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
   reports it; the endpoint keeps only the loaded engine's `base_url`.
+  `SyncLocalPiProfile` also maps `"none"` in `pi_spec.efforts` to
+  `thinkingLevelMap["off"] = "none"` (so models whose templates treat an
+  omitted `reasoning_effort` as `high` still receive top-level
+  `"reasoning_effort": "none"`) and records each loaded model's resolved
+  default effort in `settings.json` (`defaultThinkingLevel` and per-model
+  `modelThinkingLevels`), clamping equal-distance effort ties downward.
 
 ## Model source
 

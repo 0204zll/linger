@@ -46,20 +46,21 @@ func localPiProviderID(modelID string) string {
 // $LOCALMODELS_STATE/runtime-index.json (localmodels.runtime-index/v1) or
 // $LOCALMODELS_STATE/library/models/*.json.
 type diskModelRecord struct {
-	ID            string
-	State         string
-	PiModel       string
-	BaseURL       string
-	HealthURL     string
-	ServedModel   string
-	DisplayName   string
-	API           string
-	DeployDir     string
-	APIKeyFile    string
-	ContextTokens uint64
-	Vision        bool
-	ErrorCode     string
-	PiSpec        *DirectPiModelSpec
+	ID               string
+	State            string
+	PiModel          string
+	BaseURL          string
+	HealthURL        string
+	ServedModel      string
+	DisplayName      string
+	API              string
+	DeployDir        string
+	APIKeyFile       string
+	ContextTokens    uint64
+	Vision           bool
+	ReasoningEfforts []string
+	ErrorCode        string
+	PiSpec           *DirectPiModelSpec
 }
 
 type diskScanResult struct {
@@ -151,6 +152,9 @@ type rawDiskModelRecord struct {
 			ContextTokens any `json:"context_tokens"`
 		} `json:"effective_posture"`
 	} `json:"load_posture"`
+	CatalogEntry *struct {
+		ReasoningEfforts []string `json:"reasoning_efforts"`
+	} `json:"catalog_entry"`
 	Error *struct {
 		Code string `json:"code"`
 	} `json:"error"`
@@ -551,6 +555,13 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			rec.ContextTokens = eff
 		}
 	}
+	if doc.CatalogEntry != nil && len(doc.CatalogEntry.ReasoningEfforts) > 0 {
+		for _, rawEffort := range doc.CatalogEntry.ReasoningEfforts {
+			if effort := strings.ToLower(strings.TrimSpace(rawEffort)); effort != "" {
+				rec.ReasoningEfforts = append(rec.ReasoningEfforts, effort)
+			}
+		}
+	}
 	if doc.Error != nil {
 		rec.ErrorCode = strings.TrimSpace(doc.Error.Code)
 	}
@@ -713,6 +724,10 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 	if ctxTokens == 0 {
 		ctxTokens = defaultLocalContext
 	}
+	efforts := rec.ReasoningEfforts
+	if len(efforts) == 0 {
+		efforts = []string{"low", "medium", "high"}
+	}
 	return DirectPiModelSpec{
 		Provider:      providerID,
 		Model:         servedModel,
@@ -722,8 +737,8 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		BaseURL:       rec.BaseURL,
 		ContextTokens: ctxTokens,
 		Vision:        rec.Vision,
-		Efforts:       []string{"low", "medium", "high"},
-		DefaultEffort: "medium",
+		Efforts:       efforts,
+		DefaultEffort: ResolveLocalDefaultEffort(efforts, ""),
 		APIKeyFile:    rec.APIKeyFile,
 	}, true
 }
@@ -776,9 +791,32 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 		return false
 	}
 	expectedCompat := piModelCompatForEndpoint(expectedAPI, expectedBaseURL)
-	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
-		return model.ID == spec.Model && samePiModelCompat(model.Compat, expectedCompat)
+	expectedReasoning := len(spec.Efforts) > 0
+	expectedMap := piThinkingLevelMap(spec.Efforts)
+	matchedModel := slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
+		return model.ID == spec.Model &&
+			samePiModelCompat(model.Compat, expectedCompat) &&
+			model.Reasoning == expectedReasoning &&
+			thinkingLevelMapsEqual(model.ThinkingLevelMap, expectedMap)
 	})
+	if !matchedModel {
+		return false
+	}
+	wantLevel := piDefaultThinkingLevel(spec.Efforts, spec.DefaultEffort)
+	settings := readManagedPiSettings(piDir)
+	if settings.ModelThinkingLevels[spec.Provider+"/"+spec.Model] != wantLevel {
+		return false
+	}
+	if wantLevel == "" {
+		return true
+	}
+	if settings.DefaultProvider == spec.Provider && settings.DefaultModel == spec.Model {
+		existingDefault := strings.ToLower(strings.TrimSpace(settings.DefaultThinkingLevel))
+		if existingDefault == "" || !specAllowsThinkingLevel(spec.Efforts, existingDefault) {
+			return false
+		}
+	}
+	return true
 }
 
 // collectLoadedDiskSpecs converts all loaded disk records with valid loopback
