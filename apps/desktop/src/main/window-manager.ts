@@ -725,19 +725,15 @@ export class WindowManagerModule implements Module {
       }
       this.#handlingClose = true;
       void hideDecision
-        .then(
-          async (shouldHide) => {
-            if (this.#quitting || window.isDestroyed()) return;
-            if (shouldHide) {
-              window.hide();
-              return;
-            }
-            await this.#quitFromCloseInner(window);
-          },
-          () => {
-            if (!this.#quitting && !window.isDestroyed()) window.hide();
-          },
-        )
+        .catch(() => false)
+        .then(async (shouldHide) => {
+          if (this.#quitting || window.isDestroyed()) return;
+          if (shouldHide) {
+            window.hide();
+            return;
+          }
+          await this.#quitFromCloseInner(window);
+        })
         .finally(() => {
           this.#handlingClose = false;
         });

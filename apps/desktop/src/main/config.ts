@@ -137,6 +137,12 @@ export function allowLoopbackUpdateFeed(
   return env.LINGER_ALLOW_LOOPBACK_TEST_FEED === "1";
 }
 
+export function hasSessionBusAddress(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return Boolean(env.DBUS_SESSION_BUS_ADDRESS?.trim());
+}
+
 // Why config.json, which exists, could not be used: unreadable, not JSON,
 // or not the shape above.
 export interface UnreadableConfig {

@@ -56,7 +56,7 @@ export interface TrayOptions {
   readonly quit: () => void;
   // Linux-only probe for a registered StatusNotifierHost; defaults to
   // probing org.kde.StatusNotifierWatcher over the session D-Bus.
-  readonly probeLinuxTray?: () => Promise<boolean | undefined>;
+  readonly probeLinuxTray?: typeof probeLinuxStatusNotifierHost;
 }
 
 const BUSY_FRAME_MS = 400;
@@ -185,18 +185,15 @@ export class TrayModule implements Module {
     try {
       const probe =
         this.#options.probeLinuxTray ?? probeLinuxStatusNotifierHost;
-      const available = await probe();
-      if (available === false) {
-        this.#ctx?.log.warn("tray.linux_host_unavailable");
-        return false;
-      }
-      return true;
-    } catch (error) {
-      this.#ctx?.log.warn("tray.linux_host_probe_failed", {
-        error: String(error),
+      const status = await probe();
+      if (status === "registered") return true;
+      this.#ctx?.log.warn("tray.linux_host_unavailable", { reason: status });
+    } catch {
+      this.#ctx?.log.warn("tray.linux_host_unavailable", {
+        reason: "probe_failed",
       });
-      return true;
     }
+    return false;
   }
 
   #status() {

@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
 
+import { hasSessionBusAddress } from "./config.js";
+
 const PROBE_TIMEOUT_MS = 1_500;
 
-export type LinuxTrayProbeTool = "dbus-send" | "gdbus" | "busctl";
+type LinuxTrayProbeTool = "dbus-send" | "gdbus" | "busctl";
 
 export interface ProbeCommandResult {
   readonly code: number | null;
@@ -102,7 +104,7 @@ const STRUCTURED_MISSING_WATCHER_ERRORS = [
   "org.freedesktop.DBus.Error.UnknownProperty",
 ] as const;
 
-export function parseStatusNotifierReply(
+function parseStatusNotifierReply(
   tool: LinuxTrayProbeTool,
   stdout: string,
 ): boolean | undefined {
@@ -123,7 +125,7 @@ export function parseStatusNotifierReply(
   return undefined;
 }
 
-export function isMissingStatusNotifierError(stderr: string): boolean {
+function isMissingStatusNotifierError(stderr: string): boolean {
   return STRUCTURED_MISSING_WATCHER_ERRORS.some((name) =>
     stderr.includes(name),
   );
@@ -158,45 +160,51 @@ function defaultRunCommand(
   });
 }
 
+export type LinuxTrayHostStatus =
+  | "registered"
+  | "session_bus_address_missing"
+  | "session_bus_query_failed"
+  | "watcher_absent"
+  | "watcher_unavailable"
+  | "host_not_registered"
+  | "host_query_failed"
+  | "probe_tools_missing";
+
 /**
  * Checks whether a Linux desktop session currently has a registered
  * StatusNotifierHost (`org.kde.StatusNotifierWatcher.IsStatusNotifierHostRegistered`).
  * Queries `org.freedesktop.DBus.NameHasOwner` first so both `dbus-daemon` and
  * `dbus-broker` return a structured boolean without triggering D-Bus activation
  * or relying on error prose.
- *
- * Returns `true` when a host is registered, `false` when no watcher or host is
- * registered, and `undefined` when availability could not be determined.
  */
 export async function probeLinuxStatusNotifierHost(
   options: {
-    readonly platform?: NodeJS.Platform;
     readonly timeoutMs?: number;
     readonly runCommand?: ProbeCommandRunner;
   } = {},
-): Promise<boolean | undefined> {
-  const platform = options.platform ?? process.platform;
-  if (platform !== "linux") return true;
+): Promise<LinuxTrayHostStatus> {
+  if (!hasSessionBusAddress()) return "session_bus_address_missing";
   const runCommand = options.runCommand ?? defaultRunCommand;
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
 
   for (const { tool, nameHasOwnerArgs, hostRegisteredArgs } of PROBE_TOOLS) {
     const ownerResult = await runCommand(tool, nameHasOwnerArgs, timeoutMs);
     if (ownerResult.errorCode === "ENOENT") continue;
-    if (ownerResult.code !== 0) return undefined;
+    if (ownerResult.code !== 0) return "session_bus_query_failed";
 
     const hasOwner = parseStatusNotifierReply(tool, ownerResult.stdout);
-    if (hasOwner === false) return false;
-    if (hasOwner !== true) return undefined;
+    if (hasOwner === false) return "watcher_absent";
+    if (hasOwner !== true) return "session_bus_query_failed";
 
     const hostResult = await runCommand(tool, hostRegisteredArgs, timeoutMs);
     if (hostResult.code === 0) {
-      return parseStatusNotifierReply(tool, hostResult.stdout);
+      const registered = parseStatusNotifierReply(tool, hostResult.stdout);
+      if (registered === true) return "registered";
+      if (registered === false) return "host_not_registered";
+    } else if (isMissingStatusNotifierError(hostResult.stderr)) {
+      return "watcher_unavailable";
     }
-    if (isMissingStatusNotifierError(hostResult.stderr)) {
-      return false;
-    }
-    return undefined;
+    return "host_query_failed";
   }
-  return undefined;
+  return "probe_tools_missing";
 }

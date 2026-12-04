@@ -1,183 +1,100 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  isMissingStatusNotifierError,
-  parseStatusNotifierReply,
   probeLinuxStatusNotifierHost,
   type ProbeCommandRunner,
 } from "./linux-tray-probe.js";
 
+const missingTool = { code: 1, errorCode: "ENOENT", stdout: "", stderr: "" };
+const failed = { code: 1, stdout: "", stderr: "Connection refused" };
+const reply = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+
 describe("linux-tray-probe", () => {
-  it("returns true without spawning probes on non-Linux platforms", async () => {
+  beforeEach(() =>
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/test/bus"),
+  );
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("does not spawn a probe or autolaunch a bus without a session address", async () => {
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
     const runCommand = vi.fn<ProbeCommandRunner>();
-    expect(
-      await probeLinuxStatusNotifierHost({ platform: "darwin", runCommand }),
-    ).toBe(true);
-    expect(
-      await probeLinuxStatusNotifierHost({ platform: "win32", runCommand }),
-    ).toBe(true);
+    expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+      "session_bus_address_missing",
+    );
     expect(runCommand).not.toHaveBeenCalled();
   });
 
-  it("queries NameHasOwner first and returns false without activating when no watcher is owned (dbus-daemon and dbus-broker)", async () => {
-    const calls: Array<{ file: string; args: readonly string[] }> = [];
-    const result = await probeLinuxStatusNotifierHost({
-      platform: "linux",
-      runCommand: async (file, args) => {
-        calls.push({ file, args });
-        return { code: 0, stdout: "   boolean false\n", stderr: "" };
-      },
-    });
-
-    expect(result).toBe(false);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.file).toBe("dbus-send");
-    expect(calls[0]?.args).toContain("org.freedesktop.DBus.NameHasOwner");
-  });
-
-  it("queries IsStatusNotifierHostRegistered only when NameHasOwner returns true", async () => {
-    expect(parseStatusNotifierReply("dbus-send", "   boolean true\n")).toBe(
-      true,
+  it("distinguishes a failed session connection from an unowned watcher", async () => {
+    const runCommand = vi
+      .fn<ProbeCommandRunner>()
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce(reply("boolean false"));
+    expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+      "session_bus_query_failed",
     );
-    expect(parseStatusNotifierReply("dbus-send", "   boolean false\n")).toBe(
-      false,
+    expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+      "watcher_absent",
     );
-    expect(parseStatusNotifierReply("gdbus", "(true,)\n")).toBe(true);
-    expect(parseStatusNotifierReply("gdbus", "(<false>,)\n")).toBe(false);
-    expect(parseStatusNotifierReply("busctl", "b true\n")).toBe(true);
-    expect(parseStatusNotifierReply("busctl", "b false\n")).toBe(false);
-    expect(parseStatusNotifierReply("busctl", "s unexpected")).toBeUndefined();
-
-    const calls: Array<{ file: string; args: readonly string[] }> = [];
-    const registered = await probeLinuxStatusNotifierHost({
-      platform: "linux",
-      runCommand: async (file, args) => {
-        calls.push({ file, args });
-        if (args.includes("org.freedesktop.DBus.NameHasOwner")) {
-          return { code: 0, stdout: "   boolean true\n", stderr: "" };
-        }
-        return {
-          code: 0,
-          stdout: "   variant       boolean true\n",
-          stderr: "",
-        };
-      },
-    });
-    expect(registered).toBe(true);
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.args).toContain("org.freedesktop.DBus.NameHasOwner");
-    expect(calls[1]?.args).toContain("string:IsStatusNotifierHostRegistered");
-
-    const watcherWithoutHost = await probeLinuxStatusNotifierHost({
-      platform: "linux",
-      runCommand: async (_file, args) => {
-        if (args.includes("org.freedesktop.DBus.NameHasOwner")) {
-          return { code: 0, stdout: "   boolean true\n", stderr: "" };
-        }
-        return {
-          code: 0,
-          stdout: "   variant       boolean false\n",
-          stderr: "",
-        };
-      },
-    });
-    expect(watcherWithoutHost).toBe(false);
+    expect(runCommand.mock.calls.map(([, args]) => args)).toEqual([
+      expect.arrayContaining(["org.freedesktop.DBus.NameHasOwner"]),
+      expect.arrayContaining(["org.freedesktop.DBus.NameHasOwner"]),
+    ]);
   });
 
-  it("prefers dbus-send, then gdbus, then busctl when tools are missing", async () => {
-    const gdbusCalls: string[] = [];
-    const viaGdbus = await probeLinuxStatusNotifierHost({
-      platform: "linux",
-      runCommand: async (file, args) => {
-        gdbusCalls.push(file);
-        if (file === "dbus-send") {
-          return { code: 1, errorCode: "ENOENT", stdout: "", stderr: "" };
-        }
-        if (args.includes("org.freedesktop.DBus.NameHasOwner")) {
-          return { code: 0, stdout: "(true,)\n", stderr: "" };
-        }
-        return { code: 0, stdout: "(<false>,)\n", stderr: "" };
-      },
-    });
-    expect(viaGdbus).toBe(false);
-    expect(gdbusCalls).toEqual(["dbus-send", "gdbus", "gdbus"]);
+  it.each([
+    [
+      "dbus-send",
+      "boolean true",
+      "variant boolean false",
+      "variant boolean true",
+    ],
+    ["gdbus", "(true,)", "(<false>,)", "(<true>,)"],
+    ["busctl", "b true", "b false", "b true"],
+  ])(
+    "checks the live host property with %s when earlier tools are missing",
+    async (tool, owner, absent, registered) => {
+      for (const [property, expected] of [
+        [absent, "host_not_registered"],
+        [registered, "registered"],
+      ] as const) {
+        const runCommand = vi.fn<ProbeCommandRunner>(async (file, args) => {
+          if (file !== tool) return missingTool;
+          return reply(
+            args.some((arg) => arg.endsWith("IsStatusNotifierHostRegistered"))
+              ? property
+              : owner,
+          );
+        });
+        expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(
+          expected,
+        );
+        const order = ["dbus-send", "gdbus", "busctl"];
+        expect(runCommand.mock.calls.map(([file]) => file)).toEqual([
+          ...order.slice(0, order.indexOf(tool)),
+          tool,
+          tool,
+        ]);
+      }
+    },
+  );
 
-    const busctlCalls: string[] = [];
-    const viaBusctl = await probeLinuxStatusNotifierHost({
-      platform: "linux",
-      runCommand: async (file, args) => {
-        busctlCalls.push(file);
-        if (file !== "busctl") {
-          return { code: 1, errorCode: "ENOENT", stdout: "", stderr: "" };
-        }
-        if (args.includes("NameHasOwner")) {
-          return { code: 0, stdout: "b false\n", stderr: "" };
-        }
-        return { code: 0, stdout: "b true\n", stderr: "" };
-      },
-    });
-    expect(viaBusctl).toBe(false);
-    expect(busctlCalls).toEqual(["dbus-send", "gdbus", "busctl"]);
-  });
-
-  it("matches only structured D-Bus error names and returns undefined on unknown errors or missing tools", async () => {
-    expect(
-      isMissingStatusNotifierError(
-        "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: ...",
-      ),
-    ).toBe(true);
-    expect(
-      isMissingStatusNotifierError("org.freedesktop.DBus.Error.NameHasNoOwner"),
-    ).toBe(true);
-    expect(
-      isMissingStatusNotifierError(
-        "org.freedesktop.DBus.Error.UnknownProperty",
-      ),
-    ).toBe(true);
-    expect(isMissingStatusNotifierError("The name is not activatable")).toBe(
-      false,
-    );
-    expect(isMissingStatusNotifierError("Permission denied")).toBe(false);
-
-    // Watcher disappeared between NameHasOwner and Properties.Get with structured error.
-    expect(
-      await probeLinuxStatusNotifierHost({
-        platform: "linux",
-        runCommand: async (_file, args) => {
-          if (args.includes("org.freedesktop.DBus.NameHasOwner")) {
-            return { code: 0, stdout: "   boolean true\n", stderr: "" };
-          }
-          return {
-            code: 1,
-            stdout: "",
-            stderr:
-              "Error org.freedesktop.DBus.Error.NameHasNoOwner: Could not get owner",
-          };
-        },
-      }),
-    ).toBe(false);
-
-    expect(
-      await probeLinuxStatusNotifierHost({
-        platform: "linux",
-        runCommand: async () => ({
-          code: 1,
-          stdout: "",
-          stderr: "Connection timed out",
-        }),
-      }),
-    ).toBeUndefined();
-
-    expect(
-      await probeLinuxStatusNotifierHost({
-        platform: "linux",
-        runCommand: async () => ({
-          code: 1,
-          errorCode: "ENOENT",
-          stdout: "",
-          stderr: "",
-        }),
-      }),
-    ).toBeUndefined();
-  });
+  it.each([
+    [reply("unexpected"), undefined, "session_bus_query_failed"],
+    [reply("boolean true"), failed, "host_query_failed"],
+    [reply("boolean true"), reply("unexpected"), "host_query_failed"],
+    [
+      reply("boolean true"),
+      { ...failed, stderr: "org.freedesktop.DBus.Error.NameHasNoOwner" },
+      "watcher_unavailable",
+    ],
+    [missingTool, undefined, "probe_tools_missing"],
+  ] as const)(
+    "fails closed on missing tools, failed queries and malformed replies (%j, %j)",
+    async (owner, host, expected) => {
+      const runCommand = vi.fn<ProbeCommandRunner>().mockResolvedValue(owner);
+      if (host)
+        runCommand.mockResolvedValueOnce(owner).mockResolvedValueOnce(host);
+      expect(await probeLinuxStatusNotifierHost({ runCommand })).toBe(expected);
+    },
+  );
 });

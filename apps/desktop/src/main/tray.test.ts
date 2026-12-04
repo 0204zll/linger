@@ -62,11 +62,12 @@ vi.mock("./tray-icon.js", () => ({
   renderComputerUseBadgeIcon: () => Buffer.alloc(16),
 }));
 
+import type { LinuxTrayHostStatus } from "./linux-tray-probe.js";
 import { EventBus } from "./modules.js";
-import { stubModule, testHost } from "./test-support.js";
+import { silentLog, stubModule, testHost } from "./test-support.js";
 import { TrayModule } from "./tray.js";
 
-function createTrayHost(probeLinuxTray?: () => Promise<boolean | undefined>) {
+function createTrayHost(probeLinuxTray?: () => Promise<LinuxTrayHostStatus>) {
   const tray = new TrayModule({
     quit: vi.fn(),
     ...(probeLinuxTray ? { probeLinuxTray } : {}),
@@ -149,8 +150,9 @@ describe("TrayModule availability", () => {
 
   it("probes live on demand on Linux instead of caching startup state", async () => {
     Object.defineProperty(process, "platform", { value: "linux" });
-    let hostRegistered: boolean | undefined = false;
-    const probe = vi.fn(async () => hostRegistered);
+    let status: LinuxTrayHostStatus = "watcher_absent";
+    const probe = vi.fn(async () => status);
+    const warn = vi.spyOn(silentLog, "warn");
     const { host, tray } = createTrayHost(probe);
     await host.start();
     // Startup must not run a one-shot probe.
@@ -158,26 +160,38 @@ describe("TrayModule availability", () => {
 
     expect(await tray.checkAvailable()).toBe(false);
     expect(probe).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith("tray.linux_host_unavailable", {
+      reason: "watcher_absent",
+    });
 
     // Panel / AppIndicator extension registers later -> live probe reflects it.
-    hostRegistered = true;
+    status = "registered";
     expect(await tray.checkAvailable()).toBe(true);
     expect(probe).toHaveBeenCalledTimes(2);
 
     // Panel stops later -> live probe reflects it.
-    hostRegistered = false;
+    status = "host_not_registered";
     expect(await tray.checkAvailable()).toBe(false);
     expect(probe).toHaveBeenCalledTimes(3);
 
-    // Indeterminate probe stays conservative (keeps tray available).
-    hostRegistered = undefined;
-    expect(await tray.checkAvailable()).toBe(true);
+    status = "session_bus_address_missing";
+    expect(await tray.checkAvailable()).toBe(false);
+    expect(warn).toHaveBeenCalledWith("tray.linux_host_unavailable", {
+      reason: status,
+    });
+
+    probe.mockRejectedValueOnce(new Error("Probe failed"));
+    expect(await tray.checkAvailable()).toBe(false);
+    expect(warn).toHaveBeenCalledWith("tray.linux_host_unavailable", {
+      reason: "probe_failed",
+    });
+    warn.mockRestore();
     await host.stop("quit");
   });
 
   it("probes live even if called before Tray.start() finishes", async () => {
     Object.defineProperty(process, "platform", { value: "linux" });
-    const probe = vi.fn(async () => true);
+    const probe = vi.fn(async () => "registered" as const);
     const { tray } = createTrayHost(probe);
     expect(await tray.checkAvailable()).toBe(true);
     expect(probe).toHaveBeenCalledOnce();
@@ -186,7 +200,7 @@ describe("TrayModule availability", () => {
   it("does not run the Linux D-Bus probe on macOS or Windows", async () => {
     for (const platform of ["darwin", "win32"] as const) {
       Object.defineProperty(process, "platform", { value: platform });
-      const probe = vi.fn(async () => false);
+      const probe = vi.fn(async () => "watcher_absent" as const);
       const { host, tray } = createTrayHost(probe);
       await host.start();
       expect(await tray.checkAvailable()).toBe(true);

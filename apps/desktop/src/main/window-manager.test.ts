@@ -1859,6 +1859,25 @@ describe("WindowManagerModule", () => {
     await host.stop("quit");
   });
 
+  it("requests quit without hiding if the tray availability check rejects", async () => {
+    const requestQuit = vi.fn();
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      {
+        hideOnClose: async () => {
+          throw new Error("Probe failed");
+        },
+        requestQuit,
+      },
+    );
+    await host.start();
+    const win = state.windows.at(-1)!;
+    win.emit("close", { preventDefault: vi.fn() });
+    await vi.waitFor(() => expect(requestQuit).toHaveBeenCalledOnce());
+    expect(win.hide).not.toHaveBeenCalled();
+    await host.stop("quit");
+  });
+
   it("handles async hideOnClose probes and ignores re-entrant closes while probing or confirming quit", async () => {
     let resolveProbe!: (value: boolean) => void;
     let resolveQuit!: () => void;
