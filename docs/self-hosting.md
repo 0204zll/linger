@@ -43,7 +43,7 @@ AGENT_RUNNER_PUBLIC_GATEWAY_URL=ws://192.168.1.10:3000/v1/runner-gateway
 LINGER_SECRET_SEED=<output of: openssl rand -base64 32>
 ```
 
-Voice needs a Soniox key; [Voice](voice.md) shows how to turn it on. To
+[Voice](voice.md) explains how to use the local speech model or configure Soniox for transcription. To
 develop on the code with hot reload instead, `pnpm dev` runs every service on
 your machine against a PostgreSQL you provide; see
 [Local PostgreSQL 17 for development](local-postgresql.md) and

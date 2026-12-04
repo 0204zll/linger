@@ -13,19 +13,38 @@ Voice runs wherever the deployment can run it: TeamHub's
 or missing ffmpeg keep voice off; TeamHub still starts and logs
 `voice.media_unavailable` for the last two.
 
-Each feature then needs its provider key: [Soniox](https://soniox.com) for
-recording and dictation, [xAI](https://x.ai) for Grok Live voice mode; either
-works without the other. Set a key in `SONIOX_API_KEY` or `XAI_API_KEY`, or
-save it in the app when voice asks for it. A saved key applies at once,
-without a restart; an environment key wins over a saved one and cannot be
-replaced from the app. Node Services starts the matching voice workers
-within seconds of a save and stops them when a key goes away.
+### Speech transcription
 
-Saved keys are shared by everyone on the server, and any signed-in person can
-save or replace one. Live transcription and archive recovery send the audio to
-the Soniox account whose key is in effect, so on a server several people
-share, set `SONIOX_API_KEY` and `XAI_API_KEY` in the environment: that locks
-the keys against replacement from the app.
+Dictation, Pocket notes and meeting recordings can use a speech model on a
+connected Computer without a Soniox key. In **Settings → Voice**, go to
+**Speech-to-text** and click **Manage…**. Find a local model, click **Download**
+if needed, then select **Use** when offered. Downloading requires network
+access. The Computer needs to stay connected to Linger while transcribing.
+
+During local transcription, the voice worker sends audio segments to the
+selected Computer for recognition. [Soniox](https://soniox.com) provides
+speaker separation in cloud transcripts. Archive recovery uses the speech
+provider saved when the recording started. For a local recording, recovery
+uses the saved Computer and speech model when they are available. If that
+local setup is unavailable, missing sections stay unrecovered, even with a
+Soniox key configured.
+
+To configure Soniox, open **Manage…** under **Speech-to-text** and add a key
+under **Soniox Cloud**. Select **Use** if offered. Use the **Model** selector
+under **Speech-to-text** to switch between installed local models and configured
+**Soniox Cloud**.
+
+Self-hosted deployments offer local speech by default. Set `LINGER_LOCAL_SPEECH=off` to
+hide local speech options and offer cloud transcription when a Soniox key
+is configured.
+
+### Cloud keys and deployment
+
+Grok Live voice mode requires an [xAI](https://x.ai) key. Set cloud keys in
+`SONIOX_API_KEY` or `XAI_API_KEY`, or save them in the app. Saved keys take
+effect without a restart and are shared by everyone on the server. On a
+shared server, set the keys in the environment to prevent replacement from
+the app.
 
 - The Linger app always runs the LiveKit server and ffmpeg it bundles; save
   the keys in the app. Keys written by hand into `user.env` in the instance
@@ -46,13 +65,12 @@ port for HTTP/WebSocket), with media on one UDP port (`127.0.0.1` only on macOS
 and Linux; local interfaces alongside `127.0.0.1` with ICE-Lite on Windows,
 where the network stack blocks cross-scope UDP between WebRTC's non-loopback
 sockets and `127.0.0.1`, keeping external IP discovery and public STUN off).
-Because signalling stays loopback-only, ICE credentials never leave the
-computer, and no media leaves the computer except to the speech services
-(Soniox, xAI) and the voice model Node Services downloads when its voice role
-starts. On Windows, binding non-loopback UDP interfaces can trigger a first-run
-Windows Defender Firewall prompt, and switching networks or coming online after
-an offline start requires restarting LiveKit because its single-port UDP mux
-snapshots local interfaces at startup.
+Signalling and ICE credentials stay on the computer. Cloud voice features
+send audio to the configured service. On Windows, binding non-loopback UDP
+interfaces can trigger a first-run Windows Defender Firewall prompt, and
+switching networks or coming online after an offline start requires
+restarting LiveKit because its single-port UDP mux snapshots local interfaces
+at startup.
 
 Browsers allow the microphone only on `localhost` or HTTPS, so voice from
 another computer needs an HTTPS proxy in front of port 3000.
