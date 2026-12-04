@@ -91,15 +91,15 @@ Run the pinned script without cloning the repository:
 
 ```sh
 # global
-curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.106/stack.sh | sh -s -- --region global --help
+curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.108/stack.sh | sh -s -- --region global --help
 # cn
-curl -fsSL https://releases.heylinger.com/cli/localmodels/0.1.0.dev106/stack.sh | sh -s -- --region cn --help
+curl -fsSL https://releases.heylinger.com/cli/localmodels/0.1.0.dev108/stack.sh | sh -s -- --region cn --help
 ```
 
 ```powershell
-irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.106/stack.ps1 -OutFile stack.ps1
+irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.108/stack.ps1 -OutFile stack.ps1
 powershell -ExecutionPolicy Bypass -File .\stack.ps1 -Region global --help
-# cn script URL: https://releases.heylinger.com/cli/localmodels/0.1.0.dev106/stack.ps1
+# cn script URL: https://releases.heylinger.com/cli/localmodels/0.1.0.dev108/stack.ps1
 ```
 
 The cn script comes from the release CDN, where the release job uploads it and reads it back by
@@ -113,7 +113,7 @@ Each localmodels release publishes the platform kits and the platform-independen
 To adopt a release, manually copy its generated `stack.sh`, `stack.ps1` and this section into the
 consumer repository, preserving the other install scripts and README sections. Keep the generated files unchanged.
 The version pin only says which published CLI runs; platform and GPU support and real-device acceptance status are set by
-simplex-localmodels's product documents and llm-inference-lab's dated reports.
+simplex-localmodels's release notes and hardware compatibility documentation.
 
 <!-- <<< llm-inference-lab: stack -->
 
