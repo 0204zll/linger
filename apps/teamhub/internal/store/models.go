@@ -1284,6 +1284,14 @@ type PersonalInsight struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PersonalProfileActivitySyncState struct {
+	TenantID            string             `json:"tenant_id"`
+	OwnerActorID        string             `json:"owner_actor_id"`
+	SyncedMemoryVersion int32              `json:"synced_memory_version"`
+	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+}
+
 type PersonalProfileBuild struct {
 	TenantID     string             `json:"tenant_id"`
 	OwnerActorID string             `json:"owner_actor_id"`
@@ -1292,12 +1300,10 @@ type PersonalProfileBuild struct {
 }
 
 type PersonalProfileCurrent struct {
-	TenantID            string             `json:"tenant_id"`
-	OwnerActorID        string             `json:"owner_actor_id"`
-	RevisionID          string             `json:"revision_id"`
-	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
-	SyncedMemoryVersion int32              `json:"synced_memory_version"`
-	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
+	TenantID     string             `json:"tenant_id"`
+	OwnerActorID string             `json:"owner_actor_id"`
+	RevisionID   string             `json:"revision_id"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type PersonalProfileGeneration struct {

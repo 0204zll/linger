@@ -665,7 +665,12 @@ export function postgresUserMemoryStore(sql: postgres.Sql) {
         const saved = {
           version: (current?.version ?? 0) + 1,
           sections: next.sections,
-          baseProfileRevisionId: next.baseProfileRevisionId,
+          // Preserve an in-place base_profile_revision_id advance committed by
+          // Profile activity sync while daily/weekly dreaming ran outside the lock.
+          baseProfileRevisionId:
+            next.source === "daily" || next.source === "weekly"
+              ? (current?.baseProfileRevisionId ?? null)
+              : next.baseProfileRevisionId,
         };
         await record(
           tx,

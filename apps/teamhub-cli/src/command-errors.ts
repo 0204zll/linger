@@ -61,7 +61,7 @@ const templates: Record<RemoteCode, string> = {
   profile_document_invalid:
     "The Personal Profile document has an invalid field; see the issues for its path. Text is plain: no heading lines, images or scripts.",
   profile_module_empty:
-    "A Personal Profile module is empty; see the issues for its path. Give it an overview or at least one point.",
+    "The Personal Profile has no content across its modules; give at least one module an overview, point, or timeline entry.",
   payload_too_large:
     "The request is larger than TeamHub accepts; send less content or split it.",
   task_finish_conflict:

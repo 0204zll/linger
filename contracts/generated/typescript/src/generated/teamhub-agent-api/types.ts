@@ -1795,19 +1795,19 @@ export interface components {
       description: string;
       details: string[];
     };
-    /** @description The Background module; it needs a non-blank overview, a point, or a timeline entry. */
+    /** @description The Background module; may be empty on partial profiles when another module carries content. */
     PersonalProfileBackground: {
       overview: string;
       points: components["schemas"]["PersonalProfilePoint"][];
       /** @description Entries in the submitted order. */
       timeline: components["schemas"]["PersonalProfileTimelineEntry"][];
     };
-    /** @description One Profile module; it needs a non-blank overview or at least one point. */
+    /** @description One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module. */
     PersonalProfileModule: {
       overview: string;
       points: components["schemas"]["PersonalProfilePoint"][];
     };
-    /** @description The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. TeamHub renders the Markdown. Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field. */
+    /** @description The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. Individual modules may be empty, while at least one module must carry content. TeamHub renders the Markdown (omitting empty modules). Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field. */
     PersonalProfileDocument: {
       name: string;
       background: components["schemas"]["PersonalProfileBackground"];

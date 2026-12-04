@@ -47,6 +47,15 @@ const (
 	StyleWeeklyMinTotalBytes = 1200
 	// StyleInitialLookback bounds the first style scan when no watermark exists.
 	StyleInitialLookback = 30 * 24 * time.Hour
+	// MemoryDeltaRevisionLimit bounds how many unsynced user_memory_revisions
+	// rows one activity sync run inspects so large backlogs drain incrementally.
+	MemoryDeltaRevisionLimit = 25
+	// MemoryDeltaMaxEdits and MemoryDeltaMaxBytes bound the Channel 1 payload
+	// sent in one activity sync call so long offline backlogs cannot overflow
+	// local model context windows.
+	MemoryDeltaMaxEdits           = 60
+	MemoryDeltaMaxBytes           = 12 << 10
+	MemoryDeltaMaxChangeNoteBytes = 200
 
 	// ActivitySyncTargetBytes is the rendered Markdown size target for automated
 	// activity sync; crossing it sets capacity.compact=true.
@@ -326,51 +335,123 @@ func truncateUTF8Bytes(text string, maxBytes int) string {
 	return strings.TrimSpace(text[:end])
 }
 
-// ExtractMemoryEdits parses structured edits from daily and weekly
-// user_memory_revisions rows. Revisions written by profile sync or rollback are
-// skipped so Profile sync never echoes back its own changes.
-func ExtractMemoryEdits(revisions []store.ListUnsyncedUserMemoryRevisionsRow) []MemoryDeltaEdit {
-	var edits []MemoryDeltaEdit
-	for _, rev := range revisions {
-		if rev.Source != "daily" && rev.Source != "weekly" {
-			continue
-		}
-		date := ""
-		if rev.CreatedAt.Valid {
-			date = rev.CreatedAt.Time.UTC().Format("2006-01-02")
-		}
-		var evidence []json.RawMessage
-		if err := json.Unmarshal(rev.Evidence, &evidence); err != nil {
-			continue
-		}
-		for _, item := range evidence {
-			var envelope struct {
-				Edits []struct {
-					Op      string          `json:"op"`
-					Section string          `json:"section"`
-					Old     json.RawMessage `json:"old"`
-					Text    string          `json:"text"`
-				} `json:"edits"`
-			}
-			if err := json.Unmarshal(item, &envelope); err != nil || len(envelope.Edits) == 0 {
-				continue
-			}
-			for _, raw := range envelope.Edits {
-				if raw.Op == "" || raw.Section == "" {
-					continue
-				}
-				edits = append(edits, MemoryDeltaEdit{
-					Op:         raw.Op,
-					Section:    raw.Section,
-					Old:        decodeEditOld(raw.Old),
-					Text:       strings.TrimSpace(raw.Text),
-					Date:       date,
-					ChangeNote: strings.TrimSpace(rev.ChangeNote),
-				})
-			}
+// ExtractMemoryEdits parses bounded structured edits from daily and weekly
+// user_memory_revisions rows in ascending version order. Revisions written by
+// profile sync or rollback drop earlier edits in the batch so undone or
+// superseded edits are never replayed. Large backlogs stop on a revision
+// boundary so remaining versions drain on subsequent runs.
+func ExtractMemoryEdits(revisions []store.ListUnsyncedUserMemoryRevisionsRow) ([]MemoryDeltaEdit, int32, string) {
+	if len(revisions) == 0 {
+		return nil, 0, ""
+	}
+	startIdx := 0
+	var (
+		consumedVersion int32
+		latestMarkdown  string
+	)
+	for i, rev := range revisions {
+		if rev.Source == "rollback" || rev.Source == "profile" {
+			startIdx = i + 1
+			consumedVersion = rev.Version
+			latestMarkdown = rev.Markdown
 		}
 	}
-	return edits
+	var (
+		edits     []MemoryDeltaEdit
+		usedBytes int
+	)
+	for _, rev := range revisions[startIdx:] {
+		if rev.Source != "daily" && rev.Source != "weekly" {
+			consumedVersion = rev.Version
+			latestMarkdown = rev.Markdown
+			continue
+		}
+		revEdits, revBytes := parseRevisionMemoryEdits(rev)
+		if len(edits) > 0 && (len(edits)+len(revEdits) > MemoryDeltaMaxEdits || usedBytes+revBytes > MemoryDeltaMaxBytes) {
+			break
+		}
+		if len(edits) == 0 && (len(revEdits) > MemoryDeltaMaxEdits || revBytes > MemoryDeltaMaxBytes) {
+			revEdits, revBytes = capRevisionMemoryEdits(revEdits, MemoryDeltaMaxEdits, MemoryDeltaMaxBytes)
+		}
+		edits = append(edits, revEdits...)
+		usedBytes += revBytes
+		consumedVersion = rev.Version
+		latestMarkdown = rev.Markdown
+	}
+	return edits, consumedVersion, latestMarkdown
+}
+
+func parseRevisionMemoryEdits(rev store.ListUnsyncedUserMemoryRevisionsRow) ([]MemoryDeltaEdit, int) {
+	date := ""
+	if rev.CreatedAt.Valid {
+		date = rev.CreatedAt.Time.UTC().Format("2006-01-02")
+	}
+	changeNote := truncateUTF8Bytes(strings.TrimSpace(rev.ChangeNote), MemoryDeltaMaxChangeNoteBytes)
+	var evidence []json.RawMessage
+	if err := json.Unmarshal(rev.Evidence, &evidence); err != nil {
+		return nil, 0
+	}
+	var (
+		edits      []MemoryDeltaEdit
+		totalBytes int
+	)
+	for _, item := range evidence {
+		var envelope struct {
+			Edits []struct {
+				Op      string          `json:"op"`
+				Section string          `json:"section"`
+				Old     json.RawMessage `json:"old"`
+				Text    string          `json:"text"`
+			} `json:"edits"`
+		}
+		if err := json.Unmarshal(item, &envelope); err != nil || len(envelope.Edits) == 0 {
+			continue
+		}
+		for _, raw := range envelope.Edits {
+			if raw.Op == "" || raw.Section == "" {
+				continue
+			}
+			edit := MemoryDeltaEdit{
+				Op:         raw.Op,
+				Section:    raw.Section,
+				Old:        decodeEditOld(raw.Old),
+				Text:       strings.TrimSpace(raw.Text),
+				Date:       date,
+				ChangeNote: changeNote,
+			}
+			totalBytes += memoryDeltaEditBytes(edit)
+			edits = append(edits, edit)
+		}
+	}
+	return edits, totalBytes
+}
+
+func capRevisionMemoryEdits(edits []MemoryDeltaEdit, maxEdits, maxBytes int) ([]MemoryDeltaEdit, int) {
+	if len(edits) == 0 {
+		return nil, 0
+	}
+	capped := make([]MemoryDeltaEdit, 0, min(len(edits), maxEdits))
+	usedBytes := 0
+	for _, edit := range edits {
+		if len(capped) >= maxEdits {
+			break
+		}
+		n := memoryDeltaEditBytes(edit)
+		if len(capped) > 0 && usedBytes+n > maxBytes {
+			break
+		}
+		capped = append(capped, edit)
+		usedBytes += n
+	}
+	return capped, usedBytes
+}
+
+func memoryDeltaEditBytes(edit MemoryDeltaEdit) int {
+	n := len(edit.Op) + len(edit.Section) + len(edit.Text) + len(edit.Date) + len(edit.ChangeNote)
+	for _, old := range edit.Old {
+		n += len(old)
+	}
+	return n
 }
 
 func decodeEditOld(raw json.RawMessage) []string {
@@ -414,21 +495,30 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 		syncedMemoryVersion int32
 		syncedStyleAt       pgtype.Timestamptz
 	)
-	watermarks, err := queries.GetPersonalProfileActivityWatermarks(ctx, store.GetPersonalProfileActivityWatermarksParams{
+	if state, stateErr := queries.GetPersonalProfileActivitySyncState(ctx, store.GetPersonalProfileActivitySyncStateParams{
+		TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
+	}); stateErr == nil {
+		syncedMemoryVersion = state.SyncedMemoryVersion
+		syncedStyleAt = state.SyncedStyleAt
+	} else if !errors.Is(stateErr, pgx.ErrNoRows) {
+		return stateErr
+	}
+
+	currentRevisionID, err := queries.GetPersonalProfileCurrentRevisionID(ctx, store.GetPersonalProfileCurrentRevisionIDParams{
 		TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		displayName, nameErr := queries.GetActorDisplayName(ctx, store.GetActorDisplayNameParams{
-			TenantID: args.TenantID, ID: args.OwnerActorID,
+		actor, actorErr := queries.GetActor(ctx, store.GetActorParams{
+			ID: args.OwnerActorID, TenantID: args.TenantID,
 		})
-		if errors.Is(nameErr, pgx.ErrNoRows) {
+		if errors.Is(actorErr, pgx.ErrNoRows) {
 			return nil
 		}
-		if nameErr != nil {
-			return nameErr
+		if actorErr != nil {
+			return actorErr
 		}
-		displayName = strings.TrimSpace(displayName)
+		displayName := strings.TrimSpace(actor.DisplayName)
 		if displayName == "" {
 			return nil
 		}
@@ -436,7 +526,7 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 	case err != nil:
 		return err
 	default:
-		current, loadErr := loadRevision(ctx, s.pool, args.TenantID, args.OwnerActorID, watermarks.RevisionID)
+		current, loadErr := loadRevision(ctx, s.pool, args.TenantID, args.OwnerActorID, currentRevisionID)
 		if errors.Is(loadErr, ErrNotFound) {
 			return nil
 		}
@@ -445,88 +535,86 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 		}
 		baseRevisionID = current.ID
 		baselineProfile = current.Profile
-		syncedMemoryVersion = watermarks.SyncedMemoryVersion
-		syncedStyleAt = watermarks.SyncedStyleAt
 	}
 
 	unsyncedMemory, err := queries.ListUnsyncedUserMemoryRevisions(ctx, store.ListUnsyncedUserMemoryRevisionsParams{
-		TenantID: args.TenantID, OwnerActorID: args.OwnerActorID, Version: syncedMemoryVersion,
+		TenantID:      args.TenantID,
+		OwnerActorID:  args.OwnerActorID,
+		Version:       syncedMemoryVersion,
+		RevisionLimit: MemoryDeltaRevisionLimit,
 	})
 	if err != nil {
 		return err
 	}
+	memoryDelta, consumedVersion, currentMemory := ExtractMemoryEdits(unsyncedMemory)
 	targetMemoryVersion := syncedMemoryVersion
-	currentMemory := ""
-	for _, rev := range unsyncedMemory {
-		if rev.Version > targetMemoryVersion {
-			targetMemoryVersion = rev.Version
-			currentMemory = rev.Markdown
-		}
+	if consumedVersion > targetMemoryVersion {
+		targetMemoryVersion = consumedVersion
 	}
-	memoryDelta := ExtractMemoryEdits(unsyncedMemory)
 	if currentMemory == "" {
+		// Read-only context only: never advance targetMemoryVersion from a
+		// concurrent revision that ListUnsyncedUserMemoryRevisions did not read.
 		if latestMem, memErr := queries.GetLatestUserMemoryRevision(ctx, store.GetLatestUserMemoryRevisionParams{
 			TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
 		}); memErr == nil {
 			currentMemory = latestMem.Markdown
-			if latestMem.Version > targetMemoryVersion {
-				targetMemoryVersion = latestMem.Version
-			}
 		} else if !errors.Is(memErr, pgx.ErrNoRows) {
 			return memErr
 		}
 	}
 
-	now := time.Now().UTC()
-	var lastStyleAt *time.Time
-	sinceAt := now.Add(-StyleInitialLookback)
-	if syncedStyleAt.Valid {
-		t := syncedStyleAt.Time.UTC()
-		lastStyleAt = &t
-		sinceAt = t
-	}
-	styleStats, err := queries.CountHumanStyleMessages(ctx, store.CountHumanStyleMessagesParams{
-		MaxMessageBytes: StyleMaxMessageBytes,
-		TenantID:        args.TenantID,
-		OwnerActorID:    args.OwnerActorID,
-		MinMessageBytes: StyleMinMessageBytes,
-		SinceAt:         pgtype.Timestamptz{Time: sinceAt, Valid: true},
-	})
-	if err != nil {
-		return err
-	}
 	var styleSample []StyleSampleMessage
 	var targetStyleAt *time.Time
-	if StyleThresholdMet(int(styleStats.MsgCount), styleStats.TotalBytes, lastStyleAt, now) && styleStats.NewestAt.Valid {
-		rows, listErr := queries.ListHumanStyleMessages(ctx, store.ListHumanStyleMessagesParams{
+	if baseRevisionID != "" || len(memoryDelta) > 0 {
+		now := time.Now().UTC()
+		var lastStyleAt *time.Time
+		sinceAt := now.Add(-StyleInitialLookback)
+		if syncedStyleAt.Valid {
+			t := syncedStyleAt.Time.UTC()
+			lastStyleAt = &t
+			sinceAt = t
+		}
+		styleStats, countErr := queries.CountHumanStyleMessages(ctx, store.CountHumanStyleMessagesParams{
+			MaxMessageBytes: StyleMaxMessageBytes,
 			TenantID:        args.TenantID,
 			OwnerActorID:    args.OwnerActorID,
 			MinMessageBytes: StyleMinMessageBytes,
 			SinceAt:         pgtype.Timestamptz{Time: sinceAt, Valid: true},
-			SampleLimit:     StyleSampleLimit,
 		})
-		if listErr != nil {
-			return listErr
+		if countErr != nil {
+			return countErr
 		}
-		msgs := make([]HumanStyleMessage, 0, len(rows))
-		for _, row := range rows {
-			if !row.CreatedAt.Valid {
-				continue
-			}
-			msgs = append(msgs, HumanStyleMessage{
-				ID: row.ID, Body: row.Body, CreatedAt: row.CreatedAt.Time.UTC(), IsDirect: row.IsDirect,
+		if StyleThresholdMet(int(styleStats.MsgCount), styleStats.TotalBytes, lastStyleAt, now) && styleStats.NewestAt.Valid {
+			rows, listErr := queries.ListHumanStyleMessages(ctx, store.ListHumanStyleMessagesParams{
+				TenantID:        args.TenantID,
+				OwnerActorID:    args.OwnerActorID,
+				MinMessageBytes: StyleMinMessageBytes,
+				SinceAt:         pgtype.Timestamptz{Time: sinceAt, Valid: true},
+				SampleLimit:     StyleSampleLimit,
 			})
+			if listErr != nil {
+				return listErr
+			}
+			msgs := make([]HumanStyleMessage, 0, len(rows))
+			for _, row := range rows {
+				if !row.CreatedAt.Valid {
+					continue
+				}
+				msgs = append(msgs, HumanStyleMessage{
+					ID: row.ID, Body: row.Body, CreatedAt: row.CreatedAt.Time.UTC(), IsDirect: row.IsDirect,
+				})
+			}
+			styleSample = BuildStyleSample(msgs, StyleMaxMessageBytes, StyleSampleMaxBytes)
+			newest := styleStats.NewestAt.Time.UTC()
+			targetStyleAt = &newest
 		}
-		styleSample = BuildStyleSample(msgs, StyleMaxMessageBytes, StyleSampleMaxBytes)
-		newest := styleStats.NewestAt.Time.UTC()
-		targetStyleAt = &newest
 	}
 
-	// If neither channel produced actionable input (for example only profile or
-	// rollback memory revisions occurred), advance the memory watermark without
-	// calling the model.
+	// If neither channel produced actionable input (for example empty-edits
+	// daily revisions, profile syncs, or rollbacks), persist the memory
+	// watermark (including for cold-start owners) without calling the model.
 	if len(memoryDelta) == 0 && len(styleSample) == 0 {
-		if baseRevisionID != "" && targetMemoryVersion > syncedMemoryVersion {
+		if targetMemoryVersion > syncedMemoryVersion {
 			return queries.AdvancePersonalProfileActivityWatermarks(ctx, store.AdvancePersonalProfileActivityWatermarksParams{
 				SyncedMemoryVersion: targetMemoryVersion,
 				TenantID:            args.TenantID,
@@ -629,35 +717,37 @@ func (s *Service) commitActivitySync(
 		}
 	}
 
-	// Cold-start with changed=false creates no personal_profile_currents row.
-	if currentID == "" && newRevisionID == "" {
-		return nil
-	}
-
+	// Persist durable watermarks even for cold-start changed=false runs so the
+	// hourly sweep does not re-run the same memory revision forever. Only advance
+	// synced_style_at once a Profile Revision exists.
 	styleParam := pgtype.Timestamptz{}
-	if targetStyleAt != nil {
+	if targetStyleAt != nil && (currentID != "" || newRevisionID != "") {
 		styleParam = pgtype.Timestamptz{Time: *targetStyleAt, Valid: true}
 	}
-	if err := qtx.AdvancePersonalProfileActivityWatermarks(ctx, store.AdvancePersonalProfileActivityWatermarksParams{
-		SyncedMemoryVersion: targetMemoryVersion,
-		SyncedStyleAt:       styleParam,
-		TenantID:            args.TenantID,
-		OwnerActorID:        args.OwnerActorID,
-	}); err != nil {
-		return err
+	if targetMemoryVersion > 0 || styleParam.Valid {
+		if err := qtx.AdvancePersonalProfileActivityWatermarks(ctx, store.AdvancePersonalProfileActivityWatermarksParams{
+			SyncedMemoryVersion: targetMemoryVersion,
+			SyncedStyleAt:       styleParam,
+			TenantID:            args.TenantID,
+			OwnerActorID:        args.OwnerActorID,
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Keep user_memory_revisions.base_profile_revision_id aligned with the newly
-	// published Profile Revision so a later manual edit on the Profile page diffs
-	// against this revision and propagates deletions cleanly back to memory.md.
+	// published Profile Revision only when memory.md was already reconciled with
+	// baseRevisionID; never swallow a pending Profile-to-memory sync.
 	if newRevisionID != "" {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "user-memory:"+args.TenantID+":"+args.OwnerActorID); err != nil {
+		if err := qtx.AcquireAdvisoryTransactionLock(ctx, "user-memory:"+args.TenantID+":"+args.OwnerActorID); err != nil {
 			return err
 		}
 		latestMem, memErr := qtx.GetLatestUserMemoryRevision(ctx, store.GetLatestUserMemoryRevisionParams{
 			TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
 		})
-		if memErr == nil && latestMem.Version <= targetMemoryVersion {
+		baseMatches := (!latestMem.BaseProfileRevisionID.Valid && baseRevisionID == "") ||
+			(latestMem.BaseProfileRevisionID.Valid && latestMem.BaseProfileRevisionID.String == baseRevisionID)
+		if memErr == nil && latestMem.Version <= targetMemoryVersion && baseMatches {
 			if err := qtx.AdvanceUserMemoryBaseProfileRevision(ctx, store.AdvanceUserMemoryBaseProfileRevisionParams{
 				BaseProfileRevisionID: pgtype.Text{String: newRevisionID, Valid: true},
 				TenantID:              args.TenantID,

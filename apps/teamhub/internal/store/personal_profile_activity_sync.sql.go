@@ -12,30 +12,46 @@ import (
 )
 
 const advancePersonalProfileActivityWatermarks = `-- name: AdvancePersonalProfileActivityWatermarks :exec
-UPDATE personal_profile_currents
-SET synced_memory_version = greatest(synced_memory_version, $1::integer),
+INSERT INTO personal_profile_activity_sync_state (
+    tenant_id,
+    owner_actor_id,
+    synced_memory_version,
+    synced_style_at,
+    updated_at
+)
+VALUES (
+    $1,
+    $2,
+    $3::integer,
+    $4::timestamptz,
+    now()
+)
+ON CONFLICT (tenant_id, owner_actor_id) DO UPDATE
+SET synced_memory_version = greatest(
+      personal_profile_activity_sync_state.synced_memory_version,
+      EXCLUDED.synced_memory_version
+    ),
     synced_style_at = CASE
-      WHEN $2::timestamptz IS NULL THEN synced_style_at
-      WHEN synced_style_at IS NULL THEN $2::timestamptz
-      ELSE greatest(synced_style_at, $2::timestamptz)
-    END
-WHERE tenant_id = $3
-  AND owner_actor_id = $4
+      WHEN EXCLUDED.synced_style_at IS NULL THEN personal_profile_activity_sync_state.synced_style_at
+      WHEN personal_profile_activity_sync_state.synced_style_at IS NULL THEN EXCLUDED.synced_style_at
+      ELSE greatest(personal_profile_activity_sync_state.synced_style_at, EXCLUDED.synced_style_at)
+    END,
+    updated_at = now()
 `
 
 type AdvancePersonalProfileActivityWatermarksParams struct {
-	SyncedMemoryVersion int32              `json:"synced_memory_version"`
-	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
 	TenantID            string             `json:"tenant_id"`
 	OwnerActorID        string             `json:"owner_actor_id"`
+	SyncedMemoryVersion int32              `json:"synced_memory_version"`
+	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
 }
 
 func (q *Queries) AdvancePersonalProfileActivityWatermarks(ctx context.Context, arg AdvancePersonalProfileActivityWatermarksParams) error {
 	_, err := q.db.Exec(ctx, advancePersonalProfileActivityWatermarks,
-		arg.SyncedMemoryVersion,
-		arg.SyncedStyleAt,
 		arg.TenantID,
 		arg.OwnerActorID,
+		arg.SyncedMemoryVersion,
+		arg.SyncedStyleAt,
 	)
 	return err
 }
@@ -109,25 +125,6 @@ func (q *Queries) CountHumanStyleMessages(ctx context.Context, arg CountHumanSty
 	return i, err
 }
 
-const getActorDisplayName = `-- name: GetActorDisplayName :one
-SELECT display_name
-FROM actors
-WHERE tenant_id = $1
-  AND id = $2
-`
-
-type GetActorDisplayNameParams struct {
-	TenantID string `json:"tenant_id"`
-	ID       string `json:"id"`
-}
-
-func (q *Queries) GetActorDisplayName(ctx context.Context, arg GetActorDisplayNameParams) (string, error) {
-	row := q.db.QueryRow(ctx, getActorDisplayName, arg.TenantID, arg.ID)
-	var display_name string
-	err := row.Scan(&display_name)
-	return display_name, err
-}
-
 const getLatestUserMemoryRevision = `-- name: GetLatestUserMemoryRevision :one
 SELECT version, markdown, base_profile_revision_id
 FROM user_memory_revisions
@@ -155,29 +152,47 @@ func (q *Queries) GetLatestUserMemoryRevision(ctx context.Context, arg GetLatest
 	return i, err
 }
 
-const getPersonalProfileActivityWatermarks = `-- name: GetPersonalProfileActivityWatermarks :one
-SELECT revision_id, synced_memory_version, synced_style_at
+const getPersonalProfileActivitySyncState = `-- name: GetPersonalProfileActivitySyncState :one
+SELECT synced_memory_version, synced_style_at
+FROM personal_profile_activity_sync_state
+WHERE tenant_id = $1
+  AND owner_actor_id = $2
+`
+
+type GetPersonalProfileActivitySyncStateParams struct {
+	TenantID     string `json:"tenant_id"`
+	OwnerActorID string `json:"owner_actor_id"`
+}
+
+type GetPersonalProfileActivitySyncStateRow struct {
+	SyncedMemoryVersion int32              `json:"synced_memory_version"`
+	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
+}
+
+func (q *Queries) GetPersonalProfileActivitySyncState(ctx context.Context, arg GetPersonalProfileActivitySyncStateParams) (GetPersonalProfileActivitySyncStateRow, error) {
+	row := q.db.QueryRow(ctx, getPersonalProfileActivitySyncState, arg.TenantID, arg.OwnerActorID)
+	var i GetPersonalProfileActivitySyncStateRow
+	err := row.Scan(&i.SyncedMemoryVersion, &i.SyncedStyleAt)
+	return i, err
+}
+
+const getPersonalProfileCurrentRevisionID = `-- name: GetPersonalProfileCurrentRevisionID :one
+SELECT revision_id
 FROM personal_profile_currents
 WHERE tenant_id = $1
   AND owner_actor_id = $2
 `
 
-type GetPersonalProfileActivityWatermarksParams struct {
+type GetPersonalProfileCurrentRevisionIDParams struct {
 	TenantID     string `json:"tenant_id"`
 	OwnerActorID string `json:"owner_actor_id"`
 }
 
-type GetPersonalProfileActivityWatermarksRow struct {
-	RevisionID          string             `json:"revision_id"`
-	SyncedMemoryVersion int32              `json:"synced_memory_version"`
-	SyncedStyleAt       pgtype.Timestamptz `json:"synced_style_at"`
-}
-
-func (q *Queries) GetPersonalProfileActivityWatermarks(ctx context.Context, arg GetPersonalProfileActivityWatermarksParams) (GetPersonalProfileActivityWatermarksRow, error) {
-	row := q.db.QueryRow(ctx, getPersonalProfileActivityWatermarks, arg.TenantID, arg.OwnerActorID)
-	var i GetPersonalProfileActivityWatermarksRow
-	err := row.Scan(&i.RevisionID, &i.SyncedMemoryVersion, &i.SyncedStyleAt)
-	return i, err
+func (q *Queries) GetPersonalProfileCurrentRevisionID(ctx context.Context, arg GetPersonalProfileCurrentRevisionIDParams) (string, error) {
+	row := q.db.QueryRow(ctx, getPersonalProfileCurrentRevisionID, arg.TenantID, arg.OwnerActorID)
+	var revision_id string
+	err := row.Scan(&revision_id)
+	return revision_id, err
 }
 
 const listHumanStyleMessages = `-- name: ListHumanStyleMessages :many
@@ -249,8 +264,7 @@ func (q *Queries) ListHumanStyleMessages(ctx context.Context, arg ListHumanStyle
 const listPendingPersonalProfileActivitySyncs = `-- name: ListPendingPersonalProfileActivitySyncs :many
 SELECT DISTINCT ON (registration.tenant_id, registration.represented_human_actor_id)
        registration.tenant_id,
-       coalesce(registration.represented_human_actor_id, '')::text AS owner_actor_id,
-       coalesce(current.revision_id, '')::text AS revision_id
+       coalesce(registration.represented_human_actor_id, '')::text AS owner_actor_id
 FROM agent_registrations registration
 JOIN local_computers computer
   ON computer.computer_id = registration.computer_id
@@ -264,6 +278,9 @@ JOIN local_computers computer
 LEFT JOIN personal_profile_currents current
   ON current.tenant_id = registration.tenant_id
  AND current.owner_actor_id = registration.represented_human_actor_id
+LEFT JOIN personal_profile_activity_sync_state state
+  ON state.tenant_id = registration.tenant_id
+ AND state.owner_actor_id = registration.represented_human_actor_id
 WHERE registration.agent_type = 'anotherme'
   AND registration.status = 'active'
   AND registration.agent_management_id IS NOT NULL
@@ -274,38 +291,38 @@ WHERE registration.agent_type = 'anotherme'
       FROM user_memory_revisions umr
       WHERE umr.tenant_id = registration.tenant_id
         AND umr.owner_actor_id = registration.represented_human_actor_id
-        AND umr.version > coalesce(current.synced_memory_version, 0)
+        AND umr.version > coalesce(state.synced_memory_version, 0)
         AND umr.source IN ('daily', 'weekly')
     )
     OR (
       current.revision_id IS NOT NULL
       AND EXISTS (
-      SELECT 1
-      FROM (
-        SELECT count(*)::integer AS msg_count,
-               coalesce(sum(least(octet_length(btrim(message.body)), $2::integer)), 0)::bigint AS total_bytes
-        FROM messages message
-        JOIN rooms room
-          ON room.id = message.room_id
-         AND room.tenant_id = message.tenant_id
-        WHERE message.tenant_id = registration.tenant_id
-          AND message.author_actor_id = registration.represented_human_actor_id
-          AND message.message_kind = 'conversation'
-          AND message.card_context_message_id IS NULL
-          AND room.deleted_at IS NULL
-          AND octet_length(btrim(message.body)) >= $3::integer
-          AND message.created_at > coalesce(
-                current.synced_style_at,
-                clock_timestamp() - make_interval(secs => $4::double precision)
+        SELECT 1
+        FROM (
+          SELECT count(*)::integer AS msg_count,
+                 coalesce(sum(least(octet_length(btrim(message.body)), $2::integer)), 0)::bigint AS total_bytes
+          FROM messages message
+          JOIN rooms room
+            ON room.id = message.room_id
+           AND room.tenant_id = message.tenant_id
+          WHERE message.tenant_id = registration.tenant_id
+            AND message.author_actor_id = registration.represented_human_actor_id
+            AND message.message_kind = 'conversation'
+            AND message.card_context_message_id IS NULL
+            AND room.deleted_at IS NULL
+            AND octet_length(btrim(message.body)) >= $3::integer
+            AND message.created_at > coalesce(
+                  state.synced_style_at,
+                  clock_timestamp() - make_interval(secs => $4::double precision)
+                )
+        ) stats
+        WHERE (stats.msg_count >= $5::integer AND stats.total_bytes >= $6::bigint)
+           OR (
+                (state.synced_style_at IS NULL OR state.synced_style_at <= clock_timestamp() - make_interval(secs => $7::double precision))
+                AND stats.msg_count >= $8::integer
+                AND stats.total_bytes >= $9::bigint
               )
-      ) stats
-      WHERE (stats.msg_count >= $5::integer AND stats.total_bytes >= $6::bigint)
-         OR (
-              (current.synced_style_at IS NULL OR current.synced_style_at <= clock_timestamp() - make_interval(secs => $7::double precision))
-              AND stats.msg_count >= $8::integer
-              AND stats.total_bytes >= $9::bigint
-            )
-    )
+      )
     )
   )
   AND NOT EXISTS (
@@ -336,7 +353,7 @@ WHERE registration.agent_type = 'anotherme'
         )
       )
   )
-ORDER BY registration.tenant_id ASC, registration.represented_human_actor_id ASC, coalesce(current.updated_at, to_timestamp(0)) ASC
+ORDER BY registration.tenant_id ASC, registration.represented_human_actor_id ASC, coalesce(state.updated_at, current.updated_at, to_timestamp(0)) ASC
 LIMIT $11::integer
 `
 
@@ -357,7 +374,6 @@ type ListPendingPersonalProfileActivitySyncsParams struct {
 type ListPendingPersonalProfileActivitySyncsRow struct {
 	TenantID     string `json:"tenant_id"`
 	OwnerActorID string `json:"owner_actor_id"`
-	RevisionID   string `json:"revision_id"`
 }
 
 func (q *Queries) ListPendingPersonalProfileActivitySyncs(ctx context.Context, arg ListPendingPersonalProfileActivitySyncsParams) ([]ListPendingPersonalProfileActivitySyncsRow, error) {
@@ -381,7 +397,7 @@ func (q *Queries) ListPendingPersonalProfileActivitySyncs(ctx context.Context, a
 	items := []ListPendingPersonalProfileActivitySyncsRow{}
 	for rows.Next() {
 		var i ListPendingPersonalProfileActivitySyncsRow
-		if err := rows.Scan(&i.TenantID, &i.OwnerActorID, &i.RevisionID); err != nil {
+		if err := rows.Scan(&i.TenantID, &i.OwnerActorID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -399,12 +415,14 @@ WHERE tenant_id = $1
   AND owner_actor_id = $2
   AND version > $3
 ORDER BY version ASC
+LIMIT $4::integer
 `
 
 type ListUnsyncedUserMemoryRevisionsParams struct {
-	TenantID     string `json:"tenant_id"`
-	OwnerActorID string `json:"owner_actor_id"`
-	Version      int32  `json:"version"`
+	TenantID      string `json:"tenant_id"`
+	OwnerActorID  string `json:"owner_actor_id"`
+	Version       int32  `json:"version"`
+	RevisionLimit int32  `json:"revision_limit"`
 }
 
 type ListUnsyncedUserMemoryRevisionsRow struct {
@@ -417,7 +435,12 @@ type ListUnsyncedUserMemoryRevisionsRow struct {
 }
 
 func (q *Queries) ListUnsyncedUserMemoryRevisions(ctx context.Context, arg ListUnsyncedUserMemoryRevisionsParams) ([]ListUnsyncedUserMemoryRevisionsRow, error) {
-	rows, err := q.db.Query(ctx, listUnsyncedUserMemoryRevisions, arg.TenantID, arg.OwnerActorID, arg.Version)
+	rows, err := q.db.Query(ctx, listUnsyncedUserMemoryRevisions,
+		arg.TenantID,
+		arg.OwnerActorID,
+		arg.Version,
+		arg.RevisionLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -31,7 +31,7 @@ const moduleShape = {
 const profileModule = z
   .object(moduleShape)
   .strict()
-  .describe("One module; needs an overview or at least one point.");
+  .describe("One module; may be empty when another module carries content.");
 const timelineEntryKind = z
   .enum(["employment", "education"])
   .describe(
@@ -77,7 +77,9 @@ export const personalProfileDocumentSchema = z
           .describe("Employment and education, newest first."),
       })
       .strict()
-      .describe("Background; needs an overview, a point or a timeline entry."),
+      .describe(
+        "Background; may be empty when another module carries content.",
+      ),
     communication_style: profileModule,
     working_style: profileModule,
     preferences: profileModule,
@@ -85,7 +87,7 @@ export const personalProfileDocumentSchema = z
   })
   .strict()
   .describe(
-    "The complete structured Personal Profile. Text is plain: no line may start with #, and images and scripts are rejected. TeamHub renders the Markdown.",
+    "The complete structured Personal Profile. Text is plain: no line may start with #, and images and scripts are rejected. Individual modules may be empty, while at least one module must carry content. TeamHub renders the Markdown.",
   );
 
 export const getPersonalProfileSchema = {

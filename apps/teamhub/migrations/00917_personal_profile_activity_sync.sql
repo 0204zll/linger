@@ -1,13 +1,41 @@
 -- +goose Up
--- Track dual-channel Personal Profile activity sync watermarks on each owner's
--- current Profile pointer: synced_memory_version records the highest
--- user_memory_revisions.version merged into the Profile, and synced_style_at
--- records the newest Human-authored message timestamp evaluated for style
--- traits. Add a partial index on public.messages for per-owner incremental
--- sampling without retaining a second copy of raw chat messages.
-ALTER TABLE public.personal_profile_currents
-    ADD COLUMN IF NOT EXISTS synced_memory_version integer NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS synced_style_at timestamp with time zone;
+-- Track dual-channel Personal Profile activity sync watermarks per owner
+-- independently of personal_profile_currents so chat-only cold-start owners
+-- persist watermarks even when an activity sync produces no Profile Revision.
+CREATE TABLE IF NOT EXISTS public.personal_profile_activity_sync_state (
+    tenant_id text NOT NULL,
+    owner_actor_id text NOT NULL,
+    synced_memory_version integer NOT NULL DEFAULT 0,
+    synced_style_at timestamp with time zone,
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, owner_actor_id),
+    FOREIGN KEY (owner_actor_id, tenant_id) REFERENCES public.actors(id, tenant_id) ON DELETE CASCADE
+);
+
+-- Initialize existing Profile owners past already-reconciled source='profile'
+-- memory.md versions so upgrading does not replay historical daily/weekly edits
+-- that predate the latest Profile publication (including manual deletions).
+INSERT INTO public.personal_profile_activity_sync_state (
+    tenant_id,
+    owner_actor_id,
+    synced_memory_version,
+    updated_at
+)
+SELECT c.tenant_id,
+       c.owner_actor_id,
+       coalesce(
+         (
+           SELECT max(umr.version)
+           FROM public.user_memory_revisions umr
+           WHERE umr.tenant_id = c.tenant_id
+             AND umr.owner_actor_id = c.owner_actor_id
+             AND umr.source = 'profile'
+         ),
+         0
+       )::integer,
+       now()
+FROM public.personal_profile_currents c
+ON CONFLICT (tenant_id, owner_actor_id) DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS messages_author_conversation_created_idx
     ON public.messages USING btree (tenant_id, author_actor_id, created_at DESC, id DESC)
@@ -15,7 +43,4 @@ CREATE INDEX IF NOT EXISTS messages_author_conversation_created_idx
 
 -- +goose Down
 DROP INDEX IF EXISTS public.messages_author_conversation_created_idx;
-
-ALTER TABLE public.personal_profile_currents
-    DROP COLUMN IF EXISTS synced_style_at,
-    DROP COLUMN IF EXISTS synced_memory_version;
+DROP TABLE IF EXISTS public.personal_profile_activity_sync_state;

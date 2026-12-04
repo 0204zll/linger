@@ -9825,7 +9825,7 @@ type PersonalProfile struct {
 	History       []PersonalProfileRevision `json:"history"`
 }
 
-// PersonalProfileBackground The Background module; it needs a non-blank overview, a point, or a timeline entry.
+// PersonalProfileBackground The Background module; may be empty on partial profiles when another module carries content.
 type PersonalProfileBackground struct {
 	Overview string                 `json:"overview"`
 	Points   []PersonalProfilePoint `json:"points"`
@@ -9834,22 +9834,22 @@ type PersonalProfileBackground struct {
 	Timeline []PersonalProfileTimelineEntry `json:"timeline"`
 }
 
-// PersonalProfileDocument The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. TeamHub renders the Markdown. Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field.
+// PersonalProfileDocument The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. Individual modules may be empty, while at least one module must carry content. TeamHub renders the Markdown (omitting empty modules). Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field.
 type PersonalProfileDocument struct {
-	// Background The Background module; it needs a non-blank overview, a point, or a timeline entry.
+	// Background The Background module; may be empty on partial profiles when another module carries content.
 	Background PersonalProfileBackground `json:"background"`
 
-	// CommunicationStyle One Profile module; it needs a non-blank overview or at least one point.
+	// CommunicationStyle One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module.
 	CommunicationStyle PersonalProfileModule `json:"communication_style"`
 	Name               string                `json:"name"`
 
-	// Preferences One Profile module; it needs a non-blank overview or at least one point.
+	// Preferences One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module.
 	Preferences PersonalProfileModule `json:"preferences"`
 
-	// WorkingStyle One Profile module; it needs a non-blank overview or at least one point.
+	// WorkingStyle One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module.
 	WorkingStyle PersonalProfileModule `json:"working_style"`
 
-	// WritingStyle One Profile module; it needs a non-blank overview or at least one point.
+	// WritingStyle One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module.
 	WritingStyle PersonalProfileModule `json:"writing_style"`
 }
 
@@ -9926,7 +9926,7 @@ type PersonalProfileGenerationSourceInput struct {
 // PersonalProfileGenerationStatus defines model for PersonalProfileGenerationStatus.
 type PersonalProfileGenerationStatus string
 
-// PersonalProfileModule One Profile module; it needs a non-blank overview or at least one point.
+// PersonalProfileModule One Profile module; individual modules may be empty, while the Profile as a whole needs at least one non-empty module.
 type PersonalProfileModule struct {
 	Overview string                 `json:"overview"`
 	Points   []PersonalProfilePoint `json:"points"`
@@ -9959,7 +9959,7 @@ type PersonalProfileRevision struct {
 	// Markdown The Markdown TeamHub rendered from profile.
 	Markdown string `json:"markdown"`
 
-	// Profile The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. TeamHub renders the Markdown. Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field.
+	// Profile The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. Individual modules may be empty, while at least one module must carry content. TeamHub renders the Markdown (omitting empty modules). Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field.
 	Profile       PersonalProfileDocument `json:"profile"`
 	PromptVersion string                  `json:"prompt_version"`
 

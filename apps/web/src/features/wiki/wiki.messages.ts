@@ -96,7 +96,7 @@ export const wikiMessages = defineMessages("wiki", {
   editYourProfile: "Edit your profile",
   editProfileForm: "Edit Profile",
   editHint:
-    "Keep the five <code>##</code> sections. Under Background, <code>### Employment</code> and <code>### Education</code> (or <code>### Timeline</code>) list <code>- years · organization</code> entries newest first with years only (<code>2019</code> start, <code>–2013</code> end, <code>≤2013</code> ended by then, <code>Present</code> ongoing); any other <code>###</code> starts a point.",
+    "Use the standard <code>##</code> sections (at least one must have content; empty sections are hidden). Under Background, <code>### Employment</code> and <code>### Education</code> (or <code>### Timeline</code>) list <code>- years · organization</code> entries newest first with years only (<code>2019</code> start, <code>–2013</code> end, <code>≤2013</code> ended by then, <code>Present</code> ongoing); any other <code>###</code> starts a point.",
   profileMarkdown: "Profile Markdown",
 
   // The Sources row of the Profile infobox.

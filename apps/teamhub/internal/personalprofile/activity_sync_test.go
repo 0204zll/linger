@@ -66,35 +66,71 @@ func TestBuildStyleSampleTruncatesUTF8AndReversesToChronological(t *testing.T) {
 	}
 }
 
-func TestExtractMemoryEditsFiltersDailyAndWeeklyOnly(t *testing.T) {
+func TestExtractMemoryEditsFiltersResetsOnRollbackAndBoundsBacklog(t *testing.T) {
 	ts := pgtype.Timestamptz{Time: time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC), Valid: true}
+
+	// Edits before a profile or rollback revision are dropped; only daily/weekly
+	// edits after the last reset are emitted.
 	revisions := []store.ListUnsyncedUserMemoryRevisionsRow{
 		{
-			Version: 1, Source: "profile", ChangeNote: "initial profile", CreatedAt: ts,
-			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"Should be ignored"}]}]`),
+			Version: 1, Source: "daily", Markdown: "v1", ChangeNote: "superseded daily", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"Should be dropped by rollback"}]}]`),
 		},
 		{
-			Version: 2, Source: "daily", ChangeNote: "moved roles", CreatedAt: ts,
+			Version: 2, Source: "rollback", Markdown: "v2", ChangeNote: "rollback", CreatedAt: ts,
+			Evidence: []byte(`[]`),
+		},
+		{
+			Version: 3, Source: "daily", Markdown: "v3", ChangeNote: strings.Repeat("n", 350), CreatedAt: ts,
 			Evidence: []byte(`[{"edits":[{"op":"replace","section":"career","old":"Old role","text":"Staff engineer at Acme"}]}]`),
 		},
 		{
-			Version: 3, Source: "weekly", ChangeNote: "consolidated milestones", CreatedAt: ts,
+			Version: 4, Source: "weekly", Markdown: "v4", ChangeNote: "consolidated milestones", CreatedAt: ts,
 			Evidence: []byte(`[{"edits":[{"op":"replace","section":"milestones","old":["2026-10: A","2026-11: B"],"text":"2026-11: Shipped AB"}]}]`),
 		},
-		{
-			Version: 4, Source: "rollback", ChangeNote: "rollback", CreatedAt: ts,
-			Evidence: []byte(`[]`),
-		},
 	}
-	edits := ExtractMemoryEdits(revisions)
+	edits, consumed, md := ExtractMemoryEdits(revisions)
+	if consumed != 4 || md != "v4" {
+		t.Fatalf("consumed=%d md=%q, want 4/v4", consumed, md)
+	}
 	if len(edits) != 2 {
 		t.Fatalf("len(ExtractMemoryEdits) = %d, want 2: %+v", len(edits), edits)
 	}
 	if edits[0].Op != "replace" || edits[0].Section != "career" || len(edits[0].Old) != 1 || edits[0].Old[0] != "Old role" {
 		t.Fatalf("unexpected first edit: %+v", edits[0])
 	}
+	if len(edits[0].ChangeNote) > MemoryDeltaMaxChangeNoteBytes {
+		t.Fatalf("expected ChangeNote capped to %d bytes, got %d", MemoryDeltaMaxChangeNoteBytes, len(edits[0].ChangeNote))
+	}
 	if edits[1].Section != "milestones" || len(edits[1].Old) != 2 || edits[1].Text != "2026-11: Shipped AB" {
 		t.Fatalf("unexpected second edit: %+v", edits[1])
+	}
+
+	// Trailing rollback drops all earlier edits in the batch and still advances consumedVersion.
+	rollbackOnly := []store.ListUnsyncedUserMemoryRevisionsRow{
+		revisions[0],
+		revisions[1],
+	}
+	noEdits, consumedRollback, mdRollback := ExtractMemoryEdits(rollbackOnly)
+	if len(noEdits) != 0 || consumedRollback != 2 || mdRollback != "v2" {
+		t.Fatalf("expected empty edits and consumed=2 after rollback, got len=%d consumed=%d md=%q", len(noEdits), consumedRollback, mdRollback)
+	}
+
+	// Large backlogs stop on a revision boundary before exceeding MemoryDeltaMaxBytes.
+	largeText := strings.Repeat("x", 7000)
+	backlog := []store.ListUnsyncedUserMemoryRevisionsRow{
+		{
+			Version: 10, Source: "daily", Markdown: "v10", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"` + largeText + `"}]}]`),
+		},
+		{
+			Version: 11, Source: "daily", Markdown: "v11", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"add","section":"career","old":"","text":"` + largeText + `"}]}]`),
+		},
+	}
+	boundedEdits, boundedConsumed, boundedMD := ExtractMemoryEdits(backlog)
+	if len(boundedEdits) != 1 || boundedConsumed != 10 || boundedMD != "v10" {
+		t.Fatalf("expected backlog to stop at version 10, got len=%d consumed=%d md=%q", len(boundedEdits), boundedConsumed, boundedMD)
 	}
 }
 

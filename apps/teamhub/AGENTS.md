@@ -624,7 +624,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   online Another Me owners (including chat-only owners who have no Profile
   Revision yet once they have at least one `daily`/`weekly` `user_memory_revisions`
   row) with either unsynced `daily`/`weekly` `user_memory_revisions`
-  (above `personal_profile_currents.synced_memory_version`) or, for owners with
+  (above `personal_profile_activity_sync_state.synced_memory_version`, drained in
+  bounded batches of up to `25` revisions / `60` edits / `12 KiB`, dropping edits
+  superseded by a later `profile` or `rollback` revision) or, for owners with
   an existing Profile Revision, accumulated substantive Human-authored
   `public.messages` (trimmed UTF-8 length `>= 24` bytes, routine threshold
   `>= 25` messages and `>= 2400` capped bytes, or weekly floor `>= 10` messages
@@ -636,7 +638,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   within their baseline size), allows partial Profiles (at least one
   non-empty module; empty modules are omitted in rendered Markdown and on the
   Web Profile page), publishes with `ActivitySyncPromptVersion`
-  (`activity-sync-v1`) and `syncMemory = false`, and atomically advances
-  `synced_memory_version`, `synced_style_at`, and
-  `user_memory_revisions.base_profile_revision_id` under CAS so subsequent
-  manual Profile edits propagate deletions back to `memory.md` without loops.
+  (`activity-sync-v1`) and `syncMemory = false`, persists durable watermarks in
+  `personal_profile_activity_sync_state` even on cold-start `changed = false` or
+  empty-edit runs, and advances `user_memory_revisions.base_profile_revision_id`
+  under CAS only when `memory.md` was already reconciled with the sync's
+  `baseRevisionID` so pending Profile-to-memory syncs are never swallowed and
+  subsequent manual Profile edits propagate deletions back to `memory.md` without loops.

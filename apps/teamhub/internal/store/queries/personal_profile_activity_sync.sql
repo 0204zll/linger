@@ -1,8 +1,7 @@
 -- name: ListPendingPersonalProfileActivitySyncs :many
 SELECT DISTINCT ON (registration.tenant_id, registration.represented_human_actor_id)
        registration.tenant_id,
-       coalesce(registration.represented_human_actor_id, '')::text AS owner_actor_id,
-       coalesce(current.revision_id, '')::text AS revision_id
+       coalesce(registration.represented_human_actor_id, '')::text AS owner_actor_id
 FROM agent_registrations registration
 JOIN local_computers computer
   ON computer.computer_id = registration.computer_id
@@ -16,6 +15,9 @@ JOIN local_computers computer
 LEFT JOIN personal_profile_currents current
   ON current.tenant_id = registration.tenant_id
  AND current.owner_actor_id = registration.represented_human_actor_id
+LEFT JOIN personal_profile_activity_sync_state state
+  ON state.tenant_id = registration.tenant_id
+ AND state.owner_actor_id = registration.represented_human_actor_id
 WHERE registration.agent_type = 'anotherme'
   AND registration.status = 'active'
   AND registration.agent_management_id IS NOT NULL
@@ -26,38 +28,38 @@ WHERE registration.agent_type = 'anotherme'
       FROM user_memory_revisions umr
       WHERE umr.tenant_id = registration.tenant_id
         AND umr.owner_actor_id = registration.represented_human_actor_id
-        AND umr.version > coalesce(current.synced_memory_version, 0)
+        AND umr.version > coalesce(state.synced_memory_version, 0)
         AND umr.source IN ('daily', 'weekly')
     )
     OR (
       current.revision_id IS NOT NULL
       AND EXISTS (
-      SELECT 1
-      FROM (
-        SELECT count(*)::integer AS msg_count,
-               coalesce(sum(least(octet_length(btrim(message.body)), sqlc.arg(style_max_message_bytes)::integer)), 0)::bigint AS total_bytes
-        FROM messages message
-        JOIN rooms room
-          ON room.id = message.room_id
-         AND room.tenant_id = message.tenant_id
-        WHERE message.tenant_id = registration.tenant_id
-          AND message.author_actor_id = registration.represented_human_actor_id
-          AND message.message_kind = 'conversation'
-          AND message.card_context_message_id IS NULL
-          AND room.deleted_at IS NULL
-          AND octet_length(btrim(message.body)) >= sqlc.arg(style_min_message_bytes)::integer
-          AND message.created_at > coalesce(
-                current.synced_style_at,
-                clock_timestamp() - make_interval(secs => sqlc.arg(style_initial_lookback_seconds)::double precision)
+        SELECT 1
+        FROM (
+          SELECT count(*)::integer AS msg_count,
+                 coalesce(sum(least(octet_length(btrim(message.body)), sqlc.arg(style_max_message_bytes)::integer)), 0)::bigint AS total_bytes
+          FROM messages message
+          JOIN rooms room
+            ON room.id = message.room_id
+           AND room.tenant_id = message.tenant_id
+          WHERE message.tenant_id = registration.tenant_id
+            AND message.author_actor_id = registration.represented_human_actor_id
+            AND message.message_kind = 'conversation'
+            AND message.card_context_message_id IS NULL
+            AND room.deleted_at IS NULL
+            AND octet_length(btrim(message.body)) >= sqlc.arg(style_min_message_bytes)::integer
+            AND message.created_at > coalesce(
+                  state.synced_style_at,
+                  clock_timestamp() - make_interval(secs => sqlc.arg(style_initial_lookback_seconds)::double precision)
+                )
+        ) stats
+        WHERE (stats.msg_count >= sqlc.arg(style_min_count)::integer AND stats.total_bytes >= sqlc.arg(style_min_total_bytes)::bigint)
+           OR (
+                (state.synced_style_at IS NULL OR state.synced_style_at <= clock_timestamp() - make_interval(secs => sqlc.arg(style_weekly_interval_seconds)::double precision))
+                AND stats.msg_count >= sqlc.arg(style_weekly_min_count)::integer
+                AND stats.total_bytes >= sqlc.arg(style_weekly_min_total_bytes)::bigint
               )
-      ) stats
-      WHERE (stats.msg_count >= sqlc.arg(style_min_count)::integer AND stats.total_bytes >= sqlc.arg(style_min_total_bytes)::bigint)
-         OR (
-              (current.synced_style_at IS NULL OR current.synced_style_at <= clock_timestamp() - make_interval(secs => sqlc.arg(style_weekly_interval_seconds)::double precision))
-              AND stats.msg_count >= sqlc.arg(style_weekly_min_count)::integer
-              AND stats.total_bytes >= sqlc.arg(style_weekly_min_total_bytes)::bigint
-            )
-    )
+      )
     )
   )
   AND NOT EXISTS (
@@ -88,17 +90,17 @@ WHERE registration.agent_type = 'anotherme'
         )
       )
   )
-ORDER BY registration.tenant_id ASC, registration.represented_human_actor_id ASC, coalesce(current.updated_at, to_timestamp(0)) ASC
+ORDER BY registration.tenant_id ASC, registration.represented_human_actor_id ASC, coalesce(state.updated_at, current.updated_at, to_timestamp(0)) ASC
 LIMIT sqlc.arg(batch_limit)::integer;
 
--- name: GetActorDisplayName :one
-SELECT display_name
-FROM actors
+-- name: GetPersonalProfileActivitySyncState :one
+SELECT synced_memory_version, synced_style_at
+FROM personal_profile_activity_sync_state
 WHERE tenant_id = $1
-  AND id = $2;
+  AND owner_actor_id = $2;
 
--- name: GetPersonalProfileActivityWatermarks :one
-SELECT revision_id, synced_memory_version, synced_style_at
+-- name: GetPersonalProfileCurrentRevisionID :one
+SELECT revision_id
 FROM personal_profile_currents
 WHERE tenant_id = $1
   AND owner_actor_id = $2;
@@ -109,7 +111,8 @@ FROM user_memory_revisions
 WHERE tenant_id = $1
   AND owner_actor_id = $2
   AND version > $3
-ORDER BY version ASC;
+ORDER BY version ASC
+LIMIT sqlc.arg(revision_limit)::integer;
 
 -- name: GetLatestUserMemoryRevision :one
 SELECT version, markdown, base_profile_revision_id
@@ -155,15 +158,31 @@ ORDER BY message.created_at DESC, message.id DESC
 LIMIT sqlc.arg(sample_limit)::integer;
 
 -- name: AdvancePersonalProfileActivityWatermarks :exec
-UPDATE personal_profile_currents
-SET synced_memory_version = greatest(synced_memory_version, sqlc.arg(synced_memory_version)::integer),
+INSERT INTO personal_profile_activity_sync_state (
+    tenant_id,
+    owner_actor_id,
+    synced_memory_version,
+    synced_style_at,
+    updated_at
+)
+VALUES (
+    sqlc.arg(tenant_id),
+    sqlc.arg(owner_actor_id),
+    sqlc.arg(synced_memory_version)::integer,
+    sqlc.narg(synced_style_at)::timestamptz,
+    now()
+)
+ON CONFLICT (tenant_id, owner_actor_id) DO UPDATE
+SET synced_memory_version = greatest(
+      personal_profile_activity_sync_state.synced_memory_version,
+      EXCLUDED.synced_memory_version
+    ),
     synced_style_at = CASE
-      WHEN sqlc.narg(synced_style_at)::timestamptz IS NULL THEN synced_style_at
-      WHEN synced_style_at IS NULL THEN sqlc.narg(synced_style_at)::timestamptz
-      ELSE greatest(synced_style_at, sqlc.narg(synced_style_at)::timestamptz)
-    END
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND owner_actor_id = sqlc.arg(owner_actor_id);
+      WHEN EXCLUDED.synced_style_at IS NULL THEN personal_profile_activity_sync_state.synced_style_at
+      WHEN personal_profile_activity_sync_state.synced_style_at IS NULL THEN EXCLUDED.synced_style_at
+      ELSE greatest(personal_profile_activity_sync_state.synced_style_at, EXCLUDED.synced_style_at)
+    END,
+    updated_at = now();
 
 -- name: AdvanceUserMemoryBaseProfileRevision :exec
 UPDATE user_memory_revisions
