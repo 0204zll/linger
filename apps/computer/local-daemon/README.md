@@ -533,6 +533,23 @@ before a Run, the downloaded model that Run's Agent names.
   default effort in `settings.json` (`defaultThinkingLevel` and per-model
   `modelThinkingLevels`), clamping equal-distance effort ties downward.
 
+## Zero-Python engine telemetry and Hub search
+
+`internal/localmodels/engine_telemetry.go` (`Library.ScrapeEngineTelemetry`)
+reads loaded engine `/slots` and `/metrics` endpoints from
+`$LOCALMODELS_STATE/runtime-index.json`. It reads `library/models/*.json` only
+when that index is absent or invalid, and derives `/slots` and `/metrics` for
+`llama.cpp` when an older kit omits them. Scrapes stay on loopback, disable proxies, bound each request,
+and send a bearer token only when the configured key file is readable. Prompt and completion text from `/slots` is dropped. Engines that
+do not expose the routes return a partial snapshot.
+
+`internal/localmodels/hub_search.go` (`SearchCustomHub`) searches Hugging Face
+and ModelScope in process. `hub=all` queries both with a short per-hub timeout
+and returns the successful side plus `Warnings` when the other is unreachable.
+China-region searches try `hf-mirror.com` before `huggingface.co`. Hub tokens
+stay in memory, are removed on cross-origin redirects, and are scrubbed from
+errors. Repo probe, custom download, and smoke-test stay on the Python CLI.
+
 ## Model source
 
 `internal/localmodels/{source.go, byok_probe.go, byok_proxy.go, pi_profile.go}`
