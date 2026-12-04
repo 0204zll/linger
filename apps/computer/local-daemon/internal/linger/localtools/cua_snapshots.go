@@ -225,11 +225,40 @@ func (s *snapshotRows) record(read windowRead) {
 		scaleY:     scaleY,
 		generation: generation,
 	}
+	prevCurrent := s.current[window].id
 	s.current[window] = windowSnapshot{id: read.Snapshot, generation: generation}
 	for len(s.order) > snapshotRowsKept {
-		delete(s.reads, s.order[0])
-		s.order = s.order[1:]
+		// Evict the oldest non-current snapshot first, sparing prevCurrent when
+		// another stale snapshot is available so a post-poll read of this window
+		// can still remap tokens from its immediately prior snapshot.
+		evictIdx := -1
+		for i, id := range s.order {
+			if id != prevCurrent && !s.isCurrentSnapshotLocked(id) {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = 0
+			for i, id := range s.order {
+				if !s.isCurrentSnapshotLocked(id) {
+					evictIdx = i
+					break
+				}
+			}
+		}
+		delete(s.reads, s.order[evictIdx])
+		s.order = slices.Delete(s.order, evictIdx, evictIdx+1)
 	}
+}
+
+func (s *snapshotRows) isCurrentSnapshotLocked(id string) bool {
+	for _, cur := range s.current {
+		if cur.id == id {
+			return true
+		}
+	}
+	return false
 }
 
 // snapshotRow splits a row such as `- [12] AXLink "Kettle"` or a diff row

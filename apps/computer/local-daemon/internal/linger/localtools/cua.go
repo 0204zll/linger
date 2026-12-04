@@ -619,6 +619,12 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	if name == "get_window_state" {
+		if waitPoll, _ := arguments["wait_poll"].(bool); waitPoll {
+			ctx = context.WithValue(ctx, cuaWaitPollKey{}, true)
+		}
+		delete(arguments, "wait_poll")
+	}
 	if runtime.GOOS == "darwin" && arguments["scope"] == "desktop" && windowPointerTools[name] {
 		return nil, fmt.Errorf("COMPUTER_POLICY_DENIED: whole-desktop pointer input is disabled on macOS; target one approved window with pid and window_id instead: %w", errNotSent)
 	}
@@ -1451,6 +1457,7 @@ func (c *cuaSession) resolveWindowID(ctx context.Context, pid any, preferNamedIf
 
 type cuaWindowResolved struct{}
 type cuaTargetPanelKey struct{}
+type cuaWaitPollKey struct{}
 
 // sendInput makes the driver call: keys to the app's focus, or the tool itself.
 func (c *cuaSession) sendInput(ctx context.Context, name string, arguments map[string]any, appKeys, agentChrome bool) (json.RawMessage, error) {
@@ -2815,6 +2822,16 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 				}
 			}
 		}
+		var degraded struct {
+			Structured struct {
+				Degraded string `json:"degraded_reason"`
+			} `json:"structuredContent"`
+		}
+		if json.Unmarshal(result, &degraded) == nil {
+			if reason := strings.TrimSpace(degraded.Structured.Degraded); reason != "" {
+				result = withDegradedReason(result, reason)
+			}
+		}
 	}
 	postMessageHotkey := err == nil && ctx.Value(cuaInternalInput{}) == nil && isWindowsPostMessageHotkey(runtime.GOOS, name, arguments, result)
 	var confirmedDialogIDs []uint32
@@ -2851,14 +2868,17 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		}
 		var note string
 		var modalIDs []uint32
+		waitPoll := name == "get_window_state" && ctx.Value(cuaWaitPollKey{}) == true
 		if panelState.ok {
 			note, modalIDs = modalPanelInfoFrom(panelState.panels, arguments["window_id"])
-		} else if p, ok := arguments["pid"].(float64); ok && p > 0 && int(p) != panelsAttemptedPID {
-			panelState.attempted = true
-			if panels, panelErr := c.readModalPanels(ctx, int(p)); panelErr == nil {
-				panelState.panels = panels
-				panelState.ok = true
-				note, modalIDs = modalPanelInfoFrom(panels, arguments["window_id"])
+		} else if !waitPoll {
+			if p, ok := arguments["pid"].(float64); ok && p > 0 && int(p) != panelsAttemptedPID {
+				panelState.attempted = true
+				if panels, panelErr := c.readModalPanels(ctx, int(p)); panelErr == nil {
+					panelState.panels = panels
+					panelState.ok = true
+					note, modalIDs = modalPanelInfoFrom(panels, arguments["window_id"])
+				}
 			}
 		}
 		if name == "get_window_state" && panelState.attempted {
@@ -5870,6 +5890,28 @@ func withWindowOtherSpace(result json.RawMessage, axUnresolved, autoSurface bool
 		meta["window_ax_unresolved"] = true
 	}
 	meta["window_auto_surface"] = autoSurface
+	reply["_meta"] = meta
+	encoded, _ := json.Marshal(reply)
+	return encoded
+}
+
+// withDegradedReason attaches structured _meta.degraded_reason metadata so
+// runtime helpers detect degraded window reads without parsing prose after
+// structuredContent is stripped.
+func withDegradedReason(result json.RawMessage, reason string) json.RawMessage {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return result
+	}
+	var reply map[string]any
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	meta, _ := reply["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["degraded_reason"] = reason
 	reply["_meta"] = meta
 	encoded, _ := json.Marshal(reply)
 	return encoded

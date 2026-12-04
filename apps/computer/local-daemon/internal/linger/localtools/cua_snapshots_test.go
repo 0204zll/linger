@@ -291,3 +291,72 @@ func TestCompactRemovedDiffLines(t *testing.T) {
 		t.Fatalf("compactDiffResult erroneously compacted a full tree: %s", untouched)
 	}
 }
+
+func TestSnapshotRowsPollingPreservesOtherWindowsCurrentSnapshot(t *testing.T) {
+	s := newSnapshotRows(new(atomic.Uint64))
+	treeA := "- [0] AXWindow \"Editor\"\n  - [1] AXButton \"Save\" [actions=[press]]"
+	s.record(windowRead{Snapshot: "s000000a1", PID: 7, Window: 9, Tree: treeA})
+
+	// Poll Window B 25 times (well beyond snapshotRowsKept = 16).
+	for i := 1; i <= 25; i++ {
+		s.record(windowRead{
+			Snapshot: fmt.Sprintf("s0000b%03d", i),
+			PID:      7,
+			Window:   10,
+			Tree:     fmt.Sprintf("- [0] AXWindow \"Progress\"\n  - [1] AXStaticText \"Step %d\"", i),
+		})
+	}
+
+	s.mu.Lock()
+	readsCount := len(s.reads)
+	orderCount := len(s.order)
+	_, hasA := s.reads["s000000a1"]
+	_, hasLatestB := s.reads["s0000b025"]
+	s.mu.Unlock()
+	if readsCount != snapshotRowsKept || orderCount != snapshotRowsKept {
+		t.Fatalf("expected bounded snapshot memory (%d), got reads=%d order=%d", snapshotRowsKept, readsCount, orderCount)
+	}
+	if !hasA {
+		t.Fatal("polling Window B 25 times evicted Window A's current snapshot")
+	}
+	if !hasLatestB {
+		t.Fatal("Window B's latest snapshot missing after polling")
+	}
+	if rowsA := s.currentRows(7, 9); rowsA["1"] == "" {
+		t.Fatalf("expected Window A currentRows intact, got %+v", rowsA)
+	}
+
+	// Recording a fresh read for Window A can still remap an earlier Window A token.
+	s.record(windowRead{Snapshot: "s000000a2", PID: 7, Window: 9, Tree: treeA})
+	args := map[string]any{"element_token": "s000000a1:1"}
+	s.remap(args)
+	if args["element_token"] != "s000000a2:1" {
+		t.Fatalf("expected Window A token remapped after polling Window B, got %v", args["element_token"])
+	}
+
+	// When more than snapshotRowsKept distinct windows each have a current snapshot,
+	// fallback eviction still keeps len(s.reads) and len(s.order) bounded at snapshotRowsKept.
+	for i := 0; i < snapshotRowsKept+5; i++ {
+		s.record(windowRead{
+			Snapshot: fmt.Sprintf("s0000c%03d", i),
+			PID:      8,
+			Window:   float64(100 + i),
+			Tree:     fmt.Sprintf("- [0] AXWindow \"Win %d\"", i),
+		})
+	}
+	s.mu.Lock()
+	readsCount = len(s.reads)
+	orderCount = len(s.order)
+	_, hasAStill := s.reads["s000000a2"]
+	_, hasNewestC := s.reads[fmt.Sprintf("s0000c%03d", snapshotRowsKept+4)]
+	s.mu.Unlock()
+	if readsCount != snapshotRowsKept || orderCount != snapshotRowsKept {
+		t.Fatalf("fallback eviction failed to bound snapshots at %d: reads=%d order=%d", snapshotRowsKept, readsCount, orderCount)
+	}
+	if hasAStill {
+		t.Fatal("expected oldest current snapshot evicted when distinct active windows exceed snapshotRowsKept")
+	}
+	if !hasNewestC {
+		t.Fatal("expected newest distinct window snapshot retained")
+	}
+}

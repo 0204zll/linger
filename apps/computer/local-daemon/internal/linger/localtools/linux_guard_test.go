@@ -2201,3 +2201,89 @@ func TestLinuxMidLeaseRealOSPipeRespawnAndReadOnlyNoUnknownLeak(t *testing.T) {
 		}
 	})
 }
+
+func TestLinuxWindowStateEmptyTreeAndAccessibilityOffMeta(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return true }
+	t.Cleanup(func() { linuxHost = prevHost })
+
+	runCase := func(t *testing.T, elements []map[string]any, accessibilityOff bool) map[string]any {
+		t.Helper()
+		live := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			switch command {
+			case "semantic-ui":
+				return map[string]any{
+					"status":            "confirmed",
+					"window":            "Chromium",
+					"app":               "chromium",
+					"pid":               300,
+					"window_id":         "3001",
+					"active":            true,
+					"accessibility_off": accessibilityOff,
+					"elements":          elements,
+				}, false, false
+			case "screenshot":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed"}, false, false
+			}
+		})
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "linux-empty-meta",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-linux-empty-meta"},
+			linux:    live,
+		}
+		raw, callErr := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{}`))
+		if callErr != nil {
+			t.Fatalf("get_window_state failed: %v", callErr)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal reply: %v (raw=%s)", err, raw)
+		}
+		return parsed
+	}
+
+	t.Run("empty-with-accessibility-off", func(t *testing.T) {
+		parsed := runCase(t, []map[string]any{}, true)
+		meta, _ := parsed["_meta"].(map[string]any)
+		if meta == nil || meta["window_tree_empty"] != true || meta["degraded_reason"] != "accessibility_off" {
+			t.Fatalf("expected _meta.window_tree_empty=true and degraded_reason=accessibility_off, got %+v", parsed)
+		}
+	})
+
+	t.Run("empty-without-accessibility-off", func(t *testing.T) {
+		parsed := runCase(t, []map[string]any{}, false)
+		meta, _ := parsed["_meta"].(map[string]any)
+		if meta == nil || meta["window_tree_empty"] != true {
+			t.Fatalf("expected _meta.window_tree_empty=true, got %+v", parsed)
+		}
+		if _, hasDegraded := meta["degraded_reason"]; hasDegraded {
+			t.Fatalf("did not expect degraded_reason when AccessibilityOff is false, got %+v", meta)
+		}
+	})
+
+	t.Run("non-empty-omits-meta", func(t *testing.T) {
+		parsed := runCase(t, []map[string]any{{
+			"role": "push button",
+			"name": "OK",
+			"ref":  map[string]any{"bus": ":1", "window": "/w", "path": "/b", "pid": 300},
+		}}, false)
+		if _, hasMeta := parsed["_meta"]; hasMeta {
+			t.Fatalf("expected _meta omitted for non-empty Linux window tree, got %+v", parsed["_meta"])
+		}
+	})
+}

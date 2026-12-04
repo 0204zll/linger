@@ -876,7 +876,15 @@ func (op *operation) finishDesktopWithScreen(lease *localLinuxLease, err error, 
 	if (forceScreen || state.needsScreenshot()) && screen != nil {
 		content = append(content, screenImage(screen))
 	}
-	result, _ := json.Marshal(map[string]any{"content": content})
+	reply := map[string]any{"content": content}
+	if state != nil && len(state.Elements) == 0 {
+		meta := map[string]any{"window_tree_empty": true}
+		if state.AccessibilityOff {
+			meta["degraded_reason"] = "accessibility_off"
+		}
+		reply["_meta"] = meta
+	}
+	result, _ := json.Marshal(reply)
 	return result, nil
 }
 

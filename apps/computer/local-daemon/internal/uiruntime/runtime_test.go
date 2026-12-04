@@ -5486,3 +5486,516 @@ return { loaded: v.text.includes("Feed Loaded") };
 		t.Fatalf("unexpected humanPage waitFor result: %s (polls=%d)", outHP.Value, hpPolls)
 	}
 }
+
+func TestWaitForUnreadableViewsAbsentAliasAndWaitPoll(t *testing.T) {
+	// 1. Desktop unreadable views must NOT false-positive on gone:true, absent:true,
+	//    or present-match against daemon NOTE prose / fallback text, while reporting
+	//    the unreadable reason on timeout and letting predicate functions still run.
+	unreadableCases := []struct {
+		name        string
+		reply       json.RawMessage
+		wantReason  string
+		proseNeedle string
+	}{
+		{
+			name:        "window_other_space_with_note",
+			reply:       json.RawMessage(`{"_meta":{"window_other_space":true},"content":[{"type":"text","text":"window_id=61 pid=910 size=900x448 elements=0\n\n"},{"type":"text","text":"NOTE: window 61 is open on another macOS desktop (Space)."}]}`),
+			wantReason:  "last view unreadable: window_other_space",
+			proseNeedle: "desktop",
+		},
+		{
+			name:        "window_offscreen_with_note",
+			reply:       json.RawMessage(`{"_meta":{"window_offscreen":true},"content":[{"type":"text","text":"window_id=61 pid=910 size=900x448 elements=0\n\n"},{"type":"text","text":"WARNING: window 61 is currently off-screen (hidden or minimized)."}]}`),
+			wantReason:  "last view unreadable: window_offscreen",
+			proseNeedle: "window",
+		},
+		{
+			name:        "degraded_reason_meta",
+			reply:       json.RawMessage(`{"_meta":{"degraded_reason":"ax_timeout"},"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s1\n- [1] AXStaticText \"Partial desktop\""}]}`),
+			wantReason:  "last view unreadable: degraded (ax_timeout)",
+			proseNeedle: "Partial",
+		},
+		{
+			name:        "empty_desktop_tree",
+			reply:       json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 size=900x448 elements=0\n\n"},{"type":"text","text":"NOTE: desktop window has no controls."}]}`),
+			wantReason:  "last view unreadable: empty window tree",
+			proseNeedle: "desktop",
+		},
+		{
+			name:        "screenshot_only_no_text_block",
+			reply:       json.RawMessage(`{"content":[{"type":"image","image_id":"shot-only"}]}`),
+			wantReason:  "last view unreadable: empty window tree",
+			proseNeedle: "unavailable",
+		},
+	}
+
+	for _, tc := range unreadableCases {
+		t.Run(tc.name, func(t *testing.T) {
+			polls := 0
+			r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+				if c.Method != "get_window_state" {
+					return nil, fmt.Errorf("unexpected method %s", c.Method)
+				}
+				polls++
+				return tc.reply, nil
+			}, Limits{})
+			out := execute(t, r, fmt.Sprintf(`
+let goneErr = "";
+try {
+  await ui.window(910, 61).waitFor({ text: "Loading...", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { goneErr = String(e.message || e); }
+let absentErr = "";
+try {
+  await ui.window(910, 61).waitFor({ text: "Loading...", absent: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { absentErr = String(e.message || e); }
+let presentErr = "";
+try {
+  await ui.window(910, 61).waitFor(%q, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { presentErr = String(e.message || e); }
+// Predicate function must still be allowed to decide on unreadable views:
+const fnMatched = await ui.window(910, 61).waitFor(v => Boolean(v), { timeoutMs: 120, intervalMs: 50 });
+return { goneErr, absentErr, presentErr, fnOk: Boolean(fnMatched) };
+`, tc.proseNeedle))
+			val := string(out.Value)
+			for _, field := range []string{"goneErr", "absentErr", "presentErr"} {
+				if !strings.Contains(val, `waitFor timed out`) || !strings.Contains(val, tc.wantReason) {
+					t.Fatalf("%s: expected timeout with %q, got %s", field, tc.wantReason, val)
+				}
+			}
+			var parsed struct {
+				GoneErr    string `json:"goneErr"`
+				AbsentErr  string `json:"absentErr"`
+				PresentErr string `json:"presentErr"`
+				FnOk       bool   `json:"fnOk"`
+			}
+			if err := json.Unmarshal(out.Value, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			for label, got := range map[string]string{"gone": parsed.GoneErr, "absent": parsed.AbsentErr, "present": parsed.PresentErr} {
+				if !strings.Contains(got, "waitFor timed out") || !strings.Contains(got, tc.wantReason) {
+					t.Fatalf("%s (%s): got %q, want timeout containing %q", tc.name, label, got, tc.wantReason)
+				}
+			}
+			if !parsed.FnOk {
+				t.Fatalf("%s: expected predicate waitFor to succeed on unreadable view", tc.name)
+			}
+			if polls < 6 {
+				t.Fatalf("%s: expected repeated polling before timeout, got polls=%d", tc.name, polls)
+			}
+		})
+	}
+
+	// 2. Empty page snapshot ("", whitespace) must NOT false-positive on gone:true / absent:true.
+	pagePolls := 0
+	rEmptyPage := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method != "snapshot" {
+			return nil, fmt.Errorf("unexpected browser method %s", c.Method)
+		}
+		pagePolls++
+		txt := ""
+		if pagePolls%2 == 0 {
+			txt = "   \n\t  "
+		}
+		encoded, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+		return encoded, nil
+	}, Limits{})
+	outEmptyPage := execute(t, rEmptyPage, `
+let v = await ui.page();
+let goneErr = "";
+try {
+  await v.waitFor({ text: "Spinner", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { goneErr = String(e.message || e); }
+let v2 = await ui.page();
+let absentErr = "";
+try {
+  await v2.waitFor({ text: "Spinner", absent: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { absentErr = String(e.message || e); }
+return { goneErr, absentErr };
+`)
+	var parsedEmptyPage struct {
+		GoneErr   string `json:"goneErr"`
+		AbsentErr string `json:"absentErr"`
+	}
+	if err := json.Unmarshal(outEmptyPage.Value, &parsedEmptyPage); err != nil {
+		t.Fatal(err)
+	}
+	for label, got := range map[string]string{"gone": parsedEmptyPage.GoneErr, "absent": parsedEmptyPage.AbsentErr} {
+		if !strings.Contains(got, "waitFor timed out") || !strings.Contains(got, "last view unreadable: empty page snapshot") {
+			t.Fatalf("empty page %s: got %q", label, got)
+		}
+	}
+
+	// 3. Recovery across transient unreadable poll (degraded_reason and empty tree):
+	//    poll 1 is unreadable -> gone:true/absent:true must NOT succeed on poll 1;
+	//    poll 2 returns readable tree without target -> succeeds on poll 2.
+	//    Also verify synthetic non-empty body (without AX rows) stays readable.
+	recPoll := 0
+	rRecover := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		recPoll++
+		switch recPoll {
+		case 1:
+			return json.RawMessage(`{"_meta":{"degraded_reason":"ax_timeout"},"content":[{"type":"text","text":"window_id=61 pid=910 size=900x448 elements=0\n\n"}]}`), nil
+		case 2:
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s2\n- [1] AXStaticText \"Done\""}]}`), nil
+		case 3:
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 size=900x448 elements=0\n\n"}]}`), nil
+		case 4:
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s4\n- [1] AXStaticText \"All clear\""}]}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s5\nLoading..."}]}`), nil
+		}
+	}, Limits{})
+	outRec := execute(t, rRecover, `
+const v1 = await ui.window(910, 61).waitFor({ text: "Spinner", gone: true }, { timeoutMs: 2000, intervalMs: 50 });
+const v2 = await ui.window(910, 61).waitFor({ text: "Spinner", absent: true }, { timeoutMs: 2000, intervalMs: 50 });
+const v3 = await ui.window(910, 61).waitFor("Loading...", { timeoutMs: 500, intervalMs: 50 });
+const v4 = await v3.waitFor({ text: "Spinner", absent: true }, { timeoutMs: 500, intervalMs: 50 });
+return { done: v1.text.includes("Done"), clear: v2.text.includes("All clear"), synth: v4.text.includes("Loading...") };
+`)
+	if recPoll != 5 || !strings.Contains(string(outRec.Value), `"done":true`) || !strings.Contains(string(outRec.Value), `"clear":true`) || !strings.Contains(string(outRec.Value), `"synth":true`) {
+		t.Fatalf("unexpected recovery / synthetic body result (recPoll=%d): %s", recPoll, outRec.Value)
+	}
+
+	// 4. absent:true alias and conflicting gone/absent rejection with 0 RPCs.
+	conflictRPCs := 0
+	rConflict := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		conflictRPCs++
+		return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s1\n- [1] AXStaticText \"Ready\""}]}`), nil
+	}, Limits{})
+	outConflict := execute(t, rConflict, `
+let err1 = "", err2 = "";
+try {
+  await ui.window(910, 61).waitFor({ text: "X", gone: false, absent: true });
+} catch (e) { err1 = String(e.message || e); }
+try {
+  await ui.window(910, 61).waitFor({ text: "X", gone: true, absent: false });
+} catch (e) { err2 = String(e.message || e); }
+return { err1, err2 };
+`)
+	if conflictRPCs != 0 {
+		t.Fatalf("conflicting gone/absent must throw before any RPC, got %d calls", conflictRPCs)
+	}
+	const wantConflict = "waitFor object target cannot set conflicting gone and absent values"
+	if !strings.Contains(string(outConflict.Value), wantConflict) {
+		t.Fatalf("expected conflict error %q, got %s", wantConflict, outConflict.Value)
+	}
+
+	// 5. wait_poll routing:
+	//    - darwin & windows: ui.window(...).waitFor, v.waitFor, and humanPage.waitFor send wait_poll:true
+	//      on polls and omit wait_poll on finalizeMatch screenshot:true;
+	//    - app.waitFor does NOT send wait_poll:true;
+	//    - linux: ui.window(...).waitFor and Linux humanPage.waitFor NEVER send wait_poll (and empty Linux
+	//      tree does NOT false-positive on gone:true).
+	for _, plat := range []string{"darwin", "windows"} {
+		t.Run("wait_poll_"+plat, func(t *testing.T) {
+			var gotCalls []map[string]any
+			pollCount := 0
+			r := nodeRuntimeForPlatform(t, plat, func(_ context.Context, c Call) (json.RawMessage, error) {
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				switch c.Method {
+				case "list_windows":
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":910,"window_id":61,"app_name":"Slicer","title":"Plate 1","is_on_screen":true}]}}`), nil
+				case "launch_app":
+					return json.RawMessage(`{"structuredContent":{"browser":"Chrome","pid":505,"windows":[{"window_id":78,"title":"Feed","on_screen":true}],"channel":"isolated","isolated_profile":true}}`), nil
+				case "get_window_state":
+					gotCalls = append(gotCalls, args)
+					pollCount++
+					wid, _ := args["window_id"].(float64)
+					pid, _ := args["pid"].(float64)
+					if args["include_screenshot"] == true {
+						return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s%x\n- [1] AXStaticText \"Ready\""},{"type":"image","image_id":"shot"}]}`, int(wid), int(pid), pollCount)), nil
+					}
+					if pollCount%2 == 1 {
+						return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s%x\n- [1] AXStaticText \"Busy\""}]}`, int(wid), int(pid), pollCount)), nil
+					}
+					return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s%x\n- [1] AXStaticText \"Ready\""}]}`, int(wid), int(pid), pollCount)), nil
+				default:
+					return nil, fmt.Errorf("unexpected method %s", c.Method)
+				}
+			}, Limits{})
+
+			// (a) ui.window(...).waitFor -> polls have wait_poll:true, final screenshot:true omits wait_poll.
+			gotCalls = nil
+			pollCount = 0
+			_ = execute(t, r, `return await ui.window(910, 61).waitFor("Ready", { timeoutMs: 2000, intervalMs: 50, screenshot: true });`)
+			if len(gotCalls) != 3 {
+				t.Fatalf("%s ui.window.waitFor expected 3 calls (poll0, poll1, shot), got %d: %+v", plat, len(gotCalls), gotCalls)
+			}
+			if gotCalls[0]["wait_poll"] != true || gotCalls[1]["wait_poll"] != true {
+				t.Fatalf("%s ui.window.waitFor polls must set wait_poll:true: %+v", plat, gotCalls)
+			}
+			if _, hasWP := gotCalls[2]["wait_poll"]; hasWP || gotCalls[2]["include_screenshot"] != true {
+				t.Fatalf("%s ui.window.waitFor final screenshot must omit wait_poll: %+v", plat, gotCalls[2])
+			}
+
+			// (b) v.waitFor -> polls have wait_poll:true.
+			gotCalls = nil
+			pollCount = 0
+			_ = execute(t, r, `
+const v = await ui.window(910, 61).observe();
+return await v.waitFor("Ready", { timeoutMs: 2000, intervalMs: 50 });
+`)
+			if len(gotCalls) != 2 {
+				t.Fatalf("%s v.waitFor expected 2 calls (observe, poll1), got %d: %+v", plat, len(gotCalls), gotCalls)
+			}
+			if _, hasWP := gotCalls[0]["wait_poll"]; hasWP {
+				t.Fatalf("%s regular observe must not set wait_poll: %+v", plat, gotCalls[0])
+			}
+			if gotCalls[1]["wait_poll"] != true {
+				t.Fatalf("%s v.waitFor poll must set wait_poll:true: %+v", plat, gotCalls[1])
+			}
+
+			// (c) app.waitFor -> polls must NOT set wait_poll:true so modal detection stays active.
+			gotCalls = nil
+			pollCount = 0
+			_ = execute(t, r, `
+const app = await ui.app("Slicer");
+return await app.waitFor("Ready", { timeoutMs: 2000, intervalMs: 50 });
+`)
+			if len(gotCalls) != 2 {
+				t.Fatalf("%s app.waitFor expected 2 calls, got %d: %+v", plat, len(gotCalls), gotCalls)
+			}
+			for i, callArgs := range gotCalls {
+				if _, hasWP := callArgs["wait_poll"]; hasWP {
+					t.Fatalf("%s app.waitFor call %d must NOT set wait_poll: %+v", plat, i, callArgs)
+				}
+			}
+
+			// (d) non-Linux humanPage.waitFor -> polls set wait_poll:true.
+			gotCalls = nil
+			pollCount = 0
+			_ = execute(t, r, `
+const hv = await ui.humanPage("https://example.com/");
+return await hv.waitFor("Ready", { timeoutMs: 2000, intervalMs: 50 });
+`)
+			if len(gotCalls) != 2 {
+				t.Fatalf("%s humanPage.waitFor expected 2 calls (open, poll1), got %d: %+v", plat, len(gotCalls), gotCalls)
+			}
+			if gotCalls[1]["wait_poll"] != true {
+				t.Fatalf("%s humanPage.waitFor poll must set wait_poll:true: %+v", plat, gotCalls[1])
+			}
+		})
+	}
+
+	// Linux: wait_poll must NEVER be sent on ui.window.waitFor, v.waitFor, or Linux humanPage.waitFor,
+	// and empty Linux window trees ("Window \"Dialog\"\n\n") must NOT false-positive on gone:true.
+	var linCalls []map[string]any
+	linStep := 0
+	rLin := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"browser":"Chromium","pid":0}}`), nil
+		case "get_window_state":
+			linCalls = append(linCalls, args)
+			linStep++
+			switch {
+			case linStep <= 2:
+				if linStep == 1 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Dialog\"\n- [1] push button \"Wait\""}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Dialog\"\n- [1] push button \"Ready\""}]}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Browser\"\n\n"}]}`), nil
+			}
+		default:
+			return nil, fmt.Errorf("unexpected linux method %s", c.Method)
+		}
+	}, Limits{})
+	outLin := execute(t, rLin, `
+const v = await ui.window(10, 20).waitFor("Ready", { timeoutMs: 2000, intervalMs: 50 });
+const hv = await ui.humanPage("https://example.com/");
+let linEmptyErr = "";
+try {
+  await hv.waitFor({ text: "Spinner", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { linEmptyErr = String(e.message || e); }
+return { ready: v.text.includes("Ready"), linEmptyErr };
+`)
+	if !strings.Contains(string(outLin.Value), `"ready":true`) ||
+		!strings.Contains(string(outLin.Value), `waitFor timed out`) ||
+		!strings.Contains(string(outLin.Value), `last view unreadable: empty window tree`) {
+		t.Fatalf("unexpected Linux waitFor result: %s", outLin.Value)
+	}
+	for i, callArgs := range linCalls {
+		if _, hasWP := callArgs["wait_poll"]; hasWP {
+			t.Fatalf("Linux get_window_state call %d must NOT contain wait_poll: %+v", i, callArgs)
+		}
+	}
+
+	// 6. Real Playwright empty YAML snapshot must NOT satisfy gone:true, absent:true,
+	//    or present match on header metadata ("spa.example" / "Page URL"), and recovers
+	//    on the next populated YAML poll.
+	t.Run("playwright_empty_yaml_snapshot_and_recovery", func(t *testing.T) {
+		emptyYAML := "### Page\n- Page URL: https://spa.example/app\n### Snapshot\n```yaml\n```"
+		readyYAML := "### Page\n- Page URL: https://spa.example/app\n### Snapshot\n```yaml\n- generic [ref=e1]: Ready\n```"
+
+		yamlPolls := 0
+		rEmptyYAML := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "snapshot" {
+				return nil, fmt.Errorf("unexpected browser method %s", c.Method)
+			}
+			yamlPolls++
+			encoded, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": emptyYAML}}})
+			return encoded, nil
+		}, Limits{})
+		outYAML := execute(t, rEmptyYAML, `
+let goneErr = "", absentErr = "", urlErr = "", headerErr = "";
+try {
+  const v = await ui.page();
+  await v.waitFor({ text: "Spinner", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { goneErr = String(e.message || e); }
+try {
+  const v = await ui.page();
+  await v.waitFor({ text: "Spinner", absent: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { absentErr = String(e.message || e); }
+try {
+  const v = await ui.page();
+  await v.waitFor("spa.example", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { urlErr = String(e.message || e); }
+try {
+  const v = await ui.page();
+  await v.waitFor("Page URL", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { headerErr = String(e.message || e); }
+return { goneErr, absentErr, urlErr, headerErr };
+`)
+		var parsedYAML struct {
+			GoneErr   string `json:"goneErr"`
+			AbsentErr string `json:"absentErr"`
+			URLErr    string `json:"urlErr"`
+			HeaderErr string `json:"headerErr"`
+		}
+		if err := json.Unmarshal(outYAML.Value, &parsedYAML); err != nil {
+			t.Fatal(err)
+		}
+		for label, got := range map[string]string{
+			"gone":     parsedYAML.GoneErr,
+			"absent":   parsedYAML.AbsentErr,
+			"url":      parsedYAML.URLErr,
+			"page_url": parsedYAML.HeaderErr,
+		} {
+			if !strings.Contains(got, "waitFor timed out") || !strings.Contains(got, "last view unreadable: empty page snapshot") {
+				t.Fatalf("empty YAML page %s: got %q", label, got)
+			}
+		}
+		if yamlPolls < 8 {
+			t.Fatalf("expected repeated polling across empty YAML snapshots, got polls=%d", yamlPolls)
+		}
+
+		// Recovery: poll 0 returns empty YAML snapshot -> poll 1 returns populated YAML snapshot.
+		recYAMLPolls := 0
+		rRecYAML := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Method != "snapshot" {
+				return nil, fmt.Errorf("unexpected browser method %s", c.Method)
+			}
+			recYAMLPolls++
+			txt := emptyYAML
+			if recYAMLPolls >= 2 {
+				txt = readyYAML
+			}
+			encoded, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+			return encoded, nil
+		}, Limits{})
+		outRecYAML := execute(t, rRecYAML, `
+const v0 = await ui.page();
+const v1 = await v0.waitFor({ text: "Spinner", gone: true }, { timeoutMs: 2000, intervalMs: 50 });
+return { ready: v1.text.includes("Ready") };
+`)
+		if recYAMLPolls != 2 || !strings.Contains(string(outRecYAML.Value), `"ready":true`) {
+			t.Fatalf("expected empty YAML recovery on poll 1 (recYAMLPolls=%d): %s", recYAMLPolls, outRecYAML.Value)
+		}
+	})
+
+	// 7. Linux accessibility-off / 0-element windows with prose body lines must NOT satisfy
+	//    gone:true, absent:true, or present match on prose ("accessibility" / "screenshot")
+	//    on either ui.window or ui.humanPage, both with _meta and without _meta.
+	t.Run("linux_accessibility_off_and_zero_element_prose", func(t *testing.T) {
+		a11yText := "Window \"Chromium\" (chromium). Its controls cannot be read as text; call screenshot to see it.\nDesktop accessibility is off; enable it to read controls."
+		cases := []struct {
+			name       string
+			meta       map[string]any
+			wantReason string
+		}{
+			{
+				name:       "with_meta_accessibility_off",
+				meta:       map[string]any{"window_tree_empty": true, "degraded_reason": "accessibility_off"},
+				wantReason: "last view unreadable: degraded (accessibility_off)",
+			},
+			{
+				name:       "without_meta_defense_in_depth",
+				meta:       nil,
+				wantReason: "last view unreadable: empty window tree",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := map[string]any{
+					"content": []map[string]string{
+						{"type": "text", "text": `{"window":"Chromium","window_id":3001,"pid":300}`},
+						{"type": "text", "text": a11yText},
+					},
+				}
+				if tc.meta != nil {
+					payload["_meta"] = tc.meta
+				}
+				reply, _ := json.Marshal(payload)
+
+				r := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+					switch c.Method {
+					case "launch_app":
+						return json.RawMessage(`{"structuredContent":{"browser":"Chromium","pid":0}}`), nil
+					case "get_window_state":
+						return reply, nil
+					default:
+						return nil, fmt.Errorf("unexpected linux method %s", c.Method)
+					}
+				}, Limits{})
+				out := execute(t, r, `
+let winGone = "", winAbsent = "", winA11y = "", winShot = "";
+try {
+  await ui.window(300, 3001).waitFor({ text: "Spinner", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { winGone = String(e.message || e); }
+try {
+  await ui.window(300, 3001).waitFor({ text: "Spinner", absent: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { winAbsent = String(e.message || e); }
+try {
+  await ui.window(300, 3001).waitFor("accessibility", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { winA11y = String(e.message || e); }
+try {
+  await ui.window(300, 3001).waitFor("screenshot", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { winShot = String(e.message || e); }
+
+let hpGone = "", hpAbsent = "", hpA11y = "", hpShot = "";
+try {
+  const hv = await ui.humanPage("https://example.com/");
+  await hv.waitFor({ text: "Spinner", gone: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { hpGone = String(e.message || e); }
+try {
+  const hv = await ui.humanPage();
+  await hv.waitFor({ text: "Spinner", absent: true }, { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { hpAbsent = String(e.message || e); }
+try {
+  const hv = await ui.humanPage();
+  await hv.waitFor("accessibility", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { hpA11y = String(e.message || e); }
+try {
+  const hv = await ui.humanPage();
+  await hv.waitFor("screenshot", { timeoutMs: 120, intervalMs: 50 });
+} catch (e) { hpShot = String(e.message || e); }
+
+return { winGone, winAbsent, winA11y, winShot, hpGone, hpAbsent, hpA11y, hpShot };
+`)
+				var parsed map[string]string
+				if err := json.Unmarshal(out.Value, &parsed); err != nil {
+					t.Fatal(err)
+				}
+				for key, got := range parsed {
+					if !strings.Contains(got, "waitFor timed out") || !strings.Contains(got, tc.wantReason) {
+						t.Fatalf("%s (%s): got %q, want timeout containing %q", tc.name, key, got, tc.wantReason)
+					}
+				}
+			})
+		}
+	})
+}

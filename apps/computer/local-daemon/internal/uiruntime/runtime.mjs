@@ -685,6 +685,21 @@ const bridgeBytecode = compiler.compile(`(() => {
     if (elemId === 'OKButton') isDefault = true;
     return { elemId, focused, isDefault, disabled, attrValue };
   };
+  const isEmptyDesktopTree = (treeText, rows) => {
+    if (rows && rows.size > 0) return false;
+    const normalized = String(treeText || '').replace(/\\r\\n/g, '\\n');
+    const lines = normalized.split('\\n');
+    const header = (lines[0] || '').trim();
+    if (!header) return true;
+    if (header.startsWith('Window "')) {
+      return true;
+    }
+    const hasBodyLine = lines.slice(1).some(line => line.trim().length > 0);
+    if (header.startsWith('window_id=')) {
+      return !hasBodyLine;
+    }
+    return false;
+  };
   const parseLinuxNativeRows = linuxText => {
     const rows = new Map();
     for (const line of String(linuxText || '').split('\\n')) {
@@ -977,20 +992,25 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (!hasText && !hasRole) {
           throw new Error('waitFor object target requires non-empty text and/or role');
         }
+        const hasGone = typeof targetOrPredicate.gone === 'boolean';
+        const hasAbsent = typeof targetOrPredicate.absent === 'boolean';
+        if (hasGone && hasAbsent && targetOrPredicate.gone !== targetOrPredicate.absent) {
+          throw new Error('waitFor object target cannot set conflicting gone and absent values');
+        }
         return {
           mode: 'obj',
           fn: null,
           textNeedle: hasText ? targetOrPredicate.text.trim().toLowerCase() : '',
           roleWanted: hasRole ? targetOrPredicate.role.trim() : '',
           nameWanted: hasRole ? targetOrPredicate.name : undefined,
-          gone: targetOrPredicate.gone === true,
+          gone: targetOrPredicate.gone === true || targetOrPredicate.absent === true,
           requireEnabled: targetOrPredicate.enabled === true,
           desc: stringify(targetOrPredicate),
         };
       }
-      throw new Error('waitFor requires a non-empty string, [role, name], {text/role/name/gone/enabled}, or predicate function');
+      throw new Error('waitFor requires a non-empty string, [role, name], {text/role/name/gone/absent/enabled}, or predicate function');
     };
-    const runWaitFor = async (initialView, observeFn, targetOrPredicate, opts, surfaceKind, ui, checkInitialRev) => {
+    const runWaitFor = async (initialView, observeFn, targetOrPredicate, opts, surfaceKind, ui, checkInitialRev, useWaitPoll = false) => {
       const spec = parseWaitForTarget(targetOrPredicate);
       if (checkInitialRev) checkInitialRev();
       const optsObj = opts && typeof opts === 'object' ? opts : {};
@@ -1088,9 +1108,35 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return String(view?.text || '');
       };
+      const unreadableReason = view => {
+        if (surfaceKind === 'desktop') {
+          if (view?._meta?.window_other_space === true) return 'window_other_space';
+          if (view?._meta?.window_offscreen === true) return 'window_offscreen';
+          const degraded =
+            (typeof view?._meta?.degraded_reason === 'string' && view._meta.degraded_reason.trim()) ||
+            (typeof view?.structuredContent?.degraded_reason === 'string' && view.structuredContent.degraded_reason.trim()) ||
+            '';
+          if (degraded) return 'degraded (' + degraded + ')';
+          if (view?._meta?.window_tree_empty === true) return 'empty window tree';
+          const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+          if (info && (info.hasTreeText === false || info.emptyTree === true)) return 'empty window tree';
+          if (!info && (!view?.text || !String(view.text).trim())) return 'empty window tree';
+          return '';
+        }
+        if (surfaceKind === 'page') {
+          if (typeof view?.text !== 'string') return 'empty page snapshot';
+          const inlineRows = pageViewInlineRows.get(view);
+          if (countSnapshotElementLines(view.text) === 0 && !(Array.isArray(inlineRows) && inlineRows.length > 0)) {
+            return 'empty page snapshot';
+          }
+          return '';
+        }
+        return '';
+      };
       const checkMatch = view => {
         assertNotAborted(view);
         if (spec.mode === 'fn') return Boolean(spec.fn(view));
+        if (unreadableReason(view)) return false;
         if (spec.mode === 'text') return textForMatch(view).toLowerCase().includes(spec.textNeedle);
         if (spec.mode === 'control') return hasControlInView(view, spec.roleWanted, spec.nameWanted, false);
         let ok = true;
@@ -1136,17 +1182,28 @@ const bridgeBytecode = compiler.compile(`(() => {
         return surfaceKind === 'desktop' ? current : finalizeMatch(current, false);
       }
       if (checkMatch(current)) return finalizeMatch(current, true);
+      const pollOpts = useWaitPoll
+        ? { full: true, screenshot: false, wait_poll: true }
+        : { full: true, screenshot: false };
       for (let poll = 0; poll < maxPolls; poll++) {
         const remaining = deadline - dateNow();
         if (remaining <= 0) break;
         await sleepMs(owner, Math.min(intervalMs, remaining));
         current = surfaceKind === 'desktop'
-          ? await observeFn({ full: true, screenshot: false })
+          ? await observeFn(pollOpts)
           : await observeFn();
         if (checkMatch(current)) return finalizeMatch(current, false);
       }
+      const reason = unreadableReason(current);
       const preview = textForMatch(current).replace(/\\s+/g, ' ').slice(0, 200);
-      throw new Error('waitFor timed out after ' + (dateNow() - startedAt) + 'ms waiting for ' + spec.desc + (preview ? '; last view: ' + preview : ''));
+      throw new Error(
+        'waitFor timed out after ' +
+          (dateNow() - startedAt) +
+          'ms waiting for ' +
+          spec.desc +
+          (reason ? '; last view unreadable: ' + reason : '') +
+          (preview ? '; last view: ' + preview : ''),
+      );
     };
     const buildPageView = (snapshot, revision, ui) => {
       const read = async () => {
@@ -1290,7 +1347,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
       });
       let pageView;
-      const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision);
+      const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
       pageView = Object.freeze({
         ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
         text: snapshotText,
@@ -1497,6 +1554,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const normLinuxObs = o => {
         const out = o && typeof o === 'object' ? {...o} : {};
         delete out.full;
+        delete out.wait_poll;
         if (out.screenshot === true) { out.include_screenshot = true; }
         delete out.screenshot;
         return out;
@@ -1673,9 +1731,13 @@ const bridgeBytecode = compiler.compile(`(() => {
         const checkHvRev = () => {
           if (hvRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
         };
-        const waitFor = (target, opts) => runWaitFor(hv, obs, target, opts, 'desktop', ui, checkHvRev);
+        const waitFor = (target, opts) => runWaitFor(hv, obs, target, opts, 'desktop', ui, checkHvRev, !sess.linuxActive);
+        const baseDegraded = typeof baseView?.structuredContent?.degraded_reason === 'string' ? baseView.structuredContent.degraded_reason.trim() : '';
+        const hvMeta = baseView?._meta || baseDegraded
+          ? { ...(baseView?._meta && typeof baseView._meta === 'object' ? baseView._meta : {}), ...(baseDegraded && !baseView?._meta?.degraded_reason ? { degraded_reason: baseDegraded } : {}) }
+          : null;
         hv = Object.freeze({
-          ...(baseView?._meta ? { _meta: baseView._meta } : {}),
+          ...(hvMeta ? { _meta: hvMeta } : {}),
           ...(Array.isArray(baseView?.content) ? { content: baseView.content } : {}),
           text: typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []}),
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
@@ -1691,8 +1753,15 @@ const bridgeBytecode = compiler.compile(`(() => {
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
         if (baseView && typeof baseView === 'object' && viewWireText.has(baseView)) viewWireText.set(hv, viewWireText.get(baseView));
-        if (sess.linuxActive && linRows) viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, revision: revisions.computer });
-        else if (baseInfo) viewParsedInfo.set(hv, baseInfo);
+        if (sess.linuxActive && linRows) {
+          const parts = Array.isArray(baseView?.content) ? baseView.content : [];
+          const linuxState = parts.find(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
+          const hasTreeText = Boolean(linuxState);
+          const emptyTree = Boolean(linuxState && isEmptyDesktopTree(linuxState.text, linRows));
+          viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, revision: revisions.computer, hasTreeText, emptyTree });
+        } else if (baseInfo) {
+          viewParsedInfo.set(hv, baseInfo);
+        }
         return hv;
       };
       const obsOpts = {};
@@ -1871,6 +1940,9 @@ const bridgeBytecode = compiler.compile(`(() => {
         const extra = opts && typeof opts === 'object' ? {...opts} : {};
         const forceFull = extra.full === true;
         delete extra.full;
+        if (platform === 'linux' || extra.wait_poll !== true) {
+          delete extra.wait_poll;
+        }
         if (extra.screenshot === true) {
           extra.include_screenshot = true;
           if (extra.include_accessibility_tree === undefined) extra.include_accessibility_tree = true;
@@ -2386,11 +2458,13 @@ const bridgeBytecode = compiler.compile(`(() => {
           }),
           waitFor: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
-          }),
+          }, true),
           wait_for: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
-          }),
+          }, true),
         });
+        const hasTreeText = Boolean(state);
+        const emptyTree = Boolean(state && isEmptyDesktopTree(state.text, parsed.rows));
         viewParsedInfo.set(viewObj, {
           rows: parsed.rows,
           reindexed: Boolean(parsed.reindexed),
@@ -2398,6 +2472,8 @@ const bridgeBytecode = compiler.compile(`(() => {
           unchangedFrom: parsed.unchangedFrom,
           fullText: parsed.fullText ? (parsed.fullText + notesSuffix) : text,
           revision: activeRevision,
+          hasTreeText,
+          emptyTree,
         });
         if (text !== wireText && parsed.priorDelivered === true) {
           viewWireText.set(viewObj, wireText);
@@ -2410,8 +2486,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         window_id,
         windowId: window_id,
         observe,
-        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
-        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
+        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
+        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
         screenshot,
         capture: screenshot,
         bringToFront,
@@ -2795,6 +2871,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       };
       const observe = async (observeOpts) => {
         const optsObj = observeOpts && typeof observeOpts === 'object' ? {...observeOpts} : {};
+        delete optsObj.wait_poll;
         const explicitWid = optsObj.window_id;
         delete optsObj.window_id;
         const autoSwitchSpace = optsObj.autoSwitchSpace !== false;
@@ -3438,8 +3515,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         windows: () => c.list_windows({pid}),
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
-        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
-        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
+        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
+        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
         screenshot,
         capture: screenshot,
         bringToFront,
