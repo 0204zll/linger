@@ -1601,4 +1601,84 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       "inkling-2-mini:UD-Q4_K_M",
     ]);
   });
+
+  it("presents the catalog's per-tier Inkling pick first on a compact card and keeps the older order without it", () => {
+    // A 16 GB card: localmodels flags the compact candidate as the row to
+    // present first while `recommended` stays the UD build.
+    const udDefault = localModel({
+      best_for_host: true,
+      engine: "polystrata",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(12.4),
+      name: "Inkling 2 Mini (UD-Q3_K_XL) · PolyStrata",
+      pool: "gpu:0",
+      quant: "UD-Q3_K_XL",
+      recommended: true,
+      suitability_rank: 1,
+    });
+    const tierPick = localModel({
+      best_for_tier: true,
+      engine: "polystrata",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      memory_bytes: gb(8.9),
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+      pool: "gpu:0",
+      quant: "GSQ-RCO-IQ3_S",
+      quant_fidelity: "high_fidelity_compact",
+      quant_method: "gsq_rco",
+      suitability_rank: 2,
+    });
+    const tieredCards = buildModelGroups(
+      modelEntries(
+        labView({ models: [modelView(udDefault), modelView(tierPick)] }),
+      ),
+    );
+    expect(tieredCards.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+    );
+    // The candidate is presented first, never labelled as the pick.
+    expect(tieredCards.spotlight?.defaultEntry.model.recommended).toBe(false);
+    expect(tieredCards.spotlight?.defaultEntry.model.best_for_host).toBe(
+      undefined,
+    );
+    expect(
+      tieredCards.spotlight?.variants.map((variant) => variant.model.id),
+    ).toEqual([
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    ]);
+
+    // A Computer that predates the field omits it, so the UD default stays first.
+    const { best_for_tier: _omitted, ...olderTierPick } = tierPick;
+    const olderCards = buildModelGroups(
+      modelEntries(
+        labView({ models: [modelView(udDefault), modelView(olderTierPick)] }),
+      ),
+    );
+    expect(olderCards.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    );
+
+    // Tier presentation still never outranks a row that cannot be downloaded.
+    const unavailableTierPick = localModel({
+      ...tierPick,
+      availability: { downloadable: false },
+      fit: "none",
+      pool: undefined,
+    });
+    const blockedCards = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [modelView(udDefault), modelView(unavailableTierPick)],
+        }),
+      ),
+    );
+    expect(blockedCards.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    );
+  });
 });

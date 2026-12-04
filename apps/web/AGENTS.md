@@ -85,8 +85,9 @@ build:assets` to check the initial JS budget.
   host and marking only the bucket with an available `best_for_host` /
   `recommended` build as `{engine} · Recommended` when multiple engines exist,
   or a matching static pill for a single version)
-  while ordering variants by host `suitability_rank` / `best_for_host` and
-  keeping any extra active on-computer variants visible; `localSwitchTargets`
+  while ordering variants by the catalog's per-tier `best_for_tier` pick, then
+  host `best_for_host` / `recommended` / `suitability_rank`, and keeping any
+  extra active on-computer variants visible; `localSwitchTargets`
   likewise prefers `loaded -> best_for_host/recommended -> suitability_rank ->
 PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   quantization bits, `offload_mode`, and pre-download estimated speed, the Room

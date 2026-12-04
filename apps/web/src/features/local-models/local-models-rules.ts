@@ -187,6 +187,13 @@ function compareGroupVariants(
   }
   const fitDiff = fitOrder[a.model.fit] - fitOrder[b.model.fit];
   if (fitDiff !== 0) return fitDiff;
+  // The catalog's per-tier presentation pick (an 8-16 GiB card's compact
+  // build) outranks the one-click default, which stays `recommended`; older
+  // Computers omit the field, so the order below is theirs unchanged.
+  const tierDiff =
+    Number(Boolean(b.model.best_for_tier)) -
+    Number(Boolean(a.model.best_for_tier));
+  if (tierDiff !== 0) return tierDiff;
   const bestDiff =
     Number(Boolean(b.model.best_for_host)) -
     Number(Boolean(a.model.best_for_host));
@@ -222,11 +229,12 @@ function memoryShortfallBytes(model: LocalModel): number {
 
 /**
  * Picks the best Inkling 2 Mini entry from a Computer's library for the
- * featured spotlight: highest status first, then better hardware fit, then
- * Computer `best_for_host` / `recommended` / `suitability_rank`, falling back
- * to `fallbackInklingRank` only for older Computers that omit structured ranks.
- * When all variants are unavailable, actionable driver/runtime upgrades come
- * first, followed by the smallest memory shortfall.
+ * featured spotlight: highest status first, then better hardware fit, then the
+ * catalog's per-tier pick (`best_for_tier`), then Computer `best_for_host` /
+ * `recommended` / `suitability_rank`, falling back to `fallbackInklingRank`
+ * only for older Computers that omit structured ranks. When all variants are
+ * unavailable, actionable driver/runtime upgrades come first, followed by the
+ * smallest memory shortfall.
  */
 export function featuredInklingEntry(
   entries: readonly ModelEntry[],
