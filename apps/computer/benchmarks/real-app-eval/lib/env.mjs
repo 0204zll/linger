@@ -415,6 +415,20 @@ export function resolveTeamHubConfig(env = process.env) {
   };
 }
 
+export function resolveMacFixtureConfig(env = process.env) {
+  return {
+    bambuModelPath: (
+      env.LINGER_BAMBU_MODEL ||
+      path.join(os.homedir(), "Downloads", "Jetino-MkI.3mf")
+    ).trim(),
+    previewSamplePath: (env.LINGER_PREVIEW_SAMPLE || "").trim(),
+    larkSafeChat: (env.LINGER_LARK_SAFE_CHAT || "").trim(),
+    enableLarkEval: env.LINGER_ENABLE_LARK_EVAL === "1",
+    enablePersonalPimEval: env.LINGER_ENABLE_PERSONAL_PIM_EVAL === "1",
+    enableEverydayChromeEval: env.LINGER_ENABLE_EVERYDAY_CHROME_EVAL === "1",
+  };
+}
+
 export function inferQuantizationFromModelId(modelId, fallback = "UD-Q4_K_M") {
   const m = /(UD-Q[0-9A-Z_]+|Q[0-9]_[A-Z0-9_]+|BF16|FP16|F16|INT8|INT4)/i.exec(
     String(modelId || ""),

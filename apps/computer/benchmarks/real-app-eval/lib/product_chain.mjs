@@ -1037,6 +1037,7 @@ export async function runScenario({
     const startedMs = Date.now();
     const runSignal = AbortSignal.timeout(timeoutSec * 1000);
     const observedRunIds = [];
+    const promptRunIdsList = [];
     const seenReplyIds = new Set();
     const replies = [];
     let timedOut = false;
@@ -1044,6 +1045,7 @@ export async function runScenario({
 
     try {
       for (const promptText of promptList) {
+        const promptRunIds = [];
         const mention = `@${agentName}`;
         const sent = await postJson(
           `/v0/rooms/${encodeURIComponent(roomId)}/messages`,
@@ -1078,6 +1080,9 @@ export async function runScenario({
             if (it.run_id && !observedRunIds.includes(it.run_id)) {
               observedRunIds.push(it.run_id);
             }
+            if (it.run_id && !promptRunIds.includes(it.run_id)) {
+              promptRunIds.push(it.run_id);
+            }
           }
           const failedRun = matching.find(
             (it) => it.status === "aborted" || it.status === "failed",
@@ -1107,6 +1112,7 @@ export async function runScenario({
           }
           await delay(1000, undefined, { signal: runSignal });
         }
+        promptRunIdsList.push(promptRunIds);
         replies.push(promptReply);
         if (sessionError) break;
       }
@@ -1131,6 +1137,25 @@ export async function runScenario({
       observedRunIds,
       { windowStartMs: startedMs, windowEndMs: finishedMs },
     );
+    const runs = promptRunIdsList.map((rIds, idx) => {
+      const sub = parseNodeServicesRunSlice(
+        harvested.nodeLogText,
+        harvested.daemonLogText,
+        rIds,
+        { windowStartMs: startedMs, windowEndMs: finishedMs },
+      );
+      return {
+        runIndex: idx + 1,
+        prompt: promptList[idx] || "",
+        reply: replies[idx] || "",
+        uiExecCalls: sub.uiExecCalls,
+        toolSearchCalls: sub.toolSearchCalls,
+        tools: sub.tools,
+        turn0Tools: sub.tools
+          .slice(0, 1)
+          .map((t) => t.toolName || t.name || ""),
+      };
+    });
     const finalReply = replies.length > 0 ? replies[replies.length - 1] : "";
 
     const outDir = traceDir || path.join(resolveEvalOutDir(), "traces");
@@ -1173,8 +1198,10 @@ export async function runScenario({
       runIds: observedRunIds,
       timedOut,
       sessionError,
+      runs,
       reply: finalReply,
       replies,
+      run2UiZero: runs[1] ? runs[1].uiExecCalls === 0 : true,
       elapsedMs,
       sec: Number((elapsedMs / 1000).toFixed(1)),
       llmTurns: parsedSlice.llmTurns,

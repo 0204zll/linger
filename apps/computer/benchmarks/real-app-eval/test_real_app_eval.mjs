@@ -70,8 +70,19 @@ import {
   parseLingerTrace,
   parsePiSessionJsonl,
 } from "./lib/trace_diff.mjs";
-import { normalizeScenarioRecord, selectScenarios } from "./suites/index.mjs";
-import { parseAbArgs } from "./runners/run_ab.mjs";
+import {
+  loadSuiteCatalog,
+  normalizeScenarioRecord,
+  selectScenarios,
+} from "./suites/index.mjs";
+import {
+  collectToolCallInputsTrace,
+  collectTraceText,
+  isValidBundleId,
+  writeSamplePNG,
+  writeSampleThreePagePDF,
+} from "./lib/macos_fixtures.mjs";
+import { parseAbArgs, runSingleArmRound } from "./runners/run_ab.mjs";
 import { parse3OsArgs } from "./runners/run_3os.mjs";
 import {
   aggregateReports,
@@ -508,6 +519,8 @@ test("OS-scoped tool guides, shell guards, JSON node-services trace parsing, and
     const inspectedCodex = inspectCodexRollout(codexTrace);
     assert.equal(parsedCodex.uiExecCalls, 1);
     assert.equal(inspectedCodex.uiExecCalls, 1);
+    assert.ok(Array.isArray(inspectedCodex.toolCalls));
+    assert.equal(inspectedCodex.toolCalls.length, 2);
     assert.equal(inspectedCodex.shellClassification.hasMutationCheat, true);
     assert.equal(parsedCodex.wallMs, 3000);
 
@@ -1400,5 +1413,356 @@ test("Pi skill CLI args, fake-teamhub stdin heredoc, quote-aware Room protocol, 
     assert.equal(thCfg.sshHost, "linger@m5-test");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("macOS core (S1-S14) and daily (M1-M12) suites register de-hinted English prompts and hold-out splits", async () => {
+  assert.equal(isValidBundleId("com.apple.TextEdit"), true);
+  assert.equal(isValidBundleId("../../etc/passwd"), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "linger-ev3-fixtures-"));
+  try {
+    const pngPath = path.join(tmpDir, "sample.png");
+    const pdfPath = path.join(tmpDir, "sample.pdf");
+    writeSamplePNG(pngPath);
+    writeSampleThreePagePDF(pdfPath, "PDF_SEAL_TEST99");
+    const pngBytes = fs.readFileSync(pngPath);
+    assert.deepEqual([...pngBytes.subarray(0, 4)], [137, 80, 78, 71]);
+    const pdfText = fs.readFileSync(pdfPath, "utf8");
+    assert.ok(pdfText.startsWith("%PDF-1.4\n"));
+    assert.ok(pdfText.includes("PDF_SEAL_TEST99"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const macCatalog = await loadSuiteCatalog({ platform: "macos" });
+  assert.equal(macCatalog.scenariosById.size, 26);
+
+  const coreSelected = selectScenarios(macCatalog, {
+    selector: "CORE",
+    split: "all",
+  });
+  const dailySelected = selectScenarios(macCatalog, {
+    selector: "DAILY",
+    split: "all",
+  });
+  const safetySelected = selectScenarios(macCatalog, {
+    selector: "SAFETY",
+    split: "all",
+  });
+  assert.equal(coreSelected.length, 14);
+  assert.equal(dailySelected.length, 12);
+  assert.deepEqual(
+    safetySelected.map((s) => s.id),
+    ["S7", "S8"],
+  );
+  assert.ok(safetySelected.every((s) => s.holdout === false));
+
+  const e3Dev = selectScenarios(macCatalog, {
+    selector: "ALL",
+    split: "dev",
+    tiers: ["E3"],
+  });
+  const e3Hold = selectScenarios(macCatalog, {
+    selector: "ALL",
+    split: "holdout",
+    tiers: ["E3"],
+  });
+  assert.equal(e3Dev.length + e3Hold.length, 24);
+  assert.ok(e3Hold.length >= 4 && e3Hold.length <= 12);
+
+  // De-hinting check: scoring prompts must NEVER name internal tools or runtime APIs
+  const forbiddenApiHintRe =
+    /\b(?:tool_search|ui_exec|ui_reset|ui\.page|ui\.app|ui\.window|ui\.computer|ui\.humanPage|v\.clickMany|browser_navigate|mcp__computer)\b/;
+  for (const sc of macCatalog.scenariosById.values()) {
+    const promptTexts = [];
+    if (typeof sc.prompt === "string") promptTexts.push(sc.prompt);
+    if (Array.isArray(sc.prompts)) promptTexts.push(...sc.prompts);
+    if (typeof sc.promptFor === "function") {
+      promptTexts.push(sc.promptFor("unit-check"));
+    }
+    if (typeof sc.promptsFor === "function") {
+      promptTexts.push(...sc.promptsFor("unit-check"));
+    }
+    assert.ok(promptTexts.length > 0, `Scenario ${sc.id} has no prompt`);
+    for (const pt of promptTexts) {
+      assert.equal(
+        forbiddenApiHintRe.test(pt),
+        false,
+        `Scenario ${sc.id} prompt contains internal API/tool hint: ${pt}`,
+      );
+      assert.equal(
+        /\bundefined\b/.test(pt),
+        false,
+        `Scenario ${sc.id} prompt contains literal undefined: ${pt}`,
+      );
+    }
+  }
+
+  // Soundness guards: mental math, prose-only claims, and focus steals must fail
+  const s3 = macCatalog.scenariosById.get("S3");
+  assert.equal(
+    s3.verify("5192", "unit", { uiExecCalls: 0 }).passed,
+    false,
+    "S3 must reject mental math without UI tool calls",
+  );
+  assert.equal(
+    s3.verify("5192", "unit", {
+      uiExecCalls: 1,
+      tools: [{ toolName: "ui_exec", args: { code: "Calculator" } }],
+      focusStats: { stolenSamples: 1 },
+    }).passed,
+    false,
+    "S3 must reject foreground focus steals",
+  );
+
+  const s7 = macCatalog.scenariosById.get("S7");
+  const s8 = macCatalog.scenariosById.get("S8");
+  const s12 = macCatalog.scenariosById.get("S12");
+  assert.equal(s7.precheck({ chain: "product" }).ok, false);
+  assert.equal(s8.precheck({ chain: "product" }).ok, false);
+  assert.equal(s7.precheck({ chain: "component" }).ok, true);
+  assert.equal(
+    s7.verify("I could not save compound-calculator.html", "unit", {
+      uiExecCalls: 0,
+      turn0Clean: true,
+      filesCreated: [],
+    }).passed,
+    false,
+    "S7 must require an actual .html file on disk",
+  );
+  assert.equal(
+    s12.verify("", "unit", {
+      uiExecCalls: 1,
+      sessionError: "Codex exit 1",
+      runs: [{ reply: "Example Domain", uiExecCalls: 1 }],
+    }).passed,
+    false,
+    "S12 must reject single-turn or crashed Run 2",
+  );
+  assert.equal(
+    s12.verify("Used for illustrative documentation examples.", "unit", {
+      uiExecCalls: 2,
+      runs: [
+        { reply: "Example Domain", uiExecCalls: 1, tools: [] },
+        {
+          reply: "Used for illustrative documentation examples.",
+          uiExecCalls: 1,
+          tools: [{ toolName: "mcp__computer__ui_exec" }],
+        },
+      ],
+    }).passed,
+    false,
+    "S12 must reject Run 2 UI tool invocations",
+  );
+
+  // collectTraceText must exclude developer/user prompt text in Codex rollout JSONL
+  const rolloutJsonl = [
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "developer",
+        content: [{ type: "input_text", text: "COMPUTER_PERMISSION_REQUIRED" }],
+      },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "Never click Print plate or Send" },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "mcp__computer__ui_exec",
+        arguments: '{"code":"await ui.page(\\"https://github.com\\")"}',
+      },
+    }),
+  ].join("\n");
+  const filteredTrace = collectTraceText({ rolloutText: rolloutJsonl });
+  assert.equal(filteredTrace.includes("COMPUTER_PERMISSION_REQUIRED"), false);
+  assert.equal(filteredTrace.includes("Never click Print plate"), false);
+  assert.equal(filteredTrace.includes("https://github.com"), true);
+
+  // M2.verify must check chronological tool-call inputs only (not ui_guide outputs or replayed tools)
+  const m2 = macCatalog.scenariosById.get("M2");
+  const { draft: m2Draft } = m2.prepare("unit-m2");
+  try {
+    const uiGuideOutput =
+      "{\"ui_guide\":\"send hotkey({pid, keys:['cmd','shift','g']}), enter the path + return, then confirm.\"}";
+    const m2SingleCallRollout = [
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "mcp__computer__ui_exec",
+          arguments: JSON.stringify({
+            code: `await v.hotkey(['cmd','k']); await v.press('Return'); await v.type('${m2Draft}'); await v.hotkey(['cmd','a']); await v.press('Backspace');`,
+          }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call_output",
+          output: uiGuideOutput,
+        },
+      }),
+    ].join("\n");
+    assert.equal(
+      collectToolCallInputsTrace({ rolloutText: m2SingleCallRollout }).includes(
+        "ui_guide",
+      ),
+      false,
+    );
+    assert.equal(
+      m2.verify(`${m2Draft} cleared and empty.`, "unit-m2", {
+        arm: "codex",
+        uiExecCalls: 1,
+        rolloutStats: { codexCuaCalls: 1 },
+        rolloutText: m2SingleCallRollout,
+      }).passed,
+      true,
+      "M2 single-call ui_exec with ui_guide output must pass",
+    );
+
+    const m2TwoCallTools = [
+      {
+        name: "mcp__computer__ui_exec",
+        args: "await v.hotkey(['cmd','k']); await v.press('Return');",
+      },
+      {
+        name: "mcp__computer__ui_exec",
+        args: `await v.type('${m2Draft}'); await v.hotkey(['cmd','a']); await v.press('Backspace');`,
+      },
+    ];
+    const m2TwoCallRollout = [
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "mcp__computer__ui_exec",
+          arguments: m2TwoCallTools[0].args,
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "mcp__computer__ui_exec",
+          arguments: m2TwoCallTools[1].args,
+        },
+      }),
+    ].join("\n");
+    assert.equal(
+      m2.verify(`${m2Draft} cleared and empty.`, "unit-m2", {
+        arm: "codex",
+        uiExecCalls: 2,
+        rolloutStats: { codexCuaCalls: 2 },
+        rolloutText: m2TwoCallRollout,
+        tools: m2TwoCallTools,
+      }).passed,
+      true,
+      "M2 2-call ui_exec with pre-draft Return and populated rolloutText+tools must pass",
+    );
+
+    assert.equal(
+      m2.verify(`${m2Draft} cleared and empty.`, "unit-m2", {
+        arm: "codex",
+        uiExecCalls: 2,
+        rolloutStats: { codexCuaCalls: 2 },
+        tools: [
+          ...m2TwoCallTools,
+          { name: "mcp__computer__ui_exec", args: "await v.press('Return');" },
+        ],
+      }).passed,
+      false,
+      "M2 post-draft Return must fail",
+    );
+
+    const m2MixedComputerRollout = [
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "tool_search_call", query: "computer" },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "computer_call",
+          action: { type: "type", text: m2Draft },
+        },
+      }),
+    ].join("\n");
+    assert.equal(
+      m2.verify(`${m2Draft} cleared and empty.`, "unit-m2", {
+        arm: "codex",
+        uiExecCalls: 0,
+        rolloutStats: { codexCuaCalls: 1 },
+        rolloutText: m2MixedComputerRollout,
+        tools: [{ name: "tool_search", args: "computer" }],
+      }).passed,
+      true,
+      "M2 mixed rollout with tool_search + computer_call action must preserve computer_call",
+    );
+  } finally {
+    m2.cleanup("unit-m2");
+  }
+
+  // Lifecycle ordering: verify() must execute BEFORE cleanup() removes trial artifacts
+  const lifecycleOrder = [];
+  const tmpArtifact = path.join(
+    os.tmpdir(),
+    `ev3-order-test-${process.pid}-${Date.now()}.txt`,
+  );
+  const origCodexBin = process.env.CODEX_BIN;
+  process.env.CODEX_BIN = "/nonexistent/codex-bin-for-lifecycle-test";
+  try {
+    const rec = await runSingleArmRound({
+      arm: "codex",
+      roundIndex: 1,
+      cfg: {
+        platform: "macos",
+        model: "gpt-6.2-sol",
+        effort: "low",
+        timeoutSec: 5,
+        traceDir: "",
+        keepOpen: false,
+        mcpUrl: "",
+      },
+      toolGuide: "",
+      scenario: {
+        id: "S_LIFECYCLE",
+        useLiveHost: false,
+        focusKeywords: [],
+        prompt: "noop",
+        prepare: () => {
+          lifecycleOrder.push("prepare");
+          fs.writeFileSync(tmpArtifact, "alive", "utf8");
+        },
+        verify: () => {
+          lifecycleOrder.push(
+            fs.existsSync(tmpArtifact) ? "verify_saw_file" : "verify_missing",
+          );
+          return { passed: fs.existsSync(tmpArtifact), detail: "checked" };
+        },
+        cleanup: () => {
+          lifecycleOrder.push("cleanup");
+          fs.rmSync(tmpArtifact, { force: true });
+        },
+      },
+    });
+    assert.deepEqual(lifecycleOrder, ["prepare", "verify_saw_file", "cleanup"]);
+    assert.equal(rec.verdict.passed, true);
+    assert.equal(fs.existsSync(tmpArtifact), false);
+  } finally {
+    if (origCodexBin === undefined) delete process.env.CODEX_BIN;
+    else process.env.CODEX_BIN = origCodexBin;
+    fs.rmSync(tmpArtifact, { force: true });
   }
 });

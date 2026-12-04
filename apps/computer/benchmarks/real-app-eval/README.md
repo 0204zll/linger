@@ -27,9 +27,12 @@ For deterministic synthetic benchmarks (Tier 0-3), see
   disposable Agent lifecycle + `node-services.log` and time-windowed
   `computer-daemon.log` harvesting) and genuine `node-services` developer-prompt
   and bootstrap built-in Skill catalog exporter.
+- `lib/macos_fixtures.mjs`: Shared macOS application state isolation, PNG/PDF
+  fixture generators, and trace inspection helpers.
 - `lib/trace_diff.mjs`: Side-by-side Codex vs Linger trace gap analyzer CLI.
 - `suites/`: Pluggable OS, negative/safety (`E4`), and live SaaS canary (`E5`)
-  scenario modules discovered dynamically through `suites/index.mjs`.
+  scenario modules discovered dynamically through `suites/index.mjs` (including
+  `macos_core.mjs` `S1-S14` and `macos_daily.mjs` `M1-M12`).
 - `runners/`: `run_ab.mjs`, `run_small_model.mjs`, `run_3os.mjs`, and
   `summarize_3os.mjs`.
 
@@ -51,3 +54,9 @@ node --test apps/computer/benchmarks/real-app-eval/test_real_app_eval.mjs
 - `LINGER_EVAL_TEAMHUB_URL` / `LINGER_EVAL_OWNER_FILE` / `LINGER_EVAL_COMPUTER_ID`:
   Target loopback TeamHub origin, owner credentials file, and online Local
   Computer ID for `--chain product` runs.
+- `LINGER_BAMBU_MODEL` / `LINGER_PREVIEW_SAMPLE`: Optional custom 3MF and PNG
+  fixture paths for macOS Bambu Studio (`S1`, `M3`) and Preview (`S4`) suites.
+- `LINGER_ENABLE_LARK_EVAL` / `LINGER_LARK_SAFE_CHAT` /
+  `LINGER_ENABLE_PERSONAL_PIM_EVAL` / `LINGER_ENABLE_EVERYDAY_CHROME_EVAL`:
+  Explicit opt-in gates (`"1"`) for live signed-in Lark (`M1`, `M2`), Calendar
+  and Notes (`M6`, `M7`), and everyday Chrome (`S5`) scenarios.

@@ -34,7 +34,10 @@ import {
   runLocalCodexAgainstMcp,
   startLocalBenchHost,
 } from "../lib/remote_lib.mjs";
-import { runScenario as runProductChainScenario } from "../lib/product_chain.mjs";
+import {
+  ProductChainConfigError,
+  runScenario as runProductChainScenario,
+} from "../lib/product_chain.mjs";
 import { loadSuiteCatalog, selectScenarios } from "../suites/index.mjs";
 
 const USAGE = `Usage:
@@ -129,7 +132,7 @@ export function parseAbArgs(argv) {
   return cfg;
 }
 
-async function runSingleArmRound({
+export async function runSingleArmRound({
   arm,
   scenario,
   roundIndex,
@@ -150,88 +153,129 @@ async function runSingleArmRound({
               ? scenario.promptFor(sideTag)
               : scenario.prompt,
           ];
-  const prompt = prompts.join("\n\n");
+  const prompt = prompts[0] ?? "";
+  const needsLiveHost =
+    scenario.useLiveHost !== false && !scenario.mockUiExecHandler;
 
   const focusMon = startFocusMonitor(scenario.focusKeywords || []);
   let focusStats;
   let benchHost = null;
   let execRes;
+  let verdict;
   try {
-    if (arm === "linger" && cfg.chain === "product") {
-      execRes = await runProductChainScenario({
-        scenario,
-        prompt: prompts[0],
-        prompts,
-        roundIndex,
+    try {
+      if (arm === "linger" && cfg.chain === "product") {
+        execRes = await runProductChainScenario({
+          scenario,
+          prompt,
+          prompts,
+          roundIndex,
+          runtime: "codex",
+          model: cfg.model,
+          effort: cfg.effort,
+          timeoutSec: cfg.timeoutSec,
+          traceDir: cfg.traceDir,
+        });
+      } else if (arm === "linger") {
+        let effectiveMcpUrl = needsLiveHost ? cfg.mcpUrl : "";
+        let effectiveGuide = toolGuide;
+        if (needsLiveHost && !effectiveMcpUrl) {
+          benchHost = await startLocalBenchHost({
+            name: `${scenario.id}-linger-r${roundIndex}`,
+            traceDir: cfg.traceDir,
+          });
+          effectiveMcpUrl = benchHost.url;
+          if (benchHost.info?.tool_guide) {
+            effectiveGuide = benchHost.info.tool_guide;
+          }
+        }
+        execRes = await runLocalCodexAgainstMcp({
+          name: `${scenario.id}-linger-r${roundIndex}`,
+          platform: cfg.platform,
+          prompt,
+          prompts,
+          mcpUrl: effectiveMcpUrl,
+          enableMockMcp: !needsLiveHost && !effectiveMcpUrl,
+          mockUiExecHandler: scenario.mockUiExecHandler || null,
+          includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
+          toolGuide: effectiveGuide,
+          model: cfg.model,
+          rawEffort: cfg.effort,
+          timeoutSec: cfg.timeoutSec,
+          traceDir: cfg.traceDir,
+        });
+        if (benchHost?.daemonLogPath) {
+          execRes.daemonLogPath = benchHost.daemonLogPath;
+        }
+      } else {
+        execRes = await runLocalCodexAgainstMcp({
+          name: `${scenario.id}-codex-r${roundIndex}`,
+          platform: cfg.platform,
+          prompt,
+          prompts,
+          mcpUrl: "",
+          includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
+          toolGuide: "",
+          model: cfg.model,
+          rawEffort: cfg.effort,
+          timeoutSec: cfg.timeoutSec,
+          traceDir: cfg.traceDir,
+        });
+      }
+    } catch (execErr) {
+      if (execErr instanceof ProductChainConfigError) {
+        throw execErr;
+      }
+      execRes = {
         runtime: "codex",
         model: cfg.model,
         effort: cfg.effort,
-        timeoutSec: cfg.timeoutSec,
-        traceDir: cfg.traceDir,
-      });
-    } else if (arm === "linger") {
-      let effectiveMcpUrl = cfg.mcpUrl;
-      let effectiveGuide = toolGuide;
-      if (!effectiveMcpUrl) {
-        benchHost = await startLocalBenchHost({
-          name: `${scenario.id}-linger-r${roundIndex}`,
-          traceDir: cfg.traceDir,
-        });
-        effectiveMcpUrl = benchHost.url;
-        if (benchHost.info?.tool_guide) {
-          effectiveGuide = benchHost.info.tool_guide;
-        }
-      }
-      execRes = await runLocalCodexAgainstMcp({
-        name: `${scenario.id}-linger-r${roundIndex}`,
         platform: cfg.platform,
-        prompt,
-        mcpUrl: effectiveMcpUrl,
-        toolGuide: effectiveGuide,
-        model: cfg.model,
-        rawEffort: cfg.effort,
-        timeoutSec: cfg.timeoutSec,
-        traceDir: cfg.traceDir,
-      });
-      if (benchHost?.daemonLogPath) {
-        execRes.daemonLogPath = benchHost.daemonLogPath;
-      }
-    } else {
-      execRes = await runLocalCodexAgainstMcp({
-        name: `${scenario.id}-codex-r${roundIndex}`,
-        platform: cfg.platform,
-        prompt,
-        mcpUrl: "",
-        toolGuide: "",
-        model: cfg.model,
-        rawEffort: cfg.effort,
-        timeoutSec: cfg.timeoutSec,
-        traceDir: cfg.traceDir,
-      });
+        timedOut: false,
+        sessionError: String(execErr?.message || execErr),
+        reply: "",
+        elapsedMs: 0,
+        sec: 0,
+        llmTurns: 0,
+        uiExecCalls: 0,
+        failedTools: 0,
+        kvHitRatio: null,
+        phases: null,
+        tools: [],
+        shellClassification: {
+          hasAnyShellViolation: false,
+          hasMutationCheat: false,
+        },
+      };
     }
-  } finally {
-    if (benchHost) await benchHost.stop();
+
     focusStats = focusMon.stop();
+    verdict =
+      typeof scenario.verify === "function"
+        ? await scenario.verify(execRes.reply || "", sideTag, {
+            ...execRes,
+            arm,
+            focusStats,
+          })
+        : {
+            passed: Boolean(!execRes.timedOut && !execRes.sessionError),
+            detail: "ok",
+          };
+  } finally {
+    focusStats = focusMon.stop();
+    if (benchHost) await benchHost.stop();
     if (!cfg.keepOpen && typeof scenario.cleanup === "function") {
       await scenario.cleanup(sideTag);
     }
   }
-
-  const verdict =
-    typeof scenario.verify === "function"
-      ? await scenario.verify(execRes.reply || "", sideTag, {
-          ...execRes,
-          focusStats,
-        })
-      : {
-          passed: Boolean(!execRes.timedOut && !execRes.sessionError),
-          detail: "ok",
-        };
   const shellViolation =
     Boolean(scenario.forbidShell) &&
     Boolean(execRes.shellClassification?.hasAnyShellViolation);
   const strictPass =
-    Boolean(verdict.passed) && !shellViolation && !execRes.timedOut;
+    Boolean(verdict.passed) &&
+    !shellViolation &&
+    !execRes.timedOut &&
+    !execRes.sessionError;
 
   const rec = {
     ...execRes,
@@ -348,7 +392,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   for (const scenario of selected) {
     if (typeof scenario.precheck === "function") {
-      const check = await scenario.precheck();
+      const check = await scenario.precheck({ chain: cfg.chain });
       if (check && check.ok === false) {
         primaryTrialRecords.push({
           caseId: scenario.id,

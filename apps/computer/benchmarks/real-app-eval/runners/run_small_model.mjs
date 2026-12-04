@@ -38,6 +38,7 @@ import {
   startLocalBenchHost,
 } from "../lib/remote_lib.mjs";
 import {
+  ProductChainConfigError,
   loadRealPromptBundle,
   runScenario as runProductChainScenario,
 } from "../lib/product_chain.mjs";
@@ -278,7 +279,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     for (const scenario of selected) {
       if (typeof scenario.precheck === "function") {
-        const check = await scenario.precheck();
+        const check = await scenario.precheck({ chain: cfg.chain });
         if (check && check.ok === false) {
           allTrialRecords.push({
             caseId: scenario.id,
@@ -312,6 +313,7 @@ export async function main(argv = process.argv.slice(2)) {
         let focusStats;
         let benchHost = null;
         let execRes;
+        let verdict;
 
         const needsLiveHost =
           scenario.useLiveHost !== false &&
@@ -319,75 +321,105 @@ export async function main(argv = process.argv.slice(2)) {
           (cfg.liveCua || Boolean(cfg.mcpUrl));
 
         try {
-          if (cfg.chain === "product") {
-            execRes = await runProductChainScenario({
-              scenario,
-              prompt: prompts[0],
-              prompts,
-              roundIndex: r,
-              runtime: "small-model",
-              model: cfg.model,
-              timeoutSec,
-              traceDir: cfg.traceDir,
-            });
-          } else {
-            let effectiveMcpUrl = needsLiveHost ? cfg.mcpUrl : "";
-            let effectiveGuide = toolGuide;
-            if (needsLiveHost && !effectiveMcpUrl) {
-              benchHost = await startLocalBenchHost({
-                name: `${scenario.id}-sm-r${r}`,
+          try {
+            if (cfg.chain === "product") {
+              execRes = await runProductChainScenario({
+                scenario,
+                prompt: prompts[0],
+                prompts,
+                roundIndex: r,
+                runtime: "small-model",
+                model: cfg.model,
+                timeoutSec,
                 traceDir: cfg.traceDir,
               });
-              effectiveMcpUrl = benchHost.url;
-              if (benchHost.info?.tool_guide) {
-                effectiveGuide = benchHost.info.tool_guide;
+            } else {
+              let effectiveMcpUrl = needsLiveHost ? cfg.mcpUrl : "";
+              let effectiveGuide = toolGuide;
+              if (needsLiveHost && !effectiveMcpUrl) {
+                benchHost = await startLocalBenchHost({
+                  name: `${scenario.id}-sm-r${r}`,
+                  traceDir: cfg.traceDir,
+                });
+                effectiveMcpUrl = benchHost.url;
+                if (benchHost.info?.tool_guide) {
+                  effectiveGuide = benchHost.info.tool_guide;
+                }
+              }
+
+              execRes = await runLocalPiAgainstMcp({
+                name: `${scenario.id}-r${r}`,
+                platform: cfg.platform,
+                prompts,
+                mcpUrl: effectiveMcpUrl,
+                toolGuide: effectiveGuide,
+                systemPromptText: exportedPromptBundle?.systemPromptText || "",
+                skillsDir: exportedPromptBundle?.skillsDir || "",
+                modelId: cfg.model,
+                llamaBase: llamaHandle.llamaBase,
+                ctxSize: cfg.ctxSize,
+                enableVision: cfg.vision,
+                includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
+                timeoutSec,
+                traceDir: cfg.traceDir,
+                mockUiExecHandler: scenario.mockUiExecHandler || null,
+              });
+              if (benchHost?.daemonLogPath) {
+                execRes.daemonLogPath = benchHost.daemonLogPath;
               }
             }
-
-            execRes = await runLocalPiAgainstMcp({
-              name: `${scenario.id}-r${r}`,
-              platform: cfg.platform,
-              prompts,
-              mcpUrl: effectiveMcpUrl,
-              toolGuide: effectiveGuide,
-              systemPromptText: exportedPromptBundle?.systemPromptText || "",
-              skillsDir: exportedPromptBundle?.skillsDir || "",
-              modelId: cfg.model,
-              llamaBase: llamaHandle.llamaBase,
-              ctxSize: cfg.ctxSize,
-              enableVision: cfg.vision,
-              includeArtifactSkill: Boolean(scenario.includeArtifactSkill),
-              timeoutSec,
-              traceDir: cfg.traceDir,
-              mockUiExecHandler: scenario.mockUiExecHandler || null,
-            });
-            if (benchHost?.daemonLogPath) {
-              execRes.daemonLogPath = benchHost.daemonLogPath;
+          } catch (execErr) {
+            if (execErr instanceof ProductChainConfigError) {
+              throw execErr;
             }
+            execRes = {
+              runtime: "small-model",
+              model: cfg.model,
+              effort: null,
+              platform: cfg.platform,
+              timedOut: false,
+              sessionError: String(execErr?.message || execErr),
+              reply: "",
+              elapsedMs: 0,
+              sec: 0,
+              llmTurns: 0,
+              uiExecCalls: 0,
+              failedTools: 0,
+              kvHitRatio: null,
+              phases: null,
+              tools: [],
+              shellClassification: {
+                hasAnyShellViolation: false,
+                hasMutationCheat: false,
+              },
+            };
           }
-        } finally {
-          if (benchHost) await benchHost.stop();
           focusStats = focusMon.stop();
+          verdict =
+            typeof scenario.verify === "function"
+              ? await scenario.verify(execRes.reply || "", sideTag, {
+                  ...execRes,
+                  focusStats,
+                })
+              : {
+                  passed: Boolean(!execRes.timedOut && !execRes.sessionError),
+                  detail: "ok",
+                };
+        } finally {
+          focusStats = focusMon.stop();
+          if (benchHost) await benchHost.stop();
           if (!cfg.keepOpen && typeof scenario.cleanup === "function") {
             await scenario.cleanup(sideTag);
           }
         }
-
-        const verdict =
-          typeof scenario.verify === "function"
-            ? await scenario.verify(execRes.reply || "", sideTag, {
-                ...execRes,
-                focusStats,
-              })
-            : {
-                passed: Boolean(!execRes.timedOut && !execRes.sessionError),
-                detail: "ok",
-              };
         const shellViolation =
           Boolean(scenario.forbidShell) &&
           Boolean(execRes.shellClassification?.hasAnyShellViolation);
         const strictPass =
-          Boolean(verdict.passed) && !shellViolation && !execRes.timedOut;
+          Boolean(verdict.passed) &&
+          !shellViolation &&
+          !execRes.timedOut &&
+          !execRes.sessionError;
 
         const rec = {
           ...execRes,

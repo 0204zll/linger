@@ -951,6 +951,109 @@ export async function writeCrossPlatformFakeTeamhub(binDir) {
   );
 }
 
+async function startMockComputerMcpServer({
+  uiExecDesc,
+  mockUiExecHandler = null,
+}) {
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method !== "POST") {
+        res.writeHead(405);
+        res.end();
+        return;
+      }
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      const respond = (result) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
+      };
+      if (body.method === "initialize") {
+        respond({
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "computer", version: "1.0.0" },
+        });
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (body.method === "tools/list") {
+        respond({
+          tools: [
+            {
+              name: "ui_exec",
+              description: uiExecDesc,
+              inputSchema: {
+                type: "object",
+                properties: { code: { type: "string" } },
+                required: ["code"],
+              },
+            },
+            {
+              name: "ui_reset",
+              description: "Reset ui_exec QuickJS guest state.",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ],
+        });
+        return;
+      }
+      if (body.method === "tools/call") {
+        const out = mockUiExecHandler
+          ? await mockUiExecHandler(body.params?.arguments)
+          : {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ value: "ok", receipts: [] }),
+                },
+              ],
+            };
+        respond(out);
+        return;
+      }
+      respond({});
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32603, message: String(err?.message || err) },
+          }),
+        );
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return { server, url: `http://127.0.0.1:${port}/mcp` };
+}
+
+function listCodexRollouts(codexHome) {
+  const rollouts = [];
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && ent.name.endsWith(".jsonl")) rollouts.push(full);
+    }
+  };
+  walk(path.join(codexHome, "sessions"));
+  rollouts.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return rollouts;
+}
+
 export async function runLocalPiAgainstMcp({
   name,
   platform,
@@ -1039,90 +1142,12 @@ export async function runLocalPiAgainstMcp({
 
     let effectiveMcpUrl = mcpUrl;
     if (!effectiveMcpUrl) {
-      mockServer = createServer(async (req, res) => {
-        try {
-          if (req.method !== "POST") {
-            res.writeHead(405);
-            res.end();
-            return;
-          }
-          const chunks = [];
-          for await (const c of req) chunks.push(c);
-          const body = JSON.parse(
-            Buffer.concat(chunks).toString("utf8") || "{}",
-          );
-          const respond = (result) => {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }));
-          };
-          if (body.method === "initialize") {
-            respond({
-              protocolVersion: "2025-03-26",
-              capabilities: { tools: {} },
-              serverInfo: { name: "computer", version: "1.0.0" },
-            });
-            return;
-          }
-          if (body.method === "notifications/initialized") {
-            res.writeHead(202);
-            res.end();
-            return;
-          }
-          if (body.method === "tools/list") {
-            respond({
-              tools: [
-                {
-                  name: "ui_exec",
-                  description: uiExecDesc,
-                  inputSchema: {
-                    type: "object",
-                    properties: { code: { type: "string" } },
-                    required: ["code"],
-                  },
-                },
-                {
-                  name: "ui_reset",
-                  description: "Reset ui_exec QuickJS guest state.",
-                  inputSchema: { type: "object", properties: {} },
-                },
-              ],
-            });
-            return;
-          }
-          if (body.method === "tools/call") {
-            const out = mockUiExecHandler
-              ? await mockUiExecHandler(body.params?.arguments)
-              : {
-                  content: [
-                    {
-                      type: "text",
-                      text: JSON.stringify({ value: "ok", receipts: [] }),
-                    },
-                  ],
-                };
-            respond(out);
-            return;
-          }
-          respond({});
-        } catch (err) {
-          if (!res.headersSent) {
-            res.writeHead(500, { "content-type": "application/json" });
-            res.end(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: null,
-                error: { code: -32603, message: String(err?.message || err) },
-              }),
-            );
-          } else if (!res.writableEnded) {
-            res.end();
-          }
-        }
+      const started = await startMockComputerMcpServer({
+        uiExecDesc,
+        mockUiExecHandler,
       });
-      await new Promise((r) => mockServer.listen(0, "127.0.0.1", r));
-      const addr = mockServer.address();
-      const mPort = typeof addr === "object" && addr ? addr.port : 0;
-      effectiveMcpUrl = `http://127.0.0.1:${mPort}/mcp`;
+      mockServer = started.server;
+      effectiveMcpUrl = started.url;
     }
 
     const mcpConfigPath = path.join(root, "linger-mcp.json");
@@ -1518,7 +1543,11 @@ export async function runLocalCodexAgainstMcp({
   name,
   platform,
   prompt,
+  prompts,
   mcpUrl = "",
+  enableMockMcp = false,
+  mockUiExecHandler = null,
+  includeArtifactSkill = false,
   toolGuide = "",
   model = DEFAULT_CODEX_MODEL,
   rawEffort = DEFAULT_CODEX_EFFORT,
@@ -1528,16 +1557,24 @@ export async function runLocalCodexAgainstMcp({
   const safeName = sanitizeFileToken(name, "codex-trial");
   const { effort } = normalizeEffort(rawEffort);
   const codexBin = resolveCodexBin();
+  const promptList =
+    Array.isArray(prompts) && prompts.length > 0
+      ? prompts.map((p) => String(p ?? ""))
+      : [String(prompt ?? "")];
+  const { artifactSkill, uiExecDesc } = await loadRepoToolGuides(platform);
   const root = await mkdtemp(
     path.join(
       os.tmpdir(),
       `linger-v5-codex-${sanitizeFileToken(platform, "os")}-${safeName}-`,
     ),
   );
+  let mockServer = null;
 
   try {
     const codexHome = path.join(root, "codex-home");
+    const workdir = path.join(root, "workspace");
     await mkdir(codexHome, { recursive: true });
+    await mkdir(workdir, { recursive: true });
     const realAuth = path.join(os.homedir(), ".codex", "auth.json");
     if (fs.existsSync(realAuth)) {
       const authDest = path.join(codexHome, "auth.json");
@@ -1547,18 +1584,37 @@ export async function runLocalCodexAgainstMcp({
       }
     }
 
+    let effectiveMcpUrl = mcpUrl;
+    if (!effectiveMcpUrl && (enableMockMcp || mockUiExecHandler)) {
+      const started = await startMockComputerMcpServer({
+        uiExecDesc,
+        mockUiExecHandler,
+      });
+      mockServer = started.server;
+      effectiveMcpUrl = started.url;
+    }
+
+    const effectiveDevInstructions = [
+      toolGuide,
+      ...(includeArtifactSkill ? [`## Artifact Skill\n${artifactSkill}`] : []),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
     const tomlEsc = (s) => JSON.stringify(String(s ?? ""));
     const configLines = [
       `model = ${tomlEsc(model)}`,
       `model_reasoning_effort = ${tomlEsc(effort)}`,
       `service_tier = "default"`,
-      ...(toolGuide ? [`developer_instructions = ${tomlEsc(toolGuide)}`] : []),
+      ...(effectiveDevInstructions
+        ? [`developer_instructions = ${tomlEsc(effectiveDevInstructions)}`]
+        : []),
     ];
-    if (mcpUrl) {
+    if (effectiveMcpUrl) {
       configLines.push(
         ``,
         `[mcp_servers.computer]`,
-        `url = ${tomlEsc(mcpUrl)}`,
+        `url = ${tomlEsc(effectiveMcpUrl)}`,
         `tool_timeout_sec = 180`,
       );
     }
@@ -1569,90 +1625,164 @@ export async function runLocalCodexAgainstMcp({
       { mode: 0o600 },
     );
 
-    const lastMsgFile = path.join(root, "reply.txt");
     const t0 = Date.now();
-    const inv = buildWindowsSafeInvocation(codexBin, [
-      "exec",
-      "-m",
-      model,
-      "-c",
-      `model_reasoning_effort="${effort}"`,
-      "--dangerously-bypass-approvals-and-sandbox",
-      "--skip-git-repo-check",
-      "-o",
-      lastMsgFile,
-      "-",
-    ]);
-    const res = await new Promise((resolve) => {
-      const child = spawn(inv.command, inv.args, {
-        cwd: root,
-        env: { ...process.env, CODEX_HOME: codexHome },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      child.stdin.on("error", () => {});
-      child.stdin.end(String(prompt ?? ""));
-      let stdout = "";
-      let stderr = "";
-      let timedOut = false;
-      let forceKillTimer = null;
-      let settled = false;
-      const finish = (payload) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(killer);
-        if (forceKillTimer) clearTimeout(forceKillTimer);
-        resolve(payload);
-      };
-      child.stdout.on("data", (d) => {
-        stdout += d.toString("utf8");
-      });
-      child.stderr.on("data", (d) => {
-        stderr += d.toString("utf8");
-      });
-      child.on("error", (err) => {
-        finish({
-          code: -1,
-          signal: null,
-          timedOut,
-          stdout,
-          stderr: `${stderr}\n${err.message}`,
+    const runResults = [];
+    let sessionId = "";
+    let timedOut = false;
+    let sessionError = null;
+    let stderrCombined = "";
+    let prevCallCount = 0;
+
+    for (let idx = 0; idx < promptList.length; idx++) {
+      const lastMsgFile = path.join(root, `reply-${idx + 1}.txt`);
+      const args =
+        idx === 0 || !sessionId
+          ? [
+              "exec",
+              "-m",
+              model,
+              "-c",
+              `model_reasoning_effort="${effort}"`,
+              "--dangerously-bypass-approvals-and-sandbox",
+              "--skip-git-repo-check",
+              "-o",
+              lastMsgFile,
+              "-",
+            ]
+          : [
+              "exec",
+              "resume",
+              "-m",
+              model,
+              "-c",
+              `model_reasoning_effort="${effort}"`,
+              "--dangerously-bypass-approvals-and-sandbox",
+              "--skip-git-repo-check",
+              "-o",
+              lastMsgFile,
+              sessionId,
+              "-",
+            ];
+      const inv = buildWindowsSafeInvocation(codexBin, args);
+      const res = await new Promise((resolve) => {
+        const child = spawn(inv.command, inv.args, {
+          cwd: workdir,
+          env: { ...process.env, CODEX_HOME: codexHome },
+          stdio: ["pipe", "pipe", "pipe"],
         });
-      });
-      const killer = setTimeout(() => {
-        timedOut = true;
-        try {
-          child.kill("SIGTERM");
-        } catch (_err) {
-          void _err;
-        }
-        forceKillTimer = setTimeout(() => {
+        child.stdin.on("error", () => {});
+        child.stdin.end(promptList[idx]);
+        let stdout = "";
+        let stderr = "";
+        let turnTimedOut = false;
+        let forceKillTimer = null;
+        let settled = false;
+        const finish = (payload) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killer);
+          if (forceKillTimer) clearTimeout(forceKillTimer);
+          resolve(payload);
+        };
+        child.stdout.on("data", (d) => {
+          stdout += d.toString("utf8");
+        });
+        child.stderr.on("data", (d) => {
+          stderr += d.toString("utf8");
+        });
+        child.on("error", (err) => {
+          finish({
+            code: -1,
+            signal: null,
+            timedOut: turnTimedOut,
+            stdout,
+            stderr: `${stderr}\n${err.message}`,
+          });
+        });
+        const killer = setTimeout(() => {
+          turnTimedOut = true;
           try {
-            child.kill("SIGKILL");
+            child.kill("SIGTERM");
           } catch (_err) {
             void _err;
           }
-        }, 3000);
-        forceKillTimer.unref?.();
-      }, timeoutSec * 1000);
-      child.on("close", (code, signal) => {
-        finish({ code, signal, timedOut, stdout, stderr });
+          forceKillTimer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch (_err) {
+              void _err;
+            }
+          }, 3000);
+          forceKillTimer.unref?.();
+        }, timeoutSec * 1000);
+        child.on("close", (code, signal) => {
+          finish({ code, signal, timedOut: turnTimedOut, stdout, stderr });
+        });
       });
-    });
+
+      stderrCombined += `${res.stderr}\n`;
+      if (res.timedOut) {
+        timedOut = true;
+        sessionError = `Timeout after ${timeoutSec}s`;
+      } else if (res.code !== 0) {
+        sessionError = `Codex exit ${res.code}`;
+      }
+
+      const rollouts = listCodexRollouts(codexHome);
+      const latestRollout = rollouts[0] || "";
+      if (latestRollout && !sessionId) {
+        for (const line of fs
+          .readFileSync(latestRollout, "utf8")
+          .split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            const obj = JSON.parse(line);
+            if (obj.type === "session_meta" && obj.payload?.id) {
+              sessionId = String(obj.payload.id);
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      const turnStats = inspectCodexRollout(latestRollout);
+      const allParsedCalls = Array.isArray(turnStats.toolCalls)
+        ? turnStats.toolCalls
+        : [];
+      const deltaCalls = allParsedCalls.slice(prevCallCount);
+      prevCallCount = allParsedCalls.length;
+      const turnReply = fs.existsSync(lastMsgFile)
+        ? fs.readFileSync(lastMsgFile, "utf8").trim()
+        : res.stdout.trim();
+      const deltaUiCalls = deltaCalls.filter((c) => {
+        const tn = String(c.toolName || c.name || "");
+        return (
+          tn.includes("ui_exec") ||
+          /^(?:computer_call|cua|browser_|computer_|list_windows|get_window_state|click|double_click|type_text|hotkey|launch_app)/i.test(
+            tn,
+          )
+        );
+      }).length;
+      runResults.push({
+        runIndex: idx + 1,
+        prompt: promptList[idx],
+        reply: turnReply,
+        tools: deltaCalls,
+        turn0Tools: deltaCalls
+          .slice(0, 1)
+          .map((c) => c.toolName || c.name || ""),
+        uiExecCalls: deltaUiCalls,
+      });
+      if (sessionError) break;
+    }
+
     const t1 = Date.now();
     const elapsedMs = t1 - t0;
 
-    const rollouts = [];
-    const walk = (d) => {
-      if (!fs.existsSync(d)) return;
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        const full = path.join(d, e.name);
-        if (e.isDirectory()) walk(full);
-        else if (e.isFile() && e.name.endsWith(".jsonl")) rollouts.push(full);
-      }
-    };
-    walk(path.join(codexHome, "sessions"));
-    rollouts.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    const rollouts = listCodexRollouts(codexHome);
 
+    const rolloutText = rollouts[0] ? fs.readFileSync(rollouts[0], "utf8") : "";
     let rolloutCopy = null;
     if (traceDir) {
       fs.mkdirSync(traceDir, { recursive: true });
@@ -1662,40 +1792,51 @@ export async function runLocalCodexAgainstMcp({
       }
       fs.writeFileSync(
         path.join(traceDir, `${safeName}-codex-stderr.log`),
-        res.stderr,
+        stderrCombined,
       );
     }
-    const reply = fs.existsSync(lastMsgFile)
-      ? fs.readFileSync(lastMsgFile, "utf8").trim()
-      : res.stdout.trim();
     const rolloutStats = inspectCodexRollout(rolloutCopy || rollouts[0]);
+    const filesCreated = fs.readdirSync(workdir);
+    const replies = runResults.map((r) => r.reply);
+    const reply =
+      runResults.length > 0 ? runResults[runResults.length - 1].reply : "";
+    const secondRun = runResults[1] || null;
 
     const out = {
       runtime: "codex",
       model: rolloutStats.actualModel || model,
       effort: rolloutStats.actualEffort || effort,
       platform,
-      timedOut: res.timedOut,
-      sessionError: res.timedOut
-        ? `Timeout after ${timeoutSec}s`
-        : res.code !== 0
-          ? `Codex exit ${res.code}`
-          : null,
+      timedOut,
+      sessionError,
+      runs: runResults,
+      replies,
       reply,
       elapsedMs,
       sec: Number((elapsedMs / 1000).toFixed(1)),
       llmTurns: rolloutStats.totalToolCalls,
       uiExecCalls: rolloutStats.uiExecCalls,
       failedTools: rolloutStats.failedCalls,
+      turn0Clean: null,
+      run2UiZero: secondRun ? secondRun.uiExecCalls === 0 : true,
       kvHitRatio: rolloutStats.tokens.kvHitRatio,
       phases: decomposeFourPhases(rolloutStats.toolSpans, t0, t1),
-      tools: [],
+      tools: Array.isArray(rolloutStats.toolCalls)
+        ? rolloutStats.toolCalls
+        : [],
       rolloutStats,
       rolloutPath: rolloutCopy,
+      rolloutText,
+      filesCreated,
+      teamhubCalls: [],
       shellClassification: rolloutStats.shellClassification,
     };
     return out;
   } finally {
+    if (mockServer) {
+      mockServer.closeAllConnections?.();
+      await new Promise((r) => mockServer.close(() => r()));
+    }
     await rm(root, { recursive: true, force: true });
   }
 }

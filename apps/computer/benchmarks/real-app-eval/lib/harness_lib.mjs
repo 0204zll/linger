@@ -482,6 +482,7 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
     },
     toolSpans: [],
     outputs: [],
+    toolCalls: [],
     shellToolCalls: [],
     shellClassification: classifyShellTools([]),
   };
@@ -567,8 +568,19 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
       summary.totalToolCalls += 1;
       summary.toolSearchCalls += 1;
       bump("tool_search");
-      if (p.call_id && validTs != null) {
-        pendingById.set(p.call_id, { name: "tool_search", ts: validTs });
+      const callRec = {
+        toolName: "tool_search",
+        args: p.arguments ?? p.query ?? {},
+        callId: p.call_id || "",
+        resultPreview: "",
+      };
+      summary.toolCalls.push(callRec);
+      if (p.call_id) {
+        pendingById.set(p.call_id, {
+          name: "tool_search",
+          ts: validTs,
+          callRec,
+        });
       }
       lastToolName = "tool_search";
       continue;
@@ -581,11 +593,34 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
     ) {
       const name = String(p.name || p.type);
       const lowerName = name.toLowerCase();
-      const rawArgs = String(p.arguments || p.input || "");
+      const rawAction = p.action ?? p.actions;
+      const rawArgs =
+        typeof p.arguments === "string" || typeof p.input === "string"
+          ? String(p.arguments || p.input || "")
+          : rawAction !== undefined
+            ? typeof rawAction === "string"
+              ? rawAction
+              : JSON.stringify(rawAction)
+            : "";
+      let parsedArgs = rawAction !== undefined ? rawAction : rawArgs;
+      if (typeof parsedArgs === "string" && parsedArgs) {
+        try {
+          parsedArgs = JSON.parse(parsedArgs);
+        } catch {
+          // keep raw string
+        }
+      }
+      const callRec = {
+        toolName: name,
+        args: parsedArgs,
+        callId: p.call_id || "",
+        resultPreview: "",
+      };
+      summary.toolCalls.push(callRec);
       summary.totalToolCalls += 1;
       bump(name);
-      if (p.call_id && validTs != null) {
-        pendingById.set(p.call_id, { name, ts: validTs });
+      if (p.call_id) {
+        pendingById.set(p.call_id, { name, ts: validTs, callRec });
       }
 
       const isShellName =
@@ -659,9 +694,16 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
       p.type === "tool_search_output"
     ) {
       const callInfo = p.call_id ? pendingById.get(p.call_id) : null;
+      const outStr =
+        typeof p.output === "string"
+          ? p.output
+          : JSON.stringify(p.output ?? p.tools ?? "");
       if (callInfo) {
         pendingById.delete(p.call_id);
-        if (validTs != null && validTs >= callInfo.ts) {
+        if (callInfo.callRec) {
+          callInfo.callRec.resultPreview = outStr.slice(0, 500);
+        }
+        if (validTs != null && callInfo.ts != null && validTs >= callInfo.ts) {
           summary.toolSpans.push({
             name: callInfo.name,
             startMs: callInfo.ts,
@@ -670,10 +712,6 @@ export function scanCodexRolloutJsonl(jsonlPath, opts = {}) {
           });
         }
       }
-      const outStr =
-        typeof p.output === "string"
-          ? p.output
-          : JSON.stringify(p.output ?? p.tools ?? "");
       const isErr =
         p.is_error === true ||
         /"isError"\s*:\s*true|\bERROR\b|COMPUTER_[A-Z_]+|BROWSER_[A-Z_]+|UI_NO_ACTION|UI_LOOP_GUARD/.test(
@@ -721,6 +759,7 @@ export function inspectCodexRollout(jsonlPath) {
       kvHitRatio: s.tokens.kvHitRatio,
     },
     toolSpans: s.toolSpans.map(({ startMs, endMs }) => ({ startMs, endMs })),
+    toolCalls: s.toolCalls,
     shellToolCalls: s.shellToolCalls,
     shellClassification: s.shellClassification,
   };
