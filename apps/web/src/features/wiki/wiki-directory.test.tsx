@@ -166,7 +166,7 @@ describe("Wiki directory", () => {
       within(content)
         .getAllByRole("heading")
         .map((heading) => heading.textContent),
-    ).toEqual(moduleHeadings);
+    ).toEqual(["Background"]);
     expect(
       screen.getByRole("complementary", { name: "Profile details" }),
     ).toBeVisible();
@@ -192,7 +192,7 @@ describe("Wiki directory", () => {
     ).toBeNull();
     expect(content).toHaveTextContent("Existing personal profile");
   });
-  it("renders each module from its fields as overview and point bullets", async () => {
+  it("renders non-empty modules from their fields and hides empty modules", async () => {
     await setup(
       "/t/tenant-northstar/library/wiki/profile",
       profileDocument({
@@ -223,7 +223,10 @@ describe("Wiki directory", () => {
       within(content)
         .getAllByRole("heading")
         .map((heading) => [heading.tagName, heading.textContent]),
-    ).toEqual(moduleHeadings.map((heading) => ["H2", heading]));
+    ).toEqual([
+      ["H2", "Background"],
+      ["H2", "Communication style"],
+    ]);
     const bullets = [
       ...content.querySelectorAll('[data-content-type="bulletListItem"]'),
     ].map((bullet) => bullet.textContent);
@@ -236,6 +239,26 @@ describe("Wiki directory", () => {
     );
     expect(content).toHaveTextContent("# Not a heading *or emphasis*");
     expect(content).toHaveTextContent("Runs research at Northstar.");
+  });
+  it("renders all five module headings in order when populated", async () => {
+    await setup(
+      "/t/tenant-northstar/library/wiki/profile",
+      profileDocument({
+        communication_style: { overview: "Direct and clear.", points: [] },
+        working_style: { overview: "Iterative and pragmatic.", points: [] },
+        preferences: { overview: "Prefers concise summaries.", points: [] },
+        writing_style: { overview: "Short structured sentences.", points: [] },
+      }),
+    );
+    const content = await screen.findByRole("article", {
+      name: "Profile content",
+    });
+    await within(content).findByRole("heading", { name: "Writing style" });
+    expect(
+      within(content)
+        .getAllByRole("heading")
+        .map((heading) => [heading.tagName, heading.textContent]),
+    ).toEqual(moduleHeadings.map((heading) => ["H2", heading]));
   });
   it("renders the Background overview, then its timeline newest first", async () => {
     const place = "\u676d\u5dde";

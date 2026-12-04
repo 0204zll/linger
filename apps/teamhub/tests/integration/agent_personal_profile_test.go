@@ -136,10 +136,14 @@ func TestAgentPersonalProfileWritesOwnerProfileWithRevisionCAS(t *testing.T) {
 		name, code, path string
 		edit             func(map[string]any)
 	}{
-		{"empty module", "profile_module_empty", "writing_style", func(d map[string]any) {
-			d["writing_style"] = map[string]any{"overview": " ", "points": []any{}}
+		{"all modules empty", "profile_module_empty", "profile", func(d map[string]any) {
+			emptyMod := map[string]any{"overview": " ", "points": []any{}}
+			d["background"] = map[string]any{"overview": "", "points": []any{}, "timeline": []any{}}
+			d["communication_style"] = emptyMod
+			d["working_style"] = emptyMod
+			d["preferences"] = emptyMod
+			d["writing_style"] = emptyMod
 		}},
-		{"missing module", "profile_module_empty", "working_style", func(d map[string]any) { delete(d, "working_style") }},
 		{"long timeline", "profile_document_invalid", "background.timeline", func(d map[string]any) {
 			d["background"].(map[string]any)["timeline"] = longTimeline
 		}},

@@ -33,6 +33,9 @@ const (
 	// timelineBackfillSweepInterval enqueues legacy untyped Profile timeline
 	// backfills for online AnotherMe Computers.
 	timelineBackfillSweepInterval = 10 * time.Minute
+	// activitySyncSweepInterval enqueues dual-channel Personal Profile syncs
+	// from unsynced memory.md revisions and accumulated Human chat messages.
+	activitySyncSweepInterval = 10 * time.Minute
 	// scheduleRepairInterval re-enqueues schedule occurrences that a lost job
 	// left overdue. Pending jobs dedupe, so most sweeps enqueue nothing.
 	scheduleRepairInterval = 5 * time.Minute
@@ -73,6 +76,7 @@ type (
 	connectionReconcileSweepArgs struct{}
 	mailSyncSweepArgs            struct{}
 	timelineBackfillSweepArgs    struct{}
+	activitySyncSweepArgs        struct{}
 	retentionArgs                struct{}
 )
 
@@ -106,6 +110,11 @@ func (timelineBackfillSweepArgs) Kind() string {
 	return "personal_profile.timeline_backfill_sweep"
 }
 func (timelineBackfillSweepArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
+
+func (activitySyncSweepArgs) Kind() string {
+	return "personal_profile.activity_sync_sweep"
+}
+func (activitySyncSweepArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
 
 func (retentionArgs) Kind() string                 { return "maintenance.retention" }
 func (retentionArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
@@ -240,12 +249,17 @@ func (a *App) connectedAppSweeps(workers *river.Workers) []*river.PeriodicJob {
 	}
 }
 
-// personalProfileSweepJobs registers the legacy Profile timeline backfill sweep.
+// personalProfileSweepJobs registers the legacy Profile timeline backfill and
+// dual-channel activity sync sweeps.
 func (a *App) personalProfileSweepJobs(workers *river.Workers) []*river.PeriodicJob {
 	addSweepWorker[timelineBackfillSweepArgs](workers, func(ctx context.Context) error {
 		return a.personalProfile.EnqueuePendingTimelineBackfills(ctx)
 	})
+	addSweepWorker[activitySyncSweepArgs](workers, func(ctx context.Context) error {
+		return a.personalProfile.EnqueuePendingActivitySyncs(ctx)
+	})
 	return []*river.PeriodicJob{
 		sweepSchedule[timelineBackfillSweepArgs](timelineBackfillSweepInterval),
+		sweepSchedule[activitySyncSweepArgs](activitySyncSweepInterval),
 	}
 }

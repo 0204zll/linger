@@ -862,7 +862,7 @@ func (a *App) startJobs(ctx context.Context, runs func(Worker) bool) error {
 	}
 	if runs(PersonalProfileJobs) {
 		personalprofile.AddJobWorkers(riverWorkers, a.personalProfile)
-		if a.personalProfile.HasTimelineBackfiller() {
+		if a.personalProfile.HasTimelineBackfiller() || a.personalProfile.HasActivitySyncer() {
 			features.schedule(a.personalProfileSweepJobs(riverWorkers)...)
 		}
 	}

@@ -93,7 +93,7 @@ func (a *App) replacePersonalProfile(c *gin.Context) {
 	if errors.As(err, &documentErr) {
 		message := fmt.Sprintf("The Profile has an invalid value at %s.", documentErr.Field)
 		if documentErr.Code == personalprofile.ModuleEmpty {
-			message = fmt.Sprintf("The %s section needs some text.", documentErr.Field)
+			message = "The Profile needs at least one non-empty section."
 		}
 		a.writeError(c, http.StatusBadRequest, string(documentErr.Code), message)
 		return

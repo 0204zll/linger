@@ -129,7 +129,7 @@ func (a *App) writeAgentProfileError(c *gin.Context, err error) bool {
 	case errors.As(err, &documentErr):
 		code, message := teamhubagentapi.AgentApiErrorCodeProfileDocumentInvalid, "The Profile document has an invalid field"
 		if documentErr.Code == personalprofile.ModuleEmpty {
-			code, message = teamhubagentapi.AgentApiErrorCodeProfileModuleEmpty, "Every Profile module needs an overview or at least one point"
+			code, message = teamhubagentapi.AgentApiErrorCodeProfileModuleEmpty, "The Profile needs at least one non-empty module"
 		}
 		a.writeAgentAPIErrorWithIssues(c, http.StatusBadRequest, code, message, []teamhubagentapi.AgentApiErrorIssue{{
 			Path: documentErr.Field, Code: string(documentErr.Code), Message: message,

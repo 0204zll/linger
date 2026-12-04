@@ -47,11 +47,12 @@ func (GenerationArgs) InsertOpts() river.InsertOpts {
 	}
 }
 
-// AddJobWorkers registers the Personal Profile generation and legacy timeline
-// backfill workers.
+// AddJobWorkers registers the Personal Profile generation, legacy timeline
+// backfill, and dual-channel activity sync workers.
 func AddJobWorkers(workers *river.Workers, service *Service) {
 	river.AddWorker(workers, &generationWorker{service: service})
 	AddTimelineBackfillWorker(workers, service)
+	AddActivitySyncWorker(workers, service)
 }
 
 type generationWorker struct {

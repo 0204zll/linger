@@ -1,0 +1,317 @@
+package personalprofile
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+)
+
+func TestStyleThresholdMet(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	recent := now.Add(-2 * 24 * time.Hour)
+	stale := now.Add(-7 * 24 * time.Hour)
+
+	cases := []struct {
+		name       string
+		count      int
+		totalBytes int64
+		lastSynced *time.Time
+		want       bool
+	}{
+		{"below routine count", StyleMinCount - 1, StyleMinTotalBytes, &recent, false},
+		{"below routine bytes", StyleMinCount, StyleMinTotalBytes - 1, &recent, false},
+		{"meets routine threshold", StyleMinCount, StyleMinTotalBytes, &recent, true},
+		{"initial scan meets weekly floor", StyleWeeklyMinCount, StyleWeeklyMinTotalBytes, nil, true},
+		{"initial scan below weekly floor", StyleWeeklyMinCount - 1, StyleWeeklyMinTotalBytes, nil, false},
+		{"weekly elapsed meets floor", StyleWeeklyMinCount, StyleWeeklyMinTotalBytes, &stale, true},
+		{"weekly elapsed below byte floor", StyleWeeklyMinCount, StyleWeeklyMinTotalBytes - 1, &stale, false},
+		{"recent does not trigger weekly floor", StyleWeeklyMinCount, StyleWeeklyMinTotalBytes, &recent, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StyleThresholdMet(tc.count, tc.totalBytes, tc.lastSynced, now); got != tc.want {
+				t.Fatalf("StyleThresholdMet(%d, %d, %v) = %v, want %v", tc.count, tc.totalBytes, tc.lastSynced, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildStyleSampleTruncatesUTF8AndReversesToChronological(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	// Input is newest-first as returned by SQL ORDER BY created_at DESC.
+	// Use accented Latin (2-byte UTF-8) to exercise multibyte truncation.
+	longAccented := strings.Repeat("\u00e9", 20) // 40 UTF-8 bytes
+	msgs := []HumanStyleMessage{
+		{ID: "m3", Body: longAccented, CreatedAt: t0.Add(2 * time.Hour), IsDirect: true},
+		{ID: "m2", Body: "Please keep updates brief and structured.", CreatedAt: t0.Add(time.Hour), IsDirect: false},
+		{ID: "m1", Body: "Oldest message that exceeds total budget.", CreatedAt: t0, IsDirect: true},
+	}
+	got := BuildStyleSample(msgs, 15, 32)
+	if len(got) != 2 {
+		t.Fatalf("len(BuildStyleSample) = %d, want 2: %+v", len(got), got)
+	}
+	if got[0].Context != "group" || !strings.HasPrefix(got[0].Text, "Please keep") {
+		t.Fatalf("expected chronological oldest kept message first, got %+v", got[0])
+	}
+	if got[1].Context != "direct" || len(got[1].Text) > 15 || !strings.HasPrefix(got[1].Text, "\u00e9") {
+		t.Fatalf("expected truncated newest direct message second, got %+v", got[1])
+	}
+}
+
+func TestExtractMemoryEditsFiltersDailyAndWeeklyOnly(t *testing.T) {
+	ts := pgtype.Timestamptz{Time: time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC), Valid: true}
+	revisions := []store.ListUnsyncedUserMemoryRevisionsRow{
+		{
+			Version: 1, Source: "profile", ChangeNote: "initial profile", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"add","section":"profile","old":"","text":"Should be ignored"}]}]`),
+		},
+		{
+			Version: 2, Source: "daily", ChangeNote: "moved roles", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"replace","section":"career","old":"Old role","text":"Staff engineer at Acme"}]}]`),
+		},
+		{
+			Version: 3, Source: "weekly", ChangeNote: "consolidated milestones", CreatedAt: ts,
+			Evidence: []byte(`[{"edits":[{"op":"replace","section":"milestones","old":["2026-10: A","2026-11: B"],"text":"2026-11: Shipped AB"}]}]`),
+		},
+		{
+			Version: 4, Source: "rollback", ChangeNote: "rollback", CreatedAt: ts,
+			Evidence: []byte(`[]`),
+		},
+	}
+	edits := ExtractMemoryEdits(revisions)
+	if len(edits) != 2 {
+		t.Fatalf("len(ExtractMemoryEdits) = %d, want 2: %+v", len(edits), edits)
+	}
+	if edits[0].Op != "replace" || edits[0].Section != "career" || len(edits[0].Old) != 1 || edits[0].Old[0] != "Old role" {
+		t.Fatalf("unexpected first edit: %+v", edits[0])
+	}
+	if edits[1].Section != "milestones" || len(edits[1].Old) != 2 || edits[1].Text != "2026-11: Shipped AB" {
+		t.Fatalf("unexpected second edit: %+v", edits[1])
+	}
+}
+
+func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
+	baseline := validActivitySyncDoc()
+	updated := validActivitySyncDoc()
+	updated.Background.Overview = "Ada is a Staff Engineer at Acme leading backend architecture."
+
+	var gotSchemaName string
+	var gotInstructions string
+	var gotInput string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Instructions string `json:"instructions"`
+			Input        string `json:"input"`
+			Output       struct {
+				Name string `json:"name"`
+			} `json:"output"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		gotSchemaName = body.Output.Name
+		gotInstructions = body.Instructions
+		gotInput = body.Input
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"output": map[string]any{
+				"changed":        true,
+				"change_summary": "Updated current company and role.",
+				"profile":        updated,
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := roomagent.NewModelCallClient(server.URL, "secret")
+	if err != nil {
+		t.Fatalf("NewModelCallClient error: %v", err)
+	}
+	gen := NewHTTPGenerator(client, 30*time.Second)
+	res, err := gen.SyncFromActivity(context.Background(), ActivitySyncRequest{
+		TenantID:           "t1",
+		OwnerActorID:       "a1",
+		RevisionID:         "rev_1",
+		SubjectDisplayName: "Ada",
+		BaselineProfile:    baseline,
+		MemoryDelta: []MemoryDeltaEdit{
+			{Op: "replace", Section: "career", Old: []string{"Engineer at Beta"}, Text: "Staff Engineer at Acme"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SyncFromActivity error: %v", err)
+	}
+	if gotSchemaName != "personal_profile_activity_sync" {
+		t.Fatalf("schema_name = %q, want personal_profile_activity_sync", gotSchemaName)
+	}
+	if !strings.Contains(gotInstructions, "Personal Profile incremental activity sync") {
+		t.Fatalf("expected activity-sync.md instructions, got %q", gotInstructions[:min(80, len(gotInstructions))])
+	}
+	var parsedInput struct {
+		Capacity ActivitySyncCapacity `json:"capacity"`
+	}
+	if err := json.Unmarshal([]byte(gotInput), &parsedInput); err != nil {
+		t.Fatalf("unmarshal model input: %v", err)
+	}
+	if parsedInput.Capacity.TargetBytes != ActivitySyncTargetBytes || parsedInput.Capacity.MaxBytes != ActivitySyncMaxBytes || parsedInput.Capacity.Compact {
+		t.Fatalf("unexpected capacity in model input: %+v", parsedInput.Capacity)
+	}
+	if !res.Changed || res.Profile.Background.Overview != updated.Background.Overview {
+		t.Fatalf("unexpected sync result: %+v", res)
+	}
+}
+
+func TestEvaluateActivitySyncCapacity(t *testing.T) {
+	base := validActivitySyncDoc()
+	capBase := EvaluateActivitySyncCapacity(base)
+	if capBase.Compact || len(capBase.OverBudgetModules) != 0 {
+		t.Fatalf("expected compact=false for small doc, got %+v", capBase)
+	}
+
+	overPoints := validActivitySyncDoc()
+	overPoints.Preferences.Points = []Point{
+		{Title: "P1", Text: "One"},
+		{Title: "P2", Text: "Two"},
+		{Title: "P3", Text: "Three"},
+		{Title: "P4", Text: "Four"},
+	}
+	overPoints.Background.Points = []Point{{Title: "Extra", Text: "Should be folded"}}
+	capOverPoints := EvaluateActivitySyncCapacity(overPoints)
+	if !capOverPoints.Compact {
+		t.Fatalf("expected compact=true when points exceed limits, got %+v", capOverPoints)
+	}
+	if !strings.Contains(strings.Join(capOverPoints.OverBudgetModules, ","), "background") ||
+		!strings.Contains(strings.Join(capOverPoints.OverBudgetModules, ","), "preferences") {
+		t.Fatalf("expected background and preferences in OverBudgetModules, got %+v", capOverPoints.OverBudgetModules)
+	}
+
+	overBytes := largeActivitySyncDoc(100) // > 10 KiB
+	capOverBytes := EvaluateActivitySyncCapacity(overBytes)
+	if !capOverBytes.Compact || capOverBytes.CurrentBytes <= ActivitySyncTargetBytes {
+		t.Fatalf("expected compact=true over byte target, got %+v", capOverBytes)
+	}
+}
+
+func TestValidateActivitySyncBudget(t *testing.T) {
+	base := validActivitySyncDoc()
+
+	// Normal update within 12 KiB passes.
+	okNext := validActivitySyncDoc()
+	okNext.Preferences.Points = []Point{
+		{Title: "P1", Text: "One"},
+		{Title: "P2", Text: "Two"},
+		{Title: "P3", Text: "Three"},
+	}
+	if err := validateActivitySyncBudget(base, okNext); err != nil {
+		t.Fatalf("expected valid update within budget, got %v", err)
+	}
+
+	// Growing past 3 points in a module is rejected.
+	tooManyPoints := okNext
+	tooManyPoints.Preferences.Points = append(tooManyPoints.Preferences.Points, Point{Title: "P4", Text: "Four"})
+	if err := validateActivitySyncBudget(base, tooManyPoints); err == nil {
+		t.Fatalf("expected error when module points exceed %d", ActivitySyncMaxModulePoints)
+	}
+
+	// Growing past ActivitySyncMaxBytes from a normal baseline is rejected.
+	bloated := largeActivitySyncDoc(125) // > 12 KiB
+	if err := validateActivitySyncBudget(base, bloated); err == nil {
+		t.Fatalf("expected error when rendered output exceeds %d bytes", ActivitySyncMaxBytes)
+	}
+
+	// An existing manually-edited/imported Profile already above ActivitySyncMaxBytes
+	// may shrink or keep its size, but automated sync cannot grow it further.
+	largeBase := largeActivitySyncDoc(130) // > 13 KiB
+	largeBase.Preferences.Points = []Point{
+		{Title: "P1", Text: "One"},
+		{Title: "P2", Text: "Two"},
+		{Title: "P3", Text: "Three"},
+		{Title: "P4", Text: "Four"},
+	}
+	shrunk := largeActivitySyncDoc(120)
+	shrunk.Preferences.Points = largeBase.Preferences.Points[:3]
+	if err := validateActivitySyncBudget(largeBase, shrunk); err != nil {
+		t.Fatalf("expected shrinking an already-large baseline to succeed, got %v", err)
+	}
+	grewFurther := largeBase
+	grewFurther.Preferences.Overview += " Added even more uncompacted text."
+	if err := validateActivitySyncBudget(largeBase, grewFurther); err == nil {
+		t.Fatalf("expected error when growing an already-over-budget baseline")
+	}
+}
+
+func largeActivitySyncDoc(repeatsPerModule int) Document {
+	doc := validActivitySyncDoc()
+	chunk := strings.Repeat("Detailed observed context sentence. ", repeatsPerModule)
+	doc.CommunicationStyle.Overview = chunk
+	doc.WorkingStyle.Overview = chunk
+	doc.Preferences.Overview = chunk
+	doc.WritingStyle.Overview = chunk
+	return doc
+}
+
+func TestHTTPGeneratorSyncFromActivityRejectsOverBudgetOutput(t *testing.T) {
+	baseline := validActivitySyncDoc()
+	bloated := validActivitySyncDoc()
+	bloated.WorkingStyle.Points = []Point{
+		{Title: "P1", Text: "One"},
+		{Title: "P2", Text: "Two"},
+		{Title: "P3", Text: "Three"},
+		{Title: "P4", Text: "Four"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"output": map[string]any{
+				"changed":        true,
+				"change_summary": "Added four working style points.",
+				"profile":        bloated,
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := roomagent.NewModelCallClient(server.URL, "secret")
+	if err != nil {
+		t.Fatalf("NewModelCallClient error: %v", err)
+	}
+	gen := NewHTTPGenerator(client, 30*time.Second)
+	_, err = gen.SyncFromActivity(context.Background(), ActivitySyncRequest{
+		TenantID:           "t1",
+		OwnerActorID:       "a1",
+		RevisionID:         "rev_1",
+		SubjectDisplayName: "Ada",
+		BaselineProfile:    baseline,
+		MemoryDelta:        []MemoryDeltaEdit{{Op: "add", Section: "career", Text: "Promoted"}},
+	})
+	if err == nil {
+		t.Fatalf("expected SyncFromActivity to reject over-budget output")
+	}
+}
+
+func validActivitySyncDoc() Document {
+	return Document{
+		Name: "Ada",
+		Background: Background{
+			Overview: "Ada is an engineer at Beta.",
+			Points:   []Point{},
+			Timeline: []TimelineEntry{
+				{Kind: TimelineKindEmployment, Period: "Present", Organization: "Beta", Role: "Engineer", Details: []string{}},
+			},
+		},
+		CommunicationStyle: Module{Overview: "Direct and clear.", Points: []Point{}},
+		WorkingStyle:       Module{Overview: "Iterative and pragmatic.", Points: []Point{}},
+		Preferences:        Module{Overview: "Prefers concise summaries.", Points: []Point{}},
+		WritingStyle:       Module{Overview: "Short, structured sentences.", Points: []Point{}},
+	}
+}

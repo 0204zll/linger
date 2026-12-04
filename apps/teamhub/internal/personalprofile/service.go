@@ -43,6 +43,10 @@ type Options struct {
 	// TimelineBackfiller classifies legacy untyped timeline entries. When nil
 	// and generator implements TimelineBackfiller, New uses generator.
 	TimelineBackfiller TimelineBackfiller
+	// ActivitySyncer merges incremental memory.md deltas and Human style samples
+	// into an existing Profile. When nil and generator implements ActivitySyncer,
+	// New uses generator.
+	ActivitySyncer ActivitySyncer
 }
 
 type PersonalInputLookup interface {
@@ -54,6 +58,7 @@ type Service struct {
 	objects            artifactstore.ObjectStore
 	generator          Generator
 	timelineBackfiller TimelineBackfiller
+	activitySyncer     ActivitySyncer
 	external           *externalsource.Service
 	wiki               PersonalInputLookup
 	options            Options
@@ -85,6 +90,7 @@ func New(pool *pgxpool.Pool, objects artifactstore.ObjectStore, generator Genera
 		}
 		options.EnqueuePersonalInsight = value.EnqueuePersonalInsight
 		options.TimelineBackfiller = value.TimelineBackfiller
+		options.ActivitySyncer = value.ActivitySyncer
 	}
 	if options.AppImportProviderCallBudget == 0 {
 		options.AppImportProviderCallBudget = 100
@@ -93,7 +99,11 @@ func New(pool *pgxpool.Pool, objects artifactstore.ObjectStore, generator Genera
 	if backfiller == nil {
 		backfiller, _ = generator.(TimelineBackfiller)
 	}
-	return &Service{pool: pool, objects: objects, generator: generator, timelineBackfiller: backfiller, external: options.External, wiki: options.Wiki, options: options}
+	activitySyncer := options.ActivitySyncer
+	if activitySyncer == nil {
+		activitySyncer, _ = generator.(ActivitySyncer)
+	}
+	return &Service{pool: pool, objects: objects, generator: generator, timelineBackfiller: backfiller, activitySyncer: activitySyncer, external: options.External, wiki: options.Wiki, options: options}
 }
 
 // CreateGeneration queues a Profile generation from the given sources; each

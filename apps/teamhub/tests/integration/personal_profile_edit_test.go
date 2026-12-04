@@ -113,10 +113,9 @@ func TestHumanEditsOwnProfile(t *testing.T) {
 	if apiError, _ := revision["error"].(map[string]any); status != http.StatusBadRequest || apiError["code"] != "profile_markdown_invalid" {
 		t.Fatalf("unknown section=%d %v", status, revision)
 	}
-	// Every section still needs content.
-	empty := edited[:strings.Index(edited, "## Writing Style")] + "## Writing Style\n"
-	status, revision = replace(second, empty)
+	// Leaving all sections empty is rejected; individual empty modules are allowed.
+	status, revision = replace(second, "## Background\n")
 	if apiError, _ := revision["error"].(map[string]any); status != http.StatusBadRequest || apiError["code"] != string(personalprofile.ModuleEmpty) {
-		t.Fatalf("empty section=%d %v", status, revision)
+		t.Fatalf("empty profile=%d %v", status, revision)
 	}
 }

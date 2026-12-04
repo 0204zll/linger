@@ -619,3 +619,24 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   immutable input index (`keep`/`remove`/`defer`), reconstructs kept entries
   verbatim in Go, and publishes via revision CAS without enqueueing a new
   `personal_profile.memory_sync` job.
+- Dual-channel Personal Profile activity sync
+  (`internal/personalprofile/activity_sync.go`) runs a 10-minute sweep over
+  online Another Me owners (including chat-only owners who have no Profile
+  Revision yet once they have at least one `daily`/`weekly` `user_memory_revisions`
+  row) with either unsynced `daily`/`weekly` `user_memory_revisions`
+  (above `personal_profile_currents.synced_memory_version`) or, for owners with
+  an existing Profile Revision, accumulated substantive Human-authored
+  `public.messages` (trimmed UTF-8 length `>= 24` bytes, routine threshold
+  `>= 25` messages and `>= 2400` capped bytes, or weekly floor `>= 10` messages
+  and `>= 1200` bytes after `synced_style_at`, sampled newest first up to `600`
+  bytes/message and `16 KiB` total). It merges incremental changes via
+  `KindProfile` structured output with a capacity/compaction budget (`target_bytes`
+  `10 KiB`, `max_bytes` `12 KiB`, `<= 3` points per non-background module, and empty
+  `background.points`; existing larger manual/imported Profiles may shrink or stay
+  within their baseline size), allows partial Profiles (at least one
+  non-empty module; empty modules are omitted in rendered Markdown and on the
+  Web Profile page), publishes with `ActivitySyncPromptVersion`
+  (`activity-sync-v1`) and `syncMemory = false`, and atomically advances
+  `synced_memory_version`, `synced_style_at`, and
+  `user_memory_revisions.base_profile_revision_id` under CAS so subsequent
+  manual Profile edits propagate deletions back to `memory.md` without loops.

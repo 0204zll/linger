@@ -141,8 +141,7 @@ func TestUserProfileGeneratorDropsTimelineEntriesWithoutPeriodOrOrganization(t *
 
 func TestUserProfileGeneratorRejectsInvalidDocument(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-		profile := testDocument()
-		profile.WritingStyle = Module{}
+		profile := emptyProfileDocument("Lin Zhou")
 		encoded, _ := json.Marshal(profile)
 		response.Header().Set("Content-Type", "application/json")
 		_, _ = response.Write([]byte(`{"model":"codex","output":{"profile":` + string(encoded) + `,"account":{"name":"","bio":"","organization":""}}}`))

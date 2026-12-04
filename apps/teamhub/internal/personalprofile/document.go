@@ -107,7 +107,9 @@ const (
 )
 
 // NormalizeDocument trims every text field, replaces absent lists with empty
-// ones, and validates the result. Both write paths call it before rendering,
+// ones, and validates the result. Individual modules may be empty so a Profile
+// can grow incrementally from chat without fabricated filler, while at least
+// one module must carry content. Both write paths call it before rendering,
 // so equal normalized documents have equal canonical JSON.
 func NormalizeDocument(doc Document) (Document, error) {
 	v := &documentValidator{}
@@ -117,13 +119,13 @@ func NormalizeDocument(doc Document) (Document, error) {
 		Points:   v.points("background.points", doc.Background.Points),
 		Timeline: v.timeline("background.timeline", doc.Background.Timeline),
 	}
-	if v.err == nil && out.Background.Overview == "" && len(out.Background.Points) == 0 && len(out.Background.Timeline) == 0 {
-		v.fail(ModuleEmpty, "background")
-	}
 	out.CommunicationStyle = v.module("communication_style", doc.CommunicationStyle)
 	out.WorkingStyle = v.module("working_style", doc.WorkingStyle)
 	out.Preferences = v.module("preferences", doc.Preferences)
 	out.WritingStyle = v.module("writing_style", doc.WritingStyle)
+	if v.err == nil && !documentHasContent(out) {
+		v.fail(ModuleEmpty, "profile")
+	}
 	if v.err != nil {
 		return Document{}, v.err
 	}
@@ -131,6 +133,22 @@ func NormalizeDocument(doc Document) (Document, error) {
 		return Document{}, &DocumentError{Code: DocumentInvalid, Field: "profile"}
 	}
 	return out, nil
+}
+
+func backgroundHasContent(b Background) bool {
+	return b.Overview != "" || len(b.Points) > 0 || len(b.Timeline) > 0
+}
+
+func moduleHasContent(m Module) bool {
+	return m.Overview != "" || len(m.Points) > 0
+}
+
+func documentHasContent(doc Document) bool {
+	return backgroundHasContent(doc.Background) ||
+		moduleHasContent(doc.CommunicationStyle) ||
+		moduleHasContent(doc.WorkingStyle) ||
+		moduleHasContent(doc.Preferences) ||
+		moduleHasContent(doc.WritingStyle)
 }
 
 // CanonicalJSON is the stored and compared form of a normalized Document.
@@ -238,37 +256,35 @@ func (v *documentValidator) timeline(field string, values []TimelineEntry) []Tim
 }
 
 func (v *documentValidator) module(field string, value Module) Module {
-	out := Module{Overview: v.paragraph(field+".overview", value.Overview), Points: v.points(field+".points", value.Points)}
-	if v.err == nil && out.Overview == "" && len(out.Points) == 0 {
-		v.fail(ModuleEmpty, field)
-	}
-	return out
+	return Module{Overview: v.paragraph(field+".overview", value.Overview), Points: v.points(field+".points", value.Points)}
 }
 
 // renderProfileMarkdown renders a normalized Document as the Markdown served
-// to Agents and SQL readers.
+// to Agents and SQL readers, omitting modules that carry no content.
 func renderProfileMarkdown(doc Document) string {
 	var b strings.Builder
 	b.WriteString("# " + doc.Name + "\n")
-	b.WriteString("\n## " + headingBackground + "\n")
-	writeParagraph(&b, doc.Background.Overview)
-	if len(doc.Background.Timeline) > 0 {
-		var employment, education, untyped []TimelineEntry
-		for _, entry := range doc.Background.Timeline {
-			switch entry.Kind {
-			case TimelineKindEmployment:
-				employment = append(employment, entry)
-			case TimelineKindEducation:
-				education = append(education, entry)
-			default:
-				untyped = append(untyped, entry)
+	if backgroundHasContent(doc.Background) {
+		b.WriteString("\n## " + headingBackground + "\n")
+		writeParagraph(&b, doc.Background.Overview)
+		if len(doc.Background.Timeline) > 0 {
+			var employment, education, untyped []TimelineEntry
+			for _, entry := range doc.Background.Timeline {
+				switch entry.Kind {
+				case TimelineKindEmployment:
+					employment = append(employment, entry)
+				case TimelineKindEducation:
+					education = append(education, entry)
+				default:
+					untyped = append(untyped, entry)
+				}
 			}
+			writeTimelineSection(&b, headingEmployment, employment)
+			writeTimelineSection(&b, headingEducation, education)
+			writeTimelineSection(&b, headingTimeline, untyped)
 		}
-		writeTimelineSection(&b, headingEmployment, employment)
-		writeTimelineSection(&b, headingEducation, education)
-		writeTimelineSection(&b, headingTimeline, untyped)
+		writePoints(&b, doc.Background.Points)
 	}
-	writePoints(&b, doc.Background.Points)
 	for _, section := range []struct {
 		heading string
 		module  Module
@@ -278,6 +294,9 @@ func renderProfileMarkdown(doc Document) string {
 		{headingPreferences, doc.Preferences},
 		{headingWritingStyle, doc.WritingStyle},
 	} {
+		if !moduleHasContent(section.module) {
+			continue
+		}
 		b.WriteString("\n## " + section.heading + "\n")
 		writeParagraph(&b, section.module.Overview)
 		writePoints(&b, section.module.Points)

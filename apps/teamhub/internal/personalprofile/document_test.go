@@ -118,6 +118,30 @@ func TestNormalizeDocumentTrimsAndCanonicalizes(t *testing.T) {
 	}
 }
 
+func TestNormalizeDocumentAllowsPartialModulesAndOmitsEmptyMarkdownSections(t *testing.T) {
+	doc := Document{
+		Name:       "Lin Zhou",
+		Background: Background{Overview: "Product design lead."},
+	}
+	normalized, err := NormalizeDocument(doc)
+	if err != nil {
+		t.Fatalf("partial profile should be valid: %v", err)
+	}
+	got := renderProfileMarkdown(normalized)
+	want := "# Lin Zhou\n\n## Background\n\nProduct design lead."
+	if got != want {
+		t.Fatalf("rendered:\n%s\nwant:\n%s", got, want)
+	}
+	parsed, err := ParseProfileMarkdown(got, normalized.Name)
+	if err != nil {
+		t.Fatalf("ParseProfileMarkdown round-trip failed: %v", err)
+	}
+	roundTripped, err := NormalizeDocument(parsed)
+	if err != nil || string(CanonicalJSON(roundTripped)) != string(CanonicalJSON(normalized)) {
+		t.Fatalf("round-trip mismatch: err=%v got=%s want=%s", err, CanonicalJSON(roundTripped), CanonicalJSON(normalized))
+	}
+}
+
 func TestNormalizeDocumentRejectsInvalidFields(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -125,8 +149,13 @@ func TestNormalizeDocumentRejectsInvalidFields(t *testing.T) {
 		code  DocumentErrorCode
 		field string
 	}{
-		{"empty module", func(d *Document) { d.WritingStyle = Module{Overview: "  "} }, ModuleEmpty, "writing_style"},
-		{"empty background", func(d *Document) { d.Background = Background{} }, ModuleEmpty, "background"},
+		{"all modules empty", func(d *Document) {
+			d.Background = Background{}
+			d.CommunicationStyle = Module{Overview: "  "}
+			d.WorkingStyle = Module{}
+			d.Preferences = Module{}
+			d.WritingStyle = Module{}
+		}, ModuleEmpty, "profile"},
 		{"missing name", func(d *Document) { d.Name = "" }, DocumentInvalid, "name"},
 		{"heading line", func(d *Document) { d.Preferences.Overview = "Fine\n## Injected" }, DocumentInvalid, "preferences.overview"},
 		{"script", func(d *Document) { d.Background.Overview = "<SCRIPT>x</script>" }, DocumentInvalid, "background.overview"},
