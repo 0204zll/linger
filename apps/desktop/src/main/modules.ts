@@ -123,6 +123,11 @@ export class ModuleHost {
   readonly #byName: Map<string, Module>;
   readonly #started = new Set<Module>();
   readonly #log: Logger;
+  #stopping = false;
+  #stopReason: StopReason | undefined;
+  #stopPassStarted = false;
+  #starting: Promise<void> | undefined;
+  #stopPromise: Promise<void> | undefined;
   readonly ctx: ModuleContext;
 
   constructor(modules: readonly Module[], shared: Omit<ModuleContext, "get">) {
@@ -139,46 +144,87 @@ export class ModuleHost {
     };
   }
 
-  async start(): Promise<void> {
-    for (const layer of this.#layers) {
-      await Promise.all(
-        layer.map(async (m) => {
-          await m.start(this.ctx);
-          this.#started.add(m);
-          this.#log.info("module.started", { module: m.name });
-        }),
-      );
-    }
+  // Prevents any remaining dependency layers from starting when quit begins
+  // before `stop()` runs.
+  abortStart(): void {
+    this.#stopping = true;
+  }
+
+  start(): Promise<void> {
+    if (this.#stopping) return Promise.resolve();
+    const run = this.#startLayers().finally(() => {
+      if (this.#starting === run) this.#starting = undefined;
+    });
+    this.#starting = run;
+    return run;
   }
 
   // Reverse dependency layers: peers in a layer stop concurrently, and a
   // module that does not stop in time is abandoned so quit and update are never
   // blocked by one stuck module.
-  async stop(reason: StopReason): Promise<void> {
+  stop(reason: StopReason): Promise<void> {
+    this.#stopping = true;
+    this.#stopReason ??= reason;
+    this.#stopPromise ??= this.#stop(this.#stopReason);
+    return this.#stopPromise;
+  }
+
+  async #startLayers(): Promise<void> {
+    for (const layer of this.#layers) {
+      if (this.#stopping) return;
+      await Promise.all(
+        layer.map(async (m) => {
+          await m.start(this.ctx);
+          if (this.#stopPassStarted && this.#stopReason) {
+            await this.#stopModule(m, this.#stopReason);
+            return;
+          }
+          this.#started.add(m);
+          this.#log.info("module.started", { module: m.name });
+        }),
+      );
+      if (this.#stopping) return;
+    }
+  }
+
+  async #stop(reason: StopReason): Promise<void> {
+    const starting = this.#starting;
+    if (starting) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([starting.catch(() => undefined), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    this.#stopPassStarted = true;
     for (const layer of [...this.#layers].reverse()) {
       const active = layer.filter((m) => this.#started.has(m));
       if (active.length === 0) continue;
-      await Promise.all(
-        active.map(async (m) => {
-          let timer: NodeJS.Timeout | undefined;
-          const timeout = new Promise<"timeout">((resolve) => {
-            timer = setTimeout(() => resolve("timeout"), STOP_TIMEOUT_MS);
-          });
-          try {
-            const outcome = await Promise.race([m.stop(reason), timeout]);
-            if (outcome === "timeout")
-              this.#log.warn("module.stop_timeout", { module: m.name });
-          } catch (error) {
-            this.#log.warn("module.stop_failed", {
-              module: m.name,
-              error: String(error),
-            });
-          } finally {
-            clearTimeout(timer);
-            this.#started.delete(m);
-          }
-        }),
-      );
+      await Promise.all(active.map((m) => this.#stopModule(m, reason)));
+    }
+  }
+
+  async #stopModule(m: Module, reason: StopReason): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), STOP_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([m.stop(reason), timeout]);
+      if (outcome === "timeout")
+        this.#log.warn("module.stop_timeout", { module: m.name });
+    } catch (error) {
+      this.#log.warn("module.stop_failed", {
+        module: m.name,
+        error: String(error),
+      });
+    } finally {
+      clearTimeout(timer);
+      this.#started.delete(m);
     }
   }
 }

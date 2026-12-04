@@ -235,6 +235,7 @@ function setupHost(options: {
       ? { onClosedWithoutApp: options.onClosedWithoutApp }
       : {}),
   });
+  const showMainWindow = vi.fn();
   const host = new ModuleHost(
     [
       stubModule("Config"),
@@ -257,6 +258,7 @@ function setupHost(options: {
       {
         ...stubModule("WindowManager"),
         ...({
+          show: showMainWindow,
           window: () =>
             options.mainWindowVisible
               ? {
@@ -283,6 +285,7 @@ function setupHost(options: {
     cancelPrestage,
     refreshLocationSpace,
     setup,
+    showMainWindow,
   };
 }
 
@@ -907,6 +910,54 @@ describe("SetupWindowModule", () => {
       expect(result.localServer.gpuMemory).toEqual(gpuMemory);
     } finally {
       await host.stop("quit");
+    }
+  });
+
+  it("ignores showApp and show before start and after stop", async () => {
+    const { host, setup, showMainWindow } = setupHost({
+      initialComputerId: "cmp_enrolled",
+      show: false,
+    });
+
+    expect(() => setup.showApp()).not.toThrow();
+    expect(() => setup.show()).not.toThrow();
+    expect(state.windows).toHaveLength(0);
+    expect(showMainWindow).not.toHaveBeenCalled();
+
+    await host.start();
+    await host.stop("quit");
+
+    expect(() => setup.showApp()).not.toThrow();
+    expect(() => setup.show()).not.toThrow();
+    expect(state.windows).toHaveLength(0);
+    expect(showMainWindow).not.toHaveBeenCalled();
+  });
+
+  it("opens Setup when unenrolled and delegates to WindowManager when enrolled on showApp", async () => {
+    const unenrolled = setupHost({ show: false });
+    await unenrolled.host.start();
+    try {
+      expect(state.windows).toHaveLength(0);
+      unenrolled.setup.showApp();
+      expect(state.windows).toHaveLength(1);
+      expect(unenrolled.showMainWindow).not.toHaveBeenCalled();
+    } finally {
+      await unenrolled.host.stop("quit");
+    }
+
+    state.windows.length = 0;
+
+    const enrolled = setupHost({
+      initialComputerId: "cmp_enrolled",
+      show: false,
+    });
+    await enrolled.host.start();
+    try {
+      enrolled.setup.showApp();
+      expect(state.windows).toHaveLength(0);
+      expect(enrolled.showMainWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      await enrolled.host.stop("quit");
     }
   });
 });

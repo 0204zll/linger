@@ -743,7 +743,11 @@ Gateway and runs Agents. The daemon exits with the app.
   subscription runtime install/sign-in, Windows NVIDIA driver install, or visible
   main window is active; opening Linger again (a second launch, the Dock, the
   tray) shows setup until the computer is enrolled (`app-window.ts`), the main
-  window after. The main window's server form
+  window after. `AppLifecycle` in `app-window.ts` queues `second-instance` and
+  `activate` requests arriving before `ModuleHost.start()` finishes and flushes
+  them once modules start (dropping them on quit or startup failure), and
+  `SetupWindowModule.showApp()` / `show()` ignore calls before start or after
+  stop. The main window's server form
   without a server says Back to Setup instead of Cancel.
   Main window loading policy (`windowLoadDecision` in `src/main/navigation.ts`):
   all server loads (`boot`, `local_ready`, `resume_ready`, `resume_revived`,

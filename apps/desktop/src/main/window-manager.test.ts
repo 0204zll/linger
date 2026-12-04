@@ -1967,6 +1967,16 @@ describe("WindowManagerModule", () => {
     expect(quitClose.preventDefault).not.toHaveBeenCalled();
     await host.stop("quit");
   });
+
+  it("ignores show before start without throwing or creating a window", () => {
+    const { manager } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { background: true },
+    );
+
+    expect(() => manager.show()).not.toThrow();
+    expect(state.windows).toHaveLength(0);
+  });
 });
 
 describe("clampWindowBounds", () => {

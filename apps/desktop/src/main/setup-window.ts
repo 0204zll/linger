@@ -217,13 +217,16 @@ export class SetupWindowModule implements Module {
   // Opens Linger again: setup until this computer is connected, the main
   // window after.
   showApp(): void {
-    const enrolled = !!this.#ctx?.config.get().computerId;
+    const ctx = this.#ctx;
+    if (!ctx || this.#stopping) return;
+    const enrolled = !!ctx.config.get().computerId;
     if (appWindow({ enrolled, setupOpen: this.visible() }) === "setup")
       this.show();
-    else this.#ctx?.get<WindowManagerModule>("WindowManager").show();
+    else ctx.get<WindowManagerModule>("WindowManager").show();
   }
 
   show(): void {
+    if (!this.#ctx || this.#stopping) return;
     if (this.#window && !this.#window.isDestroyed()) {
       if (process.env.LINGER_NO_FOCUS === "1") {
         this.#window.showInactive();
