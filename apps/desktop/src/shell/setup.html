@@ -2088,6 +2088,51 @@
         height: 12px;
         opacity: 0.6;
       }
+      .m-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: -2px;
+      }
+      .m-badges[hidden] {
+        display: none;
+      }
+      .m-badge {
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        font-size: 11.5px;
+        font-weight: 540;
+        color: var(--body);
+        background: var(--field);
+        box-shadow: inset 0 0 0 1px var(--line);
+        white-space: nowrap;
+      }
+      .m-badge[data-kind="best"] {
+        color: #1d5f86;
+        background: linear-gradient(
+          90deg,
+          rgba(67, 198, 232, 0.14),
+          rgba(242, 154, 182, 0.14)
+        );
+        box-shadow: inset 0 0 0 1px rgba(92, 170, 232, 0.25);
+      }
+      .m-badge[data-kind="engine"] {
+        color: #1d5f86;
+        background: rgba(67, 198, 232, 0.12);
+        box-shadow: inset 0 0 0 1px rgba(29, 95, 134, 0.22);
+      }
+      .m-savings {
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--muted);
+        margin-top: -2px;
+      }
+      .m-savings[hidden] {
+        display: none;
+      }
       .m-why {
         display: flex;
         align-items: flex-start;
@@ -2105,6 +2150,9 @@
         grid-template-columns: repeat(2, 1fr);
         border-top: 1px solid var(--line);
         border-bottom: 1px solid var(--line);
+      }
+      .m-specs[data-cols="3"] {
+        grid-template-columns: repeat(3, 1fr);
       }
       .m-specs > div {
         padding: 10px 0 9px;
@@ -2196,6 +2244,14 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      .m-mem-ram {
+        margin-top: 10px;
+        padding-top: 8px;
+        border-top: 1px solid var(--line);
+      }
+      .m-mem-ram[hidden] {
+        display: none;
       }
       .memkey i {
         display: inline-block;
@@ -2393,8 +2449,30 @@
       .mrow:disabled :is(.nm, .tg) {
         color: #b3b3ab;
       }
+      .mgroup {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .mgroup-hd {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        padding: 4px 4px 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .mgroup-title {
+        font-weight: 600;
+        color: var(--body);
+      }
+      .mgroup-count {
+        font-size: 11px;
+        color: var(--faint);
+      }
       .mrow .chips {
         display: flex;
+        flex-wrap: wrap;
         gap: 6px;
         justify-content: flex-end;
       }
@@ -2420,6 +2498,11 @@
           rgba(242, 154, 182, 0.14)
         );
         box-shadow: inset 0 0 0 1px rgba(92, 170, 232, 0.25);
+      }
+      .mrow .mc[data-kind="engine"][data-accelerated="true"] {
+        color: #1d5f86;
+        background: rgba(67, 198, 232, 0.12);
+        box-shadow: inset 0 0 0 1px rgba(29, 95, 134, 0.22);
       }
       .mrow:disabled .mc {
         color: #b3b3ab;
@@ -3361,6 +3444,8 @@
                     </svg>
                   </button>
                 </div>
+                <div class="m-badges" id="local-model-badges" hidden></div>
+                <div class="m-savings" id="local-model-savings" hidden></div>
                 <div
                   class="m-why"
                   id="local-model-why-row"
@@ -3381,7 +3466,7 @@
                 </div>
                 <div class="m-mem" id="local-model-memory">
                   <div class="m-mem-l">
-                    <span data-t="memory"></span
+                    <span id="local-model-mem-label" data-t="memory"></span
                     ><span id="local-model-mem"></span>
                   </div>
                   <div class="membar">
@@ -3398,6 +3483,16 @@
                     ><span
                       ><i class="free"></i><span data-t="memFree"></span
                     ></span>
+                  </div>
+                  <div class="m-mem-ram" id="local-model-ram" hidden>
+                    <div class="m-mem-l">
+                      <span data-t="memorySystemRam"></span
+                      ><span id="local-model-ram-mem"></span>
+                    </div>
+                    <div class="membar">
+                      <i class="sys" id="local-model-ram-sys"></i
+                      ><i class="mdl" id="local-model-ram-bar"></i>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4563,11 +4658,94 @@
         [/^spark-x2\.6-4b-q4km/, "≈ Gemini 2.5 Pro"],
         [/^qwen3\.8-flash-next-iq2xs/, "≈ Opus 4.6"],
       ];
+      const HIGH_FIDELITY_TIERS = new Set([
+        "near_lossless",
+        "high_fidelity_compact",
+        "balanced",
+      ]);
+      const QUANT_FIDELITY_KEYS = {
+        near_lossless: "quantFidelityNearLossless",
+        high_fidelity_compact: "quantFidelityHighFidelityCompact",
+        balanced: "quantFidelityBalanced",
+        compact: "quantFidelityCompact",
+        ultra_compact: "quantFidelityUltraCompact",
+      };
+      const quantFidelityText = (option) => {
+        const key =
+          option?.quantFidelity && QUANT_FIDELITY_KEYS[option.quantFidelity];
+        return key ? t(key) : "";
+      };
+      const quantDisplayText = (option) => {
+        const fidelity = quantFidelityText(option);
+        return fidelity && option?.quant
+          ? t("quantFidelityWithQuant", { fidelity, quant: option.quant })
+          : fidelity || option?.quant || "";
+      };
+      const optionEngineName = (option) => {
+        if (!option) return "";
+        if (option.engine === "polystrata") return "PolyStrata";
+        if (option.engine === "strata") return "Strata";
+        if (option.engine === "llama.cpp") return "llama.cpp";
+        if (option.engine === "mlx") return "MLX";
+        return option.engineDisplayName ?? "";
+      };
+      const isAcceleratedOption = (option) =>
+        option?.engine === "polystrata" ||
+        option?.engine === "strata" ||
+        option?.engineDisplayName === "PolyStrata" ||
+        option?.engineDisplayName === "Strata";
+      const contextText = (option) =>
+        option?.contextTokens && option.contextTokens >= 1024
+          ? t("contextKiloTokens", {
+              thousands: String(Math.round(option.contextTokens / 1024)),
+            })
+          : "";
+      const baselineSavingsText = (option) => {
+        const c = option?.baselineComparison;
+        if (!c || (c.downloadSavedBytes <= 0 && c.memorySavedBytes <= 0)) {
+          return "";
+        }
+        const values = {
+          download: size(c.downloadSavedBytes),
+          memory: size(c.memorySavedBytes),
+          reference: c.referenceQuant,
+        };
+        const unifiedOrCpu =
+          option.offloadMode === "unified" ||
+          option.offloadMode === "cpu" ||
+          option.fit === "unified" ||
+          option.fit === "system";
+        if (c.downloadSavedBytes <= 0) {
+          return t(
+            unifiedOrCpu
+              ? "baselineSavingsMemoryOnly"
+              : "baselineSavingsVramOnly",
+            values,
+          );
+        }
+        if (c.memorySavedBytes <= 0) {
+          return t("baselineSavingsDownload", values);
+        }
+        return t(
+          unifiedOrCpu ? "baselineSavingsMemory" : "baselineSavingsVram",
+          values,
+        );
+      };
+      const optionBaseTitle = (option) =>
+        option?.displayName || option?.name || "";
       const qualityText = (option) => {
         const peer = QUALITY_PEERS.find(([pattern]) =>
           pattern.test(option.library ?? ""),
         );
-        if (peer) return peer[1];
+        const allowInklingPeer =
+          !option.quantFidelity ||
+          HIGH_FIDELITY_TIERS.has(option.quantFidelity);
+        if (
+          peer &&
+          (!/^inkling-2-mini/.test(option.library ?? "") || allowInklingPeer)
+        ) {
+          return peer[1];
+        }
         const score = option.quality;
         if (score == null) return "–";
         return t(
@@ -6397,19 +6575,14 @@
               : priced.code === "PORT_PROBE_FAILED"
                 ? t("modelPortCheckFailed")
                 : t("modelCantPlan");
-      const engineBadgeName = (engine) =>
-        engine === "polystrata"
-          ? "PolyStrata"
-          : engine === "strata"
-            ? "Strata"
-            : engine === "llama.cpp"
-              ? "llama.cpp"
-              : "";
       // localmodels 0.1.0.dev105+ already appends " · <engine>" to a
-      // non-llama.cpp name. Drop it when this page also draws the engine chip.
-      const stripEngineSuffix = (name, engine) => {
-        if (!name || !engine || engine === "llama.cpp") return name ?? "";
-        const label = engineBadgeName(engine);
+      // non-llama.cpp name. Drop it when this page also draws the engine chip
+      // or names the engine beside the model.
+      const stripEngineSuffix = (name, option) => {
+        if (!name || !option || option.engine === "llama.cpp") {
+          return name ?? "";
+        }
+        const label = optionEngineName(option);
         const suffix = label ? ` · ${label}` : "";
         return suffix && name.length > suffix.length && name.endsWith(suffix)
           ? name.slice(0, -suffix.length).trimEnd()
@@ -6417,16 +6590,14 @@
       };
       const displayModelName = (option, showEngine) =>
         showEngine
-          ? stripEngineSuffix(option.name, option.engine)
+          ? stripEngineSuffix(option.name, option)
           : (option.name ?? "");
       const hasMultipleEngines = (options) =>
-        new Set(options.map((o) => o.engine).filter(Boolean)).size > 1;
+        new Set(options.map((o) => optionEngineName(o)).filter(Boolean)).size >
+        1;
       // The subline: who makes it, plus the engine when multiple engines exist.
       const cardSub = (option, showEngine = false) =>
-        [
-          option.publisher ?? "",
-          showEngine ? engineBadgeName(option.engine) : "",
-        ]
+        [option.publisher ?? "", showEngine ? optionEngineName(option) : ""]
           .filter(Boolean)
           .join(" · ");
       // Sets a text only when it changed, so a cross-fade is not restarted.
@@ -6441,6 +6612,8 @@
       const renderModelCard = (local, models, option, busy, pending) => {
         const options = models.models ?? [];
         const total = models.totalMemoryBytes ?? models.memoryBytes;
+        const gpuTotal = models.gpuTotalMemoryBytes;
+        const gpuFree = models.gpuFreeMemoryBytes;
         const priced =
           pickedModel && local.modelCheck?.library === pickedModel
             ? local.modelCheck
@@ -6454,10 +6627,11 @@
         const cardName = pending
           ? ""
           : option
-            ? displayModelName(option, showCardEngine)
+            ? option.displayName || displayModelName(option, showCardEngine)
             : t("localNotAvailable");
         setText($("local-model-name"), cardName);
-        $("local-model-name").title = !pending && option ? cardName : "";
+        $("local-model-name").title =
+          !pending && option ? option.name || cardName : "";
         const subText = pending
           ? t("checkingComputer")
           : option
@@ -6466,6 +6640,8 @@
         setText($("local-model-sub"), subText);
         $("local-model-sub").title = !pending && option ? subText : "";
         $("local-model-sub").hidden = !$("local-model-sub").textContent;
+        const badges = $("local-model-badges");
+        const savingsEl = $("local-model-savings");
         const icon = $("local-model-icon");
         const brand = modelBrand(pending ? undefined : option);
         if (icon.dataset.brand !== brand.brand || !icon.firstChild) {
@@ -6483,18 +6659,67 @@
               duration: 420,
               easing: EASE,
             });
+        const existingCtxCell = document.getElementById(
+          "local-model-context-cell",
+        );
         if (pending) {
+          badges.hidden = true;
+          badges.innerHTML = "";
+          savingsEl.hidden = true;
+          setText(savingsEl, "");
           $("local-model-why-row").hidden = true;
+          if (existingCtxCell) existingCtxCell.remove();
+          $("local-facts").dataset.cols = "2";
           for (const id of ["local-model-quality", "local-model-speed"]) {
             setText($(id), "");
             $(id).parentElement.hidden = false;
           }
           $("local-model-memory").hidden = false;
+          setText($("local-model-mem-label"), t("memory"));
           setText($("local-model-mem"), "");
           $("local-model-sys").hidden = true;
           $("local-model-bar").style.width = "0%";
+          $("local-model-ram").hidden = true;
           return { checking: true, refused: false };
         }
+        const badgeList = [];
+        const hasRichMeta = Boolean(
+          option &&
+          (option.quantFidelity ||
+            option.engine ||
+            option.engineDisplayName ||
+            option.contextTokens ||
+            option.displayName),
+        );
+        if (
+          option &&
+          hasRichMeta &&
+          (option.recommended || option.bestForHost)
+        ) {
+          badgeList.push(
+            `<span class="m-badge" data-kind="best">${esc(t("recommended"))}</span>`,
+          );
+        }
+        if (option?.quantFidelity) {
+          badgeList.push(
+            `<span class="m-badge" data-kind="fidelity" data-quant-fidelity="${esc(option.quantFidelity)}">${esc(quantDisplayText(option))}</span>`,
+          );
+        }
+        const engineName = optionEngineName(option);
+        if (engineName && (isAcceleratedOption(option) || showCardEngine)) {
+          const hint = isAcceleratedOption(option)
+            ? option.engineLabel || t("enginePolystrataHint")
+            : option.engineLabel || engineName;
+          badgeList.push(
+            `<span class="m-badge" data-kind="${isAcceleratedOption(option) ? "engine" : "std"}" data-engine="${esc(option.engine ?? engineName)}" title="${esc(hint)}">${esc(engineName)}</span>`,
+          );
+        }
+        badges.innerHTML = badgeList.join("");
+        badges.hidden = badgeList.length === 0;
+        const savings = option ? baselineSavingsText(option) : "";
+        setText(savingsEl, savings);
+        savingsEl.hidden = !savings;
+
         const why = $("local-model-why-row");
         const whyLine = held
           ? ["err", reasonsText(models, true)]
@@ -6508,33 +6733,145 @@
         why.hidden = !whyLine[1];
         const quality = option ? qualityText(option) : "–";
         const speed = option ? speedText(option) : "–";
+        const ctx = option ? contextText(option) : "";
         setText($("local-model-quality"), quality);
         setText($("local-model-speed"), speed);
         $("local-model-quality").parentElement.hidden = quality === "–";
         $("local-model-speed").parentElement.hidden = speed === "–";
+        if (ctx) {
+          let cell = existingCtxCell;
+          if (!cell) {
+            cell = document.createElement("div");
+            cell.id = "local-model-context-cell";
+            cell.innerHTML = `<b id="local-model-context"></b><span></span>`;
+            $("local-facts").appendChild(cell);
+          }
+          setText(cell.querySelector("b"), ctx);
+          setText(cell.querySelector("span"), t("context"));
+        } else if (existingCtxCell) {
+          existingCtxCell.remove();
+        }
+        const visibleSpecs = [
+          quality !== "–",
+          speed !== "–",
+          Boolean(ctx),
+        ].filter(Boolean).length;
+        $("local-facts").dataset.cols = visibleSpecs >= 3 ? "3" : "2";
         const memory = option?.memoryBytes;
-        $("local-model-memory").hidden = !memory || !total;
-        if (memory && total) {
-          setText(
-            $("local-model-mem"),
-            t("memOf", { used: gigabytes(memory), total: gigabytes(total) }),
-          );
-          // What the system and other apps hold now, when the kit says
-          // how much is free; the model after it; the rest is free.
-          const free = models.availableMemoryBytes;
-          const model = Math.min(1, Math.max(0.02, memory / total));
-          const held =
-            free != null && free < total
-              ? Math.min(1 - model, (total - free) / total)
-              : 0;
-          const percent = (part) => (part * 100).toFixed(1) + "%";
-          $("local-model-sys").hidden = held <= 0;
-          $("local-model-sys").style.width = percent(held);
-          $("local-model-bar").style.width = percent(model);
-          $("local-model-sys-key").hidden = held <= 0;
-          setText($("local-model-sys-name"), t("memSystemComputer"));
-          setText($("local-model-key"), cardName);
-          $("local-model-key").title = cardName;
+        const hostRam = option?.hostRamBytes ?? 0;
+        const isHybridGpu = option?.fit === "gpu" && hostRam > 0;
+        const isDiscreteGpu = option?.fit === "gpu" && Boolean(gpuTotal);
+        $("local-model-memory").hidden = !memory || (!total && !gpuTotal);
+        const percent = (part) => (part * 100).toFixed(1) + "%";
+        if (memory && (total || gpuTotal)) {
+          const memBox = $("local-model-memory");
+          const ramBox = $("local-model-ram");
+          const freeRam = models.availableMemoryBytes;
+          if (isHybridGpu && gpuTotal) {
+            memBox.dataset.memoryMode = "hybrid";
+            setText($("local-model-mem-label"), t("memoryVram"));
+            setText(
+              $("local-model-mem"),
+              t("memOf", { used: gib(memory), total: gigabytes(gpuTotal) }),
+            );
+            const vramModel = Math.min(1, Math.max(0.02, memory / gpuTotal));
+            const vramHeld =
+              gpuFree != null && gpuFree < gpuTotal
+                ? Math.min(1 - vramModel, (gpuTotal - gpuFree) / gpuTotal)
+                : 0;
+            $("local-model-sys").hidden = vramHeld <= 0;
+            $("local-model-sys").style.width = percent(vramHeld);
+            $("local-model-bar").style.width = percent(vramModel);
+            $("local-model-sys-key").hidden = vramHeld <= 0;
+            setText($("local-model-sys-name"), t("memSystemComputer"));
+            setText($("local-model-key"), cardName);
+            $("local-model-key").title = option.name || cardName;
+            if (total) {
+              ramBox.hidden = false;
+              setText(
+                $("local-model-ram-mem"),
+                t("memOf", { used: gib(hostRam), total: gigabytes(total) }),
+              );
+              const ramModel = Math.min(1, Math.max(0.02, hostRam / total));
+              const ramHeld =
+                freeRam != null && freeRam < total
+                  ? Math.min(1 - ramModel, (total - freeRam) / total)
+                  : 0;
+              $("local-model-ram-sys").hidden = ramHeld <= 0;
+              $("local-model-ram-sys").style.width = percent(ramHeld);
+              $("local-model-ram-bar").style.width = percent(ramModel);
+            } else {
+              ramBox.hidden = true;
+            }
+          } else if (isHybridGpu && total) {
+            // Discrete GPU total VRAM is unknown: show explicit VRAM + RAM
+            // text split and plot only System RAM offload against System RAM.
+            memBox.dataset.memoryMode = "hybrid-split";
+            setText($("local-model-mem-label"), t("memorySystemRam"));
+            setText(
+              $("local-model-mem"),
+              t("memHybridSplit", {
+                vram: gib(memory),
+                ram: gib(hostRam),
+                totalRam: gigabytes(total),
+              }),
+            );
+            const ramModel = Math.min(1, Math.max(0.02, hostRam / total));
+            const ramHeld =
+              freeRam != null && freeRam < total
+                ? Math.min(1 - ramModel, (total - freeRam) / total)
+                : 0;
+            $("local-model-sys").hidden = ramHeld <= 0;
+            $("local-model-sys").style.width = percent(ramHeld);
+            $("local-model-bar").style.width = percent(ramModel);
+            $("local-model-sys-key").hidden = ramHeld <= 0;
+            setText($("local-model-sys-name"), t("memSystemComputer"));
+            setText($("local-model-key"), cardName);
+            $("local-model-key").title = option.name || cardName;
+            ramBox.hidden = true;
+          } else if (isDiscreteGpu && gpuTotal) {
+            memBox.dataset.memoryMode = "vram";
+            setText($("local-model-mem-label"), t("memoryVram"));
+            setText(
+              $("local-model-mem"),
+              t("memOf", { used: gib(memory), total: gigabytes(gpuTotal) }),
+            );
+            const vramModel = Math.min(1, Math.max(0.02, memory / gpuTotal));
+            const vramHeld =
+              gpuFree != null && gpuFree < gpuTotal
+                ? Math.min(1 - vramModel, (gpuTotal - gpuFree) / gpuTotal)
+                : 0;
+            $("local-model-sys").hidden = vramHeld <= 0;
+            $("local-model-sys").style.width = percent(vramHeld);
+            $("local-model-bar").style.width = percent(vramModel);
+            $("local-model-sys-key").hidden = vramHeld <= 0;
+            setText($("local-model-sys-name"), t("memSystemComputer"));
+            setText($("local-model-key"), cardName);
+            $("local-model-key").title = option.name || cardName;
+            ramBox.hidden = true;
+          } else if (total) {
+            memBox.dataset.memoryMode = "unified";
+            setText($("local-model-mem-label"), t("memory"));
+            setText(
+              $("local-model-mem"),
+              t("memOf", { used: gigabytes(memory), total: gigabytes(total) }),
+            );
+            // What the system and other apps hold now, when the kit says
+            // how much is free; the model after it; the rest is free.
+            const model = Math.min(1, Math.max(0.02, memory / total));
+            const held =
+              freeRam != null && freeRam < total
+                ? Math.min(1 - model, (total - freeRam) / total)
+                : 0;
+            $("local-model-sys").hidden = held <= 0;
+            $("local-model-sys").style.width = percent(held);
+            $("local-model-bar").style.width = percent(model);
+            $("local-model-sys-key").hidden = held <= 0;
+            setText($("local-model-sys-name"), t("memSystemComputer"));
+            setText($("local-model-key"), cardName);
+            $("local-model-key").title = option.name || cardName;
+            ramBox.hidden = true;
+          }
         }
         return {
           checking: priced?.state === "checking",
@@ -6542,9 +6879,9 @@
         };
       };
 
-      // The model picker: every model the kit lists here, best first, with
-      // how good and fast each is; one that cannot run here is dimmed and
-      // says what it needs.
+      // The model picker: every model the kit lists here, grouped by model
+      // family when sibling builds carry group metadata, best first; one that
+      // cannot run here is dimmed and says what it needs.
       let pickerKey = "";
       const renderPicker = (models, chosen, busy) => {
         const options = models.state === "checked" ? (models.models ?? []) : [];
@@ -6563,62 +6900,113 @@
             1,
             ...options.filter((o) => o.fits).map((o) => o.decodeTokS ?? 0),
           );
-          // What fits comes first, in the kit's order; what this computer
-          // cannot run follows, dimmed.
           const ordered = [
             ...options.filter((o) => o.fits),
             ...options.filter((o) => !o.fits),
           ];
-          list.innerHTML = ordered
-            .map((option) => {
-              const brand = modelBrand(option);
-              const engineName = showEngineChip
-                ? engineBadgeName(option.engine)
-                : "";
-              const rowName = displayModelName(option, showEngineChip);
-              const chips = [
-                `<span class="mc">${esc(size(option.downloadBytes))}</span>`,
-                engineName
-                  ? `<span class="mc" data-kind="engine" data-engine="${esc(option.engine)}"${
-                      option.engineLabel
-                        ? ` title="${esc(option.engineLabel)}"`
-                        : ""
-                    }>${esc(engineName)}</span>`
-                  : "",
-                option.recommended
-                  ? `<span class="mc" data-kind="best">${esc(t("bestFit"))}</span>`
-                  : "",
-                option.role === "fastest" && !option.recommended
-                  ? `<span class="mc">${esc(t("fastest"))}</span>`
-                  : "",
-              ].join("");
-              const meter = (label, value, text = "") =>
-                `<span class="meter">${esc(label)}<s><i style="transform: scaleX(${Math.min(1, Math.max(0.04, value)).toFixed(3)})"></i></s>${text ? `<em>${esc(text)}</em>` : ""}</span>`;
-              const lower = option.fits
-                ? `<span class="meters">${
-                    option.quality != null
-                      ? meter(
-                          t("quality"),
-                          option.quality / 80,
-                          qualityText(option),
-                        )
+          const renderRow = (option) => {
+            const brand = modelBrand(option);
+            const fidelity = quantFidelityText(option);
+            const engineName = optionEngineName(option);
+            const showEngine = Boolean(
+              engineName && (showEngineChip || isAcceleratedOption(option)),
+            );
+            const isBest = Boolean(option.recommended || option.bestForHost);
+            const chips = [
+              `<span class="mc">${esc(size(option.downloadBytes))}</span>`,
+              showEngine
+                ? `<span class="mc" data-kind="engine" data-engine="${esc(option.engine ?? engineName)}"${
+                    isAcceleratedOption(option)
+                      ? ' data-accelerated="true"'
                       : ""
                   }${
-                    option.decodeTokS != null
-                      ? meter(
-                          t("speed"),
-                          option.decodeTokS / fastest,
-                          speedText(option),
-                        )
+                    option.engineLabel
+                      ? ` title="${esc(option.engineLabel)}"`
                       : ""
-                  }</span>`
-                : `<span class="needs">${esc(needsText(option, total))}</span>`;
-              return `<button type="button" class="mrow" role="radio"
+                  }>${esc(engineName)}</span>`
+                : "",
+              isBest
+                ? `<span class="mc" data-kind="best">${esc(t("bestFit"))}</span>`
+                : "",
+              option.role === "fastest" && !isBest
+                ? `<span class="mc">${esc(t("fastest"))}</span>`
+                : "",
+              fidelity
+                ? `<span class="mc" data-kind="fidelity">${esc(fidelity)}</span>`
+                : "",
+            ].join("");
+            const hasRichRowMeta = Boolean(
+              option.quantFidelity ||
+              option.engineDisplayName ||
+              option.contextTokens ||
+              option.baselineComparison ||
+              option.displayName,
+            );
+            const subParts = [cardSub(option)];
+            if (hasRichRowMeta) {
+              if (option.quant) subParts.push(option.quant);
+              const ctx = contextText(option);
+              if (ctx) subParts.push(ctx);
+              const savings = baselineSavingsText(option);
+              if (savings) subParts.push(savings);
+            }
+            const subText = subParts.filter(Boolean).join(" · ");
+            const meter = (label, value, text = "") =>
+              `<span class="meter">${esc(label)}<s><i style="transform: scaleX(${Math.min(1, Math.max(0.04, value)).toFixed(3)})"></i></s>${text ? `<em>${esc(text)}</em>` : ""}</span>`;
+            const lower = option.fits
+              ? `<span class="meters">${
+                  option.quality != null
+                    ? meter(
+                        t("quality"),
+                        option.quality / 80,
+                        qualityText(option),
+                      )
+                    : ""
+                }${
+                  option.decodeTokS != null
+                    ? meter(
+                        t("speed"),
+                        option.decodeTokS / fastest,
+                        speedText(option),
+                      )
+                    : ""
+                }</span>`
+              : `<span class="needs">${esc(needsText(option, total))}</span>`;
+            const rowTitle =
+              option.displayName || displayModelName(option, showEngine);
+            return `<button type="button" class="mrow" role="radio"
                 data-library="${esc(option.library)}"
-                data-rec="${option.recommended ? "true" : "false"}"
-                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(rowName)}</span><span class="tg">${esc(cardSub(option))}</span></span><span class="chips">${chips}</span>${lower}</button>`;
-            })
-            .join("");
+                data-rec="${isBest ? "true" : "false"}"
+                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(rowTitle)}</span><span class="tg">${esc(subText)}</span></span><span class="chips">${chips}</span>${lower}</button>`;
+          };
+          const useGroups = ordered.some((o) => Boolean(o.groupId));
+          if (useGroups) {
+            const groups = [];
+            const byKey = new Map();
+            for (const option of ordered) {
+              const gKey = option.groupId || `solo:${option.library}`;
+              let entry = byKey.get(gKey);
+              if (!entry) {
+                entry = {
+                  key: gKey,
+                  title: optionBaseTitle(option),
+                  items: [],
+                };
+                byKey.set(gKey, entry);
+                groups.push(entry);
+              }
+              entry.items.push(option);
+            }
+            list.innerHTML = groups
+              .map((group) => {
+                const itemsHtml = group.items.map(renderRow).join("");
+                if (group.items.length < 2) return itemsHtml;
+                return `<div class="mgroup" data-group="${esc(group.key)}"><div class="mgroup-hd"><span class="mgroup-title">${esc(group.title)}</span><span class="mgroup-count">${esc(t("pickerBuilds", { count: group.items.length }))}</span></div>${itemsHtml}</div>`;
+              })
+              .join("");
+          } else {
+            list.innerHTML = ordered.map(renderRow).join("");
+          }
         }
         for (const row of list.querySelectorAll(".mrow")) {
           const option = options.find((o) => o.library === row.dataset.library);
@@ -6833,22 +7221,37 @@
         const localCard = document.querySelector(
           '.source-card[data-value="local"]',
         );
-        setText(
-          $("source-local-about"),
-          behind
-            ? local.backgroundModel.total
+        const chosenOption = chosenModel(models);
+        const localAbout = (() => {
+          if (behind) {
+            return local.backgroundModel.total
               ? t("localMetaBehind", {
                   percent: modelPercent(local.backgroundModel),
                 })
-              : t("localMetaBehindResume")
-            : model
-              ? t("sourceLocalAbout")
-              : held
-                ? t("onHold")
-                : known
-                  ? t("localNotAvailable")
-                  : t("checkingComputer"),
-        );
+              : t("localMetaBehindResume");
+          }
+          if (model) {
+            const base = chosenOption?.displayName;
+            const engine = chosenOption ? optionEngineName(chosenOption) : "";
+            if (
+              isAcceleratedOption(chosenOption) &&
+              (base || chosenOption?.name)
+            ) {
+              return t("sourceLocalAboutModelEngine", {
+                engine,
+                model:
+                  base || stripEngineSuffix(chosenOption.name, chosenOption),
+              });
+            }
+            if (base) {
+              return t("sourceLocalAboutModel", { model: base });
+            }
+            return t("sourceLocalAbout");
+          }
+          if (held) return t("onHold");
+          return known ? t("localNotAvailable") : t("checkingComputer");
+        })();
+        setText($("source-local-about"), localAbout);
         // A quiet shimmer on that line while the check runs.
         localCard.dataset.pending = String(pending && !behind);
         for (const card of document.querySelectorAll(".source-card")) {
@@ -7217,8 +7620,13 @@
         switch (transfer.subject) {
           case "model":
             return modelLine(local);
-          case "engine":
-            return t("stepEngine");
+          case "engine": {
+            const option = chosenModel(local.localModels);
+            const engineName = optionEngineName(option);
+            return isAcceleratedOption(option) && engineName
+              ? t("stepEngineNamed", { engine: engineName })
+              : t("stepEngine");
+          }
           case "gateway":
             return t("stepGateway");
           case "kit":

@@ -32,24 +32,64 @@ export function splitLibraryModel(value: string): {
   return { id: value.slice(0, at), quant: value.slice(at + 1) };
 }
 
-export type SetupModelEngine = "llama.cpp" | "polystrata" | "strata";
+export type SetupModelEngine = "llama.cpp" | "polystrata" | "strata" | "mlx";
+export type SetupModelEngineDisplayName =
+  | "llama.cpp"
+  | "PolyStrata"
+  | "Strata"
+  | "MLX";
+export type SetupModelFit = "gpu" | "unified" | "system" | "none";
+export type SetupModelQuantMethod =
+  | "gsq_rco"
+  | "unsloth_dynamic"
+  | "qat"
+  | "mlx"
+  | "standard";
+export type SetupModelQuantFidelity =
+  | "near_lossless"
+  | "high_fidelity_compact"
+  | "balanced"
+  | "compact"
+  | "ultra_compact";
+export type SetupModelOffloadMode =
+  | "gpu_resident"
+  | "hybrid_gpu_ram"
+  | "unified"
+  | "cpu";
+export type SetupModelRecommendationReason =
+  | "polystrata_engine"
+  | "high_fidelity_compact_quant"
+  | "near_lossless_quant"
+  | "hybrid_gpu_ram_offload"
+  | "fits_low_vram"
+  | "smaller_footprint"
+  | "long_context"
+  | "best_quality_for_hardware"
+  | "prefix_cache";
+
+export interface SetupModelBaselineComparison {
+  readonly referenceQuant: string;
+  readonly downloadSavedBytes: number;
+  readonly memorySavedBytes: number;
+  readonly contextDeltaTokens: number;
+}
 
 /**
  * One model the setup page can offer, from the kit's own data: the library
- * (`library status`: name, publisher, sizes, whether it fits) joined with the
- * hardware report's estimates (`stack hardware`: quality score and decode
- * speed, both estimates the kit derives for this computer).
+ * (`library status`: name, publisher, sizes, engine, quant metadata, whether it
+ * fits) joined with the hardware report's estimates (`stack hardware`: quality
+ * score and decode speed, both estimates the kit derives for this computer).
  */
 export interface SetupModelOption {
   /** Library id, `<catalog id>:<quant>`; what Install passes back. */
   library: string;
   name: string;
+  /** Clean base model title without trailing quantization label. */
+  displayName?: string;
+  /** Stable base-model group identifier uniting sibling quantizations/engines. */
+  groupId?: string;
   publisher?: string;
   quant: string;
-  /** Inference engine reported by `library status`, when known. */
-  engine?: SetupModelEngine;
-  /** Full human-readable engine build label from `library status`. */
-  engineLabel?: string;
   /** The kit's model family (`qwen`, `llama`, …, `other`), for its icon. */
   family?: string;
   /** Whether it is the featured release (Inkling 2 Mini), drawn apart. */
@@ -59,6 +99,34 @@ export interface SetupModelOption {
    * publisher's logo when the family has none, as on the Local models page.
    */
   sourceOrg?: string;
+  /** Inference engine family serving this build (`polystrata`, `llama.cpp`, …). */
+  engine?: SetupModelEngine;
+  /** Human-readable engine + version/backend label for tooltips/details. */
+  engineLabel?: string;
+  /** Display name of the inference engine (`PolyStrata`, `llama.cpp`, …). */
+  engineDisplayName?: SetupModelEngineDisplayName;
+  /** Additional host RAM used alongside GPU VRAM for hybrid offload engines. */
+  hostRamBytes?: number;
+  /** Context window in tokens. */
+  contextTokens?: number;
+  /** Hardware placement fit (`gpu`, `unified`, `system`, `none`). */
+  fit?: SetupModelFit;
+  /** Memory offload mode (`gpu_resident`, `hybrid_gpu_ram`, `unified`, `cpu`). */
+  offloadMode?: SetupModelOffloadMode;
+  /** 1-based monotonic per-group preference rank for this host. */
+  suitabilityRank?: number;
+  /** True on the host's top pick even after download/load. */
+  bestForHost?: boolean;
+  /** Quantization method family (`gsq_rco`, `unsloth_dynamic`, …). */
+  quantMethod?: SetupModelQuantMethod;
+  /** Average bits per weight of this quantization. */
+  bitsPerWeight?: number;
+  /** Plain-language fidelity tier from localmodels. */
+  quantFidelity?: SetupModelQuantFidelity;
+  /** Structured reason codes explaining this build's fit on this host. */
+  recommendationReasons?: SetupModelRecommendationReason[];
+  /** Savings compared with the larger Q4-class sibling in the same group. */
+  baselineComparison?: SetupModelBaselineComparison;
   /** The kit's quality score for this model, when it has one (0 = unscored). */
   quality?: number;
   /** Estimated single-stream decode speed on this computer, tokens/s. */
@@ -101,6 +169,129 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+export const GROUP_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+export const SETUP_ENGINES: ReadonlySet<SetupModelEngine> = new Set([
+  "llama.cpp",
+  "polystrata",
+  "strata",
+  "mlx",
+]);
+export const SETUP_ENGINE_DISPLAY_NAMES: ReadonlySet<SetupModelEngineDisplayName> =
+  new Set(["llama.cpp", "PolyStrata", "Strata", "MLX"]);
+export const SETUP_FITS: ReadonlySet<SetupModelFit> = new Set([
+  "gpu",
+  "unified",
+  "system",
+  "none",
+]);
+export const SETUP_QUANT_METHODS: ReadonlySet<SetupModelQuantMethod> = new Set([
+  "gsq_rco",
+  "unsloth_dynamic",
+  "qat",
+  "mlx",
+  "standard",
+]);
+export const SETUP_QUANT_FIDELITIES: ReadonlySet<SetupModelQuantFidelity> =
+  new Set([
+    "near_lossless",
+    "high_fidelity_compact",
+    "balanced",
+    "compact",
+    "ultra_compact",
+  ]);
+export const SETUP_OFFLOAD_MODES: ReadonlySet<SetupModelOffloadMode> = new Set([
+  "gpu_resident",
+  "hybrid_gpu_ram",
+  "unified",
+  "cpu",
+]);
+export const SETUP_RECOMMENDATION_REASONS: ReadonlySet<SetupModelRecommendationReason> =
+  new Set([
+    "polystrata_engine",
+    "high_fidelity_compact_quant",
+    "near_lossless_quant",
+    "hybrid_gpu_ram_offload",
+    "fits_low_vram",
+    "smaller_footprint",
+    "long_context",
+    "best_quality_for_hardware",
+    "prefix_cache",
+  ]);
+
+export function parseSetupModelEnum<T extends string>(
+  value: unknown,
+  allowed: ReadonlySet<T>,
+): T | undefined {
+  const str = text(value, 64);
+  return str && allowed.has(str as T) ? (str as T) : undefined;
+}
+
+function validateBaselineComparison(
+  referenceQuant: unknown,
+  downloadSavedBytes: unknown,
+  memorySavedBytes: unknown,
+  contextDeltaTokens: unknown,
+): SetupModelBaselineComparison | undefined {
+  const ref = text(referenceQuant, 64);
+  if (
+    !ref ||
+    !byteCount(downloadSavedBytes) ||
+    !byteCount(memorySavedBytes) ||
+    typeof contextDeltaTokens !== "number" ||
+    !Number.isSafeInteger(contextDeltaTokens)
+  ) {
+    return undefined;
+  }
+  return {
+    referenceQuant: ref,
+    downloadSavedBytes,
+    memorySavedBytes,
+    contextDeltaTokens,
+  };
+}
+
+function parseBaselineComparison(
+  value: unknown,
+): SetupModelBaselineComparison | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  return validateBaselineComparison(
+    row.reference_quant,
+    row.download_saved_bytes,
+    row.memory_saved_bytes,
+    row.context_delta_tokens,
+  );
+}
+
+/** Validates a camelCase `SetupModelBaselineComparison` across desktop IPC. */
+export function sanitizeBaselineComparison(
+  value: unknown,
+): SetupModelBaselineComparison | undefined {
+  const row = record(value);
+  if (!row) return undefined;
+  return validateBaselineComparison(
+    row.referenceQuant,
+    row.downloadSavedBytes,
+    row.memorySavedBytes,
+    row.contextDeltaTokens,
+  );
+}
+
+/** Filters and deduplicates structured recommendation reason codes (max 16). */
+export function parseRecommendationReasons(
+  value: unknown,
+): SetupModelRecommendationReason[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const reasons: SetupModelRecommendationReason[] = [];
+  for (const item of value) {
+    const parsed = parseSetupModelEnum(item, SETUP_RECOMMENDATION_REASONS);
+    if (parsed && !reasons.includes(parsed)) {
+      reasons.push(parsed);
+      if (reasons.length === 16) break;
+    }
+  }
+  return reasons.length ? reasons : undefined;
+}
 // `https://huggingface.co/<org>/<repo>` -> `<org>`, lowercased.
 const HUGGING_FACE_HOSTS = new Set([
   "huggingface.co",
@@ -233,32 +424,105 @@ export async function listSetupModels(
       ? model.memory_bytes
       : (needs ?? 0);
     const name = text(model.name) ?? library;
+    const displayName = text(model.display_name, 120);
+    const rawGroupId = text(model.group_id, 120);
+    const groupId =
+      rawGroupId && GROUP_ID_PATTERN.test(rawGroupId) ? rawGroupId : undefined;
     const estimate = estimates.get(library);
     const role = roles.get(library);
     const publisher = text(model.publisher, 80);
-    const engine: SetupModelEngine | undefined =
-      model.engine === "llama.cpp" ||
-      model.engine === "polystrata" ||
-      model.engine === "strata"
-        ? model.engine
-        : undefined;
-    const engineLabel = text(model.engine_label, 120);
     const family = text(model.family, 20);
     const sourceOrg = huggingFaceOrg(model.source_url);
+    const engine = parseSetupModelEnum(model.engine, SETUP_ENGINES);
+    const engineLabel = text(model.engine_label, 120);
+    const engineDisplayName = parseSetupModelEnum(
+      model.engine_display_name,
+      SETUP_ENGINE_DISPLAY_NAMES,
+    );
+    const hostRamBytes =
+      byteCount(model.host_ram_bytes) && model.host_ram_bytes > 0
+        ? model.host_ram_bytes
+        : undefined;
+    const contextTokens =
+      byteCount(model.context_tokens) && model.context_tokens > 0
+        ? model.context_tokens
+        : undefined;
+    const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
+    const offloadMode = parseSetupModelEnum(
+      model.offload_mode,
+      SETUP_OFFLOAD_MODES,
+    );
+    const suitabilityRank =
+      typeof model.suitability_rank === "number" &&
+      Number.isSafeInteger(model.suitability_rank) &&
+      model.suitability_rank >= 1
+        ? model.suitability_rank
+        : undefined;
+    const quantMethod = parseSetupModelEnum(
+      model.quant_method,
+      SETUP_QUANT_METHODS,
+    );
+    const bitsPerWeight =
+      typeof model.bits_per_weight === "number" &&
+      Number.isFinite(model.bits_per_weight) &&
+      model.bits_per_weight > 0 &&
+      model.bits_per_weight <= 32
+        ? model.bits_per_weight
+        : undefined;
+    const quantFidelity = parseSetupModelEnum(
+      model.quant_fidelity,
+      SETUP_QUANT_FIDELITIES,
+    );
+    const recommendationReasons = parseRecommendationReasons(
+      model.recommendation_reasons,
+    );
+    const baselineComparison = parseBaselineComparison(
+      model.baseline_comparison,
+    );
+    const qualityScore =
+      typeof model.quality_score === "number" &&
+      Number.isSafeInteger(model.quality_score) &&
+      model.quality_score > 0 &&
+      model.quality_score <= 100
+        ? model.quality_score
+        : undefined;
+    const estimatedTokS =
+      typeof model.estimated_tokens_per_second === "number" &&
+      Number.isFinite(model.estimated_tokens_per_second) &&
+      model.estimated_tokens_per_second > 0
+        ? model.estimated_tokens_per_second
+        : undefined;
+    const quality = estimate?.quality ?? qualityScore;
+    const decodeTokS = estimate?.tokS ?? estimatedTokS;
     models.push({
       library,
       name,
+      ...(displayName ? { displayName } : {}),
+      ...(groupId ? { groupId } : {}),
       ...(publisher ? { publisher } : {}),
       quant,
-      ...(engine ? { engine } : {}),
-      ...(engineLabel ? { engineLabel } : {}),
       ...(family ? { family } : {}),
-      ...(isInkling2MiniModelId(splitLibraryModel(library).id)
+      ...(isInkling2MiniModelId(splitLibraryModel(library).id) ||
+      groupId === "inkling-2-mini"
         ? { featured: true }
         : {}),
       ...(sourceOrg ? { sourceOrg } : {}),
-      ...(estimate?.quality !== undefined ? { quality: estimate.quality } : {}),
-      ...(estimate?.tokS !== undefined ? { decodeTokS: estimate.tokS } : {}),
+      ...(engine ? { engine } : {}),
+      ...(engineLabel ? { engineLabel } : {}),
+      ...(engineDisplayName ? { engineDisplayName } : {}),
+      ...(hostRamBytes !== undefined ? { hostRamBytes } : {}),
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
+      ...(fit ? { fit } : {}),
+      ...(offloadMode ? { offloadMode } : {}),
+      ...(suitabilityRank !== undefined ? { suitabilityRank } : {}),
+      ...(model.best_for_host === true ? { bestForHost: true } : {}),
+      ...(quantMethod ? { quantMethod } : {}),
+      ...(bitsPerWeight !== undefined ? { bitsPerWeight } : {}),
+      ...(quantFidelity ? { quantFidelity } : {}),
+      ...(recommendationReasons ? { recommendationReasons } : {}),
+      ...(baselineComparison ? { baselineComparison } : {}),
+      ...(quality !== undefined ? { quality } : {}),
+      ...(decodeTokS !== undefined ? { decodeTokS } : {}),
       downloadBytes: model.download_bytes,
       memoryBytes,
       fits,

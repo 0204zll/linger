@@ -69,6 +69,18 @@ import {
 } from "@linger/local-installation/source-checkout";
 import type { LegacyInstanceSkipped } from "@linger/local-installation/legacy-migration";
 import {
+  GROUP_ID_PATTERN,
+  SETUP_ENGINES,
+  SETUP_ENGINE_DISPLAY_NAMES,
+  SETUP_FITS,
+  SETUP_OFFLOAD_MODES,
+  SETUP_QUANT_FIDELITIES,
+  SETUP_QUANT_METHODS,
+  parseRecommendationReasons,
+  parseSetupModelEnum,
+  sanitizeBaselineComparison,
+} from "@linger/local-installation/setup-models";
+import {
   LIBRARY_MODEL_ID,
   type SetupChoice,
   type SetupMemory,
@@ -2045,6 +2057,7 @@ export class LocalServerModule implements Module {
         state?: unknown;
         libraryModel?: unknown;
         models?: unknown;
+        selectedGpuIndex?: unknown;
         totalMemoryBytes?: unknown;
         availableMemoryBytes?: unknown;
         memory?: Record<string, unknown>;
@@ -2059,7 +2072,12 @@ export class LocalServerModule implements Module {
       hardware?: {
         totalMemoryBytes?: unknown;
         diskFreeBytes?: unknown;
-        gpus?: { name?: unknown }[];
+        gpus?: {
+          index?: unknown;
+          name?: unknown;
+          totalMemoryBytes?: unknown;
+          freeMemoryBytes?: unknown;
+        }[];
       };
     } | null;
     const hardware = report?.hardware;
@@ -2068,10 +2086,20 @@ export class LocalServerModule implements Module {
       typeof hardware?.totalMemoryBytes !== "number"
     )
       throw new Error("The installer could not check this computer");
-    const gpu = hardware.gpus?.[0]?.name;
+    const selectedGpuIndex =
+      typeof report.localModels.selectedGpuIndex === "number"
+        ? report.localModels.selectedGpuIndex
+        : null;
+    const selectedGpu =
+      (selectedGpuIndex !== null
+        ? hardware.gpus?.find((item) => item.index === selectedGpuIndex)
+        : undefined) ?? hardware.gpus?.[0];
+    const gpu = selectedGpu?.name;
     const estimate = report.localModels.estimate;
     const bytes = (value: unknown) =>
       typeof value === "number" && value >= 0 ? value : null;
+    const gpuTotalMemoryBytes = bytes(selectedGpu?.totalMemoryBytes);
+    const gpuFreeMemoryBytes = bytes(selectedGpu?.freeMemoryBytes);
     const name =
       typeof estimate?.model === "string" && estimate.model
         ? estimate.model
@@ -2181,6 +2209,12 @@ export class LocalServerModule implements Module {
           ? hardware.diskFreeBytes
           : null,
       ...(typeof gpu === "string" ? { gpu } : {}),
+      ...(gpuTotalMemoryBytes !== null && gpuTotalMemoryBytes > 0
+        ? { gpuTotalMemoryBytes }
+        : {}),
+      ...(gpuFreeMemoryBytes !== null && gpuTotalMemoryBytes
+        ? { gpuFreeMemoryBytes }
+        : {}),
       ...(blockedNow ? { blockedNow } : {}),
       ...(freeMemory ? { freeMemory } : {}),
       ...((eligible || blockedNow) && name
@@ -7332,19 +7366,39 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
       typeof row.fits !== "boolean"
     )
       return [];
+    const engine = parseSetupModelEnum(row.engine, SETUP_ENGINES);
+    const engineDisplayName = parseSetupModelEnum(
+      row.engineDisplayName,
+      SETUP_ENGINE_DISPLAY_NAMES,
+    );
+    const fit = parseSetupModelEnum(row.fit, SETUP_FITS);
+    const offloadMode = parseSetupModelEnum(
+      row.offloadMode,
+      SETUP_OFFLOAD_MODES,
+    );
+    const quantMethod = parseSetupModelEnum(
+      row.quantMethod,
+      SETUP_QUANT_METHODS,
+    );
+    const quantFidelity = parseSetupModelEnum(
+      row.quantFidelity,
+      SETUP_QUANT_FIDELITIES,
+    );
+    const reasons = parseRecommendationReasons(row.recommendationReasons);
+    const baselineComparison = sanitizeBaselineComparison(
+      row.baselineComparison,
+    );
     return [
       {
         library: row.library,
         name: row.name,
+        ...(label(row.displayName, 120)
+          ? { displayName: row.displayName }
+          : {}),
+        ...(label(row.groupId, 120) && GROUP_ID_PATTERN.test(row.groupId)
+          ? { groupId: row.groupId }
+          : {}),
         quant: row.quant,
-        ...(row.engine === "llama.cpp" ||
-        row.engine === "polystrata" ||
-        row.engine === "strata"
-          ? { engine: row.engine }
-          : {}),
-        ...(label(row.engineLabel, 120)
-          ? { engineLabel: row.engineLabel }
-          : {}),
         ...(label(row.publisher, 80) ? { publisher: row.publisher } : {}),
         ...(label(row.family, 20) && /^[a-z0-9_-]+$/.test(row.family)
           ? { family: row.family }
@@ -7354,6 +7408,35 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
         /^[a-z0-9][a-z0-9._-]*$/.test(row.sourceOrg)
           ? { sourceOrg: row.sourceOrg }
           : {}),
+        ...(engine ? { engine } : {}),
+        ...(label(row.engineLabel, 120)
+          ? { engineLabel: row.engineLabel }
+          : {}),
+        ...(engineDisplayName ? { engineDisplayName } : {}),
+        ...(count(row.hostRamBytes) && row.hostRamBytes > 0
+          ? { hostRamBytes: row.hostRamBytes }
+          : {}),
+        ...(count(row.contextTokens) && row.contextTokens > 0
+          ? { contextTokens: row.contextTokens }
+          : {}),
+        ...(fit ? { fit } : {}),
+        ...(offloadMode ? { offloadMode } : {}),
+        ...(typeof row.suitabilityRank === "number" &&
+        Number.isSafeInteger(row.suitabilityRank) &&
+        row.suitabilityRank >= 1
+          ? { suitabilityRank: row.suitabilityRank }
+          : {}),
+        ...(row.bestForHost === true ? { bestForHost: true as const } : {}),
+        ...(quantMethod ? { quantMethod } : {}),
+        ...(typeof row.bitsPerWeight === "number" &&
+        Number.isFinite(row.bitsPerWeight) &&
+        row.bitsPerWeight > 0 &&
+        row.bitsPerWeight <= 32
+          ? { bitsPerWeight: row.bitsPerWeight }
+          : {}),
+        ...(quantFidelity ? { quantFidelity } : {}),
+        ...(reasons ? { recommendationReasons: reasons } : {}),
+        ...(baselineComparison ? { baselineComparison } : {}),
         ...(count(row.quality) ? { quality: row.quality } : {}),
         ...(count(row.decodeTokS) ? { decodeTokS: row.decodeTokS } : {}),
         downloadBytes: row.downloadBytes,

@@ -4,9 +4,15 @@ import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
+  baselineSavingsCopy,
   byokFailureCopy,
   engineHintCopy,
   modelSourceFailureCopy,
+  offloadModeCopy,
+  quantDisplayCopy,
+  quantFidelityCopy,
+  quantMethodHintCopy,
+  recommendationStripItems,
 } from "./local-models-copy";
 
 afterEach(() => {
@@ -138,6 +144,141 @@ describe("local-models-copy model source failures", () => {
     );
     expect(engineHintCopy("strata", "unified", translate)).toBe(
       zhCN.localModels.engineHintStrataUnified,
+    );
+  });
+});
+
+describe("local-models-copy catalog v2 presentation helpers", () => {
+  it("words quant_fidelity tiers accurately in English and Simplified Chinese without hardcoding near-lossless", async () => {
+    expect(quantFidelityCopy("high_fidelity_compact", translate)).toBe(
+      "High-fidelity compact",
+    );
+    expect(quantFidelityCopy("near_lossless", translate)).toBe("Near-lossless");
+    expect(quantFidelityCopy("balanced", translate)).toBe("Balanced");
+    expect(quantFidelityCopy("compact", translate)).toBe("Compact");
+    expect(quantFidelityCopy("ultra_compact", translate)).toBe("Ultra-compact");
+    expect(quantFidelityCopy(undefined, translate)).toBeUndefined();
+
+    expect(
+      quantDisplayCopy(
+        { quant: "GSQ-RCO-IQ3_S", quant_fidelity: "high_fidelity_compact" },
+        translate,
+      ),
+    ).toBe("High-fidelity compact · GSQ-RCO-IQ3_S");
+    expect(
+      quantMethodHintCopy(
+        { quant_fidelity: "high_fidelity_compact", quant_method: "gsq_rco" },
+        translate,
+      ),
+    ).not.toContain("near-lossless");
+    expect(
+      quantMethodHintCopy(
+        { quant_fidelity: "near_lossless", quant_method: "gsq_rco" },
+        translate,
+      ),
+    ).toContain("near-lossless");
+
+    await setLanguage("zh-CN");
+    expect(
+      quantDisplayCopy(
+        { quant: "GSQ-RCO-IQ3_S", quant_fidelity: "high_fidelity_compact" },
+        translate,
+      ),
+    ).toBe(
+      zhCN.localModels.quantFidelityWithQuant
+        .replace(
+          "{fidelity}",
+          zhCN.localModels.quantFidelityHighFidelityCompact,
+        )
+        .replace("{quant}", "GSQ-RCO-IQ3_S"),
+    );
+  });
+
+  it("formats baseline savings, offload modes with slots, and recommendation strips", async () => {
+    const gb = (n: number) => Math.round(n * 1024 ** 3);
+    expect(
+      baselineSavingsCopy(
+        {
+          baseline_comparison: {
+            context_delta_tokens: 0,
+            download_saved_bytes: gb(5.8),
+            memory_saved_bytes: gb(5.1),
+            reference_quant: "UD-Q4_K_XL",
+          },
+          offload_mode: "gpu_resident",
+        },
+        translate,
+      ),
+    ).toBe("Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL");
+
+    expect(
+      baselineSavingsCopy(
+        {
+          baseline_comparison: {
+            context_delta_tokens: 0,
+            download_saved_bytes: gb(4.2),
+            memory_saved_bytes: gb(3.6),
+            reference_quant: "UD-Q4_K_M",
+          },
+          offload_mode: "unified",
+        },
+        translate,
+      ),
+    ).toBe("Saves 4.2 GB download · 3.6 GB memory vs UD-Q4_K_M");
+
+    expect(
+      offloadModeCopy(
+        { concurrency: 2, offload_mode: "gpu_resident" },
+        translate,
+      ),
+    ).toBe("Full GPU · 2 slots");
+    expect(
+      offloadModeCopy(
+        { concurrency: 1, offload_mode: "hybrid_gpu_ram" },
+        translate,
+      ),
+    ).toBe("Hybrid GPU + RAM · 1 slot");
+
+    expect(
+      recommendationStripItems(
+        {
+          best_for_host: true,
+          quant_fidelity: "high_fidelity_compact",
+          recommendation_reasons: [
+            "polystrata_engine",
+            "high_fidelity_compact_quant",
+            "smaller_footprint",
+            "prefix_cache",
+          ],
+        },
+        translate,
+      ),
+    ).toEqual([
+      "Best for this computer",
+      "High-fidelity compact",
+      "PolyStrata acceleration",
+      "Smaller download",
+    ]);
+
+    await setLanguage("zh-CN");
+    expect(
+      baselineSavingsCopy(
+        {
+          baseline_comparison: {
+            context_delta_tokens: 0,
+            download_saved_bytes: gb(5.8),
+            memory_saved_bytes: gb(5.1),
+            reference_quant: "UD-Q4_K_XL",
+          },
+          offload_mode: "gpu_resident",
+        },
+        translate,
+      ),
+    ).toBe(
+      zhCN.localModels.baselineSavingsVram
+        .replace("{download}", "5.8 GB")
+        .replace("{memory}", "5.1 GB")
+        .replace("{reference}", "UD-Q4_K_XL"),
     );
   });
 });

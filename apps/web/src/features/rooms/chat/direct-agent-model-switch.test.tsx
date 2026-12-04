@@ -437,6 +437,107 @@ describe("Direct Agent runtime settings", () => {
     },
   );
 
+  it("displays clean display_name on narrow trigger with full runtime tooltip for local Pi models", async () => {
+    const base = localAgent();
+    const piAgent: TeamHubTenantAgent = {
+      ...base,
+      runtime: {
+        model: "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini",
+        placement: {
+          computer_id: "computer-1",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+        reasoning_effort: "medium",
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Desktop GPU",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini",
+                  label: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () => ({
+        ...labView(),
+        models: [
+          {
+            model: {
+              ...labView().models[0]!.model,
+              context_tokens: 131_072,
+              display_name: "Inkling 2 Mini",
+              engine: "polystrata",
+              engine_display_name: "PolyStrata",
+              id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+              name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+              pi_model:
+                "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini",
+              quant: "GSQ-RCO-IQ3_S",
+              quant_fidelity: "high_fidelity_compact",
+              state: "loaded",
+            },
+            used_by: [],
+          },
+        ],
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Inkling 2 Mini · PolyStrata Medium",
+    });
+    expect(within(trigger).getByText("Inkling 2 Mini")).toHaveClass(
+      "agent-model-switch-trigger-label",
+    );
+    expect(trigger).toHaveAttribute(
+      "title",
+      "Inkling 2 Mini · High-fidelity compact · GSQ-RCO-IQ3_S · PolyStrata · 128K · Loaded",
+    );
+  });
   it("lets Another Me save Runtime=Pi when its saved workspace grant is stale", async () => {
     const anotherMe: TeamHubTenantAgent = {
       ...localAgent(),

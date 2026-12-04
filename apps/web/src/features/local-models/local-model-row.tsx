@@ -26,12 +26,17 @@ import {
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ModelFacts } from "./local-model-details";
-import { resolveEngineBadge } from "./local-model-engine";
+import { engineNameCopy, isAcceleratedEngine } from "./local-model-engine";
 import {
+  baselineSavingsCopy,
   degradedBadgeCopy,
-  engineBadgeCopy,
+  engineHintCopy,
   modelErrorShortCopy,
+  offloadModeCopy,
   pressureWarningCopy,
+  quantDisplayCopy,
+  quantFidelityCopy,
+  quantMethodHintCopy,
   unavailableShortCopy,
 } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -212,7 +217,12 @@ function RowStatusLine({
 }
 
 function availableDetailCopy(model: LocalModel, t: Translate): string {
-  return formatGigabytes(model.download_bytes, t);
+  const parts = [formatGigabytes(model.download_bytes, t)];
+  const savings = baselineSavingsCopy(model, t);
+  if (savings) parts.push(savings);
+  const offload = offloadModeCopy(model, t);
+  if (offload) parts.push(offload);
+  return parts.join(" · ");
 }
 
 function loadedMemoryCopy(model: LocalModel, t: Translate): string {
@@ -233,11 +243,16 @@ function loadedMemoryCopy(model: LocalModel, t: Translate): string {
 function variantDetailCopy(entry: ModelEntry, t: Translate): string {
   const { model, status } = entry;
   if (status === "loaded") {
-    return model.memory_bytes > 0
-      ? [t(m.statusLoaded), loadedMemoryCopy(model, t)].join(" · ")
-      : t(m.statusLoaded);
+    const parts = [t(m.statusLoaded)];
+    if (model.memory_bytes > 0) parts.push(loadedMemoryCopy(model, t));
+    if (model.best_for_host) parts.push(t(m.recommended));
+    return parts.join(" · ");
   }
-  if (status === "idle") return t(m.statusIdle);
+  if (status === "idle") {
+    return model.best_for_host
+      ? `${t(m.statusIdle)} · ${t(m.recommended)}`
+      : t(m.statusIdle);
+  }
   if (status === "downloading") return t(m.statusDownloading);
   if (status === "loading") return t(m.statusLoading);
   if (status === "failed") {
@@ -249,34 +264,107 @@ function variantDetailCopy(entry: ModelEntry, t: Translate): string {
       t(m.statusUnavailable)
     );
   }
-  const base = availableDetailCopy(model, t);
-  return model.recommended ? `${base} · ${t(m.recommended)}` : base;
+  const parts = [formatGigabytes(model.download_bytes, t)];
+  const savings = baselineSavingsCopy(model, t);
+  if (savings) parts.push(savings);
+  if (model.recommended || model.best_for_host) parts.push(t(m.recommended));
+  return parts.join(" · ");
+}
+
+function groupVariantsByEngine(
+  variants: readonly ModelEntry[],
+  t: Translate,
+): Array<{ entry: ModelEntry; group?: string }> {
+  const buckets = new Map<string, { label?: string; entries: ModelEntry[] }>();
+  for (const entry of variants) {
+    const label = engineNameCopy(entry.model) ?? entry.model.engine;
+    const key = label ?? "";
+    const bucket = buckets.get(key);
+    if (bucket) {
+      bucket.entries.push(entry);
+    } else {
+      buckets.set(key, { label, entries: [entry] });
+    }
+  }
+  if (buckets.size <= 1) {
+    return variants.map((entry) => ({ entry }));
+  }
+  const hasRecommendedPick = (entries: readonly ModelEntry[]) =>
+    entries.some(
+      (variant) =>
+        variant.status !== "unavailable" &&
+        (variant.model.best_for_host || variant.model.recommended),
+    );
+  const items: Array<{ entry: ModelEntry; group?: string }> = [];
+  for (const { label, entries } of buckets.values()) {
+    const group =
+      label && hasRecommendedPick(entries)
+        ? t(m.variantGroupRecommended, { engine: label })
+        : label;
+    for (const entry of entries) {
+      items.push({ entry, group });
+    }
+  }
+  return items;
 }
 
 function RowMetadataPills({
+  acceleratedEngine,
   degradedBadge,
   engine,
   engineBadge,
+  engineHint,
   engineTitle,
   featured,
+  fidelityBadge,
+  fidelityHint,
   inlineMeta,
   memoryRequirement,
+  quantFidelity,
   status,
   usedBy,
   usedByTitle,
 }: {
+  acceleratedEngine: boolean;
   degradedBadge?: { label: string; title?: string };
   engine?: LocalModel["engine"];
   engineBadge?: string;
+  engineHint?: string;
   engineTitle?: string;
   featured: boolean;
+  fidelityBadge?: string;
+  fidelityHint?: string;
   inlineMeta: boolean;
   memoryRequirement?: string;
+  quantFidelity?: LocalModel["quant_fidelity"];
   status: ModelStatus;
   usedBy?: string;
   usedByTitle?: string;
 }) {
   const t = useT();
+  const enginePill = engineBadge ? (
+    <span
+      className={cn(
+        "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium",
+        acceleratedEngine
+          ? "border border-[var(--app-card-info-border)] bg-[var(--app-mention-surface)] text-app-info"
+          : "bg-muted/70 text-muted-foreground",
+      )}
+      data-accelerated={acceleratedEngine || undefined}
+      data-engine={engine}
+      title={engineHint ? undefined : engineTitle}
+    >
+      {engineBadge}
+    </span>
+  ) : null;
+  const fidelityPill = fidelityBadge ? (
+    <span
+      className="inline-flex h-5 items-center rounded-full border border-border/70 bg-muted/45 px-2 text-[11px] font-medium text-foreground/80"
+      data-quant-fidelity={quantFidelity}
+    >
+      {fidelityBadge}
+    </span>
+  ) : null;
   return (
     <div
       className={cn(
@@ -324,14 +412,35 @@ function RowMetadataPills({
           {usedBy}
         </span>
       ) : null}
-      {engineBadge ? (
-        <span
-          className="inline-flex h-5 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
-          data-engine={engine}
-          title={engineTitle}
-        >
-          {engineBadge}
-        </span>
+      {fidelityPill ? (
+        fidelityHint ? (
+          <Hint
+            align="end"
+            floating
+            focusable
+            placement="top"
+            text={fidelityHint}
+          >
+            {fidelityPill}
+          </Hint>
+        ) : (
+          fidelityPill
+        )
+      ) : null}
+      {enginePill ? (
+        engineHint ? (
+          <Hint
+            align="end"
+            floating
+            focusable
+            placement="top"
+            text={engineHint}
+          >
+            {enginePill}
+          </Hint>
+        ) : (
+          enginePill
+        )
       ) : null}
     </div>
   );
@@ -462,7 +571,11 @@ export function ModelRow({
   const progress = downloadPercent(model);
   const availableSummary = availableDetailCopy(model, t);
   const recommended = status === "available" && model.recommended;
-  const featured = isInkling2MiniModelId(model.id);
+  const bestForHostLoaded = status === "loaded" && Boolean(model.best_for_host);
+  const bestForHostStandby =
+    status === "idle" && Boolean(model.best_for_host) && !recommended;
+  const featured =
+    isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini";
   const showFeaturedPill = featured && !inSpotlight;
   const slower =
     status === "available" && !model.recommended && model.fit === "system";
@@ -471,7 +584,11 @@ export function ModelRow({
   );
   const displayName = modelBaseName(model);
   const variantEngines = hasVariants
-    ? new Set(variants!.map((variant) => variant.model.engine).filter(Boolean))
+    ? new Set(
+        variants!
+          .map((variant) => engineNameCopy(variant.model))
+          .filter(Boolean),
+      )
     : undefined;
   const showVariantEngine = Boolean(variantEngines && variantEngines.size > 1);
   const hasDuplicateQuant = hasVariants
@@ -479,6 +596,8 @@ export function ModelRow({
         variants!.map((variant) => variant.model.quant || variant.model.name),
       ).size < variants!.length
     : false;
+  const groupedVariants =
+    hasVariants && variants ? groupVariantsByEngine(variants, t) : undefined;
   const computerId = view.computer.computer_id;
   const usedNames = usedByAgentNames(entry, assignableAgents, computerId);
   const usedBy = usedByBadge({ ...entry, status }, t, usedNames);
@@ -497,17 +616,51 @@ export function ModelRow({
   const pool = poolOf(view, model.pool);
   const lowCurrentMemory =
     status === "available" &&
-    pool !== undefined &&
-    poolOtherBytes(pool) > 0 &&
-    poolFreeBytes(pool) < model.memory_bytes;
+    (model.fits_now === false ||
+      (model.fits_now === undefined &&
+        pool !== undefined &&
+        poolOtherBytes(pool) > 0 &&
+        poolFreeBytes(pool) < model.memory_bytes));
   const installed =
     status === "loaded" || status === "idle" || status === "loading";
   const mutedRow = status === "unavailable";
   const memoryRequirement = lowCurrentMemory
     ? t(m.needsFreeMemory, { size: formatGigabytes(model.memory_bytes, t) })
     : undefined;
-  const engineBadge = resolveEngineBadge(model.engine, showEngineBadge);
+  const acceleratedEngine = isAcceleratedEngine(model);
+  const engineBadge =
+    showEngineBadge || acceleratedEngine ? engineNameCopy(model) : undefined;
   const engineTitle = model.engine_label ?? engineBadge;
+  const unifiedMemory =
+    model.fit === "unified" ||
+    pool?.kind === "unified" ||
+    (model.fit === "none" && view.computer.host?.platform === "darwin");
+  const engineHintDetail = acceleratedEngine
+    ? unifiedMemory
+      ? engineHintCopy(model.engine, "unified", t, view.computer.host?.platform)
+      : model.engine === "polystrata" ||
+          model.engine_display_name === "PolyStrata"
+        ? t(m.engineHintPolystrataDetail)
+        : engineHintCopy(
+            model.engine,
+            model.fit,
+            t,
+            view.computer.host?.platform,
+          )
+    : undefined;
+  const engineHint = engineHintDetail
+    ? [model.engine_label, engineHintDetail].filter(Boolean).join(" — ")
+    : undefined;
+  const fidelityBadge = quantFidelityCopy(model.quant_fidelity, t);
+  const fidelityHint = fidelityBadge
+    ? [
+        quantDisplayCopy(model, t),
+        quantMethodHintCopy(model, t),
+        baselineSavingsCopy(model, t),
+      ]
+        .filter(Boolean)
+        .join(" — ")
+    : undefined;
   const degradedBadge =
     status === "loaded" ? degradedBadgeCopy(model, t) : undefined;
   const pressureWarning =
@@ -519,6 +672,7 @@ export function ModelRow({
     showFeaturedPill ||
     Boolean(degradedBadge) ||
     Boolean(usedBy) ||
+    Boolean(fidelityBadge) ||
     Boolean(engineBadge);
   const damagedFiles =
     status === "failed" &&
@@ -540,7 +694,11 @@ export function ModelRow({
       : usedNames.length
         ? t(m.standbyAutoLoad)
         : null,
-    loaded: [placeTitle(view, model.pool, t), loadedMemoryCopy(model, t)]
+    loaded: [
+      placeTitle(view, model.pool, t),
+      loadedMemoryCopy(model, t),
+      offloadModeCopy(model, t),
+    ]
       .filter(Boolean)
       .join(" · "),
     loading: where ?? null,
@@ -685,6 +843,20 @@ export function ModelRow({
                 <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-mention-surface)] px-2 text-[11px] font-medium text-app-info">
                   {t(m.recommended)}
                 </span>
+              ) : bestForHostLoaded ? (
+                <span
+                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success"
+                  data-best-for-host="true"
+                >
+                  {t(m.recommendedLoaded)}
+                </span>
+              ) : bestForHostStandby ? (
+                <span
+                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-mention-surface)]/70 px-2 text-[11px] font-medium text-app-info"
+                  data-best-for-host="true"
+                >
+                  {t(m.recommended)}
+                </span>
               ) : null}
             </span>
             <RowStatusLine
@@ -699,13 +871,18 @@ export function ModelRow({
         </button>
         {hasMeta ? (
           <RowMetadataPills
+            acceleratedEngine={acceleratedEngine}
             degradedBadge={degradedBadge}
             engine={model.engine}
             engineBadge={engineBadge}
+            engineHint={engineHint}
             engineTitle={engineTitle}
             featured={showFeaturedPill}
+            fidelityBadge={fidelityBadge}
+            fidelityHint={fidelityHint}
             inlineMeta={inlineMeta}
             memoryRequirement={memoryRequirement}
+            quantFidelity={model.quant_fidelity}
             status={status}
             usedBy={usedBy}
             usedByTitle={usedByTitle}
@@ -718,7 +895,7 @@ export function ModelRow({
             inlineMeta && "@2xl:col-start-3",
           )}
         >
-          {hasVariants && variants && onSelectVariant ? (
+          {hasVariants && groupedVariants && onSelectVariant ? (
             <Select
               align="right"
               aria-label={t(m.chooseVersion, { name: displayName })}
@@ -730,22 +907,30 @@ export function ModelRow({
               value={model.id}
               variant="subtle"
             >
-              {variants.map((variant) => {
-                const quantLabel = variant.model.quant || variant.model.name;
+              {groupedVariants.map(({ entry: variant, group }) => {
+                const rawQuant = variant.model.quant || variant.model.name;
+                const displayQuant = variant.model.quant
+                  ? quantDisplayCopy(variant.model, t)
+                  : variant.model.name;
                 const engineCopy = showVariantEngine
-                  ? engineBadgeCopy(variant.model.engine)
+                  ? engineNameCopy(variant.model)
                   : undefined;
                 const optionLabel = engineCopy
                   ? t(m.variantLabelWithEngine, {
                       engine: engineCopy,
-                      quant: quantLabel,
+                      quant: displayQuant,
                     })
-                  : quantLabel;
-                const triggerLabel = hasDuplicateQuant
-                  ? optionLabel
-                  : quantLabel;
+                  : displayQuant;
+                const triggerLabel =
+                  hasDuplicateQuant && engineCopy
+                    ? t(m.variantLabelWithEngine, {
+                        engine: engineCopy,
+                        quant: rawQuant,
+                      })
+                    : rawQuant;
                 return (
                   <SelectItem
+                    group={group}
                     key={variant.model.id}
                     triggerLabel={triggerLabel}
                     value={variant.model.id}

@@ -73,10 +73,26 @@ build:assets` to check the initial JS budget.
   focus-triggered rechecks, preserves unsaved BYOK edits across tab switches on
   the same Computer (with an API key reveal toggle and a route-leave
   confirmation dialog via `useBlocker`), groups sibling quantizations of
-  the same logical model (via structured `source_url`) into a single card with
-  a clean base title and right-aligned quantization pill (interactive pill
-  switcher for multiple versions, matching static pill for a single version)
-  while keeping any extra active on-computer variants visible, splits the list
+  the same logical model (preferring `localmodels`'s structured `group_id` and
+  falling back to `source_url`) into a single card with
+  a clean base title (`display_name` when reported), a structured
+  `quant_fidelity` badge, a `baseline_comparison` savings cue, an accented
+  `PolyStrata` engine pill with keyboard-focusable hover detail, a 1-line
+  spotlight recommendation strip (`recommendation_reasons` + `quant_fidelity` +
+  savings), a softer `Recommended · Loaded` badge when `best_for_host` stays
+  true post-load, and a right-aligned quantization pill (interactive pill
+  switcher grouping engine buckets by each engine's top-ranked variant on the
+  host and marking only the bucket with an available `best_for_host` /
+  `recommended` build as `{engine} · Recommended` when multiple engines exist,
+  or a matching static pill for a single version)
+  while ordering variants by host `suitability_rank` / `best_for_host` and
+  keeping any extra active on-computer variants visible; `localSwitchTargets`
+  likewise prefers `loaded -> best_for_host/recommended -> suitability_rank ->
+PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
+  quantization bits, `offload_mode`, and pre-download estimated speed, the Room
+  composer pill displays `display_name` with a full runtime tooltip, and Pi
+  model pickers (`EditAgentRuntimeDialog`, `QuickCreateLocalAgentDialog`) show
+  compact quant + engine pills and loaded/standby indicators; splits the list
   into `On this computer`, `Available to download`, and a collapsible
   unavailable/needs-more-memory disclosure (auto-expanded when nothing fits),
   renders tinted family icon tiles, download + memory/VRAM (and hybrid

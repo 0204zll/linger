@@ -3,7 +3,11 @@ import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import type { Translate } from "@/i18n/language";
 import { formatBytes } from "@/lib/format-bytes";
 
-import { isAcceleratedEngine, stripEngineSuffix } from "./local-model-engine";
+import {
+  engineNameCopy,
+  isAcceleratedEngine,
+  stripEngineSuffix,
+} from "./local-model-engine";
 import { architectureCopy } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -83,6 +87,10 @@ const fitOrder: Record<LocalModel["fit"], number> = {
   unified: 0,
 };
 
+const PREFERRED_POLY_GSQ_IQ3S_INKLING_ID =
+  "inkling-2-mini-gsq-iq3s-poly:gsq-rco-iq3_s";
+const PREFERRED_GSQ_IQ3S_INKLING_ID = "inkling-2-mini-gsq-iq3s:gsq-rco-iq3_s";
+const PREFERRED_GSQ_IQ3S_QUANT = "GSQ-RCO-IQ3_S";
 const PREFERRED_POLY_Q4_INKLING_ID = "inkling-2-mini-q4-poly:ud-q4_k_xl";
 const PREFERRED_POLY_Q4_INKLING_QUANT = "UD-Q4_K_XL";
 const PREFERRED_INKLING_Q4_ID = "inkling-2-mini:ud-q4_k_m";
@@ -94,25 +102,37 @@ const PREFERRED_INKLING_IQ3_QUANT = "UD-IQ3_XXS";
 const PREFERRED_POLY_Q2_INKLING_ID = "inkling-2-mini-q2-poly:ud-q2_k_xl";
 const PREFERRED_POLY_Q2_INKLING_QUANT = "UD-Q2_K_XL";
 
-function preferredInklingRank(model: LocalModel): number {
+/**
+ * Fallback Inkling 2 Mini tier order used only when an older Computer does not
+ * report structured `suitability_rank` / `best_for_host`. Keeps GSQ-RCO IQ3_S
+ * on PolyStrata ahead of legacy tiers rather than falling to rank 0.
+ */
+function fallbackInklingRank(model: LocalModel): number {
   const id = model.id.toLowerCase();
+  const isPoly = isAcceleratedEngine(model);
+  const isGsqIq3s =
+    id === PREFERRED_POLY_GSQ_IQ3S_INKLING_ID ||
+    id === PREFERRED_GSQ_IQ3S_INKLING_ID ||
+    model.quant === PREFERRED_GSQ_IQ3S_QUANT ||
+    (model.quant_method === "gsq_rco" &&
+      model.quant_fidelity === "high_fidelity_compact");
+  if (isPoly && isGsqIq3s) return 7;
   if (
     id === PREFERRED_POLY_Q4_INKLING_ID ||
-    (model.engine === "polystrata" &&
-      model.quant === PREFERRED_POLY_Q4_INKLING_QUANT)
+    (isPoly && model.quant === PREFERRED_POLY_Q4_INKLING_QUANT)
   ) {
-    return 5;
+    return 6;
   }
   if (
     id === PREFERRED_INKLING_Q4_ID ||
     model.quant === PREFERRED_INKLING_Q4_QUANT
   ) {
-    return 4;
+    return 5;
   }
+  if (isGsqIq3s) return 4;
   if (
     id === PREFERRED_POLY_Q3_INKLING_ID ||
-    (model.engine === "polystrata" &&
-      model.quant === PREFERRED_POLY_Q3_INKLING_QUANT)
+    (isPoly && model.quant === PREFERRED_POLY_Q3_INKLING_QUANT)
   ) {
     return 3;
   }
@@ -124,10 +144,59 @@ function preferredInklingRank(model: LocalModel): number {
   }
   if (
     id === PREFERRED_POLY_Q2_INKLING_ID ||
-    (model.engine === "polystrata" &&
-      model.quant === PREFERRED_POLY_Q2_INKLING_QUANT)
+    (isPoly && model.quant === PREFERRED_POLY_Q2_INKLING_QUANT)
   ) {
     return 1;
+  }
+  return 0;
+}
+
+/** Compares structured `suitability_rank` values (1-based; lower wins). */
+function compareSuitabilityRank(left: LocalModel, right: LocalModel): number {
+  const aRank = left.suitability_rank;
+  const bRank = right.suitability_rank;
+  if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+  if (aRank !== undefined) return -1;
+  if (bRank !== undefined) return 1;
+  return 0;
+}
+
+function compareGroupVariants(
+  a: ModelEntry,
+  b: ModelEntry,
+  isInklingGroup: boolean,
+): number {
+  const statusDiff =
+    modelStatuses.indexOf(a.status) - modelStatuses.indexOf(b.status);
+  if (statusDiff !== 0) return statusDiff;
+  if (a.status === "unavailable" && b.status === "unavailable") {
+    const aActionable = isActionableUnavailableReason(a.model);
+    const bActionable = isActionableUnavailableReason(b.model);
+    if (aActionable !== bActionable) return aActionable ? -1 : 1;
+    if (aActionable && bActionable) {
+      return compareSuitabilityRank(a.model, b.model);
+    }
+    const shortfallDiff =
+      memoryShortfallBytes(a.model) - memoryShortfallBytes(b.model);
+    if (shortfallDiff !== 0) return shortfallDiff;
+    const aNeed =
+      a.model.availability.reason?.need_bytes ?? a.model.memory_bytes;
+    const bNeed =
+      b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
+    if (aNeed !== bNeed) return aNeed - bNeed;
+  }
+  const fitDiff = fitOrder[a.model.fit] - fitOrder[b.model.fit];
+  if (fitDiff !== 0) return fitDiff;
+  const bestDiff =
+    Number(Boolean(b.model.best_for_host)) -
+    Number(Boolean(a.model.best_for_host));
+  if (bestDiff !== 0) return bestDiff;
+  const recDiff = Number(b.model.recommended) - Number(a.model.recommended);
+  if (recDiff !== 0) return recDiff;
+  const rankDiff = compareSuitabilityRank(a.model, b.model);
+  if (rankDiff !== 0) return rankDiff;
+  if (isInklingGroup) {
+    return fallbackInklingRank(b.model) - fallbackInklingRank(a.model);
   }
   return 0;
 }
@@ -154,42 +223,21 @@ function memoryShortfallBytes(model: LocalModel): number {
 /**
  * Picks the best Inkling 2 Mini entry from a Computer's library for the
  * featured spotlight: highest status first, then better hardware fit, then
- * Computer recommendation, preferring top variants when ties remain. When all
- * variants are unavailable, actionable driver/runtime upgrades come first
- * (preserving Computer suitability order), followed by the smallest memory
- * shortfall.
+ * Computer `best_for_host` / `recommended` / `suitability_rank`, falling back
+ * to `fallbackInklingRank` only for older Computers that omit structured ranks.
+ * When all variants are unavailable, actionable driver/runtime upgrades come
+ * first, followed by the smallest memory shortfall.
  */
 export function featuredInklingEntry(
   entries: readonly ModelEntry[],
 ): ModelEntry | undefined {
-  const matching = entries.filter((entry) =>
-    isInkling2MiniModelId(entry.model.id),
+  const matching = entries.filter(
+    (entry) =>
+      isInkling2MiniModelId(entry.model.id) ||
+      entry.model.group_id === "inkling-2-mini",
   );
   if (matching.length <= 1) return matching[0];
-  return [...matching].sort((a, b) => {
-    const statusDiff =
-      modelStatuses.indexOf(a.status) - modelStatuses.indexOf(b.status);
-    if (statusDiff !== 0) return statusDiff;
-    if (a.status === "unavailable" && b.status === "unavailable") {
-      const aActionable = isActionableUnavailableReason(a.model);
-      const bActionable = isActionableUnavailableReason(b.model);
-      if (aActionable !== bActionable) return aActionable ? -1 : 1;
-      if (aActionable && bActionable) return 0;
-      const shortfallDiff =
-        memoryShortfallBytes(a.model) - memoryShortfallBytes(b.model);
-      if (shortfallDiff !== 0) return shortfallDiff;
-      const aNeed =
-        a.model.availability.reason?.need_bytes ?? a.model.memory_bytes;
-      const bNeed =
-        b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
-      if (aNeed !== bNeed) return aNeed - bNeed;
-    }
-    return (
-      fitOrder[a.model.fit] - fitOrder[b.model.fit] ||
-      Number(b.model.recommended) - Number(a.model.recommended) ||
-      preferredInklingRank(b.model) - preferredInklingRank(a.model)
-    );
-  })[0];
+  return [...matching].sort((a, b) => compareGroupVariants(a, b, true))[0];
 }
 
 /**
@@ -204,24 +252,35 @@ const FEATURED_INKLING_GROUP_KEY = "featured:inkling-2-mini";
 
 /**
  * Stable grouping key uniting sibling quantizations or engines of the same
- * logical model. Derived strictly from structured fields (`id` for the featured
- * Inkling 2 Mini family, else validated `source_url`, else full `id`).
+ * logical model. Prefers `localmodels`'s structured `group_id`, uniting the
+ * featured Inkling 2 Mini family under its spotlight key, and falls back to
+ * validated `source_url` or full `id` for older Computers.
  */
 export function modelGroupKey(model: LocalModel): string {
-  if (isInkling2MiniModelId(model.id)) return FEATURED_INKLING_GROUP_KEY;
+  if (isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini") {
+    return FEATURED_INKLING_GROUP_KEY;
+  }
+  if (model.group_id) return `group:${model.group_id.toLowerCase()}`;
   const sourceUrl = safeModelSourceUrl(model.source_url);
   if (sourceUrl) return `source:${sourceUrl.toLowerCase()}`;
   return `id:${model.id.toLowerCase()}`;
 }
 
 /**
- * Clean model title for a grouped multi-version card: removes the structured
- * trailing `(<quant>)` suffix appended by localmodels when a separate version
- * picker shows the selected quantization, and the ` · <engine>` suffix it
- * appends to a non-llama.cpp row sharing that name and quantization.
+ * Clean model title for a grouped multi-version card: prefers `display_name`
+ * from localmodels when present, else removes the trailing `(<quant>)` suffix
+ * (tolerating hyphen/space differences such as `GSQ-RCO-IQ3_S` vs
+ * `GSQ-RCO IQ3_S`) and any ` · <engine>` suffix.
  */
-export function modelBaseName(model: LocalModel): string {
-  const name = stripEngineSuffix(model.name.trim(), model.engine);
+export function modelBaseName(
+  model: Pick<
+    LocalModel,
+    "display_name" | "engine" | "engine_display_name" | "id" | "name" | "quant"
+  >,
+): string {
+  const explicit = model.display_name?.trim();
+  if (explicit) return explicit;
+  const name = stripEngineSuffix(model.name.trim(), model);
   if (model.quant) {
     const suffix = ` (${model.quant})`;
     if (
@@ -229,6 +288,15 @@ export function modelBaseName(model: LocalModel): string {
       name.toLowerCase().endsWith(suffix.toLowerCase())
     ) {
       return name.slice(0, -suffix.length).trimEnd();
+    }
+    const open = name.lastIndexOf(" (");
+    if (open > 0 && name.endsWith(")")) {
+      const trailing = name.slice(open + 2, -1);
+      const normalize = (value: string) =>
+        value.toLowerCase().replace(/[\s_-]+/g, "");
+      if (normalize(trailing) === normalize(model.quant)) {
+        return name.slice(0, open).trimEnd();
+      }
     }
   }
   if (
@@ -272,11 +340,11 @@ export function buildModelGroups(
   entries: readonly ModelEntry[],
 ): LibrarySections {
   const engines = new Set(
-    entries.map((entry) => entry.model.engine).filter(Boolean),
+    entries.map((entry) => engineNameCopy(entry.model)).filter(Boolean),
   );
   const showEngineBadge =
     engines.size > 1 ||
-    [...engines].some((engine) => isAcceleratedEngine(engine));
+    entries.some((entry) => isAcceleratedEngine(entry.model));
 
   const grouped = new Map<string, ModelEntry[]>();
   for (const entry of entries) {
@@ -292,11 +360,14 @@ export function buildModelGroups(
   const unavailable: ModelCardGroup[] = [];
 
   for (const [key, members] of grouped.entries()) {
-    const best =
-      key === FEATURED_INKLING_GROUP_KEY
-        ? (featuredInklingEntry(members) ?? members[0]!)
-        : members[0]!;
-    const ordered = [best, ...members.filter((item) => item !== best)];
+    const isInklingGroup = key === FEATURED_INKLING_GROUP_KEY;
+    const ordered =
+      members.length > 1
+        ? [...members].sort((a, b) =>
+            compareGroupVariants(a, b, isInklingGroup),
+          )
+        : members;
+    const best = ordered[0]!;
     const extraActive = ordered
       .slice(1)
       .filter((item) => isActiveOnComputer(item.status));
@@ -355,7 +426,7 @@ export function buildModelGroups(
   };
 }
 
-/** The library as one list: by status, then recommended, then featured, then by fit. */
+/** The library as one list: by status, then recommended / best_for_host, then featured, then fit. */
 export function modelEntries(view: LocalModelsView): ModelEntry[] {
   return view.models
     .map((item) => ({ ...item, status: modelStatus(item.model) }))
@@ -363,8 +434,16 @@ export function modelEntries(view: LocalModelsView): ModelEntry[] {
       (a, b) =>
         modelStatuses.indexOf(a.status) - modelStatuses.indexOf(b.status) ||
         Number(b.model.recommended) - Number(a.model.recommended) ||
-        Number(isInkling2MiniModelId(b.model.id)) -
-          Number(isInkling2MiniModelId(a.model.id)) ||
+        Number(Boolean(b.model.best_for_host)) -
+          Number(Boolean(a.model.best_for_host)) ||
+        Number(
+          isInkling2MiniModelId(b.model.id) ||
+            b.model.group_id === "inkling-2-mini",
+        ) -
+          Number(
+            isInkling2MiniModelId(a.model.id) ||
+              a.model.group_id === "inkling-2-mini",
+          ) ||
         fitOrder[a.model.fit] - fitOrder[b.model.fit],
     );
 }
@@ -907,7 +986,12 @@ export function modelSourceLabel(url: string) {
   return `${parsed.host}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
-/** Candidate local models on disk ordered loaded-first, recommended, then largest. */
+/**
+ * Candidate local models on disk ordered loaded-first, then host pick
+ * (`best_for_host` / `recommended`), then `suitability_rank`, then accelerated
+ * engine (`PolyStrata` / `Strata`), falling back to largest memory footprint
+ * only for legacy snapshots without structured ranks.
+ */
 export function localSwitchTargets(view: LocalModelsView): LocalModel[] {
   return view.models
     .map((item) => item.model)
@@ -916,8 +1000,17 @@ export function localSwitchTargets(view: LocalModelsView): LocalModel[] {
       if (left.state !== right.state) {
         return left.state === "loaded" ? -1 : 1;
       }
-      if (left.recommended !== right.recommended) {
-        return left.recommended ? -1 : 1;
+      const leftPick = Boolean(left.best_for_host || left.recommended);
+      const rightPick = Boolean(right.best_for_host || right.recommended);
+      if (leftPick !== rightPick) {
+        return leftPick ? -1 : 1;
+      }
+      const rankDiff = compareSuitabilityRank(left, right);
+      if (rankDiff !== 0) return rankDiff;
+      const leftAccel = isAcceleratedEngine(left);
+      const rightAccel = isAcceleratedEngine(right);
+      if (leftAccel !== rightAccel) {
+        return leftAccel ? -1 : 1;
       }
       return right.memory_bytes - left.memory_bytes;
     });

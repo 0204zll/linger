@@ -3,14 +3,22 @@ import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 
 import { Select } from "@/components/ui/select";
 import {
-  type LocalModelEngineBadge,
-  localModelEngineBadges,
+  engineNameCopy,
+  isAcceleratedEngine,
+  stripEngineSuffix,
 } from "@/features/local-models/local-model-engine";
-import type { LocalModelsView } from "@/features/local-models/local-models-queries";
+import type {
+  LocalModel,
+  LocalModelsView,
+} from "@/features/local-models/local-models-queries";
 import { useT } from "@/i18n/use-translation";
 
 import type { LocalComputer } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
+import {
+  localPiBaseName,
+  localPiModelTooltip,
+} from "./use-agent-model-selection";
 
 /* The pieces Runtime settings and Create local agent share: a row per
    setting with the product's Select, and the status shown beside a choice. */
@@ -141,23 +149,34 @@ export function ChoiceLabel({
 }
 
 /**
- * Pi model IDs that are installed on the Computer and currently unloaded
- * (standby); selecting one loads it on demand when the Agent runs.
+ * Index of installed/reported local models by normalized `pi_model`, used by
+ * Pi model pickers to surface quantization, engine, and loaded/standby state.
  */
-export function standbyPiModelIds(
+export function localPiModelMap(
   localModels: LocalModelsView | undefined,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  if (!localModels?.available) return ids;
+): ReadonlyMap<string, LocalModel> {
+  const byId = new Map<string, LocalModel>();
+  if (!localModels?.available) return byId;
   for (const entry of localModels.models) {
-    if (entry.model.pi_model && entry.model.state === "idle") {
-      ids.add(normalizeLocalPiModel(entry.model.pi_model));
+    if (entry.model.pi_model) {
+      byId.set(normalizeLocalPiModel(entry.model.pi_model), entry.model);
     }
   }
-  return ids;
+  return byId;
 }
 
-export { type LocalModelEngineBadge, localModelEngineBadges };
+/** Whether a set of local Pi models spans multiple inference engines. */
+export function hasMultipleLocalPiEngines(
+  models: ReadonlyMap<string, LocalModel> | undefined,
+): boolean {
+  if (!models || models.size < 2) return false;
+  const engines = new Set<string>();
+  for (const model of models.values()) {
+    const engine = engineNameCopy(model);
+    if (engine) engines.add(engine);
+  }
+  return engines.size > 1;
+}
 
 /** Pill shown beside a downloaded, currently unloaded local model in Pi pickers. */
 export function ModelStandbyBadge() {
@@ -169,15 +188,90 @@ export function ModelStandbyBadge() {
   );
 }
 
-/** Pill naming the local inference engine in multi-engine Pi model pickers. */
-export function ModelEngineBadge({ badge }: { badge: LocalModelEngineBadge }) {
+/**
+ * Rich Pi model choice content showing clean base title, compact quant and
+ * engine pills (so dual-engine PolyStrata vs llama.cpp installs stay distinct),
+ * and a loaded/standby status dot.
+ */
+export function LocalPiModelChoice({
+  label,
+  localModel,
+  showStandardEngine = false,
+}: {
+  label: string;
+  localModel: LocalModel | undefined;
+  showStandardEngine?: boolean;
+}) {
+  const t = useT();
+  if (!localModel) return label;
+  const accelerated = isAcceleratedEngine(localModel);
+  const engine = engineNameCopy(localModel);
+  const showEngine = Boolean(engine && (accelerated || showStandardEngine));
+  const hasCatalogMeta = Boolean(
+    localModel.display_name ||
+    localModel.engine ||
+    localModel.engine_display_name ||
+    localModel.quant_fidelity,
+  );
+  const displayName = localModel.display_name
+    ? localPiBaseName(localModel)
+    : showEngine
+      ? stripEngineSuffix(label, localModel)
+      : label;
+  const showQuant = Boolean(
+    localModel.quant &&
+    hasCatalogMeta &&
+    !displayName.toLowerCase().includes(localModel.quant.toLowerCase()),
+  );
+  const isStandby = localModel.state === "idle";
+  const isLoaded = localModel.state === "loaded";
+  const hasStatusMeta = showQuant || showEngine || isStandby || isLoaded;
+  if (!hasStatusMeta) return displayName;
+  const tooltip = localPiModelTooltip(localModel, t);
   return (
-    <span
-      className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
-      data-engine={badge.engine}
-      title={badge.title}
-    >
-      {badge.label}
+    <span className="flex min-w-0 items-center gap-2" title={tooltip}>
+      <span className="min-w-0 truncate">{displayName}</span>
+      <span className="flex shrink-0 items-center gap-1.5 pl-1 text-xs text-muted-foreground">
+        {showQuant ? (
+          <span
+            className="inline-flex h-5 shrink-0 items-center rounded-full border border-border/70 bg-muted/45 px-1.5 font-mono text-[10px] text-muted-foreground"
+            data-model-quant={localModel.quant}
+          >
+            {localModel.quant}
+          </span>
+        ) : null}
+        {showEngine && engine ? (
+          <span
+            className={
+              accelerated
+                ? "inline-flex h-5 shrink-0 items-center rounded-full border border-[var(--app-card-info-border)] bg-[var(--app-mention-surface)] px-2 text-[11px] font-medium text-app-info"
+                : "inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
+            }
+            data-engine={localModel.engine}
+            data-model-engine={localModel.engine ?? engine}
+            title={localModel.engine_label ?? engine}
+          >
+            {engine}
+          </span>
+        ) : null}
+        {isLoaded ? (
+          <span
+            className="inline-flex items-center gap-1"
+            data-model-state="loaded"
+            title={t(agentRuntimeMessages.modelLoaded)}
+          >
+            <StatusDot tone="ok" />
+          </span>
+        ) : isStandby ? (
+          <span
+            className="inline-flex items-center gap-1.5"
+            data-model-state="idle"
+          >
+            <StatusDot tone="off" />
+            <ModelStandbyBadge />
+          </span>
+        ) : null}
+      </span>
     </span>
   );
 }

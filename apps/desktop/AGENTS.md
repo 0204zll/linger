@@ -304,22 +304,29 @@ Gateway and runs Agents. The daemon exits with the app.
   settings, Back (or Escape) and Install. The install location shows only
   when the default one fails its check, with the error and Change inline;
   setup takes no app keys. The Local model installs Pi with the planned
-  model (`runtime: "local"`). Step 2 shows it as a card: name (as returned by
-  the kit), publisher (plus the inference engine suffix when the picker lists
-  2+ distinct engines),
-  why it was picked (the kit's `smartest`/`fastest` role), quality (the
-  peer `docs/local-inference.md` names for the three catalog models, else
-  a band of the kit's score), estimated speed, download size and a memory
-  bar of this computer's total. Change opens a sheet that slides up with
-  every model the kit lists here (`localModels.models`, from
-  `listSetupModels` in the local-installation package): name and publisher,
-  a size chip, an engine chip (`llama.cpp` / `PolyStrata` / `Strata`, carrying
-  `engineLabel` as its tooltip) whenever 2+ distinct engines appear, Best fit on
-  the recommended one and Fastest only
-  where the kit says so, and small Quality and Speed bars from the kit's
-  numbers; a model that cannot fit is dimmed with what it needs ("Needs
-  96 GB of memory", rounded up to a common memory size, of which a model
-  may use three quarters). Setup's words name no operating system except
+  model (`runtime: "local"`). Step 1 previews the eligible local model name and
+  `PolyStrata` engine in the Local model card subtitle when catalog metadata is
+  available. Step 2 shows it as a card: clean base name (`displayName` when
+  present, else the kit name with any redundant ` · <engine>` suffix stripped
+  when multiple engines exist), publisher (plus the inference engine suffix
+  when the picker lists 2+ distinct engines), structured `Recommended` /
+  `quantFidelity` / `PolyStrata` badges, `baselineComparison` savings line,
+  quality (keeping the peer `docs/local-inference.md` names for high-fidelity
+  builds while falling back to score bands for compact/ultra-compact builds),
+  estimated speed, context window when reported, and a memory bar that splits
+  discrete GPU VRAM from hybrid host System RAM on `fit === "gpu"` with
+  `hostRamBytes > 0` instead of plotting VRAM against System RAM. Change opens
+  a sheet that slides up with every model the kit lists here
+  (`localModels.models`, from `listSetupModels` in the local-installation
+  package), grouped cleanly by `groupId` when sibling builds share a family:
+  name, publisher/quant/context/savings, size, engine chip (`llama.cpp` /
+  `PolyStrata` / `Strata`, carrying `engineLabel` as its tooltip) whenever 2+
+  distinct engines appear or an accelerated engine is listed, Best fit / Fastest
+  / fidelity chips, and small Quality and Speed bars from the kit's numbers; a
+  model that cannot fit is dimmed with what it needs ("Needs 96 GB of memory",
+  rounded up to a common memory size, of which a model may use three quarters).
+  Step 3 names the accelerated engine (e.g. "Downloading PolyStrata engine")
+  while downloading it. Setup's words name no operating system except
   where a step is truly specific to one (the macOS permissions). A pick other than the kit's is priced again for
   this computer (`local.model.check`, the answer as state's `modelCheck`);
   Install waits for it and passes `model` only when one was picked. A check

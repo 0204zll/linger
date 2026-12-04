@@ -6,21 +6,26 @@ import { useQuery } from "@tanstack/react-query";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
+  engineNameCopy,
   localModelEngineBadges,
   type LocalModelEngineBadge,
   stripEngineSuffix,
 } from "@/features/local-models/local-model-engine";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import {
+  type LocalModel,
+  localModelsQueryOptions,
+} from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
-import { translate, type Translate } from "@/i18n/language";
-import type { Message } from "@/i18n/messages";
-import { useT } from "@/i18n/use-translation";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
+import { translate, type Translate } from "@/i18n/language";
+import type { Message } from "@/i18n/messages";
+import { useT } from "@/i18n/use-translation";
 
 import { composerMessages } from "../chat/composer.messages";
+import { agentRuntimeMessages } from "./agent-runtime.messages";
 import { runtimeModelLabel } from "./runtime-model-label";
 
 export const reasoningEffortMessages: Readonly<Record<string, Message>> = {
@@ -33,6 +38,16 @@ export const reasoningEffortMessages: Readonly<Record<string, Message>> = {
   xhigh: composerMessages.effortExtraHigh,
   max: composerMessages.effortMaximum,
   ultra: composerMessages.effortUltra,
+};
+
+const fidelityMessages: Readonly<
+  Record<NonNullable<LocalModel["quant_fidelity"]>, Message<string>>
+> = {
+  balanced: agentRuntimeMessages.quantFidelityBalanced,
+  compact: agentRuntimeMessages.quantFidelityCompact,
+  high_fidelity_compact: agentRuntimeMessages.quantFidelityHighFidelityCompact,
+  near_lossless: agentRuntimeMessages.quantFidelityNearLossless,
+  ultra_compact: agentRuntimeMessages.quantFidelityUltraCompact,
 };
 
 /** The effort's name; a component passes its own `t` to follow the language. */
@@ -50,15 +65,74 @@ export function reasoningEffortLabel(
 
 export { normalizeLocalPiModel };
 
+/** Clean base title for a local Pi model so narrow triggers do not clip mid-quant. */
+export function localPiBaseName(
+  model: Pick<
+    LocalModel,
+    "display_name" | "engine" | "engine_display_name" | "name" | "quant"
+  >,
+): string {
+  const explicit = model.display_name?.trim();
+  if (explicit) return explicit;
+  const name = stripEngineSuffix(model.name.trim(), model);
+  if (model.quant) {
+    const open = name.lastIndexOf(" (");
+    if (open > 0 && name.endsWith(")")) {
+      const trailing = name.slice(open + 2, -1);
+      const normalize = (value: string) =>
+        value.toLowerCase().replace(/[\s_-]+/g, "");
+      if (normalize(trailing) === normalize(model.quant)) {
+        return name.slice(0, open).trimEnd();
+      }
+    }
+  }
+  return name;
+}
+
+/** Full runtime summary tooltip for a local Pi model: name, quant, engine, context, and load status. */
+export function localPiModelTooltip(model: LocalModel, t: Translate): string {
+  const parts: string[] = [localPiBaseName(model)];
+  const fidelity =
+    model.quant_fidelity &&
+    Object.hasOwn(fidelityMessages, model.quant_fidelity)
+      ? t(fidelityMessages[model.quant_fidelity])
+      : undefined;
+  if (fidelity && model.quant) {
+    parts.push(`${fidelity} · ${model.quant}`);
+  } else if (model.quant) {
+    parts.push(model.quant);
+  }
+  const engine = engineNameCopy(model);
+  if (engine) parts.push(engine);
+  const contextTokens =
+    model.effective_posture?.context_tokens ?? model.context_tokens;
+  if (contextTokens >= 1024) {
+    parts.push(
+      t(agentRuntimeMessages.modelContextKiloTokens, {
+        thousands: Math.round(contextTokens / 1024),
+      }),
+    );
+  }
+  if (model.state === "loaded") {
+    parts.push(t(agentRuntimeMessages.modelLoaded));
+  } else if (model.state === "idle") {
+    parts.push(t(agentRuntimeMessages.modelStandby));
+  }
+  return parts.join(" · ");
+}
+
 export interface ResolvedAgentModelDisplay {
   readonly engineBadge?: LocalModelEngineBadge;
   readonly label?: string;
+  readonly localModel?: LocalModel;
+  readonly tooltip?: string;
 }
 
 /**
- * Resolves the human-readable model label and optional local engine badge for
- * an Agent's current runtime so compact triggers can shorten long model names
- * without truncating the engine suffix.
+ * Resolves the human-readable model label, optional local engine badge, and
+ * full runtime hover tooltip for an Agent's current runtime. Prefers clean
+ * `display_name` when present so narrow triggers do not clip mid-quant while
+ * keeping quantization, engine, context window, and load state in the tooltip.
  */
 export function useResolvedAgentModelDisplay(
   client: TeamHubClient,
@@ -100,26 +174,29 @@ export function useResolvedAgentModelDisplay(
     ...localModelsQueryOptions(client, tenantId, computerId ?? ""),
     enabled: isLocalLibraryPiModel,
   });
-  const localModelLabel = localModels.data?.available
+  const localModel = localModels.data?.available
     ? localModels.data.models.find(
         (item) =>
           normalizeLocalPiModel(item.model.pi_model) === resolvedPiModel,
-      )?.model.name
+      )?.model
     : undefined;
   const engineBadge = resolvedPiModel
     ? localModelEngineBadges(localModels.data).get(resolvedPiModel)
     : undefined;
   const rawLabel =
     catalogLabel ??
-    localModelLabel ??
+    localModel?.name ??
     (runtime?.model
       ? runtimeModelLabel({ id: runtime.model, label: runtime.model }, t)
       : undefined);
-  const label =
-    rawLabel && engineBadge
-      ? stripEngineSuffix(rawLabel, engineBadge.engine)
+  const explicitDisplayName = localModel?.display_name?.trim();
+  const label = explicitDisplayName
+    ? explicitDisplayName
+    : rawLabel && engineBadge
+      ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
-  return { engineBadge, label };
+  const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
+  return { engineBadge, label, localModel, tooltip };
 }
 
 /**

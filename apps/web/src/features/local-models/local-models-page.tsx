@@ -1658,8 +1658,19 @@ function Library({
   }
 
   const showSpotlight = !blocker && !spotlightDismissed;
+  const spotlightEntry = sections.spotlight
+    ? ((selectedVariants[sections.spotlight.key]
+        ? sections.spotlight.variants.find(
+            (variant) =>
+              variant.model.id === selectedVariants[sections.spotlight!.key],
+          )
+        : undefined) ?? sections.spotlight.defaultEntry)
+    : undefined;
   const spotlightNode = showSpotlight ? (
-    <FeaturedModelSpotlight onDismiss={handleDismissSpotlight}>
+    <FeaturedModelSpotlight
+      model={spotlightEntry?.model}
+      onDismiss={handleDismissSpotlight}
+    >
       {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
     </FeaturedModelSpotlight>
   ) : sections.spotlight ? (

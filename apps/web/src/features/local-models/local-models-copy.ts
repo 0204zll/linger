@@ -757,3 +757,174 @@ export const byokProtocolLabels: Record<Schemas["ByokProtocol"], string> = {
   "openai-chat": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
 };
+
+const quantFidelityLabels: Record<
+  Schemas["LocalModelQuantFidelity"],
+  Message<string>
+> = {
+  balanced: m.quantFidelityBalanced,
+  compact: m.quantFidelityCompact,
+  high_fidelity_compact: m.quantFidelityHighFidelityCompact,
+  near_lossless: m.quantFidelityNearLossless,
+  ultra_compact: m.quantFidelityUltraCompact,
+};
+
+/**
+ * Plain-language quantization tier from the Computer's structured
+ * `quant_fidelity`, so a compact quantization reads by what it keeps rather
+ * than by its bit width. Undefined when the Computer did not say.
+ */
+export function quantFidelityCopy(
+  fidelity: Schemas["LocalModelQuantFidelity"] | undefined,
+  t: Translate,
+): string | undefined {
+  if (!fidelity || !Object.hasOwn(quantFidelityLabels, fidelity)) {
+    return undefined;
+  }
+  return t(quantFidelityLabels[fidelity]);
+}
+
+/** The quantization written for people: "High-fidelity compact · GSQ-RCO-IQ3_S", else the raw quant. */
+export function quantDisplayCopy(
+  model: Pick<Schemas["LocalModel"], "quant" | "quant_fidelity">,
+  t: Translate,
+): string {
+  const fidelity = quantFidelityCopy(model.quant_fidelity, t);
+  return fidelity
+    ? t(m.quantFidelityWithQuant, { fidelity, quant: model.quant })
+    : model.quant;
+}
+
+/**
+ * The savings against the larger Q4-class sibling localmodels compared this
+ * build with: "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL".
+ */
+export function baselineSavingsCopy(
+  model: Pick<Schemas["LocalModel"], "baseline_comparison" | "offload_mode">,
+  t: Translate,
+): string | undefined {
+  const comparison = model.baseline_comparison;
+  if (
+    !comparison ||
+    (comparison.download_saved_bytes <= 0 && comparison.memory_saved_bytes <= 0)
+  ) {
+    return undefined;
+  }
+  const values = {
+    download: formatGigabytes(comparison.download_saved_bytes, t),
+    memory: formatGigabytes(comparison.memory_saved_bytes, t),
+    reference: comparison.reference_quant,
+  };
+  const unifiedOrCpu =
+    model.offload_mode === "unified" || model.offload_mode === "cpu";
+  if (comparison.download_saved_bytes <= 0) {
+    return t(
+      unifiedOrCpu ? m.baselineSavingsMemoryOnly : m.baselineSavingsVramOnly,
+      values,
+    );
+  }
+  if (comparison.memory_saved_bytes <= 0) {
+    return t(m.baselineSavingsDownload, values);
+  }
+  return t(
+    unifiedOrCpu ? m.baselineSavingsMemory : m.baselineSavingsVram,
+    values,
+  );
+}
+
+/**
+ * Short explanation for GSQ-RCO quantization without promising near-lossless
+ * unless localmodels reported `quant_fidelity === "near_lossless"`.
+ */
+export function quantMethodHintCopy(
+  model: Pick<Schemas["LocalModel"], "quant_fidelity" | "quant_method">,
+  t: Translate,
+): string | undefined {
+  if (model.quant_method !== "gsq_rco") return undefined;
+  return t(
+    model.quant_fidelity === "near_lossless"
+      ? m.quantHintGsqRcoNearLossless
+      : m.quantHintGsqRcoCompact,
+  );
+}
+
+const offloadModeLabels: Record<
+  Schemas["LocalModelOffloadMode"],
+  Message<string>
+> = {
+  cpu: m.offloadCpu,
+  gpu_resident: m.offloadGpuResident,
+  hybrid_gpu_ram: m.offloadHybridGpuRam,
+  unified: m.offloadUnified,
+};
+
+/**
+ * How the model holds memory, with its request slots when known:
+ * "Full GPU · 2 slots" or "Hybrid GPU + RAM · 1 slot".
+ */
+export function offloadModeCopy(
+  model: Pick<
+    Schemas["LocalModel"],
+    "concurrency" | "effective_posture" | "offload_mode"
+  >,
+  t: Translate,
+): string | undefined {
+  const mode = model.offload_mode;
+  if (!mode || !Object.hasOwn(offloadModeLabels, mode)) return undefined;
+  const label = t(offloadModeLabels[mode]);
+  const slots = model.effective_posture?.slots ?? model.concurrency;
+  return slots
+    ? t(m.offloadWithSlots, {
+        mode: label,
+        slots: t(m.postureSlotCount, { count: slots }),
+      })
+    : label;
+}
+
+/**
+ * Short labels for the reasons localmodels gives for a pick. The fidelity
+ * reasons are worded by `quantFidelityCopy` instead, so they map to nothing.
+ */
+const recommendationReasonLabels: Record<
+  Schemas["LocalModelRecommendationReason"],
+  Message<string> | undefined
+> = {
+  best_quality_for_hardware: m.reasonBestForHardware,
+  fits_low_vram: m.reasonFitsLowVram,
+  high_fidelity_compact_quant: undefined,
+  hybrid_gpu_ram_offload: m.reasonHybridOffload,
+  long_context: m.reasonLongContext,
+  near_lossless_quant: undefined,
+  polystrata_engine: m.reasonPolystrataEngine,
+  prefix_cache: m.reasonPrefixCache,
+  smaller_footprint: m.reasonSmallerFootprint,
+};
+
+/**
+ * One scannable line of why the Computer picked this build, at most four
+ * items: the best-for-host reason, the fidelity tier, then the engine and the
+ * remaining reasons in the order localmodels gave them.
+ */
+export function recommendationStripItems(
+  model: Pick<
+    Schemas["LocalModel"],
+    "best_for_host" | "quant_fidelity" | "recommendation_reasons"
+  >,
+  t: Translate,
+): string[] {
+  const reasons = model.recommendation_reasons ?? [];
+  const items: string[] = [];
+  if (model.best_for_host || reasons.includes("best_quality_for_hardware")) {
+    items.push(t(m.reasonBestForHardware));
+  }
+  const fidelity = quantFidelityCopy(model.quant_fidelity, t);
+  if (fidelity) items.push(fidelity);
+  for (const reason of reasons) {
+    if (reason === "best_quality_for_hardware") continue;
+    const label = Object.hasOwn(recommendationReasonLabels, reason)
+      ? recommendationReasonLabels[reason]
+      : undefined;
+    if (label) items.push(t(label));
+  }
+  return items.slice(0, 4);
+}

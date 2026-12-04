@@ -10,7 +10,12 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { ThinkingMachinesMark } from "./local-model-brand-icon";
+import {
+  baselineSavingsCopy,
+  recommendationStripItems,
+} from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
+import type { LocalModel } from "./local-models-queries";
 
 const INKLING_TITLE = "Inkling 2 Mini";
 const FEATURED_SPOTLIGHT_STORAGE_KEY =
@@ -40,13 +45,18 @@ export function dismissFeaturedSpotlight(): void {
  */
 export function FeaturedModelSpotlight({
   children,
+  model,
   onDismiss,
 }: {
   children?: ReactNode;
+  model?: LocalModel;
   onDismiss: () => void;
 }) {
   const t = useT();
   const hasEntry = Boolean(children);
+  const stripItems = model ? recommendationStripItems(model, t) : [];
+  const savings = model ? baselineSavingsCopy(model, t) : undefined;
+  const stripParts = savings ? [...stripItems, savings] : stripItems;
 
   return (
     <section
@@ -69,6 +79,15 @@ export function FeaturedModelSpotlight({
                 {t(m.featuredByThinkingMachines)}
               </span>
             </div>
+            {hasEntry && stripParts.length > 0 ? (
+              <p
+                className="mt-0.5 truncate text-xs text-muted-foreground"
+                data-recommendation-strip=""
+                title={stripParts.join(" · ")}
+              >
+                {stripParts.join(" · ")}
+              </p>
+            ) : null}
             {!hasEntry ? (
               <h2 className="mt-1 text-sm font-medium text-foreground">
                 {INKLING_TITLE}

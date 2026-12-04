@@ -1581,6 +1581,126 @@ describe("EditAgentRuntimeDialog", () => {
       }),
     });
   });
+
+  it("renders quant, PolyStrata/llama.cpp engine pills, and loaded/standby state dots for dual-engine local Pi installs", async () => {
+    const polyPiId =
+      "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini";
+    const llamaPiId = "localmodels-lib-inkling-2-mini/Inkling-2-Mini";
+    const api = mockLocalModelsApi({
+      models: [
+        {
+          model: {
+            availability: { downloadable: true },
+            context_tokens: 131_072,
+            description: "",
+            display_name: "Inkling 2 Mini",
+            download_bytes: 10_600_000_000,
+            engine: "polystrata",
+            engine_display_name: "PolyStrata",
+            fit: "gpu",
+            id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+            memory_bytes: 8_900_000_000,
+            name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+            pi_model: polyPiId,
+            pool: "gpu:0",
+            quant: "GSQ-RCO-IQ3_S",
+            quant_fidelity: "high_fidelity_compact",
+            recommended: false,
+            state: "loaded",
+            vision: true,
+          },
+          used_by: [],
+        },
+        {
+          model: {
+            availability: { downloadable: true },
+            context_tokens: 131_072,
+            description: "",
+            display_name: "Inkling 2 Mini",
+            download_bytes: 16_400_000_000,
+            engine: "llama.cpp",
+            engine_display_name: "llama.cpp",
+            fit: "gpu",
+            id: "inkling-2-mini:UD-Q4_K_M",
+            memory_bytes: 14_000_000_000,
+            name: "Inkling 2 Mini (UD-Q4_K_M)",
+            pi_model: llamaPiId,
+            pool: "gpu:0",
+            quant: "UD-Q4_K_M",
+            quant_fidelity: "near_lossless",
+            recommended: false,
+            state: "idle",
+            vision: true,
+          },
+          used_by: [],
+        },
+      ],
+    });
+    const computersOverride: TeamHubLocalComputerPage = {
+      items: [
+        localComputer("computer-old", "GPU Rig", "online", {
+          runtimes: [
+            {
+              models: [
+                {
+                  id: polyPiId,
+                  label: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+                },
+                {
+                  id: llamaPiId,
+                  label: "Inkling 2 Mini (UD-Q4_K_M)",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+        }),
+      ],
+    };
+    const piAgent: TeamHubTenantAgent = {
+      ...localCodexAgent(),
+      runtime: {
+        ...localCodexAgent().runtime,
+        model: polyPiId,
+        placement: {
+          ...localCodexAgent().runtime.placement!,
+          runtime_type: "pi",
+        },
+      },
+    };
+
+    renderDialog({
+      api,
+      computersOverride,
+      onSave: vi.fn(),
+      registration: piAgent,
+    });
+
+    const list = await openSetting("Model");
+    const polyOption = await within(list).findByRole("option", {
+      name: /Inkling 2 Mini\s*GSQ-RCO-IQ3_S\s*PolyStrata/u,
+    });
+    expect(
+      polyOption.querySelector('[data-model-quant="GSQ-RCO-IQ3_S"]'),
+    ).not.toBeNull();
+    expect(
+      polyOption.querySelector('[data-model-engine="polystrata"]'),
+    ).toHaveTextContent("PolyStrata");
+    expect(
+      polyOption.querySelector('[data-model-state="loaded"]'),
+    ).not.toBeNull();
+
+    const llamaOption = within(list).getByRole("option", {
+      name: /Inkling 2 Mini\s*UD-Q4_K_M\s*llama\.cpp\s*Standby/u,
+    });
+    expect(
+      llamaOption.querySelector('[data-model-engine="llama.cpp"]'),
+    ).toHaveTextContent("llama.cpp");
+    expect(
+      llamaOption.querySelector('[data-model-state="idle"]'),
+    ).not.toBeNull();
+  });
 });
 
 const settingNames = {

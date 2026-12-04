@@ -26,15 +26,19 @@ import {
   primaryLocalModelAgent,
   usedByAgentNames,
 } from "./local-model-agents";
+import { engineNameCopy } from "./local-model-engine";
 import {
+  baselineSavingsCopy,
   capabilityCopy,
   concurrencyCopy,
   degradedDetailCopy,
-  engineBadgeCopy,
   engineHintCopy,
   modelErrorCopy,
   modelNoteCopy,
+  offloadModeCopy,
   pressureWarningCopy,
+  quantDisplayCopy,
+  quantMethodHintCopy,
   unavailableCopy,
 } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -333,7 +337,7 @@ export function ModelFacts({
       : undefined;
   const capabilities = modelCapabilities(model);
   const parameters = parametersLabel(model, t);
-  const engineDisplay = model.engine_label ?? engineBadgeCopy(model.engine);
+  const engineDisplay = model.engine_label ?? engineNameCopy(model);
   const unifiedMemory = model.fit === "unified" || pool?.kind === "unified";
   const rawEngineHint = engineHintCopy(
     model.engine,
@@ -351,7 +355,25 @@ export function ModelFacts({
     !unifiedMemory && model.host_ram_bytes && model.host_ram_bytes > 0
       ? formatGigabytes(model.host_ram_bytes, t)
       : undefined;
-  const speed = speedLabel(model, t);
+  const offloadMode = offloadModeCopy(model, t);
+  const baselineSavings = baselineSavingsCopy(model, t);
+  const quantLabel =
+    model.quant_fidelity || model.bits_per_weight
+      ? model.bits_per_weight
+        ? t(m.quantizationBits, {
+            bits: Math.round(model.bits_per_weight * 100) / 100,
+            label: quantDisplayCopy(model, t),
+          })
+        : quantDisplayCopy(model, t)
+      : undefined;
+  const quantHint = quantMethodHintCopy(model, t);
+  const speed =
+    speedLabel(model, t) ??
+    (model.estimated_tokens_per_second && model.estimated_tokens_per_second > 0
+      ? t(m.estimatedSpeed, {
+          speed: Math.round(model.estimated_tokens_per_second),
+        })
+      : undefined);
   const sourceUrl = safeModelSourceUrl(model.source_url);
   const reclaimable = memoryReclaimable(view, model);
   const computerId = view.computer.computer_id;
@@ -404,9 +426,15 @@ export function ModelFacts({
   const driverUpdateBlocked =
     status === "unavailable" &&
     model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED";
-  const engineShortName = engineBadgeCopy(model.engine);
+  const engineShortName = engineNameCopy(model);
   const hasMetadata = Boolean(
-    model.publisher || engineDisplay || concurrency || model.license || hostRam,
+    model.publisher ||
+    engineDisplay ||
+    quantLabel ||
+    offloadMode ||
+    concurrency ||
+    model.license ||
+    hostRam,
   );
   const hasFooterTags = Boolean(model.quant || capabilities.length);
   const hasRuntimeLinks = Boolean(
@@ -566,6 +594,15 @@ export function ModelFacts({
         </FormFeedback>
       ) : null}
 
+      {model.description ? (
+        <p
+          className="text-xs leading-relaxed text-muted-foreground"
+          data-model-description=""
+        >
+          {model.description}
+        </p>
+      ) : null}
+
       <div
         className={cn(
           "grid grid-cols-2 gap-x-6 gap-y-4",
@@ -591,7 +628,7 @@ export function ModelFacts({
         />
         <SpecTile
           label={t(onComputer ? m.factOnDisk : m.factDownload)}
-          subline={t(m.diskSpace)}
+          subline={baselineSavings ?? t(m.diskSpace)}
           value={formatGigabytes(
             onComputer && model.storage && model.storage.disk_bytes > 0
               ? model.storage.disk_bytes
@@ -617,6 +654,17 @@ export function ModelFacts({
               subline={engineHint}
               value={engineDisplay}
             />
+          ) : null}
+          {quantLabel ? (
+            <MetaItem
+              label={t(m.factQuantization)}
+              subline={quantHint}
+              value={quantLabel}
+              wrapSubline
+            />
+          ) : null}
+          {offloadMode ? (
+            <MetaItem label={t(m.factMemoryMode)} value={offloadMode} />
           ) : null}
           {concurrency ? (
             <MetaItem label={t(m.factConcurrency)} value={concurrency} />

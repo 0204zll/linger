@@ -23,7 +23,6 @@ import {
   type PiLocalModelsState,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
-import { stripEngineSuffix } from "@/features/local-models/local-model-engine";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
@@ -47,11 +46,10 @@ import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
   ChoiceLabel,
   ComputerStatus,
-  localModelEngineBadges,
-  ModelEngineBadge,
-  ModelStandbyBadge,
+  hasMultipleLocalPiEngines,
+  LocalPiModelChoice,
+  localPiModelMap,
   SettingSelect,
-  standbyPiModelIds,
   StatusDot,
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
@@ -123,14 +121,11 @@ export function EditAgentRuntimeDialog({
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
-  const standbyModels =
+  const localPiModels =
     selection.runtimeType === "pi"
-      ? standbyPiModelIds(localModels.data)
+      ? localPiModelMap(localModels.data)
       : undefined;
-  const engineBadges =
-    selection.runtimeType === "pi"
-      ? localModelEngineBadges(localModels.data)
-      : undefined;
+  const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
   const unavailableModelLabel =
     (localModels.data?.available
       ? localModels.data.models.find(
@@ -307,29 +302,16 @@ export function EditAgentRuntimeDialog({
               </SelectItem>
             ) : null}
             {selection.modelOptions.map((item) => {
-              const normalizedId = normalizeLocalPiModel(item.id);
-              const isStandby = Boolean(standbyModels?.has(normalizedId));
-              const engineBadge = engineBadges?.get(normalizedId);
-              const label = engineBadge
-                ? stripEngineSuffix(item.label, engineBadge.engine)
-                : item.label;
+              const localModel = localPiModels?.get(
+                normalizeLocalPiModel(item.id),
+              );
               return (
                 <SelectItem key={item.id} value={item.id}>
-                  {isStandby || engineBadge ? (
-                    <ChoiceLabel
-                      name={label}
-                      status={
-                        <>
-                          {engineBadge ? (
-                            <ModelEngineBadge badge={engineBadge} />
-                          ) : null}
-                          {isStandby ? <ModelStandbyBadge /> : null}
-                        </>
-                      }
-                    />
-                  ) : (
-                    label
-                  )}
+                  <LocalPiModelChoice
+                    label={item.label}
+                    localModel={localModel}
+                    showStandardEngine={showStandardEngine}
+                  />
                 </SelectItem>
               );
             })}

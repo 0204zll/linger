@@ -42,7 +42,7 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const effort = registration.runtime.reasoning_effort;
-  const { engineBadge, label } = useResolvedAgentModelDisplay(
+  const { engineBadge, label, tooltip } = useResolvedAgentModelDisplay(
     client,
     tenantId,
     registration.runtime,
@@ -95,6 +95,7 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
     <div className="agent-model-switch">
       <button
         className="agent-model-switch-trigger"
+        title={tooltip}
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -111,7 +112,7 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
             <span
               className="agent-model-switch-trigger-engine"
               data-engine={engineBadge.engine}
-              title={engineBadge.title}
+              title={tooltip ? undefined : engineBadge.title}
             >
               · {engineBadge.label}
             </span>

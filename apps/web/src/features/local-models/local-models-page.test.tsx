@@ -5050,8 +5050,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
 
     const polyBadge = within(inklingCard).getByText("PolyStrata");
     expect(polyBadge).toHaveAttribute("data-engine", "polystrata");
-    expect(polyBadge).toHaveAttribute(
-      "title",
+    expect(polyBadge).not.toHaveAttribute("title");
+    const polyHintWrapper = polyBadge.parentElement as HTMLElement;
+    expect(polyHintWrapper).toHaveAttribute("tabindex", "0");
+    expect(within(polyHintWrapper).getByRole("tooltip").textContent).toContain(
       "PolyStrata 0.2.19-poly.1 · CUDA",
     );
 
@@ -7290,5 +7292,325 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       within(availableCard).getByText("llama.cpp").parentElement,
     ).toHaveClass("@2xl:row-start-1");
+  });
+
+  it("surfaces catalog v2 quant fidelity, baseline savings, grouped PolyStrata variant picker, spotlight recommendation strip, description, and post-load best_for_host badge", async () => {
+    const view = labView({
+      models: [
+        modelView(
+          localModel({
+            baseline_comparison: {
+              context_delta_tokens: 0,
+              download_saved_bytes: gb(5.8),
+              memory_saved_bytes: gb(5.1),
+              reference_quant: "UD-Q4_K_XL",
+            },
+            best_for_host: true,
+            bits_per_weight: 3.5,
+            concurrency: 2,
+            context_tokens: 131_072,
+            description:
+              "Fast local coding and reasoning model tuned for desktop GPUs.",
+            display_name: "Inkling 2 Mini",
+            download_bytes: gb(10.6),
+            engine: "polystrata",
+            engine_display_name: "PolyStrata",
+            engine_label: "PolyStrata 0.2.20-poly.9 · CUDA",
+            estimated_tokens_per_second: 96,
+            fit: "gpu",
+            fits_now: true,
+            group_id: "inkling-2-mini",
+            id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+            memory_bytes: gb(8.9),
+            name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+            offload_mode: "gpu_resident",
+            pool: "gpu:0",
+            publisher: "Thinking Machines",
+            quant: "GSQ-RCO-IQ3_S",
+            quant_fidelity: "high_fidelity_compact",
+            quant_method: "gsq_rco",
+            recommendation_reasons: [
+              "best_quality_for_hardware",
+              "polystrata_engine",
+              "high_fidelity_compact_quant",
+              "smaller_footprint",
+            ],
+            recommended: true,
+            state: "absent",
+            suitability_rank: 1,
+          }),
+        ),
+        modelView(
+          localModel({
+            concurrency: 2,
+            context_tokens: 131_072,
+            display_name: "Inkling 2 Mini",
+            download_bytes: gb(16.4),
+            engine: "llama.cpp",
+            engine_display_name: "llama.cpp",
+            engine_label: "llama.cpp b12757 · CUDA",
+            fit: "gpu",
+            fits_now: true,
+            group_id: "inkling-2-mini",
+            id: "inkling-2-mini:UD-Q4_K_M",
+            memory_bytes: gb(14),
+            name: "Inkling 2 Mini (UD-Q4_K_M)",
+            offload_mode: "gpu_resident",
+            pool: "gpu:0",
+            publisher: "Thinking Machines",
+            quant: "UD-Q4_K_M",
+            quant_fidelity: "near_lossless",
+            state: "absent",
+            suitability_rank: 2,
+          }),
+        ),
+      ],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+
+    await renderPage(setup([view]));
+    await findModels();
+
+    const spotlight = document.querySelector(
+      '[data-featured-spotlight="inkling-2-mini"]',
+    ) as HTMLElement;
+    expect(spotlight).not.toBeNull();
+    const strip = spotlight.querySelector(
+      "[data-recommendation-strip]",
+    ) as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).toContain("Best for this computer");
+    expect(strip.textContent).toContain("High-fidelity compact");
+    expect(strip.textContent).toContain("PolyStrata acceleration");
+    expect(strip.textContent).toContain(
+      "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL",
+    );
+
+    const inklingCard = card("Inkling 2 Mini");
+    const fidelityPill = inklingCard.querySelector(
+      '[data-quant-fidelity="high_fidelity_compact"]',
+    ) as HTMLElement;
+    expect(fidelityPill).toHaveTextContent("High-fidelity compact");
+    expect(fidelityPill).not.toHaveAttribute("title");
+    expect(fidelityPill.parentElement).toHaveAttribute("tabindex", "0");
+    expect(
+      within(fidelityPill.parentElement as HTMLElement).getByRole("tooltip")
+        .textContent,
+    ).toContain("High-fidelity compact · GSQ-RCO-IQ3_S");
+    expect(inklingCard.textContent).not.toContain("Near-lossless");
+    const polyPill = inklingCard.querySelector(
+      '[data-engine="polystrata"]',
+    ) as HTMLElement;
+    expect(polyPill).toHaveAttribute("data-accelerated", "true");
+    expect(polyPill).not.toHaveAttribute("title");
+    expect(polyPill.parentElement).toHaveAttribute("tabindex", "0");
+    expect(
+      within(polyPill.parentElement as HTMLElement).getByRole("tooltip")
+        .textContent,
+    ).toContain("PolyStrata 0.2.20-poly.9 · CUDA");
+    expect(statusOf("Inkling 2 Mini")).toContain(
+      "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL",
+    );
+    expect(statusOf("Inkling 2 Mini")).toContain("Full GPU · 2 slots");
+
+    // Version picker groups PolyStrata · Recommended ahead of llama.cpp and displays fidelity + savings.
+    const picker = within(inklingCard).getByRole("combobox", {
+      name: "Choose version for Inkling 2 Mini",
+    });
+    fireEvent.click(picker);
+    const groups = Array.from(
+      document.querySelectorAll("[data-select-group]"),
+    ).map((el) => el.textContent);
+    expect(groups).toEqual(["PolyStrata · Recommended", "llama.cpp"]);
+    expect(
+      await screen.findByRole("option", {
+        name: /High-fidelity compact · GSQ-RCO-IQ3_S · PolyStrata · 10\.6 GB · Saves 5\.8 GB download · 5\.1 GB VRAM vs UD-Q4_K_XL · Recommended/u,
+      }),
+    ).toBeVisible();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Expanding ModelFacts shows description, Quantization + bits, Memory mode, and estimated speed.
+    fireEvent.click(
+      within(inklingCard).getByRole("button", { name: "Inkling 2 Mini" }),
+    );
+    expect(
+      inklingCard.querySelector("[data-model-description]"),
+    ).toHaveTextContent(
+      "Fast local coding and reasoning model tuned for desktop GPUs.",
+    );
+    expect(inklingCard).toHaveTextContent(
+      "High-fidelity compact · GSQ-RCO-IQ3_S · 3.5 bpw",
+    );
+    expect(inklingCard).toHaveTextContent("Full GPU · 2 slots");
+    expect(inklingCard).toHaveTextContent("≈ 96 tokens/s est.");
+
+    // Post-load: best_for_host keeps the softer "Recommended · Loaded" badge.
+    cleanup();
+    const loadedView = labView({
+      models: [
+        modelView({
+          ...view.models[0]!.model,
+          recommended: false,
+          state: "loaded",
+        }),
+      ],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+    await renderPage(setup([loadedView]));
+    await findModels();
+    const loadedCard = card("Inkling 2 Mini");
+    expect(
+      loadedCard.querySelector('[data-best-for-host="true"]'),
+    ).toHaveTextContent("Recommended · Loaded");
+
+    // Chinese locale translates fidelity, savings, offload mode, and post-load badge.
+    await reactAct(async () => {
+      await setLanguage("zh-CN");
+    });
+    expect(
+      loadedCard.querySelector('[data-best-for-host="true"]'),
+    ).toHaveTextContent(zhCN.localModels.recommendedLoaded);
+    expect(
+      loadedCard.querySelector('[data-quant-fidelity="high_fidelity_compact"]'),
+    ).toHaveTextContent(zhCN.localModels.quantFidelityHighFidelityCompact);
+  });
+
+  it("orders version-picker engine groups by top-ranked host fit and marks only the recommended available engine", async () => {
+    const llamaBest = localModel({
+      best_for_host: true,
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(16),
+      engine: "llama.cpp",
+      engine_display_name: "llama.cpp",
+      engine_label: "llama.cpp b11370 · CUDA",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini:UD-Q4_K_XL",
+      memory_bytes: gb(14),
+      name: "Inkling 2 Mini (UD-Q4_K_XL)",
+      offload_mode: "gpu_resident",
+      quant: "UD-Q4_K_XL",
+      quant_fidelity: "near_lossless",
+      recommended: true,
+      state: "absent",
+      suitability_rank: 1,
+    });
+    const polyUnavailable = localModel({
+      availability: {
+        downloadable: false,
+        reason: { code: "DRIVER_UPDATE_REQUIRED" },
+      },
+      best_for_host: true,
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(10.6),
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · CUDA",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      memory_bytes: gb(8.9),
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+      offload_mode: "hybrid_gpu_ram",
+      quant: "GSQ-RCO-IQ3_S",
+      quant_fidelity: "high_fidelity_compact",
+      recommended: true,
+      state: "absent",
+      suitability_rank: 2,
+    });
+    const view = labView({
+      models: [modelView(polyUnavailable), modelView(llamaBest)],
+      pools: [gpuPool(0, 16), memoryPool("system", 32)],
+    });
+
+    await renderPage(setup([view]));
+    await findModels();
+
+    const inklingCard = card("Inkling 2 Mini");
+    // The card selects the available llama.cpp build; its engine pill keeps native title without <Hint>.
+    const llamaPill = inklingCard.querySelector(
+      '[data-engine="llama.cpp"]',
+    ) as HTMLElement;
+    expect(llamaPill).toHaveAttribute("title", "llama.cpp b11370 · CUDA");
+
+    const picker = within(inklingCard).getByRole("combobox", {
+      name: "Choose version for Inkling 2 Mini",
+    });
+    fireEvent.click(picker);
+    const groups = Array.from(
+      document.querySelectorAll("[data-select-group]"),
+    ).map((el) => el.textContent);
+    expect(groups).toEqual(["llama.cpp · Recommended", "PolyStrata"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // When PolyStrata is available but ranked lower than llama.cpp, llama.cpp still leads.
+    cleanup();
+    const polyLower = localModel({
+      ...polyUnavailable,
+      availability: { downloadable: true },
+      best_for_host: false,
+      recommended: false,
+      suitability_rank: 2,
+    });
+    await renderPage(
+      setup([
+        labView({
+          models: [modelView(polyLower), modelView(llamaBest)],
+          pools: [gpuPool(0, 16), memoryPool("system", 32)],
+        }),
+      ]),
+    );
+    await findModels();
+    fireEvent.click(
+      within(card("Inkling 2 Mini")).getByRole("combobox", {
+        name: "Choose version for Inkling 2 Mini",
+      }),
+    );
+    expect(
+      Array.from(document.querySelectorAll("[data-select-group]")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["llama.cpp · Recommended", "PolyStrata"]);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // On Apple Silicon, an unavailable fit="none" PolyStrata row keeps unified Metal hint wording.
+    cleanup();
+    const macUnavailablePoly = localModel({
+      availability: {
+        downloadable: false,
+        reason: { code: "MEMORY_INSUFFICIENT", need_bytes: gb(26.2) },
+      },
+      display_name: "Inkling 2 Mini",
+      download_bytes: gb(17),
+      engine: "polystrata",
+      engine_display_name: "PolyStrata",
+      engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      memory_bytes: gb(26.2),
+      name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+      pool: undefined,
+      quant: "UD-Q4_K_XL",
+      state: "absent",
+    });
+    const darwinView = labView({
+      models: [modelView(macUnavailablePoly)],
+      pools: [memoryPool("unified", 16)],
+    });
+    darwinView.computer.host = {
+      ...darwinView.computer.host!,
+      platform: "darwin",
+    };
+    await renderPage(setup([darwinView]));
+    await findModels();
+    const darwinPolyBadge = card("Inkling 2 Mini").querySelector(
+      '[data-engine="polystrata"]',
+    ) as HTMLElement;
+    const darwinTooltip = within(
+      darwinPolyBadge.parentElement as HTMLElement,
+    ).getByRole("tooltip").textContent;
+    expect(darwinTooltip).toContain("Apple Silicon Metal acceleration");
+    expect(darwinTooltip).not.toContain("hybrid GPU + RAM");
   });
 });

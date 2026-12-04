@@ -17,6 +17,8 @@ import { Icon } from "@/components/ui/icon";
 export interface SelectItemProps {
   children: ReactNode;
   disabled?: boolean;
+  /** Optional section heading rendered above contiguous items sharing this group label. */
+  group?: string;
   /** Compact label rendered in the trigger when selected; falls back to `children`. */
   triggerLabel?: ReactNode;
   value: string;

@@ -3060,10 +3060,16 @@ describe("setup page model picker", () => {
     expect(
       [...polyRow.querySelectorAll(".mc")].map((c) => c.textContent),
     ).toEqual(["17.0 GB", "PolyStrata"]);
+    const llamaChip = llamaRow.querySelector<HTMLElement>(
+      '.mc[data-kind="engine"]',
+    )!;
+    expect(llamaChip.dataset.engine).toBe("llama.cpp");
+    expect(llamaChip.dataset.accelerated).toBeUndefined();
     const polyChip = polyRow.querySelector<HTMLElement>(
       '.mc[data-kind="engine"]',
     )!;
     expect(polyChip.dataset.engine).toBe("polystrata");
+    expect(polyChip.dataset.accelerated).toBe("true");
     expect(polyChip.title).toBe("PolyStrata 0.2.20-poly.9 · Metal");
 
     polyRow.click();
@@ -3076,6 +3082,301 @@ describe("setup page model picker", () => {
     );
     expect($("local-model-sub").textContent).toBe(
       "Thinking Machines · PolyStrata",
+    );
+    // Step 1 does not repeat "· PolyStrata" when a dev105+ option has no displayName.
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          model: {
+            name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+            library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+            downloadBytes: 17 * GB,
+            diskBytes: 18 * GB,
+            memoryBytes: 17 * GB,
+          },
+          models: [
+            option({
+              library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+              name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+              quant: "UD-Q4_K_XL",
+              engine: "polystrata",
+              downloadBytes: 17 * GB,
+              recommended: true,
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    expect($("source-local-about").textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata · On this computer",
+    );
+  });
+
+  it("shows PolyStrata, high-fidelity compact badges, context window, split VRAM + System RAM bars, grouped picker, and PolyStrata engine progress", async () => {
+    const polyModels: SetupLocalModelsCheck = {
+      ...capable,
+      gpu: "RTX 4060 Ti 16GB",
+      gpuTotalMemoryBytes: 16 * GB,
+      gpuFreeMemoryBytes: 14 * GB,
+      memoryBytes: 32 * GB,
+      totalMemoryBytes: 32 * GB,
+      availableMemoryBytes: 24 * GB,
+      model: {
+        name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+        library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+        downloadBytes: 10.6 * GB,
+        diskBytes: 11 * GB,
+        memoryBytes: 8.9 * GB,
+      },
+      models: [
+        option({
+          library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+          displayName: "Inkling 2 Mini",
+          groupId: "inkling-2-mini",
+          quant: "GSQ-RCO-IQ3_S",
+          engine: "polystrata",
+          engineDisplayName: "PolyStrata",
+          engineLabel: "PolyStrata 0.2.20-poly.9 · CUDA",
+          fit: "gpu",
+          offloadMode: "hybrid_gpu_ram",
+          hostRamBytes: 1.2 * GB,
+          contextTokens: 131_072,
+          quantMethod: "gsq_rco",
+          quantFidelity: "high_fidelity_compact",
+          baselineComparison: {
+            referenceQuant: "UD-Q4_K_XL",
+            downloadSavedBytes: 5.8 * GB,
+            memorySavedBytes: 5.1 * GB,
+            contextDeltaTokens: 0,
+          },
+          downloadBytes: 10.6 * GB,
+          memoryBytes: 8.9 * GB,
+          quality: 54,
+          decodeTokS: 96,
+          recommended: true,
+          bestForHost: true,
+        }),
+        option({
+          library: "inkling-2-mini:UD-Q4_K_M",
+          name: "Inkling 2 Mini (UD-Q4_K_M)",
+          displayName: "Inkling 2 Mini",
+          groupId: "inkling-2-mini",
+          quant: "UD-Q4_K_M",
+          engine: "llama.cpp",
+          engineDisplayName: "llama.cpp",
+          fit: "gpu",
+          contextTokens: 131_072,
+          quantFidelity: "near_lossless",
+          downloadBytes: 16.4 * GB,
+          memoryBytes: 14 * GB,
+          quality: 55,
+          decodeTokS: 52,
+        }),
+        option({
+          library: "inkling-2-mini-q2-poly:UD-Q2_K_XL",
+          name: "Inkling 2 Mini (UD-Q2_K_XL)",
+          displayName: "Inkling 2 Mini",
+          groupId: "inkling-2-mini",
+          quant: "UD-Q2_K_XL",
+          engine: "polystrata",
+          engineDisplayName: "PolyStrata",
+          fit: "gpu",
+          quantFidelity: "ultra_compact",
+          downloadBytes: 8 * GB,
+          memoryBytes: 7 * GB,
+          quality: 38,
+          decodeTokS: 108,
+        }),
+      ],
+    };
+
+    const { push } = await openPage(welcome(polyModels), "welcome");
+    // Step 1 Local model card previews model + PolyStrata.
+    expect($("source-local-about").textContent).toBe(
+      "Inkling 2 Mini · PolyStrata · On this computer",
+    );
+
+    open("local");
+    // Step 2 shows clean displayName + Recommended + High-fidelity compact (never Near-lossless) + PolyStrata.
+    expect($("local-model-name").textContent).toBe("Inkling 2 Mini");
+    expect($("local-model-badges").hidden).toBe(false);
+    expect(
+      [...$("local-model-badges").querySelectorAll(".m-badge")].map(
+        (el) => el.textContent,
+      ),
+    ).toEqual([
+      "Recommended",
+      "High-fidelity compact · GSQ-RCO-IQ3_S",
+      "PolyStrata",
+    ]);
+    expect($("local-model-badges").textContent).not.toContain("Near-lossless");
+    expect($("local-model-savings").textContent).toBe(
+      "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL",
+    );
+    // Specs include Quality, Speed, and Context (128K).
+    expect($("local-facts").dataset.cols).toBe("3");
+    expect(
+      [...document.querySelectorAll("#local-facts > div")].map(
+        (cell) => cell.querySelector("span")!.textContent,
+      ),
+    ).toEqual(["Quality", "Speed · est.", "Context"]);
+    expect($("local-model-context").textContent).toBe("128K");
+    // Hybrid VRAM + System RAM split bars instead of plotting VRAM against System RAM.
+    expect($("local-model-memory").dataset.memoryMode).toBe("hybrid");
+    expect($("local-model-mem-label").textContent).toBe("VRAM");
+    expect($("local-model-mem").textContent).toBe("8.9 GB of 16 GB");
+    expect($("local-model-ram").hidden).toBe(false);
+    expect($("local-model-ram-mem").textContent).toBe("1.2 GB of 32 GB");
+
+    // Step 2 Change picker groups siblings by groupId and differentiates ultra_compact from Sonnet 4.6.
+    $("model-change").click();
+    const groups = document.querySelectorAll("#model-list .mgroup");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.getAttribute("data-group")).toBe("inkling-2-mini");
+    expect(groups[0]!.querySelector(".mgroup-title")!.textContent).toBe(
+      "Inkling 2 Mini",
+    );
+    expect(groups[0]!.querySelector(".mgroup-count")!.textContent).toBe(
+      "3 builds",
+    );
+    const polyRow = rowFor("inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S");
+    expect(
+      [...polyRow.querySelectorAll(".mc")].map((c) => c.textContent),
+    ).toEqual(["10.6 GB", "PolyStrata", "Best fit", "High-fidelity compact"]);
+    expect(
+      [...polyRow.querySelectorAll(".meter em")].map((c) => c.textContent),
+    ).toEqual(["≈ Sonnet 4.6", "~96 tok/s"]);
+    const q2Row = rowFor("inkling-2-mini-q2-poly:UD-Q2_K_XL");
+    expect(q2Row.querySelector(".meter em")!.textContent).toBe("Capable");
+
+    // Step 3 names PolyStrata while downloading the inference engine.
+    const installing = state("installing");
+    push({
+      ...installing,
+      localServer: {
+        ...installing.localServer,
+        localModels: polyModels,
+        transfer: {
+          label: "Downloading inference engine",
+          subject: "engine",
+          completed: 50 * 1024 ** 2,
+          total: 200 * 1024 ** 2,
+        },
+      },
+    });
+    expect($("installing-step").textContent).toBe(
+      "Downloading PolyStrata engine",
+    );
+
+    // Chinese locale verifies translated badges, savings, hybrid labels, and engine download line.
+    const { push: pushZh } = await openPage(
+      welcome(polyModels),
+      "welcome",
+      "zh-CN",
+    );
+    expect($("source-local-about").textContent).toBe(
+      zhCN.setup.sourceLocalAboutModelEngine
+        .replace("{model}", "Inkling 2 Mini")
+        .replace("{engine}", "PolyStrata"),
+    );
+    open("local");
+    expect($("local-model-badges").textContent).toContain(
+      zhCN.setup.quantFidelityHighFidelityCompact,
+    );
+    expect($("local-model-mem-label").textContent).toBe(zhCN.setup.memoryVram);
+    pushZh({
+      ...installing,
+      localServer: {
+        ...installing.localServer,
+        localModels: polyModels,
+        transfer: {
+          label: "Downloading inference engine",
+          subject: "engine",
+          completed: 50 * 1024 ** 2,
+          total: 200 * 1024 ** 2,
+        },
+      },
+    });
+    expect($("installing-step").textContent).toBe(
+      zhCN.setup.stepEngineNamed.replace("{engine}", "PolyStrata"),
+    );
+  });
+
+  it("omits download savings when baselineComparison saves VRAM or memory only", async () => {
+    const baseOption = option({
+      library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      name: "Inkling 2 Mini (UD-Q4_K_XL)",
+      displayName: "Inkling 2 Mini",
+      groupId: "inkling-2-mini",
+      quant: "UD-Q4_K_XL",
+      engine: "polystrata",
+      engineDisplayName: "PolyStrata",
+      fit: "gpu",
+      offloadMode: "hybrid_gpu_ram",
+      baselineComparison: {
+        referenceQuant: "UD-Q4_K_XL",
+        downloadSavedBytes: 0,
+        memorySavedBytes: 4 * GB,
+        contextDeltaTokens: 0,
+      },
+      downloadBytes: 16 * GB,
+      memoryBytes: 10 * GB,
+      fits: true,
+      recommended: true,
+    });
+    const vramOnlyModels: SetupLocalModelsCheck = {
+      ...capable,
+      model: {
+        name: "Inkling 2 Mini (UD-Q4_K_XL)",
+        library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+        downloadBytes: 16 * GB,
+        diskBytes: 18 * GB,
+        memoryBytes: 10 * GB,
+      },
+      models: [baseOption],
+    };
+
+    await openPage(welcome(vramOnlyModels), "welcome");
+    open("local");
+    expect($("local-model-savings").hidden).toBe(false);
+    expect($("local-model-savings").textContent).toBe(
+      "Saves 4.0 GB VRAM vs UD-Q4_K_XL",
+    );
+
+    const unifiedOnlyModels: SetupLocalModelsCheck = {
+      ...vramOnlyModels,
+      models: [
+        {
+          ...baseOption,
+          fit: "unified",
+          offloadMode: "unified",
+        },
+      ],
+    };
+    await openPage(welcome(unifiedOnlyModels), "welcome");
+    open("local");
+    expect($("local-model-savings").textContent).toBe(
+      "Saves 4.0 GB memory vs UD-Q4_K_XL",
+    );
+
+    await openPage(welcome(vramOnlyModels), "welcome", "zh-CN");
+    open("local");
+    expect($("local-model-savings").textContent).toBe(
+      zhCN.setup.baselineSavingsVramOnly
+        .replace("{memory}", "4.0 GB")
+        .replace("{reference}", "UD-Q4_K_XL"),
+    );
+
+    await openPage(welcome(unifiedOnlyModels), "welcome", "zh-CN");
+    open("local");
+    expect($("local-model-savings").textContent).toBe(
+      zhCN.setup.baselineSavingsMemoryOnly
+        .replace("{memory}", "4.0 GB")
+        .replace("{reference}", "UD-Q4_K_XL"),
     );
   });
 });

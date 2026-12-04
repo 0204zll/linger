@@ -1471,4 +1471,134 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       actionErrorCopy("LOCAL_MODEL_INVALID_STATE", translate, parsed?.detail),
     ).toBe(detail);
   });
+
+  it("groups by group_id, uses display_name cleanly, ranks by suitability_rank / best_for_host, and favors GSQ-RCO IQ3_S PolyStrata over legacy fallback", () => {
+    // group_id unites variants hosted in different HF repos.
+    const gsq = localModel({
+      display_name: "Qwen3.8 Flash Next",
+      engine: "polystrata",
+      group_id: "qwen3.8-flash-next",
+      id: "qwen3.8-flash-next-gsq:GSQ-RCO-IQ3_S",
+      name: "Qwen3.8 Flash Next (GSQ-RCO IQ3_S)",
+      quant: "GSQ-RCO-IQ3_S",
+      source_url: "https://huggingface.co/ISTA-DASLab/Qwen3.8-GSQ",
+      suitability_rank: 1,
+    });
+    const unsloth = localModel({
+      display_name: "Qwen3.8 Flash Next",
+      engine: "llama.cpp",
+      group_id: "qwen3.8-flash-next",
+      id: "qwen3.8-flash-next:UD-Q4_K_M",
+      name: "Qwen3.8 Flash Next (UD-Q4_K_M)",
+      quant: "UD-Q4_K_M",
+      source_url: "https://huggingface.co/unsloth/Qwen3.8-GGUF",
+      suitability_rank: 2,
+    });
+    expect(modelGroupKey(gsq)).toBe("group:qwen3.8-flash-next");
+    expect(modelGroupKey(unsloth)).toBe("group:qwen3.8-flash-next");
+    expect(modelBaseName(gsq)).toBe("Qwen3.8 Flash Next");
+    // Even without display_name, hyphen vs space in trailing quant strips cleanly.
+    expect(
+      modelBaseName({
+        ...gsq,
+        display_name: undefined,
+      }),
+    ).toBe("Qwen3.8 Flash Next");
+
+    // Legacy fallback (without suitability_rank) puts PolyStrata GSQ-RCO IQ3_S above legacy Q4/Q2.
+    const polyGsqLegacy = localModel({
+      engine: "polystrata",
+      fit: "gpu",
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      memory_bytes: gb(8.9),
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S) · PolyStrata",
+      pool: "gpu:0",
+      quant: "GSQ-RCO-IQ3_S",
+      quant_fidelity: "high_fidelity_compact",
+      quant_method: "gsq_rco",
+      state: "absent",
+    });
+    const polyQ2Legacy = localModel({
+      engine: "polystrata",
+      fit: "gpu",
+      id: "inkling-2-mini-q2-poly:UD-Q2_K_XL",
+      memory_bytes: gb(7.0),
+      name: "Inkling 2 Mini (UD-Q2_K_XL) · PolyStrata",
+      pool: "gpu:0",
+      quant: "UD-Q2_K_XL",
+      state: "absent",
+    });
+    const legacyOrdered = modelEntries(
+      labView({
+        models: [modelView(polyQ2Legacy), modelView(polyGsqLegacy)],
+      }),
+    );
+    expect(featuredInklingEntry(legacyOrdered)?.model.id).toBe(
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+    );
+
+    // Structured suitability_rank overrides fallback order on hosts where Q4 is ranked #1.
+    const q4Rank1 = localModel({
+      best_for_host: true,
+      engine: "polystrata",
+      fit: "gpu",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      memory_bytes: gb(16.4),
+      name: "Inkling 2 Mini (UD-Q4_K_XL)",
+      pool: "gpu:0",
+      quant: "UD-Q4_K_XL",
+      state: "absent",
+      suitability_rank: 1,
+    });
+    const gsqRank2 = {
+      ...polyGsqLegacy,
+      group_id: "inkling-2-mini",
+      suitability_rank: 2,
+    };
+    const rankedSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [modelView(gsqRank2), modelView(q4Rank1)],
+        }),
+      ),
+    );
+    expect(rankedSections.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+    );
+    expect(
+      rankedSections.spotlight?.variants.map((variant) => variant.model.id),
+    ).toEqual([
+      "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+    ]);
+
+    // localSwitchTargets prefers loaded -> best_for_host -> suitability_rank -> polystrata over larger memory_bytes.
+    const idleLargeLlama = localModel({
+      engine: "llama.cpp",
+      id: "inkling-2-mini:UD-Q4_K_M",
+      memory_bytes: gb(18),
+      name: "Inkling 2 Mini (UD-Q4_K_M)",
+      quant: "UD-Q4_K_M",
+      state: "idle",
+      suitability_rank: 2,
+    });
+    const idleCompactPoly = localModel({
+      best_for_host: true,
+      engine: "polystrata",
+      id: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      memory_bytes: gb(8.9),
+      name: "Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+      quant: "GSQ-RCO-IQ3_S",
+      state: "idle",
+      suitability_rank: 1,
+    });
+    const switchView = labView({
+      models: [modelView(idleLargeLlama), modelView(idleCompactPoly)],
+    });
+    expect(localSwitchTargets(switchView).map((model) => model.id)).toEqual([
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      "inkling-2-mini:UD-Q4_K_M",
+    ]);
+  });
 });
