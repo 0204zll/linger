@@ -106,8 +106,13 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   multi-engine Room Pi model pickers),
   capability/parameter/context badges (never matched against
   `name` or `description`), state-distinct cards (`loaded`, `recommended`,
-  `failed` with short failure reasons and direct `Remove` for damaged/missing
-  files, `unavailable`), download speed/ETA, live direct-Pi `Connection`
+  `download_only` gated strictly on `availability.downloadable === true` when
+  `fit === "none"` or `MEMORY_INSUFFICIENT` with an amber warning and
+  `Download only` CTA so older kits that report `downloadable: false` stay
+  blocked, `standby_no_room` for on-disk `idle` models awaiting VRAM/RAM with
+  amber shortfall guidance, `Load` retry, and `Remove`, `failed` with short
+  failure reasons and direct `Remove` for damaged/missing files, `unavailable`),
+  download speed/ETA, live direct-Pi `Connection`
   readiness, and top diagnostic callouts with a two-column model-card facts
   grid (including `Engine` with unified-memory Apple Silicon Metal hints,
   `Concurrency`, and hybrid `System memory` only for non-unified fits) from

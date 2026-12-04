@@ -2826,7 +2826,8 @@ export const runnerGatewayEnvelopeSchema = {
           type: "boolean",
         },
         reason: {
-          description: "Present only when downloadable is false.",
+          description:
+            "Why the model cannot be downloaded, or why a downloadable model cannot currently fit in memory (MEMORY_INSUFFICIENT).",
           $ref: "#/$defs/LocalModelAvailabilityReason",
         },
       },

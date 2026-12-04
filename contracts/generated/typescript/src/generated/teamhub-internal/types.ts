@@ -2849,7 +2849,7 @@ export interface components {
     };
     LocalModelAvailability: {
       downloadable: boolean;
-      /** @description Present only when downloadable is false. */
+      /** @description Why the model cannot be downloaded, or why a downloadable model cannot currently fit in memory (MEMORY_INSUFFICIENT). */
       reason?: components["schemas"]["LocalModelAvailabilityReason"];
     };
     /**

@@ -110,6 +110,7 @@ export const localModelsMessages = defineMessages("localModels", {
 
   // A model row.
   statusAvailable: "Not downloaded",
+  statusDownloadOnly: "Download only",
   statusDownloading: "Downloading",
   statusFailed: "Couldn't load",
   statusIdle: "Standby",
@@ -143,6 +144,7 @@ export const localModelsMessages = defineMessages("localModels", {
   variantLabelWithEngine: "{quant} · {engine}",
   variantOptionDetail: "{label} · {detail}",
   noRoomYet: "no room to load yet",
+  downloadsToStandby: "downloads to standby",
   standbyAutoLoad: "loads automatically",
   lowMemoryModePill: "Low-memory mode",
   lowMemoryModePillPosture: "Low-memory mode · {posture}",
@@ -161,11 +163,15 @@ export const localModelsMessages = defineMessages("localModels", {
     "Loaded under high memory pressure — closing unused apps improves responsiveness.",
   usedByNames: "Used by {names}",
   actionDownload: "Download",
+  actionDownloadOnly: "Download only",
   actionResumeDownload: "Resume download",
   actionLoad: "Load",
   actionLoadAnyway: "Load Anyway",
   actionUnload: "Unload",
   downloadModel: "Download {name}",
+  downloadOnlyModel: "Download {name} only",
+  downloadOnlyButtonHint:
+    "Downloads weights to standby without loading into memory.",
   cancelModel: "Cancel {name}",
   resumeDownloadModel: "Resume download {name}",
   removeModel: "Remove {name}",
@@ -459,6 +465,40 @@ export const localModelsMessages = defineMessages("localModels", {
   shortUnknownError: "unexpected error",
   noteNoRoomToLoad:
     "It downloaded, but there wasn't enough free {place} to load it. Load it when there is room.",
+  shortLoadNeedsVramSize: "Needs {need} VRAM to load",
+  shortLoadNeedsVram: "Not enough VRAM to load",
+  shortLoadNeedsRamSize: "Needs {need} RAM to load",
+  shortLoadNeedsRam: "Not enough system memory to load",
+  shortLoadNeedsMemorySize: "Needs {need} memory to load",
+  shortLoadNeedsMemory: "Not enough memory to load",
+  downloadOnlyVramSizes:
+    "Not enough GPU memory (VRAM) right now (needs {need}, {have} available). Downloads to standby — free VRAM to load it later.",
+  downloadOnlyVram:
+    "Not enough GPU memory (VRAM) right now. Downloads to standby — free VRAM to load it later.",
+  downloadOnlyRamSizes:
+    "Not enough system memory (RAM) right now (needs {need}, {have} available). Downloads to standby — free memory to load it later.",
+  downloadOnlyRam:
+    "Not enough system memory (RAM) right now. Downloads to standby — free memory to load it later.",
+  downloadOnlyMemorySizes:
+    "Not enough memory right now (needs {need}, {have} available). Downloads to standby — free memory to load it later.",
+  downloadOnlyMemoryNeedOnly:
+    "Needs {need} of memory to load. Downloads to standby — free memory to load it later.",
+  downloadOnlyMemory:
+    "Not enough memory right now. Downloads to standby — free memory to load it later.",
+  standbyShortfallVramSizes:
+    "Downloaded and waiting in standby — needs {need} of GPU memory (VRAM), {have} available. Free VRAM, then click Load.",
+  standbyShortfallVram:
+    "Downloaded and waiting in standby — not enough GPU memory (VRAM) right now. Free VRAM, then click Load.",
+  standbyShortfallRamSizes:
+    "Downloaded and waiting in standby — needs {need} of system memory (RAM), {have} available. Free memory, then click Load.",
+  standbyShortfallRam:
+    "Downloaded and waiting in standby — not enough system memory (RAM) right now. Free memory, then click Load.",
+  standbyShortfallMemorySizes:
+    "Downloaded and waiting in standby — needs {need} of memory, {have} available. Free memory, then click Load.",
+  standbyShortfallMemoryNeedOnly:
+    "Downloaded and waiting in standby — needs {need} of memory to load. Free memory, then click Load.",
+  standbyShortfallMemory:
+    "Downloaded and waiting in standby — not enough memory right now. Free memory, then click Load.",
 
   // Why a model can't be downloaded to this Computer.
   shortNeedsDisk: "needs more disk",

@@ -6,13 +6,17 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   baselineSavingsCopy,
   byokFailureCopy,
+  downloadOnlyDetailCopy,
   engineHintCopy,
+  memoryInsufficientRefusalCopy,
+  memoryLoadShortfallShortCopy,
   modelSourceFailureCopy,
   offloadModeCopy,
   quantDisplayCopy,
   quantFidelityCopy,
   quantMethodHintCopy,
   recommendationStripItems,
+  standbyMemoryShortfallCopy,
 } from "./local-models-copy";
 
 afterEach(() => {
@@ -279,6 +283,89 @@ describe("local-models-copy catalog v2 presentation helpers", () => {
         .replace("{download}", "5.8 GB")
         .replace("{memory}", "5.1 GB")
         .replace("{reference}", "UD-Q4_K_XL"),
+    );
+  });
+
+  it("words download-only, standby shortfall, and memory refusal messages in English and Simplified Chinese", async () => {
+    const gb = (n: number) => Math.round(n * 1024 ** 3);
+    const vramModel = {
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT" as const,
+          have_bytes: gb(8),
+          memory_kind: "vram" as const,
+          need_bytes: gb(21.4),
+        },
+      },
+      memory_bytes: gb(21.4),
+    };
+    const ramModel = {
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT" as const,
+          have_bytes: gb(16),
+          memory_kind: "ram" as const,
+          need_bytes: gb(32),
+        },
+      },
+      memory_bytes: gb(32),
+    };
+    const reasonlessModel = {
+      availability: { downloadable: true },
+      memory_bytes: gb(24),
+    };
+
+    expect(memoryLoadShortfallShortCopy(vramModel, translate)).toBe(
+      "Needs 21.4 GB VRAM to load",
+    );
+    expect(memoryLoadShortfallShortCopy(ramModel, translate)).toBe(
+      "Needs 32 GB RAM to load",
+    );
+    expect(memoryLoadShortfallShortCopy(reasonlessModel, translate)).toBe(
+      "Needs 24 GB memory to load",
+    );
+    expect(downloadOnlyDetailCopy(vramModel, translate)).toBe(
+      "Not enough GPU memory (VRAM) right now (needs 21.4 GB, 8 GB available). Downloads to standby — free VRAM to load it later.",
+    );
+    expect(downloadOnlyDetailCopy(ramModel, translate)).toBe(
+      "Not enough system memory (RAM) right now (needs 32 GB, 16 GB available). Downloads to standby — free memory to load it later.",
+    );
+    expect(downloadOnlyDetailCopy(reasonlessModel, translate)).toBe(
+      "Needs 24 GB of memory to load. Downloads to standby — free memory to load it later.",
+    );
+    expect(standbyMemoryShortfallCopy(vramModel, translate)).toBe(
+      "Downloaded and waiting in standby — needs 21.4 GB of GPU memory (VRAM), 8 GB available. Free VRAM, then click Load.",
+    );
+    expect(standbyMemoryShortfallCopy(reasonlessModel, translate)).toBe(
+      "Downloaded and waiting in standby — needs 24 GB of memory to load. Free memory, then click Load.",
+    );
+    expect(
+      memoryInsufficientRefusalCopy(
+        { freeBytes: gb(8), needBytes: gb(18.6), shortfallBytes: gb(10.6) },
+        translate,
+      ),
+    ).toBe(
+      "Needs 10.6 GB more free memory (8 GB free, 18.6 GB minimum required).",
+    );
+    expect(memoryInsufficientRefusalCopy(undefined, translate)).toBe(
+      "The computer doesn't have enough memory for this model.",
+    );
+
+    await setLanguage("zh-CN");
+    expect(memoryLoadShortfallShortCopy(vramModel, translate)).toBe(
+      zhCN.localModels.shortLoadNeedsVramSize.replace("{need}", "21.4 GB"),
+    );
+    expect(downloadOnlyDetailCopy(vramModel, translate)).toBe(
+      zhCN.localModels.downloadOnlyVramSizes
+        .replace("{need}", "21.4 GB")
+        .replace("{have}", "8 GB"),
+    );
+    expect(standbyMemoryShortfallCopy(vramModel, translate)).toBe(
+      zhCN.localModels.standbyShortfallVramSizes
+        .replace("{need}", "21.4 GB")
+        .replace("{have}", "8 GB"),
     );
   });
 });

@@ -267,7 +267,9 @@ components:
           type: boolean
         reason:
           $ref: "#/components/schemas/LocalModelAvailabilityReason"
-          description: Present only when downloadable is false.
+          description: >-
+            Why the model cannot be downloaded, or why a downloadable model
+            cannot currently fit in memory (MEMORY_INSUFFICIENT).
     LocalModelAvailabilityReason:
       type: object
       additionalProperties: false

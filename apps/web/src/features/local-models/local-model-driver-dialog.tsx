@@ -27,6 +27,7 @@ import { formatBytes } from "@/lib/format-bytes";
 import { useDesktopDriverUpdate } from "./desktop-driver-update";
 import { localModelsMessages as m } from "./local-models.messages";
 import type { LocalModel, LocalModelsView } from "./local-models-queries";
+import { modelStatus } from "./local-models-rules";
 
 export interface DriverUpdateReason {
   readonly required_cuda?: string;
@@ -164,7 +165,8 @@ export function UpdateDriverDialog({
       liveModel.availability.reason?.code !== "DRIVER_UPDATE_REQUIRED"
     : view.models.some(
         (item) =>
-          item.model.availability.downloadable || item.model.state !== "absent",
+          modelStatus(item.model) === "available" ||
+          item.model.state !== "absent",
       );
 
   const currentVersion =

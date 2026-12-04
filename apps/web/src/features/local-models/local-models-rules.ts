@@ -26,7 +26,7 @@ import type {
 
 /**
  * Every status a model has on one Computer, in list order. The first five
- * are on the Computer (or downloading to it); the last two are not.
+ * are on the Computer (or downloading to it); the last three are not.
  */
 export const modelStatuses = [
   "loaded",
@@ -35,18 +35,108 @@ export const modelStatuses = [
   "idle",
   "downloading",
   "available",
+  "download_only",
   "unavailable",
 ] as const;
 
 export type ModelStatus = (typeof modelStatuses)[number];
 
+/**
+ * Structured availability and standby classification for a catalog model row.
+ *
+ * - `ready`: absent, downloadable, and fits this Computer's memory.
+ * - `download_only`: absent, downloadable (`downloadable === true`), and cannot
+ *   currently fit in VRAM/RAM (`fit === "none"` or `MEMORY_INSUFFICIENT`).
+ * - `standby_no_room`: on disk in `idle` standby waiting on VRAM/RAM headroom
+ *   (`note.code === "NO_ROOM_TO_LOAD"`, `fit === "none"`, or
+ *   `MEMORY_INSUFFICIENT`).
+ * - `blocked`: absent and `downloadable === false` (disk space, unsupported
+ *   platform/GPU/driver/runtime, or an older localmodels release blocking it).
+ * - `active`: on the Computer and not in memory-constrained standby.
+ */
+export type ModelAvailabilityState =
+  | { kind: "ready" }
+  | {
+      kind: "download_only";
+      reason: LocalModel["availability"]["reason"] | undefined;
+    }
+  | {
+      kind: "standby_no_room";
+      hasMemoryShortfall: boolean;
+      hasNote: boolean;
+      reason: LocalModel["availability"]["reason"] | undefined;
+    }
+  | {
+      kind: "blocked";
+      reason: LocalModel["availability"]["reason"] | undefined;
+    }
+  | { kind: "active"; state: Exclude<LocalModel["state"], "absent"> };
+
 export interface ModelEntry extends LocalModelView {
   status: ModelStatus;
 }
 
+/** Whether the Computer reports a memory/VRAM fit shortfall on this model. */
+export function hasMemoryFitShortfall(model: LocalModel): boolean {
+  return (
+    model.fit === "none" ||
+    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
+  );
+}
+
+/**
+ * Whether an absent model can be downloaded to standby even though it cannot
+ * currently fit in VRAM/RAM. Strictly gated on `availability.downloadable === true`
+ * so older localmodels releases that still block download on memory shortfalls
+ * stay blocked instead of exposing a failing button.
+ */
+export function isDownloadOnlyModel(model: LocalModel): boolean {
+  return (
+    model.state === "absent" &&
+    model.availability.downloadable &&
+    hasMemoryFitShortfall(model)
+  );
+}
+
+/**
+ * Whether an installed `idle` model is waiting in standby because memory/VRAM
+ * is currently insufficient to load it.
+ */
+export function isStandbyNoRoomModel(model: LocalModel): boolean {
+  return (
+    model.state === "idle" &&
+    (model.note?.code === "NO_ROOM_TO_LOAD" || hasMemoryFitShortfall(model))
+  );
+}
+
+/** Classifies a catalog model into its availability or standby state. */
+export function modelAvailabilityState(
+  model: LocalModel,
+): ModelAvailabilityState {
+  if (model.state === "absent") {
+    if (!model.availability.downloadable) {
+      return { kind: "blocked", reason: model.availability.reason };
+    }
+    if (hasMemoryFitShortfall(model)) {
+      return { kind: "download_only", reason: model.availability.reason };
+    }
+    return { kind: "ready" };
+  }
+  if (isStandbyNoRoomModel(model)) {
+    return {
+      hasMemoryShortfall: hasMemoryFitShortfall(model),
+      hasNote: model.note?.code === "NO_ROOM_TO_LOAD",
+      kind: "standby_no_room",
+      reason: model.availability.reason,
+    };
+  }
+  return { kind: "active", state: model.state };
+}
+
 export function modelStatus(model: LocalModel): ModelStatus {
   if (model.state !== "absent") return model.state;
-  return model.availability.downloadable ? "available" : "unavailable";
+  if (!model.availability.downloadable) return "unavailable";
+  return isDownloadOnlyModel(model) ? "download_only" : "available";
 }
 
 /**
@@ -76,6 +166,7 @@ export function isModelOnComputer(
 ): boolean {
   return (
     status !== "available" &&
+    status !== "download_only" &&
     status !== "unavailable" &&
     !downloadStopped(model)
   );
@@ -162,19 +253,39 @@ function compareSuitabilityRank(left: LocalModel, right: LocalModel): number {
   return 0;
 }
 
+function groupVariantTier(entry: ModelEntry): number {
+  switch (entry.status) {
+    case "loaded":
+      return 0;
+    case "loading":
+      return 1;
+    case "failed":
+      return 2;
+    case "idle":
+      return 3;
+    case "downloading":
+      return 4;
+    case "available":
+      return 5;
+    case "unavailable":
+      return isActionableUnavailableReason(entry.model) ? 6 : 8;
+    case "download_only":
+      return 7;
+  }
+}
+
 function compareGroupVariants(
   a: ModelEntry,
   b: ModelEntry,
   isInklingGroup: boolean,
 ): number {
-  const statusDiff =
-    modelStatuses.indexOf(a.status) - modelStatuses.indexOf(b.status);
-  if (statusDiff !== 0) return statusDiff;
+  const tierDiffByStatus = groupVariantTier(a) - groupVariantTier(b);
+  if (tierDiffByStatus !== 0) return tierDiffByStatus;
   if (a.status === "unavailable" && b.status === "unavailable") {
-    const aActionable = isActionableUnavailableReason(a.model);
-    const bActionable = isActionableUnavailableReason(b.model);
-    if (aActionable !== bActionable) return aActionable ? -1 : 1;
-    if (aActionable && bActionable) {
+    if (
+      isActionableUnavailableReason(a.model) &&
+      isActionableUnavailableReason(b.model)
+    ) {
       return compareSuitabilityRank(a.model, b.model);
     }
     const shortfallDiff =
@@ -185,6 +296,17 @@ function compareGroupVariants(
     const bNeed =
       b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
     if (aNeed !== bNeed) return aNeed - bNeed;
+  }
+  if (a.status === "download_only" && b.status === "download_only") {
+    const shortfallDiff =
+      memoryShortfallBytes(a.model) - memoryShortfallBytes(b.model);
+    if (shortfallDiff !== 0) return shortfallDiff;
+    const aNeed =
+      a.model.availability.reason?.need_bytes ?? a.model.memory_bytes;
+    const bNeed =
+      b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
+    if (aNeed !== bNeed) return aNeed - bNeed;
+    return compareSuitabilityRank(a.model, b.model);
   }
   const fitDiff = fitOrder[a.model.fit] - fitOrder[b.model.fit];
   if (fitDiff !== 0) return fitDiff;
@@ -251,10 +373,15 @@ export function featuredInklingEntry(
 
 /**
  * Whether a model is active on the Computer (installed, loading, downloading,
- * or failed), as opposed to absent from disk (`available` or `unavailable`).
+ * or failed), as opposed to absent from disk (`available`, `download_only`, or
+ * `unavailable`).
  */
 export function isActiveOnComputer(status: ModelStatus): boolean {
-  return status !== "available" && status !== "unavailable";
+  return (
+    status !== "available" &&
+    status !== "download_only" &&
+    status !== "unavailable"
+  );
 }
 
 const FEATURED_INKLING_GROUP_KEY = "featured:inkling-2-mini";
@@ -332,6 +459,7 @@ export interface LibrarySections {
   spotlightPosition: "top" | "afterAvailable";
   onComputer: ModelCardGroup[];
   available: ModelCardGroup[];
+  downloadOnly: ModelCardGroup[];
   unavailable: ModelCardGroup[];
   /** Show per-row engine pills when multiple engines or an accelerated engine exist. */
   showEngineBadge: boolean;
@@ -366,6 +494,7 @@ export function buildModelGroups(
   let spotlight: ModelCardGroup | undefined;
   const onComputer: ModelCardGroup[] = [];
   const available: ModelCardGroup[] = [];
+  const downloadOnly: ModelCardGroup[] = [];
   const unavailable: ModelCardGroup[] = [];
 
   for (const [key, members] of grouped.entries()) {
@@ -396,6 +525,8 @@ export function buildModelGroups(
       onComputer.push(primaryGroup);
     } else if (best.status === "available") {
       available.push(primaryGroup);
+    } else if (best.status === "download_only") {
+      downloadOnly.push(primaryGroup);
     } else {
       unavailable.push(primaryGroup);
     }
@@ -411,7 +542,8 @@ export function buildModelGroups(
 
   const spotlightPosition =
     spotlight &&
-    spotlight.defaultEntry.status === "unavailable" &&
+    (spotlight.defaultEntry.status === "unavailable" ||
+      spotlight.defaultEntry.status === "download_only") &&
     (onComputer.length > 0 || available.length > 0)
       ? "afterAvailable"
       : "top";
@@ -426,6 +558,7 @@ export function buildModelGroups(
 
   return {
     available,
+    downloadOnly,
     onComputer,
     showEngineBadge,
     spotlight,
@@ -1011,6 +1144,11 @@ export function localSwitchTargets(view: LocalModelsView): LocalModel[] {
     .sort((left, right) => {
       if (left.state !== right.state) {
         return left.state === "loaded" ? -1 : 1;
+      }
+      const leftFits = left.fit !== "none";
+      const rightFits = right.fit !== "none";
+      if (leftFits !== rightFits) {
+        return leftFits ? -1 : 1;
       }
       const leftPick = Boolean(left.best_for_host || left.recommended);
       const rightPick = Boolean(right.best_for_host || right.recommended);

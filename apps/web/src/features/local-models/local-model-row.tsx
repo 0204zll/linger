@@ -31,6 +31,7 @@ import {
   baselineSavingsCopy,
   degradedBadgeCopy,
   engineHintCopy,
+  memoryLoadShortfallShortCopy,
   modelErrorShortCopy,
   offloadModeCopy,
   pressureWarningCopy,
@@ -50,7 +51,10 @@ import {
   downloadStatusDetail,
   downloadStopped,
   formatGigabytes,
+  hasMemoryFitShortfall,
+  isStandbyNoRoomModel,
   joinList,
+  modelAvailabilityState,
   modelBaseName,
   placeName,
   placeTitle,
@@ -69,6 +73,12 @@ function rowTone(status: ModelStatus, expanded: boolean): string {
       !expanded && "hover:bg-[var(--app-status-danger-surface)]/45",
     );
   }
+  if (status === "download_only") {
+    return cn(
+      "bg-[var(--app-status-warning-surface)]/25",
+      !expanded && "hover:bg-[var(--app-status-warning-surface)]/40",
+    );
+  }
   if (status === "unavailable") {
     return cn("bg-muted/20", !expanded && "hover:bg-muted/35");
   }
@@ -84,6 +94,7 @@ const statusTags: Record<
   { dot?: string; label: Message<string>; working?: boolean }
 > = {
   available: { label: m.statusAvailable },
+  download_only: { dot: "bg-app-warning", label: m.statusDownloadOnly },
   downloading: {
     dot: "bg-app-info",
     label: m.statusDownloading,
@@ -148,28 +159,32 @@ function OpenChatLink({
 function RowStatusLine({
   availableSummary,
   detail,
+  downloadOnlyLabel,
   pressureWarning,
   slower,
   status,
   tag,
+  warningDetail = false,
 }: {
   availableSummary: string;
   detail: string | null;
+  downloadOnlyLabel?: string;
   pressureWarning?: { detail: string; label: string };
   slower: boolean;
   status: ModelStatus;
   tag: { dot?: string; label: Message<string>; working?: boolean };
+  warningDetail?: boolean;
 }) {
   const t = useT();
   return (
     <span
-      className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+      className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground"
       data-status-line=""
     >
       {tag.dot ? (
         <span
           aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", tag.dot)}
+          className={cn("mt-[5px] size-1.5 shrink-0 rounded-full", tag.dot)}
         />
       ) : null}
       <span
@@ -184,12 +199,18 @@ function RowStatusLine({
               ? "font-medium text-app-success"
               : status === "failed"
                 ? "text-app-danger"
-                : tag.dot
-                  ? "text-foreground"
-                  : undefined
+                : status === "download_only"
+                  ? "font-medium text-app-warning"
+                  : tag.dot
+                    ? "text-foreground"
+                    : undefined
           }
         >
-          {status === "available" ? availableSummary : t(tag.label)}
+          {status === "available"
+            ? availableSummary
+            : status === "download_only" && downloadOnlyLabel
+              ? downloadOnlyLabel
+              : t(tag.label)}
         </span>
         {slower ? (
           <>
@@ -197,7 +218,14 @@ function RowStatusLine({
             <span className="text-app-warning">{t(m.runsSlower)}</span>
           </>
         ) : detail && status !== "available" ? (
-          ` · ${detail}`
+          warningDetail ? (
+            <>
+              {" · "}
+              <span className="text-app-warning">{detail}</span>
+            </>
+          ) : (
+            ` · ${detail}`
+          )
         ) : null}
         {pressureWarning ? (
           <>
@@ -264,6 +292,13 @@ function variantDetailCopy(entry: ModelEntry, t: Translate): string {
       t(m.statusUnavailable)
     );
   }
+  if (status === "download_only") {
+    return [
+      formatGigabytes(model.download_bytes, t),
+      memoryLoadShortfallShortCopy(model, t),
+      t(m.statusDownloadOnly),
+    ].join(" · ");
+  }
   const parts = [formatGigabytes(model.download_bytes, t)];
   const savings = baselineSavingsCopy(model, t);
   if (savings) parts.push(savings);
@@ -293,6 +328,7 @@ function groupVariantsByEngine(
     entries.some(
       (variant) =>
         variant.status !== "unavailable" &&
+        variant.status !== "download_only" &&
         (variant.model.best_for_host || variant.model.recommended),
     );
   const items: Array<{ entry: ModelEntry; group?: string }> = [];
@@ -545,11 +581,15 @@ export function ModelRow({
     requested === "load"
       ? "loading"
       : requested === "download" ||
-          (requested === "cancel" && entry.status === "available")
+          (requested === "cancel" &&
+            (entry.status === "available" || entry.status === "download_only"))
         ? "downloading"
         : entry.status;
+  const availability = modelAvailabilityState(model);
   const started = status !== entry.status;
   const stopped = status === "failed" && downloadStopped(model);
+  const standbyNoRoom = status === "idle" && isStandbyNoRoomModel(model);
+  const standbyMemoryShortfall = standbyNoRoom && hasMemoryFitShortfall(model);
   const where = placeName(view, model.pool, t);
   const ending = requested && endingLabels[requested];
   const probingConcurrency =
@@ -567,9 +607,15 @@ export function ModelRow({
         }
       : stopped
         ? { ...statusTags.failed, label: m.statusDownloadStopped }
-        : statusTags[status];
+        : standbyNoRoom
+          ? { ...statusTags.idle, dot: "bg-app-warning" }
+          : statusTags[status];
   const progress = downloadPercent(model);
   const availableSummary = availableDetailCopy(model, t);
+  const downloadOnlyLabel =
+    status === "download_only"
+      ? memoryLoadShortfallShortCopy(model, t)
+      : undefined;
   const recommended = status === "available" && model.recommended;
   const bestForHostLoaded = status === "loaded" && Boolean(model.best_for_host);
   const bestForHostStandby =
@@ -687,13 +733,19 @@ export function ModelRow({
     Boolean(handlers.onForceLoad);
   const detail = {
     available: availableSummary,
+    download_only: [
+      formatGigabytes(model.download_bytes, t),
+      t(m.downloadsToStandby),
+    ].join(" · "),
     downloading: started ? null : downloadStatusDetail(model, t),
     failed: modelErrorShortCopy(model.error, t) ?? null,
-    idle: model.note
-      ? t(m.noRoomYet)
-      : usedNames.length
-        ? t(m.standbyAutoLoad)
-        : null,
+    idle: standbyMemoryShortfall
+      ? memoryLoadShortfallShortCopy(model, t)
+      : model.note
+        ? t(m.noRoomYet)
+        : usedNames.length
+          ? t(m.standbyAutoLoad)
+          : null,
     loaded: [
       placeTitle(view, model.pool, t),
       loadedMemoryCopy(model, t),
@@ -714,6 +766,12 @@ export function ModelRow({
         handlers.onDownload,
         "download",
         m.downloadModel,
+      ],
+      download_only: [
+        m.actionDownloadOnly,
+        handlers.onDownload,
+        "download",
+        m.downloadOnlyModel,
       ],
       downloading: [
         commonMessages.cancel,
@@ -782,6 +840,7 @@ export function ModelRow({
         "@container overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
         rowTone(status, expanded),
       )}
+      data-availability={availability.kind}
       data-featured={featured || undefined}
       data-recommended={recommended || undefined}
       data-status={status}
@@ -862,10 +921,12 @@ export function ModelRow({
             <RowStatusLine
               availableSummary={availableSummary}
               detail={ending ? null : detail}
+              downloadOnlyLabel={downloadOnlyLabel}
               pressureWarning={pressureWarning}
               slower={slower}
               status={status}
               tag={tag}
+              warningDetail={standbyNoRoom}
             />
           </span>
         </button>
@@ -1015,7 +1076,11 @@ export function ModelRow({
           {action ? (
             <Button
               aria-label={t(action[3], { name: model.name })}
-              className="px-2.5"
+              className={cn(
+                "px-2.5",
+                status === "download_only" &&
+                  "border-[var(--app-status-warning-border)] bg-card text-foreground hover:border-[var(--app-status-warning-text)]/50 hover:bg-[var(--app-status-warning-surface)]/75",
+              )}
               disabled={disabled}
               loading={requested === action[2]}
               onClick={(event) => {
@@ -1023,6 +1088,11 @@ export function ModelRow({
                 action[1]();
               }}
               size="compact"
+              title={
+                status === "download_only"
+                  ? t(m.downloadOnlyButtonHint)
+                  : undefined
+              }
               tone={
                 status === "downloading"
                   ? "ghost"
@@ -1030,7 +1100,9 @@ export function ModelRow({
                     ? "danger"
                     : recommended
                       ? "primary"
-                      : "subtle"
+                      : status === "download_only"
+                        ? "secondary"
+                        : "subtle"
               }
             >
               {t(action[0])}

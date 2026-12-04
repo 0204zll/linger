@@ -879,3 +879,105 @@ func TestMapStatusUnknownErrorCodePreservesRefusalMetadata(t *testing.T) {
 		t.Fatalf("unknown event cause = %+v", cause)
 	}
 }
+
+func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *testing.T) {
+	encoded, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	rows := document["models"].([]any)
+
+	// Download-only absent model: downloadable=true, fit=none, MEMORY_INSUFFICIENT reason preserved.
+	downloadOnly := rows[0].(map[string]any)
+	downloadOnly["state"] = "absent"
+	downloadOnly["fit"] = "none"
+	delete(downloadOnly, "pool")
+	downloadOnly["availability"] = map[string]any{
+		"downloadable": true,
+		"reason": map[string]any{
+			"code":        "MEMORY_INSUFFICIENT",
+			"memory_kind": "vram",
+			"need_bytes":  float64(24 << 30),
+			"have_bytes":  float64(8 << 30),
+		},
+	}
+
+	// Standby downloaded model: state=idle, fit=none, NO_ROOM_TO_LOAD + MEMORY_INSUFFICIENT preserved.
+	standby := rows[1].(map[string]any)
+	standby["state"] = "idle"
+	standby["fit"] = "none"
+	delete(standby, "pool")
+	standby["note"] = map[string]any{"code": "NO_ROOM_TO_LOAD"}
+	standby["availability"] = map[string]any{
+		"downloadable": true,
+		"reason": map[string]any{
+			"code":        "MEMORY_INSUFFICIENT",
+			"memory_kind": "ram",
+			"need_bytes":  float64(32 << 30),
+			"have_bytes":  float64(16 << 30),
+		},
+	}
+
+	// Fitting downloadable model with a stale non-memory reason: reason is stripped.
+	fitting := rows[2].(map[string]any)
+	fitting["state"] = "absent"
+	fitting["fit"] = "gpu"
+	fitting["pool"] = "gpu:0"
+	fitting["availability"] = map[string]any{
+		"downloadable": true,
+		"reason":       map[string]any{"code": "PLATFORM_UNSUPPORTED"},
+	}
+
+	// Legacy/blocked model: downloadable=false keeps sanitized reason.
+	blocked := rows[3].(map[string]any)
+	blocked["state"] = "absent"
+	blocked["fit"] = "none"
+	delete(blocked, "pool")
+	blocked["availability"] = map[string]any{
+		"downloadable": false,
+		"reason": map[string]any{
+			"code":       "DISK_INSUFFICIENT",
+			"need_bytes": float64(48 << 30),
+			"have_bytes": float64(10 << 30),
+		},
+	}
+
+	encoded, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := mapStatus(encoded, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m0 := snapshot.Models[0]
+	if !m0.Availability.Downloadable || m0.Fit != "none" || m0.Availability.Reason == nil ||
+		m0.Availability.Reason.Code != "MEMORY_INSUFFICIENT" ||
+		m0.Availability.Reason.MemoryKind != "vram" ||
+		m0.Availability.Reason.NeedBytes == nil || *m0.Availability.Reason.NeedBytes != 24<<30 ||
+		m0.Availability.Reason.HaveBytes == nil || *m0.Availability.Reason.HaveBytes != 8<<30 {
+		t.Fatalf("download-only model = %+v, reason = %+v", m0, m0.Availability.Reason)
+	}
+
+	m1 := snapshot.Models[1]
+	if m1.State != "idle" || m1.Fit != "none" || m1.Note == nil || m1.Note.Code != "NO_ROOM_TO_LOAD" ||
+		!m1.Availability.Downloadable || m1.Availability.Reason == nil ||
+		m1.Availability.Reason.Code != "MEMORY_INSUFFICIENT" || m1.Availability.Reason.MemoryKind != "ram" {
+		t.Fatalf("standby model = %+v, reason = %+v", m1, m1.Availability.Reason)
+	}
+
+	m2 := snapshot.Models[2]
+	if !m2.Availability.Downloadable || m2.Availability.Reason != nil {
+		t.Fatalf("fitting model should strip stale non-memory reason, got %+v", m2.Availability.Reason)
+	}
+
+	m3 := snapshot.Models[3]
+	if m3.Availability.Downloadable || m3.Availability.Reason == nil || m3.Availability.Reason.Code != "DISK_INSUFFICIENT" {
+		t.Fatalf("blocked model = %+v, reason = %+v", m3, m3.Availability.Reason)
+	}
+}

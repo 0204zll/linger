@@ -26,17 +26,23 @@ import {
   downloadStopped,
   featuredInklingEntry,
   formatGigabytes,
+  hasMemoryFitShortfall,
   hostBlocker,
+  isActiveOnComputer,
+  isDownloadOnlyModel,
   isModelOnComputer,
+  isStandbyNoRoomModel,
   loadCheck,
   localSwitchTargets,
   makeRoomSelection,
   makesRoom,
   memoryReclaimable,
+  modelAvailabilityState,
   modelBaseName,
   modelCapabilities,
   modelEntries,
   modelGroupKey,
+  modelStatus,
   parametersLabel,
   parseLocalModelRefusalDetails,
   placeName,
@@ -1681,5 +1687,268 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(blockedCards.spotlight?.defaultEntry.model.id).toBe(
       "inkling-2-mini-q3-poly:UD-Q3_K_XL",
     );
+  });
+
+  it("classifies ready, download_only, standby_no_room, and blocked states cleanly with dev111 compatibility", () => {
+    const ready = localModel({
+      availability: { downloadable: true },
+      fit: "gpu",
+      id: "ready:Q4",
+      memory_bytes: gb(6),
+      name: "Ready 4B",
+      pool: "gpu:0",
+      state: "absent",
+    });
+    const downloadOnlyVram = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(24),
+        },
+      },
+      fit: "none",
+      id: "dl-only-vram:Q4",
+      memory_bytes: gb(24),
+      name: "Download Only 24B",
+      pool: undefined,
+      state: "absent",
+    });
+    // Mixed rollout: newer localmodels + older daemon that omitted availability.reason.
+    const downloadOnlyNoReason = localModel({
+      availability: { downloadable: true },
+      fit: "none",
+      id: "dl-only-no-reason:Q4",
+      memory_bytes: gb(24),
+      name: "Download Only No Reason",
+      pool: undefined,
+      state: "absent",
+    });
+    // Legacy <= dev111: MEMORY_INSUFFICIENT still sets downloadable: false.
+    const legacyMemoryBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(24),
+        },
+      },
+      fit: "none",
+      id: "legacy-blocked:Q4",
+      memory_bytes: gb(24),
+      name: "Legacy Blocked 24B",
+      pool: undefined,
+      state: "absent",
+    });
+    const diskBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "DISK_INSUFFICIENT",
+          have_bytes: gb(10),
+          need_bytes: gb(40),
+        },
+      },
+      fit: "none",
+      id: "disk-blocked:Q4",
+      memory_bytes: gb(24),
+      name: "Disk Blocked 70B",
+      pool: undefined,
+      state: "absent",
+    });
+    const standbyNoRoom = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(18),
+        },
+      },
+      fit: "none",
+      id: "standby-fit-none:Q4",
+      memory_bytes: gb(18),
+      name: "Standby 27B",
+      note: { code: "NO_ROOM_TO_LOAD" },
+      pool: undefined,
+      state: "idle",
+    });
+    const standbyNormalIdle = localModel({
+      availability: { downloadable: true },
+      fit: "gpu",
+      id: "standby-ok:Q4",
+      memory_bytes: gb(6),
+      name: "Standby Fitting 4B",
+      pool: "gpu:0",
+      state: "idle",
+    });
+
+    expect(modelAvailabilityState(ready)).toEqual({ kind: "ready" });
+    expect(modelStatus(ready)).toBe("available");
+    expect(isDownloadOnlyModel(ready)).toBe(false);
+
+    expect(modelAvailabilityState(downloadOnlyVram)).toEqual({
+      kind: "download_only",
+      reason: downloadOnlyVram.availability.reason,
+    });
+    expect(modelStatus(downloadOnlyVram)).toBe("download_only");
+    expect(isDownloadOnlyModel(downloadOnlyVram)).toBe(true);
+    expect(isActiveOnComputer("download_only")).toBe(false);
+    expect(isModelOnComputer(downloadOnlyVram, "download_only")).toBe(false);
+
+    expect(modelAvailabilityState(downloadOnlyNoReason)).toEqual({
+      kind: "download_only",
+      reason: undefined,
+    });
+    expect(modelStatus(downloadOnlyNoReason)).toBe("download_only");
+
+    // Legacy dev111 downloadable: false MUST remain blocked, never download_only.
+    expect(modelAvailabilityState(legacyMemoryBlocked)).toEqual({
+      kind: "blocked",
+      reason: legacyMemoryBlocked.availability.reason,
+    });
+    expect(modelStatus(legacyMemoryBlocked)).toBe("unavailable");
+    expect(isDownloadOnlyModel(legacyMemoryBlocked)).toBe(false);
+
+    expect(modelAvailabilityState(diskBlocked)).toEqual({
+      kind: "blocked",
+      reason: diskBlocked.availability.reason,
+    });
+    expect(modelStatus(diskBlocked)).toBe("unavailable");
+
+    expect(modelAvailabilityState(standbyNoRoom)).toEqual({
+      hasMemoryShortfall: true,
+      hasNote: true,
+      kind: "standby_no_room",
+      reason: standbyNoRoom.availability.reason,
+    });
+    expect(isStandbyNoRoomModel(standbyNoRoom)).toBe(true);
+    expect(hasMemoryFitShortfall(standbyNoRoom)).toBe(true);
+    expect(modelStatus(standbyNoRoom)).toBe("idle");
+
+    expect(modelAvailabilityState(standbyNormalIdle)).toEqual({
+      kind: "active",
+      state: "idle",
+    });
+    expect(isStandbyNoRoomModel(standbyNormalIdle)).toBe(false);
+
+    // Ordering: onComputer -> available -> downloadOnly -> unavailable.
+    const view = labView({
+      models: [
+        modelView(diskBlocked),
+        modelView(downloadOnlyVram),
+        modelView(legacyMemoryBlocked),
+        modelView(ready),
+        modelView(standbyNoRoom),
+        modelView(standbyNormalIdle),
+      ],
+    });
+    const entries = modelEntries(view);
+    expect(entries.map((entry) => `${entry.model.id}:${entry.status}`)).toEqual(
+      [
+        "standby-ok:Q4:idle",
+        "standby-fit-none:Q4:idle",
+        "ready:Q4:available",
+        "dl-only-vram:Q4:download_only",
+        "disk-blocked:Q4:unavailable",
+        "legacy-blocked:Q4:unavailable",
+      ],
+    );
+    const sections = buildModelGroups(entries);
+    expect(sections.onComputer.map((g) => g.defaultEntry.model.id)).toEqual([
+      "standby-ok:Q4",
+      "standby-fit-none:Q4",
+    ]);
+    expect(sections.available.map((g) => g.defaultEntry.model.id)).toEqual([
+      "ready:Q4",
+    ]);
+    expect(sections.downloadOnly.map((g) => g.defaultEntry.model.id)).toEqual([
+      "dl-only-vram:Q4",
+    ]);
+    expect(sections.unavailable.map((g) => g.defaultEntry.model.id)).toEqual([
+      "disk-blocked:Q4",
+      "legacy-blocked:Q4",
+    ]);
+
+    // localSwitchTargets prefers loadable idle models over fit="none" standby ones.
+    expect(localSwitchTargets(view).map((model) => model.id)).toEqual([
+      "standby-ok:Q4",
+      "standby-fit-none:Q4",
+    ]);
+  });
+
+  it("keeps driver-update blockers ahead of download-only variants and moves download-only spotlight below fitting models", () => {
+    const driverBlockedPoly = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "DRIVER_UPDATE_REQUIRED",
+          detected_cuda: "12.4",
+          required_cuda: "13.0",
+        },
+      },
+      engine: "polystrata",
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      memory_bytes: gb(6),
+      name: "Inkling 2 Mini (UD-Q3_K_XL)",
+      pool: undefined,
+      quant: "UD-Q3_K_XL",
+      state: "absent",
+    });
+    const downloadOnlyLlama = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(14),
+        },
+      },
+      engine: "llama.cpp",
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      memory_bytes: gb(14),
+      name: "Inkling 2 Mini (UD-IQ3_XXS)",
+      pool: undefined,
+      quant: "UD-IQ3_XXS",
+      state: "absent",
+    });
+    const hostBlockerView = labView({
+      models: [modelView(downloadOnlyLlama), modelView(driverBlockedPoly)],
+    });
+    // No runnable model exists yet, so the host driver blocker still surfaces.
+    expect(hostBlocker(hostBlockerView)?.code).toBe("DRIVER_UPDATE_REQUIRED");
+    const driverSections = buildModelGroups(modelEntries(hostBlockerView));
+    expect(driverSections.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    );
+
+    // When Inkling is download-only and another model fits, spotlight moves below Available.
+    const fittingOther = localModel({
+      availability: { downloadable: true },
+      fit: "gpu",
+      id: "gemma3-4b:Q4_K_M",
+      memory_bytes: gb(4),
+      name: "Gemma 3 4B",
+      pool: "gpu:0",
+      state: "absent",
+    });
+    const mixedSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [modelView(downloadOnlyLlama), modelView(fittingOther)],
+        }),
+      ),
+    );
+    expect(mixedSections.spotlightPosition).toBe("afterAvailable");
   });
 });

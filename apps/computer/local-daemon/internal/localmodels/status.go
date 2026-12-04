@@ -440,10 +440,11 @@ func sanitizeModel(model *wire.LocalModel) {
 	} else {
 		model.Capabilities = nil
 	}
-	if model.Availability.Downloadable {
+	model.Availability.Reason = sanitizeReason(model.Availability.Reason)
+	if model.Availability.Downloadable &&
+		(model.Availability.Reason == nil ||
+			(model.Fit != "none" && model.Availability.Reason.Code != "MEMORY_INSUFFICIENT")) {
 		model.Availability.Reason = nil
-	} else {
-		model.Availability.Reason = sanitizeReason(model.Availability.Reason)
 	}
 	if model.Download != nil {
 		if model.Download.Step != "download" && model.Download.Step != "verify" {

@@ -7622,4 +7622,360 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(darwinTooltip).toContain("Apple Silicon Metal acceleration");
     expect(darwinTooltip).not.toContain("hybrid GPU + RAM");
   });
+
+  it("renders all 4 availability states: ready, download-only amber warning, standby Load retry, and blocked/legacy non-downloadable", async () => {
+    const readyModel = localModel({
+      availability: { downloadable: true },
+      download_bytes: gb(3.3),
+      fit: "gpu",
+      id: "gemma3-4b:Q4_K_M",
+      memory_bytes: gb(4.1),
+      name: "Gemma 3 4B",
+      pool: "gpu:0",
+      recommended: true,
+      state: "absent",
+    });
+    const downloadOnlyModel = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(21.4),
+        },
+      },
+      download_bytes: gb(18.6),
+      fit: "none",
+      id: "qwen3-coder-30b:Q4_K_M",
+      memory_bytes: gb(21.4),
+      name: "Qwen3 Coder 30B",
+      pool: undefined,
+      state: "absent",
+    });
+    const standbyNoRoomModel = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(18.6),
+        },
+      },
+      download_bytes: gb(14.2),
+      fit: "none",
+      id: "qwen3.8-27b:UD-IQ3_S",
+      memory_bytes: gb(18.6),
+      name: "Qwen3.8 27B",
+      note: { code: "NO_ROOM_TO_LOAD" },
+      pi_model: "localmodels-library/qwen3.8-27b",
+      pool: undefined,
+      state: "idle",
+    });
+    const diskBlockedModel = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "DISK_INSUFFICIENT",
+          have_bytes: gb(22),
+          need_bytes: gb(48),
+        },
+      },
+      download_bytes: gb(42.5),
+      fit: "none",
+      id: "llama3.3-70b:Q4_K_M",
+      memory_bytes: gb(46),
+      name: "Llama 3.3 70B",
+      pool: undefined,
+      state: "absent",
+    });
+    // Legacy <= dev111 backend returning downloadable: false for MEMORY_INSUFFICIENT.
+    const legacyMemoryBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(72),
+        },
+      },
+      download_bytes: gb(68),
+      fit: "none",
+      id: "mistral-large-123b:Q4_K_M",
+      memory_bytes: gb(72),
+      name: "Mistral Large 123B",
+      pool: undefined,
+      state: "absent",
+    });
+
+    const fixture = setup([
+      labView({
+        models: [
+          modelView(standbyNoRoomModel),
+          modelView(readyModel),
+          modelView(downloadOnlyModel),
+          modelView(diskBlockedModel),
+          modelView(legacyMemoryBlocked),
+        ],
+        pools: [gpuPool(0, 8), memoryPool("system", 25.6)],
+      }),
+    ]);
+    fixture.runtime.server.on("GET", modelSourcePath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        online: true,
+        status: { direct_pi: true, mode: "local", runtime: "pi" },
+        viewer_is_owner: true,
+      }),
+    );
+
+    await renderPage(fixture);
+    await findModels();
+
+    // 1. Ready model: normal Download CTA.
+    const readyCard = card("Gemma 3 4B");
+    expect(readyCard).toHaveAttribute("data-availability", "ready");
+    expect(readyCard).toHaveAttribute("data-status", "available");
+    expect(
+      within(readyCard).getByRole("button", { name: "Download Gemma 3 4B" }),
+    ).toHaveTextContent("Download");
+
+    // 2. Download-only model: amber warning + clickable "Download only" CTA.
+    const downloadOnlyCard = card("Qwen3 Coder 30B");
+    expect(downloadOnlyCard).toHaveAttribute(
+      "data-availability",
+      "download_only",
+    );
+    expect(downloadOnlyCard).toHaveAttribute("data-status", "download_only");
+    expect(downloadOnlyCard).toHaveTextContent("Needs 21.4 GB VRAM to load");
+    expect(downloadOnlyCard).toHaveTextContent(
+      "18.6 GB · downloads to standby",
+    );
+    expect(
+      within(downloadOnlyCard).getByRole("button", { name: "Qwen3 Coder 30B" }),
+    ).not.toHaveClass("opacity-55");
+
+    const downloadOnlyButton = within(downloadOnlyCard).getByRole("button", {
+      name: "Download Qwen3 Coder 30B only",
+    });
+    expect(downloadOnlyButton).toHaveTextContent("Download only");
+
+    // Expanding shows amber warning banner (not red error) with VRAM shortfall details.
+    fireEvent.click(
+      within(downloadOnlyCard).getByRole("button", { name: "Qwen3 Coder 30B" }),
+    );
+    const dlDetails = screen.getByRole("region", {
+      name: "Qwen3 Coder 30B details",
+    });
+    const dlWarning = dlDetails.querySelector("[data-download-only-warning]");
+    expect(dlWarning).not.toBeNull();
+    expect(dlWarning).toHaveTextContent(
+      "Not enough GPU memory (VRAM) right now (needs 21.4 GB, 8 GB available). Downloads to standby — free VRAM to load it later.",
+    );
+
+    // Clicking "Download only" triggers download and shows optimistic Downloading state.
+    fireEvent.click(downloadOnlyButton);
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        body: { action: "download" },
+        computerId: "computer-lab",
+        modelId: "qwen3-coder-30b:Q4_K_M",
+      }),
+    );
+    await waitFor(() =>
+      expect(card("Qwen3 Coder 30B")).toHaveAttribute(
+        "data-status",
+        "downloading",
+      ),
+    );
+
+    // 3. Installed standby (NO_ROOM_TO_LOAD / fit: "none"): clear Load action, no Switch, Remove in details.
+    const standbyCard = card("Qwen3.8 27B");
+    expect(standbyCard).toHaveAttribute("data-availability", "standby_no_room");
+    expect(standbyCard).toHaveAttribute("data-status", "idle");
+    expect(standbyCard).toHaveTextContent("Standby");
+    expect(standbyCard).toHaveTextContent("Needs 18.6 GB VRAM to load");
+    expect(
+      within(standbyCard).queryByRole("button", {
+        name: "Switch to Qwen3.8 27B",
+      }),
+    ).toBeNull();
+    expect(
+      within(standbyCard).getByRole("button", { name: "Load Qwen3.8 27B" }),
+    ).toBeEnabled();
+
+    fireEvent.click(
+      within(standbyCard).getByRole("button", { name: "Qwen3.8 27B" }),
+    );
+    const standbyDetails = screen.getByRole("region", {
+      name: "Qwen3.8 27B details",
+    });
+    expect(
+      standbyDetails.querySelector("[data-standby-shortfall]"),
+    ).toHaveTextContent(
+      "Downloaded and waiting in standby — needs 18.6 GB of GPU memory (VRAM), 8 GB available. Free VRAM, then click Load.",
+    );
+    expect(
+      within(standbyDetails).getByRole("button", {
+        name: "Remove from computer",
+      }),
+    ).toBeEnabled();
+
+    // 4. Truly non-downloadable (disk & legacy dev111 memory block): dimmed Can't download, no Download button.
+    for (const blockedName of ["Llama 3.3 70B", "Mistral Large 123B"]) {
+      const blockedCard = card(blockedName);
+      expect(blockedCard).toHaveAttribute("data-availability", "blocked");
+      expect(blockedCard).toHaveAttribute("data-status", "unavailable");
+      expect(blockedCard).toHaveTextContent("Can't download");
+      expect(
+        within(blockedCard).queryByRole("button", { name: /Download/i }),
+      ).toBeNull();
+    }
+  });
+
+  it("shows exact shortfall error and Retry when loading a standby model that still lacks VRAM, then loads once memory frees", async () => {
+    const standbyModel = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(18.6),
+        },
+      },
+      download_bytes: gb(14.2),
+      fit: "none",
+      id: "qwen3.8-27b:UD-IQ3_S",
+      memory_bytes: gb(18.6),
+      name: "Qwen3.8 27B",
+      note: { code: "NO_ROOM_TO_LOAD" },
+      pi_model: "localmodels-library/qwen3.8-27b",
+      pool: undefined,
+      state: "idle",
+    });
+    const baseView = labView({
+      models: [modelView(standbyModel)],
+      pools: [gpuPool(0, 8)],
+    });
+    const fixture = setup([baseView]);
+    let loadAttempts = 0;
+    fixture.runtime.server.on("POST", actionPath, ({ body, params }) => {
+      fixture.actions.push({
+        body,
+        computerId: params.computerId!,
+        modelId: params.modelId!,
+      });
+      loadAttempts += 1;
+      if (loadAttempts === 1) {
+        return Response.json(
+          {
+            error: {
+              code: "LOCAL_MODEL_MEMORY_INSUFFICIENT",
+              details: [
+                { field: "need_bytes", reason: String(gb(18.6)) },
+                { field: "free_bytes", reason: String(gb(8)) },
+                { field: "shortfall_bytes", reason: String(gb(10.6)) },
+              ],
+              message:
+                "The Computer does not have enough memory for this model",
+              request_id: "test-memory-insufficient",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      return Response.json(
+        {
+          action: "load",
+          computer_id: params.computerId,
+          model_id: params.modelId,
+        },
+        { status: 202 },
+      );
+    });
+
+    await renderPage(fixture);
+    await findModels();
+
+    fireEvent.click(
+      within(card("Qwen3.8 27B")).getByRole("button", {
+        name: "Load Qwen3.8 27B",
+      }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Qwen3.8 27B: Needs 10.6 GB more free memory (8 GB free, 18.6 GB minimum required).",
+    );
+
+    // Retrying from the inline banner sends another live load attempt.
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loadAttempts).toBe(2));
+
+    publishSnapshot(
+      fixture,
+      withModel(baseView, "qwen3.8-27b:UD-IQ3_S", {
+        availability: { downloadable: true },
+        endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+        fit: "gpu",
+        note: undefined,
+        pool: "gpu:0",
+        state: "loaded",
+      }),
+    );
+    await waitFor(() =>
+      expect(card("Qwen3.8 27B")).toHaveAttribute("data-status", "loaded"),
+    );
+  });
+
+  it("renders download-only and standby copy in Simplified Chinese", async () => {
+    await setLanguage("zh-CN");
+    const downloadOnlyModel = localModel({
+      availability: {
+        downloadable: true,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(8),
+          memory_kind: "vram",
+          need_bytes: gb(21.4),
+        },
+      },
+      download_bytes: gb(18.6),
+      fit: "none",
+      id: "qwen3-coder-30b:Q4_K_M",
+      memory_bytes: gb(21.4),
+      name: "Qwen3 Coder 30B",
+      pool: undefined,
+      state: "absent",
+    });
+    const fixture = setup([
+      labView({
+        models: [modelView(downloadOnlyModel)],
+        pools: [gpuPool(0, 8)],
+      }),
+    ]);
+
+    await renderPage(fixture);
+    const region = await screen.findByRole("region", {
+      name: zhCN.localModels.title,
+    });
+
+    const dlCard = within(region)
+      .getAllByRole("article")
+      .find((item) => item.textContent?.includes("Qwen3 Coder 30B"))!;
+    expect(dlCard).toBeDefined();
+    expect(dlCard).toHaveTextContent("21.4 GB");
+    expect(dlCard).toHaveTextContent(zhCN.localModels.downloadsToStandby);
+    expect(
+      within(dlCard).getByRole("button", {
+        name: zhCN.localModels.downloadOnlyModel.replace(
+          "{name}",
+          "Qwen3 Coder 30B",
+        ),
+      }),
+    ).toHaveTextContent(zhCN.localModels.actionDownloadOnly);
+  });
 });

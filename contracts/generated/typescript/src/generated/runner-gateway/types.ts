@@ -2325,7 +2325,7 @@ export interface LocalModelAvailability {
   reason?: LocalModelAvailabilityReason;
 }
 /**
- * Present only when downloadable is false.
+ * Why the model cannot be downloaded, or why a downloadable model cannot currently fit in memory (MEMORY_INSUFFICIENT).
  */
 export interface LocalModelAvailabilityReason {
   code:

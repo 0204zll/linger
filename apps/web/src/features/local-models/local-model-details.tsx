@@ -32,6 +32,7 @@ import {
   capabilityCopy,
   concurrencyCopy,
   degradedDetailCopy,
+  downloadOnlyDetailCopy,
   engineHintCopy,
   modelErrorCopy,
   modelNoteCopy,
@@ -39,6 +40,7 @@ import {
   pressureWarningCopy,
   quantDisplayCopy,
   quantMethodHintCopy,
+  standbyMemoryShortfallCopy,
   unavailableCopy,
 } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
@@ -48,7 +50,9 @@ import {
   contextLabel,
   downloadStopped,
   formatGigabytes,
+  hasMemoryFitShortfall,
   isModelOnComputer,
+  isStandbyNoRoomModel,
   joinList,
   memoryReclaimable,
   modelCapabilities,
@@ -379,8 +383,13 @@ export function ModelFacts({
   const reclaimable = memoryReclaimable(view, model);
   const computerId = view.computer.computer_id;
   const usedNames = usedByAgentNames(entry, assignableAgents, computerId);
+  const standbyNoRoom = status === "idle" && isStandbyNoRoomModel(model);
+  const standbyMemoryShortfall = standbyNoRoom && hasMemoryFitShortfall(model);
   const standbyUsedNote =
-    status === "idle" && !model.note && usedNames.length > 0;
+    status === "idle" &&
+    !model.note &&
+    !standbyMemoryShortfall &&
+    usedNames.length > 0;
   const unassigned = assignableAgents.filter(
     (agent) => !isAgentUsingModel(entry, agent, computerId),
   );
@@ -405,23 +414,28 @@ export function ModelFacts({
   const useInlineMemoryOn = Boolean(
     (onComputer && pool) || pool?.kind === "gpu",
   );
-  const unavailableMemoryReason =
-    status === "unavailable" &&
+  const memoryShortfallReason =
+    (status === "unavailable" ||
+      status === "download_only" ||
+      standbyMemoryShortfall) &&
     model.availability.reason?.code === "MEMORY_INSUFFICIENT"
       ? model.availability.reason
       : undefined;
   const memoryCapacityBytes =
-    pool?.total_bytes ?? unavailableMemoryReason?.have_bytes;
+    pool?.total_bytes ?? memoryShortfallReason?.have_bytes;
   const memoryGauge =
     memoryCapacityBytes && memoryCapacityBytes > 0
       ? {
           ratio: model.memory_bytes / memoryCapacityBytes,
           tone:
-            unavailableMemoryReason || model.memory_bytes > memoryCapacityBytes
-              ? ("danger" as const)
-              : model.memory_bytes / memoryCapacityBytes > 0.8
-                ? ("warning" as const)
-                : ("ok" as const),
+            status === "download_only" || standbyMemoryShortfall
+              ? ("warning" as const)
+              : memoryShortfallReason ||
+                  model.memory_bytes > memoryCapacityBytes
+                ? ("danger" as const)
+                : model.memory_bytes / memoryCapacityBytes > 0.8
+                  ? ("warning" as const)
+                  : ("ok" as const),
         }
       : undefined;
   const driverUpdateBlocked =
@@ -447,8 +461,12 @@ export function ModelFacts({
     status === "loaded"
       ? pressureWarningCopy(model.memory_pressure_warning, t)
       : undefined;
-  const loadNoRoomError =
-    model.error?.code === "LOAD_NO_ROOM" ? model.error : undefined;
+  const memoryLoadError =
+    !stopped &&
+    (model.error?.code === "LOAD_NO_ROOM" ||
+      model.error?.code === "MEMORY_INSUFFICIENT")
+      ? model.error
+      : undefined;
 
   return (
     <div className="space-y-4">
@@ -484,11 +502,11 @@ export function ModelFacts({
                 <span>{modelErrorCopy(model.error, t)}</span>
               </p>
             ) : null}
-            {loadNoRoomError &&
+            {memoryLoadError &&
             !disabled &&
             (onRecheck ||
               onRetryLoad ||
-              (loadNoRoomError.can_force && onForceLoad)) ? (
+              (memoryLoadError.can_force && onForceLoad)) ? (
               <div className="flex flex-wrap items-center gap-2">
                 {onRecheck ? (
                   <Button
@@ -505,7 +523,7 @@ export function ModelFacts({
                     {t(commonMessages.retry)}
                   </Button>
                 ) : null}
-                {loadNoRoomError.can_force === true && onForceLoad ? (
+                {memoryLoadError.can_force === true && onForceLoad ? (
                   <Button
                     onClick={onForceLoad}
                     size="compact"
@@ -568,7 +586,55 @@ export function ModelFacts({
           </div>
         </div>
       ) : null}
-      {model.note ? (
+      {status === "download_only" && !model.error ? (
+        <div
+          className="flex items-start gap-2.5 rounded-xl border border-[var(--app-status-warning-border)]/70 bg-[var(--app-status-warning-surface)]/75 px-3.5 py-2.5 text-xs leading-relaxed text-foreground"
+          data-download-only-warning=""
+          role="status"
+        >
+          <Icon
+            className="mt-0.5 shrink-0 text-app-warning"
+            icon={Alert02Icon}
+            size={14}
+          />
+          <p className="min-w-0 flex-1">{downloadOnlyDetailCopy(model, t)}</p>
+        </div>
+      ) : null}
+      {standbyMemoryShortfall ? (
+        <div
+          className="flex items-start gap-2.5 rounded-xl border border-[var(--app-status-warning-border)]/70 bg-[var(--app-status-warning-surface)]/75 px-3.5 py-2.5 text-xs leading-relaxed text-foreground"
+          data-standby-shortfall=""
+          role="status"
+        >
+          <Icon
+            className="mt-0.5 shrink-0 text-app-warning"
+            icon={Alert02Icon}
+            size={14}
+          />
+          <div className="min-w-0 flex-1 space-y-2">
+            <p>{standbyMemoryShortfallCopy(model, t)}</p>
+            {!disabled && (onRecheck || onRetryLoad) ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {onRecheck ? (
+                  <Button
+                    loading={rechecking}
+                    onClick={onRecheck}
+                    size="compact"
+                    tone="secondary"
+                  >
+                    {t(m.recheckMemory)}
+                  </Button>
+                ) : null}
+                {onRetryLoad ? (
+                  <Button onClick={onRetryLoad} size="compact" tone="secondary">
+                    {t(m.actionLoad)}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : model.note ? (
         <div className="flex items-start gap-2.5 rounded-xl bg-[var(--app-status-warning-surface)]/75 px-3.5 py-2.5 text-xs leading-relaxed text-app-warning">
           <Icon className="mt-0.5 shrink-0" icon={Alert02Icon} size={14} />
           <p className="min-w-0 flex-1">
