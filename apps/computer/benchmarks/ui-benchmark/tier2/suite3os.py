@@ -464,6 +464,12 @@ def grade_trial(case, trial, suite20_dir=None):
         "timing_phases": tier1_score.compute_timing_phases(
             {**meta, "seconds": seconds}, trial
         ),
+        **(
+            {"kv_telemetry": meta["kv_telemetry"]}
+            if isinstance(meta.get("kv_telemetry"), dict)
+            else {}
+        ),
+        **({"local_engine": meta["local_engine"]} if meta.get("local_engine") else {}),
     }
 
     def finish(status, reason):
@@ -574,6 +580,11 @@ def aggregate_report(evidence_dir, candidate, references=(), os_key=None, rounds
                 "trials": len(subset),
                 "accepted": accepted,
                 "median_seconds": statistics.median(timed) if len(timed) == rounds else None,
+                **(
+                    {"kv_telemetry": arm_kv}
+                    if (arm_kv := tier1_score.summarize_arm_kv(subset)) is not None
+                    else {}
+                ),
             }
         comparisons = {}
         for ref in references:
@@ -595,14 +606,21 @@ def aggregate_report(evidence_dir, candidate, references=(), os_key=None, rounds
         arm: sum(cases_summary[c]["products"][arm]["accepted"] for c in expected_cases) for arm in arms
     }
     target_trials = len(expected_cases) * rounds
+    kv_by_arm = {
+        arm: kv
+        for arm in arms
+        if (kv := tier1_score.summarize_arm_kv([r for r in rows if r["product"] == arm])) is not None
+    }
     return {
         "suite_version": VERSION,
+        "candidate": candidate,
         "os": os_key,
         "rounds": rounds,
         "case_count": len(expected_cases),
         "target_trials": target_trials,
         "accepted": accepted_totals,
         "matched_cases": matched,
+        **({"kv_summary": kv_by_arm} if kv_by_arm else {}),
         "cases": cases_summary,
     }
 
@@ -614,6 +632,14 @@ def render_markdown(report, candidate, references):
         "",
         f"- Accepted: **{report['accepted'][candidate]}/{report['target_trials']}**",
     ]
+    cand_kv = (report.get("kv_summary") or {}).get(candidate)
+    if cand_kv and cand_kv.get("kv_hit_rate") is not None:
+        out.append(
+            f"- KV prefix hit rate (`cache_n / prompt_n`): **{cand_kv['kv_hit_rate']:.1%}** "
+            f"(Turn 1+: {cand_kv['turn1_plus_kv_hit_rate']:.1%})"
+            if cand_kv.get("turn1_plus_kv_hit_rate") is not None
+            else f"- KV prefix hit rate (`cache_n / prompt_n`): **{cand_kv['kv_hit_rate']:.1%}**"
+        )
     for ref in references:
         out.append(
             f"- Speed parity vs `{ref}` (<=110% median): **{report['matched_cases'][ref]}/{report['case_count']}**"

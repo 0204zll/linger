@@ -280,6 +280,26 @@ def score_trial(path, seen, max_rounds=3):
     }
 
 
+def summarize_arm_kv(rows):
+    kv_rows = [r["kv_telemetry"] for r in rows if isinstance(r.get("kv_telemetry"), dict)]
+    if not kv_rows:
+        return None
+    tot_cached = sum(int(k.get("cached_tokens") or 0) for k in kv_rows)
+    tot_prompt = sum(int(k.get("prompt_tokens") or 0) for k in kv_rows)
+    t1_vals = [float(k["turn1_plus_kv_hit_rate"]) for k in kv_rows if isinstance(k.get("turn1_plus_kv_hit_rate"), (int, float))]
+    p_ms = [float(k["prompt_ms"]) for k in kv_rows if isinstance(k.get("prompt_ms"), (int, float))]
+    pred_ms = [float(k["predicted_ms"]) for k in kv_rows if isinstance(k.get("predicted_ms"), (int, float))]
+    engines = [str(r.get("local_engine")) for r in rows if r.get("local_engine")]
+    return {
+        "trials_with_telemetry": len(kv_rows),
+        "kv_hit_rate": round(tot_cached / tot_prompt, 4) if tot_prompt > 0 else None,
+        "turn1_plus_kv_hit_rate": round(statistics.mean(t1_vals), 4) if t1_vals else None,
+        "median_prompt_ms": round(statistics.median(p_ms), 2) if p_ms else None,
+        "median_predicted_ms": round(statistics.median(pred_ms), 2) if pred_ms else None,
+        "local_engine": engines[0] if engines else None,
+    }
+
+
 def group(rows, rounds):
     timed = [r for r in rows if r["timed_completion"]]
     full = len(timed) == rounds
@@ -294,7 +314,7 @@ def group(rows, rounds):
         if phase_rows and all("model_gap_share_pct" in p for p in phase_rows)
         else None
     )
-    return {
+    out = {
         "trials": len(rows),
         "completed": sum(r["status"] == "answered" for r in rows),
         "accepted": sum(r["passed"] for r in rows),
@@ -304,6 +324,10 @@ def group(rows, rounds):
         "median_tool_share_pct": median_tool_share,
         "median_model_gap_share_pct": median_model_share,
     }
+    kv_sum = summarize_arm_kv(rows)
+    if kv_sum is not None:
+        out["kv_telemetry"] = kv_sum
+    return out
 
 
 def compare(candidate, reference, rounds):
@@ -367,7 +391,13 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
     target_total = len(CASES) * rounds
     accuracy_gate = passed[candidate] == target_total
     parity_threshold = math.ceil(len(CASES) * 0.8)
+    kv_by_arm = {
+        arm: kv
+        for arm in arms
+        if (kv := summarize_arm_kv([r for r in results if r["product"] == arm])) is not None
+    }
     return {
+        "candidate": candidate,
         "rounds": rounds,
         "accepted": passed,
         "target_trials": target_total,
@@ -380,6 +410,7 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
             and not any(missing_arm in (arm, candidate) for missing_arm, _, _ in missing)
             for arm, n in counts.items()
         },
+        **({"kv_summary": kv_by_arm} if kv_by_arm else {}),
         "cases": groups,
         "trials": results,
     }
@@ -392,6 +423,14 @@ def render_markdown(report, candidate, references):
         "",
         f"- Accuracy gate: **{'PASS' if report['candidate_accuracy_gate'] else 'FAIL'}** ({report['accepted'][candidate]}/{report['target_trials']})",
     ]
+    cand_kv = (report.get("kv_summary") or {}).get(candidate)
+    if cand_kv and cand_kv.get("kv_hit_rate") is not None:
+        lines_out.append(
+            f"- KV prefix hit rate (`cache_n / prompt_n`): **{cand_kv['kv_hit_rate']:.1%}** "
+            f"(Turn 1+: {cand_kv['turn1_plus_kv_hit_rate']:.1%})"
+            if cand_kv.get("turn1_plus_kv_hit_rate") is not None
+            else f"- KV prefix hit rate (`cache_n / prompt_n`): **{cand_kv['kv_hit_rate']:.1%}**"
+        )
     for ref in references:
         lines_out.append(
             f"- Speed parity vs `{ref}` (<=110% median in >=8/9 cases): "

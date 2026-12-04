@@ -102,6 +102,16 @@ python3 apps/computer/benchmarks/ui-benchmark/run_ab.py \
   --out /tmp/ab-tier1
 ```
 
+To evaluate a local small model (such as `Inkling-2-Mini-UD-Q4_K_M` on `llama-server -c 24576 -np 1` or `UD-Q3_K_XL` on PolyStrata) across Tier 1, Tier 2, or Tier 3 with per-turn KV prefix cache telemetry (`cache_n / (cache_n + prompt_n)`):
+
+```bash
+python3 apps/computer/benchmarks/ui-benchmark/run_ab.py \
+  --tier tier1 --arm pi-local --cases all --rounds 3 \
+  --local-model Inkling-2-Mini-UD-Q4_K_M --llama-base http://127.0.0.1:18080/v1 \
+  --llama-ctx 24576 --local-engine llama.cpp \
+  --out /tmp/pi-local-tier1
+```
+
 ### Reusable 4-Stage Release Gate Workflow (`workflows/three_os_release_gate.py`)
 
 To run macOS regression, Windows 11 remote regression, Linux 117 remote Xvfb/AT-SPI regression, and Repository PR Gates + dual adversarial Code Review (Codex + Claude) concurrently and aggregate all four results into one Go/No-Go Markdown table, invoke the saved Antigravity workflow via [`three-os-cua-gate`](../../../../.agents/skills/three-os-cua-gate/SKILL.md) (entry script: [`workflows/three_os_release_gate.py`](./workflows/three_os_release_gate.py), schema: [`workflows/workflow.json`](./workflows/workflow.json)).

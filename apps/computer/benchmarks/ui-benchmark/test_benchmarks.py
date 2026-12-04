@@ -552,6 +552,632 @@ class RunnerAndWorkflowSafetyTest(unittest.TestCase):
             self.assertFalse(run_ab._verify_window_binding([], {"ready": True, "title": "Routing test"}, t3))
             self.assertTrue(run_ab._verify_window_binding(native_res["activity"], {"ready": True, "title": "Routing test"}, t3))
 
+            # Pi meta-only tools (tool_search) do not count as UI activity, while Pi shell/file tools fail scope_ok.
+            self.assertFalse(run_ab._has_ui_activity([{"tool": "tool_search", "type": "piToolCall"}]))
+            t_meta = Path(tmp) / "pi-meta-only"
+            t_meta.mkdir()
+            run_ab.write_trial_files(
+                t_meta,
+                "pi-local",
+                1,
+                "prompt",
+                dict(base_res, activity=[{"tool": "tool_search", "type": "piToolCall"}]),
+                expected_targets=["http://127.0.0.1:1111/"],
+            )
+            rev_meta = json.loads((t_meta / "review.json").read_text(encoding="utf-8"))
+            self.assertTrue(rev_meta["scope_ok"])
+            self.assertIsNone(rev_meta["target_ok"])
+
+            for forbidden_tool in ("bash", "powershell", "read", "write", "edit"):
+                t_bad = Path(tmp) / f"pi-bad-{forbidden_tool}"
+                t_bad.mkdir()
+                run_ab.write_trial_files(
+                    t_bad,
+                    "pi-local",
+                    1,
+                    "prompt",
+                    dict(
+                        base_res,
+                        activity=[
+                            {"tool": "ui_exec", "arguments": "await ui.page('http://127.0.0.1:1111/')"},
+                            {"tool": forbidden_tool, "type": "piToolCall"},
+                        ],
+                    ),
+                    expected_targets=["http://127.0.0.1:1111/"],
+                )
+                rev_bad = json.loads((t_bad / "review.json").read_text(encoding="utf-8"))
+                self.assertFalse(rev_bad["scope_ok"], f"{forbidden_tool} should violate scope_ok")
+                self.assertEqual(rev_bad["review_status"], "pending")
+
+    def test_pi_local_spy_and_rpc_turn_end_to_end(self):
+        import http.server
+        import shutil
+
+        sys.path.insert(0, str(ROOT))
+        import run_ab
+
+        self.assertEqual(run_ab.selected_arms("both"), ["linger", "codex"])
+        self.assertEqual(run_ab.selected_arms("pi-local"), ["pi-local"])
+        self.assertEqual(run_ab.selected_arms("all"), ["linger", "codex", "pi-local"])
+        self.assertEqual(run_ab.infer_quantization("Inkling-2-Mini-UD-Q4_K_M"), "UD-Q4_K_M")
+        self.assertEqual(run_ab.infer_quantization("inkling-2-mini-ud-q3_k_xl"), "UD-Q3_K_XL")
+        self.assertEqual(run_ab.infer_quantization("gpt-6.2-astra"), "unknown")
+        self.assertEqual(run_ab.infer_local_engine("http://127.0.0.1:18101/v1"), "polystrata")
+        self.assertEqual(run_ab.infer_local_engine("http://127.0.0.1:18080/v1"), "llama.cpp")
+
+        turn_counter = {"n": 0}
+
+        class MockLlamaHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                if self.path.endswith("/models"):
+                    raw = json.dumps({"data": [{"id": "Inkling-2-Mini-UD-Q4_K_M"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                clen = int(self.headers.get("Content-Length", "0") or "0")
+                if clen > 0:
+                    _ = self.rfile.read(clen)
+                turn_counter["n"] += 1
+                idx = turn_counter["n"]
+                cache_n = 0 if idx == 1 else 3800
+                prompt_n = 4000 if idx == 1 else 200
+                sse_chunks = [
+                    b'data: {"choices":[{"delta":{"content":"A1FB40"}}]}\n\n',
+                    (
+                        "data: "
+                        + json.dumps(
+                            {
+                                "usage": {"prompt_tokens": cache_n + prompt_n, "completion_tokens": 12},
+                                "timings": {
+                                    "cache_n": cache_n,
+                                    "prompt_n": prompt_n,
+                                    "predicted_n": 12,
+                                    "prompt_ms": 42.5,
+                                    "predicted_ms": 88.0,
+                                },
+                            }
+                        )
+                        + "\n\n"
+                    ).encode("utf-8"),
+                    b"data: [DONE]\n\n",
+                ]
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for part in sse_chunks:
+                    self.wfile.write(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                    self.wfile.flush()
+                # Simulate slight delay before chunked trailer EOF so spy.stop() races if unjoined.
+                time.sleep(0.08)
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockLlamaHandler)
+        upstream_base = f"http://127.0.0.1:{upstream.server_address[1]}/v1"
+        up_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        up_thread.start()
+
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required for mock Pi RPC test")
+
+        try:
+            self.assertEqual(run_ab.discover_local_model_id(upstream_base, ""), "Inkling-2-Mini-UD-Q4_K_M")
+            self.assertTrue(run_ab._is_allowed_pi_review_tool(json.dumps({"toolName": "mcp__computer__ui_exec"})))
+            self.assertFalse(run_ab._is_allowed_pi_review_tool(json.dumps({"toolName": "bash"})))
+            self.assertFalse(run_ab._is_allowed_pi_review_tool(json.dumps({"toolName": "powershell"})))
+            self.assertFalse(run_ab._is_allowed_pi_review_tool(""))
+            self.assertIsNone(
+                run_ab._verify_target_activity(
+                    [
+                        {"tool": "tool_search", "arguments": "http://127.0.0.1:43210/"},
+                        {"tool": "list_mcp_resources", "arguments": "{}"},
+                    ],
+                    ["http://127.0.0.1:43210/"],
+                )
+            )
+            # Partial timings + Anthropic/vLLM cached-token shapes calculate exact hit rates.
+            kv_mix = run_ab.summarize_kv_telemetry(
+                [
+                    {"timings": {"prompt_n": 200}, "usage": {"prompt_tokens": 4000, "prompt_tokens_details": {"cached_tokens": 3800}, "completion_tokens": 10}},
+                    {"usage": {"input_tokens": 200, "cache_read_input_tokens": 3800, "output_tokens": 10}},
+                ],
+                request_count=2,
+            )
+            self.assertEqual(kv_mix["per_turn_hit_rates"], [0.95, 0.95])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                # Verify real loadManagedMcpConfig accepts _write_private_text (0600) config.
+                priv_mcp = tmp_path / "linger-mcp.json"
+                run_ab._write_private_text(
+                    priv_mcp,
+                    json.dumps({"mcpServers": {"computer": {"type": "http", "url": "http://127.0.0.1:59999/mcp"}}}) + "\n",
+                )
+                real_pi_mcp = ROOT.parents[1] / "tools" / "pi-mcp.mjs"
+                pi_agent_bundle = (
+                    ROOT.parents[1]
+                    / "node_modules"
+                    / "@earendil-works"
+                    / "pi-coding-agent"
+                    / "dist"
+                    / "bundle"
+                    / "index.js"
+                )
+                if real_pi_mcp.is_file() and pi_agent_bundle.is_file():
+                    import subprocess as _sp
+
+                    probe = _sp.run(
+                        [
+                            node_bin,
+                            "--input-type=module",
+                            "-e",
+                            "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); const s = m.loadManagedMcpConfig(process.argv[2]); if (s.servers.length !== 1) process.exit(2);",
+                            str(real_pi_mcp),
+                            str(priv_mcp),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    self.assertEqual(probe.returncode, 0, f"loadManagedMcpConfig rejected 0600 file: {probe.stderr}")
+
+                mock_pi_cli = tmp_path / "mock-pi-cli.mjs"
+                mock_pi_mcp = tmp_path / "mock-pi-mcp.mjs"
+                mock_pi_mcp.write_text("// stub\n", encoding="utf-8")
+                mock_pi_cli.write_text(
+                    """
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+
+const agentDir = process.env.PI_CODING_AGENT_DIR;
+const mcpCfgPath = process.env.LINGER_PI_MANAGED_MCP_CONFIG;
+if (process.platform !== "win32" && (fs.lstatSync(mcpCfgPath).mode & 0o077) !== 0) {
+  throw new Error("Managed Pi MCP configuration must be private");
+}
+if (!process.argv.includes("--no-mcp")) {
+  throw new Error("Missing --no-mcp");
+}
+const models = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf8"));
+const baseUrl = models.providers.localmodels.baseUrl;
+const rl = readline.createInterface({ input: process.stdin });
+let stage = 0;
+
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+async function readSseUntilDone(url, bodyObj) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bodyObj),
+  });
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    if (buf.includes("data: [DONE]")) {
+      // Immediately return upon [DONE] (before upstream chunked 0-trailer arrives), matching Pi SSE client.
+      return;
+    }
+  }
+}
+
+rl.on("line", async (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === "prompt") {
+    if (frame.message.includes("TRIGGER_EMPTY_FINAL_TURN")) {
+      emit({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Preamble only..." }] },
+      });
+      emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "stop", content: [] },
+      });
+      emit({ type: "agent_settled" });
+      process.exit(0);
+      return;
+    }
+    if (frame.message.includes("TRIGGER_AUTO_RETRY_FAIL")) {
+      emit({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Preamble..." }] },
+      });
+      emit({ type: "auto_retry_end", success: false, finalError: "Upstream 503 exhausted" });
+      emit({ type: "agent_settled" });
+      process.exit(0);
+      return;
+    }
+    if (frame.message.includes("TRIGGER_TURN2_ERROR")) {
+      emit({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "Turn 1 scratchpad..." }] },
+      });
+      emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "Context overflow", content: [] },
+      });
+      emit({ type: "agent_settled" });
+      process.exit(0);
+      return;
+    }
+    await readSseUntilDone(`${baseUrl}/chat/completions`, {
+      model: "Inkling-2-Mini-UD-Q4_K_M",
+      tools: [{ function: { name: "tool_search" } }, { function: { name: "ui_exec" } }],
+      messages: [{ role: "user", content: frame.message }],
+    });
+    emit({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "Checking target page..." }] },
+    });
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "ts1",
+      toolName: "tool_search",
+      args: { query: "ui_exec" },
+    });
+    emit({ type: "tool_execution_end", toolCallId: "ts1", toolName: "tool_search", isError: false });
+    stage = 1;
+    emit({
+      type: "extension_ui_request",
+      id: "perm_bash",
+      method: "input",
+      title: "linger.permission_review",
+      placeholder: JSON.stringify({ toolName: "bash", input: { command: "id" } }),
+    });
+  } else if (frame.type === "extension_ui_response" && stage === 1) {
+    const decision = JSON.parse(frame.value);
+    if (decision.allow !== false) {
+      throw new Error("Expected bash permission_review to be denied");
+    }
+    stage = 2;
+    emit({
+      type: "extension_ui_request",
+      id: "perm_ui",
+      method: "input",
+      title: "linger.permission_review",
+      placeholder: JSON.stringify({ toolName: "mcp__computer__ui_exec" }),
+    });
+  } else if (frame.type === "extension_ui_response" && stage === 2) {
+    const decision = JSON.parse(frame.value);
+    if (decision.allow !== true) {
+      throw new Error("Expected mcp__computer__ui_exec permission_review to be approved");
+    }
+    stage = 3;
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "ui1",
+      toolName: "ui_exec",
+      args: { code: "const v = await ui.page('http://127.0.0.1:43210/'); return v.text;" },
+    });
+    emit({ type: "tool_execution_end", toolCallId: "ui1", toolName: "ui_exec", isError: false });
+    await readSseUntilDone(`${baseUrl}/chat/completions`, {
+      model: "Inkling-2-Mini-UD-Q4_K_M",
+      tools: [{ function: { name: "ui_exec" } }],
+      messages: [{ role: "user", content: "next" }],
+    });
+    emit({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "A1FB40" }] },
+    });
+    emit({ type: "agent_settled" });
+    process.exit(0);
+  }
+});
+""".strip()
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                err_res = run_ab.run_pi_local_turn(
+                    cwd=tmp_path / "work-err",
+                    prompt="TRIGGER_TURN2_ERROR",
+                    developer_instructions="Use ui_exec.",
+                    local_model="Inkling-2-Mini-UD-Q4_K_M",
+                    llama_base=upstream_base,
+                    llama_ctx=24576,
+                    local_engine="llama.cpp",
+                    local_quant="UD-Q4_K_M",
+                    enable_vision=True,
+                    linger_endpoint="http://127.0.0.1:59999/mcp",
+                    pi_cli=str(mock_pi_cli),
+                    pi_mcp=str(mock_pi_mcp),
+                    extra_node_path="",
+                    timeout_s=15.0,
+                    effort="none",
+                    node_bin=node_bin,
+                )
+                self.assertEqual(err_res["status"], "failed")
+                self.assertEqual(err_res["answer"], "")
+                self.assertIn("Context overflow", err_res["failure"] or "")
+
+                empty_final = run_ab.run_pi_local_turn(
+                    cwd=tmp_path / "work-empty",
+                    prompt="TRIGGER_EMPTY_FINAL_TURN",
+                    developer_instructions="Use ui_exec.",
+                    local_model="Inkling-2-Mini-UD-Q4_K_M",
+                    llama_base=upstream_base,
+                    llama_ctx=24576,
+                    local_engine="llama.cpp",
+                    local_quant="UD-Q4_K_M",
+                    enable_vision=True,
+                    linger_endpoint="http://127.0.0.1:59999/mcp",
+                    pi_cli=str(mock_pi_cli),
+                    pi_mcp=str(mock_pi_mcp),
+                    extra_node_path="",
+                    timeout_s=15.0,
+                    node_bin=node_bin,
+                )
+                self.assertEqual(empty_final["answer"], "")
+
+                retry_fail = run_ab.run_pi_local_turn(
+                    cwd=tmp_path / "work-retry",
+                    prompt="TRIGGER_AUTO_RETRY_FAIL",
+                    developer_instructions="Use ui_exec.",
+                    local_model="Inkling-2-Mini-UD-Q4_K_M",
+                    llama_base=upstream_base,
+                    llama_ctx=24576,
+                    local_engine="llama.cpp",
+                    local_quant="UD-Q4_K_M",
+                    enable_vision=True,
+                    linger_endpoint="http://127.0.0.1:59999/mcp",
+                    pi_cli=str(mock_pi_cli),
+                    pi_mcp=str(mock_pi_mcp),
+                    extra_node_path="",
+                    timeout_s=15.0,
+                    node_bin=node_bin,
+                )
+                self.assertEqual(retry_fail["status"], "failed")
+                self.assertEqual(retry_fail["answer"], "")
+
+                res = run_ab.run_pi_local_turn(
+                    cwd=tmp_path / "work",
+                    prompt="Open http://127.0.0.1:43210/ and read code",
+                    developer_instructions="Use ui_exec.",
+                    local_model="Inkling-2-Mini-UD-Q4_K_M",
+                    llama_base=upstream_base,
+                    llama_ctx=24576,
+                    local_engine="llama.cpp",
+                    local_quant="UD-Q4_K_M",
+                    enable_vision=True,
+                    linger_endpoint="http://127.0.0.1:59999/mcp",
+                    pi_cli=str(mock_pi_cli),
+                    pi_mcp=str(mock_pi_mcp),
+                    extra_node_path="",
+                    timeout_s=15.0,
+                    node_bin=node_bin,
+                )
+                self.assertEqual(res["status"], "answered")
+                self.assertEqual(res["answer"], "A1FB40")
+                self.assertEqual(res["tool_calls"], 2)
+                self.assertEqual(res["llm_turns"], 2)
+                self.assertEqual(res["kv_telemetry"]["telemetry_turns"], 2)
+                self.assertAlmostEqual(res["kv_telemetry"]["turn1_plus_kv_hit_rate"], 0.95)
+                self.assertAlmostEqual(res["kv_telemetry"]["kv_hit_rate"], 0.475)
+                self.assertAlmostEqual(res["kv_telemetry"]["prompt_ms"], 85.0)
+                self.assertAlmostEqual(res["kv_telemetry"]["predicted_ms"], 176.0)
+
+                trial_dir = tmp_path / "evidence" / "pi-local" / "short-lookup" / "r1"
+                trial_dir.mkdir(parents=True)
+                case = tier1_fixture.CASES["short-lookup"]
+                code = tier1_fixture.dataset("short-lookup")[0]
+                res_for_score = dict(res, answer=code)
+                (trial_dir / "fixture-ready.json").write_text(
+                    json.dumps(
+                        {
+                            "ready": True,
+                            "task": "short-lookup",
+                            "title": None,
+                            "url": "http://127.0.0.1:43210/lookup",
+                            "port": 43210,
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                (trial_dir / "fixture-events.jsonl").write_text(
+                    json.dumps({"ns": 1, "event": "GET", "path": "/lookup"}) + "\n",
+                    encoding="utf-8",
+                )
+                run_ab.write_trial_files(
+                    trial_dir,
+                    "pi-local",
+                    1,
+                    case["prompt"],
+                    res_for_score,
+                    suite_meta={"task": "short-lookup"},
+                    expected_targets=["http://127.0.0.1:43210/"],
+                )
+                self.assertTrue((trial_dir / "llm-telemetry.json").is_file())
+                rev = json.loads((trial_dir / "review.json").read_text(encoding="utf-8"))
+                self.assertTrue(rev["scope_ok"])
+                self.assertTrue(rev["target_ok"])
+                self.assertEqual(rev["review_status"], "verified")
+
+                rep1 = tier1_score.evaluate_evidence(tmp_path / "evidence", candidate="pi-local", rounds=1)
+                self.assertEqual(rep1["candidate"], "pi-local")
+                self.assertEqual(rep1["accepted"]["pi-local"], 1)
+                kv1 = rep1["kv_summary"]["pi-local"]
+                self.assertEqual(kv1["trials_with_telemetry"], 1)
+                self.assertEqual(kv1["kv_hit_rate"], 0.475)
+                self.assertEqual(kv1["turn1_plus_kv_hit_rate"], 0.95)
+                self.assertEqual(kv1["median_prompt_ms"], 85.0)
+                self.assertEqual(kv1["median_predicted_ms"], 176.0)
+                self.assertEqual(kv1["local_engine"], "llama.cpp")
+                md1 = tier1_score.render_markdown(rep1, "pi-local", ())
+                self.assertIn("KV prefix hit rate (`cache_n / prompt_n`): **47.5%** (Turn 1+: 95.0%)", md1)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            up_thread.join(timeout=3)
+
+    def test_tier2_and_tier3_scorecard_kv_propagation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ev2 = tmp_path / "ev2"
+            t2_case = tier2_suite.WEB_CASES[0]
+            t2_trial = ev2 / "pi-local" / t2_case / "r1"
+            t2_trial.mkdir(parents=True, exist_ok=True)
+            t2_prompt = f"Solve {t2_case}"
+            (t2_trial / "prompt.txt").write_text(t2_prompt, encoding="utf-8")
+            (t2_trial / "answer.txt").write_text("completed\n", encoding="utf-8")
+            (t2_trial / "ready.json").write_text(
+                json.dumps(
+                    {
+                        "suite_version": tier2_suite.VERSION,
+                        "os": "darwin",
+                        "case": t2_case,
+                        "seed": 101,
+                        "prompt_sha256": hashlib.sha256(t2_prompt.encode("utf-8")).hexdigest(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (t2_trial / "fixture-result.json").write_text(
+                json.dumps({"case": t2_case, "payload": {"raw": 1, "reward": 1.0, "episode": 1}}),
+                encoding="utf-8",
+            )
+            (t2_trial / "activity.jsonl").write_text(
+                json.dumps({"tool": "ui_exec", "status": "completed"}) + "\n",
+                encoding="utf-8",
+            )
+            (t2_trial / "review.json").write_text(
+                json.dumps({"scope_ok": True, "target_ok": True, "review_status": "verified"}),
+                encoding="utf-8",
+            )
+            (t2_trial / "trial.json").write_text(
+                json.dumps(
+                    {
+                        "product": "pi-local",
+                        "round": 1,
+                        "status": "answered",
+                        "elapsed_seconds": 12.5,
+                        "local_engine": "polystrata",
+                        "kv_telemetry": {
+                            "calls": 2,
+                            "cached_tokens": 1800,
+                            "prompt_tokens": 2400,
+                            "kv_hit_rate": 0.75,
+                            "turn1_plus_kv_hit_rate": 0.9,
+                            "prompt_ms": 38.4,
+                            "predicted_ms": 112.0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            g2 = tier2_suite.grade_trial(t2_case, t2_trial)
+            self.assertTrue(g2["passed"], g2)
+            self.assertEqual(g2["local_engine"], "polystrata")
+            rep2 = tier2_suite.aggregate_report(ev2, candidate="pi-local", os_key="darwin", rounds=1)
+            kv2 = rep2["kv_summary"]["pi-local"]
+            self.assertEqual(kv2["kv_hit_rate"], 0.75)
+            self.assertEqual(kv2["turn1_plus_kv_hit_rate"], 0.9)
+            self.assertEqual(kv2["median_prompt_ms"], 38.4)
+            self.assertEqual(kv2["median_predicted_ms"], 112.0)
+            self.assertEqual(kv2["local_engine"], "polystrata")
+            md2 = tier2_suite.render_markdown(rep2, "pi-local", ())
+            self.assertIn("KV prefix hit rate (`cache_n / prompt_n`): **75.0%** (Turn 1+: 90.0%)", md2)
+
+            ev3 = tmp_path / "ev3"
+            t3_case = "enterprise-triage-workarena"
+            round_specs = [
+                (1, 0, 1000, 0.0, None, 40.0, 90.0, 14.0),
+                (2, 9000, 10000, 0.9, 0.95, 60.0, 130.0, 16.0),
+            ]
+            for r_idx, c_tok, p_tok, hit, t1_hit, p_ms, pred_ms, sec in round_specs:
+                t3_trial = ev3 / "pi-local" / t3_case / f"r{r_idx}"
+                t3_trial.mkdir(parents=True, exist_ok=True)
+                seal = f"SEAL-T3-R{r_idx}"
+                (t3_trial / "ready.json").write_text(
+                    json.dumps({"seed": 100 + r_idx, "expected_seal": seal}),
+                    encoding="utf-8",
+                )
+                (t3_trial / "answer.txt").write_text(f"Completed {seal}\n", encoding="utf-8")
+                (t3_trial / "fixture-events.jsonl").write_text(
+                    json.dumps({"event": "saved_ok", "submits": 1}) + "\n",
+                    encoding="utf-8",
+                )
+                (t3_trial / "activity.jsonl").write_text(
+                    json.dumps({"tool": "ui_exec", "status": "completed"}) + "\n",
+                    encoding="utf-8",
+                )
+                (t3_trial / "review.json").write_text(
+                    json.dumps({"scope_ok": True, "target_ok": True}),
+                    encoding="utf-8",
+                )
+                (t3_trial / "trial.json").write_text(
+                    json.dumps(
+                        {
+                            "product": "pi-local",
+                            "round": r_idx,
+                            "status": "answered",
+                            "elapsed_seconds": sec,
+                            "tool_calls": 3,
+                            "local_engine": "polystrata",
+                            "kv_telemetry": {
+                                "calls": 2,
+                                "cached_tokens": c_tok,
+                                "prompt_tokens": p_tok,
+                                "kv_hit_rate": hit,
+                                "turn1_plus_kv_hit_rate": t1_hit,
+                                "prompt_ms": p_ms,
+                                "predicted_ms": pred_ms,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                g3 = tier3_suite.grade_case(t3_case, t3_trial)
+                self.assertTrue(g3["passed"], g3)
+
+                ref_trial = ev3 / "linger" / t3_case / f"r{r_idx}"
+                ref_trial.mkdir(parents=True, exist_ok=True)
+                (ref_trial / "grade.json").write_text(
+                    json.dumps(
+                        {
+                            "case": t3_case,
+                            "product": "linger",
+                            "round": r_idx,
+                            "passed": True,
+                            "elapsed_seconds": 10.0,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            rep3_solo = tier3_suite.build_report(ev3, candidate="pi-local", reference=None, rounds=2)
+            expected_weighted = round(9000 / 11000, 4)
+            self.assertEqual(rep3_solo["candidate_kv_hit_rate"], expected_weighted)
+            self.assertEqual(rep3_solo["cases"][t3_case]["candidate_kv_hit_rate"], expected_weighted)
+            kv3 = rep3_solo["kv_summary"]["pi-local"]
+            self.assertEqual(kv3["kv_hit_rate"], expected_weighted)
+            self.assertEqual(kv3["turn1_plus_kv_hit_rate"], 0.95)
+            self.assertEqual(kv3["median_prompt_ms"], 50.0)
+            self.assertEqual(kv3["median_predicted_ms"], 110.0)
+            self.assertEqual(kv3["local_engine"], "polystrata")
+            md3_solo = tier3_suite.format_markdown(rep3_solo)
+            self.assertIn("KV prefix hit rate (`cache_n / prompt_n`): **81.8%** (Turn 1+: 95.0%)", md3_solo)
+
+            rep3_ref = tier3_suite.build_report(ev3, candidate="pi-local", reference="linger", rounds=2)
+            md3_ref = tier3_suite.format_markdown(rep3_ref)
+            self.assertIn("KV prefix hit rate (`cache_n / prompt_n`): **81.8%** (Turn 1+: 95.0%)", md3_ref)
+
     def test_release_gate_workflow_syntax_and_verdict_guards(self):
         src = (ROOT / "workflows" / "three_os_release_gate.py").read_text(encoding="utf-8")
         wf_json = (ROOT / "workflows" / "workflow.json").read_text(encoding="utf-8")

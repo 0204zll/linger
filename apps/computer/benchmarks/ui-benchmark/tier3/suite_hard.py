@@ -23,6 +23,13 @@ import time
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parent
+BENCH_ROOT = ROOT.parent
+TIER1_DIR = BENCH_ROOT / "tier1"
+if str(TIER1_DIR) not in sys.path:
+    sys.path.insert(0, str(TIER1_DIR))
+
+import score as tier1_score  # noqa: E402
+
 MANIFEST = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
 VERSION = MANIFEST["suite_version"]
 SEEDS = tuple(MANIFEST["seeds"])
@@ -823,6 +830,12 @@ def grade_case(case_id: str, trial: Path):
         "seed": ready.get("seed"),
         "elapsed_seconds": meta.get("elapsed_seconds"),
         "tool_calls": meta.get("tool_calls"),
+        **(
+            {"kv_telemetry": meta["kv_telemetry"]}
+            if isinstance(meta.get("kv_telemetry"), dict)
+            else {}
+        ),
+        **({"local_engine": meta["local_engine"]} if meta.get("local_engine") else {}),
     }
 
     def finish(status, reason):
@@ -906,11 +919,24 @@ def build_report(evidence_dir: Path, candidate: str, reference: str | None, roun
         cand_missing += cmiss
         c_times = [x["elapsed_seconds"] for x in cr if x.get("passed") and isinstance(x.get("elapsed_seconds"), (int, float))]
         c_med = round(statistics.median(c_times), 2) if (len(cr) == rounds and c_times) else None
+        c_kv = tier1_score.summarize_arm_kv(cr)
         entry = {
             "inspired_by": CASE_META[cid]["inspired_by"],
             "candidate_pass": f"{cp}/{rounds}",
             "candidate_missing": cmiss,
             "candidate_median_s": c_med,
+            **(
+                {
+                    "candidate_kv_telemetry": c_kv,
+                    **(
+                        {"candidate_kv_hit_rate": c_kv["kv_hit_rate"]}
+                        if c_kv.get("kv_hit_rate") is not None
+                        else {}
+                    ),
+                }
+                if c_kv is not None
+                else {}
+            ),
         }
         if reference:
             rr = ref_rows[cid]
@@ -923,15 +949,38 @@ def build_report(evidence_dir: Path, candidate: str, reference: str | None, roun
             entry["reference_pass"] = f"{rp}/{rounds}"
             entry["reference_missing"] = rmiss
             entry["reference_median_s"] = r_med
+            if (r_kv := tier1_score.summarize_arm_kv(rr)) is not None:
+                entry["reference_kv_telemetry"] = r_kv
             if len(cr) == rounds and len(rr) == rounds and c_med is not None and r_med and r_med > 0:
                 entry["ratio_pct"] = round(100.0 * c_med / r_med, 1)
         summary["cases"][cid] = entry
+    kv_by_arm = {}
+    if (cand_kv_sum := tier1_score.summarize_arm_kv([x for cr in cand_rows.values() for x in cr])) is not None:
+        kv_by_arm[candidate] = cand_kv_sum
+        if cand_kv_sum.get("kv_hit_rate") is not None:
+            summary["candidate_kv_hit_rate"] = cand_kv_sum["kv_hit_rate"]
+    if reference and (ref_kv_sum := tier1_score.summarize_arm_kv([x for rr in ref_rows.values() for x in rr])) is not None:
+        kv_by_arm[reference] = ref_kv_sum
+    if kv_by_arm:
+        summary["kv_summary"] = kv_by_arm
     summary["candidate_accuracy"] = f"{cand_pass}/{planned_total}"
     summary["candidate_missing"] = cand_missing
     if reference:
         summary["reference_accuracy"] = f"{ref_pass}/{planned_total}"
         summary["reference_missing"] = ref_missing
     return summary
+
+
+def _append_kv_markdown_line(lines: list[str], rep: dict) -> None:
+    cand_kv = (rep.get("kv_summary") or {}).get(rep.get("candidate"))
+    kv_rate = cand_kv.get("kv_hit_rate") if isinstance(cand_kv, dict) else rep.get("candidate_kv_hit_rate")
+    t1_rate = cand_kv.get("turn1_plus_kv_hit_rate") if isinstance(cand_kv, dict) else None
+    if kv_rate is not None:
+        lines.append(
+            f"- KV prefix hit rate (`cache_n / prompt_n`): **{kv_rate:.1%}** (Turn 1+: {t1_rate:.1%})"
+            if t1_rate is not None
+            else f"- KV prefix hit rate (`cache_n / prompt_n`): **{kv_rate:.1%}**"
+        )
 
 
 def format_markdown(rep: dict) -> str:
@@ -943,8 +992,11 @@ def format_markdown(rep: dict) -> str:
         if cand_miss or ref_miss:
             miss_note = f" (missing grades: {rep['candidate']}={cand_miss}, {rep['reference']}={ref_miss})"
         lines.append(f"- **{rep['candidate']}**: `{rep['candidate_accuracy']}` vs **{rep['reference']}**: `{rep['reference_accuracy']}`{miss_note}")
+        _append_kv_markdown_line(lines, rep)
         lines.append("")
-        lines.append("| Case | Inspired By | Linger Pass | Linger Median | Codex Pass | Codex Median | Ratio |")
+        cand_col = "Linger" if rep["candidate"] == "linger" else str(rep["candidate"])
+        ref_col = "Codex" if rep["reference"] == "codex" else str(rep["reference"])
+        lines.append(f"| Case | Inspired By | {cand_col} Pass | {cand_col} Median | {ref_col} Pass | {ref_col} Median | Ratio |")
         lines.append("| --- | --- | --- | --- | --- | --- | --- |")
         for cid, row in rep["cases"].items():
             cm = f"{row['candidate_median_s']}s" if row["candidate_median_s"] is not None else "-"
@@ -956,6 +1008,7 @@ def format_markdown(rep: dict) -> str:
     else:
         miss_note = f" (missing grades: {cand_miss})" if cand_miss else ""
         lines.append(f"- **{rep['candidate']}**: `{rep['candidate_accuracy']}`{miss_note}")
+        _append_kv_markdown_line(lines, rep)
         lines.append("")
         lines.append("| Case | Inspired By | Pass | Median |")
         lines.append("| --- | --- | --- | --- |")
