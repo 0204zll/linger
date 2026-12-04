@@ -30,6 +30,7 @@ import {
 } from "./published-source.js";
 import type { InstallerEvent, ProgressSubject } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
+import { preserveKitBytecode } from "./kit-bytecode.js";
 import {
   ensureStableBundledPi,
   resolveBundledPi,
@@ -297,6 +298,7 @@ async function unpack(
     strict: true,
     preservePaths: false,
     noMtime: true,
+    ...(process.platform === "linux" ? { dmode: 0o700 } : {}),
     filter: (name, entry) => {
       const type =
         "type" in entry
@@ -311,6 +313,10 @@ async function unpack(
       if (!relative) return type === "Directory";
       if (!safeRelative(relative) || !["File", "Directory"].includes(type))
         return refuse("Unsafe upstream tool archive.");
+      if (process.platform === "linux") {
+        entry.mode =
+          type === "Directory" || (entry.mode ?? 0) & 0o111 ? 0o700 : 0o600;
+      }
       size += entry.size;
       if (size > 1024 ** 3)
         return refuse(
@@ -339,26 +345,81 @@ async function unpack(
   if (refused) throw refused;
   return streamedHashes;
 }
-/**
- * Verified kits are sealed read-only: upstream children that run the kit's
- * Python without -B would otherwise rewrite verified bytecode, and every later
- * verification would fail.
- */
-async function setKitMode(directory: string, sealed: boolean) {
+const publishedDirectoryMode = process.platform === "linux" ? 0o700 : 0o500;
+async function setKitMode(directory: string, purpose: "publish" | "remove") {
   if (process.platform === "win32") return;
-  if (!sealed) await chmod(directory, 0o700);
+  if (process.platform === "linux") {
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.uid !== process.getuid?.()) return;
+  }
+  if (purpose === "remove") await chmod(directory, 0o700);
   const subdirs: string[] = [];
   const files: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) subdirs.push(file);
-    else if (sealed && entry.isFile()) files.push(file);
+    else if (purpose === "publish" && entry.isFile()) files.push(file);
   }
   await runBounded(files, CONCURRENCY, async (file) => {
-    await chmod(file, (await lstat(file)).mode & 0o500);
+    const info = await lstat(file);
+    if (process.platform === "linux") {
+      // A retained kit may contain user-added links. Never chmod another inode outside it.
+      if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.())
+        return;
+      const mode = info.mode & 0o111 ? 0o700 : 0o600;
+      if ((info.mode & 0o7777) !== mode) await chmod(file, mode);
+      if (file.endsWith(".pyc")) await preserveKitBytecode(file);
+    } else {
+      await chmod(file, info.mode & 0o500);
+    }
   });
-  for (const subdir of subdirs) await setKitMode(subdir, sealed);
-  await chmod(directory, sealed ? 0o500 : 0o700);
+  for (const subdir of subdirs) await setKitMode(subdir, purpose);
+  // The root changes last: an interrupted repair still looks like a sealed kit.
+  await chmod(
+    directory,
+    purpose === "publish" ? publishedDirectoryMode : 0o700,
+  );
+}
+
+async function ownedLinuxKitMode(directory: string) {
+  const info = await lstat(directory).catch(() => undefined);
+  return info?.isDirectory() && info.uid === process.getuid?.()
+    ? info.mode & 0o7777
+    : undefined;
+}
+
+async function linuxKitsNeedingRepair(current: string) {
+  const kits: string[] = [];
+  if (process.platform !== "linux") return kits;
+  const base = path.dirname(current);
+  if ((await ownedLinuxKitMode(base)) === undefined) return kits;
+  for (const entry of await readdir(base, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+    const directory = path.join(base, entry.name);
+    const mode = await ownedLinuxKitMode(directory);
+    if (
+      mode === 0o500 ||
+      (directory === current &&
+        mode !== undefined &&
+        mode !== publishedDirectoryMode)
+    )
+      kits.push(directory);
+  }
+  return kits;
+}
+
+/** Called under the publication lock; verification handles the current kit separately. */
+async function restoreRetainedKits(kits: string[], current: string) {
+  for (const directory of kits) {
+    if (directory === current || (await ownedLinuxKitMode(directory)) !== 0o500)
+      continue;
+    try {
+      await rm(stampsFile(directory), { force: true });
+      await setKitMode(directory, "publish");
+    } catch {
+      // A damaged or inaccessible older deployment must not block the active one.
+    }
+  }
 }
 /** The Windows read-only attribute prevents CPython from replacing a verified cache file. */
 async function sealWindowsFiles(writable: string[]) {
@@ -369,7 +430,11 @@ async function sealWindowsFiles(writable: string[]) {
         .map((file) => chmod(file, 0o400)),
     );
 }
-async function installedKit(directory: string, source: LocalmodelsToolSource) {
+async function installedKit(
+  directory: string,
+  source: LocalmodelsToolSource,
+  access: "ready" | "repair" | "inspect" = "ready",
+) {
   let info;
   try {
     info = await lstat(directory);
@@ -384,13 +449,25 @@ async function installedKit(directory: string, source: LocalmodelsToolSource) {
   )
     throw new Error("Upstream tool kit must be an owned directory.");
   if (process.platform === "win32") await privateDirectory(directory);
+  const needsMode =
+    process.platform !== "win32" &&
+    (info.mode & 0o7777) !== publishedDirectoryMode;
+  if (process.platform === "linux" && needsMode && access === "ready")
+    return undefined;
   const tool = await verify(
     directory,
     source,
     await readStamps(directory, source),
   );
-  if (process.platform !== "win32" && (info.mode & 0o777) !== 0o500)
-    await setKitMode(directory, true);
+  if (process.platform === "linux" && access === "inspect")
+    return location(tool);
+  if (needsMode) {
+    // Restoring Python source mtimes invalidates both saved and just-verified stamps.
+    if (process.platform === "linux")
+      await rm(stampsFile(directory), { force: true });
+    await setKitMode(directory, "publish");
+    if (process.platform === "linux") return location(tool);
+  }
   await sealWindowsFiles(tool.writable);
   if (tool.hashed > 0) await writeStamps(directory, source, tool.stamps);
   return location(tool);
@@ -469,14 +546,14 @@ async function prepareLocalmodelsTool(
   const directory = kitDirectory(home, source);
   const base = path.dirname(directory);
   await privateDirectory(base);
-  // Published kits are immutable and renamed into place only after validation.
-  // Readers must not compete for the cross-process installation lock.
-  try {
-    const tool = await installedKit(directory, source);
-    if (tool) return tool;
-  } catch {
-    // An altered kit is replaced below, under the publication lock.
-  }
+  const kits = await linuxKitsNeedingRepair(directory);
+  // A healthy installation can be read even while a different kit is being published.
+  const ready = async () =>
+    kits.length
+      ? undefined
+      : installedKit(directory, source).catch(() => undefined);
+  const tool = await ready();
+  if (tool) return tool;
   const signal = options.signal ?? new AbortController().signal;
   const lock = path.join(base, "lock");
   await privateDirectory(lock);
@@ -486,19 +563,16 @@ async function prepareLocalmodelsTool(
   let waited = false;
   for (;;) {
     signal.throwIfAborted();
-    try {
-      const tool = await installedKit(directory, source);
-      if (tool) return tool;
-    } catch {
-      // An altered kit is replaced below, under the publication lock.
-    }
+    const published = await ready();
+    if (published) return published;
     let acquired = false;
     try {
       return await withInstanceLock({ root: lock } as Instance, async () => {
         acquired = true;
+        await restoreRetainedKits(kits, directory);
         let damaged = false;
         try {
-          const tool = await installedKit(directory, source);
+          const tool = await installedKit(directory, source, "repair");
           if (tool) return tool;
         } catch (error) {
           if (/owned directory/.test((error as Error).message)) throw error;
@@ -514,7 +588,7 @@ async function prepareLocalmodelsTool(
           // before quarantine, then reopen descendants at the quarantined path.
           if (process.platform !== "win32") await chmod(directory, 0o700);
           await renameRetrying(directory, invalid, { signal });
-          await setKitMode(invalid, false);
+          await setKitMode(invalid, "remove");
           await rm(invalid, { recursive: true, force: true });
         }
         const stage = path.join(base, `pending-${randomUUID()}`);
@@ -604,6 +678,7 @@ async function prepareLocalmodelsTool(
             }
           }
           const verifyStartedAt = Date.now();
+          if (process.platform === "linux") await setKitMode(kit, "publish");
           const tool = await verify(kit, source, undefined, kitHashes);
           const verifiedAt = Date.now();
           if (process.platform !== "win32") await chmod(tool.python, 0o700);
@@ -629,7 +704,8 @@ async function prepareLocalmodelsTool(
             directory,
             tool.pythonRel,
           );
-          await setKitMode(directory, true);
+          if (process.platform !== "linux")
+            await setKitMode(directory, "publish");
           await writeStamps(directory, source, tool.stamps);
           const seconds = (ms: number) => (ms / 1000).toFixed(1);
           options.onEvent?.({
@@ -2003,14 +2079,30 @@ export async function installedPinnedTool(
   if (devTool) return devTool;
   const source = pinnedSource ?? pinnedToolSource();
   if (!source) return;
-  return installedKit(kitDirectory(home, source), source).catch(
-    (cause: unknown) => {
-      throw new Error(
-        "Cannot stop local models: the installed tool kit could not be verified. Start Linger to repair the kit, then try again.",
-        { cause },
-      );
-    },
-  );
+  const directory = kitDirectory(home, source);
+  try {
+    const kits = await linuxKitsNeedingRepair(directory);
+    if (kits.length) {
+      const lock = path.join(path.dirname(directory), "lock");
+      await privateDirectory(lock);
+      try {
+        return await withInstanceLock({ root: lock } as Instance, async () => {
+          await restoreRetainedKits(kits, directory);
+          return installedKit(directory, source, "repair");
+        });
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== INSTANCE_BUSY) throw error;
+        // Setup owns the repair. Quit can still verify and use the pinned kit.
+        return await installedKit(directory, source, "inspect");
+      }
+    }
+    return await installedKit(directory, source);
+  } catch (cause) {
+    throw new Error(
+      "Cannot stop local models: the installed tool kit could not be verified. Start Linger to repair the kit, then try again.",
+      { cause },
+    );
+  }
 }
 /**
  * The kit this release pins, from the installer's published metadata

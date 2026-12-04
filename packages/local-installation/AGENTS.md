@@ -633,6 +633,15 @@ new files for a moment, and a plain rename then fails with EPERM.
 Cancellation is checked before every rename attempt, including after a
 retry wait, so a cancelled installation cannot publish the waiting file.
 
+On Linux, bundled and downloaded kits are owner-writable: `0700` for
+folders and executables, `0600` for other files. Setup and quit reopen sealed
+kit versions under the publication lock without removing older interpreters.
+An inaccessible retained kit does not block setup or quit; if setup holds the
+lock, quit verifies the pinned kit without changing its permissions or stamps.
+Keep source mtimes in sync with shipped CPython
+timestamp caches: isolated Python children ignore `PYTHONDONTWRITEBYTECODE`
+and would otherwise replace verified bytecode. macOS kits remain read-only.
+
 Verified Windows kit files carry the read-only attribute before publication or
 reuse so Python children cannot replace their checked bytecode. The separate
 model data and tool state remain writable. Setup can replace a damaged kit

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, renameSync } from "node:fs";
+import { chmodSync, existsSync, renameSync, rmSync } from "node:fs";
 import {
   chmod,
   mkdtemp,
@@ -59,8 +59,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await Promise.all(
     roots.splice(0).map(async (p) => {
-      // Verified kits are sealed read-only; reopen them before cleanup.
-      if (process.platform !== "win32") await reopenDirectories(p);
+      // macOS kits and legacy Linux fixtures can still be sealed.
+      if (process.platform !== "win32" && existsSync(p))
+        await reopenDirectories(p);
       await rm(p, { recursive: true, force: true });
     }),
   );
@@ -104,6 +105,7 @@ async function fixture() {
   const directory = path.join(home, "tools", "localmodels", source.sha256);
   await mkdir(path.join(directory, "python"), { recursive: true, mode: 0o700 });
   await mkdir(path.join(directory, "modules/localmodels"), { recursive: true });
+  if (process.platform === "linux") await chmod(directory, 0o700);
   await writeFile(path.join(directory, "tool.json"), body, { mode: 0o600 });
   await writeFile(path.join(directory, "python/python"), "python", {
     mode: 0o700,
@@ -116,14 +118,21 @@ async function fixture() {
 }
 // The published archive of the fixture kit: an npm tarball, whose files sit
 // under package/. The fixture's own directory is moved into it.
-async function packed(f: Awaited<ReturnType<typeof fixture>>) {
+async function packed(
+  f: Awaited<ReturnType<typeof fixture>>,
+  tarOptions: string[] = [],
+) {
   const root = path.join(f.home, "packed");
   await mkdir(root);
   await rename(f.directory, path.join(root, "package"));
   const archive = path.join(f.home, "kit.tgz");
-  execFileSync(tarCommand(), ["-czf", archive, "-C", root, "package"], {
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
-  });
+  execFileSync(
+    tarCommand(),
+    [...tarOptions, "-czf", archive, "-C", root, "package"],
+    {
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+    },
+  );
   return readFile(archive);
 }
 test("requires a fixed authenticated-free tool source and source identity", () => {
@@ -202,7 +211,207 @@ test("hashes a verified kit again only where an asset's size or time changed", a
     ),
   ).rejects.toThrow(/checksum|size|SHA/i);
 });
-test.skipIf(process.platform === "win32")(
+test.skipIf(process.platform !== "linux").each(["Node", "rm -rf"])(
+  "unpacks a read-only bundled kit privately and allows cleanup with %s",
+  async (cleanup) => {
+    const f = await fixture();
+    const bytes = await packed(f, ["--mode=u=rX,go=rX"]);
+    const source = { ...f.source, sha256: hash(bytes), bytes: bytes.length };
+    const home = path.join(f.home, ".simplexai");
+    const tool = await ensureLocalmodelsTool(
+      home,
+      {},
+      {
+        source,
+        bundledArchivePath: path.join(f.home, "kit.tgz"),
+      },
+    );
+    const kit = path.dirname(tool.moduleDir);
+    for (const [name, mode] of Object.entries({
+      ".": 0o700,
+      modules: 0o700,
+      "modules/localmodels": 0o700,
+      "modules/localmodels/__init__.py": 0o600,
+      python: 0o700,
+      "python/python": 0o700,
+      "tool.json": 0o600,
+    }))
+      expect((await stat(path.join(kit, name))).mode & 0o7777).toBe(mode);
+    if (cleanup === "Node") rmSync(home, { recursive: true, force: true });
+    else execFileSync("rm", ["-rf", "--", home]);
+    expect(existsSync(home)).toBe(false);
+  },
+);
+test.skipIf(process.platform !== "linux")(
+  "publishes and reopens a kit with bytecode but no sibling Python source",
+  async () => {
+    const f = await fixture();
+    const relative = path.join("__pycache__", "orphan.cpython-312.pyc");
+    const payload = Buffer.alloc(16);
+    await mkdir(path.join(f.directory, "modules", "__pycache__"));
+    await writeFile(path.join(f.directory, "modules", relative), payload);
+    const bytes = await packed(f);
+    const source = { ...f.source, sha256: hash(bytes), bytes: bytes.length };
+    const tool = await ensureLocalmodelsTool(
+      f.home,
+      {},
+      {
+        source,
+        bundledArchivePath: path.join(f.home, "kit.tgz"),
+      },
+    );
+    const cache = path.join(tool.moduleDir, relative);
+    await chmod(cache, 0o400);
+    await chmod(path.dirname(tool.moduleDir), 0o500);
+    vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(source));
+    await stopLocalmodels(f.home, { signal: new AbortController().signal });
+    expect((await stat(cache)).mode & 0o777).toBe(0o600);
+    expect(await readFile(cache)).toEqual(payload);
+    expect(existsSync(path.join(tool.moduleDir, "orphan.py"))).toBe(false);
+  },
+);
+test.skipIf(process.platform !== "linux")(
+  "an isolated Python child does not replace published bytecode in a writable kit",
+  async () => {
+    const f = await fixture();
+    const module = path.join(f.directory, "modules", "probe.py");
+    await writeFile(module, "value = 42\n");
+    await utimes(module, 1700000000, 1700000000);
+    const cache = execFileSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import py_compile,sys; print(py_compile.compile(sys.argv[1], invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP))",
+        module,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    const original = await readFile(cache);
+    const bytes = await packed(f);
+    const source = { ...f.source, sha256: hash(bytes), bytes: bytes.length };
+    const tool = await ensureLocalmodelsTool(
+      f.home,
+      {},
+      { source, bundledArchivePath: path.join(f.home, "kit.tgz") },
+    );
+    execFileSync("python3", [
+      "-I",
+      "-c",
+      "import sys; sys.path.insert(0, sys.argv[1]); import probe; assert probe.value == 42",
+      tool.moduleDir,
+    ]);
+    expect(
+      await readFile(
+        path.join(tool.moduleDir, "__pycache__", path.basename(cache)),
+      ),
+    ).toEqual(original);
+  },
+);
+test.skipIf(process.platform !== "linux")(
+  "quit reopens a sealed kit without changing files linked from outside the kit",
+  async () => {
+    const f = await fixture();
+    const outside = path.join(f.home, "outside");
+    await writeFile(outside, "not part of the kit", { mode: 0o400 });
+    await link(outside, path.join(f.directory, "hardlink"));
+    await symlink(outside, path.join(f.directory, "symlink"));
+    const module = path.join(f.directory, "modules/localmodels/__init__.py");
+    await chmod(module, 0o400);
+    await chmod(path.dirname(module), 0o500);
+    await chmod(f.directory, 0o500);
+    vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+    await stopLocalmodels(f.home, { signal: new AbortController().signal });
+    expect((await stat(outside)).mode & 0o777).toBe(0o400);
+    expect((await stat(module)).mode & 0o777).toBe(0o600);
+    rmSync(f.home, { recursive: true, force: true });
+  },
+);
+test.skipIf(process.platform !== "linux").each(["setup", "quit"])(
+  "%s proceeds past a broken retained sealed kit and restores the healthy kits",
+  async (operation) => {
+    const f = await fixture();
+    const base = path.dirname(f.directory);
+    const broken = path.join(base, "0".repeat(64));
+    const healthy = path.join(base, "1".repeat(64));
+    await mkdir(broken, { mode: 0o500 });
+    // A directory where the old stamp file belonged cannot be unlinked as a file.
+    await mkdir(`${broken}.verified.json`);
+    await mkdir(healthy, { mode: 0o500 });
+    await chmod(f.directory, 0o500);
+    if (operation === "setup") {
+      const tool = await ensureLocalmodelsTool(
+        f.home,
+        {},
+        { source: f.source },
+      );
+      expect(tool.python).toBe(path.join(f.directory, "python/python"));
+    } else {
+      vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+      await stopLocalmodels(f.home, { signal: new AbortController().signal });
+    }
+    expect((await stat(healthy)).mode & 0o777).toBe(0o700);
+    expect((await stat(f.directory)).mode & 0o777).toBe(0o700);
+  },
+);
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "replaces a damaged sealed current kit even when it contains an unreadable directory",
+  async () => {
+    const f = await fixture();
+    const bytes = await packed(f);
+    const source = { ...f.source, sha256: hash(bytes), bytes: bytes.length };
+    const fetcher = vi.fn(async () => new Response(bytes));
+    const tool = await ensureLocalmodelsTool(f.home, {}, { source, fetcher });
+    await writeFile(tool.python, "damaged");
+    await mkdir(path.join(tool.moduleDir, "unreadable"), { mode: 0 });
+    await chmod(path.dirname(tool.moduleDir), 0o500);
+    const repaired = await ensureLocalmodelsTool(
+      f.home,
+      {},
+      { source, fetcher },
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await readFile(repaired.python, "utf8")).toBe("python");
+    expect(await readdir(repaired.moduleDir)).toEqual(["localmodels"]);
+  },
+);
+test.skipIf(process.platform !== "linux")(
+  "does not reopen a sealed kit while another process holds the publication lock",
+  async () => {
+    const f = await fixture();
+    await chmod(f.directory, 0o500);
+    const lock = path.join(path.dirname(f.directory), "lock");
+    await mkdir(lock, { mode: 0o700 });
+    await withInstanceLock({ root: lock } as Instance, async () => {
+      await expect(
+        ensureLocalmodelsTool(f.home, {}, { source: f.source, lockWaitMs: 0 }),
+      ).rejects.toHaveProperty("code", INSTANCE_BUSY);
+      vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+      await stopLocalmodels(f.home, { signal: new AbortController().signal });
+      expect((await stat(f.directory)).mode & 0o777).toBe(0o500);
+    });
+    await ensureLocalmodelsTool(f.home, {}, { source: f.source });
+    expect((await stat(f.directory)).mode & 0o777).toBe(0o700);
+  },
+);
+test.skipIf(process.platform !== "linux").each([true, false])(
+  "discards pre-repair stamps instead of persisting them (existing: %s)",
+  async (existing) => {
+    const f = await fixture();
+    const stamps = `${f.directory}.verified.json`;
+    await chmod(f.directory, 0o700);
+    if (existing) {
+      await ensureLocalmodelsTool(f.home, {}, { source: f.source });
+      expect(existsSync(stamps)).toBe(true);
+    }
+    await chmod(f.directory, 0o755);
+    await ensureLocalmodelsTool(f.home, {}, { source: f.source });
+    expect(existsSync(stamps)).toBe(false);
+    await ensureLocalmodelsTool(f.home, {}, { source: f.source });
+    expect(existsSync(stamps)).toBe(true);
+  },
+);
+test.skipIf(process.platform !== "darwin")(
   "seals a verified kit read-only so upstream bytecode writes cannot alter it",
   async () => {
     const f = await fixture();
@@ -284,7 +493,9 @@ test.skipIf(process.platform === "win32")(
     expect(await readdir(path.join(directory, "modules/localmodels"))).toEqual([
       "__init__.py",
     ]);
-    expect((await stat(directory)).mode & 0o777).toBe(0o500);
+    expect((await stat(directory)).mode & 0o777).toBe(
+      process.platform === "linux" ? 0o700 : 0o500,
+    );
     expect(
       (await readdir(path.join(f.home, "tools/localmodels"))).filter((name) =>
         /^(?:invalid|pending)-|\.tgz$/.test(name),
@@ -310,7 +521,9 @@ test.skipIf(process.platform === "win32")(
       "python",
       "tool.json",
     ]);
-    expect((await stat(directory)).mode & 0o777).toBe(0o500);
+    expect((await stat(directory)).mode & 0o777).toBe(
+      process.platform === "linux" ? 0o700 : 0o500,
+    );
   },
 );
 test.skipIf(process.platform === "win32")(
@@ -318,6 +531,11 @@ test.skipIf(process.platform === "win32")(
   async () => {
     const older = await fixture();
     const olderPython = path.join(older.directory, "python/python");
+    if (process.platform === "linux") {
+      await chmod(olderPython, 0o500);
+      await chmod(path.dirname(olderPython), 0o500);
+      await chmod(older.directory, 0o500);
+    }
     const newer = await fixture();
     const newerBytes = await packed(newer);
     const newerSource = {
@@ -342,6 +560,10 @@ test.skipIf(process.platform === "win32")(
     // slot_cache.py on macOS/Linux) reference the previous kit's Python binary
     // in argv[0]; `stack up` requires it to remain on disk across upgrades.
     expect((await stat(olderPython)).isFile()).toBe(true);
+    if (process.platform === "linux") {
+      expect((await stat(olderPython)).mode & 0o777).toBe(0o700);
+      rmSync(older.home, { recursive: true, force: true });
+    }
   },
 );
 test.skipIf(process.platform === "win32")(
@@ -2541,7 +2763,9 @@ test("installs from a verified bundled kit archive offline without calling fetch
     ),
   ).toBe(true);
   if (process.platform !== "win32") {
-    expect((await stat(directory)).mode & 0o777).toBe(0o500);
+    expect((await stat(directory)).mode & 0o777).toBe(
+      process.platform === "linux" ? 0o700 : 0o500,
+    );
   }
 });
 
