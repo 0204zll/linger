@@ -1056,23 +1056,26 @@ describe("desktop-release.sh publish", () => {
     const changelog = JSON.parse(
       readFileSync(join(process.cwd(), "docs/changelog/releases.json"), "utf8"),
     ) as { releases: Array<{ version: string }> };
-    const latestVersion = changelog.releases[0]!.version;
+    const latestStableVersion = changelog.releases.find(
+      (entry) => !entry.version.includes("-"),
+    )?.version;
+    expect(latestStableVersion).toBeDefined();
 
     const { bin, log } = setupPublish([
-      `Linger-${latestVersion}-macos-arm64.dmg`,
-      `Linger-${latestVersion}-linux-x64.tar.gz`,
-      `Linger-${latestVersion}-windows-x64-setup.exe`,
+      `Linger-${latestStableVersion}-macos-arm64.dmg`,
+      `Linger-${latestStableVersion}-linux-x64.tar.gz`,
+      `Linger-${latestStableVersion}-windows-x64-setup.exe`,
       "SHA256SUMS.txt",
     ]);
 
-    const result = run(["publish", `desktop-v${latestVersion}`], {
+    const result = run(["publish", `desktop-v${latestStableVersion}`], {
       PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
     });
 
     expect(result.status).toBe(0);
     const calls = readFileSync(log, "utf8");
     expect(calls).toContain(
-      `release edit desktop-v${latestVersion} --repo simplexai-labs/linger --notes-file `,
+      `release edit desktop-v${latestStableVersion} --repo simplexai-labs/linger --notes-file `,
     );
     expect(calls).toContain(" --draft=false --latest");
 

@@ -84,9 +84,9 @@ describe("ChangelogClient", () => {
     const raw = JSON.parse(
       await readFile(sourcePath, "utf8"),
     ) as ChangelogSourceFile;
-    expect(raw.releases.length).toBeGreaterThan(0);
-    const latestVersion = raw.releases[0]!.version;
-    const built = buildChangelogFeed(raw, { version: latestVersion });
+    const built = buildChangelogFeed(raw);
+    expect(built.releases.length).toBeGreaterThan(0);
+    const latestVersion = built.releases[0]!.version;
     const parsed = parseChangelogFeed(built);
     expect(parsed).not.toBeNull();
     expect(parsed?.releases.some((r) => r.version === latestVersion)).toBe(
