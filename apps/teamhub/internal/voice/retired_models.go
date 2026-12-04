@@ -8,7 +8,12 @@ import "encoding/json"
 // through untouched, and saved settings may still name one, so TeamHub drops
 // them from every list and dispatch. Their files stay on the Computer until the
 // owner removes them.
+const retiredKokoroID = "kokoro-v1.1-zh"
+const kokoroInt8ID = "kokoro-v1.0-int8"
+const mossTtsNanoID = "moss-tts-nano-100m"
+
 var retiredLocalModelIDs = map[string]bool{
+	retiredKokoroID:              true,
 	"whisper-large-v3-turbo":     true,
 	"qwen3-tts-0.6b-customvoice": true,
 	"qwen3-tts-1.7b-customvoice": true,

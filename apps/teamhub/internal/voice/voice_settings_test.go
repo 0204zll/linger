@@ -183,19 +183,105 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 			TtsShowReadButton: true,
 			TtsAutoReadReply:  true,
 			TtsEngine:         TtsEngineSystem,
-			TtsModelID:        pgtype.Text{String: "kokoro-v1.1-zh", Valid: true},
-			TtsVoice:          pgtype.Text{String: "zf_001", Valid: true},
+			TtsModelID:        pgtype.Text{String: "kokoro-v1.0-int8", Valid: true},
+			TtsVoice:          pgtype.Text{String: "zf_xiaoyi", Valid: true},
 			TtsSpeed:          1.25,
 			TtsVolume:         80,
 			TtsCoexistPolicy:  TtsCoexistKeepBoth,
 		})
 		if !explicit.TtsShowReadButton || !explicit.TtsAutoReadReply || explicit.TtsEngine != TtsEngineSystem ||
-			explicit.TtsModelID == nil || *explicit.TtsModelID != "kokoro-v1.1-zh" ||
-			explicit.TtsVoice == nil || *explicit.TtsVoice != "zf_001" ||
+			explicit.TtsModelID == nil || *explicit.TtsModelID != "kokoro-v1.0-int8" ||
+			explicit.TtsVoice == nil || *explicit.TtsVoice != "zf_xiaoyi" ||
 			explicit.TtsSpeed != 1.25 || explicit.TtsVolume != 80 || explicit.TtsCoexistPolicy != TtsCoexistKeepBoth {
 			t.Fatalf("expected explicit TTS settings preserved, got %+v", explicit)
 		}
 	})
+}
+
+func TestRetiredKokoroSettings(t *testing.T) {
+	row := store.VoiceSetting{
+		TtsEngine:  TtsEngineLocal,
+		TtsModelID: pgtype.Text{String: retiredKokoroID, Valid: true},
+		TtsVoice:   pgtype.Text{String: "zf_001", Valid: true},
+		TtsSpeed:   1.25,
+	}
+	cfg := settingsFromRow(row)
+	if cfg.TtsModelID == nil || *cfg.TtsModelID != kokoroInt8ID || cfg.TtsVoice != nil || cfg.TtsSpeed != 1.25 {
+		t.Fatalf("unexpected migrated settings: %+v", cfg)
+	}
+	row.TtsEngine = TtsEngineSystem
+	row.TtsVoice.String = "system-voice"
+	cfg = settingsFromRow(row)
+	if cfg.TtsModelID != nil || cfg.TtsVoice == nil || *cfg.TtsVoice != "system-voice" {
+		t.Fatalf("expected the saved system voice: %+v", cfg)
+	}
+}
+
+func TestRemovedLocalVoiceSettings(t *testing.T) {
+	for _, tc := range []struct{ model, voice string }{
+		{kokoroInt8ID, "zf_xiaoni"},
+		{kokoroInt8ID, "zf_001"},
+		{kokoroInt8ID, "zm_100"},
+		{kokoroInt8ID, "af_maple"},
+		{kokoroInt8ID, "af_sol"},
+		{kokoroInt8ID, "bf_vale"},
+		{mossTtsNanoID, "Studio-Heart"},
+		{mossTtsNanoID, "Trump"},
+		{mossTtsNanoID, "trump"},
+	} {
+		for name, modelID := range map[string]pgtype.Text{
+			"explicit": {String: tc.model, Valid: true},
+			"null":     {},
+			"empty":    {Valid: true},
+		} {
+			t.Run(tc.voice+"/"+name, func(t *testing.T) {
+				row := store.VoiceSetting{
+					TtsEngine:  TtsEngineLocal,
+					TtsModelID: modelID,
+					TtsVoice:   pgtype.Text{String: tc.voice, Valid: true},
+					TtsSpeed:   1.25,
+				}
+				cfg := settingsFromRow(row)
+				if cfg.TtsVoice != nil || cfg.TtsSpeed != 1.25 {
+					t.Fatalf("unexpected removed voice settings: %+v", cfg)
+				}
+				if name == "explicit" && (cfg.TtsModelID == nil || *cfg.TtsModelID != tc.model) {
+					t.Fatalf("explicit model should be preserved: %+v", cfg)
+				}
+				if name != "explicit" && cfg.TtsModelID != nil {
+					t.Fatalf("implicit model should stay unset: %+v", cfg)
+				}
+				row.TtsEngine = TtsEngineSystem
+				cfg = settingsFromRow(row)
+				if cfg.TtsVoice == nil || *cfg.TtsVoice != tc.voice {
+					t.Fatalf("system voice should be preserved: %+v", cfg)
+				}
+			})
+		}
+	}
+
+	// Curated Kokoro v1.0 INT8 and MOSS voices stay intact when saved with
+	// an explicit or unset model ID.
+	for _, tc := range []struct {
+		model pgtype.Text
+		voice string
+	}{
+		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zf_xiaoyi"},
+		{pgtype.Text{}, "zm_yunxi"},
+		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Junhao"},
+		{pgtype.Text{}, "Ava"},
+	} {
+		row := store.VoiceSetting{
+			TtsEngine:  TtsEngineLocal,
+			TtsModelID: tc.model,
+			TtsVoice:   pgtype.Text{String: tc.voice, Valid: true},
+			TtsSpeed:   1.1,
+		}
+		cfg := settingsFromRow(row)
+		if cfg.TtsVoice == nil || *cfg.TtsVoice != tc.voice || cfg.TtsSpeed != 1.1 {
+			t.Fatalf("active voice %q should be preserved: %+v", tc.voice, cfg)
+		}
+	}
 }
 
 func TestEvaluateLocalTtsDispatch(t *testing.T) {
@@ -242,7 +328,7 @@ func TestEvaluateLocalTtsDispatch(t *testing.T) {
 		"tts unavailable":   {"comp_ready": []byte(`{"available":false,"models":[{"id":"moss-tts-nano-100m","state":"idle"}]}`)},
 		"model not on disk": {"comp_ready": []byte(`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"absent"}]}`)},
 		"selected model removed": {"comp_ready": []byte(
-			`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"absent"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`,
+			`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"absent"},{"id":"kokoro-v1.0-int8","state":"idle"}]}`,
 		)},
 	} {
 		if got := evaluateLocalTtsDispatch(settings, computers, snapshots, "ten_1", "act_1", now); got != nil {
@@ -286,24 +372,24 @@ func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
 		t.Fatalf("expected no local dispatch to Whisper, got %+v", res)
 	}
 
-	tts := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-1.7b-customvoice"},"models":[{"id":"qwen3-tts-1.7b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`)}
+	tts := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-1.7b-customvoice"},"models":[{"id":"qwen3-tts-1.7b-customvoice","state":"loaded"},{"id":"kokoro-v1.0-int8","state":"idle"}]}`)}
 	cfg := evaluateLocalTtsDispatch(settings, []store.ListOwnedLocalSpeechComputersRow{
 		{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh},
 	}, tts, "ten_1", "act_1", now)
-	if cfg == nil || cfg.ModelID != "kokoro-v1.1-zh" || cfg.Voice != "" {
-		t.Fatalf("expected TTS fallback to kokoro-v1.1-zh with its default voice, got %+v", cfg)
+	if cfg == nil || cfg.ModelID != "kokoro-v1.0-int8" || cfg.Voice != "" {
+		t.Fatalf("expected TTS fallback to kokoro-v1.0-int8 with its default voice, got %+v", cfg)
 	}
 
 	// A voice saved without a model reaches the fallback model only when it
 	// belongs to that model.
 	online := []store.ListOwnedLocalSpeechComputersRow{{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh}}
-	fallback := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.1-zh","state":"idle","voices":[{"id":"zm_010"}]}]}`)}
+	fallback := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.0-int8","state":"idle","voices":[{"id":"zm_yunxi"}]}]}`)}
 	unscoped := defaultVoiceSettings()
 	unscoped.TtsEngine = TtsEngineLocal
-	for voice, want := range map[string]string{"vivian": "", "zm_010": "zm_010"} {
+	for voice, want := range map[string]string{"vivian": "", "zm_yunxi": "zm_yunxi"} {
 		unscoped.TtsVoice = &voice
 		cfg := evaluateLocalTtsDispatch(unscoped, online, fallback, "ten_1", "act_1", now)
-		if cfg == nil || cfg.ModelID != "kokoro-v1.1-zh" || cfg.Voice != want {
+		if cfg == nil || cfg.ModelID != "kokoro-v1.0-int8" || cfg.Voice != want {
 			t.Fatalf("voice %s: got %+v, want voice %q", voice, cfg, want)
 		}
 	}
@@ -311,7 +397,7 @@ func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
 
 func TestRetiredLocalModelChoicesAndSnapshots(t *testing.T) {
 	for id, want := range map[string]bool{
-		"sensevoice-small": true, "kokoro-v1.1-zh": true, "bad id": false,
+		"sensevoice-small": true, "kokoro-v1.0-int8": true, "bad id": false,
 		"whisper-large-v3-turbo": false, "qwen3-tts-0.6b-customvoice": false, "qwen3-tts-1.7b-customvoice": false,
 	} {
 		if got := selectableModelID(id); got != want {
@@ -329,7 +415,7 @@ func TestRetiredLocalModelChoicesAndSnapshots(t *testing.T) {
 		t.Fatalf("System speech voice lost with a stale retired model: %+v", system)
 	}
 
-	const kokoroVoices = `"voices":[{"id":"zf_001"},{"id":"zm_010"}]`
+	const kokoroVoices = `"voices":[{"id":"zf_xiaoyi"},{"id":"zm_yunxi"}]`
 	for name, tc := range map[string]struct {
 		snapshot      string
 		voice         string
@@ -337,12 +423,12 @@ func TestRetiredLocalModelChoicesAndSnapshots(t *testing.T) {
 		wantKeepVoice bool
 		wantKnown     bool
 	}{
-		"fallback keeps its own voice":    {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle",` + kokoroVoices + `}]}`, "zm_010", "kokoro-v1.1-zh", true, true},
-		"fallback drops a retired voice":  {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.1-zh","state":"idle",` + kokoroVoices + `}]}`, "vivian", "kokoro-v1.1-zh", false, true},
-		"fallback without a voice list":   {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"kokoro-v1.1-zh","state":"idle"}]}`, "vivian", "kokoro-v1.1-zh", false, true},
-		"configured without a voice list": {`{"available":true,"config":{"model_id":"kokoro-v1.1-zh"},"models":[{"id":"moss-tts-nano-100m","state":"idle"},{"id":"kokoro-v1.1-zh","state":"idle"}]}`, "zm_010", "kokoro-v1.1-zh", true, true},
+		"fallback keeps its own voice":    {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.0-int8","state":"idle",` + kokoroVoices + `}]}`, "zm_yunxi", "kokoro-v1.0-int8", true, true},
+		"fallback drops a retired voice":  {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"kokoro-v1.0-int8","state":"idle",` + kokoroVoices + `}]}`, "vivian", "kokoro-v1.0-int8", false, true},
+		"fallback without a voice list":   {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"kokoro-v1.0-int8","state":"idle"}]}`, "vivian", "kokoro-v1.0-int8", false, true},
+		"configured without a voice list": {`{"available":true,"config":{"model_id":"kokoro-v1.0-int8"},"models":[{"id":"moss-tts-nano-100m","state":"idle"},{"id":"kokoro-v1.0-int8","state":"idle"}]}`, "zm_yunxi", "kokoro-v1.0-int8", true, true},
 		"no config with retired loaded":   {`{"available":true,"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"loaded"},{"id":"moss-tts-nano-100m","state":"idle","voices":[{"id":"Ava"}]}]}`, "Ava", "moss-tts-nano-100m", true, true},
-		"nothing else downloaded":         {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.1-zh","state":"absent"}]}`, "", "", false, true},
+		"nothing else downloaded":         {`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.0-int8","state":"absent"}]}`, "", "", false, true},
 		"unavailable":                     {`{"available":false,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[]}`, "", "", false, false},
 	} {
 		model, keepVoice, known := SynthesisModel([]byte(tc.snapshot), tc.voice)

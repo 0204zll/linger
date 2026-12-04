@@ -54,9 +54,10 @@ var (
 	// ErrInvalidVoiceSettings reports an invalid voice settings request field.
 	ErrInvalidVoiceSettings = errors.New("voice settings are invalid")
 
-	voiceLanguagePattern = regexp.MustCompile(`^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$`)
-	voiceModelIDPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	voiceIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	voiceLanguagePattern            = regexp.MustCompile(`^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$`)
+	voiceModelIDPattern             = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	voiceIDPattern                  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	retiredKokoroNumericVoiceRegexp = regexp.MustCompile(`^z[fm]_[0-9]{3}$`)
 )
 
 // Settings holds per-account, per-tenant voice transcription and read-aloud
@@ -155,6 +156,19 @@ func validTtsCoexistPolicy(policy string) bool {
 	return policy == TtsCoexistYieldToLlm || policy == TtsCoexistKeepBoth || policy == TtsCoexistUnloadChat
 }
 
+func isRetiredKokoroVoice(voice string) bool {
+	switch voice {
+	case "zf_xiaoni", "af_maple", "af_sol", "bf_vale":
+		return true
+	default:
+		return retiredKokoroNumericVoiceRegexp.MatchString(voice)
+	}
+}
+
+func isRetiredMossVoice(voice string) bool {
+	return strings.HasPrefix(voice, "Studio-") || strings.EqualFold(voice, "Trump")
+}
+
 func settingsFromRow(row store.VoiceSetting) Settings {
 	ttsEngine := row.TtsEngine
 	if !validTtsEngine(ttsEngine) {
@@ -196,12 +210,18 @@ func settingsFromRow(row store.VoiceSetting) Settings {
 		settings.LocalModelID = &v
 	}
 	ttsModelRetired := row.TtsModelID.Valid && RetiredLocalModel(row.TtsModelID.String)
-	if row.TtsModelID.Valid && row.TtsModelID.String != "" && !ttsModelRetired {
+	if row.TtsModelID.Valid && row.TtsModelID.String == retiredKokoroID && ttsEngine == TtsEngineLocal {
+		v := kokoroInt8ID
+		settings.TtsModelID = &v
+	} else if row.TtsModelID.Valid && row.TtsModelID.String != "" && !ttsModelRetired {
 		v := row.TtsModelID.String
 		settings.TtsModelID = &v
 	}
 	// A System speech voice outlives a stale local model choice.
-	if row.TtsVoice.Valid && row.TtsVoice.String != "" && (!ttsModelRetired || ttsEngine != TtsEngineLocal) {
+	ttsModelUnset := !row.TtsModelID.Valid || row.TtsModelID.String == ""
+	ttsVoiceRetired := ((ttsModelUnset || row.TtsModelID.String == kokoroInt8ID) && isRetiredKokoroVoice(row.TtsVoice.String)) ||
+		((ttsModelUnset || row.TtsModelID.String == mossTtsNanoID) && isRetiredMossVoice(row.TtsVoice.String))
+	if row.TtsVoice.Valid && row.TtsVoice.String != "" && (!(ttsModelRetired || ttsVoiceRetired) || ttsEngine != TtsEngineLocal) {
 		v := row.TtsVoice.String
 		settings.TtsVoice = &v
 	}

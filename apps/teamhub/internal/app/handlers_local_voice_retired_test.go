@@ -40,14 +40,14 @@ func TestLocalVoiceViewsDropRetiredModels(t *testing.T) {
 		ComputerID: "computer_1", Status: "online", LastSeenAt: &now,
 		Snapshot: json.RawMessage(`{"available":true,"observed_at":"2026-12-03T10:00:00Z",
 			"config":{"model_id":"qwen3-tts-1.7b-customvoice","voice":"vivian","speed":1,"response_format":"wav","use_gpu":true,"keep_loaded_seconds":600,"language":"auto"},
-			"models":[` + ttsModelJSON("kokoro-v1.1-zh") + `,` + ttsModelJSON("qwen3-tts-0.6b-customvoice") + `,` +
+			"models":[` + ttsModelJSON("kokoro-v1.0-int8") + `,` + ttsModelJSON("qwen3-tts-0.6b-customvoice") + `,` +
 			ttsModelJSON("qwen3-tts-1.7b-customvoice") + `,` + ttsModelJSON("moss-tts-nano-100m") + `]}`),
 	}
 	ttsView, err := localTtsView(tts, "actor_owner", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := modelIDs(ttsView.Models, func(m httpapi.LocalTtsModel) string { return m.Id }); got != "kokoro-v1.1-zh,moss-tts-nano-100m" {
+	if got := modelIDs(ttsView.Models, func(m httpapi.LocalTtsModel) string { return m.Id }); got != "kokoro-v1.0-int8,moss-tts-nano-100m" {
 		t.Fatalf("TTS models = %s", got)
 	}
 	if ttsView.Config == nil || ttsView.Config.ModelId != nil || ttsView.Config.Voice != nil {
@@ -94,7 +94,7 @@ func TestLocalVoiceViewsDropRetiredRuntimes(t *testing.T) {
 		ComputerID: "computer_1", Status: "online", LastSeenAt: &now,
 		Snapshot: json.RawMessage(`{"available":true,"observed_at":"2026-12-03T10:00:00Z",
 			"config":{"model_id":"qwen3-tts-0.6b-customvoice","voice":"vivian","speed":1,"response_format":"wav","use_gpu":true,"keep_loaded_seconds":600,"language":"auto"},
-			"runtime":` + failedNoModel + `,"models":[` + ttsModelJSON("kokoro-v1.1-zh") + `]}`),
+			"runtime":` + failedNoModel + `,"models":[` + ttsModelJSON("kokoro-v1.0-int8") + `]}`),
 	}
 	ttsView, err := localTtsView(tts, "actor_owner", now)
 	if err != nil {
@@ -152,7 +152,7 @@ func modelIDs[M any](models []M, id func(M) string) string {
 func TestLocalTtsSynthesisRefusesARetiredModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	a := &App{}
-	for model, wantOK := range map[string]bool{"qwen3-tts-1.7b-customvoice": false, "kokoro-v1.1-zh": true} {
+	for model, wantOK := range map[string]bool{"qwen3-tts-1.7b-customvoice": false, "kokoro-v1.1-zh": false, "kokoro-v1.0-int8": true} {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/synthesize", nil)

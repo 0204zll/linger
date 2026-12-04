@@ -462,7 +462,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-speech`,
   `POST .../local-speech/actions`, and internal
   `POST /v0/agent-runtime/local-computers/local-speech` publishing
-  `local-speech` invalidations), and per-Computer local TTS snapshots live in
+  `local-speech` invalidations). Local Kokoro v1.1 selections migrate to v1.0 INT8
+  with its default voice. Retired Kokoro v1.1 voices (numeric `zf_NNN`/`zm_NNN`,
+  `af_maple`, `af_sol`, `bf_vale`), `zf_xiaoni`, MOSS `Studio-*`, and blocked
+  `Trump` voice selections use the model's default even when no model ID was
+  saved, while preserving speed, other preferences, and System speech voices.
+  Per-Computer local TTS snapshots live in
   `local_computer_tts_snapshots`
   (`GET/POST /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts`,
   `POST .../local-tts/actions`, `POST .../local-tts/synthesize`, and internal

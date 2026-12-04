@@ -5805,9 +5805,9 @@ export interface components {
         | "NOT_REPORTED";
       detail?: string;
     };
-    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice. */
+    /** @description Stable localmodels tts catalog id, such as kokoro-v1.0-int8, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice. */
     LocalTtsModelId: string;
-    /** @description Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian. */
+    /** @description Voice identifier exposed by a local TTS model, such as zf_xiaoyi, Junhao, or vivian. */
     LocalTtsVoiceId: string;
     /** @enum {string} */
     LocalTtsResponseFormat: "wav" | "pcm";

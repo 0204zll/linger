@@ -16,9 +16,9 @@ import (
 )
 
 func TestValidLocalTtsAction(t *testing.T) {
-	modelID := "kokoro-v1.1-zh"
+	modelID := "kokoro-v1.0-int8"
 	badModel := "../bad"
-	voice := "zf_001"
+	voice := "zf_xiaoyi"
 	emptyVoice := "   "
 	speed := float32(1.15)
 	badSpeed := float32(3.0)
@@ -55,8 +55,8 @@ func TestValidLocalTtsAction(t *testing.T) {
 }
 
 func TestValidLocalTtsSynthesize(t *testing.T) {
-	modelID := "kokoro-v1.1-zh"
-	voice := "zf_001"
+	modelID := "kokoro-v1.0-int8"
+	voice := "zf_xiaoyi"
 	speed := float32(1.0)
 	badSpeed := float32(0.2)
 	longInput := strings.Repeat("a", 4097)
@@ -103,14 +103,16 @@ func TestSanitizeAndValidateLocalTtsSnapshot(t *testing.T) {
 		},
 		Models: []teamhubinternal.LocalTtsModel{
 			{
-				Id:            "kokoro-v1.1-zh",
-				Name:          "Kokoro-82M v1.1-zh",
-				Engine:        "sherpa-onnx",
-				Languages:     []string{"zh", "en"},
-				LanguageCount: 2,
-				License:       "Apache-2.0",
-				LicenseUrl:    "https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh",
-				State:         teamhubinternal.LocalSpeechModelStateIdle,
+				Id:               "kokoro-v1.0-int8",
+				Name:             "Kokoro v1.0 INT8",
+				Engine:           "onnxruntime",
+				Languages:        []string{"zh", "en"},
+				LanguageCount:    2,
+				License:          "Apache-2.0",
+				LicenseUrl:       "https://www.apache.org/licenses/LICENSE-2.0",
+				DiskSizeBytes:    135251465,
+				RamEstimateBytes: 1342177280,
+				State:            teamhubinternal.LocalSpeechModelStateIdle,
 			},
 		},
 	}
@@ -143,7 +145,7 @@ func TestRecordAgentRuntimeLocalTtsAcceptsValidSnapshot(t *testing.T) {
 		application.recordAgentRuntimeLocalTts(c)
 	})
 
-	body := `{"computer_id":"comp_1","snapshot":{"available":true,"observed_at":"2026-12-01T13:20:00Z","models":[{"id":"kokoro-v1.1-zh","name":"Kokoro-82M v1.1-zh","engine":"sherpa-onnx","languages":["zh","en"],"language_count":2,"license":"Apache-2.0","license_url":"https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh","disk_size_bytes":394078866,"vram_estimate_bytes":0,"ram_estimate_bytes":891289600,"gpu_supported":false,"state":"idle","active":true}]}}`
+	body := `{"computer_id":"comp_1","snapshot":{"available":true,"observed_at":"2026-12-01T13:20:00Z","models":[{"id":"kokoro-v1.0-int8","name":"Kokoro v1.0 INT8","engine":"onnxruntime","languages":["zh","en"],"language_count":2,"license":"Apache-2.0","license_url":"https://www.apache.org/licenses/LICENSE-2.0","disk_size_bytes":135251465,"vram_estimate_bytes":0,"ram_estimate_bytes":1342177280,"gpu_supported":false,"state":"idle","active":true}]}}`
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v0/agent-runtime/local-computers/local-tts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
