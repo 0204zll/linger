@@ -453,7 +453,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          fixture_root="$(cygpath -w "$RUNNER_TEMP/teamhub-link-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")"
+          fixture_root="$(node -e 'const os = require("node:os"), path = require("node:path"); process.stdout.write(path.join(os.tmpdir(), `teamhub-link-fixture-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`));')"
           cleanup() {
             powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
               -File apps/teamhub-cli/scripts/windows-link-fixture.ps1 \
