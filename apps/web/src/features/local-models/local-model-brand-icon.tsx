@@ -10,8 +10,10 @@ import glmLogo from "./logos/glm.svg";
 import grokLogo from "./logos/grok.svg";
 import inclusionAiLogo from "./logos/inclusionai.png";
 import kimiLogo from "./logos/kimi.svg";
+import kokoroLogo from "./logos/kokoro.webp";
 import metaLogo from "./logos/meta.svg";
 import mistralLogo from "./logos/mistral.svg";
+import mossLogo from "./logos/moss.webp";
 import openaiLogo from "./logos/openai.svg";
 import ornithLogo from "./logos/ornith.png";
 import phiLogo from "./logos/phi.svg";
@@ -76,6 +78,8 @@ const speechModelIdPrefixBrands: readonly (readonly [
   ["qwen", familyBrands.qwen!],
   ["funasr", senseVoiceBrand],
   ["fun-asr", senseVoiceBrand],
+  ["kokoro", { fullBleed: true, id: "kokoro", src: kokoroLogo }],
+  ["moss", { fullBleed: true, id: "moss", src: mossLogo }],
 ];
 
 function resolveSpeechModelBrand(modelId: string): ModelBrandAsset | undefined {

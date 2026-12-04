@@ -15,11 +15,9 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   liveModeKeyReplace: "Replace key",
   liveModeKeySaved: "xAI key saved.",
   modelRowLabel: "Model",
-  modelSourceLocal: "Local",
   modelSourceCloud: "Cloud",
-  modelSourceSystem: "System",
-  modelOptionWithSource: "{name} ({source})",
   modelNotConfigured: "Not configured",
+  modelActionSetUp: "Set up",
   actionManageModels: "Manage…",
   manageSttTitle: "Manage Speech-to-text models",
   manageTtsTitle: "Manage Text-to-speech models",
@@ -73,13 +71,14 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   fallbackNoSupportedGpu:
     "No supported GPU was detected on this computer; running on CPU automatically.",
 
-  qualityFast: "Fast",
-  qualityHighAccuracy: "High accuracy",
+  modelFeatureEfficiency: "Efficient",
+  modelFeatureAccuracy: "Accurate",
+  modelFeatureMultilingual: "Multilingual",
   modelSensevoiceDescription: "Chinese, English, Japanese, Korean, Cantonese.",
   modelQwen3AsrDescription:
     "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
   modelKokoroDescription:
-    "Fast Chinese and English synthesis on CPU with 103 built-in voices.",
+    "Fast Chinese and English synthesis on CPU with 20 built-in voices.",
   modelMossTtsDescription:
     "Lightweight 48 kHz streaming synthesis across 20 languages on CPU.",
   modelLanguagesCount: "~{count} languages",
@@ -133,7 +132,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   downloadProgressStatsWithTimeLeft:
     "{percent}% · {done} / {total} · {speed}/s · {left}",
 
-  statusDownloaded: "Downloaded",
   statusDownloading: "Downloading…",
   statusLoading: "Loading…",
   statusInUse: "In use",

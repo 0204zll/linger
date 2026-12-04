@@ -752,7 +752,7 @@ describe("VoiceKeyDialog", () => {
     expect(
       screen.getByRole("radio", { name: /On this computer \(Recommended\)/u }),
     ).toBeChecked();
-    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice")).toBeInTheDocument();
     expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
     expect(
       screen.getByRole("link", { name: /FunASR MODEL_LICENSE v1\.1/u }),
@@ -762,7 +762,7 @@ describe("VoiceKeyDialog", () => {
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
     const senseRow = screen
-      .getByText("SenseVoice Small")
+      .getByText("SenseVoice")
       .closest("[data-quick-speech-model]") as HTMLElement;
     expect(
       senseRow.querySelector('[data-brand="sensevoice"]'),
@@ -782,6 +782,9 @@ describe("VoiceKeyDialog", () => {
     const licenseDialog = await screen.findByRole("dialog", {
       name: "Review model license",
     });
+    expect(
+      within(licenseDialog).getByText(/^Before downloading SenseVoice, /u),
+    ).toBeInTheDocument();
     fireEvent.click(
       within(licenseDialog).getByRole("button", { name: "Agree & download" }),
     );
@@ -1052,7 +1055,7 @@ describe("VoiceKeyDialog", () => {
       screen.getByRole("link", { name: "More voice settings" }),
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
 
-    const row = (await screen.findByText("SenseVoice Small")).closest(
+    const row = (await screen.findByText("SenseVoice")).closest(
       "[data-quick-speech-model]",
     ) as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Use model" }));

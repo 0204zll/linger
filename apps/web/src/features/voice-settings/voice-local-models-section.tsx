@@ -45,6 +45,7 @@ import {
   useVoiceModelActionState,
   voiceModelRowKey,
 } from "./use-voice-model-action-state";
+import { VoiceModelFeatureBadge } from "./voice-model-feature-badge";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -68,6 +69,7 @@ import {
   formatSpeechSize,
   isGpuDevice,
   requiresLicenseDisclosure,
+  resolveSelectedSpeechModel,
   speechActionErrorCopy,
   speechModelDescription,
   speechModelDetailsMeta,
@@ -220,6 +222,11 @@ export function VoiceLocalModelsSection({
   });
 
   const view = speechQuery.data;
+  const selectedModel = resolveSelectedSpeechModel(
+    view?.available ? view.models : [],
+    settings.local_model_id,
+    view?.config?.model_id,
+  );
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
@@ -509,7 +516,7 @@ export function VoiceLocalModelsSection({
     const removingSelectedModel =
       matchesConfiguredComputer &&
       (settings.local_model_id === target.id ||
-        (!settings.local_model_id && target.active));
+        selectedModel?.id === target.id);
     actionMutation.mutate({
       clearSelectedModelOnSuccess: removingSelectedModel,
       computerId: targetComputerId,
@@ -817,17 +824,7 @@ export function VoiceLocalModelsSection({
       <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         {leadingRow}
         {models.map((model) => {
-          const downloaded =
-            model.state === "idle" ||
-            model.state === "loading" ||
-            model.state === "loaded";
-          const isSelected =
-            selectedForLocal &&
-            downloaded &&
-            (settings.local_model_id !== null &&
-            settings.local_model_id !== undefined
-              ? settings.local_model_id === model.id
-              : model.active);
+          const isSelected = selectedForLocal && selectedModel?.id === model.id;
           const pendingAction = actionState.getRowPendingAction(model.id, view);
           return (
             <SpeechModelRow
@@ -853,6 +850,7 @@ export function VoiceLocalModelsSection({
           license={activeLicenseTarget.model.license}
           licenseUrl={activeLicenseTarget.model.license_url}
           modelName={activeLicenseTarget.model.name}
+          modelId={activeLicenseTarget.model.id}
           onClose={() => setLicenseTarget(null)}
           onConfirm={handleConfirmLicenseDownload}
         />
@@ -886,7 +884,10 @@ export function VoiceLocalModelsSection({
         >
           <p className="px-5 py-4 text-sm text-muted-foreground">
             {t(m.deleteDialogBody, {
-              name: speechModelDisplayName(activeDeleteTarget.model.name),
+              name: speechModelDisplayName(
+                activeDeleteTarget.model.name,
+                activeDeleteTarget.model.id,
+              ),
               size: formatSpeechSize(
                 activeDeleteTarget.model.disk_size_bytes,
                 t,
@@ -971,7 +972,7 @@ function SpeechModelRow({
 
   const needsDisclosure = requiresLicenseDisclosure(model);
   const licenseName = formatLicenseDisplayName(model.license);
-  const displayName = speechModelDisplayName(model.name);
+  const displayName = speechModelDisplayName(model.name, model.id);
   const progressPercent = isVerifying
     ? 100
     : formatSpeechDownloadPercent(download);
@@ -1009,9 +1010,7 @@ function SpeechModelRow({
       ? "bg-app-info"
       : isFailed || isLoadFailed
         ? "bg-app-danger"
-        : isIdle || isLoaded
-          ? "bg-muted-foreground/60"
-          : undefined;
+        : undefined;
 
   const statusLabel =
     pendingAction === "cancel"
@@ -1028,11 +1027,9 @@ function SpeechModelRow({
               ? t(m.statusLoadFailed)
               : isInUse
                 ? t(m.statusInUse)
-                : isIdle || isLoaded
-                  ? t(m.statusDownloaded)
-                  : isFailed
-                    ? t(m.statusFailed)
-                    : undefined;
+                : isFailed
+                  ? t(m.statusFailed)
+                  : undefined;
 
   const liveAnnouncement = formatDownloadLiveAnnouncement({
     displayName,
@@ -1069,18 +1066,30 @@ function SpeechModelRow({
             muted={isFailed || isLoadFailed}
           />
           <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">
-                {displayName}
-              </span>
-              <Hint align="start" floating placement="top" text={description}>
-                <span
-                  aria-hidden
-                  className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
-                >
-                  <Icon icon={InformationCircleIcon} size={13} />
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                <span className="truncate text-sm font-medium text-foreground">
+                  {displayName}
                 </span>
-              </Hint>
+                <Hint
+                  align="start"
+                  floating
+                  placement="top"
+                  text={
+                    <span className="whitespace-pre-line">
+                      {`${model.name}\n${description}`}
+                    </span>
+                  }
+                >
+                  <span
+                    aria-hidden
+                    className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
+                  >
+                    <Icon icon={InformationCircleIcon} size={13} />
+                  </span>
+                </Hint>
+              </span>
+              <VoiceModelFeatureBadge modelId={model.id} />
             </span>
             {isDownloading ? (
               <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
@@ -1101,7 +1110,9 @@ function SpeechModelRow({
               </span>
             ) : (
               <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
-                {statusDotClass ? (
+                <span>{sizeLabel}</span>
+                {statusLabel ? <span>{"·"}</span> : null}
+                {statusLabel && statusDotClass ? (
                   <span
                     aria-hidden="true"
                     className={cn(
@@ -1121,8 +1132,6 @@ function SpeechModelRow({
                     {statusLabel}
                   </span>
                 ) : null}
-                {statusLabel ? <span>{"·"}</span> : null}
-                <span>{sizeLabel}</span>
               </span>
             )}
           </span>
@@ -1390,7 +1399,7 @@ function RuntimeFailureCard({
       <p className="text-sm font-medium text-app-danger">
         {model
           ? t(m.runtimeFailedTitle, {
-              name: speechModelDisplayName(model.name),
+              name: speechModelDisplayName(model.name, model.id),
             })
           : t(m.runtimeFailedTitleUnnamed)}
       </p>
@@ -1430,7 +1439,7 @@ function RuntimeFailureCard({
             tone="secondary"
           >
             {t(m.actionUseInstead, {
-              name: speechModelDisplayName(alternative.name),
+              name: speechModelDisplayName(alternative.name, alternative.id),
             })}
           </Button>
         ) : null}

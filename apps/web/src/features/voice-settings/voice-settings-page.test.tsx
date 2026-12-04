@@ -310,6 +310,215 @@ async function openManageSttModal(): Promise<HTMLElement> {
 }
 
 describe("VoiceSettingsPage", () => {
+  it("does not select configured Soniox when an explicit local model is unavailable", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "none",
+        local_speech_ready: false,
+        soniox_key: { can_save: true, source: "stored" },
+      },
+      settings: { local_model_id: "missing-model", speech_provider: "local" },
+    });
+    renderVoicePage(fixture);
+    const speechSection = await screen.findByRole("region", {
+      name: "Speech-to-text",
+    });
+    const selector = within(speechSection).getByRole("combobox", {
+      name: "Model",
+    });
+    await waitFor(() => expect(selector).not.toBeDisabled());
+    expect(selector).toHaveValue("");
+    fireEvent.click(selector);
+    const soniox = await screen.findByRole("option", { name: /Soniox/u });
+    expect(soniox).toHaveAttribute("aria-selected", "false");
+    fireEvent.keyDown(soniox, { key: "Escape" });
+    const modal = await openManageSttModal();
+    expect(within(modal).queryByText("In use")).not.toBeInTheDocument();
+    expect(fixture.settingsUpdates).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      name: "the Computer's configured model after idle unloading",
+      preferred: undefined,
+      configured: "qwen3-asr-0.6b",
+      selected: "Qwen3",
+    },
+    {
+      name: "a saved preference over the Computer's configuration",
+      preferred: "sensevoice-small",
+      configured: "qwen3-asr-0.6b",
+      selected: "SenseVoice",
+    },
+    {
+      name: "the first downloaded model when configuration is unavailable",
+      preferred: undefined,
+      configured: "missing-model",
+      selected: "SenseVoice",
+    },
+    {
+      name: "no fallback when the saved model is unavailable",
+      preferred: "missing-model",
+      configured: "qwen3-asr-0.6b",
+      selected: undefined,
+    },
+  ])(
+    "keeps the selector and library consistent for $name",
+    async ({ preferred, configured, selected }) => {
+      const fixture = setupFixture({
+        settings: { local_model_id: preferred, speech_provider: "auto" },
+        view: {
+          config: {
+            keep_loaded_seconds: 900,
+            language: "auto",
+            model_id: configured,
+            use_gpu: true,
+          },
+          models: [
+            senseVoiceModel({ state: "idle" }),
+            senseVoiceModel({
+              id: "qwen3-asr-0.6b",
+              name: "Qwen3-ASR 0.6B",
+              state: "idle",
+            }),
+          ],
+          runtime: {
+            active_sessions: 0,
+            keep_loaded_seconds: 900,
+            ram_used_bytes: 0,
+            requested_device: "gpu",
+            running: true,
+            state: "standby",
+            vram_used_bytes: 0,
+          },
+        },
+      });
+      renderVoicePage(fixture);
+      const speechSection = await screen.findByRole("region", {
+        name: "Speech-to-text",
+      });
+      const selector = within(speechSection).getByRole("combobox", {
+        name: "Model",
+      });
+      await waitFor(() => expect(selector).not.toBeDisabled());
+      if (selected) {
+        await waitFor(() => expect(selector).toHaveTextContent(selected));
+      } else {
+        expect(selector).not.toHaveTextContent(/Qwen3|SenseVoice/u);
+      }
+      const modal = await openManageSttModal();
+      for (const name of ["SenseVoice", "Qwen3"]) {
+        const row = within(modal)
+          .getByText(name, { exact: true })
+          .closest("[data-speech-model]") as HTMLElement;
+        if (name === selected) {
+          expect(within(row).getByText("In use")).toBeInTheDocument();
+          expect(
+            within(row).queryByRole("button", { name: `Use ${name}` }),
+          ).not.toBeInTheDocument();
+        } else {
+          expect(within(row).queryByText("In use")).not.toBeInTheDocument();
+          expect(
+            within(row).getByRole("button", { name: `Use ${name}` }),
+          ).toBeEnabled();
+        }
+      }
+      expect(fixture.settingsUpdates).toHaveLength(0);
+    },
+  );
+
+  it("offers only downloaded local ASR models in the selector", async () => {
+    const fixture = setupFixture({
+      view: {
+        models: [
+          whisperModel({ state: "loaded" }),
+          senseVoiceModel({ state: "downloading" }),
+          senseVoiceModel({
+            id: "qwen3-asr-0.6b",
+            name: "Qwen3-ASR 0.6B",
+            state: "absent",
+          }),
+        ],
+      },
+    });
+    renderVoicePage(fixture);
+    const speechSection = await screen.findByRole("region", {
+      name: "Speech-to-text",
+    });
+    const selector = within(speechSection).getByRole("combobox", {
+      name: "Model",
+    });
+    await waitFor(() =>
+      expect(selector).toHaveTextContent("Whisper Large v3 Turbo"),
+    );
+    fireEvent.click(selector);
+    expect(
+      await screen.findByRole("option", { name: "Whisper Large v3 Turbo" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      screen.queryByRole("option", { name: /SenseVoice/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /Qwen3/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Soniox Set up" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps unconfigured Soniox discoverable and opens key setup without switching providers", async () => {
+    const fixture = setupFixture();
+    renderVoicePage(fixture);
+    const speechSection = await screen.findByRole("region", {
+      name: "Speech-to-text",
+    });
+    const selector = within(speechSection).getByRole("combobox", {
+      name: "Model",
+    });
+    await waitFor(() =>
+      expect(selector).toHaveTextContent("Whisper Large v3 Turbo"),
+    );
+    fireEvent.click(selector);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Soniox Set up" }),
+    );
+    const modal = await screen.findByRole("dialog", {
+      name: "Manage Speech-to-text models",
+    });
+    expect(within(modal).getByLabelText("Soniox API key")).toBeVisible();
+    expect(fixture.settingsUpdates).toEqual([]);
+    expect(selector).toHaveTextContent("Whisper Large v3 Turbo");
+  });
+
+  it("offers Soniox setup even when no speech model is ready", async () => {
+    const fixture = setupFixture({
+      policy: {
+        local_speech_ready: false,
+        voice_available: false,
+        voice_media_supported: false,
+      },
+      view: { models: [senseVoiceModel({ state: "absent" })] },
+    });
+    renderVoicePage(fixture);
+    const speechSection = await screen.findByRole("region", {
+      name: "Speech-to-text",
+    });
+    const selector = within(speechSection).getByRole("combobox", {
+      name: "Model",
+    });
+    expect(selector).toBeEnabled();
+    fireEvent.click(selector);
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Soniox Set up" }),
+    );
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Manage Speech-to-text models",
+      }),
+    ).toBeVisible();
+    expect(fixture.settingsUpdates).toEqual([]);
+  });
+
   it("renders a compact Speech-to-text selector on the main page and full local + Soniox Cloud details inside Manage…", async () => {
     const fixture = setupFixture();
     renderVoicePage(fixture);
@@ -320,14 +529,12 @@ describe("VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(
         within(speechSection).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent("Whisper Large v3 Turbo (Local)"),
+      ).toHaveTextContent("Whisper Large v3 Turbo"),
     );
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
 
     const modal = await openManageSttModal();
-    expect(
-      await within(modal).findByText("SenseVoice Small"),
-    ).toBeInTheDocument();
+    expect(await within(modal).findByText("SenseVoice")).toBeInTheDocument();
     expect(
       within(modal).getByText("Whisper Large v3 Turbo"),
     ).toBeInTheDocument();
@@ -361,9 +568,7 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument();
 
     // Expanding SenseVoice reveals the unified spec grid, metadata row, license link, and source footer.
-    fireEvent.click(
-      within(modal).getByRole("button", { name: "SenseVoice Small" }),
-    );
+    fireEvent.click(within(modal).getByRole("button", { name: "SenseVoice" }));
     expect(within(senseRow).getByText("234M")).toBeInTheDocument();
     expect(within(senseRow).getByText("600 MB")).toBeInTheDocument();
     expect(within(senseRow).getByText("5 languages")).toBeInTheDocument();
@@ -425,8 +630,13 @@ describe("VoiceSettingsPage", () => {
 
   it("executes Download, Cancel, Use, and confirmed Delete actions on speech models inside Manage…", async () => {
     const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        soniox_key: { can_save: true, source: "stored" },
+      },
       settings: {
         local_model_id: undefined,
+        speech_provider: "cloud",
       },
       view: {
         models: [
@@ -440,12 +650,12 @@ describe("VoiceSettingsPage", () => {
     const modal = await openManageSttModal();
 
     // Download SenseVoice (custom license opens pre-download review dialog first)
-    const senseRow = (
-      await within(modal).findByText("SenseVoice Small")
-    ).closest("[data-speech-model]") as HTMLElement;
+    const senseRow = (await within(modal).findByText("SenseVoice")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
     fireEvent.click(
       within(senseRow).getByRole("button", {
-        name: "Download SenseVoice Small",
+        name: "Download SenseVoice",
       }),
     );
     const licenseDialog = await screen.findByRole("dialog", {
@@ -453,6 +663,9 @@ describe("VoiceSettingsPage", () => {
     });
     expect(
       within(licenseDialog).getByText("Review model license"),
+    ).toBeInTheDocument();
+    expect(
+      within(licenseDialog).getByText(/^Before downloading SenseVoice, /u),
     ).toBeInTheDocument();
     expect(
       within(licenseDialog).getByRole("link", {
@@ -502,7 +715,7 @@ describe("VoiceSettingsPage", () => {
     });
 
     const progress = await within(senseRow).findByRole("progressbar", {
-      name: /SenseVoice Small download progress/u,
+      name: /SenseVoice download progress/u,
     });
     await waitFor(() =>
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
@@ -510,7 +723,7 @@ describe("VoiceSettingsPage", () => {
 
     fireEvent.click(
       within(senseRow).getByRole("button", {
-        name: "Cancel SenseVoice Small",
+        name: "Cancel SenseVoice",
       }),
     );
     await waitFor(() =>
@@ -601,7 +814,7 @@ describe("VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(
         within(speechSection).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent("Whisper Large v3 Turbo (Local)"),
+      ).toHaveTextContent("Whisper Large v3 Turbo"),
     );
     expect(
       screen.queryByRole("combobox", { name: "Keep model loaded" }),
@@ -786,7 +999,7 @@ describe("VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(
         within(speechSection).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent("Soniox Cloud (Cloud)"),
+      ).toHaveTextContent("Soniox"),
     );
     expect(
       screen.getByRole("heading", { level: 1, name: "Voice" }),
@@ -808,7 +1021,7 @@ describe("VoiceSettingsPage", () => {
     expect(
       within(modal).getByRole("button", { name: "Soniox Cloud" }),
     ).toHaveAttribute("aria-expanded", "false");
-    expect(within(modal).queryByText("SenseVoice Small")).toBeNull();
+    expect(within(modal).queryByText("SenseVoice")).toBeNull();
     expect(speechReads).toBe(0);
   });
 
@@ -882,7 +1095,7 @@ describe("VoiceSettingsPage", () => {
     const modal = await screen.findByRole("dialog", {
       name: "Manage Speech-to-text models",
     });
-    await within(modal).findByText("SenseVoice Small");
+    await within(modal).findByText("SenseVoice");
     const rows = Array.from(modal.querySelectorAll("[data-speech-model]")).map(
       (el) => el.getAttribute("data-speech-model"),
     );
@@ -920,7 +1133,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
 
     const modal = await openManageSttModal();
-    const svCard = (await within(modal).findByText("SenseVoice Small")).closest(
+    const svCard = (await within(modal).findByText("SenseVoice")).closest(
       "[data-speech-model='sensevoice-small']",
     ) as HTMLElement;
     const whCard = within(modal)
@@ -942,7 +1155,7 @@ describe("VoiceSettingsPage", () => {
     expect(within(whCard).queryByText("In use")).toBeNull();
     expect(
       within(svCard).getByRole("button", {
-        name: "Use SenseVoice Small",
+        name: "Use SenseVoice",
       }),
     ).toBeInTheDocument();
     expect(
@@ -958,7 +1171,7 @@ describe("VoiceSettingsPage", () => {
     };
     fireEvent.click(
       within(svCard).getByRole("button", {
-        name: "Use SenseVoice Small",
+        name: "Use SenseVoice",
       }),
     );
     await waitFor(() =>
@@ -972,12 +1185,12 @@ describe("VoiceSettingsPage", () => {
     // Deleting the active model clears local_model_id and resets speech_provider to auto.
     fireEvent.click(
       within(svCard).getByRole("button", {
-        name: "SenseVoice Small",
+        name: "SenseVoice",
       }),
     );
     fireEvent.click(
       within(svCard).getByRole("button", {
-        name: "Remove from Computer SenseVoice Small",
+        name: "Remove from Computer SenseVoice",
       }),
     );
     const deleteDialog = await screen.findByRole("dialog", {
@@ -1021,7 +1234,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture);
 
     const modal = await openManageSttModal();
-    await within(modal).findByText("SenseVoice Small");
+    await within(modal).findByText("SenseVoice");
     const cloudRow = within(modal)
       .getByText("Soniox Cloud")
       .closest("[data-speech-model='soniox-cloud']") as HTMLElement;

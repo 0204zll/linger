@@ -21,7 +21,7 @@ import type {
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { VoiceSettingsPage } from "./voice-settings-page";
-import { groupSystemVoices } from "./voice-tts-copy";
+import { groupSystemVoices, resolveSelectedTtsModel } from "./voice-tts-copy";
 
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
@@ -39,26 +39,26 @@ function kokoroModel(
 ): TeamHubLocalTtsModel {
   return {
     active: true,
-    default_voice: "zf_001",
-    disk_size_bytes: 394_264_576,
-    engine: "sherpa-onnx",
+    default_voice: "zf_xiaoyi",
+    disk_size_bytes: 135_251_465,
+    engine: "onnxruntime",
     gpu_supported: false,
-    id: "kokoro-v1.1-zh",
+    id: "kokoro-v1.0-int8",
     language_count: 2,
     languages: ["zh", "en"],
     license: "Apache-2.0",
     license_url: "https://www.apache.org/licenses/LICENSE-2.0",
-    name: "Kokoro-82M v1.1-zh",
+    name: "Kokoro v1.0 INT8",
     opt_in_only: false,
-    ram_estimate_bytes: 400_000_000,
+    ram_estimate_bytes: 1_342_177_280,
     sample_rate: 24_000,
     state: "idle",
     streaming: false,
     supports_clone: false,
-    voice_count: 103,
+    voice_count: 20,
     voices: [
-      { gender: "female", id: "zf_001", language: "zh", name: "Xiaobei" },
-      { gender: "male", id: "zm_010", language: "zh", name: "Yunxi" },
+      { gender: "female", id: "zf_xiaoyi", language: "zh", name: "Xiaoyi" },
+      { gender: "male", id: "zm_yunxi", language: "zh", name: "Yunxi" },
     ],
     vram_estimate_bytes: 0,
     ...overrides,
@@ -73,22 +73,22 @@ function mossTtsModel(
     commercial_notice:
       "MOSS-TTS-Nano-100M requires reviewing its license terms before downloading.",
     default_voice: "Junhao",
-    disk_size_bytes: 717_225_984,
+    disk_size_bytes: 716_558_907,
     engine: "onnxruntime",
     gpu_supported: false,
     id: "moss-tts-nano-100m",
     language_count: 2,
     languages: ["zh", "en"],
     license: "MOSS-TTS-Nano-License",
-    license_url: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
+    license_url: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
     name: "MOSS-TTS-Nano-100M",
     opt_in_only: true,
-    ram_estimate_bytes: 700_000_000,
+    ram_estimate_bytes: 1_610_612_736,
     sample_rate: 48_000,
     state: "absent",
     streaming: true,
     supports_clone: false,
-    voice_count: 9,
+    voice_count: 15,
     voices: [
       { gender: "male", id: "Junhao", language: "zh", name: "Junhao" },
       { gender: "male", id: "Zhiming", language: "zh", name: "Zhiming" },
@@ -158,11 +158,11 @@ function ttsView(
     config: {
       keep_loaded_seconds: 600,
       language: "auto",
-      model_id: "kokoro-v1.1-zh",
+      model_id: "kokoro-v1.0-int8",
       response_format: "wav",
       speed: 1,
       use_gpu: false,
-      voice: "zf_001",
+      voice: "zf_xiaoyi",
     },
     models: [
       kokoroModel(),
@@ -172,11 +172,11 @@ function ttsView(
     ],
     observed_at: "2026-12-01T12:00:00Z",
     runtime: {
-      active_model: "kokoro-v1.1-zh",
+      active_model: "kokoro-v1.0-int8",
       active_sessions: 0,
-      default_voice: "zf_001",
+      default_voice: "zf_xiaoyi",
       effective_device: "cpu",
-      engine: "sherpa-onnx",
+      engine: "onnxruntime",
       keep_loaded_seconds: 600,
       ram_used_bytes: 390_000_000,
       requested_device: "cpu",
@@ -218,10 +218,10 @@ function setupTtsFixture(options?: {
       tts_auto_read_reply: false,
       tts_coexist_policy: "yield_to_llm" as const,
       tts_engine: "local" as const,
-      tts_model_id: "kokoro-v1.1-zh",
+      tts_model_id: "kokoro-v1.0-int8",
       tts_show_read_button: true,
       tts_speed: 1,
-      tts_voice: "zf_001",
+      tts_voice: "zf_xiaoyi",
       tts_volume: 100,
       use_gpu: true,
       ...options?.settings,
@@ -270,10 +270,10 @@ function setupTtsFixture(options?: {
         content_type: "audio/wav",
         duration_seconds: 0.8,
         effective_device: "cpu" as const,
-        model: "kokoro-v1.1-zh",
+        model: "kokoro-v1.0-int8",
         requested_device: "cpu" as const,
         sample_rate: 24_000,
-        voice: "zf_001",
+        voice: "zf_xiaoyi",
       };
     });
 
@@ -311,6 +311,96 @@ afterEach(() => {
 });
 
 describe("VoiceTtsSection inside VoiceSettingsPage", () => {
+  it("lists downloaded TTS models with MOSS first and keeps unavailable downloads in Manage", async () => {
+    const fixture = setupTtsFixture({
+      view: {
+        models: [
+          kokoroModel({ state: "idle" }),
+          mossTtsModel({ state: "loaded" }),
+          qwenTts06bModel({ state: "downloading" }),
+          qwenTts17bModel({ state: "absent" }),
+        ],
+      },
+    });
+    renderPage(fixture);
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    const selector = within(section).getByRole("combobox", { name: "Model" });
+    await waitFor(() => expect(selector).toHaveTextContent(/^Kokoro$/u));
+    fireEvent.click(selector);
+    expect(
+      await screen.findByRole("option", { name: "MOSS Multilingual" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["MOSS Multilingual", "Kokoro Efficient", "System speech "]);
+    expect(
+      screen.getByRole("option", { name: "Kokoro Efficient" }),
+    ).toHaveAttribute("aria-selected", "true");
+    expect(
+      screen.queryByRole("option", { name: /Qwen3/u }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not select another installed TTS model when the saved model ID is absent from the Computer catalog", async () => {
+    const installedMoss = mossTtsModel({ active: true, state: "idle" });
+    expect(
+      resolveSelectedTtsModel([installedMoss], "kokoro-v1.0-int8"),
+    ).toBeUndefined();
+    expect(resolveSelectedTtsModel([installedMoss], null)?.id).toBe(
+      "moss-tts-nano-100m",
+    );
+
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: null,
+      },
+      view: {
+        models: [installedMoss],
+        runtime: undefined,
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    const modelSelector = within(section).getByRole("combobox", {
+      name: "Model",
+    });
+    await waitFor(() =>
+      expect(modelSelector).toHaveTextContent("Not configured"),
+    );
+    expect(
+      within(section).getByRole("combobox", { name: "Voice" }),
+    ).toBeDisabled();
+    expect(
+      within(section).getByRole("button", { name: "Preview" }),
+    ).toBeDisabled();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
+    const modal = await screen.findByRole("dialog", {
+      name: "Manage Text-to-speech models",
+    });
+    const mossArticle = (await within(modal).findByText("MOSS")).closest(
+      "article",
+    );
+    expect(mossArticle).not.toBeNull();
+    expect(within(mossArticle!).queryByText("In use")).toBeNull();
+
+    fireEvent.click(within(modal).getByRole("button", { name: "Use MOSS" }));
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_engine: "local",
+        tts_model_id: "moss-tts-nano-100m",
+        tts_voice: "Junhao",
+      }),
+    );
+  });
+
   it("renders streamlined model list + System speech, expandable specs, speed slider, and inline preview", async () => {
     const createObjectURL = vi
       .spyOn(URL, "createObjectURL")
@@ -352,7 +442,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(
         within(section).getByRole("combobox", { name: "Model" }),
-      ).toHaveTextContent("Kokoro-82M v1.1-zh (Local)"),
+      ).toHaveTextContent("Kokoro"),
     );
     expect(
       within(section).queryByRole("switch", { name: "Read-aloud button" }),
@@ -386,8 +476,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(fixture.synthesizeRequests).toContainEqual(
         expect.objectContaining({
-          model_id: "kokoro-v1.1-zh",
-          voice: "zf_001",
+          model_id: "kokoro-v1.0-int8",
+          voice: "zf_xiaoyi",
         }),
       ),
     );
@@ -400,9 +490,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const modal = await screen.findByRole("dialog", {
       name: "Manage Text-to-speech models",
     });
-    const kokoroRow = await within(modal).findByText("Kokoro-82M v1.1-zh");
+    const kokoroRow = await within(modal).findByText("Kokoro");
     expect(kokoroRow).toBeInTheDocument();
-    expect(within(modal).getByText("MOSS-TTS-Nano-100M")).toBeInTheDocument();
+    expect(within(modal).getByText("MOSS")).toBeInTheDocument();
     expect(within(modal).getByText("Qwen3-TTS 0.6B")).toBeInTheDocument();
     expect(within(modal).getByText("Qwen3-TTS 1.7B")).toBeInTheDocument();
     expect(within(modal).getByText("System speech")).toBeInTheDocument();
@@ -410,12 +500,10 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     // Expand Kokoro row to inspect unified SpecTile / MetaItem details
     const kokoroArticle = kokoroRow.closest("article");
     expect(kokoroArticle).not.toBeNull();
-    fireEvent.click(
-      within(modal).getByRole("button", { name: "Kokoro-82M v1.1-zh" }),
-    );
+    fireEvent.click(within(modal).getByRole("button", { name: "Kokoro" }));
     expect(within(kokoroArticle!).getByText("82M")).toBeInTheDocument();
     expect(within(kokoroArticle!).getByText("Hexgrad")).toBeInTheDocument();
-    expect(within(kokoroArticle!).getByText("sherpa-onnx")).toBeInTheDocument();
+    expect(within(kokoroArticle!).getByText("onnxruntime")).toBeInTheDocument();
     expect(within(kokoroArticle!).getByText("CPU only")).toBeInTheDocument();
     expect(within(kokoroArticle!).getByText("Sentence")).toBeInTheDocument();
     expect(
@@ -442,22 +530,20 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const modal = await screen.findByRole("dialog", {
       name: "Manage Text-to-speech models",
     });
-    const mossHeading = await within(modal).findByText("MOSS-TTS-Nano-100M");
+    const mossHeading = await within(modal).findByText("MOSS");
     const mossArticle = mossHeading.closest("article");
     expect(mossArticle).not.toBeNull();
     expect(within(mossArticle!).getByText("48 kHz")).toBeInTheDocument();
 
     // Expand MOSS row to verify streaming metadata pills
-    fireEvent.click(
-      within(modal).getByRole("button", { name: "MOSS-TTS-Nano-100M" }),
-    );
+    fireEvent.click(within(modal).getByRole("button", { name: "MOSS" }));
     expect(within(mossArticle!).getByText("onnxruntime")).toBeInTheDocument();
     expect(within(mossArticle!).getByText("Streaming")).toBeInTheDocument();
 
-    // Download MOSS-TTS-Nano-100M (opt_in_only + commercial_notice opens review modal first)
+    // Download MOSS (opt_in_only + commercial_notice opens review modal first)
     fireEvent.click(
       within(modal).getByRole("button", {
-        name: "Download MOSS-TTS-Nano-100M",
+        name: "Download MOSS",
       }),
     );
     const licenseDialog = await screen.findByRole("dialog", {
@@ -487,7 +573,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     expect(within(mossArticle!).getByText("Downloading…")).toBeInTheDocument();
     expect(
       within(mossArticle!).queryByRole("button", {
-        name: "Download MOSS-TTS-Nano-100M",
+        name: "Download MOSS",
       }),
     ).toBeNull();
 
@@ -498,9 +584,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         mossTtsModel({
           download: {
             bytes_per_second: 10_485_760,
-            done_bytes: 358_612_992,
+            done_bytes: 358_279_454,
             step: "download",
-            total_bytes: 717_225_984,
+            total_bytes: 716_558_907,
           },
           state: "downloading",
         }),
@@ -521,7 +607,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
 
     const progress = await within(modal).findByRole("progressbar", {
-      name: /MOSS-TTS-Nano-100M download progress/u,
+      name: /MOSS download progress/u,
     });
     await waitFor(() =>
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
@@ -529,7 +615,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     fireEvent.click(
       within(modal).getByRole("button", {
-        name: "Cancel MOSS-TTS-Nano-100M",
+        name: "Cancel MOSS",
       }),
     );
     await waitFor(() =>
@@ -554,11 +640,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
 
     // Expand Kokoro (downloaded) and remove with confirmation dialog
-    fireEvent.click(
-      within(modal).getByRole("button", { name: "Kokoro-82M v1.1-zh" }),
-    );
+    fireEvent.click(within(modal).getByRole("button", { name: "Kokoro" }));
     const removeButton = await within(modal).findByRole("button", {
-      name: "Remove from Computer Kokoro-82M v1.1-zh",
+      name: "Remove from Computer Kokoro",
     });
     expect(removeButton).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(removeButton);
@@ -575,7 +659,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "remove",
-        model_id: "kokoro-v1.1-zh",
+        model_id: "kokoro-v1.0-int8",
       }),
     );
   });
@@ -696,8 +780,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const refreshCalls: number[] = [];
     const fixture = setupTtsFixture({
       settings: {
-        tts_model_id: "kokoro-v1.1-zh",
-        tts_voice: "zf_001",
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_voice: "zf_xiaoyi",
       },
       view: {
         available: false,
@@ -750,11 +834,11 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       ],
       observed_at: "2026-12-01T12:00:10Z",
       runtime: {
-        active_model: "kokoro-v1.1-zh",
+        active_model: "kokoro-v1.0-int8",
         active_sessions: 0,
-        default_voice: "zf_001",
+        default_voice: "zf_xiaoyi",
         effective_device: "cpu",
-        engine: "sherpa-onnx",
+        engine: "onnxruntime",
         keep_loaded_seconds: 600,
         ram_used_bytes: 0,
         requested_device: "cpu",
@@ -780,9 +864,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     expect(within(section).getAllByRole("alert")).toHaveLength(2);
 
     // Clicking Use on a downloaded model with no default voice switches to local and clears tts_voice: null.
-    fireEvent.click(
-      within(modal).getByRole("button", { name: "Use MOSS-TTS-Nano-100M" }),
-    );
+    fireEvent.click(within(modal).getByRole("button", { name: "Use MOSS" }));
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         tts_engine: "local",

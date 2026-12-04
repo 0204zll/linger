@@ -70,14 +70,23 @@ describe("Select", () => {
     const { rerender } = render(
       <Select aria-label="Model" onValueChange={onValueChange} value="first">
         <SelectItem value="first">First</SelectItem>
-        <SelectItem value="second">Second</SelectItem>
+        <SelectItem separated value="second">
+          Second
+        </SelectItem>
       </Select>,
     );
     const trigger = screen.getByRole("combobox", { name: "Model" });
 
     fireEvent.click(trigger);
     const second = await screen.findByRole("option", { name: "Second" });
-    second.focus();
+    const divider = second.previousElementSibling;
+    expect(divider).toHaveAttribute("data-select-separator");
+    expect(divider).toHaveClass("shrink-0");
+    expect(second.querySelector("[data-select-separator]")).toBeNull();
+    const first = screen.getByRole("option", { name: "First" });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
     fireEvent.keyDown(second, { key: "Enter" });
     expect(onValueChange).toHaveBeenCalledWith("second");
 

@@ -48,6 +48,11 @@ import {
 } from "./voice-settings-queries";
 import { speechModelDisplayName } from "./voice-speech-copy";
 import {
+  VoiceModelOption,
+  voiceModelPopupClassName,
+  voiceModelSelectClassName,
+} from "./voice-model-option";
+import {
   formatSpeedBadge,
   formatTtsVoiceLabel,
   groupSystemVoices,
@@ -247,10 +252,18 @@ function useLocalTtsLibrary({
     return () => window.clearTimeout(timer);
   }, [acceptedAction, computerId, queryClient, t, tenantId]);
 
-  const models = useMemo(() => view?.models ?? [], [view?.models]);
+  const models = useMemo(
+    () =>
+      [...(view?.models ?? [])].sort(
+        (left, right) =>
+          Number(right.id === "moss-tts-nano-100m") -
+          Number(left.id === "moss-tts-nano-100m"),
+      ),
+    [view?.models],
+  );
   const selectedModel = useMemo(
-    () => resolveSelectedTtsModel(models, settings.tts_model_id),
-    [models, settings.tts_model_id],
+    () => resolveSelectedTtsModel(view?.models ?? [], settings.tts_model_id),
+    [view?.models, settings.tts_model_id],
   );
 
   const canRefresh = Boolean(
@@ -934,30 +947,45 @@ export function VoiceTtsSection({
               {t(m.modelRowLabel)}
             </p>
             <div className="flex shrink-0 items-center gap-2">
-              <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
+              <div className="w-36 max-w-full flex-none">
                 <Select
                   aria-label={t(m.modelRowLabel)}
-                  className="w-full"
+                  className={voiceModelSelectClassName}
                   disabled={savingSettings}
                   onValueChange={handleSelectTtsOption}
                   placeholder={t(m.modelNotConfigured)}
+                  popupClassName={voiceModelPopupClassName}
                   value={activeTtsSelectValue}
                 >
                   {localSpeech
                     ? installedTtsModels.map((model) => (
-                        <SelectItem key={model.id} value={model.id}>
-                          {t(m.modelOptionWithSource, {
-                            name: speechModelDisplayName(model.name),
-                            source: t(m.modelSourceLocal),
-                          })}
+                        <SelectItem
+                          key={model.id}
+                          triggerLabel={speechModelDisplayName(
+                            model.name,
+                            model.id,
+                          )}
+                          value={model.id}
+                        >
+                          <VoiceModelOption
+                            modelId={model.id}
+                            name={speechModelDisplayName(model.name, model.id)}
+                            selected={model.id === activeTtsSelectValue}
+                          />
                         </SelectItem>
                       ))
                     : null}
-                  <SelectItem value={SYSTEM_TTS_ENGINE_VALUE}>
-                    {t(m.modelOptionWithSource, {
-                      name: t(m.ttsEngineSystem),
-                      source: t(m.modelSourceSystem),
-                    })}
+                  <SelectItem
+                    separated={localSpeech && installedTtsModels.length > 0}
+                    triggerLabel={t(m.ttsEngineSystem)}
+                    value={SYSTEM_TTS_ENGINE_VALUE}
+                  >
+                    <VoiceModelOption
+                      name={t(m.ttsEngineSystem)}
+                      selected={
+                        activeTtsSelectValue === SYSTEM_TTS_ENGINE_VALUE
+                      }
+                    />
                   </SelectItem>
                 </Select>
               </div>

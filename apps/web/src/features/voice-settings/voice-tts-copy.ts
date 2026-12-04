@@ -89,19 +89,19 @@ export function requiresTtsLicenseDisclosure(
 }
 
 const knownTtsModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
-  "kokoro-v1.1-zh": {
+  "kokoro-v1.0-int8": {
     parameters: "82M",
     publisher: "Hexgrad",
-    quant: "FP32",
-    sourceLabel: "huggingface.co/hexgrad/Kokoro-82M-v1.1-zh",
-    sourceUrl: "https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh",
+    quant: "INT8",
+    sourceLabel: "huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
+    sourceUrl: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
   },
   "moss-tts-nano-100m": {
     parameters: "100M",
     publisher: "OpenMOSS",
     quant: "ONNX",
-    sourceLabel: "huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
-    sourceUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
+    sourceLabel: "huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
+    sourceUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
   },
 };
 
@@ -125,7 +125,7 @@ export function ttsModelDescription(
   model: TeamHubLocalTtsModel,
   t: Translate,
 ): string {
-  if (model.id === "kokoro-v1.1-zh") {
+  if (model.id === "kokoro-v1.0-int8") {
     return t(m.modelKokoroDescription);
   }
   if (model.id === "moss-tts-nano-100m") {
@@ -558,8 +558,7 @@ export function resolveSelectedTtsModel(
 ): TeamHubLocalTtsModel | undefined {
   if (models.length === 0) return undefined;
   if (configuredModelId) {
-    const match = models.find((item) => item.id === configuredModelId);
-    if (match) return match;
+    return models.find((item) => item.id === configuredModelId);
   }
   return (
     models.find((item) => item.active) ??

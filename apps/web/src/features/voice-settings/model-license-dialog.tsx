@@ -16,6 +16,7 @@ export interface ModelLicenseDialogProps {
   readonly license: string;
   readonly licenseUrl?: string | null;
   readonly modelName: string;
+  readonly modelId?: string;
   readonly notice?: string | null;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
@@ -26,13 +27,14 @@ export function ModelLicenseDialog({
   license,
   licenseUrl,
   modelName,
+  modelId,
   notice,
   onClose,
   onConfirm,
 }: ModelLicenseDialogProps) {
   const t = useT();
   const formattedLicense = formatLicenseDisplayName(license);
-  const formattedName = speechModelDisplayName(modelName);
+  const formattedName = speechModelDisplayName(modelName, modelId);
   return (
     <ModalDialog
       closeOnBackdrop

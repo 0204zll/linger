@@ -26,6 +26,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { VoiceModelFeatureBadge } from "./voice-model-feature-badge";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   formatLicenseDisplayName,
@@ -306,7 +307,7 @@ function TtsModelListItem({
   const t = useT();
   const [expanded, setExpanded] = useState(false);
 
-  const displayName = speechModelDisplayName(model.name);
+  const displayName = speechModelDisplayName(model.name, model.id);
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
   const isFailed = model.state === "failed" && pendingAction !== "download";
@@ -363,9 +364,7 @@ function TtsModelListItem({
       ? "bg-app-info"
       : hasError
         ? "bg-app-danger"
-        : isDownloaded
-          ? "bg-muted-foreground/60"
-          : undefined;
+        : undefined;
 
   const statusLabel =
     pendingAction === "cancel"
@@ -382,11 +381,9 @@ function TtsModelListItem({
               ? t(m.statusLoadFailed)
               : isInUse
                 ? t(m.statusInUse)
-                : isDownloaded
-                  ? t(m.statusDownloaded)
-                  : isFailed
-                    ? t(m.statusFailed)
-                    : undefined;
+                : isFailed
+                  ? t(m.statusFailed)
+                  : undefined;
 
   const rowClasses = cn(
     "@container overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
@@ -408,21 +405,35 @@ function TtsModelListItem({
         >
           <SpeechModelBrandIcon modelId={model.id} muted={hasError} />
           <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">
-                {displayName}
-              </span>
-              <Hint align="start" floating placement="top" text={description}>
-                <span
-                  aria-hidden
-                  className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
-                >
-                  <Icon icon={InformationCircleIcon} size={13} />
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                <span className="truncate text-sm font-medium text-foreground">
+                  {displayName}
                 </span>
-              </Hint>
+                <Hint
+                  align="start"
+                  floating
+                  placement="top"
+                  text={
+                    <span className="whitespace-pre-line">
+                      {`${model.name}\n${description}`}
+                    </span>
+                  }
+                >
+                  <span
+                    aria-hidden
+                    className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
+                  >
+                    <Icon icon={InformationCircleIcon} size={13} />
+                  </span>
+                </Hint>
+              </span>
+              <VoiceModelFeatureBadge modelId={model.id} />
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
-              {statusDotClass ? (
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
+              {!isDownloading ? <span>{sizeLabel}</span> : null}
+              {!isDownloading && statusLabel ? <span>{"·"}</span> : null}
+              {statusLabel && statusDotClass ? (
                 <span
                   aria-hidden="true"
                   className={cn(
@@ -442,8 +453,6 @@ function TtsModelListItem({
                   {statusLabel}
                 </span>
               ) : null}
-              {statusLabel ? <span>{"·"}</span> : null}
-              <span>{sizeLabel}</span>
             </span>
           </span>
         </button>
@@ -841,7 +850,10 @@ export function TtsModelDialogs({
             <p>
               {t(m.licenseDialogBody, {
                 license: formatLicenseDisplayName(licenseTarget.license),
-                name: speechModelDisplayName(licenseTarget.name),
+                name: speechModelDisplayName(
+                  licenseTarget.name,
+                  licenseTarget.id,
+                ),
               })}
             </p>
             {licenseTarget.commercial_notice ? (
@@ -892,7 +904,7 @@ export function TtsModelDialogs({
         >
           <p className="px-5 py-4 text-sm text-muted-foreground">
             {t(m.ttsModelDeleteBody, {
-              name: speechModelDisplayName(deleteTarget.name),
+              name: speechModelDisplayName(deleteTarget.name, deleteTarget.id),
               size: formatSpeechSize(deleteTarget.disk_size_bytes, t),
             })}
           </p>

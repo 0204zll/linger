@@ -49,25 +49,25 @@ function ttsSnapshot(
     models: [
       {
         active: false,
-        default_voice: "zf_001",
-        disk_size_bytes: 394_264_576,
-        engine: "sherpa-onnx",
+        default_voice: "zf_xiaoyi",
+        disk_size_bytes: 135_251_465,
+        engine: "onnxruntime",
         gpu_supported: false,
-        id: "kokoro-v1.1-zh",
+        id: "kokoro-v1.0-int8",
         language_count: 2,
         languages: ["zh", "en"],
         license: "Apache-2.0",
         license_url: "https://www.apache.org/licenses/LICENSE-2.0",
-        name: "Kokoro-82M v1.1-zh",
+        name: "Kokoro v1.0 INT8",
         opt_in_only: false,
-        ram_estimate_bytes: 400_000_000,
+        ram_estimate_bytes: 1_342_177_280,
         sample_rate: 24_000,
         state: "absent",
         streaming: false,
         supports_clone: false,
-        voice_count: 103,
+        voice_count: 20,
         voices: [
-          { gender: "female", id: "zf_001", language: "zh", name: "Xiaobei" },
+          { gender: "female", id: "zf_xiaoyi", language: "zh", name: "Xiaoyi" },
         ],
         vram_estimate_bytes: 0,
       },
@@ -252,8 +252,8 @@ describe("ModelsPage Voice tab", () => {
 
     // Click Voice tab -> renders shared VoiceLocalModelsSection, VoiceLocalTtsModelsSection, and Voice settings link
     fireEvent.click(voiceTab);
-    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
-    expect(await screen.findByText("Kokoro-82M v1.1-zh")).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice")).toBeInTheDocument();
+    expect(await screen.findByText("Kokoro")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /Voice settings/u }),
     ).toHaveAttribute("href", `/t/${tenantId}/settings/voice`);
@@ -282,7 +282,7 @@ describe("ModelsPage Voice tab", () => {
 
     expect(
       await screen.findByRole("progressbar", {
-        name: /SenseVoice Small download progress/u,
+        name: /SenseVoice download progress/u,
       }),
     ).toHaveAttribute("aria-valuenow", "80");
   });
@@ -346,8 +346,8 @@ describe("ModelsPage Voice tab", () => {
     expect(
       screen.getByRole("heading", { level: 3, name: "Text-to-speech" }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
-    expect(await screen.findByText("Kokoro-82M v1.1-zh")).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice")).toBeInTheDocument();
+    expect(await screen.findByText("Kokoro")).toBeInTheDocument();
   });
 
   it("offers no Voice tab when the deployment does not offer local speech", async () => {

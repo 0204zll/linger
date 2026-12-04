@@ -30,6 +30,7 @@ import {
   VOICE_KEY_STORAGE_VARIABLE,
   VOICE_PROVIDER_DETAILS,
 } from "@/features/voice-settings/voice-provider-keys";
+import { VoiceModelFeatureBadge } from "@/features/voice-settings/voice-model-feature-badge";
 import { voiceSettingsMessages as vs } from "@/features/voice-settings/voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -50,7 +51,6 @@ import {
   speechActionErrorCopy,
   speechModelDescription,
   speechModelDisplayName,
-  speechModelQualityLabel,
 } from "@/features/voice-settings/voice-speech-copy";
 import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
@@ -304,6 +304,7 @@ export function VoiceKeyDialog({
           license={pendingLicense.model.license}
           licenseUrl={pendingLicense.model.license_url}
           modelName={pendingLicense.model.name}
+          modelId={pendingLicense.model.id}
           onClose={() => setPendingLicense(null)}
           onConfirm={() => {
             const confirm = pendingLicense.onConfirm;
@@ -538,7 +539,7 @@ function LocalQuickSetupPanel({
             const isActivating =
               activateModel.isPending && enablingModelId === model.id;
             const percent = formatSpeechDownloadPercent(model.download);
-            const displayName = speechModelDisplayName(model.name);
+            const displayName = speechModelDisplayName(model.name, model.id);
             const needsDisclosure = requiresLicenseDisclosure(model);
             const licenseName = formatLicenseDisplayName(model.license);
             const liveAnnouncement = formatDownloadLiveAnnouncement({
@@ -564,9 +565,7 @@ function LocalQuickSetupPanel({
                         <span className="text-sm font-medium text-foreground">
                           {displayName}
                         </span>
-                        <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
-                          {speechModelQualityLabel(model, t)}
-                        </span>
+                        <VoiceModelFeatureBadge modelId={model.id} />
                         <span className="text-xs tabular-nums text-muted-foreground">
                           {formatSpeechSize(model.disk_size_bytes, t)}
                         </span>

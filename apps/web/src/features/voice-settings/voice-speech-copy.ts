@@ -103,6 +103,26 @@ export function formatSpeechSize(bytes: number, t: Translate): string {
   return t(m.sizeGb, { gb: (mb / 1024).toFixed(1) });
 }
 
+/** Match TeamHub dispatch, including a configured model that has unloaded while idle. */
+export function resolveSelectedSpeechModel(
+  models: readonly TeamHubLocalSpeechModel[],
+  preferredModelId?: string | null,
+  configuredModelId?: string | null,
+): TeamHubLocalSpeechModel | undefined {
+  const downloaded = models.filter(
+    (model) =>
+      model.state === "idle" ||
+      model.state === "loading" ||
+      model.state === "loaded",
+  );
+  if (preferredModelId) {
+    return downloaded.find((model) => model.id === preferredModelId);
+  }
+  return (
+    downloaded.find((model) => model.id === configuredModelId) ?? downloaded[0]
+  );
+}
+
 export function formatSpeechDownloadPercent(
   download: TeamHubLocalSpeechModel["download"],
 ): number {
@@ -228,15 +248,6 @@ export function speechModelDescription(
   return t(m.modelLanguagesCount, { count: model.language_count });
 }
 
-export function speechModelQualityLabel(
-  model: TeamHubLocalSpeechModel,
-  t: Translate,
-): string {
-  return model.quality_rating === "fast-cjk"
-    ? t(m.qualityFast)
-    : t(m.qualityHighAccuracy);
-}
-
 export interface SpeechModelDetailsMeta {
   readonly parameters?: string;
   readonly publisher?: string;
@@ -267,8 +278,57 @@ function extractQuantFromModelName(name: string): string | undefined {
   return match?.[1];
 }
 
-/** Strips trailing parenthesized quantization tags so titles match Main models. */
-export function speechModelDisplayName(name: string): string {
+interface VoiceModelPresentation {
+  readonly name: string;
+  readonly feature: Message<string>;
+  readonly tone: "accuracy" | "efficiency" | "multilingual";
+}
+
+const knownVoiceModels: Readonly<Record<string, VoiceModelPresentation>> = {
+  "qwen3-asr-0.6b": {
+    name: "Qwen3",
+    feature: m.modelFeatureAccuracy,
+    tone: "accuracy",
+  },
+  "sensevoice-small": {
+    name: "SenseVoice",
+    feature: m.modelFeatureEfficiency,
+    tone: "efficiency",
+  },
+  "kokoro-v1.0-int8": {
+    name: "Kokoro",
+    feature: m.modelFeatureEfficiency,
+    tone: "efficiency",
+  },
+  "moss-tts-nano-100m": {
+    name: "MOSS",
+    feature: m.modelFeatureMultilingual,
+    tone: "multilingual",
+  },
+};
+
+export function speechModelFeatureTone(
+  modelId: string,
+): VoiceModelPresentation["tone"] | undefined {
+  return Object.hasOwn(knownVoiceModels, modelId)
+    ? knownVoiceModels[modelId]!.tone
+    : undefined;
+}
+
+export function speechModelFeatureLabel(
+  model: Pick<TeamHubLocalSpeechModel, "id">,
+  t: Translate,
+): string | undefined {
+  const presentation = Object.hasOwn(knownVoiceModels, model.id)
+    ? knownVoiceModels[model.id]
+    : undefined;
+  return presentation ? t(presentation.feature) : undefined;
+}
+
+export function speechModelDisplayName(name: string, modelId?: string): string {
+  if (modelId && Object.hasOwn(knownVoiceModels, modelId)) {
+    return knownVoiceModels[modelId]!.name;
+  }
   const cleaned = name.replace(/\s*\([A-Za-z0-9_.-]+\)\s*$/u, "").trim();
   return cleaned || name;
 }

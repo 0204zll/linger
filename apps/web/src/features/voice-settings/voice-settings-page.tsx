@@ -77,6 +77,11 @@ import { cn } from "@/lib/cn";
 
 import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
+import {
+  VoiceModelOption,
+  voiceModelPopupClassName,
+  voiceModelSelectClassName,
+} from "./voice-model-option";
 import { VoiceTtsSection } from "./voice-tts-section";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
@@ -96,6 +101,7 @@ import {
 import { configureLocalComputerTts } from "./voice-tts-queries";
 import {
   fallbackReasonCopy,
+  resolveSelectedSpeechModel,
   speechActionErrorCopy,
   speechLanguageOptions,
   speechModelDisplayName,
@@ -373,7 +379,10 @@ export function VoiceSettingsPage() {
   const installedSpeechModels = useMemo(
     () =>
       speechModels.filter(
-        (model) => model.state === "idle" || model.state === "loaded",
+        (model) =>
+          model.state === "idle" ||
+          model.state === "loading" ||
+          model.state === "loaded",
       ),
     [speechModels],
   );
@@ -391,25 +400,19 @@ export function VoiceSettingsPage() {
       policy?.active_speech_provider === "cloud" ||
       settings.speech_provider === "cloud");
 
-  const activeLocalSpeechModel = useMemo(() => {
-    if (!localSpeech || installedSpeechModels.length === 0) return undefined;
-    if (settings.local_model_id) {
-      const configured = installedSpeechModels.find(
-        (model) => model.id === settings.local_model_id,
-      );
-      if (configured) return configured;
-    }
-    return (
-      installedSpeechModels.find((model) => model.active) ??
-      installedSpeechModels[0]
-    );
-  }, [installedSpeechModels, localSpeech, settings.local_model_id]);
+  const activeLocalSpeechModel = localSpeech
+    ? resolveSelectedSpeechModel(
+        installedSpeechModels,
+        settings.local_model_id,
+        speechQuery.data?.config?.model_id,
+      )
+    : undefined;
 
   const activeSttSelectValue = cloudActive
     ? CLOUD_SPEECH_SELECT_VALUE
     : activeLocalSpeechModel
       ? activeLocalSpeechModel.id
-      : sonioxConfigured
+      : sonioxConfigured && settings.speech_provider !== "local"
         ? CLOUD_SPEECH_SELECT_VALUE
         : "";
 
@@ -473,6 +476,11 @@ export function VoiceSettingsPage() {
 
   function handleSelectSttOption(nextValue: string) {
     if (nextValue === CLOUD_SPEECH_SELECT_VALUE) {
+      if (!sonioxConfigured) {
+        setCloudExpandedOverride(true);
+        setManageSttOpen(true);
+        return;
+      }
       settingsMutation.mutate({ patch: { speech_provider: "cloud" } });
       return;
     }
@@ -552,37 +560,56 @@ export function VoiceSettingsPage() {
                   {t(m.modelRowLabel)}
                 </p>
                 <div className="flex shrink-0 items-center gap-2">
-                  <div className="min-w-0 flex-1 sm:w-52 sm:flex-none">
+                  <div className="w-36 max-w-full flex-none">
                     <Select
                       aria-label={t(m.modelRowLabel)}
-                      className="w-full"
+                      className={voiceModelSelectClassName}
                       disabled={
-                        sttReadyCount === 0 ||
                         settingsMutation.isPending ||
                         activateSpeechMutation.isPending
                       }
                       onValueChange={handleSelectSttOption}
                       placeholder={t(m.modelNotConfigured)}
+                      popupClassName={voiceModelPopupClassName}
                       value={activeSttSelectValue}
                     >
                       {localSpeech
                         ? installedSpeechModels.map((model) => (
-                            <SelectItem key={model.id} value={model.id}>
-                              {t(m.modelOptionWithSource, {
-                                name: speechModelDisplayName(model.name),
-                                source: t(m.modelSourceLocal),
-                              })}
+                            <SelectItem
+                              key={model.id}
+                              triggerLabel={speechModelDisplayName(
+                                model.name,
+                                model.id,
+                              )}
+                              value={model.id}
+                            >
+                              <VoiceModelOption
+                                modelId={model.id}
+                                name={speechModelDisplayName(
+                                  model.name,
+                                  model.id,
+                                )}
+                                selected={model.id === activeSttSelectValue}
+                              />
                             </SelectItem>
                           ))
                         : null}
-                      {sonioxConfigured ? (
-                        <SelectItem value={CLOUD_SPEECH_SELECT_VALUE}>
-                          {t(m.modelOptionWithSource, {
-                            name: t(m.cloudHeading),
-                            source: t(m.modelSourceCloud),
-                          })}
-                        </SelectItem>
-                      ) : null}
+                      <SelectItem
+                        separated={
+                          localSpeech && installedSpeechModels.length > 0
+                        }
+                        triggerLabel="Soniox"
+                        value={CLOUD_SPEECH_SELECT_VALUE}
+                      >
+                        <VoiceModelOption
+                          detail={t(m.modelSourceCloud)}
+                          name="Soniox"
+                          selected={
+                            activeSttSelectValue === CLOUD_SPEECH_SELECT_VALUE
+                          }
+                          setup={!sonioxConfigured}
+                        />
+                      </SelectItem>
                     </Select>
                   </div>
                   <Button

@@ -160,7 +160,26 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
   shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
   `Voice` tab of Settings › Models, and the `Speech-to-text` subsection under
-  Settings › Models › Local model. Settings › Voice renders `Soniox Cloud` and
+  Settings › Models › Local model. Local voice titles use compact model names
+  and tinted inline feature capsules (Accurate, Efficient, Multilingual), keyed
+  by model ID. Voice model selectors
+  show only the short name while closed; their menus align feature capsules on
+  the right and check the selected item. Only downloaded local models appear in
+  those menus; absent and downloading models stay in Manage. Soniox setup and
+  System speech remain separate trailing options, with dividers outside their
+  selectable rows. An unavailable explicitly selected local ASR model does not
+  appear as a selected cloud provider. Names and capsules in the
+  model library wrap on narrow screens. Information
+  hints retain the full model name and description. TTS lists and selectors put
+  MOSS first without changing the selected model or default fallback.
+  Speech model rows show download size first, followed only by meaningful
+  status (such as In use, Loading, or Failed); downloaded idle rows show size
+  alone. MOSS and Kokoro use bundled official publisher avatars. Both ASR and TTS
+  surfaces resolve selection like TeamHub dispatch: saved model, Computer's
+  configured or active model, then the first downloaded model. Idle unloading
+  does not clear selection, and an unavailable saved model does not select a
+  fallback.
+  Settings › Voice renders `Soniox Cloud` and
   local speech models in one unified list without provider tabs (configured
   Soniox Cloud first, unconfigured last), sharing the same 3-part expanded spec
   layout (`SpecTile` / `MetaItem`), `Remove from Computer` inside expanded
@@ -212,12 +231,13 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
      `localStorage["linger.voice.live_enabled.<tenantId>"]`);
   2. `Speech-to-text` (with scope badge and header toggle stored in
      `linger.voice.asr_enabled.<tenantId>`): a symmetric 3-row card combining a
-     compact `Model` selector (installed local models + configured `Soniox Cloud`)
-     with a `Manage…` modal (`ModalDialog` hosting `VoiceLocalModelsSection` +
+     compact `Model` selector (installed local models + `Soniox`) and a
+     `Manage…` modal (`ModalDialog` hosting `VoiceLocalModelsSection` +
      `CloudSpeechRow`, opening automatically on `?tab=cloud`, and on `?tab=local`
      with local models listed before `Soniox Cloud`), `Language`, and
      browser `Input` microphone testing (which remains undimmed while Live voice is
-     active);
+     active). Choosing an unconfigured Soniox option opens its key setup
+     without changing the active provider;
   3. `Text-to-speech` (`VoiceTtsSection`, with scope badge and header toggle
      stored in `linger.voice.tts_enabled.<tenantId>`): a matching 3-row card
      combining a compact `Model` selector (installed local TTS models +
