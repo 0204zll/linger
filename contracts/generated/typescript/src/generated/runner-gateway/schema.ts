@@ -67,6 +67,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityModelSource",
         },
         {
+          $ref: "#/$defs/CapabilityDownloadSource",
+        },
+        {
           $ref: "#/$defs/OperationPrepare",
         },
         {
@@ -206,6 +209,12 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityModelSourceFailed",
         },
         {
+          $ref: "#/$defs/CapabilityDownloadSourceSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityDownloadSourceFailed",
+        },
+        {
           $ref: "#/$defs/OperationPrepared",
         },
         {
@@ -288,6 +297,7 @@ export const runnerGatewayEnvelopeSchema = {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     },
     ReasoningEffort: {
@@ -2160,6 +2170,117 @@ export const runnerGatewayEnvelopeSchema = {
         },
       ],
     },
+    DownloadSourceState: {
+      type: "object",
+      additionalProperties: false,
+      required: ["preference", "env_forced"],
+      properties: {
+        preference: {
+          enum: ["auto", "cn", "global"],
+        },
+        effective_region: {
+          enum: ["cn", "global"],
+        },
+        method: {
+          enum: ["env", "user", "probe", "fallback"],
+        },
+        resolved_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        env_forced: {
+          type: "boolean",
+        },
+      },
+    },
+    CapabilityDownloadSource: {
+      description:
+        "Read or change the Computer's model download source. Sent only to Computer 0.75.0 and later.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "download_source",
+            },
+            action: {
+              enum: ["status", "set", "redetect"],
+            },
+            preference: {
+              enum: ["auto", "cn", "global"],
+            },
+          },
+        },
+      ],
+    },
+    CapabilityDownloadSourceSucceeded: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "outcome", "download_source"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "download_source",
+            },
+            action: {
+              enum: ["status", "set", "redetect"],
+            },
+            outcome: {
+              const: "succeeded",
+            },
+            download_source: {
+              $ref: "#/$defs/DownloadSourceState",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityDownloadSourceFailed: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "error", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "download_source",
+            },
+            action: {
+              enum: ["status", "set", "redetect"],
+            },
+            error: {
+              $ref: "#/$defs/AgentRunnerError",
+            },
+            outcome: {
+              const: "failed",
+            },
+          },
+        },
+      ],
+    },
     ComputerPermissionStatus: {
       description:
         "The macOS privacy permissions of this Computer. Other platforms report no subjects.",
@@ -2709,6 +2830,12 @@ export const runnerGatewayEnvelopeSchema = {
         },
         bytes_per_second: {
           $ref: "#/$defs/NonNegativeInteger",
+        },
+        source: {
+          description:
+            "Download source the kit is using. Sent only when runner.welcome service_features names local_models_download_source.",
+          type: "string",
+          maxLength: 200,
         },
       },
     },

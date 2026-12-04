@@ -21,6 +21,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalTtsSynthesizeExecute
   | CapabilityLocalTtsStreamExecute
   | CapabilityModelSource
+  | CapabilityDownloadSource
   | OperationPrepare
   | ProviderPrepare
   | SessionCompact
@@ -64,7 +65,8 @@ export type ServiceFeature =
   | "browser_pairing"
   | "direct_pi_model_source"
   | "local_models_catalog_v2"
-  | "local_models_best_for_tier";
+  | "local_models_best_for_tier"
+  | "local_models_download_source";
 export type JsonValue =
   | null
   | boolean
@@ -261,6 +263,15 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
  */
 export type ByokUrlPath = string;
 export type ByokProtocol = "openai-chat" | "openai-responses" | "anthropic";
+/**
+ * Read or change the Computer's model download source. Sent only to Computer 0.75.0 and later.
+ */
+export type CapabilityDownloadSource = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "download_source";
+  action: "status" | "set" | "redetect";
+  preference?: "auto" | "cn" | "global";
+};
 export type OperationPrepare = OperationIdentity & {
   type: "prepare";
   command_id: Id;
@@ -370,6 +381,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalTtsStreamFailed
   | CapabilityModelSourceSucceeded
   | CapabilityModelSourceFailed
+  | CapabilityDownloadSourceSucceeded
+  | CapabilityDownloadSourceFailed
   | OperationPrepared
   | ProviderPrepared
   | SessionCompacted
@@ -955,6 +968,20 @@ export type CapabilityModelSourceFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "model_source";
   action: "status" | "test" | "models" | "apply";
+  error: AgentRunnerError;
+  outcome: "failed";
+};
+export type CapabilityDownloadSourceSucceeded = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "download_source";
+  action: "status" | "set" | "redetect";
+  outcome: "succeeded";
+  download_source: DownloadSourceState;
+};
+export type CapabilityDownloadSourceFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "download_source";
+  action: "status" | "set" | "redetect";
   error: AgentRunnerError;
   outcome: "failed";
 };
@@ -2394,6 +2421,10 @@ export interface LocalModelDownloadProgress {
   done_bytes: NonNegativeInteger;
   total_bytes: NonNegativeInteger;
   bytes_per_second?: NonNegativeInteger;
+  /**
+   * Download source the kit is using. Sent only when runner.welcome service_features names local_models_download_source.
+   */
+  source?: string;
 }
 /**
  * Present only while loaded.
@@ -3189,6 +3220,13 @@ export interface ByokModelList {
     name?: string;
     context_window?: number;
   }[];
+}
+export interface DownloadSourceState {
+  preference: "auto" | "cn" | "global";
+  effective_region?: "cn" | "global";
+  method?: "env" | "user" | "probe" | "fallback";
+  resolved_at?: Timestamp;
+  env_forced: boolean;
 }
 export interface NativeResumeMeasurement {
   duration_ms: NonNegativeInteger;

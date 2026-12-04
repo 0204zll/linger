@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { requestUrlText } from "@linger/service-kit";
@@ -7,8 +14,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   cachedRegion,
   downloadInRegion,
+  FALLBACK_TTL_MS,
   forcedRegion,
   formatRegionDownloadEvent,
+  PROBE_TTL_MS,
+  readCachedRegion,
   recordRegionFallback,
   REGION_SCHEMA,
   regionFile,
@@ -68,18 +78,27 @@ function gate() {
   return { promise, resolve };
 }
 
-it("takes SIMPLEX_REGION over a saved region and records it", async () => {
+it("takes SIMPLEX_REGION over a saved user preference without rewriting the file", async () => {
   const directory = await home();
-  await saved(directory, { region: "global" });
-  vi.stubEnv("SIMPLEX_REGION", "cn");
+  await saved(directory, { region: "cn", method: "user" });
+  vi.stubEnv("SIMPLEX_REGION", "global");
   const fetcher = probe(10, 1);
-  expect(await resolveRegion(directory, { fetcher })).toBe("cn");
+  expect(await resolveRegion(directory, { fetcher })).toBe("global");
   expect(fetcher).not.toHaveBeenCalled();
   expect(await read(directory)).toMatchObject({
     schema: "simplex.region/v1",
     region: "cn",
-    method: "env",
+    method: "user",
   });
+  vi.stubEnv("SIMPLEX_REGION", "");
+  expect(await readCachedRegion(directory)).toBe("cn");
+  expect(await cachedRegion(directory)).toBe("cn");
+  await saved(directory, {
+    region: "global",
+    method: "env",
+    resolved_at: new Date().toISOString(),
+  });
+  expect(await readCachedRegion(directory)).toBeUndefined();
 });
 
 it("treats auto and unset as not forced and refuses anything else", () => {
@@ -91,23 +110,53 @@ it("treats auto and unset as not forced and refuses anything else", () => {
   );
 });
 
-it("reuses a region saved within 24 hours without probing", async () => {
-  const directory = await home();
-  await saved(directory, {
+it("reuses a fresh probe or fallback and a user preference without probing", async () => {
+  const freshProbe = await home();
+  await saved(freshProbe, {
     region: "cn",
-    method: "fallback",
-    resolved_at: new Date(Date.now() - 20 * hour).toISOString(),
+    method: "probe",
+    resolved_at: new Date(Date.now() - 2 * hour).toISOString(),
   });
-  const fetcher = probe(1, 10);
-  expect(await resolveRegion(directory, { fetcher })).toBe("cn");
-  expect(fetcher).not.toHaveBeenCalled();
+  const probeFetcher = probe(1, 10);
+  expect(await resolveRegion(freshProbe, { fetcher: probeFetcher })).toBe("cn");
+  expect(probeFetcher).not.toHaveBeenCalled();
+
+  const freshFallback = await home();
+  await saved(freshFallback, {
+    region: "global",
+    method: "fallback",
+    resolved_at: new Date(Date.now() - 30 * 60_000).toISOString(),
+  });
+  const fallbackFetcher = probe(10, 1);
+  expect(await resolveRegion(freshFallback, { fetcher: fallbackFetcher })).toBe(
+    "global",
+  );
+  expect(fallbackFetcher).not.toHaveBeenCalled();
+
+  const userHome = await home();
+  await saved(userHome, {
+    region: "cn",
+    method: "user",
+    resolved_at: new Date(Date.now() - 48 * hour).toISOString(),
+  });
+  const userFetcher = probe(1, 10);
+  expect(await resolveRegion(userHome, { fetcher: userFetcher })).toBe("cn");
+  expect(userFetcher).not.toHaveBeenCalled();
+  expect(PROBE_TTL_MS).toBe(6 * hour);
+  expect(FALLBACK_TTL_MS).toBe(hour);
 });
 
 it("probes again once the saved region is stale or unreadable", async () => {
   for (const contents of [
     {
       region: "global",
-      resolved_at: new Date(Date.now() - 25 * hour).toISOString(),
+      method: "probe",
+      resolved_at: new Date(Date.now() - 7 * hour).toISOString(),
+    },
+    {
+      region: "global",
+      method: "fallback",
+      resolved_at: new Date(Date.now() - 2 * hour).toISOString(),
     },
     { region: "mars" },
   ] as const) {
@@ -233,14 +282,14 @@ const sources = {
   mirrors: ["https://cdn.npmmirror.com/binaries/node/v1/node.tgz"],
 };
 // Serves the file except from `failing` hosts; records the hosts asked.
-function server(failing: string[] = []) {
+function server(failing: string[] = [], failure: "404" | "network" = "404") {
   const hosts: string[] = [];
   const fetcher = (async (input: string | URL | Request) => {
     const host = new URL(requestUrlText(input)).host;
     hosts.push(host);
-    return failing.includes(host)
-      ? new Response(null, { status: 404 })
-      : new Response(body);
+    if (!failing.includes(host)) return new Response(body);
+    if (failure === "network") throw new Error("connect ECONNREFUSED");
+    return new Response(null, { status: 404 });
   }) as typeof fetch;
   return { hosts, fetcher };
 }
@@ -287,10 +336,25 @@ it("does not resolve a region for a download offered by one region only", async 
   await expect(readFile(regionFile(directory))).rejects.toThrow();
 });
 
-it("falls back to the other region and records it for later downloads", async () => {
+it("does not record a region fallback when the mirror answers HTTP 404", async () => {
+  const directory = await home();
+  await saved(directory, { region: "cn", method: "probe" });
+  const first = server(["cdn.npmmirror.com"]);
+  expect(await download(directory, first.fetcher)).toContain("nodejs.org");
+  expect(first.hosts).toEqual(["cdn.npmmirror.com", "nodejs.org"]);
+  expect(await read(directory)).toMatchObject({
+    region: "cn",
+    method: "probe",
+  });
+  const second = server();
+  await download(directory, second.fetcher);
+  expect(second.hosts).toEqual(["cdn.npmmirror.com"]);
+});
+
+it("falls back to the other region after a connection failure and records it", async () => {
   const directory = await home();
   await saved(directory, { region: "cn" });
-  const first = server(["cdn.npmmirror.com"]);
+  const first = server(["cdn.npmmirror.com"], "network");
   expect(await download(directory, first.fetcher)).toContain("nodejs.org");
   expect(first.hosts).toEqual(["cdn.npmmirror.com", "nodejs.org"]);
   expect(await read(directory)).toMatchObject({
@@ -306,12 +370,18 @@ it("falls back to the other region and records it for later downloads", async ()
 
 it("keeps a forced region when a download falls back", async () => {
   const directory = await home();
+  await saved(directory, { region: "global", method: "user" });
   vi.stubEnv("SIMPLEX_REGION", "cn");
   const { fetcher } = server(["cdn.npmmirror.com"]);
   expect(await download(directory, fetcher)).toContain("nodejs.org");
-  expect(await read(directory)).toMatchObject({ region: "cn", method: "env" });
+  expect(await read(directory)).toMatchObject({
+    region: "global",
+    method: "user",
+  });
   await recordRegionFallback(directory, "global");
   expect(await resolveRegion(directory)).toBe("cn");
+  vi.stubEnv("SIMPLEX_REGION", "");
+  expect(await resolveRegion(directory)).toBe("global");
 });
 
 it("switches to a faster mirror on a slow transfer and records the fallback region", async () => {
@@ -574,7 +644,6 @@ it("emits region resolution, mirror switch, and region fallback events from down
   expect(events.map((event) => event.kind)).toEqual([
     "region_resolved",
     "host_switch",
-    "region_fallback",
   ]);
   expect(events[0]).toMatchObject({
     kind: "region_resolved",
@@ -588,17 +657,14 @@ it("emits region resolution, mirror switch, and region fallback events from down
     reason: "HTTP 404",
     completed: 0,
   });
-  expect(events[2]).toEqual({
-    kind: "region_fallback",
-    fromRegion: "cn",
-    toRegion: "global",
-    host: "nodejs.org",
-  });
   expect(events.map(formatRegionDownloadEvent)).toEqual([
     expect.stringMatching(/^Download region: cn \(cache, \d+ms\)\.$/),
     "Download failed on cdn.npmmirror.com (HTTP 404); switching to nodejs.org.",
-    "Download region fallback: cn -> global (nodejs.org).",
   ]);
+  expect(await read(directory)).toMatchObject({
+    region: "cn",
+    method: "probe",
+  });
 });
 
 it("cachedRegion returns undefined on a cold home without probing or poisoning resolveRegion", async () => {
@@ -620,7 +686,7 @@ it("cachedRegion returns undefined on a cold home without probing or poisoning r
   }
 });
 
-it("cachedRegion returns forced SIMPLEX_REGION, persists it, and validates invalid values", async () => {
+it("cachedRegion returns forced SIMPLEX_REGION without rewriting a saved record", async () => {
   const directory = await home();
   await saved(directory, { region: "global", method: "probe" });
   vi.stubEnv("SIMPLEX_REGION", "cn");
@@ -634,38 +700,38 @@ it("cachedRegion returns forced SIMPLEX_REGION, persists it, and validates inval
   ).toBe("cn");
   expect(info).toMatchObject({ region: "cn", method: "env" });
   expect(info?.ms).toBeGreaterThanOrEqual(0);
-  expect(await read(directory)).toMatchObject({ region: "cn", method: "env" });
+  expect(await read(directory)).toMatchObject({
+    region: "global",
+    method: "probe",
+  });
 
   vi.stubEnv("SIMPLEX_REGION", "mars");
   await expect(cachedRegion(directory)).rejects.toThrow(/auto, global or cn/);
 });
 
-it("cachedRegion returns a settled in-process resolution or fallback without touching disk", async () => {
+it("cachedRegion drops a settled resolution when region.json is deleted or edited", async () => {
   const directory = await home();
   expect(await resolveRegion(directory, { fetcher: probe(4096, 16) })).toBe(
     "cn",
   );
   await rm(regionFile(directory));
-  let settledInfo: RegionResolutionInfo | undefined;
-  expect(
-    await cachedRegion(directory, {
-      onResolved: (value) => {
-        settledInfo = value;
-      },
-    }),
-  ).toBe("cn");
-  expect(settledInfo).toMatchObject({ region: "cn", method: "probe" });
+  expect(await cachedRegion(directory)).toBeUndefined();
+  const again = probe(1, 4096);
+  expect(await resolveRegion(directory, { fetcher: again })).toBe("global");
+  expect(again).toHaveBeenCalled();
 
-  await recordRegionFallback(directory, "global");
-  let fallbackInfo: RegionResolutionInfo | undefined;
-  expect(
-    await cachedRegion(directory, {
-      onResolved: (value) => {
-        fallbackInfo = value;
-      },
+  await writeFile(
+    regionFile(directory),
+    JSON.stringify({
+      schema: REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date().toISOString(),
+      method: "user",
+      host_net_fp: "switch-a",
     }),
-  ).toBe("global");
-  expect(fallbackInfo).toMatchObject({ region: "global", method: "fallback" });
+  );
+  expect(await cachedRegion(directory)).toBe("cn");
+  expect(await readCachedRegion(directory)).toBe("cn");
 });
 
 it("cachedRegion returns undefined immediately while a resolveRegion probe is still in flight", async () => {
@@ -730,4 +796,65 @@ it("cachedRegion refuses an aborted caller even when cached or forced", async ()
   await expect(
     cachedRegion(directory, { signal: AbortSignal.abort(reason) }),
   ).rejects.toBe(reason);
+});
+
+it("does not let a probe, fallback, or temporary env overwrite a user download source", async () => {
+  const directory = await home();
+  await saved(directory, {
+    region: "cn",
+    method: "user",
+    resolved_at: new Date(Date.now() - 48 * hour).toISOString(),
+  });
+  vi.stubEnv("SIMPLEX_REGION", "global");
+  expect(await resolveRegion(directory, { fetcher: probe(1, 10) })).toBe(
+    "global",
+  );
+  expect(await read(directory)).toMatchObject({ region: "cn", method: "user" });
+  vi.stubEnv("SIMPLEX_REGION", "");
+  expect(await readCachedRegion(directory)).toBe("cn");
+  expect(await cachedRegion(directory)).toBe("cn");
+  await saved(directory, {
+    region: "global",
+    method: "env",
+    resolved_at: new Date().toISOString(),
+  });
+  expect(await readCachedRegion(directory)).toBeUndefined();
+  await recordRegionFallback(directory, "global");
+  await saved(directory, { region: "cn", method: "user" });
+  expect(await read(directory)).toMatchObject({ region: "cn", method: "user" });
+  const fetcher = probe(1, 4096);
+  expect(await resolveRegion(directory, { fetcher })).toBe("cn");
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("expires an in-process probe when its TTL passes and the file is stale", async () => {
+  const directory = await home();
+  expect(await resolveRegion(directory, { fetcher: probe(4096, 16) })).toBe(
+    "cn",
+  );
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 7 * hour);
+  const again = probe(1, 4096);
+  expect(await resolveRegion(directory, { fetcher: again })).toBe("global");
+  expect(again).toHaveBeenCalled();
+  vi.mocked(Date.now).mockRestore();
+  expect(await readCachedRegion(directory)).toBe("global");
+});
+
+it("ignores a symlink region.json", async () => {
+  const directory = await home();
+  const outside = path.join(directory, "outside.json");
+  await writeFile(
+    outside,
+    JSON.stringify({
+      schema: REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date().toISOString(),
+      method: "user",
+    }),
+  );
+  await mkdir(path.dirname(regionFile(directory)), { recursive: true });
+  await symlink(outside, regionFile(directory));
+  expect(await readCachedRegion(directory)).toBeUndefined();
+  expect(await cachedRegion(directory)).toBeUndefined();
 });

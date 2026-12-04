@@ -908,6 +908,88 @@ paths:
           $ref: '../components/common.yaml#/components/responses/BadGateway'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerDownloadSource
+      summary: Read the Computer's model download source.
+      description: >-
+        Tenant members who can see the Computer may read. env_forced is true when
+        SIMPLEX_REGION names cn or global and overrides a saved preference.
+      responses:
+        '200':
+          description: The download source currently in effect.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/download-source.yaml#/components/schemas/DownloadSourceView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+    put:
+      tags: [Local Computers]
+      operationId: setLocalComputerDownloadSource
+      summary: Set the Computer's model download source preference.
+      description: >-
+        Only the Computer's owner may set it. cn and global write a permanent user
+        preference. auto removes that preference so the next download detects again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/download-source.yaml#/components/schemas/DownloadSourcePreferenceRequest'
+      responses:
+        '200':
+          description: The download source after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/download-source.yaml#/components/schemas/DownloadSourceView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source/redetect:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: redetectLocalComputerDownloadSource
+      summary: Clear a cached automatic download source so the next download detects again.
+      description: >-
+        Only the Computer's owner may re-detect. A user preference and an explicit
+        SIMPLEX_REGION are left unchanged.
+      responses:
+        '200':
+          description: The download source after clearing an automatic cache.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/download-source.yaml#/components/schemas/DownloadSourceView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

@@ -686,6 +686,56 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read the Computer's model download source.
+     * @description Tenant members who can see the Computer may read. env_forced is true when SIMPLEX_REGION names cn or global and overrides a saved preference.
+     */
+    get: operations["getLocalComputerDownloadSource"];
+    /**
+     * Set the Computer's model download source preference.
+     * @description Only the Computer's owner may set it. cn and global write a permanent user preference. auto removes that preference so the next download detects again.
+     */
+    put: operations["setLocalComputerDownloadSource"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source/redetect": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Clear a cached automatic download source so the next download detects again.
+     * @description Only the Computer's owner may re-detect. A user preference and an explicit SIMPLEX_REGION are left unchanged.
+     */
+    post: operations["redetectLocalComputerDownloadSource"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models": {
     parameters: {
       query?: never;
@@ -5045,6 +5095,29 @@ export interface components {
     BrowserPairingStartRequest: {
       profile?: components["schemas"]["BrowserProfile"];
     };
+    /**
+     * @description Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+     * @enum {string}
+     */
+    DownloadSourcePreference: "auto" | "cn" | "global";
+    /** @enum {string|null} */
+    DownloadSourceRegion: "cn" | "global" | null;
+    /** @enum {string|null} */
+    DownloadSourceMethod: "env" | "user" | "probe" | "fallback" | null;
+    DownloadSourceView: {
+      computer_id: components["schemas"]["Id"];
+      viewer_is_owner: boolean;
+      online: boolean;
+      preference: components["schemas"]["DownloadSourcePreference"];
+      effective_region?: components["schemas"]["DownloadSourceRegion"];
+      method?: components["schemas"]["DownloadSourceMethod"];
+      /** Format: date-time */
+      resolved_at?: string | null;
+      env_forced: boolean;
+    };
+    DownloadSourcePreferenceRequest: {
+      preference: components["schemas"]["DownloadSourcePreference"];
+    };
     LocalModelGpu: {
       index: number;
       uuid?: string;
@@ -5193,6 +5266,8 @@ export interface components {
       total_bytes: number;
       /** Format: int64 */
       bytes_per_second?: number;
+      /** @description Download source the kit is using, such as modelscope, huggingface, or custom. */
+      source?: string;
     };
     LocalModelEndpoint: {
       base_url: string;
@@ -10989,6 +11064,92 @@ export interface operations {
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
       502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The download source currently in effect. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  setLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DownloadSourcePreferenceRequest"];
+      };
+    };
+    responses: {
+      /** @description The download source after the change. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  redetectLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The download source after clearing an automatic cache. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
       503: components["responses"]["ServiceUnavailable"];
     };
   };

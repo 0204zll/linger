@@ -1,0 +1,75 @@
+components:
+  schemas:
+    DownloadSourcePreference:
+      description: Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+      type: string
+      enum: [auto, cn, global]
+      x-enum-varnames:
+        [
+          DownloadSourcePreferenceAuto,
+          DownloadSourcePreferenceCn,
+          DownloadSourcePreferenceGlobal,
+        ]
+    DownloadSourceRegion:
+      type: string
+      enum: [cn, global]
+      nullable: true
+      x-enum-varnames: [DownloadSourceRegionCn, DownloadSourceRegionGlobal]
+    DownloadSourceMethod:
+      type: string
+      enum: [env, user, probe, fallback]
+      nullable: true
+      x-enum-varnames:
+        [
+          DownloadSourceMethodEnv,
+          DownloadSourceMethodUser,
+          DownloadSourceMethodProbe,
+          DownloadSourceMethodFallback,
+        ]
+    DownloadSourceState:
+      type: object
+      additionalProperties: false
+      required: [preference, env_forced]
+      properties:
+        preference:
+          $ref: "#/components/schemas/DownloadSourcePreference"
+        effective_region:
+          $ref: "#/components/schemas/DownloadSourceRegion"
+        method:
+          $ref: "#/components/schemas/DownloadSourceMethod"
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        env_forced:
+          type: boolean
+    DownloadSourcePreferenceRequest:
+      type: object
+      additionalProperties: false
+      required: [preference]
+      properties:
+        preference:
+          $ref: "#/components/schemas/DownloadSourcePreference"
+    DownloadSourceView:
+      type: object
+      additionalProperties: false
+      required: [computer_id, viewer_is_owner, online, preference, env_forced]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        viewer_is_owner:
+          type: boolean
+        online:
+          type: boolean
+        preference:
+          $ref: "#/components/schemas/DownloadSourcePreference"
+        effective_region:
+          $ref: "#/components/schemas/DownloadSourceRegion"
+        method:
+          $ref: "#/components/schemas/DownloadSourceMethod"
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        env_forced:
+          type: boolean

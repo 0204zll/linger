@@ -404,6 +404,10 @@ components:
           type: integer
           format: int64
           minimum: 0
+        source:
+          description: Download source the kit is using, such as modelscope, huggingface, or custom.
+          type: string
+          maxLength: 200
     LocalModelEndpoint:
       type: object
       additionalProperties: false

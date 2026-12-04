@@ -355,6 +355,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("model_source.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityDownloadSource:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Download source command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleDownloadSourceCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("download_source.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandOperationCancel:
 		if !dispatch.followOperation(command, func() error { return d.handleOperationCancel(command) }) {
 			if err := d.handleOperationCancel(command); err != nil {
@@ -402,6 +411,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsAdmissionV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsAdmissionV2))
 	d.localModelsCatalogV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsCatalogV2))
 	d.localModelsBestForTier.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsBestForTier))
+	d.localModelsDownloadSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDownloadSource))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
@@ -613,6 +623,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsAdmissionV2.Store(false)
 		d.localModelsCatalogV2.Store(false)
 		d.localModelsBestForTier.Store(false)
+		d.localModelsDownloadSource.Store(false)
 		d.localModelUnavailable.Store(false)
 	}
 	if d.localSpeechStream == stream {

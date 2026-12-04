@@ -366,6 +366,90 @@ paths:
                 $ref: ../components/common.yaml#/components/schemas/ErrorResponse
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/download-source:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    get:
+      summary: Read the owned Local Computer's model download source
+      operationId: getLocalComputerDownloadSource
+      responses:
+        "200":
+          description: Current download source without probing the network.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/download-source.yaml#/components/schemas/DownloadSourceState
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+    put:
+      summary: Set the owned Local Computer's model download source preference
+      operationId: setLocalComputerDownloadSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/download-source.yaml#/components/schemas/DownloadSourcePreferenceRequest
+      responses:
+        "200":
+          description: Download source after the preference change.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/download-source.yaml#/components/schemas/DownloadSourceState
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/download-source/redetect:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      summary: Clear a cached automatic download source on an owned Local Computer
+      operationId: redetectLocalComputerDownloadSource
+      responses:
+        "200":
+          description: Download source after clearing an automatic cache.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/download-source.yaml#/components/schemas/DownloadSourceState
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source:
     parameters:
       - $ref: "#/components/parameters/TenantId"

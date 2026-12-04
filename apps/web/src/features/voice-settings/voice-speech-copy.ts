@@ -7,6 +7,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
+import { downloadSourceMessage } from "@/features/local-models/download-source-label";
 import { formatRemainingTime } from "@/features/local-models/local-models-rules";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
@@ -135,16 +136,25 @@ export function formatSpeechDownloadPercent(
   );
 }
 
+function withDownloadSource(
+  text: string,
+  source: string | undefined,
+  t: Translate,
+) {
+  const label = downloadSourceMessage(source);
+  return label ? `${text} · ${t(label)}` : text;
+}
+
 export function formatSpeechDownloadStats(
   download: NonNullable<TeamHubLocalSpeechModel["download"]>,
   t: Translate,
 ): string {
   if (download.step === "verify") {
-    return t(m.downloadStepVerify);
+    return withDownloadSource(t(m.downloadStepVerify), download.source, t);
   }
   // Until the first bytes arrive the kit is still resolving the source.
   if (download.done_bytes === 0) {
-    return t(m.downloadStarting);
+    return withDownloadSource(t(m.downloadStarting), download.source, t);
   }
   const percent = formatSpeechDownloadPercent(download);
   const done = formatSpeechSize(download.done_bytes, t);
@@ -157,17 +167,29 @@ export function formatSpeechDownloadStats(
         Math.ceil(remaining / download.bytes_per_second),
         t,
       );
-      return t(m.downloadProgressStatsWithTimeLeft, {
-        done,
-        left,
-        percent,
-        speed,
-        total,
-      });
+      return withDownloadSource(
+        t(m.downloadProgressStatsWithTimeLeft, {
+          done,
+          left,
+          percent,
+          speed,
+          total,
+        }),
+        download.source,
+        t,
+      );
     }
-    return t(m.downloadProgressStatsWithSpeed, { done, percent, speed, total });
+    return withDownloadSource(
+      t(m.downloadProgressStatsWithSpeed, { done, percent, speed, total }),
+      download.source,
+      t,
+    );
   }
-  return t(m.downloadProgressStats, { done, percent, total });
+  return withDownloadSource(
+    t(m.downloadProgressStats, { done, percent, total }),
+    download.source,
+    t,
+  );
 }
 
 /**

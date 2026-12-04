@@ -10,9 +10,9 @@ import { isWindowsReservedName, sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { x as extract, type ReadEntry } from "tar";
 import {
-  cachedRegion,
   downloadInRegion,
   formatRegionDownloadEvent,
+  localmodelsRegionValue,
   regionFile,
 } from "./region.js";
 import {
@@ -1113,13 +1113,13 @@ async function localmodelsEnvironment(
   const state = localmodelsStateDirectory(home);
   await privateDirectory(state);
   const isolation = await localmodelsIsolation(home);
-  const resolvedRegion = await cachedRegion(home, { signal: options.signal });
+  const resolvedRegion = await localmodelsRegionValue(home);
   const env: NodeJS.ProcessEnv = {
     ...stripInheritedEnvironment({ ...process.env, ...options.env }),
-    // Reuse a forced or cached region without blocking offline startup on a
-    // network probe; localmodels probes lazily and shares region.json via
-    // SIMPLEX_REGION_FILE when it actually downloads.
-    SIMPLEX_REGION: resolvedRegion ?? "auto",
+    // Only an explicit env or a user preference forces the child. A probe or
+    // fallback cache stays in region.json; auto lets localmodels reuse a fresh
+    // cache and heal a stale or switched-network one.
+    SIMPLEX_REGION: resolvedRegion,
     SIMPLEX_REGION_FILE: regionFile(home),
     PYTHONPATH: tool.moduleDir,
     LOCALMODELS_STATE: state,

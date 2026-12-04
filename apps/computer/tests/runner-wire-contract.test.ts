@@ -212,6 +212,12 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "download_source",
+    ...localCapability,
+    action: "status",
+  },
+  {
+    type: "execute",
     kind: "model_source",
     ...localCapability,
     action: "test",

@@ -536,11 +536,9 @@ test("forces Python UTF-8 mode and strips conflicting case variants from the env
     Object.keys(env).filter((key) => key.toUpperCase() === "PYTHONIOENCODING"),
   ).toEqual(["PYTHONIOENCODING"]);
 });
-test("passes the resolved download region to every localmodels child", async () => {
+test("passes auto for a probe or fallback cache and the user region when chosen", async () => {
   const f = await fixture();
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
-  // The home's saved region decides: an inherited auto is replaced, so the
-  // child never probes again.
   vi.stubEnv("SIMPLEX_REGION", "auto");
   await writeFile(
     regionFile(f.home),
@@ -549,6 +547,7 @@ test("passes the resolved download region to every localmodels child", async () 
       region: "cn",
       resolved_at: new Date().toISOString(),
       method: "fallback",
+      host_net_fp: "kept",
     }),
   );
   const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
@@ -569,9 +568,29 @@ test("passes the resolved download region to every localmodels child", async () 
     string[],
     { env: NodeJS.ProcessEnv },
   ][]) {
-    expect(call[2].env.SIMPLEX_REGION).toBe("cn");
+    expect(call[2].env.SIMPLEX_REGION).toBe("auto");
     expect(call[2].env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
   }
+
+  await writeFile(
+    regionFile(f.home),
+    JSON.stringify({
+      schema: REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date(Date.now() - 48 * 60 * 60_000).toISOString(),
+      method: "user",
+    }),
+  );
+  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  const userEnv = (
+    run.mock.calls.at(-1) as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv },
+    ]
+  )[2].env;
+  expect(userEnv.SIMPLEX_REGION).toBe("cn");
+  expect(userEnv.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
 });
 test("passes SIMPLEX_REGION=auto and SIMPLEX_REGION_FILE on a cold home without probing npm registries", async () => {
   const f = await fixture();
@@ -1755,7 +1774,7 @@ test.skipIf(process.platform === "win32")(
         source,
         fetcher: async (url) => {
           if (requestUrlText(url).includes("npmmirror"))
-            return new Response("missing", { status: 404 });
+            throw new Error("connect ECONNREFUSED");
           return new Response(bytes);
         },
       },
@@ -1764,7 +1783,7 @@ test.skipIf(process.platform === "win32")(
     const joined = logs.map((entry) => entry.message).join("");
     expect(joined).toMatch(/Download region: cn \(cache, \d+ms\)\./);
     expect(joined).toContain(
-      "Download failed on cdn.npmmirror.com (HTTP 404); switching to registry.npmjs.org.",
+      "Download failed on cdn.npmmirror.com (no connection); switching to registry.npmjs.org.",
     );
     expect(joined).toContain(
       "Download region fallback: cn -> global (registry.npmjs.org).",

@@ -155,6 +155,10 @@ export const FIRST_LOCAL_VOICE_TTS_COMPUTER_VERSION = "0.73.0";
 // sending it and Voice Runtime falls back to batch WAV synthesis.
 export const FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION = "0.74.0";
 
+// The first release that decodes execute:download_source. An older Computer
+// closes the connection on a command kind it cannot decode.
+export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -289,6 +293,10 @@ export interface LocalComputerManagement {
     readonly testResult?: ByokTestResult;
     readonly modelList?: ByokModelList;
   }>;
+
+  downloadSource?(
+    command: LocalDownloadSourceCommand,
+  ): Promise<LocalDownloadSourceState>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
@@ -578,6 +586,35 @@ export class LocalModelSourceError extends Error {
   ) {
     super(message);
     this.name = "LocalModelSourceError";
+  }
+}
+
+export interface LocalDownloadSourceCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly action: "status" | "set" | "redetect";
+  readonly preference?: "auto" | "cn" | "global";
+  readonly signal?: AbortSignal;
+}
+
+export interface LocalDownloadSourceState {
+  readonly preference: "auto" | "cn" | "global";
+  readonly effective_region?: "cn" | "global";
+  readonly method?: "env" | "user" | "probe" | "fallback";
+  readonly resolved_at?: string;
+  readonly env_forced: boolean;
+}
+
+/** The Computer rejected a download-source command or did not answer. */
+export class LocalDownloadSourceError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalDownloadSourceError";
   }
 }
 

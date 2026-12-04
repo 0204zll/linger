@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { orderByRegion, sourceRegion, type Region } from "@linger/service-kit";
 import {
@@ -13,10 +13,13 @@ export type { Region };
 
 export type RegionResolutionMethod =
   | "env"
+  | "user"
   | "cache"
   | "probe"
   | "default"
   | "fallback";
+
+export type RegionRecordMethod = "env" | "user" | "probe" | "fallback";
 
 export interface RegionProbeRate {
   registry: string;
@@ -75,13 +78,25 @@ export function formatRegionDownloadEvent(event: RegionDownloadEvent): string {
 
 // The record localmodels shares: see scripts/installs/README.md.
 export const REGION_SCHEMA = "simplex.region/v1";
-const STALE_MS = 24 * 60 * 60_000;
+/** A probe stays usable for this long, matching localmodels STALE_AFTER. */
+export const PROBE_TTL_MS = 6 * 60 * 60_000;
+/** A fallback is a transient miss, not a day-long lock. */
+export const FALLBACK_TTL_MS = 60 * 60_000;
+const NETWORK_SWITCH_REASONS = new Set([
+  "no connection",
+  "no response",
+  "stalled",
+  "interrupted",
+  "HTTP 408",
+  "HTTP 504",
+]);
+
 export interface RegionRecord {
   schema: typeof REGION_SCHEMA;
   region: Region;
   /** ISO 8601 UTC. */
   resolved_at: string;
-  method: "env" | "probe" | "fallback";
+  method: RegionRecordMethod;
 }
 
 /** Where a home keeps its resolved download region. */
@@ -99,46 +114,89 @@ export function forcedRegion(
   throw new Error("SIMPLEX_REGION must be auto, global or cn.");
 }
 
-async function readRecord(file: string): Promise<RegionRecord | undefined> {
-  let value: Partial<RegionRecord>;
+type StoredRegionRecord = RegionRecord & Record<string, unknown>;
+
+function isRegion(value: unknown): value is Region {
+  return value === "cn" || value === "global";
+}
+
+function isRecordMethod(value: unknown): value is RegionRecordMethod {
+  return (
+    value === "env" ||
+    value === "user" ||
+    value === "probe" ||
+    value === "fallback"
+  );
+}
+
+async function readRecord(
+  file: string,
+): Promise<StoredRegionRecord | undefined> {
+  const info = await lstat(file).catch(() => undefined);
+  // A symlink must not choose the region or be written through.
+  if (!info?.isFile()) return undefined;
+  let value: unknown;
   try {
-    value = JSON.parse(await readFile(file, "utf8")) as Partial<RegionRecord>;
+    value = JSON.parse(await readFile(file, "utf8"));
   } catch {
     return undefined;
   }
-  return value?.schema === REGION_SCHEMA &&
-    (value.region === "cn" || value.region === "global") &&
-    (value.method === "env" ||
-      value.method === "probe" ||
-      value.method === "fallback") &&
-    typeof value.resolved_at === "string"
-    ? (value as RegionRecord)
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const record = value as Record<string, unknown>;
+  // Unknown keys such as host_net_fp stay on the object so a rewrite can
+  // keep them; they never decide whether the record is valid.
+  return record.schema === REGION_SCHEMA &&
+    isRegion(record.region) &&
+    isRecordMethod(record.method) &&
+    typeof record.resolved_at === "string"
+    ? (record as StoredRegionRecord)
     : undefined;
+}
+
+function fresh(record: RegionRecord, now: number): boolean {
+  if (record.method === "user" || record.method === "env") return true;
+  const limit = record.method === "fallback" ? FALLBACK_TTL_MS : PROBE_TTL_MS;
+  const age = now - Date.parse(record.resolved_at);
+  return age >= 0 && age < limit;
 }
 
 /**
  * Returns the cached download region saved in `<home>/runtime/region.json`
- * without performing any network probe.
+ * without performing any network probe. A user record does not expire. A
+ * probe expires after 6 hours and a fallback after 1 hour. A method:env
+ * record is ignored unless the process environment still forces that region.
  */
 export async function readCachedRegion(
   home: string,
 ): Promise<Region | undefined> {
-  return (await readRecord(regionFile(home)))?.region;
+  // A leftover method:env record is not a preference. The live environment
+  // is checked by forcedRegion; this read must not keep it after unset.
+  return usableSaved(await readRecord(regionFile(home)), Date.now())?.region;
 }
 
-function fresh(record: RegionRecord, now: number): boolean {
-  const age = now - Date.parse(record.resolved_at);
-  return age >= 0 && age < STALE_MS;
+function usableSaved(
+  saved: StoredRegionRecord | undefined,
+  now: number,
+): StoredRegionRecord | undefined {
+  if (!saved || !fresh(saved, now)) return undefined;
+  // env is re-read from the process environment; a leftover file must not
+  // skip a probe after that variable is unset.
+  if (saved.method === "env" && !forcedRegion()) return undefined;
+  return saved;
 }
 
 // The record only saves a later probe; a home that cannot hold it still
-// downloads.
+// downloads. A user preference is never replaced by a probe or fallback.
 async function save(
   file: string,
   region: Region,
   method: RegionRecord["method"],
 ) {
-  const record: RegionRecord = {
+  const existing = await readRecord(file);
+  if (existing?.method === "user") return;
+  const record: StoredRegionRecord = {
+    ...(existing ?? {}),
     schema: REGION_SCHEMA,
     region,
     resolved_at: new Date().toISOString(),
@@ -152,20 +210,171 @@ async function save(
   }
 }
 
+interface SettledResolution {
+  info: RegionResolutionInfo;
+  recordMethod: RegionRecordMethod | "default";
+  resolvedAtMs: number;
+}
+
 // One resolution per home and process, so concurrent downloads share a probe.
 interface Resolution {
   promise: Promise<RegionResolutionInfo>;
-  settled?: RegionResolutionInfo;
+  settled?: SettledResolution;
   controller: AbortController | undefined;
   waiters: number;
 }
 const resolutions = new Map<string, Resolution>();
 
+async function settlementUsable(
+  file: string,
+  settled: SettledResolution,
+): Promise<boolean> {
+  const saved = await readRecord(file);
+  if (saved) {
+    if (!fresh(saved, Date.now())) return false;
+    if (saved.method === "env" && !forcedRegion()) return false;
+    return (
+      saved.region === settled.info.region &&
+      saved.method === settled.recordMethod
+    );
+  }
+  // An unsaved default must not stick for the life of a long-running process.
+  if (settled.recordMethod !== "default") return false;
+  const age = Date.now() - settled.resolvedAtMs;
+  return age >= 0 && age < FALLBACK_TTL_MS;
+}
+
+function forget(file: string) {
+  resolutions.delete(file);
+}
+
+async function resolveDetail(
+  file: string,
+  signal: AbortSignal,
+  fetcher: typeof fetch,
+): Promise<{
+  info: RegionResolutionInfo;
+  recordMethod: RegionRecordMethod | "default";
+}> {
+  const startedAt = performance.now();
+  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
+  const forced = forcedRegion();
+  const saved = await readRecord(file);
+  if (forced) {
+    // The environment is checked on every call. Writing it would replace a
+    // user preference and leave a non-expiring record after the variable is unset.
+    return {
+      info: { region: forced, method: "env", ms: elapsed() },
+      recordMethod: "env",
+    };
+  }
+  const cached = usableSaved(saved, Date.now());
+  if (cached)
+    return {
+      info: {
+        region: cached.region,
+        method: cached.method === "user" ? "user" : "cache",
+        ms: elapsed(),
+      },
+      recordMethod: cached.method,
+    };
+  const results = await probeNpmRegistries(signal, fetcher);
+  const probes: RegionProbeRate[] = results.map((entry) => ({
+    registry: entry.registry,
+    host: new URL(entry.registry).hostname,
+    bytes: entry.bytes,
+    elapsedMs: Math.max(0, Math.round(entry.elapsedMs)),
+    bytesPerSecond:
+      entry.bytes > 0
+        ? Math.round((entry.bytes * 1000) / Math.max(entry.elapsedMs, 1))
+        : 0,
+  }));
+  const [best] = results;
+  // Neither registry answered: global for now, probed again next run.
+  if (!best || best.bytes <= 0)
+    return {
+      info: { region: "global", method: "default", ms: elapsed(), probes },
+      recordMethod: "default",
+    };
+  const region = best.registry === npmMirrorRegistry ? "cn" : "global";
+  await save(file, region, "probe");
+  return {
+    info: { region, method: "probe", ms: elapsed(), probes },
+    recordMethod: "probe",
+  };
+}
+
+function startResolution(file: string, fetcher: typeof fetch): Resolution {
+  const existing = resolutions.get(file);
+  if (existing) return existing;
+  const controller = new AbortController();
+  const detail = resolveDetail(file, controller.signal, fetcher);
+  const resolution: Resolution = {
+    promise: Promise.resolve({
+      region: "global",
+      method: "default",
+      ms: 0,
+    }),
+    controller,
+    waiters: 0,
+  };
+  resolution.promise = detail.then(
+    (result) => {
+      resolution.controller = undefined;
+      resolution.settled = {
+        info: result.info,
+        recordMethod: result.recordMethod,
+        resolvedAtMs: Date.now(),
+      };
+      return result.info;
+    },
+    (error: unknown) => {
+      resolution.controller = undefined;
+      if (resolutions.get(file) === resolution) resolutions.delete(file);
+      throw error;
+    },
+  );
+  resolutions.set(file, resolution);
+  return resolution;
+}
+
+async function joinResolution(
+  pending: Resolution,
+  file: string,
+  signal: AbortSignal | undefined,
+  onResolved: ((info: RegionResolutionInfo) => void) | undefined,
+): Promise<Region> {
+  pending.waiters++;
+  let onAbort: (() => void) | undefined;
+  try {
+    const info = signal
+      ? await Promise.race([
+          pending.promise,
+          new Promise<never>((_resolve, reject) => {
+            onAbort = () => reject(signal.reason);
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        ])
+      : await pending.promise;
+    onResolved?.(info);
+    return info.region;
+  } finally {
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    pending.waiters--;
+    // A cancelled setup leaves the shared probe running for other setups.
+    if (pending.waiters === 0 && pending.controller) {
+      if (resolutions.get(file) === pending) resolutions.delete(file);
+      pending.controller.abort();
+    }
+  }
+}
+
 /**
  * Returns the download region for `home` only when already known without
  * probing npm registries: `SIMPLEX_REGION` when forced, a settled in-process
- * resolution, or a fresh `<home>/runtime/region.json` record. Returns
- * `undefined` when a network probe would be needed.
+ * resolution that still matches a fresh `region.json`, or that file itself.
+ * Returns `undefined` when a network probe would be needed. A settled result
+ * expires with the file, and a deleted or edited file is not reused.
  */
 export async function cachedRegion(
   home: string,
@@ -181,29 +390,27 @@ export async function cachedRegion(
   const file = regionFile(home);
   const forced = forcedRegion();
   if (forced) {
-    const saved = await readRecord(file);
-    signal?.throwIfAborted();
-    if (
-      saved?.region !== forced ||
-      saved.method !== "env" ||
-      !fresh(saved, Date.now())
-    )
-      await save(file, forced, "env");
     signal?.throwIfAborted();
     options.onResolved?.({ region: forced, method: "env", ms: elapsed() });
     return forced;
   }
-  const settled = resolutions.get(file)?.settled;
-  if (settled) {
-    options.onResolved?.(settled);
-    return settled.region;
+  const pending = resolutions.get(file);
+  if (pending?.settled) {
+    const ok = await settlementUsable(file, pending.settled);
+    signal?.throwIfAborted();
+    if (ok && resolutions.get(file) === pending) {
+      options.onResolved?.(pending.settled.info);
+      return pending.settled.info.region;
+    }
+    if (resolutions.get(file) === pending) forget(file);
   }
-  const saved = await readRecord(file);
+  // A probe still running must not hide a region.json another writer saved.
+  const saved = usableSaved(await readRecord(file), Date.now());
   signal?.throwIfAborted();
-  if (saved && fresh(saved, Date.now())) {
+  if (saved) {
     options.onResolved?.({
       region: saved.region,
-      method: "cache",
+      method: saved.method === "user" ? "user" : "cache",
       ms: elapsed(),
     });
     return saved.region;
@@ -211,50 +418,11 @@ export async function cachedRegion(
   return undefined;
 }
 
-async function resolve(
-  file: string,
-  signal: AbortSignal,
-  fetcher: typeof fetch,
-): Promise<RegionResolutionInfo> {
-  const startedAt = performance.now();
-  const elapsed = () => Math.max(0, Math.round(performance.now() - startedAt));
-  const forced = forcedRegion();
-  const saved = await readRecord(file);
-  if (forced) {
-    if (
-      saved?.region !== forced ||
-      saved.method !== "env" ||
-      !fresh(saved, Date.now())
-    )
-      await save(file, forced, "env");
-    return { region: forced, method: "env", ms: elapsed() };
-  }
-  if (saved && fresh(saved, Date.now()))
-    return { region: saved.region, method: "cache", ms: elapsed() };
-  const results = await probeNpmRegistries(signal, fetcher);
-  const probes: RegionProbeRate[] = results.map((entry) => ({
-    registry: entry.registry,
-    host: new URL(entry.registry).hostname,
-    bytes: entry.bytes,
-    elapsedMs: Math.max(0, Math.round(entry.elapsedMs)),
-    bytesPerSecond:
-      entry.bytes > 0
-        ? Math.round((entry.bytes * 1000) / Math.max(entry.elapsedMs, 1))
-        : 0,
-  }));
-  const [best] = results;
-  // Neither registry answered: global for now, probed again next run.
-  if (!best || best.bytes <= 0)
-    return { region: "global", method: "default", ms: elapsed(), probes };
-  const region = best.registry === npmMirrorRegistry ? "cn" : "global";
-  await save(file, region, "probe");
-  return { region, method: "probe", ms: elapsed(), probes };
-}
-
 /**
  * The download region of `home`: SIMPLEX_REGION when it names one, else a
- * region.json resolved within the last 24 hours, else the npm registry probe
- * (cn when the China mirror wins). Resolved once per process.
+ * fresh region.json (user does not expire; probe lasts 6 hours; fallback
+ * lasts 1 hour), else the npm registry probe (cn when the China mirror wins).
+ * A settled result is reused only while that file is still fresh.
  */
 export async function resolveRegion(
   home: string,
@@ -268,80 +436,108 @@ export async function resolveRegion(
   signal?.throwIfAborted();
   const file = regionFile(home);
   let pending = resolutions.get(file);
-  if (!pending) {
-    const controller = new AbortController();
-    const resolution: Resolution = {
-      promise: resolve(file, controller.signal, options.fetcher ?? fetch),
-      controller,
-      waiters: 0,
-    };
-    resolutions.set(file, resolution);
-    resolution.promise.then(
-      (info) => {
-        resolution.controller = undefined;
-        resolution.settled = info;
-      },
-      () => {
-        resolution.controller = undefined;
-        if (resolutions.get(file) === resolution) resolutions.delete(file);
-      },
-    );
-    pending = resolution;
+  const settled = pending?.settled;
+  if (pending && settled) {
+    const current = pending;
+    const ok = await settlementUsable(file, settled);
+    signal?.throwIfAborted();
+    if (resolutions.get(file) === current && !ok) resolutions.delete(file);
+    pending = resolutions.get(file);
   }
-  pending.waiters++;
-  let onAbort: (() => void) | undefined;
-  try {
-    const info = signal
-      ? await Promise.race([
-          pending.promise,
-          new Promise<never>((_resolve, reject) => {
-            onAbort = () => reject(signal.reason);
-            signal.addEventListener("abort", onAbort, { once: true });
-          }),
-        ])
-      : await pending.promise;
-    options.onResolved?.(info);
-    return info.region;
-  } finally {
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-    pending.waiters--;
-    // A cancelled setup leaves the shared probe running for other setups.
-    if (pending.waiters === 0 && pending.controller) {
-      if (resolutions.get(file) === pending) resolutions.delete(file);
-      pending.controller.abort();
-    }
-  }
+  if (!pending) pending = startResolution(file, options.fetcher ?? fetch);
+  return joinResolution(pending, file, signal, options.onResolved);
 }
 
 /**
  * Records that a download fell back to `region` because the preferred one
- * failed: this process and the next runs prefer it. A region forced through
- * SIMPLEX_REGION stays forced.
+ * failed on the network or was slower. A region forced through SIMPLEX_REGION,
+ * and a `method: "user"` preference, stay as they are.
  */
 export async function recordRegionFallback(
   home: string,
   region: Region,
-): Promise<void> {
-  if (forcedRegion()) return;
+): Promise<boolean> {
+  if (forcedRegion()) return false;
   const file = regionFile(home);
-  const current = (await resolutions.get(file)?.promise.catch(() => undefined))
-    ?.region;
-  if (current === region) return;
+  const saved = await readRecord(file);
+  if (saved?.method === "user") return false;
+  if (saved?.region === region && saved.method === "fallback") return false;
   const info: RegionResolutionInfo = { region, method: "fallback", ms: 0 };
   resolutions.set(file, {
     promise: Promise.resolve(info),
-    settled: info,
+    settled: {
+      info,
+      recordMethod: "fallback",
+      resolvedAtMs: Date.now(),
+    },
     controller: undefined,
     waiters: 0,
   });
   await save(file, region, "fallback");
+  return true;
+}
+
+/**
+ * Region passed to a localmodels child: an explicit env or a user preference,
+ * otherwise auto so the child can probe and invalidate its own cache.
+ */
+export async function localmodelsRegionValue(
+  home: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<Region | "auto"> {
+  const forced = forcedRegion(environment);
+  if (forced) return forced;
+  const saved = await readRecord(regionFile(home));
+  return saved?.method === "user" ? saved.region : "auto";
+}
+
+function networkSwitch(reason: string): boolean {
+  return NETWORK_SWITCH_REASONS.has(reason);
+}
+
+function shouldRecordRegionFallback(
+  events: readonly DownloadDiagnosticEvent[],
+  region: Region,
+  sources: readonly string[],
+): boolean {
+  const preferred = new Set(
+    sources
+      .filter((source) => sourceRegion(source) === region)
+      .map((source) => new URL(source).hostname),
+  );
+  const left = events.filter((event) => preferred.has(event.fromHost));
+  // A missing package is not evidence the region is wrong.
+  if (
+    left.some(
+      (event) => event.kind === "host_switch" && event.reason === "HTTP 404",
+    )
+  )
+    return false;
+  if (
+    left.some(
+      (event) =>
+        event.kind === "slow_switch" ||
+        (event.kind === "host_switch" && networkSwitch(event.reason)),
+    )
+  )
+    return true;
+  if (
+    left.some(
+      (event) =>
+        event.kind === "host_switch" && event.reason.startsWith("HTTP "),
+    )
+  )
+    return false;
+  // No classified failure: the other region served the bytes.
+  return left.length === 0;
 }
 
 /**
  * downloadVerified with the sources in the home's region first. Only a
  * download offered by both regions resolves the region, so one served from
- * a single region never probes. When the other region served it, that
- * becomes the home's region.
+ * a single region never probes. A mirror HTTP 404 is a missing package, not
+ * a reason to lock the other region; only a slow transfer or a connection
+ * failure records a fallback, and never over a user preference or forced env.
  */
 export async function downloadInRegion(
   home: string,
@@ -352,19 +548,14 @@ export async function downloadInRegion(
   timing?: DownloadTiming,
 ): Promise<string> {
   const sources = [options.url, ...(options.mirrors ?? [])];
-  const onDiagnostic =
-    options.onDiagnostic || options.onEvent
-      ? (event: DownloadDiagnosticEvent) => {
-          options.onDiagnostic?.(event);
-          options.onEvent?.(event);
-        }
-      : undefined;
+  const diagnostics: DownloadDiagnosticEvent[] = [];
+  const onDiagnostic = (event: DownloadDiagnosticEvent) => {
+    diagnostics.push(event);
+    options.onDiagnostic?.(event);
+    options.onEvent?.(event);
+  };
   if (new Set(sources.map(sourceRegion)).size < 2)
-    return downloadVerified(
-      { ...options, ...(onDiagnostic ? { onDiagnostic } : {}) },
-      fetcher,
-      timing,
-    );
+    return downloadVerified({ ...options, onDiagnostic }, fetcher, timing);
   const region = await resolveRegion(home, {
     signal: options.signal,
     fetcher,
@@ -377,20 +568,25 @@ export async function downloadInRegion(
       ...options,
       url: url!,
       mirrors,
-      ...(onDiagnostic ? { onDiagnostic } : {}),
+      onDiagnostic,
     },
     fetcher,
     timing,
   );
   const servedRegion = sourceRegion(served);
-  if (servedRegion !== region) {
-    await recordRegionFallback(home, servedRegion);
-    options.onEvent?.({
-      kind: "region_fallback",
-      fromRegion: region,
-      toRegion: servedRegion,
-      host: new URL(served).hostname,
-    });
+  if (
+    servedRegion !== region &&
+    shouldRecordRegionFallback(diagnostics, region, sources)
+  ) {
+    const recorded = await recordRegionFallback(home, servedRegion);
+    if (recorded) {
+      options.onEvent?.({
+        kind: "region_fallback",
+        fromRegion: region,
+        toRegion: servedRegion,
+        host: new URL(served).hostname,
+      });
+    }
   }
   return served;
 }

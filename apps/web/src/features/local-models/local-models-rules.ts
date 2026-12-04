@@ -8,6 +8,7 @@ import {
   isAcceleratedEngine,
   stripEngineSuffix,
 } from "./local-model-engine";
+import { downloadSourceMessage } from "./download-source-label";
 import { architectureCopy } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -940,7 +941,10 @@ export function formatRemainingTime(seconds: number, t: Translate) {
 /** Live download progress summary: "checking file", or "25% · 50 MB/s · 5m left". */
 export function downloadStatusDetail(model: LocalModel, t: Translate) {
   const download = model.download;
-  if (download?.step === "verify") return t(m.checkingFile);
+  const source = downloadSourceMessage(download?.source);
+  const withSource = (text: string) =>
+    source ? `${text} · ${t(source)}` : text;
+  if (download?.step === "verify") return withSource(t(m.checkingFile));
   const parts = [t(m.percent, { percent: downloadPercent(model) })];
   if (download?.bytes_per_second && download.bytes_per_second > 0) {
     parts.push(
@@ -956,7 +960,7 @@ export function downloadStatusDetail(model: LocalModel, t: Translate) {
       );
     }
   }
-  return parts.join(" · ");
+  return withSource(parts.join(" · "));
 }
 
 /** Measured generation and prompt-processing throughput for model details. */

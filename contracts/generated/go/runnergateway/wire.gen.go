@@ -65,6 +65,7 @@ const (
 	KindLocalTtsSynthesize = "local_tts_synthesize"
 	KindLocalTtsStream     = "local_tts_stream"
 	KindModelSource        = "model_source"
+	KindDownloadSource     = "download_source"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
 	KindSessionCompact     = "session_compact"
@@ -110,6 +111,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalTtsSynthesizeExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_synthesize"}},
 	{Name: "CapabilityLocalTtsStreamExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_stream"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
+	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompact", Type: "execute", Match: map[string]string{"kind": "session_compact"}},
@@ -159,6 +161,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityLocalTtsStreamFailed", Type: "executed", Match: map[string]string{"kind": "local_tts_stream", "outcome": "failed"}},
 	{Name: "CapabilityModelSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "succeeded"}},
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
+	{Name: "CapabilityDownloadSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "succeeded"}},
+	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepared", Type: "prepared", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompacted", Type: "executed", Match: map[string]string{"kind": "session_compact"}},
@@ -1096,6 +1100,98 @@ func (CapabilityModelSourceFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
 }
 
+// DownloadSourceState mirrors the DownloadSourceState schema shape.
+type DownloadSourceState struct {
+	Preference      string `json:"preference"`
+	EffectiveRegion string `json:"effective_region,omitempty"`
+	Method          string `json:"method,omitempty"`
+	ResolvedAt      string `json:"resolved_at,omitempty"`
+	EnvForced       bool   `json:"env_forced"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a DownloadSourceState.
+func (DownloadSourceState) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a DownloadSourceState must carry.
+func (DownloadSourceState) RequiredFields() []string { return []string{"preference", "env_forced"} }
+
+// CapabilityDownloadSource mirrors the CapabilityDownloadSource schema shape.
+type CapabilityDownloadSource struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Action          string `json:"action"`
+	Preference      string `json:"preference,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityDownloadSource.
+func (CapabilityDownloadSource) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "download_source"}
+}
+
+// RequiredFields lists the keys a CapabilityDownloadSource must carry.
+func (CapabilityDownloadSource) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action"}
+}
+
+// CapabilityDownloadSourceSucceeded mirrors the CapabilityDownloadSourceSucceeded schema shape.
+type CapabilityDownloadSourceSucceeded struct {
+	ProtocolVersion string              `json:"protocol_version"`
+	CommandID       string              `json:"command_id"`
+	RunnerID        string              `json:"runner_id"`
+	TenantID        string              `json:"tenant_id"`
+	OwnerActorID    string              `json:"owner_actor_id"`
+	ConnectionEpoch uint64              `json:"connection_epoch"`
+	ExpiresAt       string              `json:"expires_at"`
+	Type            string              `json:"type"`
+	Kind            string              `json:"kind"`
+	Action          string              `json:"action"`
+	Outcome         string              `json:"outcome"`
+	DownloadSource  DownloadSourceState `json:"download_source"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityDownloadSourceSucceeded.
+func (CapabilityDownloadSourceSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "download_source", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityDownloadSourceSucceeded must carry.
+func (CapabilityDownloadSourceSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome", "download_source"}
+}
+
+// CapabilityDownloadSourceFailed mirrors the CapabilityDownloadSourceFailed schema shape.
+type CapabilityDownloadSourceFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Action          string           `json:"action"`
+	Error           AgentRunnerError `json:"error"`
+	Outcome         string           `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityDownloadSourceFailed.
+func (CapabilityDownloadSourceFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "download_source", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityDownloadSourceFailed must carry.
+func (CapabilityDownloadSourceFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
+}
+
 // ComputerPermissionStatusSubjectsItemPermissionsItem mirrors the ComputerPermissionStatusSubjectsItemPermissionsItem schema shape.
 type ComputerPermissionStatusSubjectsItemPermissionsItem struct {
 	ID               string `json:"id"`
@@ -1383,6 +1479,7 @@ type LocalModelDownloadProgress struct {
 	DoneBytes      uint64  `json:"done_bytes"`
 	TotalBytes     uint64  `json:"total_bytes"`
 	BytesPerSecond *uint64 `json:"bytes_per_second,omitempty"`
+	Source         string  `json:"source,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelDownloadProgress.

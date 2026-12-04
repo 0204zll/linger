@@ -79,6 +79,10 @@ type Options struct {
 	LocalTts LocalTtsLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
+	// DownloadSourceFile is runtime/region.json. Empty disables download-source commands.
+	DownloadSourceFile string
+	// DownloadSourceEnv is the environment whose SIMPLEX_REGION overrides a saved preference.
+	DownloadSourceEnv map[string]string
 }
 
 type OperationResolver interface {
@@ -167,6 +171,13 @@ type Daemon struct {
 	// localModelsBestForTier holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsBestForTier in its welcome.
 	localModelsBestForTier atomic.Bool
+	// localModelsDownloadSource holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsDownloadSource in its welcome.
+	localModelsDownloadSource atomic.Bool
+	downloadSourceFile        string
+	downloadSourceEnv         map[string]string
+	// downloadSourceMu serializes set and redetect so region.json writes do not overlap.
+	downloadSourceMu sync.Mutex
 	// localModelLoadingStatus holds whether the current Agent Service declared
 	// serviceFeatureLocalModelLoadingStatus in its welcome.
 	localModelLoadingStatus atomic.Bool
@@ -359,6 +370,8 @@ func New(options Options) (*Daemon, error) {
 		localTts:              options.LocalTts,
 		ttsStreams:            make(map[string]context.CancelFunc),
 		modelSource:           options.ModelSource,
+		downloadSourceFile:    options.DownloadSourceFile,
+		downloadSourceEnv:     options.DownloadSourceEnv,
 		welcomeRefreshStagger: defaultWelcomeRefreshStagger,
 		contextDispatchLimit:  defaultContextDispatchLimit,
 		retryDelay:            defaultRetryDelay(options.RetryDelay),

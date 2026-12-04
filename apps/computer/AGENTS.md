@@ -34,9 +34,11 @@
   its JSONL event file directly into the cached snapshot (throttled updates
   with zero mid-flight `status` polls, followed by one final reconciliation
   `Refresh` on process exit). `Tool` invocations also propagate
-  `SIMPLEX_REGION` (explicit override, fresh `<home>/runtime/region.json`, or
-  `"auto"`) and `SIMPLEX_REGION_FILE` so Daemon downloads match the installer's
-  resolved mirror region. `SpeechLibrary` serializes `load`, `unload`,
+  `SIMPLEX_REGION` (`cn` or `global` only for an explicit env or `region.json`
+  `method: "user"`, otherwise `"auto"`) and `SIMPLEX_REGION_FILE` so a probe or
+  fallback cache cannot bypass localmodels probing. `user` does not expire;
+  `probe` lasts 6 hours and `fallback` 1 hour. Unknown `region.json` fields
+  such as `host_net_fp` are ignored. `SpeechLibrary` serializes `load`, `unload`,
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn

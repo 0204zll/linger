@@ -581,6 +581,69 @@ func (e DocumentNormalizationTerminalErrorResponseErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for DownloadSourceMethod.
+const (
+	DownloadSourceMethodEnv      DownloadSourceMethod = "env"
+	DownloadSourceMethodFallback DownloadSourceMethod = "fallback"
+	DownloadSourceMethodProbe    DownloadSourceMethod = "probe"
+	DownloadSourceMethodUser     DownloadSourceMethod = "user"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourceMethod enum.
+func (e DownloadSourceMethod) Valid() bool {
+	switch e {
+	case DownloadSourceMethodEnv:
+		return true
+	case DownloadSourceMethodFallback:
+		return true
+	case DownloadSourceMethodProbe:
+		return true
+	case DownloadSourceMethodUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DownloadSourcePreference.
+const (
+	DownloadSourcePreferenceAuto   DownloadSourcePreference = "auto"
+	DownloadSourcePreferenceCn     DownloadSourcePreference = "cn"
+	DownloadSourcePreferenceGlobal DownloadSourcePreference = "global"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourcePreference enum.
+func (e DownloadSourcePreference) Valid() bool {
+	switch e {
+	case DownloadSourcePreferenceAuto:
+		return true
+	case DownloadSourcePreferenceCn:
+		return true
+	case DownloadSourcePreferenceGlobal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DownloadSourceRegion.
+const (
+	DownloadSourceRegionCn     DownloadSourceRegion = "cn"
+	DownloadSourceRegionGlobal DownloadSourceRegion = "global"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourceRegion enum.
+func (e DownloadSourceRegion) Valid() bool {
+	switch e {
+	case DownloadSourceRegionCn:
+		return true
+	case DownloadSourceRegionGlobal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EditNativeDocumentSemanticOperationCommand.
 const (
 	Append            EditNativeDocumentSemanticOperationCommand = "append"
@@ -2267,6 +2330,32 @@ type DocumentSourceBytes = string
 // DocumentStateBytes defines model for DocumentStateBytes.
 type DocumentStateBytes = string
 
+// DownloadSourceMethod defines model for DownloadSourceMethod.
+type DownloadSourceMethod string
+
+// DownloadSourcePreference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+type DownloadSourcePreference string
+
+// DownloadSourcePreferenceRequest defines model for DownloadSourcePreferenceRequest.
+type DownloadSourcePreferenceRequest struct {
+	// Preference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+	Preference DownloadSourcePreference `json:"preference"`
+}
+
+// DownloadSourceRegion defines model for DownloadSourceRegion.
+type DownloadSourceRegion string
+
+// DownloadSourceState defines model for DownloadSourceState.
+type DownloadSourceState struct {
+	EffectiveRegion *DownloadSourceRegion `json:"effective_region,omitempty"`
+	EnvForced       bool                  `json:"env_forced"`
+	Method          *DownloadSourceMethod `json:"method,omitempty"`
+
+	// Preference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+	Preference DownloadSourcePreference `json:"preference"`
+	ResolvedAt *time.Time               `json:"resolved_at,omitempty"`
+}
+
 // EditNativeDocumentSemanticOperation One Native Document edit, resolved against the frozen mutation state. Action-specific fields are validated before admission and computation.
 type EditNativeDocumentSemanticOperation struct {
 	// AssetId Image and file commands only. An available Asset of this Document, an image for image commands; admission pins it for this mutation.
@@ -3668,6 +3757,9 @@ type ConfigureLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionC
 // StartLocalComputerBrowserPairingJSONRequestBody defines body for StartLocalComputerBrowserPairing for application/json ContentType.
 type StartLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
 
+// SetLocalComputerDownloadSourceJSONRequestBody defines body for SetLocalComputerDownloadSource for application/json ContentType.
+type SetLocalComputerDownloadSourceJSONRequestBody = DownloadSourcePreferenceRequest
+
 // ActOnLocalComputerModelsJSONRequestBody defines body for ActOnLocalComputerModels for application/json ContentType.
 type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
@@ -4713,6 +4805,17 @@ type ClientInterface interface {
 	// SkipLocalComputerBrowserConnection request
 	SkipLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetLocalComputerDownloadSource request
+	GetLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetLocalComputerDownloadSourceWithBody request with any body
+	SetLocalComputerDownloadSourceWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SetLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SetLocalComputerDownloadSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RedetectLocalComputerDownloadSource request
+	RedetectLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerModelsWithBody request with any body
 	ActOnLocalComputerModelsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5418,6 +5521,54 @@ func (c *Client) StartLocalComputerBrowserPairing(ctx context.Context, tenantId 
 
 func (c *Client) SkipLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSkipLocalComputerBrowserConnectionRequest(c.Server, tenantId, ownerActorId, computerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetLocalComputerDownloadSourceRequest(c.Server, tenantId, ownerActorId, computerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetLocalComputerDownloadSourceWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetLocalComputerDownloadSourceRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SetLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SetLocalComputerDownloadSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetLocalComputerDownloadSourceRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) RedetectLocalComputerDownloadSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRedetectLocalComputerDownloadSourceRequest(c.Server, tenantId, ownerActorId, computerId)
 	if err != nil {
 		return nil, err
 	}
@@ -7232,6 +7383,163 @@ func NewSkipLocalComputerBrowserConnectionRequest(server string, tenantId Tenant
 	return req, nil
 }
 
+// NewGetLocalComputerDownloadSourceRequest generates requests for GetLocalComputerDownloadSource
+func NewGetLocalComputerDownloadSourceRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/download-source", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetLocalComputerDownloadSourceRequest calls the generic SetLocalComputerDownloadSource builder with application/json body
+func NewSetLocalComputerDownloadSourceRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SetLocalComputerDownloadSourceJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetLocalComputerDownloadSourceRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewSetLocalComputerDownloadSourceRequestWithBody generates requests for SetLocalComputerDownloadSource with any type of body
+func NewSetLocalComputerDownloadSourceRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/download-source", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRedetectLocalComputerDownloadSourceRequest generates requests for RedetectLocalComputerDownloadSource
+func NewRedetectLocalComputerDownloadSourceRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/download-source/redetect", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewActOnLocalComputerModelsRequest calls the generic ActOnLocalComputerModels builder with application/json body
 func NewActOnLocalComputerModelsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -8090,6 +8398,17 @@ type ClientWithResponsesInterface interface {
 
 	// SkipLocalComputerBrowserConnectionWithResponse request
 	SkipLocalComputerBrowserConnectionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*SkipLocalComputerBrowserConnectionResponse, error)
+
+	// GetLocalComputerDownloadSourceWithResponse request
+	GetLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerDownloadSourceResponse, error)
+
+	// SetLocalComputerDownloadSourceWithBodyWithResponse request with any body
+	SetLocalComputerDownloadSourceWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetLocalComputerDownloadSourceResponse, error)
+
+	SetLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SetLocalComputerDownloadSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*SetLocalComputerDownloadSourceResponse, error)
+
+	// RedetectLocalComputerDownloadSourceWithResponse request
+	RedetectLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*RedetectLocalComputerDownloadSourceResponse, error)
 
 	// ActOnLocalComputerModelsWithBodyWithResponse request with any body
 	ActOnLocalComputerModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsResponse, error)
@@ -9288,6 +9607,112 @@ func (r SkipLocalComputerBrowserConnectionResponse) ContentType() string {
 	return ""
 }
 
+type GetLocalComputerDownloadSourceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DownloadSourceState
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r GetLocalComputerDownloadSourceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetLocalComputerDownloadSourceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetLocalComputerDownloadSourceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetLocalComputerDownloadSourceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DownloadSourceState
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r SetLocalComputerDownloadSourceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetLocalComputerDownloadSourceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetLocalComputerDownloadSourceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RedetectLocalComputerDownloadSourceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *DownloadSourceState
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r RedetectLocalComputerDownloadSourceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RedetectLocalComputerDownloadSourceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RedetectLocalComputerDownloadSourceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerModelsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10185,6 +10610,41 @@ func (c *ClientWithResponses) SkipLocalComputerBrowserConnectionWithResponse(ctx
 		return nil, err
 	}
 	return ParseSkipLocalComputerBrowserConnectionResponse(rsp)
+}
+
+// GetLocalComputerDownloadSourceWithResponse request returning *GetLocalComputerDownloadSourceResponse
+func (c *ClientWithResponses) GetLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerDownloadSourceResponse, error) {
+	rsp, err := c.GetLocalComputerDownloadSource(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetLocalComputerDownloadSourceResponse(rsp)
+}
+
+// SetLocalComputerDownloadSourceWithBodyWithResponse request with arbitrary body returning *SetLocalComputerDownloadSourceResponse
+func (c *ClientWithResponses) SetLocalComputerDownloadSourceWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetLocalComputerDownloadSourceResponse, error) {
+	rsp, err := c.SetLocalComputerDownloadSourceWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetLocalComputerDownloadSourceResponse(rsp)
+}
+
+func (c *ClientWithResponses) SetLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SetLocalComputerDownloadSourceJSONRequestBody, reqEditors ...RequestEditorFn) (*SetLocalComputerDownloadSourceResponse, error) {
+	rsp, err := c.SetLocalComputerDownloadSource(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetLocalComputerDownloadSourceResponse(rsp)
+}
+
+// RedetectLocalComputerDownloadSourceWithResponse request returning *RedetectLocalComputerDownloadSourceResponse
+func (c *ClientWithResponses) RedetectLocalComputerDownloadSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*RedetectLocalComputerDownloadSourceResponse, error) {
+	rsp, err := c.RedetectLocalComputerDownloadSource(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRedetectLocalComputerDownloadSourceResponse(rsp)
 }
 
 // ActOnLocalComputerModelsWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerModelsResponse
@@ -12021,6 +12481,196 @@ func ParseSkipLocalComputerBrowserConnectionResponse(rsp *http.Response) (*SkipL
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest BrowserConnectionStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetLocalComputerDownloadSourceResponse parses an HTTP response from a GetLocalComputerDownloadSourceWithResponse call
+func ParseGetLocalComputerDownloadSourceResponse(rsp *http.Response) (*GetLocalComputerDownloadSourceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetLocalComputerDownloadSourceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DownloadSourceState
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetLocalComputerDownloadSourceResponse parses an HTTP response from a SetLocalComputerDownloadSourceWithResponse call
+func ParseSetLocalComputerDownloadSourceResponse(rsp *http.Response) (*SetLocalComputerDownloadSourceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetLocalComputerDownloadSourceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DownloadSourceState
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRedetectLocalComputerDownloadSourceResponse parses an HTTP response from a RedetectLocalComputerDownloadSourceWithResponse call
+func ParseRedetectLocalComputerDownloadSourceResponse(rsp *http.Response) (*RedetectLocalComputerDownloadSourceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RedetectLocalComputerDownloadSourceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DownloadSourceState
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

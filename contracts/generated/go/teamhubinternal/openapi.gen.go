@@ -4207,10 +4207,13 @@ type LocalModelDegradationReason string
 
 // LocalModelDownloadProgress defines model for LocalModelDownloadProgress.
 type LocalModelDownloadProgress struct {
-	BytesPerSecond *int64                         `json:"bytes_per_second,omitempty"`
-	DoneBytes      int64                          `json:"done_bytes"`
-	Step           LocalModelDownloadProgressStep `json:"step"`
-	TotalBytes     int64                          `json:"total_bytes"`
+	BytesPerSecond *int64 `json:"bytes_per_second,omitempty"`
+	DoneBytes      int64  `json:"done_bytes"`
+
+	// Source Download source the kit is using, such as modelscope, huggingface, or custom.
+	Source     *string                        `json:"source,omitempty"`
+	Step       LocalModelDownloadProgressStep `json:"step"`
+	TotalBytes int64                          `json:"total_bytes"`
 }
 
 // LocalModelDownloadProgressStep defines model for LocalModelDownloadProgress.Step.

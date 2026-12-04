@@ -744,6 +744,23 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
     )
     .on(
       "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source",
+      ({ params }) => {
+        const computer = seed.localComputers.find(
+          (item) => item.computer_id === params.computerId,
+        );
+        if (!computer) return notFound("LOCAL_COMPUTER_NOT_FOUND");
+        return {
+          computer_id: computer.computer_id,
+          env_forced: false,
+          online: computer.status === "online",
+          preference: "auto" as const,
+          viewer_is_owner: true,
+        };
+      },
+    )
+    .on(
+      "GET",
       "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
       ({ params }) => {
         const computer = seed.localComputers.find(

@@ -2,6 +2,7 @@ package localmodels
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -171,13 +172,14 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to fresh region.json when SIMPLEX_REGION is unset or auto", func(t *testing.T) {
+	t.Run("passes auto for a fresh probe or fallback cache", func(t *testing.T) {
 		tool, regionPath := newHomeTool(t)
 		writeRegion(t, regionPath, map[string]any{
 			"schema":      regionSchema,
 			"region":      "cn",
 			"resolved_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
 			"method":      "fallback",
+			"host_net_fp": "kept",
 		})
 		for _, env := range []map[string]string{
 			{},
@@ -185,12 +187,35 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 			{"SIMPLEX_REGION": ""},
 		} {
 			cmd := tool.commandArgs(env, tool.arguments(Action{Name: ActionRefresh}))
-			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
-				t.Fatalf("env %v -> SIMPLEX_REGION = %q, want cn", env, got)
+			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+				t.Fatalf("env %v -> SIMPLEX_REGION = %q, want auto", env, got)
 			}
 			if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
 				t.Fatalf("env %v -> SIMPLEX_REGION_FILE = %q, want %q", env, got, regionPath)
 			}
+		}
+	})
+
+	t.Run("passes a user preference even after the probe TTL", func(t *testing.T) {
+		tool, regionPath := newHomeTool(t)
+		writeRegion(t, regionPath, map[string]any{
+			"schema":              regionSchema,
+			"region":              "cn",
+			"resolved_at":         time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano),
+			"method":              "user",
+			"host_net_fp":         "kept",
+			"network_fingerprint": "unchanged",
+		})
+		cmd := tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
+			t.Fatalf("user preference SIMPLEX_REGION = %q, want cn", got)
+		}
+		state := ReadDownloadSourceState(map[string]string{}, regionPath, time.Now().UTC())
+		if state.Preference != "cn" || state.Method != "user" || state.EnvForced {
+			t.Fatalf("user state = %+v", state)
+		}
+		if _, err := SetDownloadSourcePreference(map[string]string{"SIMPLEX_REGION": "global"}, regionPath, "cn"); !errors.Is(err, ErrDownloadSourceEnvForced) {
+			t.Fatalf("env override err = %v", err)
 		}
 	})
 
@@ -214,11 +239,11 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 			t.Fatalf("malformed region.json SIMPLEX_REGION = %q, want auto", got)
 		}
 
-		// Stale (>24h) record.
+		// Stale probe (older than 6h) is not a forced region.
 		writeRegion(t, regionPath, map[string]any{
 			"schema":      regionSchema,
 			"region":      "cn",
-			"resolved_at": time.Now().UTC().Add(-25 * time.Hour).Format(time.RFC3339Nano),
+			"resolved_at": time.Now().UTC().Add(-7 * time.Hour).Format(time.RFC3339Nano),
 			"method":      "probe",
 		})
 		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))

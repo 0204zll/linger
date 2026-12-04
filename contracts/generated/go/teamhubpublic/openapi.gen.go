@@ -1697,6 +1697,69 @@ func (e DocumentVersionSource) Valid() bool {
 	}
 }
 
+// Defines values for DownloadSourceMethod.
+const (
+	DownloadSourceMethodEnv      DownloadSourceMethod = "env"
+	DownloadSourceMethodFallback DownloadSourceMethod = "fallback"
+	DownloadSourceMethodProbe    DownloadSourceMethod = "probe"
+	DownloadSourceMethodUser     DownloadSourceMethod = "user"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourceMethod enum.
+func (e DownloadSourceMethod) Valid() bool {
+	switch e {
+	case DownloadSourceMethodEnv:
+		return true
+	case DownloadSourceMethodFallback:
+		return true
+	case DownloadSourceMethodProbe:
+		return true
+	case DownloadSourceMethodUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DownloadSourcePreference.
+const (
+	DownloadSourcePreferenceAuto   DownloadSourcePreference = "auto"
+	DownloadSourcePreferenceCn     DownloadSourcePreference = "cn"
+	DownloadSourcePreferenceGlobal DownloadSourcePreference = "global"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourcePreference enum.
+func (e DownloadSourcePreference) Valid() bool {
+	switch e {
+	case DownloadSourcePreferenceAuto:
+		return true
+	case DownloadSourcePreferenceCn:
+		return true
+	case DownloadSourcePreferenceGlobal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DownloadSourceRegion.
+const (
+	DownloadSourceRegionCn     DownloadSourceRegion = "cn"
+	DownloadSourceRegionGlobal DownloadSourceRegion = "global"
+)
+
+// Valid indicates whether the value is a known member of the DownloadSourceRegion enum.
+func (e DownloadSourceRegion) Valid() bool {
+	switch e {
+	case DownloadSourceRegionCn:
+		return true
+	case DownloadSourceRegionGlobal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ExternalAppAvailability.
 const (
 	ExternalAppAvailabilityAvailable   ExternalAppAvailability = "available"
@@ -7603,6 +7666,36 @@ type DocumentVersionUploadRequest struct {
 	RepresentationFormat     string  `json:"representation_format"`
 }
 
+// DownloadSourceMethod defines model for DownloadSourceMethod.
+type DownloadSourceMethod string
+
+// DownloadSourcePreference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+type DownloadSourcePreference string
+
+// DownloadSourcePreferenceRequest defines model for DownloadSourcePreferenceRequest.
+type DownloadSourcePreferenceRequest struct {
+	// Preference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+	Preference DownloadSourcePreference `json:"preference"`
+}
+
+// DownloadSourceRegion defines model for DownloadSourceRegion.
+type DownloadSourceRegion string
+
+// DownloadSourceView defines model for DownloadSourceView.
+type DownloadSourceView struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId      Id                    `json:"computer_id"`
+	EffectiveRegion *DownloadSourceRegion `json:"effective_region,omitempty"`
+	EnvForced       bool                  `json:"env_forced"`
+	Method          *DownloadSourceMethod `json:"method,omitempty"`
+	Online          bool                  `json:"online"`
+
+	// Preference Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+	Preference    DownloadSourcePreference `json:"preference"`
+	ResolvedAt    *time.Time               `json:"resolved_at,omitempty"`
+	ViewerIsOwner bool                     `json:"viewer_is_owner"`
+}
+
 // EmailChangeRequest defines model for EmailChangeRequest.
 type EmailChangeRequest struct {
 	CurrentPassword *string `json:"current_password,omitempty"`
@@ -8292,10 +8385,13 @@ type LocalModelDegradationReason string
 
 // LocalModelDownloadProgress defines model for LocalModelDownloadProgress.
 type LocalModelDownloadProgress struct {
-	BytesPerSecond *int64                         `json:"bytes_per_second,omitempty"`
-	DoneBytes      int64                          `json:"done_bytes"`
-	Step           LocalModelDownloadProgressStep `json:"step"`
-	TotalBytes     int64                          `json:"total_bytes"`
+	BytesPerSecond *int64 `json:"bytes_per_second,omitempty"`
+	DoneBytes      int64  `json:"done_bytes"`
+
+	// Source Download source the kit is using, such as modelscope, huggingface, or custom.
+	Source     *string                        `json:"source,omitempty"`
+	Step       LocalModelDownloadProgressStep `json:"step"`
+	TotalBytes int64                          `json:"total_bytes"`
 }
 
 // LocalModelDownloadProgressStep defines model for LocalModelDownloadProgress.Step.
@@ -12895,6 +12991,9 @@ type PutLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigu
 
 // PostLocalComputerBrowserPairingJSONRequestBody defines body for PostLocalComputerBrowserPairing for application/json ContentType.
 type PostLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
+
+// SetLocalComputerDownloadSourceJSONRequestBody defines body for SetLocalComputerDownloadSource for application/json ContentType.
+type SetLocalComputerDownloadSourceJSONRequestBody = DownloadSourcePreferenceRequest
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest

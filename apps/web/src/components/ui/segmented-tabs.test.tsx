@@ -43,4 +43,29 @@ describe("SegmentedTabs", () => {
     });
     expect(screen.getByRole("tab", { name: "Another AI" })).toHaveFocus();
   });
+
+  it("does not change selection from a click or arrow key while disabled", () => {
+    render(
+      <SegmentedTabs
+        disabled
+        items={[
+          { id: "a", label: "Accounts" },
+          { id: "b", label: "Files" },
+        ]}
+        label="Sources"
+        onChange={() => {
+          throw new Error("disabled tabs must not change");
+        }}
+        value="a"
+      />,
+    );
+    const accounts = screen.getByRole("tab", { name: "Accounts" });
+    const files = screen.getByRole("tab", { name: "Files" });
+    expect(accounts).toBeDisabled();
+    expect(files).toBeDisabled();
+    fireEvent.click(files);
+    accounts.focus();
+    fireEvent.keyDown(accounts, { key: "ArrowRight" });
+    expect(accounts).toHaveAttribute("aria-selected", "true");
+  });
 });

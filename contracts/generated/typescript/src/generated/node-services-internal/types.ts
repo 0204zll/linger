@@ -199,6 +199,49 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/download-source": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /** Read the owned Local Computer's model download source */
+    get: operations["getLocalComputerDownloadSource"];
+    /** Set the owned Local Computer's model download source preference */
+    put: operations["setLocalComputerDownloadSource"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/download-source/redetect": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Clear a cached automatic download source on an owned Local Computer */
+    post: operations["redetectLocalComputerDownloadSource"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source": {
     parameters: {
       query?: never;
@@ -1884,6 +1927,26 @@ export interface components {
       fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
     };
     /**
+     * @description Auto detects the download source. cn prefers ModelScope. global prefers Hugging Face.
+     * @enum {string}
+     */
+    DownloadSourcePreference: "auto" | "cn" | "global";
+    /** @enum {string|null} */
+    DownloadSourceRegion: "cn" | "global" | null;
+    /** @enum {string|null} */
+    DownloadSourceMethod: "env" | "user" | "probe" | "fallback" | null;
+    DownloadSourceState: {
+      preference: components["schemas"]["DownloadSourcePreference"];
+      effective_region?: components["schemas"]["DownloadSourceRegion"];
+      method?: components["schemas"]["DownloadSourceMethod"];
+      /** Format: date-time */
+      resolved_at?: string | null;
+      env_forced: boolean;
+    };
+    DownloadSourcePreferenceRequest: {
+      preference: components["schemas"]["DownloadSourcePreference"];
+    };
+    /**
      * @description Active model source mode on a Local Computer.
      * @enum {string}
      */
@@ -2889,6 +2952,98 @@ export interface operations {
           "application/json": components["schemas"]["ErrorResponse"];
         };
       };
+    };
+  };
+  getLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current download source without probing the network. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceState"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  setLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DownloadSourcePreferenceRequest"];
+      };
+    };
+    responses: {
+      /** @description Download source after the preference change. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceState"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  redetectLocalComputerDownloadSource: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Download source after clearing an automatic cache. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DownloadSourceState"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
     };
   };
   getLocalComputerModelSource: {

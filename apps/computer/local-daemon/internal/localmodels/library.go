@@ -1946,6 +1946,9 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 			if event.Phase == "download" {
 				rate := bytesValue(event.BytesPerSecond)
 				progress.BytesPerSecond = &rate
+				if source := clip(strings.TrimSpace(event.Source), 200); source != "" {
+					progress.Source = source
+				}
 			}
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", progress, nil, nil, nil, nil
 		case "load", "warm":

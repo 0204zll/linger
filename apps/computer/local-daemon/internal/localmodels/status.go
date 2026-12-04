@@ -397,8 +397,11 @@ func sanitizeModel(model *wire.LocalModel) {
 	} else {
 		model.Availability.Reason = sanitizeReason(model.Availability.Reason)
 	}
-	if model.Download != nil && model.Download.Step != "download" && model.Download.Step != "verify" {
-		model.Download.Step = "download"
+	if model.Download != nil {
+		if model.Download.Step != "download" && model.Download.Step != "verify" {
+			model.Download.Step = "download"
+		}
+		model.Download.Source = clip(strings.TrimSpace(model.Download.Source), 200)
 	}
 	if model.Error != nil {
 		if !slices.Contains(errorCodes, model.Error.Code) {
@@ -554,6 +557,7 @@ type libraryEvent struct {
 	Done           float64         `json:"done"`
 	Total          float64         `json:"total"`
 	BytesPerSecond float64         `json:"bytes_per_second"`
+	Source         string          `json:"source"`
 	OK             bool            `json:"ok"`
 	Code           string          `json:"code"`
 	Detail         string          `json:"detail"`

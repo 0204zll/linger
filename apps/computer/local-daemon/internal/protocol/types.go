@@ -131,6 +131,7 @@ const (
 	CommandCapabilityLocalTtsSynthesize = wire.TypeExecute + ":" + wire.KindLocalTtsSynthesize
 	CommandCapabilityLocalTtsStream     = wire.TypeExecute + ":" + wire.KindLocalTtsStream
 	CommandCapabilityModelSource        = wire.TypeExecute + ":" + wire.KindModelSource
+	CommandCapabilityDownloadSource     = wire.TypeExecute + ":" + wire.KindDownloadSource
 	CommandSessionCompact               = wire.TypeExecute + ":" + wire.KindSessionCompact
 	CommandModelInvoke                  = wire.TypeExecute + ":" + wire.KindModelInvoke
 	CommandComputerToolCall             = wire.TypeExecute + ":" + wire.KindComputerTool
@@ -180,6 +181,8 @@ const (
 	EventCapabilityLocalTtsStreamFailed        = wire.TypeExecuted + ":" + wire.KindLocalTtsStream + ":" + wire.OutcomeFailed
 	EventCapabilityModelSourceSucceeded        = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityModelSourceFailed           = wire.TypeExecuted + ":" + wire.KindModelSource + ":" + wire.OutcomeFailed
+	EventCapabilityDownloadSourceSucceeded     = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeSucceeded
+	EventCapabilityDownloadSourceFailed        = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeFailed
 	EventSessionCompacted                      = wire.TypeExecuted + ":" + wire.KindSessionCompact
 	EventModelInvoked                          = wire.TypeExecuted + ":" + wire.KindModelInvoke
 	EventComputerToolResult                    = wire.TypeExecuted + ":" + wire.KindComputerTool

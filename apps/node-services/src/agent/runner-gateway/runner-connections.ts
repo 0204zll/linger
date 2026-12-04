@@ -567,6 +567,7 @@ export class RunnerConnections {
               "direct_pi_model_source",
               "local_models_catalog_v2",
               "local_models_best_for_tier",
+              "local_models_download_source",
             ],
           }
         : {}),
@@ -819,6 +820,12 @@ export class RunnerConnections {
       this.owners
         .capabilities()
         .receiveModelSourceOutcome(connection, envelope);
+      return;
+    }
+    if (envelope.type === "executed" && envelope.kind === "download_source") {
+      this.owners
+        .capabilities()
+        .receiveDownloadSourceOutcome(connection, envelope);
       return;
     }
     if (envelope.type === "executed" && envelope.kind === "computer_tool") {

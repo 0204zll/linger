@@ -16,6 +16,7 @@ import {
   type LocalBrowserConnectionStatus,
   type LocalComputerPermissionCommand,
   type LocalComputerPermissionStatus,
+  type LocalDownloadSourceCommand,
   type LocalModelSourceCommand,
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
@@ -448,6 +449,10 @@ export class RunnerGateway
 
   async modelSource(command: LocalModelSourceCommand) {
     return this.#capabilities.modelSource(command);
+  }
+
+  async downloadSource(command: LocalDownloadSourceCommand) {
+    return this.#capabilities.downloadSource(command);
   }
 
   async runLocalComputerMutation<T>(

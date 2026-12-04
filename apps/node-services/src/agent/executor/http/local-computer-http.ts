@@ -9,6 +9,7 @@ import {
   LocalComputerOfflineError,
   LocalBrowserConnectionError,
   LocalComputerPermissionError,
+  LocalDownloadSourceError,
   LocalModelSourceError,
   LocalSkillOperationError,
   type LocalBrowserConnectionCommand,
@@ -96,6 +97,15 @@ export interface LocalComputerRouteHandlers {
   applyLocalComputerModelSource(context: Context): Promise<Response> | Response;
   testLocalComputerByok(context: Context): Promise<Response> | Response;
   listLocalComputerByokModels(context: Context): Promise<Response> | Response;
+  getLocalComputerDownloadSource(
+    context: Context,
+  ): Promise<Response> | Response;
+  setLocalComputerDownloadSource(
+    context: Context,
+  ): Promise<Response> | Response;
+  redetectLocalComputerDownloadSource(
+    context: Context,
+  ): Promise<Response> | Response;
 }
 
 export const createLocalComputerRouteHandlers = (options: {
@@ -681,6 +691,30 @@ export const createLocalComputerRouteHandlers = (options: {
       throw modelSourceRequestError(error);
     }
   },
+  getLocalComputerDownloadSource: (context) =>
+    readDownloadSource(options, context, "status"),
+  setLocalComputerDownloadSource: async (context) => {
+    const body = await options.readJsonBody(context);
+    const preference =
+      body &&
+      typeof body === "object" &&
+      "preference" in body &&
+      (body.preference === "auto" ||
+        body.preference === "cn" ||
+        body.preference === "global")
+        ? body.preference
+        : undefined;
+    if (!preference) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_download_source",
+        "preference must be auto, cn, or global",
+      );
+    }
+    return readDownloadSource(options, context, "set", preference);
+  },
+  redetectLocalComputerDownloadSource: (context) =>
+    readDownloadSource(options, context, "redetect"),
 });
 
 const requireModelSourceManagement = (
@@ -905,6 +939,95 @@ const modelSourceRequestError = (error: unknown): Error => {
     ? error
     : new Error("Model source operation failed");
 };
+
+const downloadSourceRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "local_computer_not_found",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "local_computer_offline",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      503,
+      "download_source_unavailable",
+      error.message,
+    );
+  }
+  if (error instanceof LocalDownloadSourceError) {
+    const status = error.code === "ENV_FORCED" ? 409 : 502;
+    return new LocalComputerHttpError(
+      status,
+      error.code.toLowerCase(),
+      error.message,
+    );
+  }
+  return error instanceof Error
+    ? error
+    : new Error("Download source operation failed");
+};
+
+const readDownloadSource = async (
+  options: {
+    readonly localComputerManagement: LocalComputerManagement | undefined;
+    readonly pathId: (context: Context, name: string) => string;
+  },
+  context: Context,
+  action: "status" | "set" | "redetect",
+  preference?: "auto" | "cn" | "global",
+) => {
+  const management = options.localComputerManagement;
+  if (!management?.downloadSource) {
+    throw new LocalComputerHttpError(
+      503,
+      "download_source_unavailable",
+      "Download source is unavailable",
+    );
+  }
+  try {
+    return writeJson(
+      context,
+      200,
+      await management.downloadSource({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        action,
+        ...(preference ? { preference } : {}),
+        signal: context.req.raw.signal,
+      }),
+    );
+  } catch (error) {
+    throw downloadSourceRequestError(error);
+  }
+};
+
+export function registerLocalComputerDownloadSourceRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    | "getLocalComputerDownloadSource"
+    | "setLocalComputerDownloadSource"
+    | "redetectLocalComputerDownloadSource"
+  >,
+): void {
+  const basePath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/download-source";
+  app.get(basePath, handlers.getLocalComputerDownloadSource);
+  app.put(basePath, handlers.setLocalComputerDownloadSource);
+  app.all(basePath, (context) => methodNotAllowed(context, "GET, PUT"));
+  const redetectPath = `${basePath}/redetect`;
+  app.post(redetectPath, handlers.redetectLocalComputerDownloadSource);
+  app.all(redetectPath, (context) => methodNotAllowed(context, "POST"));
+}
 
 export function registerLocalComputerModelSourceRoutes(
   app: Hono,

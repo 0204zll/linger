@@ -1,6 +1,8 @@
 import type {
   ByokModelList,
   ByokTestResult,
+  CapabilityDownloadSourceFailed,
+  CapabilityDownloadSourceSucceeded,
   CapabilityBrowserConnected,
   CapabilityBrowserFailed,
   CapabilityComputerPermissionFailed,
@@ -9,6 +11,7 @@ import type {
   CapabilityModelSourceSucceeded,
   CapabilitySkillsScanned,
   DaemonToAgentEnvelope,
+  DownloadSourceState,
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -18,6 +21,7 @@ import {
 import {
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
+  FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalBrowserConnectionError,
@@ -25,7 +29,9 @@ import {
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
   LocalComputerPermissionError,
+  LocalDownloadSourceError,
   LocalModelSourceError,
+  type LocalDownloadSourceCommand,
   LocalSkillOperationError,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
@@ -79,6 +85,22 @@ export class RunnerLocalCapabilities {
         outcome:
           | CapabilityComputerPermissionSucceeded
           | CapabilityComputerPermissionFailed,
+      ) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  >();
+
+  readonly #downloadSourceWaiters = new Map<
+    string,
+    {
+      readonly connection: ConnectedRunner;
+      readonly tenantId: string;
+      readonly ownerActorId: string;
+      readonly action: LocalDownloadSourceCommand["action"];
+      readonly resolve: (
+        outcome:
+          | CapabilityDownloadSourceSucceeded
+          | CapabilityDownloadSourceFailed,
       ) => void;
       readonly reject: (error: unknown) => void;
     }
@@ -432,6 +454,96 @@ export class RunnerLocalCapabilities {
     };
   }
 
+  async downloadSource(
+    command: LocalDownloadSourceCommand,
+  ): Promise<DownloadSourceState> {
+    command.signal?.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(command.computerId);
+    if (!isServingConnection(connection)) {
+      throw new LocalComputerOfflineError();
+    }
+    if (
+      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
+    ) {
+      throw new LocalComputerNotFoundError();
+    }
+    if (
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to change its download source",
+      );
+    }
+    const timeoutMs = 15_000;
+    const commandId = this.context.createId();
+    const envelope = parseAgentToDaemonEnvelope({
+      type: "execute",
+      kind: "download_source",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: commandId,
+      runner_id: command.computerId,
+      tenant_id: command.tenantId,
+      owner_actor_id: command.ownerActorId,
+      connection_epoch: connection.connectionEpoch,
+      expires_at: new Date(Date.now() + timeoutMs).toISOString(),
+      action: command.action,
+      ...(command.preference ? { preference: command.preference } : {}),
+    });
+    const signal = command.signal;
+    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = new Promise<
+      CapabilityDownloadSourceSucceeded | CapabilityDownloadSourceFailed
+    >((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new LocalDownloadSourceError(
+            "DOWNLOAD_SOURCE_TIMEOUT",
+            "Local Computer did not answer the download source command",
+            true,
+          ),
+        );
+      }, timeoutMs);
+      timer.unref();
+      onAbort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#downloadSourceWaiters.set(commandId, {
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        action: command.action,
+        resolve,
+        reject,
+      });
+    });
+    let result:
+      | CapabilityDownloadSourceSucceeded
+      | CapabilityDownloadSourceFailed;
+    try {
+      [, result] = await Promise.all([
+        this.owners.connections().sendToCurrentRunner(envelope),
+        outcome,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.#downloadSourceWaiters.delete(commandId);
+    }
+    if (result.outcome === "failed") {
+      throw new LocalDownloadSourceError(
+        result.error.code,
+        result.error.message,
+        result.error.retryable,
+      );
+    }
+    return result.download_source;
+  }
+
   /** Fails every browser, permission, and model-source command waiting on this connection. */
   rejectConnectionWaiters(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#browserWaiters) {
@@ -447,6 +559,11 @@ export class RunnerLocalCapabilities {
     for (const [commandId, waiter] of this.#modelSourceWaiters) {
       if (waiter.connection !== connection) continue;
       this.#modelSourceWaiters.delete(commandId);
+      waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const [commandId, waiter] of this.#downloadSourceWaiters) {
+      if (waiter.connection !== connection) continue;
+      this.#downloadSourceWaiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
     }
   }
@@ -680,6 +797,37 @@ export class RunnerLocalCapabilities {
       );
     }
     this.#modelSourceWaiters.delete(envelope.command_id);
+    waiter.resolve(envelope);
+  }
+
+  receiveDownloadSourceOutcome(
+    connection: ConnectedRunner,
+    envelope:
+      | CapabilityDownloadSourceSucceeded
+      | CapabilityDownloadSourceFailed,
+  ): void {
+    if (
+      envelope.connection_epoch !== connection.connectionEpoch ||
+      connection.tenantOwners.get(envelope.tenant_id) !==
+        envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner download source outcome identity mismatch",
+      );
+    }
+    const waiter = this.#downloadSourceWaiters.get(envelope.command_id);
+    if (!waiter) return;
+    if (
+      waiter.connection !== connection ||
+      waiter.tenantId !== envelope.tenant_id ||
+      waiter.ownerActorId !== envelope.owner_actor_id ||
+      waiter.action !== envelope.action
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner download source command identity mismatch",
+      );
+    }
+    this.#downloadSourceWaiters.delete(envelope.command_id);
     waiter.resolve(envelope);
   }
 

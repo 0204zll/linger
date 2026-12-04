@@ -329,6 +329,11 @@ take precedence.
   answers 501 `LOCAL_TTS_STREAM_UNSUPPORTED` before sending anything, and Voice
   Runtime falls back to batch WAV synthesis (`local_tts_synthesize`, Computer
   0.73.0 or later).
+- `execute` `download_source` goes only to Computer 0.75.0 or later
+  (`FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION`). An older Computer closes the
+  connection on a kind it cannot decode, so Agent Service refuses the command
+  before sending it. Optional `source` on local-model download progress is sent
+  only when `runner.welcome` names `local_models_download_source`.
 - For local Pi Run selection and prompt sizing:
   `runtimeModelCatalogForComputer()` overlays `runner.local_models`
   `effective_posture.context_tokens` when `state === "loaded"` and restores

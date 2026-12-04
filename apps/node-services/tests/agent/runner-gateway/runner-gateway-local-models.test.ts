@@ -230,6 +230,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -260,6 +261,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -289,6 +291,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -318,6 +321,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -346,6 +350,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -374,6 +379,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -402,6 +408,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -429,6 +436,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -455,6 +463,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -481,6 +490,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -506,6 +516,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -531,6 +542,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -555,6 +567,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     [
@@ -579,6 +592,7 @@ describe("Runner Gateway local models", () => {
         "direct_pi_model_source",
         "local_models_catalog_v2",
         "local_models_best_for_tier",
+        "local_models_download_source",
       ],
     ],
     ["0.51.0", undefined],

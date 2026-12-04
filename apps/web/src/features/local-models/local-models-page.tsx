@@ -79,6 +79,7 @@ import {
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
 import { ModelRow } from "./local-model-row";
+import { DownloadSourceControl } from "./download-source-control";
 import { ModelStorageSummaryRow } from "./model-storage-location";
 import {
   MakeRoomDialog,
@@ -2007,69 +2008,79 @@ function Library({
               ) : null}
             </>
           ) : (
-            <section aria-label={t(m.title)} className="mt-6 grid gap-6">
-              {sections.spotlightPosition === "top" ? spotlightNode : null}
-              {sections.onComputer.length > 0 ? (
-                <div className="grid gap-2">
-                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionOnComputer)}
-                  </h2>
-                  <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                    {sections.onComputer.map((group) =>
-                      renderModelGroup(group),
+            <>
+              {!offline && !readOnly ? (
+                <DownloadSourceControl
+                  computerId={computerId}
+                  tenantId={tenantId}
+                />
+              ) : null}
+              <section aria-label={t(m.title)} className="mt-6 grid gap-6">
+                {sections.spotlightPosition === "top" ? spotlightNode : null}
+                {sections.onComputer.length > 0 ? (
+                  <div className="grid gap-2">
+                    <h2 className="px-1 text-xs font-medium text-muted-foreground">
+                      {t(m.sectionOnComputer)}
+                    </h2>
+                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                      {sections.onComputer.map((group) =>
+                        renderModelGroup(group),
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+                {availableCatalog.length > 0 || showVoiceModels ? (
+                  <div className="grid gap-4">
+                    <h2 className="px-1 text-xs font-medium text-muted-foreground">
+                      {t(m.sectionAvailable)}
+                    </h2>
+                    {showVoiceModels ? (
+                      <>
+                        {availableCatalog.length > 0 ? (
+                          <div className="grid gap-2">
+                            <h3 className="px-1 text-xs font-medium text-muted-foreground">
+                              {t(m.sectionMainModel)}
+                            </h3>
+                            <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                              {availableCatalog.map((group) =>
+                                renderModelGroup(group),
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                        <div className="grid gap-4">
+                          <VoiceLocalModelsSection
+                            compact
+                            computerId={computerId}
+                            computerName={name}
+                            computerOffline={offline}
+                            headingLevel="h3"
+                            onSwitchToCloud={onSwitchToCloud}
+                            tenantId={tenantId}
+                          />
+                          <VoiceLocalTtsModelsSection
+                            computerId={computerId}
+                            computerName={name}
+                            computerOffline={offline}
+                            headingLevel="h3"
+                            tenantId={tenantId}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                        {availableCatalog.map((group) =>
+                          renderModelGroup(group),
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
-              ) : null}
-              {availableCatalog.length > 0 || showVoiceModels ? (
-                <div className="grid gap-4">
-                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionAvailable)}
-                  </h2>
-                  {showVoiceModels ? (
-                    <>
-                      {availableCatalog.length > 0 ? (
-                        <div className="grid gap-2">
-                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                            {t(m.sectionMainModel)}
-                          </h3>
-                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                            {availableCatalog.map((group) =>
-                              renderModelGroup(group),
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="grid gap-4">
-                        <VoiceLocalModelsSection
-                          compact
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          onSwitchToCloud={onSwitchToCloud}
-                          tenantId={tenantId}
-                        />
-                        <VoiceLocalTtsModelsSection
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          tenantId={tenantId}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                      {availableCatalog.map((group) => renderModelGroup(group))}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-              {sections.spotlightPosition === "afterAvailable"
-                ? spotlightNode
-                : null}
-            </section>
+                ) : null}
+                {sections.spotlightPosition === "afterAvailable"
+                  ? spotlightNode
+                  : null}
+              </section>
+            </>
           )}
         </>
       )}

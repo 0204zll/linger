@@ -128,9 +128,12 @@ which bytes are used.
 The installer resolves the region once per process, in this order:
 
 1. `SIMPLEX_REGION`: `cn` or `global` forces that region; `auto` or unset
-   does not. Any other value is an error.
-2. `<LINGER_HOME>/runtime/region.json` when it was resolved within the last
-   24 hours.
+   does not. Any other value is an error. A forced value is not written to
+   `region.json`.
+2. `<LINGER_HOME>/runtime/region.json` when it is still fresh. A `user`
+   choice does not expire. A `probe` lasts 6 hours. A `fallback` lasts 1 hour.
+   A leftover `env` record is ignored unless the process environment still
+   forces that region.
 3. A probe: up to three rounds racing the first 1 MiB of the pinned pnpm
    tarball from `registry.npmjs.org` and `cdn.npmmirror.com` (4 seconds per
    round), stopping once one registry wins two rounds or leads clearly over a
@@ -146,11 +149,13 @@ The installer resolves the region once per process, in this order:
 }
 ```
 
-`method` is `env`, `probe` or `fallback`. When the preferred region fails or
-downloads slowly with substantial work left and a source in the other region
-proves faster and finishes the download, the file is rewritten with that
-region and `fallback`, and later downloads start there (unless
-`SIMPLEX_REGION` forces a region).
+`method` is `user`, `probe`, or `fallback`. `user` is a Settings choice and is
+not replaced by a probe or a fallback. When the preferred region fails to
+connect, times out, or downloads slowly with substantial work left and a source
+in the other region proves faster and finishes the download, the file is
+rewritten with that region and `fallback`. An HTTP status such as 404 does not
+rewrite it. A later download starts from a fresh fallback unless
+`SIMPLEX_REGION` forces a region or a `user` record is saved.
 
 | Download                             | global first         | cn first                                 |
 | ------------------------------------ | -------------------- | ---------------------------------------- |
@@ -161,13 +166,11 @@ region and `fallback`, and later downloads start there (unless
 | localmodels kit                      | CloudFront, then npm | `cdn.npmmirror.com` where it has the kit |
 | Voice model packages (node-services) | `registry.npmjs.org` | `registry.npmmirror.com`                 |
 
-A registry or `GOPROXY` the person configured still wins. When a region is
-already forced (`SIMPLEX_REGION`) or cached in `region.json`, the installer
-passes it as `SIMPLEX_REGION` to every `localmodels` child (stack, foundations,
-Harness) and to every native service so none of them probes again. On a cold
-home without a cached region, offline native installs run the probe in the
-background without blocking startup (adopting the result before services start
-if ready, else continuing with `global`), and `localmodels` children receive
-`SIMPLEX_REGION=auto` with `SIMPLEX_REGION_FILE` set to
-`<LINGER_HOME>/runtime/region.json` so non-downloading commands skip probing
-while downloading commands resolve lazily and share `region.json`.
+A registry or `GOPROXY` the person configured still wins. An explicit
+`SIMPLEX_REGION` or a saved `method: "user"` record is passed as
+`SIMPLEX_REGION` to every `localmodels` child. A probe or fallback cache is
+not: those children receive `SIMPLEX_REGION=auto` and `SIMPLEX_REGION_FILE`
+pointing at `<LINGER_HOME>/runtime/region.json`, so they can reuse a fresh
+cache and heal a stale one. On a cold home, offline native installs run the
+probe in the background without blocking startup (adopting the result before
+services start if ready, else continuing with `global`).

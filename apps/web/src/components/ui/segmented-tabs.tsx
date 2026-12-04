@@ -15,12 +15,14 @@ export interface SegmentedTab<K extends string> {
  */
 export function SegmentedTabs<K extends string>({
   className,
+  disabled = false,
   items,
   label,
   onChange,
   value,
 }: {
   className?: string;
+  disabled?: boolean;
   items: readonly SegmentedTab<K>[];
   label: string;
   onChange: (id: K) => void;
@@ -30,6 +32,7 @@ export function SegmentedTabs<K extends string>({
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) {
+    if (disabled) return;
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const step = event.key === "ArrowRight" ? 1 : -1;
@@ -63,7 +66,11 @@ export function SegmentedTabs<K extends string>({
                 ? "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground",
             )}
-            onClick={() => onChange(item.id)}
+            disabled={disabled}
+            onClick={() => {
+              if (disabled) return;
+              onChange(item.id);
+            }}
             onKeyDown={(event) => handleKeyDown(event, index)}
             role="tab"
             tabIndex={selected ? 0 : -1}

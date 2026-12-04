@@ -526,6 +526,10 @@ func run(args []string) (resultErr error) {
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
 	antigravityModelSessions := &provider.AntigravitySessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "antigravity-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
+	downloadSourceFile := ""
+	if localModelsTool != nil {
+		downloadSourceFile = localmodels.RegionFile(localModelsTool.StateDirectory)
+	}
 	localDaemon, err = daemon.New(daemon.Options{
 		ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
 		Runtimes:           runtimes,
@@ -556,6 +560,8 @@ func run(args []string) (resultErr error) {
 		CLICredentials:      cliCredentials,
 		TeamHubCLIBin:       teamhubBin,
 		LocalModels:         localModels,
+		DownloadSourceFile:  downloadSourceFile,
+		DownloadSourceEnv:   baseProviderEnvironment,
 		LocalSpeech:         localSpeech,
 		LocalTts:            localTts,
 		ModelSource:         modelSource,

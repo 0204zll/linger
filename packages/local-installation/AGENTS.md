@@ -603,13 +603,15 @@ expected and actual size or SHA-256 when compared.
 Every download offered by both a global host and a mainland-China mirror
 goes through `downloadInRegion` (`region.ts`), which tries the home's
 download region first and never drops a source; the region is
-`SIMPLEX_REGION`, else `<home>/runtime/region.json` (24 hours), else a
+`SIMPLEX_REGION`, else `<home>/runtime/region.json` (a user choice does not
+expire; a probe lasts 6 hours and a fallback 1 hour), else a
 best-of-three npm registry probe (up to 1 MiB per round, fastest wins; a
 full-window first round short-circuits only on a 4x margin, when the other
 registry delivered nothing, or on a 2x margin at >= 160 KiB/s, so slow
 cold-start handshakes still run confirmation rounds). When
-the preferred region fails or transfers slowly while a mirror in the other
+the preferred region fails to connect or transfers slowly while a mirror in the other
 region proves faster, the transfer resumes there and rewrites the file;
+an HTTP 404 does not. A `method: "user"` record is not overwritten;
 `downloadVerified` keeps `minRemainingMs` while another mirror remains so a
 faster alternate mirror finishing soon completes instead of aborting, and
 keeps slow-mirror comparison enabled until a round measures host throughput.
@@ -627,10 +629,11 @@ install completion or rollback) without blocking `release`, database prep, or
 migrations, then finalizes `SIMPLEX_REGION` for native services right before
 spawning them (adopting the background probe or a fresh `region.json` if ready,
 else `"global"` without waiting). Every `localmodels` child receives
-`SIMPLEX_REGION` (`cachedRegion` or `"auto"`) and `SIMPLEX_REGION_FILE`
+`SIMPLEX_REGION` (`cn` or `global` only for an explicit env or `method: "user"`,
+otherwise `"auto"`) and `SIMPLEX_REGION_FILE`
 pointing to `<home>/runtime/region.json` (stripping inherited values), so
-offline `localmodels` commands never block on an npm probe while downloads still
-share the home's region cache. The contract is in `scripts/installs/README.md`.
+offline `localmodels` commands never block on an npm probe and a probe or
+fallback cache cannot bypass the child's own probing. The contract is in `scripts/installs/README.md`.
 
 Verified downloads stop reading on explicit cancellation even when a response
 body ignores the fetch signal. They retain the caller's abort reason, cancel
