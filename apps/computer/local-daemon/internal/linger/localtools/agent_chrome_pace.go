@@ -106,11 +106,13 @@ type paceRecord struct {
 	Cooldowns map[string]time.Time `json:"cooldowns,omitempty"`
 }
 
+var errBrowserSiteCooldown = errors.New("COMPUTER_SITE_COOLDOWN")
+
 // coolingError refuses work on the first of sites that is in its cooldown.
 func (r paceRecord) coolingError(sites []string, now time.Time) error {
 	for _, site := range sites {
 		if until := r.Cooldowns[site]; until.After(now) {
-			return fmt.Errorf("COMPUTER_SITE_COOLDOWN: %s reported too many requests, so the Computer's own browser takes no input for it until %s; tell the user and end the task: %w", site, until.Local().Format(time.Kitchen), errNotSent)
+			return fmt.Errorf("%w: %s reported too many requests, so the Computer's own browser takes no input for it until %s; tell the user and end the task: %w", errBrowserSiteCooldown, site, until.Local().Format(time.Kitchen), errNotSent)
 		}
 	}
 	return nil

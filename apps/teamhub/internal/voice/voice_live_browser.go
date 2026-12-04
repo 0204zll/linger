@@ -145,6 +145,10 @@ func (s *Service) callVoiceLiveBrowser(ctx context.Context, session voicelive.Se
 	if args.Action == "look" {
 		part, find = int(args.Part), args.Find
 	}
+	return formatLiveBrowserOutput(result, part, find, cameFrom, landing), nil
+}
+
+func formatLiveBrowserOutput(result roomagent.LocalBrowserToolResult, part int, find string, cameFrom int, landing string) string {
 	shown := voicelive.BrowserPage(result.Text, part, find)
 	output := map[string]any{"page": shown.Page}
 	if shown.Parts > 1 {
@@ -159,13 +163,20 @@ func (s *Service) callVoiceLiveBrowser(ctx context.Context, session voicelive.Se
 	if result.IsError {
 		output["error"] = "action_failed"
 	}
+	if result.BotWall != nil && result.BotWall.Detected {
+		output["bot_wall"] = true
+		if result.BotWall.Family != "" {
+			output["bot_wall_family"] = result.BotWall.Family
+		}
+		output["detail"] = voicelive.BrowserBotWallDetail(result.BotWall.Channel)
+	}
 	if cameFrom >= 0 {
 		output["came_from_tab"] = cameFrom
 		if landing != "" {
 			output["landing_url"] = landing
 		}
 	}
-	return voicelive.Output(output), nil
+	return voicelive.Output(output)
 }
 
 // closesLiveBrowserTab reports whether an action closes the current tab:

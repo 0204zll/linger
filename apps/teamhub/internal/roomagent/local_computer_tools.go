@@ -24,10 +24,22 @@ type LocalBrowserToolCall struct {
 	Arguments                                                            map[string]any
 }
 
+// LocalBrowserBotWall carries structured anti-bot challenge metadata returned
+// by the Computer's browser tool.
+type LocalBrowserBotWall struct {
+	Detected          bool   `json:"detected"`
+	Family            string `json:"family,omitempty"`
+	Channel           string `json:"channel,omitempty"`
+	RecommendedRoute  string `json:"recommended_route,omitempty"`
+	RecommendedAction string `json:"recommended_action,omitempty"`
+	UpgradeAvailable  bool   `json:"upgrade_available,omitempty"`
+}
+
 // LocalBrowserToolResult contains the browser tool text and execution status.
 type LocalBrowserToolResult struct {
 	Text    string
 	IsError bool
+	BotWall *LocalBrowserBotWall
 }
 
 // LocalComputerToolResults returns a Computer tool's result whatever its
@@ -77,6 +89,10 @@ func (g *HTTPGateway) CallLocalBrowserTool(ctx context.Context, call LocalBrowse
 	if err != nil {
 		return LocalBrowserToolResult{}, err
 	}
+	return decodeLocalBrowserToolResult(result)
+}
+
+func decodeLocalBrowserToolResult(result map[string]any) (LocalBrowserToolResult, error) {
 	data, err := json.Marshal(result)
 	if err != nil {
 		return LocalBrowserToolResult{}, err
@@ -86,16 +102,29 @@ func (g *HTTPGateway) CallLocalBrowserTool(ctx context.Context, call LocalBrowse
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		Meta struct {
+			BotWall *LocalBrowserBotWall `json:"bot_wall"`
+		} `json:"_meta"`
 		IsError bool `json:"isError"`
 	}
 	if err = json.Unmarshal(data, &content); err != nil {
 		return LocalBrowserToolResult{}, err
 	}
-	texts := []string{}
-	for _, block := range content.Content {
-		if block.Type == "text" {
-			texts = append(texts, block.Text)
-		}
+	var botWall *LocalBrowserBotWall
+	if content.Meta.BotWall != nil && content.Meta.BotWall.Detected {
+		botWall = content.Meta.BotWall
 	}
-	return LocalBrowserToolResult{Text: strings.Join(texts, "\n"), IsError: content.IsError}, nil
+	texts := make([]string, 0, len(content.Content))
+	for _, block := range content.Content {
+		if block.Type != "text" {
+			continue
+		}
+		// Older Daemons append an agent-only COMPUTER_BOT_WALL text hint next to
+		// _meta.bot_wall; drop that block so Live receives only structured guidance.
+		if botWall != nil && strings.HasPrefix(strings.TrimSpace(block.Text), "COMPUTER_BOT_WALL:") {
+			continue
+		}
+		texts = append(texts, block.Text)
+	}
+	return LocalBrowserToolResult{Text: strings.Join(texts, "\n"), IsError: content.IsError, BotWall: botWall}, nil
 }

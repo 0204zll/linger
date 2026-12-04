@@ -2,8 +2,10 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
@@ -62,5 +64,36 @@ func TestLiveBrowserStaysOnATabWithoutANewOne(t *testing.T) {
 		roomagent.LocalBrowserToolCall{}, "back", articlePage, 0, roomagent.LocalBrowserToolResult{Text: moved})
 	if result.Text != moved || len(browser.calls) != 0 {
 		t.Fatalf("page=%q calls=%d", result.Text, len(browser.calls))
+	}
+}
+
+func TestFormatLiveBrowserOutputSurfacesBotWallOnFirstPart(t *testing.T) {
+	var snapshot strings.Builder
+	for range 300 {
+		snapshot.WriteString("- link \"Item on blocked page\" [ref=e1]\n")
+	}
+	raw := formatLiveBrowserOutput(roomagent.LocalBrowserToolResult{
+		Text: "### Page\n- Page URL: https://www.xiaohongshu.com/website-login/captcha\n### Snapshot\n```yaml\n" + snapshot.String() + "```\n",
+		BotWall: &roomagent.LocalBrowserBotWall{
+			Detected: true,
+			Family:   "xiaohongshu_verify",
+			Channel:  "agent_cdp",
+		},
+	}, 1, "", -1, "")
+	var payload struct {
+		BotWall       bool   `json:"bot_wall"`
+		BotWallFamily string `json:"bot_wall_family"`
+		Detail        string `json:"detail"`
+		Part          int    `json:"part"`
+		Parts         int    `json:"parts"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.BotWall || payload.BotWallFamily != "xiaohongshu_verify" || payload.Part != 1 || payload.Parts < 2 {
+		t.Fatalf("unexpected bot wall payload: %+v", payload)
+	}
+	if !strings.Contains(payload.Detail, "start_task") || strings.Contains(payload.Detail, "ui.humanPage") {
+		t.Fatalf("unexpected bot wall detail: %q", payload.Detail)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -713,13 +714,19 @@ func TestBrowserCallNotRunNamesACallThatNeverReachedChrome(t *testing.T) {
 		errNoManagedBrowser:   "browser_unavailable",
 		&BrowserCommandError{Code: "BROWSER_UNAVAILABLE", Message: "missing"}: "browser_unavailable",
 		errors.Join(errUserChromeRejected, errors.New("cleanup")):             "browser_connection_invalid",
-		errUserChromeDisconnected:                                 "browser_disconnected",
-		errUserChromeTransient:                                    "browser_connection_failed",
-		errors.Join(errUserChromeDisconnected, errOutcomeUnknown): "",
-		errors.Join(errUserChromeRejected, errOutcomeUnknown):     "",
-		errors.Join(errUserChromeTransient, errOutcomeUnknown):    "",
-		errors.New("page did not load"):                           "",
-		nil:                                                       "",
+		errUserChromeDisconnected: "browser_disconnected",
+		errUserChromeTransient:    "browser_connection_failed",
+		errBrowserRouteHumanlike:  "browser_route_humanlike",
+		fmt.Errorf("%w: remembered: %w", errBrowserRouteHumanlike, errNotSent): "browser_route_humanlike",
+		errBrowserSiteCooldown: "browser_site_cooldown",
+		fmt.Errorf("COMPUTER_BROWSER_REFUSED: %w", errBrowserSiteCooldown): "browser_site_cooldown",
+		errors.Join(errUserChromeDisconnected, errOutcomeUnknown):          "",
+		errors.Join(errUserChromeRejected, errOutcomeUnknown):              "",
+		errors.Join(errUserChromeTransient, errOutcomeUnknown):             "",
+		errors.Join(errBrowserRouteHumanlike, errOutcomeUnknown):           "",
+		errors.Join(errBrowserSiteCooldown, errOutcomeUnknown):             "",
+		errors.New("page did not load"):                                    "",
+		nil:                                                                "",
 	} {
 		if got := BrowserCallNotRun(err); got != want {
 			t.Fatalf("BrowserCallNotRun(%v) = %q, want %q", err, got, want)
@@ -1141,6 +1148,45 @@ func TestUserChromeCallAnnotatesBotWallWithoutAutoPersistingRoute(t *testing.T) 
 	}
 	if m.DomainRoute("tenant", "owner", "https://www.xiaohongshu.com/") != "" {
 		t.Fatal("userChromeCall must not auto-persist DomainRoute")
+	}
+}
+
+func TestLiveAnnotateBotWallKeepsMetaWithoutUIExecHint(t *testing.T) {
+	m := newConnectionManager(t)
+	op := &operation{
+		manager: m,
+		live:    true,
+		spec:    provider.OperationSpec{TenantID: "tenant", OwnerActorID: "owner"},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"content": []map[string]any{{
+			"type": "text",
+			"text": "### Page\n- Page URL: https://www.xiaohongshu.com/website-login/captcha\n### Snapshot\n```yaml\n- heading \"Verify\"\n```",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	annotated := op.annotateBotWall(raw, botWallChannelAgentCDP, "https://www.xiaohongshu.com/")
+	var reply struct {
+		Meta struct {
+			BotWall *botWallSignal `json:"bot_wall"`
+		} `json:"_meta"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(annotated, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Meta.BotWall == nil || !reply.Meta.BotWall.Detected || reply.Meta.BotWall.Family != "xiaohongshu_verify" || reply.Meta.BotWall.Channel != botWallChannelAgentCDP {
+		t.Fatalf("unexpected live bot_wall meta: %+v", reply.Meta.BotWall)
+	}
+	if len(reply.Content) != 1 || strings.Contains(reply.Content[0].Text, "COMPUTER_BOT_WALL") || strings.Contains(reply.Content[0].Text, "ui.humanPage") {
+		t.Fatalf("live annotateBotWall must not append ui_exec hint text: %+v", reply.Content)
+	}
+	if got := m.DomainRoute("tenant", "owner", "https://www.xiaohongshu.com/"); got != domainRouteHumanlike {
+		t.Fatalf("DomainRoute = %q, want %q", got, domainRouteHumanlike)
 	}
 }
 

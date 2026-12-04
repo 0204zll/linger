@@ -159,7 +159,24 @@ func TestBrowserConnectionDetailSendsTheUserToConnectChrome(t *testing.T) {
 	if detail, ok := BrowserConnectionDetail("browser_unavailable"); !ok || !strings.Contains(detail, "Google Chrome") || strings.Contains(detail, "Connect Chrome") {
 		t.Fatalf("browser_unavailable: %q", detail)
 	}
+	if detail, ok := BrowserConnectionDetail("browser_route_humanlike"); !ok || !strings.Contains(detail, "start_task") || strings.Contains(detail, "ui.humanPage") {
+		t.Fatalf("browser_route_humanlike: %q", detail)
+	}
+	if detail, ok := BrowserConnectionDetail("browser_site_cooldown"); !ok || !strings.Contains(detail, "cooldown") || strings.Contains(detail, "ui.humanPage") {
+		t.Fatalf("browser_site_cooldown: %q", detail)
+	}
 	if _, ok := BrowserConnectionDetail("outcome_unknown"); ok {
 		t.Fatal("an unknown outcome is not a missing connection")
+	}
+}
+
+func TestBrowserBotWallDetailMatchesChannel(t *testing.T) {
+	connected := BrowserBotWallDetail("user_chrome_extension")
+	if !strings.Contains(connected, "desktop") || !strings.Contains(connected, "start_task") || strings.Contains(connected, "ui.humanPage") {
+		t.Fatalf("connected bot wall detail: %q", connected)
+	}
+	localCDP := BrowserBotWallDetail("agent_cdp")
+	if !strings.Contains(localCDP, "start_task") || !strings.Contains(localCDP, "surface web") || strings.Contains(localCDP, "ui.humanPage") {
+		t.Fatalf("local CDP bot wall detail: %q", localCDP)
 	}
 }

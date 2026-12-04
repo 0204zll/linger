@@ -1519,7 +1519,11 @@ touching CDP or starting Playwright for remembered `bot_wall:*` or post-bot-wall
 post-bot-wall `user_authorized` domains on connected Chrome
 (`user_chrome_extension`, so an earlier local CDP `bot_wall:*` entry never
 blocks a newly connected signed-in Chrome; ordinary exploratory `launch_app`
-records remain hints and do not block `browser_navigate` on any channel). With
+records remain hints and do not block `browser_navigate` on any channel). Live
+browser calls receive `_meta.bot_wall` without the `ui_exec`-specific
+`COMPUTER_BOT_WALL` text hint, and classify `COMPUTER_ROUTE_HUMANLIKE` as
+`browser_route_humanlike` and `COMPUTER_SITE_COOLDOWN` as
+`browser_site_cooldown` before anything runs. With
 neither browser installed, a browser call fails with `BROWSER_UNAVAILABLE`
 before anything runs, which Live reports as `browser_unavailable`. Cua can
 observe the native Chrome window that Playwright connects to.

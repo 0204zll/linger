@@ -82,7 +82,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if requestedURL != "" {
 		if site := siteOf(requestedURL); site != "" {
 			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
-				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with await ui.humanPage(%q) (or ui.computer.launch_app({agent_browser: true, urls: [%q]})): %w", site, homeURLFor(requestedURL), homeURLFor(requestedURL), errNotSent)
+				return nil, fmt.Errorf("%w: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with await ui.humanPage(%q) (or ui.computer.launch_app({agent_browser: true, urls: [%q]})): %w", errBrowserRouteHumanlike, site, homeURLFor(requestedURL), homeURLFor(requestedURL), errNotSent)
 			}
 		}
 	}
@@ -500,9 +500,12 @@ func (op *operation) releaseChromeProfile() {
 
 var errUserChromeRejected = errors.New("BROWSER_CONNECTION_INVALID: the saved connection to the user's Chrome no longer works. Run `teamhub browser connect` to ask them to reconnect through a chat card, then end your turn. Do not use another browser or tool instead, and never ask for the token in a message")
 
+var errBrowserRouteHumanlike = errors.New("COMPUTER_ROUTE_HUMANLIKE")
+
 // BrowserCallNotRun names a browser call that never ran because the owner's
 // Chrome is not connected, was disconnected, its saved connection no longer
 // works, the extension did not connect in time, another task or call holds it,
+// the target domain is routed to zero-CDP humanlike browsing or in cooldown,
 // or the Computer has no browser to drive; "" for any other failure or when
 // the action's outcome is unknown.
 func BrowserCallNotRun(err error) string {
@@ -524,6 +527,10 @@ func BrowserCallNotRun(err error) string {
 		return "browser_disconnected"
 	case errors.Is(err, errUserChromeTransient):
 		return "browser_connection_failed"
+	case errors.Is(err, errBrowserRouteHumanlike):
+		return "browser_route_humanlike"
+	case errors.Is(err, errBrowserSiteCooldown):
+		return "browser_site_cooldown"
 	case errors.Is(err, errNoManagedBrowser):
 		return "browser_unavailable"
 	}
@@ -1180,7 +1187,7 @@ func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedU
 		return result
 	}
 	lastURL := op.getLastBrowserURL()
-	annotated, signal, observedURL, recordURL, isErr := annotateBotWallForChannel(result, channel, requestedURL, lastURL)
+	annotated, signal, observedURL, recordURL, isErr := annotateBotWallForChannelWithHint(result, channel, requestedURL, lastURL, op == nil || !op.live)
 	if isErr {
 		return result
 	}
@@ -1203,6 +1210,10 @@ func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedU
 }
 
 func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, lastURL string) (json.RawMessage, *botWallSignal, string, string, bool) {
+	return annotateBotWallForChannelWithHint(result, channel, requestedURL, lastURL, true)
+}
+
+func annotateBotWallForChannelWithHint(result json.RawMessage, channel, requestedURL, lastURL string, includeHint bool) (json.RawMessage, *botWallSignal, string, string, bool) {
 	var reply map[string]any
 	if json.Unmarshal(result, &reply) != nil {
 		return result, nil, "", "", false
@@ -1245,24 +1256,26 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 	}
 	meta["bot_wall"] = signal
 	reply["_meta"] = meta
-	var hint string
-	if channel == botWallChannelUserChrome {
-		if observedURL != "" {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
+	if includeHint {
+		var hint string
+		if channel == botWallChannelUserChrome {
+			if observedURL != "" {
+				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
+			} else {
+				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
+			}
 		} else {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
+			switch {
+			case observedURL != "" && recordURL != "":
+				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
+			case observedURL != "":
+				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
+			default:
+				hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
+			}
 		}
-	} else {
-		switch {
-		case observedURL != "" && recordURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
-		case observedURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
-		default:
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
-		}
+		reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
 	}
-	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
 	encoded, err := json.Marshal(reply)
 	if err != nil {
 		return result, signal, observedURL, recordURL, false
