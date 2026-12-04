@@ -699,6 +699,15 @@ function ComputerModels({
 
   const showHeaderUtilities =
     Boolean(view?.available) && shownTab !== "byok" && shownTab !== "voice";
+  const showDownloadSource = Boolean(
+    shownTab === "local" &&
+    view?.available &&
+    view.models.length > 0 &&
+    view.viewer_is_owner &&
+    !offline,
+  );
+  const showTabsSkeleton =
+    !status && hasOwnedSource && !offline && source.isPending;
 
   return (
     <>
@@ -764,25 +773,40 @@ function ComputerModels({
         ) : null}
       </header>
 
-      {status ? (
-        <ModelSourceTabs
-          active={status.mode}
-          onChange={changeTab}
-          showVoiceTab={localSpeechEnabled}
-          value={shownTab}
-          voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
-          voiceStatus={voiceStatus}
-        />
-      ) : hasOwnedSource && !offline && source.isPending ? (
+      {status || showTabsSkeleton || showDownloadSource ? (
         <div
-          aria-hidden
-          className="mt-5 flex"
-          data-model-source-tabs-loading=""
+          className="mt-5 flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
+          data-models-toolbar=""
         >
-          <div className="inline-flex h-10 items-center gap-0.5 rounded-xl bg-muted/75 p-1 shadow-[inset_0_1px_1px_rgba(0,0,0,0.04)]">
-            <Skeleton className="h-8 w-[88px] rounded-lg" />
-            <Skeleton className="h-8 w-[58px] rounded-lg opacity-50" />
+          <div className="flex min-h-8.5 items-center">
+            {status ? (
+              <ModelSourceTabs
+                active={status.mode}
+                onChange={changeTab}
+                showVoiceTab={localSpeechEnabled}
+                value={shownTab}
+                voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
+                voiceStatus={voiceStatus}
+              />
+            ) : showTabsSkeleton ? (
+              <div
+                aria-hidden
+                className="flex"
+                data-model-source-tabs-loading=""
+              >
+                <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                  <Skeleton className="h-7 w-[88px] rounded-md" />
+                  <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
+                </div>
+              </div>
+            ) : null}
           </div>
+          {showDownloadSource ? (
+            <DownloadSourceControl
+              computerId={computerId}
+              tenantId={tenantId}
+            />
+          ) : null}
         </div>
       ) : null}
       {source.isError && !switcher.failure && !offline ? (
@@ -2008,79 +2032,69 @@ function Library({
               ) : null}
             </>
           ) : (
-            <>
-              {!offline && !readOnly ? (
-                <DownloadSourceControl
-                  computerId={computerId}
-                  tenantId={tenantId}
-                />
-              ) : null}
-              <section aria-label={t(m.title)} className="mt-6 grid gap-6">
-                {sections.spotlightPosition === "top" ? spotlightNode : null}
-                {sections.onComputer.length > 0 ? (
-                  <div className="grid gap-2">
-                    <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                      {t(m.sectionOnComputer)}
-                    </h2>
-                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                      {sections.onComputer.map((group) =>
-                        renderModelGroup(group),
-                      )}
-                    </div>
-                  </div>
-                ) : null}
-                {availableCatalog.length > 0 || showVoiceModels ? (
-                  <div className="grid gap-4">
-                    <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                      {t(m.sectionAvailable)}
-                    </h2>
-                    {showVoiceModels ? (
-                      <>
-                        {availableCatalog.length > 0 ? (
-                          <div className="grid gap-2">
-                            <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                              {t(m.sectionMainModel)}
-                            </h3>
-                            <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                              {availableCatalog.map((group) =>
-                                renderModelGroup(group),
-                              )}
-                            </div>
-                          </div>
-                        ) : null}
-                        <div className="grid gap-4">
-                          <VoiceLocalModelsSection
-                            compact
-                            computerId={computerId}
-                            computerName={name}
-                            computerOffline={offline}
-                            headingLevel="h3"
-                            onSwitchToCloud={onSwitchToCloud}
-                            tenantId={tenantId}
-                          />
-                          <VoiceLocalTtsModelsSection
-                            computerId={computerId}
-                            computerName={name}
-                            computerOffline={offline}
-                            headingLevel="h3"
-                            tenantId={tenantId}
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                        {availableCatalog.map((group) =>
-                          renderModelGroup(group),
-                        )}
-                      </div>
+            <section aria-label={t(m.title)} className="mt-6 grid gap-6">
+              {sections.spotlightPosition === "top" ? spotlightNode : null}
+              {sections.onComputer.length > 0 ? (
+                <div className="grid gap-2">
+                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
+                    {t(m.sectionOnComputer)}
+                  </h2>
+                  <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                    {sections.onComputer.map((group) =>
+                      renderModelGroup(group),
                     )}
                   </div>
-                ) : null}
-                {sections.spotlightPosition === "afterAvailable"
-                  ? spotlightNode
-                  : null}
-              </section>
-            </>
+                </div>
+              ) : null}
+              {availableCatalog.length > 0 || showVoiceModels ? (
+                <div className="grid gap-4">
+                  <h2 className="px-1 text-xs font-medium text-muted-foreground">
+                    {t(m.sectionAvailable)}
+                  </h2>
+                  {showVoiceModels ? (
+                    <>
+                      {availableCatalog.length > 0 ? (
+                        <div className="grid gap-2">
+                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
+                            {t(m.sectionMainModel)}
+                          </h3>
+                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                            {availableCatalog.map((group) =>
+                              renderModelGroup(group),
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                      <div className="grid gap-4">
+                        <VoiceLocalModelsSection
+                          compact
+                          computerId={computerId}
+                          computerName={name}
+                          computerOffline={offline}
+                          headingLevel="h3"
+                          onSwitchToCloud={onSwitchToCloud}
+                          tenantId={tenantId}
+                        />
+                        <VoiceLocalTtsModelsSection
+                          computerId={computerId}
+                          computerName={name}
+                          computerOffline={offline}
+                          headingLevel="h3"
+                          tenantId={tenantId}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                      {availableCatalog.map((group) => renderModelGroup(group))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+              {sections.spotlightPosition === "afterAvailable"
+                ? spotlightNode
+                : null}
+            </section>
           )}
         </>
       )}

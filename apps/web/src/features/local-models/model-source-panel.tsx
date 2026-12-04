@@ -273,52 +273,50 @@ export function ModelSourceTabs({
     : modes;
 
   return (
-    <div className="mt-5 flex">
-      <SegmentedTabs
-        items={visibleTabs.map((mode) => {
-          const voiceFailed = mode === "voice" && voiceStatus === "failed";
-          const hasActiveDot =
-            mode === "voice" ? voiceStatus === "in-use" : mode === active;
-          return {
-            id: mode,
-            label: (
-              <>
-                {hasActiveDot ? (
-                  <span
-                    aria-label={t(m.inUse)}
-                    className="size-1.5 rounded-full bg-app-success"
-                    role="img"
-                  />
-                ) : voiceFailed ? (
-                  <span
-                    aria-label={t(m.voiceFailedToLoad)}
-                    className="size-1.5 rounded-full bg-app-danger"
-                    role="img"
-                  />
-                ) : null}
-                {mode === "voice"
-                  ? (voiceLabel ?? "Voice")
-                  : t(modelSourceModeLabels[mode])}
-              </>
-            ),
-            wrap:
-              mode === "byok"
-                ? (tab) => (
-                    <Hint
-                      align="start"
-                      placement="top"
-                      text={t(m.byokExplanation)}
-                    >
-                      {tab}
-                    </Hint>
-                  )
-                : undefined,
-          };
-        })}
-        label={t(m.modelSource)}
-        onChange={onChange}
-        value={value}
-      />
-    </div>
+    <SegmentedTabs
+      items={visibleTabs.map((mode) => {
+        const voiceFailed = mode === "voice" && voiceStatus === "failed";
+        const hasActiveDot =
+          mode === "voice" ? voiceStatus === "in-use" : mode === active;
+        return {
+          id: mode,
+          label: (
+            <>
+              {hasActiveDot ? (
+                <span
+                  aria-label={t(m.inUse)}
+                  className="size-1.5 rounded-full bg-app-success"
+                  role="img"
+                />
+              ) : voiceFailed ? (
+                <span
+                  aria-label={t(m.voiceFailedToLoad)}
+                  className="size-1.5 rounded-full bg-app-danger"
+                  role="img"
+                />
+              ) : null}
+              {mode === "voice"
+                ? (voiceLabel ?? "Voice")
+                : t(modelSourceModeLabels[mode])}
+            </>
+          ),
+          wrap:
+            mode === "byok"
+              ? (tab) => (
+                  <Hint
+                    align="start"
+                    placement="top"
+                    text={t(m.byokExplanation)}
+                  >
+                    {tab}
+                  </Hint>
+                )
+              : undefined,
+        };
+      })}
+      label={t(m.modelSource)}
+      onChange={onChange}
+      value={value}
+    />
   );
 }

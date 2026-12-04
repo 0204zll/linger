@@ -5645,6 +5645,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
+    expect(
+      await screen.findByRole("combobox", { name: "Download source" }),
+    ).toBeVisible();
 
     localTab.focus();
     fireEvent.keyDown(localTab, { key: "ArrowRight" });
@@ -5657,6 +5660,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       screen.queryByRole("button", { name: "Recheck memory" }),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Download source" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
     expect(
@@ -5664,6 +5670,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toHaveFocus();
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByRole("combobox", { name: "Download source" }),
     ).toBeVisible();
   });
 
