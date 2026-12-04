@@ -21,12 +21,7 @@ import { DesktopBarSlot } from "@/app/desktop-frame";
 import { isDesktopShell } from "@/app/desktop-shell";
 import { AccountMenu } from "@/features/auth/account-menu";
 import { authMessages } from "@/features/auth/auth.messages";
-import { DesktopUpdateCapsuleHost } from "@/features/auth/desktop-update";
 import { useLogout } from "@/features/auth/use-logout";
-import {
-  DesktopChangelogDialogHost,
-  DesktopUpdateProvider,
-} from "@/features/desktop-update/desktop-update-provider";
 
 import { Button } from "@/components/ui/button";
 import { useGlobalSearchShortcut } from "@/features/search/search-shortcut";
@@ -307,10 +302,6 @@ function RoomShellContent({
   );
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const roomOpen = Boolean(useParams().roomId);
-  const libraryOpen =
-    /^\/t\/[^/]+\/(?:library(?:\/|$)|documents\/[^/]+\/?$|wiki-preview\/?$)/.test(
-      location.pathname,
-    );
   const openMobileNavigation = useCallback(
     () => setMobileNavigationOpen(true),
     [],
@@ -353,154 +344,145 @@ function RoomShellContent({
   const loadingPathname = changingPage ? pendingPathname! : location.pathname;
 
   return (
-    <DesktopUpdateProvider>
-      <ActorAvatarImageProvider identity={identity} tenantId={tenantId}>
-        <OpenMobileNavigationContext value={openMobileNavigation}>
-          {/* Inside the avatar provider so the window can show Another Me. */}
-          <RecordingWindowHost tenantId={tenantId} />
-          <VoiceModeWindowHost
-            anotherMeActorId={anotherMeActorId}
-            currentActorId={
-              identity.actors.find((actor) => actor.tenant_id === tenantId)?.id
+    <ActorAvatarImageProvider identity={identity} tenantId={tenantId}>
+      <OpenMobileNavigationContext value={openMobileNavigation}>
+        {/* Inside the avatar provider so the window can show Another Me. */}
+        <RecordingWindowHost tenantId={tenantId} />
+        <VoiceModeWindowHost
+          anotherMeActorId={anotherMeActorId}
+          currentActorId={
+            identity.actors.find((actor) => actor.tenant_id === tenantId)?.id
+          }
+        />
+        <div
+          className="app-shell flex h-dvh min-h-0 overflow-hidden bg-app-canvas text-app-ink"
+          inert={inert}
+        >
+          <RoomNavigation
+            username={spaceOwnerNameFor(identity, tenantId)}
+            accountMenu={
+              <AccountMenu
+                identity={identity}
+                tenantId={tenantId}
+                isPending={logout.isPending}
+                onLogout={logout.mutate}
+                onNavigate={() => setMobileNavigationOpen(false)}
+                onOpenSettings={() =>
+                  void navigate(`/t/${tenantId}/settings/account`)
+                }
+                settingsOpen={settingsOpen}
+              />
             }
+            mobileOpen={mobileNavigationOpen}
+            onCloseMobile={() => setMobileNavigationOpen(false)}
+            onCreateRoom={() => setCreateRoomOpen(true)}
+            onOpenSearch={() => setSearchOpen(true)}
+            pendingPathname={navigation.location?.pathname}
+            rooms={rooms}
+            anotherMeRoomId={anotherMeRoomId}
+            navigationStatus={navigationStatus}
+            tenant={tenant}
           />
-          <div
-            className="app-shell flex h-dvh min-h-0 overflow-hidden bg-app-canvas text-app-ink"
-            inert={inert}
-          >
-            <RoomNavigation
-              username={spaceOwnerNameFor(identity, tenantId)}
-              accountMenu={
-                <AccountMenu
-                  identity={identity}
-                  tenantId={tenantId}
-                  isPending={logout.isPending}
-                  onLogout={logout.mutate}
-                  onNavigate={() => setMobileNavigationOpen(false)}
-                  onOpenSettings={() =>
-                    void navigate(`/t/${tenantId}/settings/account`)
-                  }
-                  settingsOpen={settingsOpen}
-                />
-              }
-              mobileOpen={mobileNavigationOpen}
-              onCloseMobile={() => setMobileNavigationOpen(false)}
-              onCreateRoom={() => setCreateRoomOpen(true)}
-              onOpenSearch={() => setSearchOpen(true)}
-              pendingPathname={navigation.location?.pathname}
-              rooms={rooms}
-              anotherMeRoomId={anotherMeRoomId}
-              navigationStatus={navigationStatus}
-              tenant={tenant}
-            />
-            <div className="app-work-surface flex min-w-0 flex-1 flex-col">
-              {/* A Room puts this menu button in its own header, so narrow
+          <div className="app-work-surface flex min-w-0 flex-1 flex-col">
+            {/* A Room puts this menu button in its own header, so narrow
               screens keep one top bar there. */}
-              {roomOpen ? null : (
-                <div className="flex h-(--app-header-height) shrink-0 items-center gap-3 bg-app-sidebar px-3 md:hidden">
-                  <MobileNavigationButton />
-                  <span className="truncate text-sm font-medium">
-                    {t(navigationMessages.space, {
-                      name: spaceOwnerNameFor(identity, tenantId),
-                    })}
-                  </span>
-                </div>
-              )}
-              {logout.error ? (
-                <div
-                  className="flex shrink-0 items-center gap-3 px-4 py-3 text-sm text-app-danger"
-                  role="alert"
-                >
-                  <span>{t(authMessages.logoutUnconfirmed)}</span>
-                  <Button
-                    data-voice-risk="never"
-                    loading={logout.isPending}
-                    onClick={logout.mutate}
-                    tone="ghost"
-                  >
-                    {logout.isPending
-                      ? t(roomSurfaceMessages.loggingOut)
-                      : t(roomSurfaceMessages.retryLogout)}
-                  </Button>
-                </div>
-              ) : null}
-              {/* Pages without their own header row put their title in this bar
-              on the desktop window frame; Room and Library hide it. */}
-              {desktopShell ? (
-                <div className="desktop-frame-bar">
-                  <div
-                    className="flex min-w-0 flex-1"
-                    ref={setFrameTitleSlot}
-                  />
-                </div>
-              ) : null}
-              <div className="app-page-card flex min-h-0 min-w-0 flex-1 flex-col">
-                {!roomOpen && !libraryOpen ? (
-                  <DesktopUpdateCapsuleHost />
-                ) : null}
-                <DesktopBarSlot value={frameTitleSlot}>
-                  {changingPage ? (
-                    <AuthenticatedRouteLoading
-                      pathname={loadingPathname}
-                      rooms={rooms}
-                    />
-                  ) : (
-                    <Suspense
-                      fallback={
-                        <AuthenticatedRouteLoading
-                          pathname={loadingPathname}
-                          rooms={rooms}
-                        />
-                      }
-                      key={routeLayoutKey(location.pathname)}
-                    >
-                      <Outlet />
-                    </Suspense>
-                  )}
-                </DesktopBarSlot>
+            {roomOpen ? null : (
+              <div className="flex h-(--app-header-height) shrink-0 items-center gap-3 bg-app-sidebar px-3 md:hidden">
+                <MobileNavigationButton />
+                <span className="truncate text-sm font-medium">
+                  {t(navigationMessages.space, {
+                    name: spaceOwnerNameFor(identity, tenantId),
+                  })}
+                </span>
               </div>
+            )}
+            {logout.error ? (
+              <div
+                className="flex shrink-0 items-center gap-3 px-4 py-3 text-sm text-app-danger"
+                role="alert"
+              >
+                <span>{t(authMessages.logoutUnconfirmed)}</span>
+                <Button
+                  data-voice-risk="never"
+                  loading={logout.isPending}
+                  onClick={logout.mutate}
+                  tone="ghost"
+                >
+                  {logout.isPending
+                    ? t(roomSurfaceMessages.loggingOut)
+                    : t(roomSurfaceMessages.retryLogout)}
+                </Button>
+              </div>
+            ) : null}
+            {/* Pages without their own header row put their title in this bar
+              on the desktop window frame; Room and Library hide it. */}
+            {desktopShell ? (
+              <div className="desktop-frame-bar">
+                <div className="flex min-w-0 flex-1" ref={setFrameTitleSlot} />
+              </div>
+            ) : null}
+            <div className="app-page-card flex min-h-0 min-w-0 flex-1 flex-col">
+              <DesktopBarSlot value={frameTitleSlot}>
+                {changingPage ? (
+                  <AuthenticatedRouteLoading
+                    pathname={loadingPathname}
+                    rooms={rooms}
+                  />
+                ) : (
+                  <Suspense
+                    fallback={
+                      <AuthenticatedRouteLoading
+                        pathname={loadingPathname}
+                        rooms={rooms}
+                      />
+                    }
+                    key={routeLayoutKey(location.pathname)}
+                  >
+                    <Outlet />
+                  </Suspense>
+                )}
+              </DesktopBarSlot>
             </div>
-            {newRoomId ? (
-              <Suspense fallback={null}>
-                <RoomAddMembersDialog
-                  key={newRoomId}
-                  tenantId={tenantId}
-                  roomId={newRoomId}
-                  onClose={() => {
-                    const state = { ...location.state };
-                    delete state.newRoomId;
-                    void navigate(location.pathname + location.search, {
-                      replace: true,
-                      state,
-                    });
-                  }}
-                />
-              </Suspense>
-            ) : null}
-            {createRoomOpen ? (
-              <Suspense fallback={null}>
-                <RoomCreator
-                  onClose={() => setCreateRoomOpen(false)}
-                  tenantId={tenantId}
-                />
-              </Suspense>
-            ) : null}
-            {searchOpen ? (
-              <Suspense fallback={null}>
-                <GlobalSearchDialog
-                  initialQuery={searchQuery}
-                  onClose={() => {
-                    setSearchOpen(false);
-                    setSearchQuery("");
-                  }}
-                  tenantId={tenantId}
-                />
-              </Suspense>
-            ) : null}
-            <DesktopChangelogDialogHost />
           </div>
-        </OpenMobileNavigationContext>
-      </ActorAvatarImageProvider>
-    </DesktopUpdateProvider>
+          {newRoomId ? (
+            <Suspense fallback={null}>
+              <RoomAddMembersDialog
+                key={newRoomId}
+                tenantId={tenantId}
+                roomId={newRoomId}
+                onClose={() => {
+                  const state = { ...location.state };
+                  delete state.newRoomId;
+                  void navigate(location.pathname + location.search, {
+                    replace: true,
+                    state,
+                  });
+                }}
+              />
+            </Suspense>
+          ) : null}
+          {createRoomOpen ? (
+            <Suspense fallback={null}>
+              <RoomCreator
+                onClose={() => setCreateRoomOpen(false)}
+                tenantId={tenantId}
+              />
+            </Suspense>
+          ) : null}
+          {searchOpen ? (
+            <Suspense fallback={null}>
+              <GlobalSearchDialog
+                initialQuery={searchQuery}
+                onClose={() => {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }}
+                tenantId={tenantId}
+              />
+            </Suspense>
+          ) : null}
+        </div>
+      </OpenMobileNavigationContext>
+    </ActorAvatarImageProvider>
   );
 }

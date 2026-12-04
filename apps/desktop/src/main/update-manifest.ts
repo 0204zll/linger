@@ -1,9 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
-import { compareVersions } from "@linger/service-kit/semver";
 import { z } from "zod";
-
-export { compareVersions };
 
 // The update feed has the layout of GitHub Releases: the newest stable
 // release's manifest.json plus manifest.json.sig (an Ed25519 signature over
@@ -430,6 +427,42 @@ export function evaluateShellCompatibility(
   }
   return { status: "shell-upgrade-required", minShellVersion };
 }
+
+// Positive when a is newer than b, by semantic version precedence: x.y.z
+// numerically, then a prerelease (0.17.0-rc.1) before its release.
+export function compareVersions(a: string, b: string): number {
+  const [coreA, preA] = splitVersion(a);
+  const [coreB, preB] = splitVersion(b);
+  const pa = coreA.split(".").map(Number);
+  const pb = coreB.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  if (preA === undefined || preB === undefined)
+    return preA === preB ? 0 : preA === undefined ? 1 : -1;
+  const ia = preA.split(".");
+  const ib = preB.split(".");
+  for (let i = 0; i < Math.max(ia.length, ib.length); i++) {
+    const x = ia[i];
+    const y = ib[i];
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+const splitVersion = (version: string): [string, string | undefined] => {
+  const dash = version.indexOf("-");
+  return dash < 0
+    ? [version, undefined]
+    : [version.slice(0, dash), version.slice(dash + 1)];
+};
 
 export function packageFor(
   manifest: UpdateManifest,

@@ -40,10 +40,6 @@ installation core.
   `{name}` placeholders and `<tag>` spans), exported as
   `@linger/service-kit/messages` for the Web client and the desktop shell.
   It holds no catalog and no language choice.
-- `src/semver.ts`: isomorphic semantic version matching (`SEMVER_PATTERN`) and
-  precedence comparison (`compareVersions`), exported as
-  `@linger/service-kit/semver` for Desktop update manifests and Web desktop
-  updater state.
 - `src/node.ts`: Node-only entry (`sha256Hex`, `createJsonLogger`,
   `serviceCredential`, `isLoopbackLiveKitUrl`, `sanitizeLiveKitProxyEnv`,
   `applyLiveKitProxyEnv`). `serviceCredential` takes the environment from its

@@ -21,6 +21,4 @@ export const accountMenuMessages = defineMessages("accountMenu", {
   downloadUpdate: "Download Update",
   failed: "Update failed: {error}",
   tryAgain: "Try Again",
-  rolledBack: "Rolled back to {version}",
-  releaseNotes: "Release notes",
 });

@@ -1,4 +1,9 @@
-import { Logout01Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import {
+  Download04Icon,
+  Logout01Icon,
+  RefreshIcon,
+  Settings01Icon,
+} from "@hugeicons/core-free-icons";
 
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
@@ -21,75 +26,75 @@ interface UpdatePresentation {
   // A full error for the tooltip when the line is cut short.
   readonly detail?: string;
   readonly action?: { label: string; run: "install" | "check" };
-  // Hairline ring around the avatar tile instead of a status dot (v5.2).
-  readonly ring?: "warning" | "danger";
+  // An update waits for the person: the avatar carries a dot.
+  readonly attention: boolean;
 }
 
 // What the account menu shows for the desktop app's updater state.
 function updatePresentation(
   state: DesktopUpdate["state"],
-  rollbackNotice: NonNullable<DesktopUpdate["info"]>["rollbackNotice"],
   t: Translate,
 ): UpdatePresentation {
-  const m = accountMenuMessages;
-  const svc =
+  const isServiceUpdate =
     state !== undefined &&
     "scope" in state &&
     (state.scope === "web" || state.scope === "backend");
   switch (state?.kind) {
+    case "checking":
+      return { status: t(accountMenuMessages.checking), attention: false };
     case "downloading":
       return {
-        status: svc
-          ? t(m.serviceDownloading)
-          : t(m.downloading, { version: state.version }),
+        status: isServiceUpdate
+          ? t(accountMenuMessages.serviceDownloading)
+          : t(accountMenuMessages.downloading, { version: state.version }),
+        attention: false,
       };
     case "ready":
       return {
-        status: svc
-          ? t(m.serviceReady)
-          : t(m.ready, { version: state.version }),
+        status: isServiceUpdate
+          ? t(accountMenuMessages.serviceReady)
+          : t(accountMenuMessages.ready, { version: state.version }),
         action: {
-          label: t(svc ? m.updateServices : m.restartToUpdate),
+          label: isServiceUpdate
+            ? t(accountMenuMessages.updateServices)
+            : t(accountMenuMessages.restartToUpdate),
           run: "install",
         },
-        ring: "warning",
+        attention: true,
       };
     case "waiting":
       return {
-        status: svc
-          ? t(m.serviceWaiting)
-          : t(m.waiting, { version: state.version }),
-        ring: "warning",
+        status: isServiceUpdate
+          ? t(accountMenuMessages.serviceWaiting)
+          : t(accountMenuMessages.waiting, { version: state.version }),
+        attention: false,
       };
     case "installing":
       return {
-        status: svc
-          ? t(m.serviceInstalling)
-          : t(m.installing, { version: state.version }),
+        status: isServiceUpdate
+          ? t(accountMenuMessages.serviceInstalling)
+          : t(accountMenuMessages.installing, { version: state.version }),
+        attention: false,
       };
     case "available":
       return {
-        status: t(m.available, { version: state.version }),
-        action: { label: t(m.downloadUpdate), run: "install" },
-        ring: "warning",
+        status: t(accountMenuMessages.available, { version: state.version }),
+        action: {
+          label: t(accountMenuMessages.downloadUpdate),
+          run: "install",
+        },
+        attention: true,
       };
     case "failed":
       return {
-        status: t(m.failed, { error: state.error }),
+        status: t(accountMenuMessages.failed, { error: state.error }),
         tone: "danger",
         detail: state.error,
-        action: { label: t(m.tryAgain), run: "check" },
-        ring: "danger",
+        action: { label: t(accountMenuMessages.tryAgain), run: "check" },
+        attention: false,
       };
     default:
-      if (rollbackNotice) {
-        return {
-          status: t(m.rolledBack, { version: rollbackNotice.toVersion }),
-          detail: rollbackNotice.reason,
-          ring: "warning",
-        };
-      }
-      return state?.kind === "checking" ? { status: t(m.checking) } : {};
+      return { attention: false };
   }
 }
 
@@ -118,59 +123,46 @@ export function AccountMenu({
   const inSettings = settingsOpen;
   const desktop = useDesktopUpdate();
   const t = useT();
-  const update = updatePresentation(
-    desktop?.state,
-    desktop?.info?.rollbackNotice,
-    t,
-  );
+  const update = updatePresentation(desktop?.state, t);
   const action = desktop && update.action;
-  const actionIcon =
-    desktop?.state?.kind === "available"
-      ? desktop.icons?.download
-      : desktop?.icons?.refresh;
-  const updateItems: ActionMenuItem[] = [];
-  if (action) {
-    updateItems.push({
-      label: action.label,
-      icon: actionIcon ? <Icon icon={actionIcon} size={14} /> : undefined,
-      onSelect: action.run === "install" ? desktop.install : desktop.check,
-    });
-  }
-  if (desktop?.canOpenChangelog) {
-    updateItems.push({
-      label: t(accountMenuMessages.releaseNotes),
-      icon: desktop.icons ? (
-        <Icon icon={desktop.icons.releaseNotes} size={14} />
-      ) : undefined,
-      onSelect: () => {
-        onNavigate();
-        desktop.openChangelog?.();
-      },
-    });
-  }
-  const ringTone = desktop ? update.ring : undefined;
+  const updateItems: ActionMenuItem[] = action
+    ? [
+        {
+          label: action.label,
+          icon: (
+            <Icon
+              icon={
+                desktop.state?.kind === "available"
+                  ? Download04Icon
+                  : RefreshIcon
+              }
+              size={14}
+            />
+          ),
+          onSelect: action.run === "install" ? desktop.install : desktop.check,
+        },
+      ]
+    : [];
   return (
     <ActionMenu
       label={t(accountMenuMessages.label)}
       placement="top-start"
       buttonClassName={`flex size-11 items-center justify-center rounded-full outline-none transition-colors hover:bg-sidebar-muted aria-expanded:bg-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring md:size-8 ${inSettings ? "bg-sidebar-muted" : ""}`}
       trigger={
-        <span
-          className={cn(
-            "relative flex rounded-[20%] transition-shadow",
-            ringTone && "ring-2 ring-offset-2 ring-offset-app-sidebar",
-            ringTone === "warning" && "ring-app-warning/70",
-            ringTone === "danger" && "ring-app-danger/60",
-          )}
-          data-testid={ringTone ? "account-update-ring" : undefined}
-          data-update-ring={ringTone}
-        >
+        <span className="relative flex">
           <ActorAvatar
             actorId={currentActor?.id}
             kind="human"
             name={name}
             size="xs"
           />
+          {desktop && update.attention ? (
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-(--app-unread) ring-2 ring-app-sidebar"
+              data-testid="account-update-dot"
+            />
+          ) : null}
         </span>
       }
       header={

@@ -4,7 +4,6 @@ import { Outlet, useLocation, useParams } from "react-router";
 
 import { DesktopBarSlot } from "@/app/desktop-frame";
 import { isDesktopShell } from "@/app/desktop-shell";
-import { DesktopUpdateCapsuleHost } from "@/features/auth/desktop-update";
 import { documentQueryOptions } from "@/features/rooms/room-queries";
 import { RouteContentBoundary } from "@/features/rooms/route-content-boundary";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
@@ -117,10 +116,7 @@ export function LibraryLayout() {
                 />
               </LibrarySidebar>
             ) : null}
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <DesktopUpdateCapsuleHost />
-              {content}
-            </div>
+            {content}
           </div>
         </div>
       </DesktopBarSlot>
