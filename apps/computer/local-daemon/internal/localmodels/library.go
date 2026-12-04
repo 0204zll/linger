@@ -1970,11 +1970,10 @@ func cloneSnapshot(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
 	return clone
 }
 
-// reconcile rereads the library while the last read cannot be trusted to
-// be followed by a report of its own: a download or load this Daemon is not
-// supervising (one a previous Daemon started) runs, or the read failed. A
-// failed read is retried with backoff instead of ending the watch; the loop
-// ends only after a successful read with nothing to follow, or on Close.
+// reconcile watches adopted downloads/loads from disk job files while their OS
+// PIDs are alive (publishing throttled updates with zero Python forks) and runs
+// an authoritative Refresh once a job finishes, disappears, exits, or cannot be
+// read from disk, or when the last read failed (retrying with backoff).
 func (l *Library) reconcile(snapshot wire.LocalModelsSnapshot) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1983,30 +1982,200 @@ func (l *Library) reconcile(snapshot wire.LocalModelsSnapshot) {
 	}
 	l.polling = true
 	l.wg.Add(1)
-	go func() {
-		defer l.wg.Done()
-		delay := l.progressInterval
-		for {
-			select {
-			case <-l.ctx.Done():
-				return
-			case <-time.After(delay):
-			}
-			next := l.Refresh(l.ctx)
-			l.mu.Lock()
-			if !l.needsRereadLocked(next) {
+	go l.pollAdopted(!snapshot.Available)
+}
+
+func (l *Library) pollAdopted(retryFailedRead bool) {
+	defer l.wg.Done()
+	delay := l.progressInterval
+	for {
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		l.mu.Lock()
+		if l.closed {
+			l.polling = false
+			l.mu.Unlock()
+			return
+		}
+		available := !retryFailedRead && l.current != nil && l.current.Available
+		var adoptedIDs []string
+		if available {
+			adoptedIDs = l.adoptedJobIDsLocked(*l.current)
+			if len(adoptedIDs) == 0 {
 				l.polling = false
 				l.mu.Unlock()
 				return
 			}
-			l.mu.Unlock()
-			if next.Available {
+		}
+		stateDir := ""
+		if l.tool != nil {
+			stateDir = l.tool.StateDirectory
+		}
+		l.mu.Unlock()
+
+		if available {
+			activeJobs := make([]diskLibraryJob, 0, len(adoptedIDs))
+			allActive := true
+			for _, id := range adoptedIDs {
+				job, st := readDiskLibraryJob(stateDir, id)
+				if st != diskJobActive {
+					allActive = false
+					break
+				}
+				activeJobs = append(activeJobs, job)
+			}
+			if allActive {
+				l.applyDiskAdoptedJobs(activeJobs)
 				delay = l.progressInterval
-			} else {
-				delay = min(2*delay, maxRereadInterval)
+				continue
 			}
 		}
-	}()
+
+		next := l.Refresh(l.ctx)
+		retryFailedRead = !next.Available
+		l.mu.Lock()
+		if l.closed || !l.needsRereadLocked(next) {
+			l.polling = false
+			l.mu.Unlock()
+			return
+		}
+		l.mu.Unlock()
+		if next.Available {
+			delay = l.progressInterval
+		} else {
+			delay = min(2*delay, maxRereadInterval)
+		}
+	}
+}
+
+func (l *Library) adoptedJobIDsLocked(snapshot wire.LocalModelsSnapshot) []string {
+	var ids []string
+	for _, model := range snapshot.Models {
+		if model.State != "downloading" && model.State != "loading" {
+			continue
+		}
+		if _, probing := l.probes[model.ID]; probing {
+			continue
+		}
+		if _, supervised := l.jobs[model.ID]; !supervised {
+			ids = append(ids, model.ID)
+		}
+	}
+	return ids
+}
+
+func (l *Library) applyDiskAdoptedJobs(jobs []diskLibraryJob) {
+	if len(jobs) == 0 {
+		return
+	}
+	l.publishMu.Lock()
+	defer l.publishMu.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.current == nil || !l.current.Available {
+		return
+	}
+	changed := false
+	immediate := false
+	for _, job := range jobs {
+		if _, supervised := l.jobs[job.Model]; supervised {
+			continue
+		}
+		if _, probing := l.probes[job.Model]; probing {
+			continue
+		}
+		rowChanged, rowImmediate := applyDiskLibraryJob(l.current, job)
+		if rowChanged {
+			changed = true
+		}
+		if rowImmediate {
+			immediate = true
+		}
+	}
+	if !changed {
+		return
+	}
+	l.current.ObservedAt = l.now().UTC().Format(time.RFC3339Nano)
+	l.signalLocked()
+	if immediate {
+		l.publishProgressLocked()
+		return
+	}
+	l.publishThrottledLocked()
+}
+
+func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob) (changed, immediate bool) {
+	if snapshot == nil || !snapshot.Available {
+		return false, false
+	}
+	for index := range snapshot.Models {
+		model := &snapshot.Models[index]
+		if model.ID != job.Model {
+			continue
+		}
+		// Never revert a model that already transitioned to a terminal state
+		// (idle, loaded, failed, absent) while reading disk job files.
+		if model.State != "downloading" && model.State != "loading" {
+			return false, false
+		}
+		switch job.Kind {
+		case "download":
+			step := "download"
+			if job.Phase == "verify" {
+				step = "verify"
+			}
+			var ratePtr *uint64
+			if step == "download" {
+				rate := job.BytesPerSecond
+				ratePtr = &rate
+			}
+			prevState := model.State
+			prevStep := ""
+			if model.Download != nil {
+				prevStep = model.Download.Step
+			}
+			if model.State == "downloading" && model.Download != nil &&
+				model.Download.Step == step &&
+				model.Download.DoneBytes == job.Done &&
+				model.Download.TotalBytes == job.Total &&
+				equalUint64Ptr(model.Download.BytesPerSecond, ratePtr) &&
+				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+				model.Error == nil && model.Note == nil {
+				return false, false
+			}
+			model.State = "downloading"
+			model.Download = &wire.LocalModelDownloadProgress{
+				Step:           step,
+				DoneBytes:      job.Done,
+				TotalBytes:     job.Total,
+				BytesPerSecond: ratePtr,
+			}
+			model.Endpoint = nil
+			model.ConcurrencyProbing = nil
+			model.Error = nil
+			model.Note = nil
+			return true, prevState != "downloading" || prevStep != step
+		case "load":
+			if model.State == "loading" && model.Download == nil &&
+				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+				model.Error == nil && model.Note == nil {
+				return false, false
+			}
+			model.State = "loading"
+			model.Download = nil
+			model.Endpoint = nil
+			model.ConcurrencyProbing = nil
+			model.Error = nil
+			model.Note = nil
+			return true, true
+		default:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 func (l *Library) needsRereadLocked(snapshot wire.LocalModelsSnapshot) bool {

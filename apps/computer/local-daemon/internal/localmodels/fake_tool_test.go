@@ -223,6 +223,21 @@ func runFakeSpeechTool(state string, args []string) int {
 		fmt.Print("{\n \"schema\": \"localmodels.speech-event/v1\",\n \"event\": \"error\",\n \"ok\": false,\n \"code\": \"MODEL_UNKNOWN\",\n \"message\": \"unknown speech model\",\n \"model\": \"bad-model\"\n}\n")
 		return 2
 	}
+	if verb == "status" {
+		waitGate := filepath.Join(state, "speech-status-wait")
+		if _, err := os.Stat(waitGate); err == nil {
+			// Read the pre-mutation status snapshot before signaling entry so
+			// concurrent mutations cannot change what this in-flight read returns.
+			data, readErr := readFileRetrying(filepath.Join(state, "speech-status.json"))
+			_ = os.WriteFile(filepath.Join(state, "speech-status-entered"), []byte("1"), 0o600)
+			waitForGateRemoval(waitGate, 30*time.Second)
+			if readErr != nil {
+				return 1
+			}
+			_, _ = os.Stdout.Write(data)
+			return 0
+		}
+	}
 	if encoded, err := readFileRetrying(filepath.Join(state, "speech-"+verb+"-script.json")); err == nil {
 		return runFakeSidecarScript(state, "speech-status.json", encoded)
 	}

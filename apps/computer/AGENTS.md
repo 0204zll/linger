@@ -40,7 +40,21 @@
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn
-  duplicate sidecars.
+  duplicate sidecars. When a live Speech or TTS sidecar is reachable over direct
+  loopback HTTP (`sidecar_http.go`, discovered from
+  `$LOCALMODELS_STATE/runtime-index.json` with fallback to
+  `<state>/{speech,tts}/runtime.json` and owner-only `api-key`, enforcing
+  fail-closed loopback-only URL validation, `Proxy: nil`, redirect refusal, and
+  Bearer auth), `configure`, `unload`, `ShutdownSidecar`, live runtime
+  refreshes, and adopted `loading` polls talk directly to the sidecar's
+  `/health` and `/v1/{speech,tts}/{status,config,unload,shutdown}` endpoints
+  with zero Python forks while preserving full catalog rows and TTS
+  `voicesCache`, falling back transparently to the Python CLI when the sidecar
+  is stopped, unreachable, or returns an unsupported status code
+  (`404`/`405`/`501`/non-JSON). Adopted Speech and TTS downloads read
+  `$LOCALMODELS_STATE/{speech,tts}/jobs/*.json` with OS PID identity
+  verification (`job_disk.go`) at zero Python forks until the job finishes or
+  exits, then run one authoritative `Refresh`.
   A runtime in state `error` has its detail (the kit's `runtime.error`, else a
   generic `RUNTIME_ERROR`) copied onto the active or configured model's
   `error` without changing that model's state, and the first sidecar

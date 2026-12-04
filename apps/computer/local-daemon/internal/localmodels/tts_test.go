@@ -322,7 +322,9 @@ func TestTtsLibraryLoadCoalescingSupersedeUnloadAndConcurrentSynthesize(t *testi
 	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		case "/v1/audio/speech":
 			w.Header().Set("Content-Type", "audio/wav")
 			w.Header().Set("X-TTS-Sample-Rate", "24000")
@@ -552,7 +554,9 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		case "/v1/audio/speech":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)

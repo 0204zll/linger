@@ -93,13 +93,17 @@ type rawRuntimeIndexModel struct {
 }
 
 type rawRuntimeIndexSidecar struct {
-	BaseURL   string `json:"base_url"`
-	HealthURL string `json:"health_url"`
+	BaseURL    string `json:"base_url"`
+	HealthURL  string `json:"health_url"`
+	StatusURL  string `json:"status_url"`
+	APIKeyFile string `json:"api_key_file"`
 }
 
 type runtimeIndexSidecar struct {
-	BaseURL   string
-	HealthURL string
+	BaseURL    string
+	HealthURL  string
+	StatusURL  string
+	APIKeyFile string
 }
 
 type runtimeIndexData struct {
@@ -293,14 +297,18 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 	if doc.Sidecars != nil {
 		if doc.Sidecars.Speech != nil {
 			data.speech = &runtimeIndexSidecar{
-				BaseURL:   strings.TrimSpace(doc.Sidecars.Speech.BaseURL),
-				HealthURL: strings.TrimSpace(doc.Sidecars.Speech.HealthURL),
+				BaseURL:    strings.TrimSpace(doc.Sidecars.Speech.BaseURL),
+				HealthURL:  strings.TrimSpace(doc.Sidecars.Speech.HealthURL),
+				StatusURL:  strings.TrimSpace(doc.Sidecars.Speech.StatusURL),
+				APIKeyFile: strings.TrimSpace(doc.Sidecars.Speech.APIKeyFile),
 			}
 		}
 		if doc.Sidecars.Tts != nil {
 			data.tts = &runtimeIndexSidecar{
-				BaseURL:   strings.TrimSpace(doc.Sidecars.Tts.BaseURL),
-				HealthURL: strings.TrimSpace(doc.Sidecars.Tts.HealthURL),
+				BaseURL:    strings.TrimSpace(doc.Sidecars.Tts.BaseURL),
+				HealthURL:  strings.TrimSpace(doc.Sidecars.Tts.HealthURL),
+				StatusURL:  strings.TrimSpace(doc.Sidecars.Tts.StatusURL),
+				APIKeyFile: strings.TrimSpace(doc.Sidecars.Tts.APIKeyFile),
 			}
 		}
 	}
@@ -805,57 +813,11 @@ func collectLoadedDiskSpecs(records []diskModelRecord, targetSpec DirectPiModelS
 // (localmodels.runtime-index/v1) and falling back to
 // $LOCALMODELS_STATE/<subdir>/runtime.json when absent or missing the sidecar.
 func readSidecarRuntimeHealthURL(stateDir, subdir string) (string, bool) {
-	if strings.TrimSpace(stateDir) == "" || subdir == "" {
+	ep, err := discoverSidecarEndpoint(stateDir, subdir)
+	if err != nil || ep.HealthURL == "" {
 		return "", false
 	}
-	if idx, ok := readRuntimeIndex(stateDir); ok {
-		var sidecar *runtimeIndexSidecar
-		switch subdir {
-		case "speech":
-			sidecar = idx.speech
-		case "tts":
-			sidecar = idx.tts
-		}
-		if sidecar != nil && (sidecar.HealthURL != "" || sidecar.BaseURL != "") {
-			if sidecar.BaseURL != "" {
-				if _, validBase := parseLoopbackHTTPURL(sidecar.BaseURL, true); !validBase {
-					return "", false
-				}
-			}
-			if sidecar.HealthURL != "" {
-				healthURL := validatedLoopbackURL(sidecar.HealthURL)
-				if healthURL == "" {
-					return "", false
-				}
-				return healthURL, true
-			}
-			healthURL := loopbackHealthURL(sidecar.BaseURL, false)
-			if healthURL == "" {
-				return "", false
-			}
-			return healthURL, true
-		}
-	}
-	path := filepath.Join(filepath.Clean(stateDir), subdir, "runtime.json")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	raw, err := readBounded(path, maxSidecarRuntimeBytes)
-	if err != nil {
-		return "", false
-	}
-	var doc struct {
-		BaseURL string `json:"base_url"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return "", false
-	}
-	healthURL := loopbackHealthURL(doc.BaseURL, false)
-	if healthURL == "" {
-		return "", false
-	}
-	return healthURL, true
+	return ep.HealthURL, true
 }
 
 // resolveSidecarHealthURL returns the validated loopback health URL for a

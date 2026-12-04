@@ -83,21 +83,22 @@ func cloneJSON[T any](value T) T {
 }
 
 // tailSidecarJSONL tails a streaming speech or tts action's JSONL output file
-// until the child exits (returning true) or ctx is cancelled (returning false).
+// until the child exits (returning true and its exit error) or ctx is cancelled
+// (returning false, nil).
 func tailSidecarJSONL(
 	ctx context.Context,
 	path string,
 	expectedSchema string,
 	doneCh <-chan error,
 	onEvent func(speechEventLine),
-) bool {
+) (bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		select {
-		case <-doneCh:
-			return true
+		case exitErr := <-doneCh:
+			return true, exitErr
 		case <-ctx.Done():
-			return false
+			return false, nil
 		}
 	}
 	defer func() { _ = file.Close() }()
@@ -141,16 +142,16 @@ func tailSidecarJSONL(
 	for {
 		drain()
 		select {
-		case <-doneCh:
+		case exitErr := <-doneCh:
 			drain()
 			if !discardLine {
 				if ev, ok := parseSidecarEvent(bytes.TrimSpace(pending), expectedSchema); ok {
 					onEvent(ev)
 				}
 			}
-			return true
+			return true, exitErr
 		case <-ctx.Done():
-			return false
+			return false, nil
 		case <-ticker.C:
 		}
 	}
@@ -229,6 +230,90 @@ func (p *sidecarProgressPublisher[S]) publishIfUnchanged(
 	return true
 }
 
+type sidecarUpdateStatus int
+
+const (
+	sidecarUpdateRejected sidecarUpdateStatus = iota
+	sidecarUpdateCommitted
+	sidecarUpdateStale
+)
+
+func (p *sidecarProgressPublisher[S]) commitAndPublishIf(
+	mu *sync.Mutex,
+	closed *bool,
+	current **S,
+	publish func(S),
+	snapshot S,
+	allowLocked func() bool,
+	onCommit func(),
+) (S, bool) {
+	p.publishMu.Lock()
+	defer p.publishMu.Unlock()
+	mu.Lock()
+	if *closed {
+		mu.Unlock()
+		return snapshot, false
+	}
+	if allowLocked != nil && !allowLocked() {
+		var existing S
+		if *current != nil {
+			existing = cloneJSON(**current)
+		}
+		mu.Unlock()
+		return existing, false
+	}
+	p.stopTimerLocked()
+	stored := cloneJSON(snapshot)
+	*current = &stored
+	p.commits++
+	if onCommit != nil {
+		onCommit()
+	}
+	published := cloneJSON(stored)
+	mu.Unlock()
+	publish(published)
+	return cloneJSON(published), true
+}
+
+func (p *sidecarProgressPublisher[S]) updateAndPublish(
+	mu *sync.Mutex,
+	closed *bool,
+	current **S,
+	publish func(S),
+	allowLocked func(commits uint64) bool,
+	mutate func(*S) bool,
+	onCommit func(S),
+) (S, sidecarUpdateStatus) {
+	var zero S
+	p.publishMu.Lock()
+	defer p.publishMu.Unlock()
+	mu.Lock()
+	if *closed || *current == nil {
+		mu.Unlock()
+		return zero, sidecarUpdateRejected
+	}
+	if allowLocked != nil && !allowLocked(p.commits) {
+		existing := cloneJSON(**current)
+		mu.Unlock()
+		return existing, sidecarUpdateStale
+	}
+	next := cloneJSON(**current)
+	if !mutate(&next) {
+		mu.Unlock()
+		return zero, sidecarUpdateRejected
+	}
+	p.stopTimerLocked()
+	*current = &next
+	p.commits++
+	if onCommit != nil {
+		onCommit(next)
+	}
+	published := cloneJSON(next)
+	mu.Unlock()
+	publish(published)
+	return cloneJSON(published), sidecarUpdateCommitted
+}
+
 func (p *sidecarProgressPublisher[S]) applyProgress(
 	ctx context.Context,
 	mu *sync.Mutex,
@@ -298,20 +383,21 @@ func (p *sidecarProgressPublisher[S]) takeSnapshotLocked(current *S, now func() 
 }
 
 type sidecarStreamConfig struct {
-	ctx            context.Context
-	track          func(int) bool
-	done           func()
-	mu             *sync.Mutex
-	jobs           map[string]int
-	modelID        string
-	outPath        string
-	errPath        string
-	expectedSchema string
-	doneCh         <-chan error
-	cleanupAsync   func()
-	hasCached      func() bool
-	refresh        func(context.Context)
-	onProgress     func(speechEventLine)
+	ctx              context.Context
+	track            func(int) bool
+	done             func()
+	mu               *sync.Mutex
+	jobs             map[string]int
+	modelID          string
+	outPath          string
+	errPath          string
+	expectedSchema   string
+	doneCh           <-chan error
+	cleanupAsync     func()
+	hasCached        func() bool
+	refresh          func(context.Context)
+	refreshOnSuccess func(context.Context)
+	onProgress       func(speechEventLine)
 }
 
 func superviseSidecarStream(cfg sidecarStreamConfig) {
@@ -348,13 +434,22 @@ func superviseSidecarStream(cfg sidecarStreamConfig) {
 		if !cfg.hasCached() {
 			cfg.refresh(cfg.ctx)
 		}
-		exited := tailSidecarJSONL(cfg.ctx, cfg.outPath, cfg.expectedSchema, cfg.doneCh, func(ev speechEventLine) {
+		sawError := false
+		exited, exitErr := tailSidecarJSONL(cfg.ctx, cfg.outPath, cfg.expectedSchema, cfg.doneCh, func(ev speechEventLine) {
+			if ev.Event == "error" {
+				sawError = true
+				return
+			}
 			if ev.Event == "progress" {
 				cfg.onProgress(ev)
 			}
 		})
 		if exited && cfg.ctx.Err() == nil {
 			releaseJob()
+			if exitErr == nil && !sawError && cfg.refreshOnSuccess != nil {
+				cfg.refreshOnSuccess(cfg.ctx)
+				return
+			}
 			cfg.refresh(cfg.ctx)
 		}
 	}()
