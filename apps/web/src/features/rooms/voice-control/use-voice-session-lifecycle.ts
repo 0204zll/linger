@@ -200,8 +200,13 @@ export function useVoiceSessionLifecycle(
     setSelectedDeviceId("");
     removeStorage(deviceStorageKey(tenantId));
     // Only tear down an idle hardware listener; never disturb an active
-    // Voice Mode / dictation composer lease or an existing/recovering capture.
-    if (refs.composerLeaseRef.current || refs.captureRef.current) {
+    // Voice Mode / dictation composer lease, an in-flight Meeting start, or
+    // an existing/recovering capture.
+    if (
+      refs.composerLeaseRef.current ||
+      refs.captureRef.current ||
+      refs.startPromiseRef.current
+    ) {
       return;
     }
     const session = refs.voiceSessionRef.current;
@@ -213,7 +218,6 @@ export function useVoiceSessionLifecycle(
     ) {
       return;
     }
-    refs.startControllerRef.current?.abort();
     refs.voiceSessionGenerationRef.current += 1;
     refs.voiceSessionRef.current = undefined;
     setVoiceSessionId(undefined);

@@ -316,8 +316,21 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
     expect(state.setTranscriptItems).not.toHaveBeenCalled();
     expect(state.refs.publisherLeaseRef.current).toBeDefined();
 
-    // Recovering capture: binding clears, capture and transcript items remain untouched.
+    // In-flight Meeting start: binding clears, start controller and session stay intact.
+    const startController = new AbortController();
     state.refs.composerLeaseRef.current = false;
+    state.refs.startControllerRef.current = startController;
+    state.refs.startPromiseRef.current = new Promise(() => undefined);
+    state.refs.bindingRef.current = { ...microphone, manual: true };
+    await act(async () => {
+      await lifecycle.clearDeviceBinding();
+    });
+    expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(startController.signal.aborted).toBe(false);
+    expect(disable).not.toHaveBeenCalled();
+
+    // Recovering capture: binding clears, capture and transcript items remain untouched.
+    state.refs.startPromiseRef.current = undefined;
     state.refs.captureRef.current = {
       id: "cap-recovering",
       status: "finalized",
