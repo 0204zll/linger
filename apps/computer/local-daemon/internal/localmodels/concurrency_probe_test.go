@@ -872,14 +872,23 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 		for _, tc := range []struct {
 			name        string
 			concurrency any
+			slots       int
 			want        *uint64
 		}{
 			{name: "configured 1", concurrency: 1, want: uint64Ptr(1)},
 			{name: "unset concurrency", concurrency: nil, want: nil},
+			{name: "one effective slot", concurrency: 4, slots: 1, want: uint64Ptr(1)},
+			{name: "one effective slot with unset concurrency", concurrency: nil, slots: 1, want: uint64Ptr(1)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				fake := newFakeTool(t)
-				fake.write("status.json", status(loadedModelWithConcurrency(server.URL, "llamacpp", tc.concurrency)))
+				loaded := loadedModelWithConcurrency(server.URL, "llamacpp", tc.concurrency)
+				if tc.slots > 0 {
+					loaded["effective_posture"] = map[string]any{
+						"context_tokens": 16384, "slots": tc.slots, "kv_cache_quant": "q8_0",
+					}
+				}
+				fake.write("status.json", status(loaded))
 				record := &recorder{}
 				library := newProbeTestLibrary(t, fake, t.TempDir(), record)
 				library.progressInterval = time.Hour
@@ -952,6 +961,62 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 			row := modelState(record.last(), testModel)
 			return row != nil && row.State == "idle" && row.ConcurrencyProbing == nil
 		})
+	})
+
+	t.Run("reload with one effective slot cancels active concurrency probe", func(t *testing.T) {
+		probeCanceled := make(chan struct{})
+		var cancelOnce sync.Once
+		probeStarted := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			// Drain the JSON body so net/http enables background close detection on r.Context().
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				cancelOnce.Do(func() { close(probeCanceled) })
+			case <-time.After(5 * time.Second):
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		loadedWithSlots := func(slots int) map[string]any {
+			loaded := loadedModelWithConcurrency(server.URL, "llamacpp", 4)
+			loaded["effective_posture"] = map[string]any{
+				"context_tokens": 16384, "slots": slots, "kv_cache_quant": "q8_0",
+			}
+			return loaded
+		}
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedWithSlots(4)))
+		library := newProbeTestLibrary(t, fake, t.TempDir(), &recorder{})
+		library.progressInterval = time.Hour
+
+		snap := library.Refresh(context.Background())
+		if row := modelState(snap, testModel); row == nil || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("expected concurrency_probing=true, got %+v", row)
+		}
+		<-probeStarted
+
+		fake.write("status.json", status(loadedWithSlots(1)))
+		snap = library.Refresh(context.Background())
+		row := modelState(snap, testModel)
+		if row == nil || row.State != "loaded" || row.ConcurrencyProbing != nil ||
+			row.Concurrency == nil || *row.Concurrency != 1 {
+			t.Fatalf("one-slot row = %+v", row)
+		}
+		select {
+		case <-probeCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected the one-slot reload to cancel the active concurrency probe")
+		}
 	})
 
 	t.Run("ensureLoaded waits through post-load concurrency probe", func(t *testing.T) {
@@ -1439,4 +1504,364 @@ func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
 	if fp := probeFingerprintFor("1.0.0", loadedDiffQuant); fp == baseFP {
 		t.Fatalf("expected different fingerprint when kv_cache_quant changed")
 	}
+}
+
+func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
+	t.Run("bounds loaded concurrency without prober", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			state       string
+			pool        string
+			gpuBytes    uint64
+			concurrency *uint64
+			posture     *wire.LocalModelPosture
+			want        *uint64
+		}{
+			{
+				name:        "loaded clamps configured concurrency above slots",
+				state:       "loaded",
+				concurrency: uint64Ptr(4),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 2, KvCacheQuant: "q8_0"},
+				want:        uint64Ptr(2),
+			},
+			{
+				name:        "loaded keeps configured concurrency below slots",
+				state:       "loaded",
+				concurrency: uint64Ptr(2),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 4, KvCacheQuant: "q8_0"},
+				want:        uint64Ptr(2),
+			},
+			{
+				name:        "loaded preserves nil concurrency with multiple slots",
+				state:       "loaded",
+				concurrency: nil,
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 4, KvCacheQuant: "q8_0"},
+				want:        nil,
+			},
+			{
+				name:        "loaded with one slot caps configured concurrency to 1",
+				state:       "loaded",
+				concurrency: uint64Ptr(4),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 1, KvCacheQuant: "q8_0"},
+				want:        uint64Ptr(1),
+			},
+			{
+				name:        "loaded with one slot reports 1 when concurrency is nil",
+				state:       "loaded",
+				concurrency: nil,
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 1, KvCacheQuant: "q8_0"},
+				want:        uint64Ptr(1),
+			},
+			{
+				name:        "loaded ignores zero slots in unsanitized posture",
+				state:       "loaded",
+				concurrency: uint64Ptr(4),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 0},
+				want:        uint64Ptr(4),
+			},
+			{
+				name:        "idle ignores unsanitized posture",
+				state:       "idle",
+				concurrency: uint64Ptr(4),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 1},
+				want:        uint64Ptr(4),
+			},
+			{
+				name:        "8 GiB discrete GPU cap wins over multi-slot posture",
+				state:       "loaded",
+				pool:        "gpu:0",
+				gpuBytes:    8 << 30,
+				concurrency: uint64Ptr(4),
+				posture:     &wire.LocalModelPosture{ContextTokens: 16384, Slots: 4, KvCacheQuant: "q8_0"},
+				want:        uint64Ptr(1),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := tc.pool
+				if pool == "" {
+					pool = "gpu:0"
+				}
+				gpuBytes := tc.gpuBytes
+				if gpuBytes == 0 {
+					gpuBytes = 24 << 30
+				}
+				snap := wire.LocalModelsSnapshot{
+					Available: true,
+					Pools: []wire.LocalModelPool{
+						{ID: pool, Kind: "gpu", GpuIndex: uint64Ptr(0), TotalBytes: gpuBytes},
+					},
+					Models: []wire.LocalModel{
+						{
+							ID:               testModel,
+							Fit:              "gpu",
+							Pool:             pool,
+							State:            tc.state,
+							Concurrency:      tc.concurrency,
+							EffectivePosture: tc.posture,
+						},
+					},
+				}
+				(&Library{}).reconcileProbes(&snap)
+				got := snap.Models[0]
+				if got.State != tc.state || got.ConcurrencyProbing != nil {
+					t.Fatalf("model = %+v, want state=%s and nil concurrency_probing", got, tc.state)
+				}
+				if (got.Concurrency == nil) != (tc.want == nil) || (tc.want != nil && *got.Concurrency != *tc.want) {
+					t.Fatalf("Concurrency = %v, want %v", got.Concurrency, tc.want)
+				}
+			})
+		}
+	})
+
+	newFastProbeServer := func(t *testing.T, calls *atomic.Int32) *httptest.Server {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	loadedWith := func(baseURL string, concurrency any, slots int) map[string]any {
+		loaded := loadedModelWithConcurrency(baseURL, "llama.cpp", concurrency)
+		loaded["effective_posture"] = map[string]any{
+			"context_tokens": 16384, "slots": slots, "kv_cache_quant": "q8_0",
+		}
+		return loaded
+	}
+
+	t.Run("clamps before probing and reuses cache when configured matches slots", func(t *testing.T) {
+		var httpCalls atomic.Int32
+		server := newFastProbeServer(t, &httpCalls)
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedWith(server.URL, 4, 2)))
+		cacheDir := t.TempDir()
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, cacheDir, record)
+		library.progressInterval = time.Hour
+
+		first := library.Refresh(context.Background())
+		if row := modelState(first, testModel); row == nil || row.State != "loading" ||
+			row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("first snapshot row = %+v, want concurrency_probing", row)
+		}
+		waitFor(t, "clamped probe finishes with detected=2", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil &&
+				row.Concurrency != nil && *row.Concurrency == 2
+		})
+
+		expectedFP := probeFingerprintFor("0.9.0", wire.LocalModel{
+			ID:            testModel,
+			Engine:        "llama.cpp",
+			EngineLabel:   "llama.cpp b11370",
+			Pool:          "gpu:0",
+			ContextTokens: 32768,
+			State:         "loaded",
+			Concurrency:   uint64Ptr(2),
+			EffectivePosture: &wire.LocalModelPosture{
+				ContextTokens: 16384,
+				Slots:         2,
+				KvCacheQuant:  "q8_0",
+			},
+		})
+		if expectedFP.ConfiguredConcurrency != 2 || expectedFP.EffectiveSlots != 2 {
+			t.Fatalf("expectedFP = %+v, want ConfiguredConcurrency=2 EffectiveSlots=2", expectedFP)
+		}
+		if detected, ok := newProbeCache(cacheDir).get(expectedFP); !ok || detected != 2 {
+			t.Fatalf("cache.get(clamped fp) = (%d, %t), want (2, true)", detected, ok)
+		}
+
+		callsAfterProbe := httpCalls.Load()
+		if callsAfterProbe == 0 {
+			t.Fatal("expected HTTP probe calls for initial clamped load")
+		}
+
+		// A later report with concurrency already equal to slots hits the same
+		// cache entry with zero additional HTTP calls.
+		fake.write("status.json", status(loadedWith(server.URL, 2, 2)))
+		cachedSnap := library.Refresh(context.Background())
+		row := modelState(cachedSnap, testModel)
+		if row == nil || row.State != "loaded" || row.ConcurrencyProbing != nil ||
+			row.Concurrency == nil || *row.Concurrency != 2 {
+			t.Fatalf("cached row = %+v, want loaded with concurrency=2", row)
+		}
+		if httpCalls.Load() != callsAfterProbe {
+			t.Fatalf("expected 0 HTTP calls on clamped cache hit, got %d", httpCalls.Load()-callsAfterProbe)
+		}
+	})
+
+	t.Run("preserves multi-slot cache across single-slot degraded reload", func(t *testing.T) {
+		var httpCalls atomic.Int32
+		server := newFastProbeServer(t, &httpCalls)
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedWith(server.URL, 4, 4)))
+		cacheDir := t.TempDir()
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, cacheDir, record)
+		library.progressInterval = time.Hour
+
+		library.Refresh(context.Background())
+		waitFor(t, "initial 4-slot probe finishes with detected=2", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil &&
+				row.Concurrency != nil && *row.Concurrency == 2
+		})
+		callsAfterInitial := httpCalls.Load()
+		if callsAfterInitial == 0 {
+			t.Fatal("expected HTTP probe calls for initial 4-slot load")
+		}
+
+		fake.write("status.json", status(loadedWith(server.URL, 4, 1)))
+		degradedSnap := library.Refresh(context.Background())
+		degradedRow := modelState(degradedSnap, testModel)
+		if degradedRow == nil || degradedRow.State != "loaded" || degradedRow.ConcurrencyProbing != nil ||
+			degradedRow.Concurrency == nil || *degradedRow.Concurrency != 1 {
+			t.Fatalf("degraded single-slot row = %+v, want loaded with concurrency=1", degradedRow)
+		}
+		if httpCalls.Load() != callsAfterInitial {
+			t.Fatalf("expected 0 HTTP calls on single-slot reload, got %d", httpCalls.Load()-callsAfterInitial)
+		}
+
+		fake.write("status.json", status(loadedWith(server.URL, 4, 4)))
+		restoredSnap := library.Refresh(context.Background())
+		restoredRow := modelState(restoredSnap, testModel)
+		if restoredRow == nil || restoredRow.State != "loaded" || restoredRow.ConcurrencyProbing != nil ||
+			restoredRow.Concurrency == nil || *restoredRow.Concurrency != 2 {
+			t.Fatalf("restored 4-slot row = %+v, want loaded with cached concurrency=2", restoredRow)
+		}
+		if httpCalls.Load() != callsAfterInitial {
+			t.Fatalf("expected 0 HTTP calls after restoring 4-slot load, got %d", httpCalls.Load()-callsAfterInitial)
+		}
+	})
+
+	t.Run("clamped probe failure stays unmeasured idempotently without reprobing", func(t *testing.T) {
+		var chatCalls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			chatCalls.Add(1)
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedWith(server.URL, 4, 2)))
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+
+		library.Refresh(context.Background())
+		waitFor(t, "failed clamped probe settles as loaded with nil concurrency", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil && row.Concurrency == nil
+		})
+		callsAfterFailure := chatCalls.Load()
+		if callsAfterFailure == 0 {
+			t.Fatal("expected failed probe to issue at least one chat completions call")
+		}
+
+		repeat := library.Refresh(context.Background())
+		row := modelState(repeat, testModel)
+		if row == nil || row.State != "loaded" || row.ConcurrencyProbing != nil || row.Concurrency != nil {
+			t.Fatalf("repeat refresh row = %+v, want loaded with nil concurrency", row)
+		}
+		if chatCalls.Load() != callsAfterFailure {
+			t.Fatalf("repeat refresh triggered %d unexpected HTTP calls", chatCalls.Load()-callsAfterFailure)
+		}
+	})
+
+	t.Run("reload reducing multi-slot count cancels active probe and probes new bound", func(t *testing.T) {
+		firstStarted := make(chan struct{}, 1)
+		firstCanceled := make(chan struct{})
+		var cancelOnce sync.Once
+		var blockFirst atomic.Bool
+		blockFirst.Store(true)
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			if blockFirst.Load() {
+				select {
+				case firstStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-r.Context().Done():
+					cancelOnce.Do(func() { close(firstCanceled) })
+				case <-time.After(5 * time.Second):
+				}
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(loadedWith(server.URL, 4, 4)))
+		cacheDir := t.TempDir()
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, cacheDir, record)
+		library.progressInterval = time.Hour
+
+		first := library.Refresh(context.Background())
+		if row := modelState(first, testModel); row == nil || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("first snapshot row = %+v, want concurrency_probing", row)
+		}
+		<-firstStarted
+
+		blockFirst.Store(false)
+		fake.write("status.json", status(loadedWith(server.URL, 4, 2)))
+		second := library.Refresh(context.Background())
+		if row := modelState(second, testModel); row == nil || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("second snapshot row = %+v, want concurrency_probing for reduced slots", row)
+		}
+		select {
+		case <-firstCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected reducing effective slots from 4 to 2 to cancel the 4-slot probe")
+		}
+		waitFor(t, "2-slot probe finishes cleanly", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.ConcurrencyProbing == nil &&
+				row.Concurrency != nil && *row.Concurrency == 2
+		})
+
+		expectedFP := probeFingerprintFor("0.9.0", wire.LocalModel{
+			ID:            testModel,
+			Engine:        "llama.cpp",
+			EngineLabel:   "llama.cpp b11370",
+			Pool:          "gpu:0",
+			ContextTokens: 32768,
+			State:         "loaded",
+			Concurrency:   uint64Ptr(2),
+			EffectivePosture: &wire.LocalModelPosture{
+				ContextTokens: 16384,
+				Slots:         2,
+				KvCacheQuant:  "q8_0",
+			},
+		})
+		if detected, ok := newProbeCache(cacheDir).get(expectedFP); !ok || detected != 2 {
+			t.Fatalf("cache.get(2-slot fp) = (%d, %t), want (2, true)", detected, ok)
+		}
+	})
 }

@@ -381,8 +381,13 @@ before a Run, the downloaded model that Run's Agent names.
   compatibly (unknown `engine` or out-of-range `concurrency` is omitted,
   `engine_label` is clipped) and sent only when `runner.welcome`'s
   `service_features` names `local_models_engine` (Computer 0.61.0 or later).
-  When `localmodels` reports a `loaded` model with configured
-  `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
+  For a `loaded` model with a positive `effective_posture.slots`, the Daemon
+  clamps configured `concurrency` to `effective_posture.slots` whether or not
+  probing is enabled; when `effective_posture.slots` is `1`, it always reports
+  `concurrency: 1` (even if `concurrency` was unset) and skips probing without
+  overwriting cached multi-slot probe entries. Otherwise, when a `loaded` model
+  still has configured `concurrency > 1` after clamping, the Daemon runs a
+  one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
   label, pool, effective context tokens, effective slots and KV-cache

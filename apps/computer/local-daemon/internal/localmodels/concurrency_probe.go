@@ -733,10 +733,12 @@ func isConcurrencyDisabledDiscreteGPU(snapshot *wire.LocalModelsSnapshot, poolID
 	return ok && totalBytes <= maxSingleConcurrencyDiscreteGPUBytes
 }
 
-// reconcileProbes caps concurrency to 1 on <=8 GiB discrete GPUs, applies
-// cached probe concurrency results elsewhere, and overlays state="loading"
-// with concurrency_probing=true while a one-time loopback probe runs for a
-// loaded model whose configured concurrency exceeds 1.
+// reconcileProbes caps concurrency to 1 on <=8 GiB discrete GPUs, bounds a
+// loaded model's concurrency by effective_posture.slots (reporting 1 and
+// skipping probing when only one slot is loaded), applies cached probe
+// concurrency results elsewhere, and overlays state="loading" with
+// concurrency_probing=true while a one-time loopback probe runs for a
+// loaded model whose effective configured concurrency exceeds 1.
 func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 	if !snapshot.Available {
 		return
@@ -757,6 +759,21 @@ func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 				model.Concurrency = &one
 			}
 			continue
+		}
+		if model.State == "loaded" && model.EffectivePosture != nil && model.EffectivePosture.Slots >= 1 {
+			slots := model.EffectivePosture.Slots
+			if slots == 1 {
+				// One loaded slot serves one request at a time, whatever concurrency
+				// the row carries; a probe can only confirm that, and skipping keeps
+				// cached multi-slot probe entries intact.
+				one := uint64(1)
+				model.Concurrency = &one
+				continue
+			}
+			if model.Concurrency != nil && *model.Concurrency > slots {
+				capped := slots
+				model.Concurrency = &capped
+			}
 		}
 		if l.prober == nil || model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
 			continue
