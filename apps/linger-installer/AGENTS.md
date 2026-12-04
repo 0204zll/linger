@@ -131,21 +131,33 @@ The runtime descriptors an install inspected answer the lookup in place of a
 second status probe, as on the resume path.
 
 `--stop` (with `--instance`, plus optional repeatable `--extra-home`,
-`--skip-localmodels`, and `--daemon-state-dir`) is used by explicit Desktop
-Quit, Windows replacement setup, and uninstall: it stops the manager the
-desktop started for that instance (its `/api/stop` cancels a running job),
-retries `INSTANCE_BUSY` briefly while stopping the instance's native services,
-and unless `--skip-localmodels` is passed, delegates localmodels teardown to
-`stopLocalmodelsWithDaemon` (`linger-computer-daemon localmodels stop`,
-verifying any pinned kit first and retiring any legacy foundations controller
-or legacy Bifrost process) without acquiring or creating `operation.sqlite`.
-Desktop explicit Quit calls the Go Daemon directly before terminating it and
-passes `--skip-localmodels` to `installer.js --stop` so only the installation
-manager and native services stop in Node. It deletes nothing, prints one JSON
-line with what failed, forwards `options.log` into `stopNativeSource`, and logs
-durations for each stop stage. It needs nothing beside `installer.js`, so setup
-can run it from a copy on an earlier release's `Linger.exe`. A kit that is
-present but fails verification is a stop failure, so the helper logs the repair
+`--requested-at`, `--skip-localmodels`, and `--daemon-state-dir`) is used by
+explicit Desktop Quit, Windows replacement setup, and uninstall: it stops the
+manager the desktop started for that instance (its `/api/stop` cancels a running
+job), retries `INSTANCE_BUSY` briefly while stopping the instance's native
+services, and unless `--skip-localmodels` is passed, delegates localmodels
+teardown to `stopLocalmodelsWithDaemon` (`linger-computer-daemon localmodels
+stop`, verifying any pinned kit first and retiring any legacy foundations
+controller or legacy Bifrost process) without acquiring or creating
+`runtime/localmodels/operation.sqlite`. When `<active home>` exists and its
+`installer` directory can hold a private lock, concurrent `--stop` runs
+serialize on `<active home>/installer/operation.sqlite` up to the stop deadline
+so an explicit quit and a preserved older Windows uninstaller's `--stop` never
+race on `withInstanceLock` (3 s); a clean, unaborted stop writes
+`<active home>/installer/stop-completed.json` (recording whether local models
+were included), allowing a waiting or late `--stop --requested-at <epoch-ms>`
+whose target homes and localmodels requirement were already covered cleanly
+after `requestedAt` to return without duplicating teardown (missing or
+inaccessible lock homes fall back to unlocked teardown without writing
+`stop-completed.json` so remote-only installs, remaining homes, CUA cleanup,
+and uninstall still succeed). Desktop explicit Quit calls the Go Daemon directly
+before terminating it and passes `--skip-localmodels` to `installer.js --stop`
+so only the installation manager and native services stop in Node. It deletes
+nothing, prints one JSON line with what failed, forwards `options.log` into
+`stopNativeSource`, and logs durations for each stop stage. It needs nothing
+beside `installer.js`, so setup can run it from a copy on an earlier release's
+`Linger.exe`. A kit that is present but fails verification is a stop failure,
+so the helper logs the repair
 guidance, prints a JSON failure and exits nonzero without running or
 downloading that tool; Windows uninstall aborts on that failure, replacement
 setup reports it and proceeds, and Desktop explicit Quit logs it in

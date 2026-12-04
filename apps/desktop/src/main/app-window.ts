@@ -10,42 +10,62 @@ export function appWindow(state: {
   return state.setupOpen || !state.enrolled ? "setup" : "main";
 }
 
-// The uninstaller runs `Linger.exe --quit` before it stops the local
-// services and removes the app.
+// Explicit CLI quit (`Linger.exe --quit`) stops the running app and its local
+// background services and models, and starts nothing when none runs.
 export function quitRequested(argv: readonly string[]): boolean {
   return argv.includes("--quit");
+}
+
+// Windows setup and the uninstaller pass `--quit --keep-services` because they
+// either keep warm services running for `/update` or run their own `--stop`
+// immediately after the app exits. Earlier releases without `--keep-services`
+// still match `--quit`.
+export function keepServicesOnQuit(argv: readonly string[]): boolean {
+  return quitRequested(argv) && argv.includes("--keep-services");
 }
 
 export type AppStopReason = "quit" | "update";
 
 export interface AppLifecycleOptions {
   readonly quit: () => void;
+  readonly now?: () => number;
 }
 
 // Coordinates Electron main-process launch, activation, and shutdown events so
 // early `second-instance` / `activate` requests wait until modules start,
-// `--quit` aborts startup cleanly, and reopens during explicit quit trigger a
-// clean relaunch once teardown finishes.
+// `--quit` triggers full explicit teardown while `--quit --keep-services`
+// leaves service teardown to setup/uninstaller, and reopens during explicit
+// quit trigger a clean relaunch once teardown finishes.
 export class AppLifecycle {
   #phase: "starting" | "started" | "quitting" | "failed" = "starting";
   #pendingShow = false;
+  #quitRequested = false;
   #replacing = false;
   #updating = false;
   #relaunch = false;
+  #quitStartedAt: number | undefined;
   #showApp: (() => void) | undefined;
   readonly #quit: () => void;
+  readonly #now: () => number;
 
   constructor(options: AppLifecycleOptions) {
     this.#quit = options.quit;
+    this.#now = options.now ?? Date.now;
   }
 
   handleSecondInstance(argv: readonly string[]): void {
     if (quitRequested(argv)) {
-      const alreadyReplacing = this.#replacing;
-      this.#replacing = true;
+      const keepServices = keepServicesOnQuit(argv);
+      const alreadyRequested = this.#quitRequested || this.#replacing;
+      if (keepServices) {
+        this.#replacing = true;
+      } else {
+        this.#quitRequested = true;
+        this.#quitStartedAt ??= this.#now();
+      }
       this.#relaunch = false;
       this.#pendingShow = false;
-      if (this.#phase !== "quitting" && !alreadyReplacing) this.#quit();
+      if (this.#phase !== "quitting" && !alreadyRequested) this.#quit();
       return;
     }
     this.handleActivate();
@@ -56,7 +76,13 @@ export class AppLifecycle {
       if (!this.#replacing && !this.#updating) this.#relaunch = true;
       return;
     }
-    if (this.#replacing || this.#updating || this.#relaunch) return;
+    if (
+      this.#quitRequested ||
+      this.#replacing ||
+      this.#updating ||
+      this.#relaunch
+    )
+      return;
     if (this.#phase === "starting") {
       this.#pendingShow = true;
       return;
@@ -66,7 +92,8 @@ export class AppLifecycle {
   }
 
   requestRestart(): void {
-    if (!this.#replacing && !this.#updating) this.#relaunch = true;
+    if (!this.#replacing && !this.#updating && !this.#quitRequested)
+      this.#relaunch = true;
     if (this.#phase !== "quitting") this.#quit();
   }
 
@@ -99,15 +126,22 @@ export class AppLifecycle {
     this.#phase = "quitting";
     this.#pendingShow = false;
     this.#showApp = undefined;
-    // Setup and the uninstaller stop local services themselves; returning
-    // "update" keeps quit teardown from racing them.
-    return this.#relaunch || this.#updating || this.#replacing
-      ? "update"
-      : "quit";
+    // Updates, relaunches, and setup/uninstaller `--quit --keep-services`
+    // manage local services themselves; returning "update" keeps quit teardown
+    // from stopping warm services or racing setup/uninstaller `--stop`.
+    const reason: AppStopReason =
+      this.#relaunch || this.#updating || this.#replacing ? "update" : "quit";
+    if (reason === "quit") this.#quitStartedAt ??= this.#now();
+    return reason;
+  }
+
+  quitStartedAt(): number | undefined {
+    return this.#quitStartedAt;
   }
 
   shouldAbortStart(): boolean {
     return (
+      this.#quitRequested ||
       this.#replacing ||
       this.#updating ||
       this.#relaunch ||

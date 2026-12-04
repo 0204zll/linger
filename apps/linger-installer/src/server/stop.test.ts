@@ -555,3 +555,348 @@ test("resolves sibling bundled desktop daemon beside execPath for uninstall/repl
     }),
   ]);
 });
+
+test("parses --requested-at with --stop and rejects invalid or standalone values", () => {
+  expect(
+    parseInstallerArguments([
+      "--instance",
+      "desktop",
+      "--stop",
+      "--requested-at",
+      "1700000001234",
+    ]),
+  ).toMatchObject({
+    stop: true,
+    instanceName: "desktop",
+    requestedAt: 1_700_000_001_234,
+  });
+  expect(() =>
+    parseInstallerArguments([
+      "--source-repo",
+      "/tmp/repo",
+      "--requested-at",
+      "1700000001234",
+    ]),
+  ).toThrow(/--requested-at requires --stop/);
+  expect(() =>
+    parseInstallerArguments([
+      "--instance",
+      "desktop",
+      "--stop",
+      "--requested-at",
+      "not-a-timestamp",
+    ]),
+  ).toThrow(/Invalid requested-at timestamp/);
+});
+
+test("serializes concurrent stops and coalesces the waiting stop once the first succeeds", async () => {
+  const value = await home();
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const firstInProgress = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let instanceStops = 0;
+  let modelStops = 0;
+
+  const first = stopDesktopInstallation(options(value), {
+    load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
+    stopInstance: async () => {
+      instanceStops += 1;
+      firstStarted();
+      await firstGate;
+    },
+    stopModels: async () => {
+      modelStops += 1;
+    },
+  });
+  await firstInProgress;
+
+  const secondLogs: string[] = [];
+  const second = stopDesktopInstallation(
+    {
+      ...options(value),
+      requestedAt: Date.now() - 50,
+      log: (line) => secondLogs.push(line),
+    },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {
+        instanceStops += 1;
+      },
+      stopModels: async () => {
+        modelStops += 1;
+      },
+    },
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(instanceStops).toBe(1);
+  expect(modelStops).toBe(0);
+
+  releaseFirst();
+  const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+  expect(firstOutcome.failed).toEqual([]);
+  expect(secondOutcome.failed).toEqual([]);
+  expect(instanceStops).toBe(1);
+  expect(modelStops).toBe(1);
+  expect(secondLogs).toContain(
+    "Another stop already completed cleanly; skipping duplicate teardown.",
+  );
+
+  // A subsequent stop initiated after completion runs teardown again.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const thirdOutcome = await stopDesktopInstallation(options(value), {
+    load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
+    stopInstance: async () => {
+      instanceStops += 1;
+    },
+    stopModels: async () => {
+      modelStops += 1;
+    },
+  });
+  expect(thirdOutcome.failed).toEqual([]);
+  expect(instanceStops).toBe(2);
+  expect(modelStops).toBe(2);
+});
+
+test("runs teardown on a waiting stop when the first concurrent stop fails", async () => {
+  const value = await home();
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const firstInProgress = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let attemptsCount = 0;
+
+  const first = stopDesktopInstallation(options(value), {
+    load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
+    stopInstance: async () => {
+      attemptsCount += 1;
+      firstStarted();
+      await firstGate;
+      throw new Error("transient service stop failure");
+    },
+    stopModels: async () => {},
+  });
+  await firstInProgress;
+
+  const second = stopDesktopInstallation(
+    { ...options(value), requestedAt: Date.now() - 50 },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {
+        attemptsCount += 1;
+      },
+      stopModels: async () => {},
+    },
+  );
+
+  releaseFirst();
+  const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
+  expect(firstOutcome.failed).toEqual([
+    { home: value, message: "transient service stop failure" },
+  ]);
+  expect(secondOutcome.failed).toEqual([]);
+  expect(attemptsCount).toBe(2);
+});
+
+test("falls back to unlocked teardown when lockHome is missing or cannot hold a private lock directory", async () => {
+  // Missing home (for example a remote-only install): succeeds without creating it.
+  const parent = await home();
+  const absentHome = path.join(parent, "never-installed");
+  const killedAbsent: number[] = [];
+  const absentOutcome = await stopDesktopInstallation(
+    {
+      ...options(absentHome),
+      appDir: "C:\\Program Files\\Linger",
+    },
+    {
+      load: async () => undefined,
+      stopModels: async () => {},
+      listWindowsProcesses: async () => [
+        {
+          pid: 6100,
+          parent: 1,
+          created: 100,
+          command:
+            '"C:\\Program Files\\Linger\\resources\\cli\\computer-tools\\cua\\cua-driver.exe" mcp --direct',
+        },
+      ],
+      killProcess: (pid) => {
+        killedAbsent.push(pid);
+      },
+    },
+  );
+  expect(absentOutcome.failed).toEqual([]);
+  expect(await exists(absentHome)).toBe(false);
+  expect(killedAbsent).toEqual([6100]);
+
+  // Recorded custom home whose `installer` path is blocked by a regular file:
+  // logs a warning, still stops options.home and orphaned CUA drivers, and does
+  // not block uninstall or write a completion record.
+  const defaultHome = await home();
+  const blockedCustomHome = await home();
+  await writeFile(path.join(blockedCustomHome, "installer"), "not-a-directory");
+  await mkdir(path.join(defaultHome, "desktop"), { recursive: true });
+  await writeFile(
+    path.join(defaultHome, "desktop", "local-server.json"),
+    JSON.stringify({ home: blockedCustomHome }),
+  );
+  const stoppedHomes: string[] = [];
+  const killedBlocked: number[] = [];
+  const logs: string[] = [];
+  const blockedOutcome = await stopDesktopInstallation(
+    {
+      ...options(defaultHome),
+      appDir: "C:\\Program Files\\Linger",
+      log: (line) => logs.push(line),
+    },
+    {
+      load: async ({ home: at }) =>
+        at === defaultHome
+          ? instance(path.join(at, "instances/desktop"))
+          : undefined,
+      stopInstance: async (target) => {
+        stoppedHomes.push(target.root);
+      },
+      stopModels: async () => {},
+      listWindowsProcesses: async () => [
+        {
+          pid: 6200,
+          parent: 1,
+          created: 100,
+          command:
+            '"C:\\Program Files\\Linger\\resources\\cli\\computer-tools\\cua\\cua-driver.exe" mcp --direct',
+        },
+      ],
+      killProcess: (pid) => {
+        killedBlocked.push(pid);
+      },
+    },
+  );
+  expect(blockedOutcome.failed).toEqual([]);
+  expect(stoppedHomes).toEqual([path.join(defaultHome, "instances/desktop")]);
+  expect(killedBlocked).toEqual([6200]);
+  expect(logs).toContainEqual(
+    expect.stringMatching(
+      /Could not prepare stop lock.*running teardown unlocked/,
+    ),
+  );
+});
+
+test("does not write stop-completed.json when aborted before CUA cleanup", async () => {
+  const value = await home();
+  const controller = new AbortController();
+  const killed: number[] = [];
+  const outcome = await stopDesktopInstallation(
+    {
+      ...options(value),
+      signal: controller.signal,
+      appDir: "C:\\Program Files\\Linger",
+    },
+    {
+      load: async () => undefined,
+      stopModels: async () => {
+        controller.abort(new Error("aborted before CUA cleanup"));
+      },
+      listWindowsProcesses: async () => [
+        {
+          pid: 6300,
+          parent: 1,
+          created: 100,
+          command:
+            '"C:\\Program Files\\Linger\\resources\\cli\\computer-tools\\cua\\cua-driver.exe" mcp --direct',
+        },
+      ],
+      killProcess: (pid) => {
+        killed.push(pid);
+      },
+    },
+  );
+  expect(outcome.failed).toEqual([]);
+  expect(killed).toEqual([]);
+  expect(
+    await exists(path.join(value, "installer", "stop-completed.json")),
+  ).toBe(false);
+});
+
+test("coalesces skipLocalModels behind a full stop, but never skips a full stop behind skipLocalModels", async () => {
+  const value = await home();
+  let instanceStops = 0;
+  let modelStops = 0;
+  const requestedAt = Date.now() - 100;
+
+  // Services-only stop (`--skip-localmodels`) writes `includesLocalModels: false`.
+  const servicesOnly = await stopDesktopInstallation(
+    { ...options(value), skipLocalModels: true },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {
+        instanceStops += 1;
+      },
+      stopModels: async () => {
+        modelStops += 1;
+      },
+    },
+  );
+  expect(servicesOnly.failed).toEqual([]);
+  expect(instanceStops).toBe(1);
+  expect(modelStops).toBe(0);
+
+  // A full stop (such as a preserved Windows uninstaller) must NOT skip
+  // teardown because local models were not stopped by the earlier run.
+  const fullStop = await stopDesktopInstallation(
+    { ...options(value), requestedAt },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {
+        instanceStops += 1;
+      },
+      stopModels: async () => {
+        modelStops += 1;
+      },
+    },
+  );
+  expect(fullStop.failed).toEqual([]);
+  expect(instanceStops).toBe(2);
+  expect(modelStops).toBe(1);
+
+  // A subsequent `--skip-localmodels` stop for the same quit IS covered by the
+  // full stop's completion record and skips duplicate teardown.
+  const lateServicesOnlyLogs: string[] = [];
+  const lateServicesOnly = await stopDesktopInstallation(
+    {
+      ...options(value),
+      skipLocalModels: true,
+      requestedAt,
+      log: (line) => lateServicesOnlyLogs.push(line),
+    },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {
+        instanceStops += 1;
+      },
+      stopModels: async () => {
+        modelStops += 1;
+      },
+    },
+  );
+  expect(lateServicesOnly.failed).toEqual([]);
+  expect(instanceStops).toBe(2);
+  expect(modelStops).toBe(1);
+  expect(lateServicesOnlyLogs).toContain(
+    "Another stop already completed cleanly; skipping duplicate teardown.",
+  );
+});

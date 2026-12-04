@@ -132,8 +132,9 @@ const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.preview";
 if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
 if (process.platform === "linux") app.setDesktopName(LINUX_DESKTOP_ENTRY_NAME);
 
-// `--quit` (the uninstaller) asks a running Linger to quit, and starts
-// nothing when none runs.
+// `--quit` asks a running Linger to perform an explicit quit (or skip local
+// service teardown when paired with `--keep-services` by setup/uninstaller),
+// and starts nothing when none runs.
 if (!app.requestSingleInstanceLock() || quitRequested(process.argv)) {
   app.quit();
 } else {
@@ -945,8 +946,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         // ModuleHost.stop("quit") terminates the Daemon, falling back to
         // stateless `linger-computer-daemon localmodels stop` when unreachable.
         if (stopReason === "quit") {
+          const requestedAt = lifecycle.quitStartedAt();
           await localServer.stopLocalModelsOnQuit(
             computerDaemon.stateDirectory(),
+            requestedAt !== undefined ? { requestedAt } : undefined,
           );
         }
       })
@@ -957,7 +960,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         // already stopped and the 20 s wait is not cut off by ModuleHost's 5 s
         // per-module timeout.
         if (stopReason === "quit") {
-          await localServer.stopLocalServicesOnQuit();
+          const requestedAt = lifecycle.quitStartedAt();
+          await localServer.stopLocalServicesOnQuit(
+            requestedAt !== undefined ? { requestedAt } : undefined,
+          );
         }
       })
       .finally(async () => {

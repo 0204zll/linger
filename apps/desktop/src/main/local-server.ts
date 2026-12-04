@@ -48,6 +48,10 @@ import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import { loadInstance } from "@linger/local-installation/instance";
 import {
+  isStopCoveredByCompletion,
+  readStopCompletion,
+} from "@linger/local-installation/stop-completion";
+import {
   foldersInUse,
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
@@ -968,16 +972,41 @@ export class LocalServerModule implements Module {
   // endpoint (`POST /localmodels/stop`) under a 15 s budget, falling back
   // automatically to stateless `linger-computer-daemon localmodels stop` when
   // the Daemon is not running or owns another home.
-  async stopLocalModelsOnQuit(daemonStateDirectory?: string): Promise<void> {
+  async stopLocalModelsOnQuit(
+    daemonStateDirectory?: string,
+    options?: { requestedAt?: number },
+  ): Promise<void> {
     const effectiveDaemonStateDir =
       daemonStateDirectory ??
       (this.#options.daemonDirectory
         ? path.join(this.#options.daemonDirectory, "state")
         : undefined);
-    const { hasLocalState, allHomes } = await this.#collectQuitHomes();
+    const { hasLocalState, allHomes, logHome } = await this.#collectQuitHomes();
     if (!hasLocalState) return;
     const homes =
       allHomes.length > 0 ? allHomes : [path.resolve(this.#options.home)];
+    const validRequestedAt = normalizeRequestedAt(options?.requestedAt);
+    if (validRequestedAt !== undefined) {
+      const completion = await readStopCompletion(
+        path.join(logHome, "installer"),
+      );
+      if (
+        isStopCoveredByCompletion(
+          completion,
+          LOCAL_INSTANCE,
+          homes,
+          validRequestedAt,
+          Date.now(),
+          { requireLocalModels: true },
+        )
+      ) {
+        this.#ctx?.log.info("local_server.quit_local_models_already_stopped", {
+          homes,
+          instance: LOCAL_INSTANCE,
+        });
+        return;
+      }
+    }
     const [daemonExecutable, daemonEnv, toolSource] = await Promise.all([
       this.#resolveDaemonExecutable().catch(() => undefined),
       this.#daemonEnv().catch(() => ({ ...process.env })),
@@ -1029,9 +1058,11 @@ export class LocalServerModule implements Module {
   // Runs after `ModuleHost.stop("quit")` completes so ComputerDaemon and
   // WindowManager are already stopped and the bounded shutdown wait is not
   // capped by ModuleHost's 5 s per-module timeout.
-  async stopLocalServicesOnQuit(): Promise<void> {
+  async stopLocalServicesOnQuit(options?: {
+    requestedAt?: number;
+  }): Promise<void> {
     await this.#waitForInFlightResume();
-    await this.#stopLocalServices();
+    await this.#stopLocalServices(options?.requestedAt);
   }
 
   async #collectQuitHomes(): Promise<{
@@ -1107,15 +1138,40 @@ export class LocalServerModule implements Module {
   // installer's `--stop --skip-localmodels --instance desktop` command. Local
   // models are stopped separately via the Go Computer Daemon in
   // `stopLocalModelsOnQuit()` before `ModuleHost.stop("quit")` terminates the
-  // Daemon. Updates, relaunches, and uninstaller `--quit` pass
-  // `reason = "update"` and skip this so they never race the updater or
-  // uninstaller.
-  async #stopLocalServices(): Promise<void> {
-    const { hasLocalState, extraHomes, logHome } =
+  // Daemon. Waits bounded so processes and ports are released before exit,
+  // detaching only if shutdown takes longer than `quitStopWaitMs`. Updates,
+  // relaunches, and setup/uninstaller `--quit --keep-services` pass
+  // `reason = "update"` and skip this so they never kill warm `/update`
+  // services or race setup's own `--stop`.
+  async #stopLocalServices(requestedAt?: number): Promise<void> {
+    const { hasLocalState, extraHomes, allHomes, logHome } =
       await this.#collectQuitHomes();
     this.#hadRunningInstallAtStop = false;
     if (!hasLocalState || !existsSync(this.#installerScript())) return;
     const directory = path.join(logHome, "installer");
+    const validRequestedAt = normalizeRequestedAt(requestedAt);
+    // Skip spawning a second `--stop` helper when another stop (for example a
+    // preserved older Windows uninstaller's `--stop`) already completed cleanly
+    // for every target home after this quit began.
+    if (validRequestedAt !== undefined) {
+      const completion = await readStopCompletion(directory);
+      if (
+        isStopCoveredByCompletion(
+          completion,
+          LOCAL_INSTANCE,
+          allHomes,
+          validRequestedAt,
+          Date.now(),
+          { requireLocalModels: false },
+        )
+      ) {
+        this.#ctx?.log.info("local_server.quit_stop_already_completed", {
+          home: this.#options.home,
+          instance: LOCAL_INSTANCE,
+        });
+        return;
+      }
+    }
     let output: number;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -1139,6 +1195,9 @@ export class LocalServerModule implements Module {
           "--home",
           this.#options.home,
           ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
+          ...(validRequestedAt !== undefined
+            ? ["--requested-at", String(validRequestedAt)]
+            : []),
           "--stop",
           "--skip-localmodels",
           "--instance",
@@ -8474,6 +8533,16 @@ export function runChild(
 }
 
 const run = runChild;
+
+function normalizeRequestedAt(
+  requestedAt: number | undefined,
+): number | undefined {
+  return requestedAt !== undefined &&
+    Number.isFinite(requestedAt) &&
+    requestedAt >= 0
+    ? Math.trunc(requestedAt)
+    : undefined;
+}
 
 const raceAbort = <T>(promise: Promise<T>, signal: AbortSignal): Promise<T> => {
   if (signal.aborted) return Promise.reject(signal.reason);

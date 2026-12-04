@@ -36,6 +36,7 @@ import {
   composeProject,
   privateDirectory,
 } from "@linger/local-installation/instance";
+import { writeStopCompletion } from "@linger/local-installation/stop-completion";
 
 import { CredentialStore } from "./computer-credential.js";
 import { EnrollmentModule } from "./enrollment.js";
@@ -5741,6 +5742,95 @@ describe("LocalServerModule after a restart", () => {
       ],
       runAsNode: "1",
     });
+  });
+
+  it("forwards --requested-at and skips spawning --stop when a concurrent stop already completed cleanly", async () => {
+    const requestedAt = Date.now() - 500;
+    const stale = fixture({}, enrolled, record);
+    await stale.host.start();
+    await waitForInstaller(() =>
+      expect(stale.module.status().phase).toBe("ready"),
+    );
+    await writeStopCompletion(path.join(stale.home, "installer"), {
+      instanceName: LOCAL_INSTANCE,
+      homes: [stale.home],
+      completedAt: requestedAt - 10,
+    });
+    await stale.host.stop("quit");
+    await stale.module.stopLocalServicesOnQuit({ requestedAt });
+    expect(
+      JSON.parse(
+        readFileSync(path.join(stale.home, "stop-services.json"), "utf8"),
+      ),
+    ).toEqual({
+      args: [
+        "--home",
+        stale.home,
+        "--requested-at",
+        String(requestedAt),
+        "--stop",
+        "--skip-localmodels",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+
+    const alreadyStopped = fixture({}, enrolled, record);
+    await alreadyStopped.host.start();
+    await waitForInstaller(() =>
+      expect(alreadyStopped.module.status().phase).toBe("ready"),
+    );
+    await writeStopCompletion(path.join(alreadyStopped.home, "installer"), {
+      instanceName: LOCAL_INSTANCE,
+      homes: [alreadyStopped.home],
+      completedAt: Date.now(),
+      includesLocalModels: true,
+    });
+    const stopModels = vi.fn(async () => undefined);
+    const coveredModels = fixture(
+      { stopLocalModels: stopModels },
+      enrolled,
+      record,
+    );
+    await coveredModels.host.start();
+    await waitForInstaller(() =>
+      expect(coveredModels.module.status().phase).toBe("ready"),
+    );
+    await writeStopCompletion(path.join(coveredModels.home, "installer"), {
+      instanceName: LOCAL_INSTANCE,
+      homes: [coveredModels.home],
+      completedAt: Date.now(),
+      includesLocalModels: true,
+    });
+    await coveredModels.module.stopLocalModelsOnQuit(
+      "/tmp/linger-daemon/state",
+      { requestedAt },
+    );
+    expect(stopModels).not.toHaveBeenCalled();
+
+    // Services-only completion must NOT skip stopLocalModelsOnQuit.
+    await writeStopCompletion(path.join(coveredModels.home, "installer"), {
+      instanceName: LOCAL_INSTANCE,
+      homes: [coveredModels.home],
+      completedAt: Date.now(),
+      includesLocalModels: false,
+    });
+    await coveredModels.module.stopLocalModelsOnQuit(
+      "/tmp/linger-daemon/state",
+      { requestedAt },
+    );
+    expect(stopModels).toHaveBeenCalledTimes(1);
+    await coveredModels.host.stop("quit");
+
+    await alreadyStopped.host.stop("quit");
+    await alreadyStopped.module.stopLocalServicesOnQuit({ requestedAt });
+    expect(
+      existsSync(path.join(alreadyStopped.home, "stop-services.json")),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(alreadyStopped.home, "installer", "quit-stop.log")),
+    ).toBe(false);
   });
 
   it("moves the keys of the unpacked source's .env into the instance's user.env once", async () => {

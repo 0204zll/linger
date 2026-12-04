@@ -9,6 +9,7 @@ import {
 import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-localmodels";
 import {
   loadInstance,
+  withInstanceLock,
   type InstanceLockOptions,
 } from "@linger/local-installation/instance";
 import {
@@ -16,9 +17,14 @@ import {
   type WindowsProcess,
 } from "@linger/local-installation/native-process-identity";
 import { stopNativeSource } from "@linger/local-installation/native-source";
+import {
+  isStopCoveredByCompletion,
+  readStopCompletion,
+  writeStopCompletion,
+} from "@linger/local-installation/stop-completion";
 import { sleep } from "@linger/service-kit";
 
-import { privateRead } from "./storage.js";
+import { privateDirectory, privateRead } from "./storage.js";
 
 type Instance = NonNullable<Awaited<ReturnType<typeof loadInstance>>>;
 
@@ -41,9 +47,13 @@ export interface StopOptions {
   // Optional resident Computer Daemon state directory so `localmodels stop`
   // delegates to its owner-only control endpoint when running.
   daemonStateDirectory?: string;
+  // Epoch ms when the caller initiated shutdown; used to coalesce duplicate
+  // concurrent `--stop` runs (for example a preserved older Windows uninstaller
+  // running `--stop` alongside an explicit-quit teardown).
+  requestedAt?: number;
   log: (message: string) => void;
   onFailure?: (
-    stage: "manager" | "services" | "localmodels",
+    stage: "manager" | "services" | "localmodels" | "helper",
     error: unknown,
   ) => void;
 }
@@ -129,89 +139,163 @@ export async function stopDesktopInstallation(
     killProcess,
   }: StopDependencies = {},
 ): Promise<StopOutcome> {
-  const { failed, attempt } = attempts(
-    options.log,
-    "the installation",
-    options.onFailure,
-  );
-  for (const home of await installationHomes(
-    options.home,
-    options.extraHomes,
-  )) {
-    const stageTimings: [string, string][] = [];
-    const runStage = async (
-      stage: "manager" | "services" | "localmodels",
-      step: () => Promise<void>,
-    ) => {
-      const startedAt = Date.now();
-      let stageFailed = false;
-      await attempt(
-        home,
-        async () => {
-          try {
-            await step();
-          } catch (error) {
-            stageFailed = true;
-            throw error;
-          }
-        },
-        stage,
-      );
-      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
-      stageTimings.push([stage, elapsed]);
-      options.log(
-        stageFailed
-          ? `Stop stage ${stage} failed after ${elapsed}s.`
-          : `Stop stage ${stage} completed in ${elapsed}s.`,
-      );
-    };
-    // The services stop even when the manager could not: an earlier release's
-    // manager has no /api/stop, and a stale session may name another server.
-    await runStage("manager", () => stopManager(home, options, fetcher));
-    let loadedInstance: Instance | undefined;
-    await runStage("services", async () => {
-      const instance = await load({ name: options.instanceName, home });
-      loadedInstance = instance;
-      if (!instance) return;
-      options.log(`Stopping the services in ${instance.root}.`);
-      await stopInstance(instance, options.signal, {
-        log: options.log,
-        lock: {
-          waitMs: INSTANCE_BUSY_MAX_WAIT_MS,
-          retryMs: INSTANCE_BUSY_RETRY_MS,
-          signal: options.signal,
-        },
-      });
-    });
-    if (!options.skipLocalModels) {
-      await runStage("localmodels", async () => {
-        const daemonExecutable =
-          (loadedInstance
-            ? resolveDaemonExecutable(loadedInstance)
-            : (resolveConfiguredDaemonExecutable(process.env) ?? undefined)) ??
-          resolveBundledDaemonExecutable();
-        await stopModels(home, {
-          signal: options.signal,
+  const requestedAt = options.requestedAt ?? Date.now();
+  const homes = await installationHomes(options.home, options.extraHomes);
+  const lockHome = await stopDiagnosticsHome(options.home, options.extraHomes);
+  const lockDir = path.join(lockHome, "installer");
+
+  const runTeardown = async (): Promise<StopOutcome> => {
+    const { failed, attempt } = attempts(
+      options.log,
+      "the installation",
+      options.onFailure,
+    );
+    for (const home of homes) {
+      const stageTimings: [string, string][] = [];
+      const runStage = async (
+        stage: "manager" | "services" | "localmodels",
+        step: () => Promise<void>,
+      ) => {
+        const startedAt = Date.now();
+        let stageFailed = false;
+        await attempt(
+          home,
+          async () => {
+            try {
+              await step();
+            } catch (error) {
+              stageFailed = true;
+              throw error;
+            }
+          },
+          stage,
+        );
+        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+        stageTimings.push([stage, elapsed]);
+        options.log(
+          stageFailed
+            ? `Stop stage ${stage} failed after ${elapsed}s.`
+            : `Stop stage ${stage} completed in ${elapsed}s.`,
+        );
+      };
+      // The services stop even when the manager could not: an earlier release's
+      // manager has no /api/stop, and a stale session may name another server.
+      await runStage("manager", () => stopManager(home, options, fetcher));
+      let loadedInstance: Instance | undefined;
+      await runStage("services", async () => {
+        const instance = await load({ name: options.instanceName, home });
+        loadedInstance = instance;
+        if (!instance) return;
+        options.log(`Stopping the services in ${instance.root}.`);
+        await stopInstance(instance, options.signal, {
           log: options.log,
-          ...(options.deadlineAt === undefined
-            ? {}
-            : { deadlineAt: options.deadlineAt }),
-          ...(options.daemonStateDirectory
-            ? { daemonStateDirectory: options.daemonStateDirectory }
-            : {}),
-          ...(daemonExecutable ? { daemonExecutable } : {}),
+          lock: {
+            waitMs: INSTANCE_BUSY_MAX_WAIT_MS,
+            retryMs: INSTANCE_BUSY_RETRY_MS,
+            signal: options.signal,
+          },
         });
       });
+      if (!options.skipLocalModels) {
+        await runStage("localmodels", async () => {
+          const daemonExecutable =
+            (loadedInstance
+              ? resolveDaemonExecutable(loadedInstance)
+              : (resolveConfiguredDaemonExecutable(process.env) ??
+                undefined)) ?? resolveBundledDaemonExecutable();
+          await stopModels(home, {
+            signal: options.signal,
+            log: options.log,
+            ...(options.deadlineAt === undefined
+              ? {}
+              : { deadlineAt: options.deadlineAt }),
+            ...(options.daemonStateDirectory
+              ? { daemonStateDirectory: options.daemonStateDirectory }
+              : {}),
+            ...(daemonExecutable ? { daemonExecutable } : {}),
+          });
+        });
+      }
+      options.log(
+        `Stop timings (s): ${stageTimings.map(([stage, elapsed]) => `${stage} ${elapsed}`).join(", ")}.`,
+      );
     }
-    options.log(
-      `Stop timings (s): ${stageTimings.map(([stage, elapsed]) => `${stage} ${elapsed}`).join(", ")}.`,
-    );
+    if (!options.signal.aborted) {
+      await stopOrphanedWindowsCuaDrivers(options, {
+        listWindowsProcesses,
+        killProcess,
+      });
+    }
+    return { failed };
+  };
+
+  // Serialize concurrent `--stop` invocations under `<active home>/installer`
+  // when that home exists and can hold a private lock directory, so an
+  // explicit quit and a preserved older Windows uninstaller never race on
+  // `withInstanceLock` (3 s). If the lock home is absent or inaccessible (for
+  // example a remote-only install or an unmounted custom volume), fall back to
+  // unlocked teardown without writing a completion record so remaining homes,
+  // CUA cleanup, and uninstall still run.
+  let lockReady = false;
+  if (await exists(lockHome)) {
+    try {
+      await privateDirectory(lockDir);
+      lockReady = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      options.log(
+        `Could not prepare stop lock in ${lockDir}; running teardown unlocked: ${message}`,
+      );
+    }
   }
-  await stopOrphanedWindowsCuaDrivers(options, {
-    listWindowsProcesses,
-    killProcess,
-  });
-  return { failed };
+  if (!lockReady) {
+    return runTeardown();
+  }
+  try {
+    return await withInstanceLock(
+      { root: lockDir } as Instance,
+      async () => {
+        const completion = await readStopCompletion(lockDir);
+        if (
+          isStopCoveredByCompletion(
+            completion,
+            options.instanceName,
+            homes,
+            requestedAt,
+            Date.now(),
+            { requireLocalModels: !options.skipLocalModels },
+          )
+        ) {
+          options.log(
+            "Another stop already completed cleanly; skipping duplicate teardown.",
+          );
+          return { failed: [] };
+        }
+        const outcome = await runTeardown();
+        if (outcome.failed.length === 0 && !options.signal.aborted) {
+          await writeStopCompletion(lockDir, {
+            instanceName: options.instanceName,
+            homes,
+            completedAt: Date.now(),
+            includesLocalModels: !options.skipLocalModels,
+          }).catch(() => undefined);
+        }
+        return outcome;
+      },
+      {
+        retryMs: INSTANCE_BUSY_RETRY_MS,
+        signal: options.signal,
+        ...(options.deadlineAt !== undefined
+          ? { deadline: options.deadlineAt }
+          : { waitMs: STOP_LOCK_WAIT_MS }),
+      },
+    );
+  } catch (error) {
+    options.onFailure?.("helper", error);
+    const message = error instanceof Error ? error.message : String(error);
+    options.log(`Could not stop the installation in ${lockHome}: ${message}`);
+    return { failed: [{ home: lockHome, message }] };
+  }
 }
 
 function defaultWindowsAppDir(): string | undefined {
@@ -404,6 +488,7 @@ function connectionRefused(error: unknown): boolean {
 
 const INSTANCE_BUSY_RETRY_MS = 200;
 const INSTANCE_BUSY_MAX_WAIT_MS = 3_000;
+const STOP_LOCK_WAIT_MS = 120_000;
 
 async function exists(file: string): Promise<boolean> {
   return access(file).then(

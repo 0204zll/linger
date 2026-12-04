@@ -31,6 +31,7 @@ export function parseInstallerArguments(args: string[]) {
     stop?: boolean;
     skipLocalModels?: boolean;
     daemonStateDirectory?: string;
+    requestedAt?: number;
     stopServices?: ("teamhub" | "node-services" | "web")[];
     startDatabase?: boolean;
     switchRelease?: string;
@@ -110,6 +111,7 @@ export function parseInstallerArguments(args: string[]) {
         "--home",
         "--extra-home",
         "--daemon-state-dir",
+        "--requested-at",
         "--port",
         "--source-repo",
         "--instance",
@@ -176,6 +178,13 @@ export function parseInstallerArguments(args: string[]) {
       const model = libraryModel(value);
       if (flag === "--check-local-model") options.checkModel = model;
       else options.downloadModel = model;
+    } else if (flag === "--requested-at") {
+      if (!/^\d+$/.test(value))
+        throw new Error("Invalid requested-at timestamp.");
+      const requestedAt = Number(value);
+      if (!Number.isSafeInteger(requestedAt))
+        throw new Error("Invalid requested-at timestamp.");
+      options.requestedAt = requestedAt;
     } else if (flag === "--instance") {
       if (!/^[a-z][a-z0-9-]{0,39}$/.test(value))
         throw new Error("Invalid instance name.");
@@ -221,6 +230,8 @@ export function parseInstallerArguments(args: string[]) {
     throw new Error("--skip-localmodels requires --stop.");
   if (options.daemonStateDirectory && !options.stop)
     throw new Error("--daemon-state-dir requires --stop.");
+  if (options.requestedAt !== undefined && !options.stop)
+    throw new Error("--requested-at requires --stop.");
   if (options.stopServices && !options.instanceName)
     throw new Error("Stop services needs an instance.");
   if (options.startDatabase && !options.instanceName)
@@ -539,6 +550,9 @@ async function stopInstallation(
     ...(options.skipLocalModels ? { skipLocalModels: true } : {}),
     ...(options.daemonStateDirectory
       ? { daemonStateDirectory: options.daemonStateDirectory }
+      : {}),
+    ...(options.requestedAt !== undefined
+      ? { requestedAt: options.requestedAt }
       : {}),
     instanceName: options.instanceName!,
     signal: AbortSignal.timeout(stopBudgetMs),

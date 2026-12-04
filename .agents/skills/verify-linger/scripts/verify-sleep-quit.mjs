@@ -139,8 +139,8 @@ async function main() {
         `Opt-in phases (via --phases): ${OPT_IN_PHASES.join(", ")}`,
         "The app must be set up with local models and running. Quit on Linux and",
         "macOS sends SIGTERM, which Electron turns into app.quit(); on Windows",
-        "pass --quit-command (for example a tray automation), because",
-        "`Linger.exe --quit` takes the uninstaller's path and leaves local models.",
+        "it runs `Linger.exe --quit` by default (pass --quit-command to override,",
+        "for example with a tray automation or against an older release).",
         "",
       ].join("\n"),
     );
@@ -612,7 +612,7 @@ foreach ($id in @(${ids.join(",")})) {
       if (options["quit-command"]) {
         spawnSync(options["quit-command"], { shell: true, stdio: "inherit" });
       } else if (isWindows) {
-        throw new Error("pass --quit-command on Windows");
+        spawnSync(appExe, ["--quit"], { stdio: "inherit", windowsHide: true });
       } else {
         for (const p of before.main) process.kill(p.pid, "SIGTERM");
       }
