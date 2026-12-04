@@ -312,7 +312,7 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 	for i := 0; i < personalprofile.StyleWeeklyMinCount; i++ {
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments,message_kind,created_at)
-			VALUES($1,'tenant_acme','room_activity_style_direct','actor_acme_alice',$2,'[]','conversation',$3)
+			VALUES($1,'tenant_acme','room_activity_style_direct','actor_acme_alice',$2,jsonb_build_array(jsonb_build_object('type','text','content',$2::text)),'conversation',$3)
 		`, fmt.Sprintf("msg_style_%d", i), longMsg, time.Now().UTC().Add(-time.Duration(20-i)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
