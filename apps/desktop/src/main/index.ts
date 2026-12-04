@@ -71,6 +71,10 @@ import {
   migrateLegacyComputer,
   retireLegacyBridge,
 } from "./legacy-migration.js";
+import {
+  ensureLinuxDesktopEntry,
+  LINUX_DESKTOP_ENTRY_NAME,
+} from "./linux-desktop-entry.js";
 import { fileLogger, type Logger } from "./log.js";
 import { macRelaunchEnv, scheduleMacAppRelaunch } from "./macos-relaunch.js";
 import { MacPermissions } from "./mac-permissions.js";
@@ -126,6 +130,7 @@ else if (app.isPackaged) {
 // carries. The installer makes the shortcut; the app writes the id into it.
 const APP_USER_MODEL_ID = "com.simplexai.linger.desktop.preview";
 if (process.platform === "win32") app.setAppUserModelId(APP_USER_MODEL_ID);
+if (process.platform === "linux") app.setDesktopName(LINUX_DESKTOP_ENTRY_NAME);
 
 // `--quit` (the uninstaller) asks a running Linger to quit, and starts
 // nothing when none runs.
@@ -189,6 +194,24 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           error: error instanceof Error ? error.message : String(error),
         }),
     });
+  if (
+    process.platform === "linux" &&
+    app.isPackaged &&
+    ensureLinuxDesktopEntry({
+      home: app.getPath("home"),
+      execPath: process.execPath,
+      resourcesPath: process.resourcesPath,
+      env: process.env,
+      onWriteError: (error) =>
+        log.warn("desktop.linux_desktop_entry_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    })
+  ) {
+    log.info("desktop.linux_desktop_entry_updated", {
+      exec_path: process.execPath,
+    });
+  }
   const background = process.argv.includes("--background");
   const envServer = parseServerUrl(process.env.LINGER_SERVER_URL ?? "");
   // A config.json that exists but cannot be read stops the start here,

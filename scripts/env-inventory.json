@@ -140,6 +140,7 @@
         "LINGER_UPDATE_CHANNEL",
         "LINGER_UPDATE_FEED_URL",
         "LINGER_UPDATE_PUBLIC_KEY_FILE",
+        "XDG_DATA_HOME",
         "XDG_STATE_HOME"
       ]
     },
