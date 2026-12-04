@@ -151,6 +151,49 @@ describe("Session fact extraction", () => {
     ).not.toHaveProperty("occurred_start");
   });
 
+  it("keeps only dates that are calendar days", () => {
+    const base = {
+      what: "Cleaned the sneakers",
+      when: "April 2026",
+      where: "N/A",
+      who: "user",
+      why: "N/A",
+      fact_kind: "event",
+      fact_type: "world",
+      entities: [],
+    };
+    const dates = (occurred_start: string, occurred_end: string | null) => {
+      const [fact] = normalizeExtractedFacts({
+        facts: [{ ...base, occurred_start, occurred_end }],
+      });
+      return [fact!.what, fact!.occurred_start, fact!.occurred_end];
+    };
+    // A day that does not exist gives a fact without dates, not a lost fact.
+    for (const start of [
+      "2026-04-00",
+      "2026-00-00",
+      "2026-13-01",
+      "2026-02-30",
+      "0000-01-01",
+    ])
+      expect(dates(start, "2026-04-30")).toEqual([
+        base.what,
+        undefined,
+        undefined,
+      ]);
+    // An end that does not exist falls back to the start.
+    expect(dates("2026-04-01", "2026-04-31")).toEqual([
+      base.what,
+      "2026-04-01",
+      "2026-04-01",
+    ]);
+    expect(dates("2024-02-29", "2024-03-01T08:00:00Z")).toEqual([
+      base.what,
+      "2024-02-29",
+      "2024-03-01",
+    ]);
+  });
+
   const fact = (what: string) => ({
     what,
     when: "N/A",

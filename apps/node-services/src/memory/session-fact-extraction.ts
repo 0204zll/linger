@@ -140,10 +140,20 @@ Content:
 ${window.text}`;
 }
 
-const isoDay = (value: unknown) =>
-  typeof value === "string" && /^\d{4}-\d{2}-\d{2}/u.test(value)
-    ? value.slice(0, 10)
+/** The calendar day a model's date starts with. A model also writes days that
+ * do not exist, such as `2026-04-00` for some day in April; those give no day,
+ * since the `date` column they are stored in refuses them. */
+const isoDay = (value: unknown) => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}/u.test(value))
+    return undefined;
+  const day = value.slice(0, 10);
+  const parsed = new Date(`${day}T00:00:00Z`);
+  return day >= "0001" &&
+    Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === day
+    ? day
     : undefined;
+};
 
 /**
  * Hindsight's post-processing: only events keep dates, a point event ends

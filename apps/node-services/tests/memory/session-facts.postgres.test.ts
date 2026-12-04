@@ -20,6 +20,7 @@ import {
 import { SessionFactIndex } from "../../src/memory/session-fact-index.js";
 import {
   factUserMessage,
+  normalizeExtractedFacts,
   type ExtractedFact,
 } from "../../src/memory/session-fact-extraction.js";
 import { readTimelineEvents } from "../../src/memory/graph-visualization.js";
@@ -502,6 +503,41 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     expect(stored[0]!.n).toBe(windows.length);
     expect(first.extracted).toBe(windows.length);
     expect((await repeating.syncAgent(identity.agent_id)).extracted).toBe(0);
+  });
+
+  it("stores a fact whose model date is not a calendar day without that date", async () => {
+    await publishRaw(morning);
+    // "Some day in April" and a day past the month's end, as a model writes them.
+    const dated = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            normalizeExtractedFacts({
+              facts: [
+                { ...shoes, occurred_start: "2026-04-00" },
+                { ...shoes, occurred_end: "2026-04-31" },
+              ],
+            }),
+          ]),
+        ),
+    });
+    expect(await dated.syncAgent(identity.agent_id)).toMatchObject({
+      extracted: 1,
+      facts: 2,
+      failed: 0,
+    });
+    expect(
+      await sql<
+        { occurred_start: string | null; occurred_end: string | null }[]
+      >`
+        SELECT occurred_start::text, occurred_end::text
+        FROM memory_index.session_facts ORDER BY ordinal`,
+    ).toEqual([
+      { occurred_start: null, occurred_end: null },
+      { occurred_start: "2026-04-01", occurred_end: "2026-04-01" },
+    ]);
   });
 
   it("extracts only changed windows and re-binds kept facts to a new Raw version", async () => {
