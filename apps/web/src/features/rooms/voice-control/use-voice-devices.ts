@@ -9,6 +9,7 @@ import {
   listVoiceMicrophones,
   matchBoundVoiceMicrophone,
   VoiceMicrophoneError,
+  type VoiceMicrophoneBinding,
 } from "./microphone-devices";
 import { describeError } from "./voice-control-helpers";
 import { deviceStorageKey, writeStorage } from "./voice-control-storage";
@@ -65,7 +66,14 @@ export function useVoiceDevices(
         device = available.find((candidate) => candidate.deviceId === deviceId);
       }
       if (!device) throw new VoiceMicrophoneError("unavailable");
-      const binding = options?.manual ? { ...device, manual: true } : device;
+      const existingBinding = refs.bindingRef.current;
+      const preserveManual =
+        existingBinding?.manual === true &&
+        matchBoundVoiceMicrophone([device], existingBinding) !== undefined;
+      const binding: VoiceMicrophoneBinding =
+        options?.manual || preserveManual
+          ? { ...device, manual: true }
+          : device;
       refs.bindingRef.current = binding;
       setBoundDevice(binding);
       setSelectedDeviceId(binding.deviceId);
@@ -173,8 +181,11 @@ export function useVoiceDeviceChange(
           else setListenerStatus("device_disconnected");
           return;
         }
-        refs.bindingRef.current = matched;
-        setBoundDevice(matched);
+        const nextBinding: VoiceMicrophoneBinding = binding.manual
+          ? { ...matched, manual: true }
+          : matched;
+        refs.bindingRef.current = nextBinding;
+        setBoundDevice(nextBinding);
         // A microphone that comes back resumes the listener it interrupted,
         // and with it the Capture that was still recording.
         if (

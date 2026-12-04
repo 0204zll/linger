@@ -1,10 +1,15 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { LocalAudioTrack } from "livekit-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
+
 import { VoiceMicrophoneError } from "./microphone-devices";
 import type { VoiceControlState } from "./use-voice-control-state";
-import { useVoiceDevices } from "./use-voice-devices";
+import { useVoiceDeviceChange, useVoiceDevices } from "./use-voice-devices";
+import { useVoiceSessionLifecycle } from "./use-voice-session-lifecycle";
+import { deviceStorageKey, readDeviceBinding } from "./voice-control-storage";
 
 const microphone = {
   deviceId: "mic-2",
@@ -161,5 +166,184 @@ describe("useVoiceDevices.selectDevice", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("preserves manual: true across internal reconnects and devicechange events for the same device", async () => {
+    const iphone = {
+      deviceId: "iphone-1",
+      groupId: "group-iphone",
+      label: "Alex's iPhone Microphone",
+    };
+    const iphoneRotated = {
+      deviceId: "iphone-2",
+      groupId: "group-iphone",
+      label: "Alex's iPhone Microphone",
+    };
+    const listeners = new Map<string, () => void>();
+    const enumerateDevices = vi.fn(async () => [
+      { ...iphoneRotated, kind: "audioinput" } as MediaDeviceInfo,
+      { ...microphone, kind: "audioinput" } as MediaDeviceInfo,
+    ]);
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        enumerateDevices,
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          listeners.set(event, cb);
+        }),
+        removeEventListener: vi.fn((event: string) => {
+          listeners.delete(event);
+        }),
+      },
+    });
+    window.localStorage.removeItem(deviceStorageKey("tenant-1"));
+    try {
+      const state = makeState(undefined);
+      state.devices = [iphone, microphone];
+      state.listenerStatus = "device_disconnected";
+      const connectDeviceSpy = vi.fn(async (deviceId: string) => {
+        await api.selectDevice(deviceId);
+      });
+      let api!: ReturnType<typeof useVoiceDevices>;
+      function Harness() {
+        api = useVoiceDevices(
+          state,
+          "tenant-1",
+          vi.fn(async () => undefined),
+          vi.fn(async () => undefined),
+          vi.fn(),
+        );
+        useVoiceDeviceChange(state, connectDeviceSpy, vi.fn());
+        return null;
+      }
+      const { unmount } = render(<Harness />);
+
+      // Explicit user selection stores manual: true.
+      await act(async () => {
+        await api.selectDevice(iphone.deviceId, { manual: true });
+      });
+      expect(state.refs.bindingRef.current).toEqual({
+        ...iphone,
+        manual: true,
+      });
+      expect(readDeviceBinding("tenant-1")).toEqual({
+        ...iphone,
+        manual: true,
+      });
+
+      // Internal reconnect / devicechange keeps manual: true even if deviceId rotated.
+      await act(async () => {
+        listeners.get("devicechange")?.();
+      });
+      await waitFor(() =>
+        expect(connectDeviceSpy).toHaveBeenCalledWith(iphoneRotated.deviceId),
+      );
+      expect(state.refs.bindingRef.current).toEqual({
+        ...iphoneRotated,
+        manual: true,
+      });
+      expect(readDeviceBinding("tenant-1")).toEqual({
+        ...iphoneRotated,
+        manual: true,
+      });
+
+      // Selecting a different device without { manual: true } does not carry manual forward.
+      await act(async () => {
+        await api.selectDevice(microphone.deviceId);
+      });
+      expect(state.refs.bindingRef.current).toEqual(microphone);
+      expect(readDeviceBinding("tenant-1")).toEqual(microphone);
+      unmount();
+    } finally {
+      window.localStorage.removeItem(deviceStorageKey("tenant-1"));
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
+  it("clears the remembered binding without disturbing an active composer lease or recovering capture", async () => {
+    const disable = vi.fn(async () => undefined);
+    const deleteSession = vi.fn(async () => ({ data: undefined }));
+    const runtime = {
+      client: { api: { DELETE: deleteSession } },
+    } as unknown as TeamHubRuntime;
+    const state = makeState(undefined);
+    state.setAsrFailure = vi.fn();
+    state.setCapture = vi.fn();
+    state.setListenerError = vi.fn();
+    state.setPartialTranscript = vi.fn();
+    state.setStopFailure = vi.fn();
+    state.setTranscriptItems = vi.fn();
+    state.setVoiceSessionId = vi.fn();
+    state.refs.bindingRef.current = { ...microphone, manual: true };
+    state.refs.composerLeaseRef = { current: true };
+    state.refs.publisherLeaseRef = { current: vi.fn() };
+    state.refs.voiceSessionRef = { current: undefined };
+    state.refs.voiceSessionGenerationRef = { current: 0 };
+    state.refs.startControllerRef = { current: undefined };
+    state.refs.leavePageRef = { current: vi.fn(async () => undefined) };
+    state.refs.leavePromiseRef = { current: undefined };
+    window.localStorage.setItem(
+      deviceStorageKey("tenant-1"),
+      JSON.stringify({ ...microphone, manual: true }),
+    );
+
+    let lifecycle!: ReturnType<typeof useVoiceSessionLifecycle>;
+    function Harness() {
+      lifecycle = useVoiceSessionLifecycle(
+        state,
+        runtime,
+        "tenant-1",
+        vi.fn(async () => undefined),
+        disable,
+      );
+      return null;
+    }
+    render(<Harness />);
+
+    // Active Live Voice / Voice Mode composer lease: binding clears, lease & listener stay intact.
+    await act(async () => {
+      await lifecycle.clearDeviceBinding();
+    });
+    expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(state.setBoundDevice).toHaveBeenCalledWith(undefined);
+    expect(state.setSelectedDeviceId).toHaveBeenCalledWith("");
+    expect(
+      window.localStorage.getItem(deviceStorageKey("tenant-1")),
+    ).toBeNull();
+    expect(disable).not.toHaveBeenCalled();
+    expect(state.setCapture).not.toHaveBeenCalled();
+    expect(state.setTranscriptItems).not.toHaveBeenCalled();
+    expect(state.refs.publisherLeaseRef.current).toBeDefined();
+
+    // Recovering capture: binding clears, capture and transcript items remain untouched.
+    state.refs.composerLeaseRef.current = false;
+    state.refs.captureRef.current = {
+      id: "cap-recovering",
+      status: "finalized",
+    } as TeamHubVoiceCapture;
+    state.refs.bindingRef.current = { ...microphone, manual: true };
+    await act(async () => {
+      await lifecycle.clearDeviceBinding();
+    });
+    expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(disable).not.toHaveBeenCalled();
+    expect(state.setCapture).not.toHaveBeenCalled();
+    expect(state.setTranscriptItems).not.toHaveBeenCalled();
+
+    // Truly idle hardware listener: binding clears and idle listener tears down cleanly.
+    state.refs.captureRef.current = undefined;
+    state.refs.voiceSessionRef.current = {
+      id: "sess-idle",
+    } as never;
+    deleteSession.mockRejectedValueOnce(new Error("network down"));
+    await act(async () => {
+      await lifecycle.clearDeviceBinding();
+    });
+    expect(state.refs.bindingRef.current).toBeUndefined();
+    expect(disable).toHaveBeenCalledOnce();
+    expect(deleteSession).toHaveBeenCalledOnce();
+    expect(state.setCapture).not.toHaveBeenCalled();
+    expect(state.setTranscriptItems).not.toHaveBeenCalled();
   });
 });

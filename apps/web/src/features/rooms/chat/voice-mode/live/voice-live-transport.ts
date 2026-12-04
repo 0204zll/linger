@@ -22,6 +22,7 @@ import type {
   VoiceModeEvent,
   VoiceModeMicrophone,
 } from "../voice-mode-controller";
+import { openVoiceMicrophone } from "@/features/rooms/voice-control/voice-media-connection";
 import {
   acquireVoiceMicrophone,
   bounded,
@@ -29,7 +30,6 @@ import {
   closeVoiceSessionQuietly,
   observeAudioLevel,
   sessionReadinessFailure,
-  voiceMicrophoneOptions,
 } from "../voice-media-room";
 import { VoiceModeDisconnectedError } from "../voice-mode-errors";
 import {
@@ -198,11 +198,9 @@ export async function openVoiceLive(input: {
       }),
     );
     closeAbandonedVoiceSession(client, creating, () => !live());
-    const { Room, RoomEvent, Track, createLocalAudioTrack } =
-      await livekitModulePromise;
-    const creatingTrack = createLocalAudioTrack(
-      voiceMicrophoneOptions(input.deviceId),
-    );
+    const livekit = await livekitModulePromise;
+    const { Room, RoomEvent, Track } = livekit;
+    const creatingTrack = openVoiceMicrophone(livekit, input.deviceId, signal);
     void creatingTrack.then(
       (created) => {
         if (closed || signal.aborted) created.stop();
@@ -283,7 +281,7 @@ export async function openVoiceLive(input: {
         15_000,
         signal,
       ),
-      bounded(creatingTrack, 30_000, signal),
+      creatingTrack,
     ]);
     track = createdTrack;
     signal.throwIfAborted();

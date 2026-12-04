@@ -1182,4 +1182,41 @@ describe("VoiceSettingsPage", () => {
     window.localStorage.removeItem(asrEnabledStorageKey(tenantId));
     window.localStorage.removeItem(ttsEnabledStorageKey(tenantId));
   });
+
+  it("clears only the device binding when selecting System default without calling disconnectDevice", async () => {
+    const usbMic = {
+      deviceId: "mic-usb",
+      groupId: "grp-1",
+      label: "USB Studio Mic",
+    };
+    const clearDeviceBinding = vi.fn(async () => undefined);
+    const disconnectDevice = vi.fn(async () => undefined);
+    const voiceControl = {
+      boundDevice: usbMic,
+      captureState: { status: "idle" },
+      clearDeviceBinding,
+      composerMicrophoneActive: true,
+      devices: [usbMic],
+      disconnectDevice,
+      listenerStatus: "composer_recording",
+      selectedDeviceId: usbMic.deviceId,
+    } as unknown as VoiceControlContextValue;
+    window.localStorage.setItem(
+      deviceStorageKey(tenantId),
+      JSON.stringify({ ...usbMic, manual: true }),
+    );
+    const fixture = setupFixture();
+    renderVoicePage(fixture, { voiceControl });
+
+    await screen.findByRole("region", { name: "Speech-to-text" });
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Input" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "System default" }),
+    );
+
+    await waitFor(() => expect(clearDeviceBinding).toHaveBeenCalledOnce());
+    expect(disconnectDevice).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(deviceStorageKey(tenantId))).toBeNull();
+  });
 });

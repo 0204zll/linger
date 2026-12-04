@@ -1464,15 +1464,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
     if (nextValue === SYSTEM_DEFAULT_DEVICE_VALUE) {
       setStoredDeviceId("");
       removeStorage(deviceStorageKey(tenantId));
-      const captureStatus = voiceControl?.captureState.status;
-      if (
-        voiceControl?.disconnectDevice &&
-        captureStatus !== "starting" &&
-        captureStatus !== "recording" &&
-        captureStatus !== "finalizing"
-      ) {
-        await voiceControl.disconnectDevice().catch(() => undefined);
-      }
+      await voiceControl?.clearDeviceBinding?.().catch(() => undefined);
       return;
     }
     const chosen = devices.find((item) => item.deviceId === nextValue);

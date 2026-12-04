@@ -85,6 +85,8 @@ export interface VoiceControlContextValue {
   composerMicrophoneActive: boolean;
   /** Which startup phase is running while `listenerStatus === "enabling"`. */
   connectingPhase?: VoiceConnectingPhase;
+  /** Clears the remembered microphone binding without tearing down active sessions or captures. */
+  clearDeviceBinding?(): Promise<void>;
   connectDevice(deviceId: string): Promise<void>;
   devices: VoiceMicrophoneDevice[];
   discoverDevices(): Promise<VoiceMicrophoneDevice[]>;

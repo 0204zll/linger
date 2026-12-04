@@ -194,7 +194,52 @@ export function useVoiceSessionLifecycle(
     tenantId,
   ]);
 
-  return { leavePage, disconnectDevice };
+  const clearDeviceBinding = useCallback(async () => {
+    refs.bindingRef.current = undefined;
+    setBoundDevice(undefined);
+    setSelectedDeviceId("");
+    removeStorage(deviceStorageKey(tenantId));
+    // Only tear down an idle hardware listener; never disturb an active
+    // Voice Mode / dictation composer lease or an existing/recovering capture.
+    if (refs.composerLeaseRef.current || refs.captureRef.current) {
+      return;
+    }
+    const session = refs.voiceSessionRef.current;
+    if (
+      !session &&
+      !refs.roomRef.current &&
+      !refs.trackRef.current &&
+      !refs.enablePromiseRef.current
+    ) {
+      return;
+    }
+    refs.startControllerRef.current?.abort();
+    refs.voiceSessionGenerationRef.current += 1;
+    refs.voiceSessionRef.current = undefined;
+    setVoiceSessionId(undefined);
+    setAsrFailure(undefined);
+    setListenerError(undefined);
+    await disable();
+    if (session) {
+      await teamHubData(
+        runtime.client.api.DELETE("/v0/voice-sessions/{voiceSessionId}", {
+          params: { path: { voiceSessionId: session.id } },
+        }),
+      ).catch(() => undefined);
+    }
+  }, [
+    disable,
+    refs,
+    runtime.client,
+    setAsrFailure,
+    setBoundDevice,
+    setListenerError,
+    setSelectedDeviceId,
+    setVoiceSessionId,
+    tenantId,
+  ]);
+
+  return { leavePage, disconnectDevice, clearDeviceBinding };
 }
 
 /**

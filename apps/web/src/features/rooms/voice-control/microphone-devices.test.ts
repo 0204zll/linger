@@ -207,6 +207,47 @@ describe("requestVoiceMicrophones", () => {
     expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
   });
 
+  it("honors a non-Continuity OS default even when a Continuity iPhone is also listed", async () => {
+    const mediaDevices = {
+      enumerateDevices: vi.fn(async () => [
+        device("default", "Default - AirPods Pro", "airpods-group"),
+        device("built-in", "MacBook Pro Microphone", "built-in-group"),
+        device("airpods", "AirPods Pro", "airpods-group"),
+        device("iphone", "Alex's iPhone Microphone", "iphone-group"),
+      ]),
+      getUserMedia: vi.fn(),
+    };
+
+    await expect(
+      discoverVoiceMicrophones({ mediaDevices }),
+    ).resolves.toMatchObject({ selectedDeviceId: "airpods" });
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+
+    const open = vi.fn().mockResolvedValueOnce("opened-default");
+    await expect(
+      openBoundMicrophone(undefined, open, mediaDevices),
+    ).resolves.toBe("opened-default");
+    expect(open).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("overrides a Continuity OS default with a local microphone in openBoundMicrophone", async () => {
+    const open = vi.fn().mockResolvedValueOnce("opened-local");
+    await expect(
+      openBoundMicrophone(undefined, open, {
+        enumerateDevices: vi.fn(async () => [
+          device(
+            "default",
+            "Default - Alex's iPhone Microphone",
+            "iphone-group",
+          ),
+          device("iphone", "Alex's iPhone Microphone", "iphone-group"),
+          device("built-in", "MacBook Pro Microphone", "built-in-group"),
+        ]),
+      }),
+    ).resolves.toBe("opened-local");
+    expect(open).toHaveBeenCalledExactlyOnceWith({ exact: "built-in" });
+  });
+
   it("prefers a local microphone even when macOS grants a Continuity iPhone first", async () => {
     const stop = vi.fn();
     const mediaDevices = {

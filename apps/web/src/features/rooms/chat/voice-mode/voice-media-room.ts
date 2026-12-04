@@ -226,15 +226,3 @@ export function observeMicrophoneSilence(
 }
 
 export { bounded } from "@/features/rooms/voice-control/voice-media-connection";
-export function voiceMicrophoneOptions(deviceId: string | undefined) {
-  return {
-    deviceId,
-    channelCount: 1,
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-    // Keep one clean WebRTC APM pipeline instead of stacking OS voice
-    // isolation (livekit-client's default) on top of browser noise suppression.
-    voiceIsolation: false,
-  };
-}

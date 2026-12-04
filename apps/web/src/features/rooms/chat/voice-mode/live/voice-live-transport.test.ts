@@ -27,6 +27,13 @@ const media = vi.hoisted(() => ({
   publishData: vi.fn(async () => undefined),
   micStats: vi.fn(async (): Promise<unknown> => undefined),
   disconnect: vi.fn(async () => undefined),
+  createLocalAudioTrack: vi.fn(async (_options?: unknown) => ({
+    mute: media.mute,
+    unmute: media.unmute,
+    stop: media.stop,
+    mediaStreamTrack: new EventTarget(),
+    getRTCStatsReport: media.micStats,
+  })),
   present: [] as Array<{
     identity: string;
     trackPublications: Map<string, unknown>;
@@ -46,13 +53,8 @@ vi.mock("livekit-client", () => ({
     ParticipantAttributesChanged: "attributes",
   },
   Track: { Source: { Microphone: "microphone" } },
-  createLocalAudioTrack: async () => ({
-    mute: media.mute,
-    unmute: media.unmute,
-    stop: media.stop,
-    mediaStreamTrack: new EventTarget(),
-    getRTCStatsReport: media.micStats,
-  }),
+  createLocalAudioTrack: (options?: unknown) =>
+    media.createLocalAudioTrack(options),
   Room: class {
     listeners = new Map<string, Listener>();
     remoteParticipants = new Map(
@@ -521,5 +523,96 @@ describe("live Voice Mode transport", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(media.publishData).toHaveBeenCalledTimes(3);
     vi.useRealTimers();
+  });
+
+  it("opens a local microphone instead of waking a Continuity iPhone when deviceId is unset", async () => {
+    const previousMediaDevices = navigator.mediaDevices;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn(async () => [
+          {
+            deviceId: "default",
+            groupId: "iphone-group",
+            kind: "audioinput",
+            label: "Default - Alex's iPhone Microphone",
+          },
+          {
+            deviceId: "iphone",
+            groupId: "iphone-group",
+            kind: "audioinput",
+            label: "Alex's iPhone Microphone",
+          },
+          {
+            deviceId: "built-in",
+            groupId: "mac-group",
+            kind: "audioinput",
+            label: "MacBook Pro Microphone",
+          },
+        ]),
+      },
+    });
+    try {
+      const { options } = fixture();
+      const connection = await openVoiceLive(options);
+      expect(media.createLocalAudioTrack).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deviceId: { exact: "built-in" },
+        }),
+      );
+      await connection.close();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: previousMediaDevices,
+      });
+    }
+  });
+
+  it("falls back to a local microphone when a remembered deviceId disappears", async () => {
+    const previousMediaDevices = navigator.mediaDevices;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn(async () => [
+          {
+            deviceId: "iphone",
+            groupId: "iphone-group",
+            kind: "audioinput",
+            label: "Alex's iPhone Microphone",
+          },
+          {
+            deviceId: "built-in",
+            groupId: "mac-group",
+            kind: "audioinput",
+            label: "MacBook Pro Microphone",
+          },
+        ]),
+      },
+    });
+    media.createLocalAudioTrack.mockRejectedValueOnce(
+      new DOMException("Missing", "NotFoundError"),
+    );
+    try {
+      const { options } = fixture();
+      const connection = await openVoiceLive({
+        ...options,
+        deviceId: "vanished-mic",
+      });
+      expect(media.createLocalAudioTrack).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ deviceId: { exact: "vanished-mic" } }),
+      );
+      expect(media.createLocalAudioTrack).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ deviceId: { exact: "built-in" } }),
+      );
+      await connection.close();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: previousMediaDevices,
+      });
+    }
   });
 });

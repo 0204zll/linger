@@ -7,7 +7,11 @@ import { TeamHubError } from "@/features/teamhub/teamhub-client";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { abortVoiceRequest } from "@/features/teamhub/voice-request-scope";
 
-import { listVoiceMicrophones } from "./microphone-devices";
+import {
+  listVoiceMicrophones,
+  matchBoundVoiceMicrophone,
+  type VoiceMicrophoneBinding,
+} from "./microphone-devices";
 import { VoiceAsrFailureError } from "./voice-asr-failure";
 import {
   describeError,
@@ -143,10 +147,14 @@ export function useVoiceMedia(
         refs.bindingRef.current !== binding
       )
         return;
-      refs.bindingRef.current = opened;
-      setBoundDevice(opened);
-      setSelectedDeviceId(opened.deviceId);
-      writeStorage(deviceStorageKey(tenantId), JSON.stringify(opened));
+      const nextBinding: VoiceMicrophoneBinding =
+        binding.manual && matchBoundVoiceMicrophone([opened], binding)
+          ? { ...opened, manual: true }
+          : opened;
+      refs.bindingRef.current = nextBinding;
+      setBoundDevice(nextBinding);
+      setSelectedDeviceId(nextBinding.deviceId);
+      writeStorage(deviceStorageKey(tenantId), JSON.stringify(nextBinding));
     },
     [refs, setBoundDevice, setSelectedDeviceId, tenantId],
   );

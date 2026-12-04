@@ -89,21 +89,27 @@ export async function openBoundMicrophone<T>(
     mediaDevices ??
     (typeof navigator === "undefined" ? undefined : navigator.mediaDevices);
   if (devicesSource?.enumerateDevices) {
-    const listed = await listVoiceMicrophones(devicesSource).catch(() => []);
-    const hasContinuity = listed.some((device) =>
-      isContinuityMicrophone(device),
-    );
-    const localFallback = hasContinuity
-      ? listed.find((device) => !isContinuityMicrophone(device))
-      : undefined;
-    if (localFallback) {
-      try {
-        return await open({ exact: localFallback.deviceId });
-      } catch (error) {
-        if (
-          !["NotFoundError", "OverconstrainedError"].includes(errorName(error))
-        )
-          throw error;
+    const enumerated = await devicesSource.enumerateDevices().catch(() => []);
+    const defaultEntry = findLabeledDefaultAudioInput(enumerated);
+    if (!defaultEntry || isContinuityMicrophone(defaultEntry)) {
+      const listed = normalizeVoiceMicrophones(enumerated);
+      const hasContinuity = listed.some((device) =>
+        isContinuityMicrophone(device),
+      );
+      const localFallback = hasContinuity
+        ? listed.find((device) => !isContinuityMicrophone(device))
+        : undefined;
+      if (localFallback) {
+        try {
+          return await open({ exact: localFallback.deviceId });
+        } catch (error) {
+          if (
+            !["NotFoundError", "OverconstrainedError"].includes(
+              errorName(error),
+            )
+          )
+            throw error;
+        }
       }
     }
   }
@@ -187,21 +193,40 @@ export async function discoverVoiceMicrophones(
   if (!mediaDevices) throw new Error(translate(m.microphoneUnavailable));
   const enumerated = await mediaDevices.enumerateDevices();
   const labeled = enumerated.filter(isLabeledAudioInput);
+  const defaultEntry = findLabeledDefaultAudioInput(enumerated);
   // Without a remembered device, ask the browser which microphone it grants:
   // that is the one the person chose in its prompt or site settings. When
   // macOS exposes a Continuity iPhone/iPad alongside a local microphone, skip
-  // unfiltered getUserMedia so we do not wake the user's phone unnecessarily.
+  // unfiltered getUserMedia so we do not wake the user's phone unnecessarily,
+  // while still honoring a non-Continuity OS default (such as AirPods or USB).
   const preferredMatched = labeled.some(
     (device) => device.deviceId === input.preferredDeviceId,
   );
-  const avoidContinuityProbe =
-    labeled.some((device) => isContinuityMicrophone(device)) &&
-    labeled.some((device) => !isContinuityMicrophone(device));
-  if (preferredMatched || avoidContinuityProbe) {
-    return selectVoiceMicrophones(
-      await listVoiceMicrophones(mediaDevices),
-      input.preferredDeviceId,
+  const hasContinuity = labeled.some((device) =>
+    isContinuityMicrophone(device),
+  );
+  const hasLocal = labeled.some((device) => !isContinuityMicrophone(device));
+  if (preferredMatched || (hasContinuity && hasLocal)) {
+    const listed = normalizeVoiceMicrophones(enumerated);
+    const localDevices = listed.filter(
+      (device) => !isContinuityMicrophone(device),
     );
+    const defaultPhysical = matchDefaultVoiceMicrophone(
+      localDevices,
+      defaultEntry,
+    );
+    if (
+      preferredMatched ||
+      !defaultEntry ||
+      isContinuityMicrophone(defaultEntry) ||
+      defaultPhysical
+    ) {
+      return selectVoiceMicrophones(
+        listed,
+        input.preferredDeviceId,
+        defaultPhysical?.deviceId,
+      );
+    }
   }
   return requestVoiceMicrophones({
     mediaDevices,
@@ -235,7 +260,13 @@ export async function requestVoiceMicrophones(input: {
 export async function listVoiceMicrophones(
   mediaDevices: Pick<MediaDevices, "enumerateDevices"> = navigator.mediaDevices,
 ) {
-  const devices = (await mediaDevices.enumerateDevices())
+  return normalizeVoiceMicrophones(await mediaDevices.enumerateDevices());
+}
+
+function normalizeVoiceMicrophones(
+  enumerated: MediaDeviceInfo[],
+): VoiceMicrophoneDevice[] {
+  const devices = enumerated
     .filter(
       (device): device is MediaDeviceInfo & { deviceId: string } =>
         device.kind === "audioinput" &&
@@ -256,6 +287,41 @@ export async function listVoiceMicrophones(
     seen.add(identity);
     return true;
   });
+}
+
+function findLabeledDefaultAudioInput(enumerated: MediaDeviceInfo[]) {
+  return enumerated.find(
+    (device) =>
+      device.kind === "audioinput" &&
+      device.deviceId === "default" &&
+      device.label.trim() !== "",
+  );
+}
+
+function matchesDefaultLabel(defaultLabel: string, deviceLabel: string) {
+  return (
+    Boolean(deviceLabel) &&
+    (defaultLabel === deviceLabel || defaultLabel.endsWith(` - ${deviceLabel}`))
+  );
+}
+
+function matchDefaultVoiceMicrophone(
+  localDevices: VoiceMicrophoneDevice[],
+  defaultEntry: MediaDeviceInfo | undefined,
+) {
+  if (!defaultEntry || isContinuityMicrophone(defaultEntry)) return undefined;
+  const byGroup = defaultEntry.groupId
+    ? localDevices.filter((device) => device.groupId === defaultEntry.groupId)
+    : [];
+  return (
+    byGroup.find((device) =>
+      matchesDefaultLabel(defaultEntry.label, device.label),
+    ) ??
+    byGroup[0] ??
+    localDevices.find((device) =>
+      matchesDefaultLabel(defaultEntry.label, device.label),
+    )
+  );
 }
 
 function isSystemDeviceAlias(deviceId: string) {

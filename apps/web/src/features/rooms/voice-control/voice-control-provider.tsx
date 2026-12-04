@@ -137,13 +137,8 @@ function useVoiceControlProviderValue(
       ensureTarget,
       setMicrophoneMuted,
     });
-  const { leavePage, disconnectDevice } = useVoiceSessionLifecycle(
-    state,
-    runtime,
-    tenantId,
-    cleanupMedia,
-    disable,
-  );
+  const { leavePage, disconnectDevice, clearDeviceBinding } =
+    useVoiceSessionLifecycle(state, runtime, tenantId, cleanupMedia, disable);
   const selectTargetRoom = useVoiceTargetSelection(
     state,
     runtime,
@@ -305,6 +300,7 @@ function useVoiceControlProviderValue(
       captureState,
       composerMicrophoneActive,
       connectingPhase,
+      clearDeviceBinding,
       connectDevice,
       devices,
       discoverDevices,
@@ -343,6 +339,7 @@ function useVoiceControlProviderValue(
       captureState,
       composerMicrophoneActive,
       connectingPhase,
+      clearDeviceBinding,
       connectDevice,
       devices,
       discoverDevices,
