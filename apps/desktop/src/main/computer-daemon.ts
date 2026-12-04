@@ -319,6 +319,12 @@ export class ComputerDaemonModule implements Module {
     return this.#state;
   }
 
+  // Where the Go daemon stores its control socket / named pipe discovery
+  // files and local instance state.
+  stateDirectory(): string {
+    return path.join(this.#options.directory, "state");
+  }
+
   // Operations the daemon is executing right now.
   running(): number {
     return this.#running;

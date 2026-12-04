@@ -53,6 +53,9 @@ func runFakeTool(args []string) int {
 	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels tts" {
 		return runFakeTtsTool(state, args[5:])
 	}
+	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels stack" {
+		return runFakeStackTool(state, args[5:])
+	}
 	if len(args) < 6 || strings.Join(args[:5], " ") != "-P -s -m localmodels library" {
 		fmt.Fprintln(os.Stderr, "unexpected invocation", args)
 		return 3
@@ -86,7 +89,33 @@ func runFakeTool(args []string) int {
 		_, _ = os.Stdout.Write(status)
 		return 0
 	}
-	encoded, err := os.ReadFile(filepath.Join(state, verb+".json"))
+	if verb == "unload" && len(args) >= 7 && args[6] == "--all" {
+		if rawErr, err := os.ReadFile(filepath.Join(state, "unload-all-stderr")); err == nil {
+			_, _ = os.Stderr.Write(rawErr)
+		}
+		if rawCode, err := os.ReadFile(filepath.Join(state, "unload-all-exit")); err == nil {
+			var exit int
+			_, _ = fmt.Sscan(string(rawCode), &exit)
+			if data, err := readFileRetrying(filepath.Join(state, "unload-all.json")); err == nil {
+				_, _ = os.Stdout.Write(data)
+			}
+			return exit
+		}
+		if data, err := readFileRetrying(filepath.Join(state, "unload-all.json")); err == nil {
+			_, _ = os.Stdout.Write(data)
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "localmodels library unload: error: unrecognized arguments: --all")
+		return 2
+	}
+	scriptFile := filepath.Join(state, verb+".json")
+	if len(args) >= 7 && !strings.HasPrefix(args[6], "-") {
+		perModel := filepath.Join(state, verb+"-"+sanitizeModelFilename(args[6])+".json")
+		if _, statErr := os.Stat(perModel); statErr == nil {
+			scriptFile = perModel
+		}
+	}
+	encoded, err := os.ReadFile(scriptFile)
 	if err != nil {
 		return 1
 	}
@@ -307,6 +336,14 @@ func runFakeTtsTool(state string, args []string) int {
 			}
 		}
 	}
+	if rawExit, err := os.ReadFile(filepath.Join(state, "tts-"+verb+"-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawExit), &exit)
+		if exit != 0 {
+			fmt.Fprintf(os.Stderr, "simulated tts %s failure\n", verb)
+			return exit
+		}
+	}
 	if encoded, err := readFileRetrying(filepath.Join(state, "tts-"+verb+"-script.json")); err == nil {
 		return runFakeSidecarScript(state, "tts-status.json", encoded)
 	}
@@ -336,6 +373,56 @@ func runFakeTtsTool(state string, args []string) int {
 		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"done"}`)
 		return 0
 	}
+}
+
+func runFakeStackTool(state string, args []string) int {
+	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	_, _ = fmt.Fprintf(
+		log,
+		"stack %s|LOCALMODELS_BIFROST_DIR=%s|LOCALMODELS_BIFROST_ADDR=%s\n",
+		strings.Join(args, " "),
+		os.Getenv("LOCALMODELS_BIFROST_DIR"),
+		os.Getenv("LOCALMODELS_BIFROST_ADDR"),
+	)
+	_ = log.Close()
+
+	hasAll := false
+	for _, arg := range args {
+		if arg == "--all" {
+			hasAll = true
+			break
+		}
+	}
+	prefix := "stack-down"
+	if hasAll {
+		prefix = "stack-down-all"
+	}
+	if rawDelay, err := os.ReadFile(filepath.Join(state, prefix+"-delay-ms")); err == nil {
+		var delay int
+		_, _ = fmt.Sscan(string(rawDelay), &delay)
+		time.Sleep(time.Duration(delay) * time.Millisecond)
+	}
+	if rawErr, err := os.ReadFile(filepath.Join(state, prefix+"-stderr")); err == nil {
+		_, _ = os.Stderr.Write(rawErr)
+	}
+	if rawCode, err := os.ReadFile(filepath.Join(state, prefix+"-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawCode), &exit)
+		if data, err := readFileRetrying(filepath.Join(state, prefix+".json")); err == nil {
+			_, _ = os.Stdout.Write(data)
+		}
+		return exit
+	}
+	if data, err := readFileRetrying(filepath.Join(state, prefix+".json")); err == nil {
+		_, _ = os.Stdout.Write(data)
+		return 0
+	}
+	if hasAll {
+		fmt.Fprintln(os.Stderr, "localmodels stack down: error: unrecognized arguments: --all")
+		return 2
+	}
+	fmt.Println(`{"schema":"localmodels.stack-down/v1","ok":true,"parts":[],"notes":[]}`)
+	return 0
 }
 
 func runFakeSidecarScript(state, statusFile string, encoded []byte) int {

@@ -74,11 +74,25 @@ func (c fakeClient) StopService(_ context.Context, name string) (object, error) 
 
 func (c fakeClient) Shutdown(context.Context) (object, error) {
 	c.f.shutdowns++
+	c.f.shutdownOptions = append(c.f.shutdownOptions, control.ShutdownOptions{})
+	return mustObject(`{"accepted":true}`), nil
+}
+
+func (c fakeClient) ShutdownWithOptions(_ context.Context, opts control.ShutdownOptions) (object, error) {
+	c.f.shutdowns++
+	c.f.shutdownOptions = append(c.f.shutdownOptions, opts)
 	return mustObject(`{"accepted":true}`), nil
 }
 
 func (c fakeClient) ShutdownIfIdle(context.Context) (object, error) {
 	c.f.idleShutdowns++
+	c.f.idleShutdownOptions = append(c.f.idleShutdownOptions, control.ShutdownOptions{})
+	return mustObject(`{"accepted":true}`), nil
+}
+
+func (c fakeClient) ShutdownIfIdleWithOptions(_ context.Context, opts control.ShutdownOptions) (object, error) {
+	c.f.idleShutdowns++
+	c.f.idleShutdownOptions = append(c.f.idleShutdownOptions, opts)
 	return mustObject(`{"accepted":true}`), nil
 }
 
@@ -91,22 +105,24 @@ type fixture struct {
 	stderr     strings.Builder
 	stdin      string
 
-	started          []string
-	inspected        []string
-	stopped          []string
-	serviceStarts    []control.ServiceStart
-	setupOptions     []setupOptions
-	diagnoseInputs   []map[string]string
-	logRequests      []logRequest
-	shutdowns        int
-	idleShutdowns    int
-	waitedForStop    int
-	unreachableStops int
-	confirmedStopped bool
-	activeOperations int
-	statusError      error
-	waitError        error
-	gatewayState     string
+	started             []string
+	inspected           []string
+	stopped             []string
+	serviceStarts       []control.ServiceStart
+	setupOptions        []setupOptions
+	diagnoseInputs      []map[string]string
+	logRequests         []logRequest
+	shutdowns           int
+	idleShutdowns       int
+	shutdownOptions     []control.ShutdownOptions
+	idleShutdownOptions []control.ShutdownOptions
+	waitedForStop       int
+	unreachableStops    int
+	confirmedStopped    bool
+	activeOperations    int
+	statusError         error
+	waitError           error
+	gatewayState        string
 }
 
 var errControlRefused = &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}

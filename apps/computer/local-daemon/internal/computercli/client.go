@@ -23,7 +23,9 @@ type controlClient interface {
 	StartService(context.Context, control.ServiceStart) (object, error)
 	StopService(ctx context.Context, name string) (object, error)
 	Shutdown(context.Context) (object, error)
+	ShutdownWithOptions(context.Context, control.ShutdownOptions) (object, error)
 	ShutdownIfIdle(context.Context) (object, error)
+	ShutdownIfIdleWithOptions(context.Context, control.ShutdownOptions) (object, error)
 }
 
 // controlError is an error envelope the Daemon returned.
@@ -88,8 +90,30 @@ func (c daemonClient) Shutdown(ctx context.Context) (object, error) {
 	return c.object(ctx, http.MethodPost, "/shutdown", nil)
 }
 
+func (c daemonClient) ShutdownWithOptions(ctx context.Context, opts control.ShutdownOptions) (object, error) {
+	if !opts.StopLocalModels {
+		return c.Shutdown(ctx)
+	}
+	body, err := json.Marshal(opts)
+	if err != nil {
+		return nil, err
+	}
+	return c.object(ctx, http.MethodPost, "/shutdown", body)
+}
+
 func (c daemonClient) ShutdownIfIdle(ctx context.Context) (object, error) {
 	return c.object(ctx, http.MethodPost, "/shutdown-if-idle", nil)
+}
+
+func (c daemonClient) ShutdownIfIdleWithOptions(ctx context.Context, opts control.ShutdownOptions) (object, error) {
+	if !opts.StopLocalModels {
+		return c.ShutdownIfIdle(ctx)
+	}
+	body, err := json.Marshal(opts)
+	if err != nil {
+		return nil, err
+	}
+	return c.object(ctx, http.MethodPost, "/shutdown-if-idle", body)
 }
 
 func (c daemonClient) object(ctx context.Context, method, path string, body []byte) (object, error) {

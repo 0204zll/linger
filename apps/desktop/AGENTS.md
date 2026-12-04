@@ -453,8 +453,7 @@ Gateway and runs Agents. The daemon exits with the app.
   immediately (`local_server.resume_fast_ready`) and runs `--resume`
   reconciliation asynchronously in the background (abortable on stop, reset, or
   a new resume, preserving the ready window on transient background failures
-  while still adopting runtime updates and emitting `computer.runtime` on
-  `localModelsRestored`). Bundled `.tar.zst` offline runtimes hash the
+  while still adopting runtime updates). Bundled `.tar.zst` offline runtimes hash the
   compressed stream while decompressing into a staging directory and promote it
   only after digest and byte-count verification; Windows NSIS packaging stores
   pre-compressed archives (`.tar.gz`, `.tar.zst`, `.tgz`, `.zip`) with
@@ -1093,23 +1092,25 @@ Gateway and runs Agents. The daemon exits with the app.
   An explicit Quit (the tray, the app menu, the Dock, or closing without a
   tray) hides the window and closes any floating voice window right away
   (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
-  stops all modules in `ModuleHost.stop("quit")` (stopping `ComputerDaemon`
-  and `WindowManager` first), and then runs `LocalServer.stopLocalServicesOnQuit()`
-  outside `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
-  `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
-  escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
-  under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`.
-  That stops every local background service (`teamhub`, `livekit`,
-  `node-services`, `web`, `postgres`), unloads local models, and performs
-  best-effort retirement of any legacy foundations controller. Desktop waits up
-  to `QUIT_STOP_WAIT_MS` (20 s) so
-  processes and ports release cleanly before `app.exit(0)`, detaching only if
-  teardown exceeds that budget. If the installed kit fails verification, the
-  helper exits with a failure and logs the repair guidance; the app still
-  quits, and no unverified tool runs. It runs only when
-  `desktop/local-server.json` names an installation or an install is active.
-  On the next launch, cold `--resume` waits boundedly on `INSTANCE_BUSY` if a
-  detached `--stop` is still finishing and brings services and models back up.
+  stops local models via `LocalServer.stopLocalModelsOnQuit(computerDaemon.stateDirectory())`
+  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (calling the live
+  Daemon's owner-only `POST /localmodels/stop` under a 15 s budget, falling back
+  automatically to stateless `linger-computer-daemon localmodels stop` when the
+  Daemon is unreachable or during pre-enrollment Setup), stops all modules in
+  `ModuleHost.stop("quit")` (`ComputerDaemon` and `WindowManager`), and then
+  runs `LocalServer.stopLocalServicesOnQuit()` outside `ModuleHost`'s 5 s module
+  timeout. It waits briefly for any aborted `--resume` / fast-ready reconcile
+  child to exit (`SIGTERM` with `SIGKILL` escalation), then runs
+  `installer.js --home <default home> [--extra-home <custom>] --stop --skip-localmodels --instance desktop`
+  under `ELECTRON_RUN_AS_NODE` with output in `<active home>/installer/quit-stop.log`
+  to stop only the installation manager and native services (`teamhub`,
+  `livekit`, `node-services`, `web`, `postgres`). Desktop waits up to
+  `QUIT_STOP_WAIT_MS` (20 s) so processes and ports release cleanly before
+  `app.exit(0)`, detaching only if teardown exceeds that budget. It runs only
+  when `desktop/local-server.json` names an installation or an install is
+  active. On the next launch, cold `--resume` waits boundedly on `INSTANCE_BUSY`
+  if a detached `--stop` is still finishing and brings services back up while
+  `ComputerDaemon` restores local models in-place on startup.
   Closing the main window still hides to the tray for warm reopen without
   stopping services. A quit for an update or a relaunch, and the `--quit` of
   setup or the uninstaller, pass `reason = "update"` and skip this: manual
@@ -1236,12 +1237,9 @@ building a package.
   section, which the daemon's model library runs. Every `--resume` reports
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
-  the daemon knew the tool gains it. When `--resume` reports
-  `details.localModelsRestored` or `details.restoredLocalModels` (reloaded
-  library models or a revived local stack) without changing
-  `runtimeEnvironment`, the desktop logs `local_server.local_models_restored`
-  and emits `computer.runtime` once so an already-running daemon refreshes its
-  library snapshot and Pi model catalog.
+  the daemon knew the tool gains it. Local model startup restore runs inside
+  the Go Computer Daemon itself and republishes snapshots and the Pi model
+  catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory
   holding `<target>.tgz` matching `distribution/<target>.json`'s
   `localmodelsTool` byte size and SHA-256; when set, `build.mjs` and

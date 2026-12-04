@@ -18,10 +18,34 @@
   orchestration, model selection, or Room callback behavior.
 - It executes the local-model library actions a Computer owner chose
   (download, cancel, load, unload, remove, refresh) through the installer's
-  `localmodels` tool, but it never chooses a model: on its own it loads only
-  the downloaded model a Run names, never downloads a model, and never
-  unloads another one to make room. Fit, placement and recommendation come
-  from `localmodels`.
+  `localmodels` tool, and is the sole owner of localmodels stop and startup
+  restore (`internal/localmodels/lifecycle_stop.go`,
+  `internal/localmodels/lifecycle_restore.go`):
+  - On stop (`Library.StopAll`, exposed via owner-only `POST /localmodels/stop`,
+    optional `{"stop_localmodels": true}` on `POST /shutdown`, and stateless
+    `linger-computer-daemon localmodels stop`), the Daemon records active LLM
+    models into `<home>/runtime/localmodels/resume-models.json` atomically,
+    stops Speech and TTS sidecars via direct loopback HTTP `POST /v1/{speech,tts}/shutdown`
+    when runtime metadata exists, prefers `stack down --all --json` /
+    `library unload --all --json` with automatic fallback on older kits, and
+    clears in-memory snapshots.
+  - Headless `linger-computer daemon stop` and self-updates default to
+    `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
+    to unload them. Desktop `before-quit` explicitly stops local models before
+    terminating the Daemon.
+  - On startup (`Library.StartStartupRestore`), the Daemon waits read-only for
+    any existing legacy `operation.sqlite` (`installer_lock.go`, never creating
+    it), reuses already-healthy engines without reloading, restores models from
+    `resume-models.json` or stale on-disk `loaded` records while respecting an
+    explicit empty `resume-models.json` (Standby), clears `resume-models.json`
+    atomically, and republishes snapshots and Pi catalog in-place with zero
+    Daemon restart.
+  - `linger-computer-daemon model-source apply` is the sole atomic writer of
+    `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
+    and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
+  - Otherwise it never chooses a model on its own: it loads only the downloaded
+    model a Run names, never downloads a model, and never unloads another one to
+    make room. Fit, placement and recommendation come from `localmodels`.
 - When `runner.welcome`'s `service_features` includes `local_voice_asr` (the
   Agent Service names it only while `LINGER_LOCAL_SPEECH` is on), it
   runs the parallel `localmodels speech` catalog and sidecar bridge

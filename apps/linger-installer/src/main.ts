@@ -29,6 +29,8 @@ export function parseInstallerArguments(args: string[]) {
     userKeys?: boolean;
     migrate?: boolean;
     stop?: boolean;
+    skipLocalModels?: boolean;
+    daemonStateDirectory?: string;
     stopServices?: ("teamhub" | "node-services" | "web")[];
     startDatabase?: boolean;
     switchRelease?: string;
@@ -71,6 +73,10 @@ export function parseInstallerArguments(args: string[]) {
       options.stop = true;
       continue;
     }
+    if (flag === "--skip-localmodels") {
+      options.skipLocalModels = true;
+      continue;
+    }
     if (flag === "--start-database") {
       options.startDatabase = true;
       continue;
@@ -103,6 +109,7 @@ export function parseInstallerArguments(args: string[]) {
       ![
         "--home",
         "--extra-home",
+        "--daemon-state-dir",
         "--port",
         "--source-repo",
         "--instance",
@@ -124,7 +131,9 @@ export function parseInstallerArguments(args: string[]) {
     else if (flag === "--extra-home") {
       options.extraHomes ??= [];
       options.extraHomes.push(path.resolve(value));
-    } else if (flag === "--inspect-target")
+    } else if (flag === "--daemon-state-dir")
+      options.daemonStateDirectory = path.resolve(value);
+    else if (flag === "--inspect-target")
       options.inspectTarget = path.resolve(value);
     else if (flag === "--source-repo") options.sourceRepo = path.resolve(value);
     else if (flag === "--switch-release") {
@@ -208,6 +217,10 @@ export function parseInstallerArguments(args: string[]) {
     throw new Error("Stop needs an instance.");
   if (options.extraHomes && !options.stop)
     throw new Error("--extra-home requires --stop.");
+  if (options.skipLocalModels && !options.stop)
+    throw new Error("--skip-localmodels requires --stop.");
+  if (options.daemonStateDirectory && !options.stop)
+    throw new Error("--daemon-state-dir requires --stop.");
   if (options.stopServices && !options.instanceName)
     throw new Error("Stop services needs an instance.");
   if (options.startDatabase && !options.instanceName)
@@ -511,18 +524,24 @@ async function stopInstallation(
       }),
       new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
     ]);
+  const stopBudgetMs = options.skipLocalModels ? 30_000 : 120_000;
+  const watchdogMs = options.skipLocalModels ? 45_000 : 150_000;
   let expired = false;
   const watchdog = setTimeout(() => {
     expired = true;
     failures.push(stopFailure("helper", { name: "TimeoutError" }));
     void save().finally(() => process.exit(1));
-  }, 150_000).unref();
-  const deadlineAt = Date.now() + 120_000;
+  }, watchdogMs).unref();
+  const deadlineAt = Date.now() + stopBudgetMs;
   const outcome = await stopDesktopInstallation({
     home: options.home,
     ...(options.extraHomes ? { extraHomes: options.extraHomes } : {}),
+    ...(options.skipLocalModels ? { skipLocalModels: true } : {}),
+    ...(options.daemonStateDirectory
+      ? { daemonStateDirectory: options.daemonStateDirectory }
+      : {}),
     instanceName: options.instanceName!,
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(stopBudgetMs),
     deadlineAt,
     log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
     onFailure: (stage, error) => failures.push(stopFailure(stage, error)),

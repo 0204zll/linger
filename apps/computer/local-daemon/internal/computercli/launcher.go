@@ -272,9 +272,13 @@ func sleep(ctx context.Context, duration time.Duration) error {
 }
 
 // waitUntilDaemonStops waits until the control endpoint closes and the Daemon
-// process has exited.
+// process has exited. When ctx carries a longer deadline (for example when
+// --stop-models waits for local models to unload), that deadline is honored.
 func waitUntilDaemonStops(ctx context.Context, client controlClient, pid int) error {
 	deadline := time.Now().Add(10 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.After(deadline) {
+		deadline = ctxDeadline
+	}
 	controlStopped := false
 	for {
 		if !controlStopped {

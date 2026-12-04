@@ -321,6 +321,27 @@ func TestDaemonStopStartAndRestartThroughControl(t *testing.T) {
 	}
 	contains(t, f.stdout.String(), "Computer daemon stopped\n")
 	contains(t, f.stdout.String(), "Computer daemon restarted.\n")
+	if !reflect.DeepEqual(f.shutdownOptions, []control.ShutdownOptions{{StopLocalModels: false}, {StopLocalModels: false}}) {
+		t.Fatalf("default stop/restart shutdownOptions = %+v, want all StopLocalModels=false", f.shutdownOptions)
+	}
+}
+
+func TestDaemonStopModelsPolicyFlag(t *testing.T) {
+	f := newFixture(t)
+	if code := f.run("daemon", "stop", "--stop-models", "--config", f.configPath); code != 0 {
+		t.Fatalf("stop --stop-models exit=%d stderr=%s", code, f.stderr.String())
+	}
+	if !reflect.DeepEqual(f.shutdownOptions, []control.ShutdownOptions{{StopLocalModels: true}}) {
+		t.Fatalf("shutdownOptions = %+v", f.shutdownOptions)
+	}
+
+	f = newFixture(t)
+	if code := f.run("daemon", "stop", "--if-idle", "--stop-models", "--config", f.configPath); code != 0 {
+		t.Fatalf("stop --if-idle --stop-models exit=%d stderr=%s", code, f.stderr.String())
+	}
+	if !reflect.DeepEqual(f.idleShutdownOptions, []control.ShutdownOptions{{StopLocalModels: true}}) {
+		t.Fatalf("idleShutdownOptions = %+v", f.idleShutdownOptions)
+	}
 }
 
 func TestDaemonStopIdleAndRecovery(t *testing.T) {

@@ -42,6 +42,7 @@ import {
   extractArchiveFallback,
   tarCommand,
 } from "@linger/local-installation/archive";
+import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-localmodels";
 import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
@@ -561,6 +562,13 @@ export interface LocalServerOptions {
   // How long an explicit quit waits for the installer to stop local background
   // services before detaching and exiting; QUIT_STOP_WAIT_MS by default.
   readonly quitStopWaitMs?: number;
+  // How long an explicit quit waits for the Go Computer Daemon to stop local
+  // models and Speech/TTS sidecars before terminating the Daemon;
+  // QUIT_LOCAL_MODELS_TIMEOUT_MS (15 s) by default.
+  readonly quitLocalModelsTimeoutMs?: number;
+  // Stops local models during explicit quit; `stopLocalmodelsWithDaemon` by
+  // default.
+  readonly stopLocalModels?: typeof stopLocalmodelsWithDaemon;
   // Runs the installer's headless setup commands; spawns installer.js by
   // default.
   readonly setupCommand?: SetupCommandRunner;
@@ -585,6 +593,9 @@ const UNREACHABLE_GRACE_MS = 20_000;
 // How long an explicit quit waits for the detached stop helper to finish
 // stopping all local background services before exiting anyway.
 const QUIT_STOP_WAIT_MS = 20_000;
+// Bounded timeout budget for stopping local models via Go Computer Daemon
+// before terminating the Daemon on Desktop quit.
+const QUIT_LOCAL_MODELS_TIMEOUT_MS = 15_000;
 // How long an explicit quit waits for an aborted resume subprocess to release
 // the instance lock before spawning `--stop`.
 const RESUME_ABORT_WAIT_MS = 3_000;
@@ -952,12 +963,112 @@ export class LocalServerModule implements Module {
     }
   }
 
+  // Runs BEFORE `ModuleHost.stop("quit")` terminates `ComputerDaemon` so local
+  // LLM/Speech/TTS models stop through the live Daemon's owner-only control
+  // endpoint (`POST /localmodels/stop`) under a 15 s budget, falling back
+  // automatically to stateless `linger-computer-daemon localmodels stop` when
+  // the Daemon is not running or owns another home.
+  async stopLocalModelsOnQuit(daemonStateDirectory?: string): Promise<void> {
+    const effectiveDaemonStateDir =
+      daemonStateDirectory ??
+      (this.#options.daemonDirectory
+        ? path.join(this.#options.daemonDirectory, "state")
+        : undefined);
+    const { hasLocalState, allHomes } = await this.#collectQuitHomes();
+    if (!hasLocalState) return;
+    const homes =
+      allHomes.length > 0 ? allHomes : [path.resolve(this.#options.home)];
+    const [daemonExecutable, daemonEnv, toolSource] = await Promise.all([
+      this.#resolveDaemonExecutable().catch(() => undefined),
+      this.#daemonEnv().catch(() => ({ ...process.env })),
+      readPublishedTool(
+        path.join(this.#options.installerDirectory, "distribution.json"),
+      ).catch(() => undefined),
+    ]);
+    const stopModels =
+      this.#options.stopLocalModels ?? stopLocalmodelsWithDaemon;
+    const timeoutMs =
+      this.#options.quitLocalModelsTimeoutMs ?? QUIT_LOCAL_MODELS_TIMEOUT_MS;
+    const startedAt = Date.now();
+    this.#ctx?.log.info("local_server.quit_local_models_stopping", {
+      homes,
+      has_daemon_state: Boolean(effectiveDaemonStateDir),
+    });
+    for (const targetHome of homes) {
+      try {
+        await stopModels(targetHome, {
+          signal: AbortSignal.timeout(timeoutMs + 5_000),
+          daemonExecutable,
+          ...(effectiveDaemonStateDir
+            ? { daemonStateDirectory: effectiveDaemonStateDir }
+            : {}),
+          ...(toolSource ? { toolSource } : {}),
+          timeoutMs,
+          env: daemonEnv,
+          platform: this.#options.platform,
+          log: (message) => {
+            this.#ctx?.log.info("local_server.quit_local_models_log", {
+              home: targetHome,
+              message,
+            });
+          },
+        });
+      } catch (error) {
+        this.#ctx?.log.warn("local_server.quit_local_models_stop_failed", {
+          home: targetHome,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    this.#ctx?.log.info("local_server.quit_local_models_stopped", {
+      homes,
+      duration_ms: Date.now() - startedAt,
+    });
+  }
+
   // Runs after `ModuleHost.stop("quit")` completes so ComputerDaemon and
   // WindowManager are already stopped and the bounded shutdown wait is not
   // capped by ModuleHost's 5 s per-module timeout.
   async stopLocalServicesOnQuit(): Promise<void> {
     await this.#waitForInFlightResume();
     await this.#stopLocalServices();
+  }
+
+  async #collectQuitHomes(): Promise<{
+    hasLocalState: boolean;
+    extraHomes: string[];
+    allHomes: string[];
+    logHome: string;
+  }> {
+    const record = await this.#readRecord();
+    const hasLocalState =
+      record !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined;
+    const defaultHomeResolved = path.resolve(this.#options.home);
+    const extraHomes: string[] = [];
+    for (const candidate of [
+      this.#location,
+      record?.home,
+      this.#home,
+      this.#installerHome,
+    ]) {
+      if (!candidate) continue;
+      const resolved = path.resolve(candidate);
+      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
+        extraHomes.push(resolved);
+      }
+    }
+    const allHomes: string[] = [defaultHomeResolved];
+    for (const candidate of extraHomes) {
+      if (!allHomes.includes(candidate)) allHomes.push(candidate);
+    }
+    // Keep quit logs inside the active installation home so a custom install
+    // folder does not create files under the default home on quit.
+    const logHome =
+      this.#location ?? record?.home ?? this.#home ?? this.#options.home;
+    return { hasLocalState, extraHomes, allHomes, logHome };
   }
 
   #acquireBusy(): void {
@@ -991,40 +1102,19 @@ export class LocalServerModule implements Module {
   }
 
   // Closing the main window only hides it to the tray for warm reopen; an
-  // explicit Quit stops every local background service (teamhub, livekit,
-  // node-services, web, postgres, model controller, and local models/speech)
-  // through the bundled installer's `--stop --instance desktop` command.
-  // Waits bounded so processes and ports are released before exit, detaching
-  // only if shutdown takes longer than `quitStopWaitMs`. Updates, relaunches,
-  // and uninstaller `--quit` pass `reason = "update"` and skip this so they
-  // never race the updater or uninstaller.
+  // explicit Quit stops local background services (installation manager,
+  // teamhub, livekit, node-services, web, and postgres) through the bundled
+  // installer's `--stop --skip-localmodels --instance desktop` command. Local
+  // models are stopped separately via the Go Computer Daemon in
+  // `stopLocalModelsOnQuit()` before `ModuleHost.stop("quit")` terminates the
+  // Daemon. Updates, relaunches, and uninstaller `--quit` pass
+  // `reason = "update"` and skip this so they never race the updater or
+  // uninstaller.
   async #stopLocalServices(): Promise<void> {
-    const record = await this.#readRecord();
-    const hasLocalState =
-      record !== undefined ||
-      this.#running !== undefined ||
-      this.#hadRunningInstallAtStop ||
-      this.#installer !== undefined;
+    const { hasLocalState, extraHomes, logHome } =
+      await this.#collectQuitHomes();
     this.#hadRunningInstallAtStop = false;
     if (!hasLocalState || !existsSync(this.#installerScript())) return;
-    const extraHomes: string[] = [];
-    const defaultHomeResolved = path.resolve(this.#options.home);
-    for (const candidate of [
-      this.#location,
-      record?.home,
-      this.#home,
-      this.#installerHome,
-    ]) {
-      if (!candidate) continue;
-      const resolved = path.resolve(candidate);
-      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
-        extraHomes.push(resolved);
-      }
-    }
-    // Keep quit logs inside the active installation home so a custom install
-    // folder does not create files under the default home on quit.
-    const logHome =
-      this.#location ?? record?.home ?? this.#home ?? this.#options.home;
     const directory = path.join(logHome, "installer");
     let output: number;
     try {
@@ -1050,6 +1140,7 @@ export class LocalServerModule implements Module {
           this.#options.home,
           ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
           "--stop",
+          "--skip-localmodels",
           "--instance",
           LOCAL_INSTANCE,
         ],
@@ -5863,26 +5954,7 @@ export class LocalServerModule implements Module {
     } else {
       this.#localModelsDegraded = undefined;
     }
-    const restoredLocalModels = Array.isArray(
-      outcome.details?.restoredLocalModels,
-    )
-      ? outcome.details.restoredLocalModels.filter(
-          (item): item is string => typeof item === "string" && item.length > 0,
-        )
-      : [];
-    const localModelsRestored =
-      outcome.details?.localModelsRestored === true ||
-      restoredLocalModels.length > 0;
-    const adoptedRuntime = this.#adoptRuntime(outcome.runtime);
-    if (localModelsRestored) {
-      this.#ctx?.log.info("local_server.local_models_restored", {
-        ...(restoredLocalModels.length ? { models: restoredLocalModels } : {}),
-      });
-      // When services were already running, the Computer Daemon may have
-      // probed `library status` while quit-unloaded models were still idle.
-      // Signal a restart/refresh when `#adoptRuntime` did not already do so.
-      if (!adoptedRuntime) this.#ctx?.bus.emit("computer.runtime");
-    }
+    this.#adoptRuntime(outcome.runtime);
     const { source, origin } = outcome.details ?? {};
     return {
       ...(typeof source === "string" ? { source } : {}),
@@ -6085,10 +6157,6 @@ interface ResumeOutcome {
     byokGateway?: unknown;
     // Why local models did not come back on resume: `{ code, message, reasons? }`.
     localModelsDegraded?: unknown;
-    // Set when resume revived the local stack or reloaded library models.
-    localModelsRestored?: unknown;
-    // Library model IDs reloaded during resume.
-    restoredLocalModels?: unknown;
   };
   runtime?: InstanceRuntime;
   // Resume stderr is not piped (detached services could hold it open), so

@@ -6,8 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
 func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
@@ -93,5 +97,51 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"mode":"subscription"`) {
 		t.Fatalf("unexpected subscription output: %s", out.String())
+	}
+}
+
+func TestModelSourceCLIApplyRuntimePathFlags(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeExec := func(rel ...string) string {
+		t.Helper()
+		p := filepath.Join(append([]string{home}, rel...)...)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	customClaude := writeExec("bin", "claude")
+	appBundledPi := writeExec("app", "computer-tools", "bin", "pi")
+
+	var out bytes.Buffer
+	code := runModelSourceCLI(t.Context(), []string{
+		"apply",
+		"--state-dir", stateDir,
+		"--mode", "subscription",
+		"--runtime", "claude",
+		"--claude-path", customClaude,
+		"--pi-path", appBundledPi,
+		"--bundled-pi-path", appBundledPi,
+		"--json",
+	}, nil, nil, &out)
+	if code != 0 {
+		t.Fatalf("apply exited %d: %s", code, out.String())
+	}
+	overlay := localmodels.ReadOverlay(stateDir)
+	if overlay == nil {
+		t.Fatalf("expected model-source.json written, stdout=%s", out.String())
+	}
+	if overlay.RuntimePaths["claude"] != customClaude {
+		t.Fatalf("claude runtime_path = %q, want %q", overlay.RuntimePaths["claude"], customClaude)
+	}
+	if _, hasPi := overlay.RuntimePaths["pi"]; hasPi {
+		t.Fatalf("bundled pi must be excluded from runtime_paths, got %+v", overlay.RuntimePaths)
 	}
 }

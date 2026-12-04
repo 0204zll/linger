@@ -79,22 +79,19 @@ downloading or loading the chosen library model; no separate Bifrost gateway or
 `stack up` step is used). Only a plan the person approved is ever applied, and a
 load or download failure ends `LOCAL_MODELS_RECOVERY_REQUIRED` with any upstream
 library error code in `details.causeCode` (exposed on jobs as `errorCauseCode`).
-When the services already run, resume reconciles any legacy
+When the services already run, warm resume reconciles any legacy
 BYOK state (`restoreByokSource`, which returns immediately with zero
 subprocesses for direct-Pi BYOK — including custom-path endpoints pointing at
 `pi-home/.pi/agent` — and migrates only legacy Bifrost or non-Pi BYOK
-state once) and restores previously loaded library models
-(`restoreLocalModels`), reporting any BYOK failure in `details.byokGateway`,
-any local-model failure in `details.localModelsDegraded`, and any reloaded
-models in `details.localModelsRestored` / `details.restoredLocalModels` without
-failing the resume or letting a failure in one block restoring the other, so
-the person can still reach the workspace and the Models page. Resource-choice
+state once), reporting any BYOK failure in `details.byokGateway` without
+failing the resume. Local model startup restore is owned solely by the Go
+Computer Daemon (`Library.StartStartupRestore`), so warm and cold resumes never
+restore local models in TypeScript, never acquire `operation.sqlite` for stop
+or resume, and never trigger a post-resume Daemon restart. Resource-choice
 mismatches omit stale binding reason codes so Quick Install still triggers a
 replan. Both same-version resume and version upgrades from the saved setup
 choice keep `model-source.json` untouched when it was switched to
-`subscription` or `byok` while still restoring any library models that were
-loaded before quit, crash, reboot, or upgrade stop (without switching
-`model-source.json`).
+`subscription` or `byok` and leave `resume-models.json` for the Go Daemon.
 A failed installation records the stage that caused it, even when native
 checkout preparation and runtime setup ran in parallel. A BYOK mount failure
 belongs to runtime and keeps the redacted provider error in the job.
@@ -110,8 +107,8 @@ stderr, `{"event":"installer.runtime_lookup_timings","instance",...,"timings"}`,
 whose `timings` holds `config`, `runtime`, `localModels`, `tool` and `total`
 in ms; the `--resume` outcome carries the same object as
 `runtimeLookupTimings` whenever the lookup ran, plus `resumeTimings`
-(`path`, `probeMs`, optional `restoreLocalModelsMs` / `restoreByokGatewayMs` /
-`coldStartMs`, and `totalMs`), and logs `Resume timings (<path>, ms): ...`
+(`path`, `probeMs`, optional `restoreByokGatewayMs` / `coldStartMs`, and
+`totalMs`), and logs `Resume timings (<path>, ms): ...`
 on stderr. The desktop logs `runtimeLookupTimings` (from both the HTTP lookup
 stderr event and `--resume`) at info as `local_server.installer_runtime_timings`,
 keyed on that event name and field shape, and logs `resumeTimings` at info as
@@ -133,26 +130,27 @@ over. Starting or finishing an install, or saving a runtime key, forgets it.
 The runtime descriptors an install inspected answer the lookup in place of a
 second status probe, as on the resume path.
 
-`--stop` (with `--instance`, plus optional repeatable `--extra-home`) is used
-by explicit Desktop Quit, Windows replacement setup, and uninstall: it stops the
-manager the desktop started for that instance (its `/api/stop` cancels a
-running job), retries `INSTANCE_BUSY` briefly while stopping the instance's
-native services, and stops what the pinned localmodels kit runs for each home
-(cancelling running model loads, unloading loaded models via `stopLocalmodels`,
-and performing best-effort retirement of any legacy foundations controller from
-an earlier release). It holds each home's local-models lock (`withExistingLocalModelsLock`)
-when either `<home>/runtime/localmodels` or `<home>/runtime/model-services` exists so a
-quick reopen's restore or `ComputerDaemon`'s `awaitInstallerIdle`
-waits until teardown completes. It
-deletes nothing, prints one JSON line with what failed, forwards `options.log`
-into `stopNativeSource`, and logs durations for the `manager`, `services`, and
-`localmodels` stop stages. It needs nothing beside `installer.js`, so setup can
-run it from a copy on an earlier release's `Linger.exe`. A kit that is present
-but fails verification is a stop failure, so the helper logs the repair
+`--stop` (with `--instance`, plus optional repeatable `--extra-home`,
+`--skip-localmodels`, and `--daemon-state-dir`) is used by explicit Desktop
+Quit, Windows replacement setup, and uninstall: it stops the manager the
+desktop started for that instance (its `/api/stop` cancels a running job),
+retries `INSTANCE_BUSY` briefly while stopping the instance's native services,
+and unless `--skip-localmodels` is passed, delegates localmodels teardown to
+`stopLocalmodelsWithDaemon` (`linger-computer-daemon localmodels stop`,
+verifying any pinned kit first and retiring any legacy foundations controller
+or legacy Bifrost process) without acquiring or creating `operation.sqlite`.
+Desktop explicit Quit calls the Go Daemon directly before terminating it and
+passes `--skip-localmodels` to `installer.js --stop` so only the installation
+manager and native services stop in Node. It deletes nothing, prints one JSON
+line with what failed, forwards `options.log` into `stopNativeSource`, and logs
+durations for each stop stage. It needs nothing beside `installer.js`, so setup
+can run it from a copy on an earlier release's `Linger.exe`. A kit that is
+present but fails verification is a stop failure, so the helper logs the repair
 guidance, prints a JSON failure and exits nonzero without running or
 downloading that tool; Windows uninstall aborts on that failure, replacement
 setup reports it and proceeds, and Desktop explicit Quit logs it in
-`<active home>/installer/quit-stop.log`. A missing pinned kit has nothing to stop.
+`<active home>/installer/quit-stop.log`. A missing pinned kit with no live
+daemon or sidecar state has nothing to stop.
 
 The desktop setup page's headless commands run before anything is installed
 (`src/server/setup-commands.ts`), each answering in JSON lines on stdout:

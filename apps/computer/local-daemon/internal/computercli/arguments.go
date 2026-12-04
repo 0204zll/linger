@@ -18,7 +18,8 @@ type command struct {
 	json       bool
 
 	// daemon stop
-	ifIdle bool
+	ifIdle     bool
+	stopModels bool
 	// doctor
 	prune bool
 	// runtime check
@@ -133,6 +134,9 @@ func parseArguments(rawArgs []string, options parseOptions) (command, error) {
 		return parsed, requireEmpty()
 	case "daemon stop":
 		if parsed.ifIdle, err = removeFlag(&args, "--if-idle"); err != nil {
+			return command{}, err
+		}
+		if parsed.stopModels, err = removeFlag(&args, "--stop-models"); err != nil {
 			return command{}, err
 		}
 		parsed.name = "daemon-stop"

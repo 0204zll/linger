@@ -3,11 +3,14 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  resolveDaemonExecutable as resolveConfiguredDaemonExecutable,
+  resolveSourceDaemonExecutable,
+} from "@linger/local-installation/daemon-executable";
+import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-localmodels";
+import {
   loadInstance,
   type InstanceLockOptions,
 } from "@linger/local-installation/instance";
-import { withExistingLocalModelsLock } from "@linger/local-installation/local-models";
-import { stopLocalmodels } from "@linger/local-installation/localmodels-tool";
 import {
   windowsProcesses,
   type WindowsProcess,
@@ -31,6 +34,13 @@ export interface StopOptions {
   instanceName: string;
   signal: AbortSignal;
   deadlineAt?: number;
+  // When true, stops only the installation manager and native services
+  // because the Desktop shell already stopped local models through the Go
+  // Computer Daemon before terminating the Daemon.
+  skipLocalModels?: boolean;
+  // Optional resident Computer Daemon state directory so `localmodels stop`
+  // delegates to its owner-only control endpoint when running.
+  daemonStateDirectory?: string;
   log: (message: string) => void;
   onFailure?: (
     stage: "manager" | "services" | "localmodels",
@@ -55,27 +65,65 @@ export interface StopDependencies {
       signal: AbortSignal;
       log: (message: string) => void;
       deadlineAt?: number;
+      daemonStateDirectory?: string;
+      daemonExecutable?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<unknown>;
+  resolveDaemonExecutable?: typeof resolveSourceDaemonExecutable;
+  resolveBundledDaemonExecutable?: () => string | undefined;
   fetch?: typeof fetch;
   listWindowsProcesses?: () => Promise<WindowsProcess[]>;
   killProcess?: (pid: number) => void;
 }
 
 /**
+ * Resolves the Desktop-bundled `linger-computer-daemon` located beside the
+ * running `Linger` executable (for example when Windows NSIS uninstall or
+ * replacement setup invokes `Linger.exe installer.js --instance desktop --stop`
+ * without `LINGER_COMPUTER_DAEMON` set).
+ */
+export function resolveBundledDesktopDaemonExecutable(
+  execPath = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (!execPath) return undefined;
+  const pathApi = platform === "win32" ? path.win32 : path;
+  const exeDir = pathApi.dirname(execPath);
+  const binary =
+    platform === "win32"
+      ? "linger-computer-daemon.exe"
+      : "linger-computer-daemon";
+  const candidates =
+    platform === "darwin"
+      ? [
+          pathApi.join(exeDir, "..", "Resources", "computer", binary),
+          pathApi.join(exeDir, "resources", "computer", binary),
+        ]
+      : [pathApi.join(exeDir, "resources", "computer", binary)];
+  for (const candidate of candidates) {
+    const resolved = resolveConfiguredDaemonExecutable({}, candidate, platform);
+    if (resolved) return resolved;
+  }
+  return undefined;
+}
+
+/**
  * Stops what the desktop's installation runs (for explicit Quit, Windows
  * replacement setup, and uninstall): the installation manager it owns (a
- * running job is cancelled), the instance's services, and the local models'
- * controller and stack the localmodels tool started. Nothing is deleted, and
- * stopped services are left as they are. Every home is tried even when one
- * fails.
+ * running job is cancelled), the instance's services, and (unless
+ * `skipLocalModels` is set) local models via `linger-computer-daemon
+ * localmodels stop`. Nothing is deleted, and stopped services are left as they
+ * are. Every home is tried even when one fails.
  */
 export async function stopDesktopInstallation(
   options: StopOptions,
   {
     load = loadInstance,
     stopInstance = stopNativeSource,
-    stopModels = stopLocalmodels,
+    stopModels = stopLocalmodelsWithDaemon,
+    resolveDaemonExecutable = resolveSourceDaemonExecutable,
+    resolveBundledDaemonExecutable = () =>
+      resolveBundledDesktopDaemonExecutable(),
     fetch: fetcher = fetch,
     listWindowsProcesses,
     killProcess,
@@ -120,8 +168,10 @@ export async function stopDesktopInstallation(
     // The services stop even when the manager could not: an earlier release's
     // manager has no /api/stop, and a stale session may name another server.
     await runStage("manager", () => stopManager(home, options, fetcher));
+    let loadedInstance: Instance | undefined;
     await runStage("services", async () => {
       const instance = await load({ name: options.instanceName, home });
+      loadedInstance = instance;
       if (!instance) return;
       options.log(`Stopping the services in ${instance.root}.`);
       await stopInstance(instance, options.signal, {
@@ -133,22 +183,26 @@ export async function stopDesktopInstallation(
         },
       });
     });
-    await runStage("localmodels", async () => {
-      const stop = () =>
-        stopModels(home, {
+    if (!options.skipLocalModels) {
+      await runStage("localmodels", async () => {
+        const daemonExecutable =
+          (loadedInstance
+            ? resolveDaemonExecutable(loadedInstance)
+            : (resolveConfiguredDaemonExecutable(process.env) ?? undefined)) ??
+          resolveBundledDaemonExecutable();
+        await stopModels(home, {
           signal: options.signal,
           log: options.log,
-          deadlineAt: options.deadlineAt,
+          ...(options.deadlineAt === undefined
+            ? {}
+            : { deadlineAt: options.deadlineAt }),
+          ...(options.daemonStateDirectory
+            ? { daemonStateDirectory: options.daemonStateDirectory }
+            : {}),
+          ...(daemonExecutable ? { daemonExecutable } : {}),
         });
-      // Hold the home's local-models lock (when localmodels or foundation state
-      // exists) so a quick reopen's cold/warm resume, foundations ensure, or
-      // ComputerDaemon's awaitInstallerIdle waits until teardown completes.
-      await withExistingLocalModelsLock(home, stop, {
-        busyWindowMs: LOCAL_MODELS_BUSY_MAX_WAIT_MS,
-        busyRetryMs: INSTANCE_BUSY_RETRY_MS,
-        signal: options.signal,
       });
-    });
+    }
     options.log(
       `Stop timings (s): ${stageTimings.map(([stage, elapsed]) => `${stage} ${elapsed}`).join(", ")}.`,
     );
@@ -350,7 +404,6 @@ function connectionRefused(error: unknown): boolean {
 
 const INSTANCE_BUSY_RETRY_MS = 200;
 const INSTANCE_BUSY_MAX_WAIT_MS = 3_000;
-const LOCAL_MODELS_BUSY_MAX_WAIT_MS = 15_000;
 
 async function exists(file: string): Promise<boolean> {
   return access(file).then(

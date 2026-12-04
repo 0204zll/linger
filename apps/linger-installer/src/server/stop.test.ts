@@ -1,15 +1,21 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-
-import { INSTANCE_BUSY } from "@linger/local-installation/instance";
-import { withLocalModelsLock } from "@linger/local-installation/local-models";
 
 import { parseInstallerArguments } from "../main.js";
 import { launchInstaller } from "./launch.js";
 import { privateDirectory, privateWrite } from "./storage.js";
 import {
+  resolveBundledDesktopDaemonExecutable,
   stopDesktopInstallation,
   stopDiagnosticsHome,
   type StopDependencies,
@@ -75,6 +81,39 @@ test("the stop command accepts repeatable --extra-home and rejects it without --
       "/tmp/custom-one",
     ]),
   ).toThrow(/--extra-home requires --stop/);
+});
+
+test("the stop command accepts --skip-localmodels and --daemon-state-dir and rejects them without --stop", () => {
+  expect(
+    parseInstallerArguments([
+      "--instance",
+      "desktop",
+      "--stop",
+      "--skip-localmodels",
+      "--daemon-state-dir",
+      "/tmp/daemon/state",
+    ]),
+  ).toMatchObject({
+    stop: true,
+    instanceName: "desktop",
+    skipLocalModels: true,
+    daemonStateDirectory: path.resolve("/tmp/daemon/state"),
+  });
+  expect(() =>
+    parseInstallerArguments([
+      "--source-repo",
+      "/tmp/repo",
+      "--skip-localmodels",
+    ]),
+  ).toThrow(/--skip-localmodels requires --stop/);
+  expect(() =>
+    parseInstallerArguments([
+      "--source-repo",
+      "/tmp/repo",
+      "--daemon-state-dir",
+      "/tmp/daemon/state",
+    ]),
+  ).toThrow(/--daemon-state-dir requires --stop/);
 });
 
 test("stops the desktop's manager while a job runs, then the instance's services", async () => {
@@ -287,51 +326,57 @@ test("also stops extraHomes passed explicitly before desktop/local-server.json e
   expect(stoppedModels).toEqual([value, custom]);
 });
 
-test("holds each home's local model lock during stopDesktopInstallation localmodels teardown", async () => {
+test("skips the localmodels stage when skipLocalModels is true", async () => {
   const value = await home();
-  await mkdir(path.join(value, "runtime/localmodels"), { recursive: true });
-  let held: unknown;
-  const outcome = await stopDesktopInstallation(options(value), {
-    load: async () => undefined,
-    stopModels: async (at) => {
-      // A reopen restore or ComputerDaemon awaitInstallerIdle sees the lock held.
-      held = await withLocalModelsLock(at, async () => "free", {
-        busyWindowMs: 0,
-      }).catch((error: { code?: unknown }) => error.code);
+  const stopModels = vi.fn(async () => undefined);
+  const logs: string[] = [];
+  const outcome = await stopDesktopInstallation(
+    {
+      ...options(value),
+      skipLocalModels: true,
+      log: (message) => logs.push(message),
     },
-  });
-  expect(held).toBe(INSTANCE_BUSY);
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {},
+      stopModels,
+    },
+  );
   expect(outcome.failed).toEqual([]);
+  expect(stopModels).not.toHaveBeenCalled();
+  expect(logs.at(-1)).toMatch(
+    /^Stop timings \(s\): manager [\d.]+, services [\d.]+\.$/,
+  );
 });
 
-test("retries INSTANCE_BUSY on the local model lock until another holder releases it", async () => {
+test("does not create operation.sqlite and forwards daemonStateDirectory and daemonExecutable to stopModels", async () => {
   const value = await home();
   await mkdir(path.join(value, "runtime/localmodels"), { recursive: true });
-  let releaseHolder!: () => void;
-  const holderReady = new Promise<void>((resolve) => {
-    const wait = new Promise<void>((done) => {
-      releaseHolder = done;
-    });
-    void withLocalModelsLock(value, async () => {
-      resolve();
-      await wait;
-    });
-  });
-  await holderReady;
-
-  const stopped: string[] = [];
-  const stopPromise = stopDesktopInstallation(options(value), {
-    load: async () => undefined,
-    stopModels: async (at) => {
-      stopped.push(at);
+  const daemonStateDirectory = path.join(value, "computer", "state");
+  const received: unknown[] = [];
+  const outcome = await stopDesktopInstallation(
+    { ...options(value), daemonStateDirectory },
+    {
+      load: async ({ home: at }) =>
+        instance(path.join(at!, "instances/desktop")),
+      stopInstance: async () => {},
+      resolveDaemonExecutable: () => "/bin/linger-computer-daemon",
+      stopModels: async (_at, stopOptions) => {
+        received.push(stopOptions);
+      },
     },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  expect(stopped).toEqual([]);
-  releaseHolder();
-  const outcome = await stopPromise;
+  );
   expect(outcome.failed).toEqual([]);
-  expect(stopped).toEqual([value]);
+  expect(received).toEqual([
+    expect.objectContaining({
+      daemonStateDirectory,
+      daemonExecutable: "/bin/linger-computer-daemon",
+    }),
+  ]);
+  expect(
+    await exists(path.join(value, "runtime/localmodels/operation.sqlite")),
+  ).toBe(false);
 });
 
 test("passes options.log to stopInstance and logs durations for manager, services, and localmodels stages", async () => {
@@ -371,21 +416,16 @@ test("passes options.log to stopInstance and logs durations for manager, service
   );
 });
 
-test("passes bounded lock-wait options to stopInstance and also locks subscription/BYOK homes with runtime/model-services", async () => {
+test("passes bounded lock-wait options to stopInstance without creating operation.sqlite", async () => {
   const value = await home();
   await mkdir(path.join(value, "runtime/model-services"), { recursive: true });
   let receivedLock: unknown;
-  let heldDuringModelsStop: unknown;
   const outcome = await stopDesktopInstallation(options(value), {
     load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
     stopInstance: async (_target, _signal, stopOptions) => {
       receivedLock = stopOptions?.lock;
     },
-    stopModels: async (at) => {
-      heldDuringModelsStop = await withLocalModelsLock(at, async () => "free", {
-        busyWindowMs: 0,
-      }).catch((error: { code?: unknown }) => error.code);
-    },
+    stopModels: async () => undefined,
   });
   expect(receivedLock).toEqual(
     expect.objectContaining({
@@ -394,7 +434,9 @@ test("passes bounded lock-wait options to stopInstance and also locks subscripti
       signal: expect.any(AbortSignal),
     }),
   );
-  expect(heldDuringModelsStop).toBe(INSTANCE_BUSY);
+  expect(
+    await exists(path.join(value, "runtime/localmodels/operation.sqlite")),
+  ).toBe(false);
   expect(outcome.failed).toEqual([]);
 });
 
@@ -477,4 +519,39 @@ test("stopDiagnosticsHome prefers the recorded or active custom home over an unu
     JSON.stringify({ home: customHome }),
   );
   expect(await stopDiagnosticsHome(defaultHome)).toBe(path.resolve(customHome));
+});
+
+test("resolves sibling bundled desktop daemon beside execPath for uninstall/replacement stop", async () => {
+  const appRoot = await home();
+  const exePath = path.join(appRoot, "Linger");
+  const bundledDaemon = path.join(
+    appRoot,
+    "resources",
+    "computer",
+    "linger-computer-daemon",
+  );
+  await mkdir(path.dirname(bundledDaemon), { recursive: true });
+  await writeFile(bundledDaemon, "#!/bin/sh\n");
+  await chmod(bundledDaemon, 0o755);
+
+  const resolved = resolveBundledDesktopDaemonExecutable(exePath, "linux");
+  expect(resolved).toBe(await realpath(bundledDaemon));
+
+  const value = await home();
+  const received: unknown[] = [];
+  const outcome = await stopDesktopInstallation(options(value), {
+    load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
+    stopInstance: async () => {},
+    resolveDaemonExecutable: () => undefined,
+    resolveBundledDaemonExecutable: () => resolved,
+    stopModels: async (_home, stopOptions) => {
+      received.push(stopOptions);
+    },
+  });
+  expect(outcome.failed).toEqual([]);
+  expect(received).toEqual([
+    expect.objectContaining({
+      daemonExecutable: resolved,
+    }),
+  ]);
 });

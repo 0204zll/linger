@@ -1990,12 +1990,18 @@ function stopFailure(result: { code: number; stdout: string }): string {
 async function hasPinnedTool(home: string): Promise<boolean> {
   return (await installedPinnedTool(home)) !== undefined;
 }
-async function installedPinnedTool(
+/**
+ * Verifies and returns the already-installed pinned localmodels kit (or dev
+ * override) without downloading anything, returning undefined when no kit is
+ * installed and throwing when a present kit fails verification.
+ */
+export async function installedPinnedTool(
   home: string,
-): Promise<ToolLocation | undefined> {
+  pinnedSource?: LocalmodelsToolSource,
+): Promise<LocalmodelsToolLocation | undefined> {
   const devTool = configuredDevTool();
   if (devTool) return devTool;
-  const source = pinnedToolSource();
+  const source = pinnedSource ?? pinnedToolSource();
   if (!source) return;
   return installedKit(kitDirectory(home, source), source).catch(
     (cause: unknown) => {

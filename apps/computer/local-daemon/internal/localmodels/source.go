@@ -57,6 +57,13 @@ type ModelSourceApply struct {
 	Runtime      string
 	LocalModelID string
 	Byok         *wire.ByokConfigInput
+	// RuntimePaths carries optional caller-observed runtime executable paths
+	// (e.g. setup descriptors) to merge and persist atomically into
+	// model-source.json without a secondary TypeScript writer.
+	RuntimePaths map[string]string
+	// BundledPiPaths lists bundled Pi executable paths that must not be pinned
+	// into model-source.json runtime_paths.
+	BundledPiPaths []string
 }
 
 // OverlayState is the active model-source profile persisted in
@@ -1006,6 +1013,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previousPaths := m.readExecutableRuntimePaths()
+	persistedPaths := mergePersistedRuntimePaths(m.stateDir, previousPaths, apply.RuntimePaths, apply.BundledPiPaths)
 
 	applyDeadline := time.Now().Add(m.applyTimeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(applyDeadline) {
@@ -1021,13 +1029,13 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		switch apply.Mode {
 		case "subscription":
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-				return m.applySubscriptionLocked(runCtx, apply.Runtime, previousPaths)
+				return m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
 			})
 		case "byok":
-			return m.applyByokLocked(runCtx, apply.Byok, previousPaths)
+			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
 		case "local":
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-				return m.applyLocalLocked(runCtx, apply.LocalModelID, previousPaths)
+				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 			})
 		default:
 			return wire.ModelSourceStatus{}, &ModelSourceError{
@@ -1562,6 +1570,74 @@ func (m *ModelSource) readExecutableRuntimePaths() map[string]string {
 		}
 	}
 	return paths
+}
+
+func sameExecutablePath(left, right string) bool {
+	trimmedLeft := strings.TrimSpace(left)
+	trimmedRight := strings.TrimSpace(right)
+	if trimmedLeft == "" || trimmedRight == "" {
+		return false
+	}
+	cleanLeft := filepath.Clean(trimmedLeft)
+	cleanRight := filepath.Clean(trimmedRight)
+	equal := func(a, b string) bool {
+		if runtime.GOOS == "windows" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	if equal(cleanLeft, cleanRight) {
+		return true
+	}
+	realLeft, errLeft := filepath.EvalSymlinks(cleanLeft)
+	realRight, errRight := filepath.EvalSymlinks(cleanRight)
+	return errLeft == nil && errRight == nil && equal(filepath.Clean(realLeft), filepath.Clean(realRight))
+}
+
+func mergePersistedRuntimePaths(stateDir string, previous, incoming map[string]string, bundledPiPaths []string) map[string]string {
+	harnessRoot := HarnessRoot(stateDir)
+	var bundledPiRoot string
+	if stateDir != "" && filepath.IsAbs(stateDir) {
+		bundledPiRoot = filepath.Join(filepath.Dir(filepath.Dir(filepath.Clean(stateDir))), "bundled-pi")
+	}
+	shouldPersist := func(rt, raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if !isExecutableFile(trimmed) {
+			return ""
+		}
+		cleaned := filepath.Clean(trimmed)
+		if harnessRoot != "" && pathWithin(harnessRoot, cleaned) {
+			return ""
+		}
+		if rt == "pi" {
+			if bundledPiRoot != "" && pathWithin(bundledPiRoot, cleaned) {
+				return ""
+			}
+			for _, candidate := range bundledPiPaths {
+				if sameExecutablePath(cleaned, candidate) {
+					return ""
+				}
+			}
+		}
+		return cleaned
+	}
+
+	merged := make(map[string]string, len(managedRuntimeNames))
+	for _, rt := range managedRuntimeNames {
+		if rawIncoming, present := incoming[rt]; present && isExecutableFile(strings.TrimSpace(rawIncoming)) {
+			if chosen := shouldPersist(rt, rawIncoming); chosen != "" {
+				merged[rt] = chosen
+			}
+			continue
+		}
+		if chosen := shouldPersist(rt, previous[rt]); chosen != "" {
+			merged[rt] = chosen
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
 }
 
 // lastJSONDocument extracts the final JSON object from stdout, tolerating

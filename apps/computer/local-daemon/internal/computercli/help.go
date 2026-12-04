@@ -47,7 +47,8 @@ Show the site, Computer, workspace, and Gateway this computer is authorized for.
 
 Commands:
   start                        Start the background daemon
-  stop [--if-idle]             Stop the background daemon
+  stop [--if-idle] [--stop-models]
+                               Stop the background daemon
   restart                      Restart the background daemon
   status [--json]              Show the process, connection, and runtime status
   logs [-f] [-n <lines>]       Show daemon logs
@@ -65,10 +66,11 @@ Commands:
 Start the background daemon and wait for the server to confirm the connection.
 `,
 	"daemon stop": `Usage:
-  linger-computer daemon stop [--if-idle] [--config <path>]
+  linger-computer daemon stop [--if-idle] [--stop-models] [--config <path>]
 
 Options:
   --if-idle                    Stop only when no Operation is running
+  --stop-models                Also stop loaded local models and voice sidecars
 `,
 	"daemon restart": `Usage:
   linger-computer daemon restart [--config <path>]

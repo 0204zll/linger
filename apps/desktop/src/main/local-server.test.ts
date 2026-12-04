@@ -5492,9 +5492,70 @@ describe("LocalServerModule after a restart", () => {
       readFileSync(path.join(f.home, "installer", "quit-stop.log"), "utf8"),
     ).toBe('{"failed":[]}\n');
     expect(JSON.parse(readFileSync(stopped(f.home), "utf8"))).toEqual({
-      args: ["--home", f.home, "--stop", "--instance", LOCAL_INSTANCE],
+      args: [
+        "--home",
+        f.home,
+        "--stop",
+        "--skip-localmodels",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
       runAsNode: "1",
     });
+  });
+
+  it("stops local models through the Go daemon before host.stop(quit) without blocking quit on failure", async () => {
+    const calls: Array<{ home: string; options: Record<string, unknown> }> = [];
+    const stopLocalModels = vi.fn(
+      async (home: string, opts: Record<string, unknown>) => {
+        calls.push({ home, options: opts });
+        return undefined;
+      },
+    );
+    const f = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        quitLocalModelsTimeoutMs: 12_000,
+        stopLocalModels: stopLocalModels as never,
+      },
+      enrolled,
+      record,
+    );
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      home: path.resolve(f.home),
+      options: {
+        daemonExecutable: "/bin/linger-computer-daemon",
+        daemonStateDirectory: "/tmp/linger-daemon/state",
+        timeoutMs: 12_000,
+      },
+    });
+    // Failure in daemon localmodels stop logs a warning and resolves cleanly so quit proceeds.
+    stopLocalModels.mockRejectedValueOnce(new Error("daemon stop timed out"));
+    await expect(
+      f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state"),
+    ).resolves.toBeUndefined();
+    await f.host.stop("quit");
+  });
+
+  it("skips stopLocalModelsOnQuit when no local installation state exists even if a daemon state dir is passed", async () => {
+    const stopLocalModels = vi.fn(async () => undefined);
+    const f = fixture(
+      {
+        daemonDirectory: "/tmp/linger-daemon",
+        daemonExecutable: "/bin/linger-computer-daemon",
+        stopLocalModels: stopLocalModels as never,
+      },
+      { serverUrl: "https://remote.example.com", computerId: "cmp_remote" },
+    );
+    await f.host.start();
+    await f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
+    expect(stopLocalModels).not.toHaveBeenCalled();
+    await f.host.stop("quit");
   });
 
   it("allows stopLocalServicesOnQuit waits longer than ModuleHost's 5 s stop timeout", async () => {
@@ -5632,6 +5693,7 @@ describe("LocalServerModule after a restart", () => {
         "--extra-home",
         path.resolve(chosenHome),
         "--stop",
+        "--skip-localmodels",
         "--instance",
         LOCAL_INSTANCE,
       ],
@@ -5673,6 +5735,7 @@ describe("LocalServerModule after a restart", () => {
         "--extra-home",
         path.resolve(chosenHome),
         "--stop",
+        "--skip-localmodels",
         "--instance",
         LOCAL_INSTANCE,
       ],

@@ -6,14 +6,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeController struct {
-	active   int
-	shutdown atomic.Bool
-	called   atomic.Bool
+	active             int
+	shutdown           atomic.Bool
+	shutdownStopModels atomic.Bool
+	shutdownDone       chan ShutdownOptions
+	called             atomic.Bool
+	stopModelsMu       sync.Mutex
+	stopModelsOpts     LocalModelsStopOptions
+	stopModelsResult   any
+	stopModelsErr      error
 }
 
 func (c *fakeController) Status(context.Context) (map[string]any, error) {
@@ -54,6 +62,30 @@ func (c *fakeController) StopService(context.Context, string) (any, bool, error)
 }
 func (c *fakeController) Shutdown()           { c.shutdown.Store(true) }
 func (c *fakeController) ShutdownIfIdle() int { return c.active }
+func (c *fakeController) ShutdownWithOptions(opts ShutdownOptions) {
+	c.shutdownStopModels.Store(opts.StopLocalModels)
+	c.shutdown.Store(true)
+	if c.shutdownDone != nil {
+		select {
+		case c.shutdownDone <- opts:
+		default:
+		}
+	}
+}
+func (c *fakeController) StopLocalModels(_ context.Context, opts LocalModelsStopOptions) (any, error) {
+	c.stopModelsMu.Lock()
+	c.stopModelsOpts = opts
+	res := c.stopModelsResult
+	err := c.stopModelsErr
+	c.stopModelsMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return map[string]any{"ok": true}, nil
+	}
+	return res, nil
+}
 
 func TestServerSpeaksNodeControlClientEnvelope(t *testing.T) {
 	controller := &fakeController{}
@@ -135,4 +167,125 @@ func TestServerRoutesManagedServiceLifecycle(t *testing.T) {
 	} else {
 		_ = response.Body.Close()
 	}
+}
+
+func TestServerLocalModelsStopAndShutdownOptions(t *testing.T) {
+	t.Run("POST /localmodels/stop delegates options and returns summary", func(t *testing.T) {
+		controller := &fakeController{
+			stopModelsResult: map[string]any{"ok": true, "unloaded_models": []string{"qwen3-4b:Q4_K_M"}},
+		}
+		dir := controlTestDirectory(t)
+		server, err := New(dir, controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close(context.Background())
+
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/localmodels/stop", json.RawMessage(`{"timeout_ms":15000,"state_dir":"/tmp/state"}`))
+		if err != nil {
+			t.Fatalf("Call /localmodels/stop: %v", err)
+		}
+		if resp.Status != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.Status, string(resp.Body))
+		}
+		var env struct {
+			OK   bool           `json:"ok"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(resp.Body, &env); err != nil || !env.OK || env.Data["ok"] != true {
+			t.Fatalf("unexpected envelope: %s", string(resp.Body))
+		}
+		controller.stopModelsMu.Lock()
+		gotOpts := controller.stopModelsOpts
+		controller.stopModelsMu.Unlock()
+		if gotOpts.TimeoutMs != 15000 || gotOpts.StateDir != "/tmp/state" {
+			t.Fatalf("gotOpts = %+v", gotOpts)
+		}
+	})
+
+	t.Run("POST /localmodels/stop returns 409 on state dir mismatch", func(t *testing.T) {
+		controller := &fakeController{stopModelsErr: ErrLocalModelsStateMismatch}
+		dir := controlTestDirectory(t)
+		server, err := New(dir, controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close(context.Background())
+
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/localmodels/stop", json.RawMessage(`{"state_dir":"/other"}`))
+		if err != nil {
+			t.Fatalf("Call /localmodels/stop: %v", err)
+		}
+		if resp.Status != http.StatusConflict {
+			t.Fatalf("status=%d, want 409, body=%s", resp.Status, string(resp.Body))
+		}
+	})
+
+	t.Run("POST /shutdown defaults stop_localmodels to false and honors true", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body json.RawMessage
+			want bool
+		}{
+			{name: "empty body defaults false", body: nil, want: false},
+			{name: "explicit false", body: json.RawMessage(`{"stop_localmodels":false}`), want: false},
+			{name: "explicit true", body: json.RawMessage(`{"stop_localmodels":true}`), want: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				controller := &fakeController{shutdownDone: make(chan ShutdownOptions, 1)}
+				dir := controlTestDirectory(t)
+				server, err := New(dir, controller)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := server.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer server.Close(context.Background())
+
+				resp, err := Call(context.Background(), dir, http.MethodPost, "/shutdown", tc.body)
+				if err != nil {
+					t.Fatalf("Call /shutdown: %v", err)
+				}
+				if resp.Status != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Status, string(resp.Body))
+				}
+				select {
+				case opts := <-controller.shutdownDone:
+					if opts.StopLocalModels != tc.want {
+						t.Fatalf("StopLocalModels = %v, want %v", opts.StopLocalModels, tc.want)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for shutdown callback")
+				}
+			})
+		}
+	})
+
+	t.Run("POST /shutdown rejects unknown fields", func(t *testing.T) {
+		controller := &fakeController{shutdownDone: make(chan ShutdownOptions, 1)}
+		dir := controlTestDirectory(t)
+		server, err := New(dir, controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close(context.Background())
+
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/shutdown", json.RawMessage(`{"unknown":true}`))
+		if err != nil {
+			t.Fatalf("Call /shutdown: %v", err)
+		}
+		if resp.Status != http.StatusBadRequest || controller.shutdown.Load() {
+			t.Fatalf("status=%d shutdown=%v", resp.Status, controller.shutdown.Load())
+		}
+	})
 }

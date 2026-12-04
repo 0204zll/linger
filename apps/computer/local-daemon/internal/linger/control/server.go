@@ -12,6 +12,35 @@ import (
 	"strings"
 )
 
+// ErrLocalModelsStateMismatch reports that POST /localmodels/stop targeted a
+// localmodels state directory owned by a different home than this Daemon.
+var ErrLocalModelsStateMismatch = errors.New("localmodels state directory mismatch")
+
+// ShutdownOptions configures optional local-model teardown during Daemon shutdown.
+type ShutdownOptions struct {
+	StopLocalModels bool `json:"stop_localmodels,omitempty"`
+}
+
+// LocalModelsStopOptions configures one POST /localmodels/stop request.
+type LocalModelsStopOptions struct {
+	TimeoutMs       int    `json:"timeout_ms,omitempty"`
+	StateDir        string `json:"state_dir,omitempty"`
+	FoundationsRoot string `json:"foundations_root,omitempty"`
+	KeepController  bool   `json:"keep_controller,omitempty"`
+}
+
+// LocalModelsStopController is optionally implemented by a Controller that
+// owns localmodels stop orchestration.
+type LocalModelsStopController interface {
+	StopLocalModels(context.Context, LocalModelsStopOptions) (any, error)
+}
+
+// ShutdownOptionsController is optionally implemented by a Controller that
+// honors ShutdownOptions on POST /shutdown and POST /shutdown-if-idle.
+type ShutdownOptionsController interface {
+	ShutdownWithOptions(ShutdownOptions)
+}
+
 type Controller interface {
 	Status(context.Context) (map[string]any, error)
 	Runtimes(context.Context) (any, error)
@@ -125,22 +154,44 @@ func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeResult(writer, data, nil)
+	case "/localmodels/stop":
+		if request.Method != http.MethodPost {
+			writeMethod(writer)
+			return
+		}
+		input, ok := readLocalModelsStopOptions(writer, request)
+		if !ok {
+			return
+		}
+		stopper, supported := s.controller.(LocalModelsStopController)
+		if !supported {
+			writeError(writer, http.StatusNotImplemented, "not_implemented", "Local models stop is not supported")
+			return
+		}
+		data, err := stopper.StopLocalModels(ctx, input)
+		if errors.Is(err, ErrLocalModelsStateMismatch) {
+			writeError(writer, http.StatusConflict, "state_dir_mismatch", "Daemon owns a different localmodels state directory")
+			return
+		}
+		writeResult(writer, data, err)
 	case "/shutdown":
 		if request.Method != http.MethodPost {
 			writeMethod(writer)
 			return
 		}
-		if !requireEmptyBody(writer, request) {
+		opts, ok := readShutdownOptions(writer, request)
+		if !ok {
 			return
 		}
 		writeResult(writer, map[string]any{"accepted": true}, nil)
-		go s.controller.Shutdown()
+		go s.triggerShutdown(opts)
 	case "/shutdown-if-idle":
 		if request.Method != http.MethodPost {
 			writeMethod(writer)
 			return
 		}
-		if !requireEmptyBody(writer, request) {
+		opts, ok := readShutdownOptions(writer, request)
+		if !ok {
 			return
 		}
 		if active := s.controller.ShutdownIfIdle(); active > 0 {
@@ -148,7 +199,7 @@ func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeResult(writer, map[string]any{"accepted": true}, nil)
-		go s.controller.Shutdown()
+		go s.triggerShutdown(opts)
 	default:
 		s.handleDynamic(writer, request)
 	}
@@ -240,6 +291,61 @@ func requireEmptyBody(writer http.ResponseWriter, request *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Server) triggerShutdown(opts ShutdownOptions) {
+	if controller, ok := s.controller.(ShutdownOptionsController); ok {
+		controller.ShutdownWithOptions(opts)
+		return
+	}
+	s.controller.Shutdown()
+}
+
+func readOptionalJSONBody(writer http.ResponseWriter, request *http.Request, target any) bool {
+	body, err := io.ReadAll(io.LimitReader(request.Body, 8193))
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid control request")
+		return false
+	}
+	if len(body) > 8192 {
+		writeError(writer, http.StatusRequestEntityTooLarge, "payload_too_large", "Control request is too large")
+		return false
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return true
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid control request")
+		return false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid control request")
+		return false
+	}
+	return true
+}
+
+func readShutdownOptions(writer http.ResponseWriter, request *http.Request) (ShutdownOptions, bool) {
+	var opts ShutdownOptions
+	if !readOptionalJSONBody(writer, request, &opts) {
+		return ShutdownOptions{}, false
+	}
+	return opts, true
+}
+
+func readLocalModelsStopOptions(writer http.ResponseWriter, request *http.Request) (LocalModelsStopOptions, bool) {
+	var opts LocalModelsStopOptions
+	if !readOptionalJSONBody(writer, request, &opts) {
+		return LocalModelsStopOptions{}, false
+	}
+	if opts.TimeoutMs < 0 || opts.TimeoutMs > 5*60*1000 {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels stop timeout")
+		return LocalModelsStopOptions{}, false
+	}
+	return opts, true
 }
 
 func readServiceStart(writer http.ResponseWriter, request *http.Request) (ServiceStart, bool) {

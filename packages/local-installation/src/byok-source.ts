@@ -1,5 +1,3 @@
-import { constants } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import {
@@ -8,7 +6,7 @@ import {
   type ByokProtocol,
 } from "@linger/service-kit/byok-endpoint";
 import { resolveBundledPi } from "./bundled-pi.js";
-import { atomicPrivate, readPrivate } from "./instance.js";
+import { readPrivate } from "./instance.js";
 import {
   runDaemonModelSource,
   type DaemonModelSourceOptions,
@@ -59,8 +57,6 @@ export interface ByokModelListing {
   url: string;
   models: { id: string; name?: string; contextWindow?: number }[];
 }
-
-const NATIVE_RUNTIMES: readonly NativeRuntime[] = ["claude", "codex", "pi"];
 
 interface StoredModelSource {
   schema: "localmodels.model-source/v1";
@@ -477,199 +473,9 @@ export async function listByokModels(
 // large downloads or server startups are not cut off by a fixed wall clock.
 const SOURCE_APPLY_IDLE_TIMEOUT_MS = 240_000;
 
-function modelSourceStateFile(home: string): string {
-  return path.join(localmodelsStateDirectory(home), "model-source.json");
-}
-
-function harnessRootDirectory(home: string): string {
-  return path.join(path.resolve(home), "runtime", "harness");
-}
-
-function bundledPiRootDirectory(home: string): string {
-  return path.join(path.resolve(home), "runtime", "bundled-pi");
-}
-
-async function sameExecutablePath(
-  a: string,
-  b: string,
-  platform: NodeJS.Platform = process.platform,
-): Promise<boolean> {
-  const normalize = (value: string) => {
-    const resolved = path.resolve(value);
-    return platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
-  if (normalize(a) === normalize(b)) return true;
-  const [realA, realB] = await Promise.all([
-    realpath(a).catch(() => undefined),
-    realpath(b).catch(() => undefined),
-  ]);
-  return Boolean(realA && realB && normalize(realA) === normalize(realB));
-}
-
-async function isExecutableFile(
-  candidate: unknown,
-): Promise<string | undefined> {
-  if (typeof candidate !== "string") return undefined;
-  const trimmed = candidate.trim();
-  if (!trimmed || !path.isAbsolute(trimmed)) return undefined;
-  try {
-    const info = await stat(trimmed);
-    if (!info.isFile()) return undefined;
-    if (process.platform !== "win32") {
-      if ((info.mode & 0o111) === 0) return undefined;
-      await access(trimmed, constants.X_OK);
-    }
-    return path.normalize(trimmed);
-  } catch {
-    return undefined;
-  }
-}
-
-async function extractValidRuntimePaths(
-  source: unknown,
-): Promise<Partial<Record<NativeRuntime, string>>> {
-  const paths: Partial<Record<NativeRuntime, string>> = {};
-  if (!source || typeof source !== "object" || Array.isArray(source)) {
-    return paths;
-  }
-  const record = source as Record<string, unknown>;
-  for (const rt of NATIVE_RUNTIMES) {
-    const valid = await isExecutableFile(record[rt]);
-    if (valid) paths[rt] = valid;
-  }
-  return paths;
-}
-
-function isPathWithin(prefix: string, candidate: string): boolean {
-  const relative = path.relative(path.resolve(prefix), path.resolve(candidate));
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-}
-
-function sameRuntimePaths(
-  existing: unknown,
-  next: Partial<Record<NativeRuntime, string>>,
-): boolean {
-  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
-    return Object.keys(next).length === 0;
-  }
-  const existingRecord = existing as Record<string, unknown>;
-  const existingKeys = Object.keys(existingRecord);
-  const nextKeys = Object.keys(next) as NativeRuntime[];
-  return (
-    existingKeys.length === nextKeys.length &&
-    nextKeys.every((key) => existingRecord[key] === next[key])
-  );
-}
-
-async function readPreviousRuntimePaths(
-  stateFile: string,
-): Promise<Partial<Record<NativeRuntime, string>>> {
-  try {
-    const raw = await readPrivate(stateFile);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    return await extractValidRuntimePaths(
-      (parsed as Record<string, unknown>).runtime_paths,
-    );
-  } catch {
-    return {};
-  }
-}
-
-async function persistAppliedRuntimePaths(
-  home: string,
-  stateFile: string,
-  stdout: string,
-  previousPaths: Partial<Record<NativeRuntime, string>>,
-  descriptor?: RuntimeDescriptor,
-  options?: {
-    resolveBundledPi?: typeof resolveBundledPi;
-    platform?: NodeJS.Platform;
-  },
-): Promise<void> {
-  let raw: string | undefined;
-  try {
-    raw = await readPrivate(stateFile);
-  } catch {
-    return;
-  }
-  if (!raw) return;
-  let doc: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    doc = parsed as Record<string, unknown>;
-  } catch {
-    return;
-  }
-  const platform = options?.platform ?? process.platform;
-  const harnessRoot = harnessRootDirectory(home);
-  const bundledRoot = bundledPiRootDirectory(home);
-  const bundledPiExe = (
-    await (options?.resolveBundledPi ?? resolveBundledPi)({ platform })
-  )?.executable;
-  const shouldPersistPath = async (
-    rt: NativeRuntime,
-    exe: string | undefined,
-  ): Promise<string | undefined> => {
-    if (!exe || isPathWithin(harnessRoot, exe)) return undefined;
-    if (rt === "pi") {
-      if (isPathWithin(bundledRoot, exe)) return undefined;
-      if (
-        bundledPiExe &&
-        (await sameExecutablePath(exe, bundledPiExe, platform))
-      ) {
-        return undefined;
-      }
-    }
-    return exe;
-  };
-  const existingPaths = await extractValidRuntimePaths(doc.runtime_paths);
-  const stdoutDoc = lastJsonObject(stdout);
-  const stdoutPaths = await extractValidRuntimePaths(stdoutDoc?.runtime_paths);
-  const descriptorPaths =
-    descriptor?.installed &&
-    descriptor.executable &&
-    descriptor.argvPrefix.length === 0
-      ? await extractValidRuntimePaths({
-          [descriptor.runtime]: descriptor.executable,
-        })
-      : {};
-  const merged: Partial<Record<NativeRuntime, string>> = {};
-  for (const rt of NATIVE_RUNTIMES) {
-    if (stdoutPaths[rt]) {
-      const chosen = await shouldPersistPath(rt, stdoutPaths[rt]);
-      if (chosen) merged[rt] = chosen;
-    } else if (descriptorPaths[rt]) {
-      const chosen = await shouldPersistPath(rt, descriptorPaths[rt]);
-      if (chosen) merged[rt] = chosen;
-    } else {
-      const chosen =
-        (await shouldPersistPath(rt, existingPaths[rt])) ??
-        (await shouldPersistPath(rt, previousPaths[rt]));
-      if (chosen) merged[rt] = chosen;
-    }
-  }
-  if (Object.keys(merged).length === 0) {
-    if (!("runtime_paths" in doc)) return;
-    delete doc.runtime_paths;
-  } else {
-    if (sameRuntimePaths(doc.runtime_paths, merged)) return;
-    doc.runtime_paths = merged;
-  }
-  await atomicPrivate(stateFile, `${JSON.stringify(doc, null, 2)}\n`);
-}
-
 // The installer switches the source through `linger-computer-daemon model-source`,
-// so model-source.json has one authoritative writer with zero Python or Bifrost
-// on BYOK and subscription paths. Valid non-harness runtime_paths are merged
-// back alongside any stdout or non-harness descriptor paths.
+// so Go is the sole atomic writer of model-source.json (including non-harness
+// runtime_paths filtering and persistence) with zero TypeScript post-write.
 async function applySource(
   home: string,
   mode: "local" | "subscription" | "byok",
@@ -693,8 +499,7 @@ async function applySource(
 ) {
   const effectiveRuntime: NativeRuntime = mode === "byok" ? "pi" : runtime;
   const stateDir = localmodelsStateDirectory(home);
-  const stateFile = modelSourceStateFile(home);
-  const previousPaths = await readPreviousRuntimePaths(stateFile);
+  const platform = dependencies.platform ?? process.platform;
   const daemonOptions: DaemonModelSourceOptions = {
     signal: options.signal,
     ...(options.timeoutMs === undefined
@@ -708,7 +513,7 @@ async function applySource(
     env: options.env,
     platform: dependencies.platform,
   };
-  const daemonArgs = [
+  const baseDaemonArgs = [
     "apply",
     "--state-dir",
     stateDir,
@@ -720,13 +525,30 @@ async function applySource(
     ...(options.input === undefined ? [] : ["--config-stdin"]),
     "--json",
   ];
+  const runtimePathArgs: string[] = [];
+  if (
+    options.descriptor?.installed &&
+    options.descriptor.executable &&
+    options.descriptor.argvPrefix.length === 0
+  ) {
+    runtimePathArgs.push(
+      `--${options.descriptor.runtime}-path`,
+      options.descriptor.executable,
+    );
+  }
+  const bundledPiExe = (
+    await (dependencies.resolveBundledPi ?? resolveBundledPi)({ platform })
+  )?.executable;
+  if (bundledPiExe) {
+    runtimePathArgs.push("--bundled-pi-path", bundledPiExe);
+  }
   if (mode === "local") {
     const tool = await ensureLocalmodelsTool(home, {
       signal: options.signal,
       onEvent: options.onEvent,
     }).catch(() => undefined);
     if (tool) {
-      daemonArgs.push(
+      baseDaemonArgs.push(
         "--python",
         tool.python,
         "--module-dir",
@@ -736,34 +558,31 @@ async function applySource(
       );
     }
   }
-  const daemonResult = await (dependencies.runDaemon ?? runDaemonModelSource)(
-    daemonArgs,
+  const runDaemon = dependencies.runDaemon ?? runDaemonModelSource;
+  let daemonResult = await runDaemon(
+    [...baseDaemonArgs, ...runtimePathArgs],
     daemonOptions,
   );
-  const result = daemonResult ?? {
-    code: 1,
-    stdout: JSON.stringify({
-      code: "MODEL_SOURCE_UNAVAILABLE",
-      message:
-        "The Computer daemon is unavailable to configure the model source.",
-    }),
-    stderr: "",
-  };
-  if (result.code === 0) {
-    options.signal.throwIfAborted();
-    await persistAppliedRuntimePaths(
-      home,
-      stateFile,
-      result.stdout,
-      previousPaths,
-      options.descriptor,
-      {
-        resolveBundledPi: dependencies.resolveBundledPi,
-        platform: dependencies.platform,
-      },
-    );
+  if (
+    runtimePathArgs.length > 0 &&
+    daemonResult?.code === 2 &&
+    lastJsonObject(daemonResult.stdout)?.code === "MODEL_SOURCE_INVALID"
+  ) {
+    // Older daemon binaries reject unknown runtime-path flags with exit 2 and
+    // MODEL_SOURCE_INVALID; retry once without them.
+    daemonResult = await runDaemon(baseDaemonArgs, daemonOptions);
   }
-  return result;
+  return (
+    daemonResult ?? {
+      code: 1,
+      stdout: JSON.stringify({
+        code: "MODEL_SOURCE_UNAVAILABLE",
+        message:
+          "The Computer daemon is unavailable to configure the model source.",
+      }),
+      stderr: "",
+    }
+  );
 }
 
 const SOURCE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;

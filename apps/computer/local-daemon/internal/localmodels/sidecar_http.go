@@ -954,6 +954,7 @@ func applySpeechRuntimeToSnapshot(
 		model.Active = false
 		if model.State == "loaded" || model.State == "loading" {
 			model.State = "idle"
+			model.Download = nil
 		}
 		if model.Error != nil && !isNonRuntimeCatalogErrorCode(model.Error.Code) &&
 			(model.Error.Code == speechRuntimeErrorCode || (wireRT.State != "error" && model.ID == prevRuntimeErrorTarget)) {
@@ -1063,6 +1064,7 @@ func applyTtsRuntimeToSnapshot(
 		model.Active = false
 		if model.State == "loaded" || model.State == "loading" {
 			model.State = "idle"
+			model.Download = nil
 		}
 		if model.Error != nil && !isNonRuntimeCatalogErrorCode(model.Error.Code) &&
 			(model.Error.Code == speechRuntimeErrorCode || (wireRT.State != "error" && model.ID == prevRuntimeErrorTarget)) {

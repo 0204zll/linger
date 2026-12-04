@@ -94,6 +94,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.SetOutput(io.Discard)
 	var stateDir, mode, runtimeName, modelID string
 	var pythonPath, moduleDir, baseDir string
+	var claudePath, codexPath, piPath, bundledPiPath string
 	var configStdin, asJSON bool
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
@@ -102,6 +103,10 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for local mode")
 	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for local mode")
 	flags.StringVar(&baseDir, "base-dir", "", "optional localmodels models base directory")
+	flags.StringVar(&claudePath, "claude-path", "", "optional non-harness Claude executable path to persist")
+	flags.StringVar(&codexPath, "codex-path", "", "optional non-harness Codex executable path to persist")
+	flags.StringVar(&piPath, "pi-path", "", "optional non-harness Pi executable path to persist")
+	flags.StringVar(&bundledPiPath, "bundled-pi-path", "", "optional bundled Pi executable path excluded from runtime_paths")
 	flags.BoolVar(&configStdin, "config-stdin", false, "read BYOK configuration JSON from stdin")
 	flags.BoolVar(&asJSON, "json", true, "emit JSON output")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -196,11 +201,27 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 				return emitModelSourceError(stdout, err)
 			}
 		}
+		runtimePaths := map[string]string{}
+		if trimmed := strings.TrimSpace(claudePath); trimmed != "" {
+			runtimePaths["claude"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(codexPath); trimmed != "" {
+			runtimePaths["codex"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(piPath); trimmed != "" {
+			runtimePaths["pi"] = trimmed
+		}
+		var bundledPiPaths []string
+		if trimmed := strings.TrimSpace(bundledPiPath); trimmed != "" {
+			bundledPiPaths = append(bundledPiPaths, trimmed)
+		}
 		status, err := controller.Apply(ctx, localmodels.ModelSourceApply{
-			Mode:         mode,
-			Runtime:      runtimeName,
-			LocalModelID: modelID,
-			Byok:         byokInput,
+			Mode:           mode,
+			Runtime:        runtimeName,
+			LocalModelID:   modelID,
+			Byok:           byokInput,
+			RuntimePaths:   runtimePaths,
+			BundledPiPaths: bundledPiPaths,
 		})
 		if err != nil {
 			return emitModelSourceError(stdout, err)

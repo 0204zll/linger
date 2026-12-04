@@ -1536,3 +1536,143 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		t.Fatalf("diskSpec efforts=%v default=%q, want [none low high xhigh] / low", diskSpec.Efforts, diskSpec.DefaultEffort)
 	}
 }
+
+func TestModelSourceApplyPersistsAndFiltersRuntimePaths(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeExec := func(rel ...string) string {
+		t.Helper()
+		p := filepath.Join(append([]string{home}, rel...)...)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	customCodex := writeExec("custom", "codex")
+	customPi := writeExec("custom", "pi")
+	customClaude := writeExec("custom", "claude")
+	harnessPi := writeExec("runtime", "harness", "tools", "pi", "1.0.0", "pi")
+	bundledPi := writeExec("runtime", "bundled-pi", "bin", "pi")
+	appBundledPi := writeExec("app", "resources", "cli", "computer-tools", "bin", "pi")
+
+	// Pre-seed model-source.json with one valid non-harness path, one harness
+	// path, and one missing path.
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema":        modelSourceSchema,
+		"mode":          "subscription",
+		"runtime":       "claude",
+		"runtime_model": "",
+		"gateway_url":   nil,
+		"environment":   map[string]string{},
+		"runtime_paths": map[string]string{
+			"codex":  customCodex,
+			"pi":     harnessPi,
+			"claude": filepath.Join(home, "deleted", "claude"),
+		},
+	})
+
+	ms := NewModelSource(ModelSourceOptions{
+		StateDirectory: stateDir,
+		JobDirectory:   t.TempDir(),
+	})
+	defer ms.Close()
+
+	// 1. Apply subscription with a valid custom claude path: keeps customCodex,
+	// persists customClaude, drops harnessPi and missing claude.
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{
+		Mode:         "subscription",
+		Runtime:      "claude",
+		RuntimePaths: map[string]string{"claude": customClaude},
+	}); err != nil {
+		t.Fatalf("Apply 1: %v", err)
+	}
+	overlay := ReadOverlay(stateDir)
+	if overlay == nil {
+		t.Fatal("expected overlay after Apply 1")
+	}
+	if overlay.RuntimePaths["codex"] != customCodex || overlay.RuntimePaths["claude"] != customClaude {
+		t.Fatalf("unexpected runtime_paths after Apply 1: %+v", overlay.RuntimePaths)
+	}
+	if _, hasPi := overlay.RuntimePaths["pi"]; hasPi {
+		t.Fatalf("harness pi must not be persisted, got %+v", overlay.RuntimePaths)
+	}
+
+	// 2. Apply with valid custom Pi path: persists customPi alongside codex/claude.
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{
+		Mode:         "subscription",
+		Runtime:      "pi",
+		RuntimePaths: map[string]string{"pi": customPi},
+	}); err != nil {
+		t.Fatalf("Apply 2: %v", err)
+	}
+	overlay = ReadOverlay(stateDir)
+	if overlay.RuntimePaths["pi"] != customPi {
+		t.Fatalf("expected customPi persisted, got %+v", overlay.RuntimePaths)
+	}
+
+	// 3. Passing harness Pi clears previously saved customPi rather than keeping stale pi.
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{
+		Mode:         "subscription",
+		Runtime:      "pi",
+		RuntimePaths: map[string]string{"pi": harnessPi},
+	}); err != nil {
+		t.Fatalf("Apply 3: %v", err)
+	}
+	overlay = ReadOverlay(stateDir)
+	if _, hasPi := overlay.RuntimePaths["pi"]; hasPi {
+		t.Fatalf("expected harness pi to clear previous pi entry, got %+v", overlay.RuntimePaths)
+	}
+
+	// 4. Passing <home>/runtime/bundled-pi or explicit BundledPiPaths drops pi.
+	for _, excluded := range []struct {
+		name    string
+		piPath  string
+		bundled []string
+	}{
+		{name: "home bundled-pi", piPath: bundledPi},
+		{name: "explicit bundled pi", piPath: appBundledPi, bundled: []string{appBundledPi}},
+	} {
+		t.Run(excluded.name, func(t *testing.T) {
+			if _, err := ms.Apply(t.Context(), ModelSourceApply{
+				Mode:           "subscription",
+				Runtime:        "pi",
+				RuntimePaths:   map[string]string{"pi": excluded.piPath},
+				BundledPiPaths: excluded.bundled,
+			}); err != nil {
+				t.Fatalf("Apply (%s): %v", excluded.name, err)
+			}
+			got := ReadOverlay(stateDir)
+			if _, hasPi := got.RuntimePaths["pi"]; hasPi {
+				t.Fatalf("expected %s excluded from runtime_paths, got %+v", excluded.name, got.RuntimePaths)
+			}
+		})
+	}
+
+	// 5. Removing remaining executables omits runtime_paths entirely on next apply.
+	_ = os.Remove(customCodex)
+	_ = os.Remove(customClaude)
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{
+		Mode:    "subscription",
+		Runtime: "claude",
+	}); err != nil {
+		t.Fatalf("Apply 5: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "model-source.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := doc["runtime_paths"]; exists {
+		t.Fatalf("expected runtime_paths omitted when empty, got %s", string(raw))
+	}
+}

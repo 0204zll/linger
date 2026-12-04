@@ -13,23 +13,14 @@ import {
   type Instance,
 } from "./instance.js";
 import {
-  hasLocalModelsState,
   LOCAL_MODELS_LOCK_WAIT_MS,
   localModelsLockFile,
   localModelsLockRoot,
-  withExistingLocalModelsLock,
   withLocalModelsLock,
 } from "./local-models-lock.js";
-export {
-  hasLocalModelsState,
-  LOCAL_MODELS_LOCK_WAIT_MS,
-  localModelsLockFile,
-  withExistingLocalModelsLock,
-  withLocalModelsLock,
-};
+export { LOCAL_MODELS_LOCK_WAIT_MS, localModelsLockFile, withLocalModelsLock };
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 import {
-  applyNativeSource,
   isDirectPiByokSource,
   lastJsonObject,
   mountSavedByokSource,
@@ -45,7 +36,6 @@ import {
   redactLocalmodelsOutput,
 } from "./localmodels-failure.js";
 import {
-  clearResumeLocalModels,
   isLibraryModelId,
   isNonRecoverableFailedErrorCode,
   isStoppedDownloadErrorCode,
@@ -58,7 +48,6 @@ import {
   writeResumeLocalModels,
 } from "./localmodels-tool.js";
 import {
-  readSetupChoice,
   DEFAULT_GPU_SHARING,
   readGpuSharing,
   writeGpuSharing,
@@ -75,12 +64,6 @@ export interface LocalModelsPlanSummary {
   memoryBytes: number;
   components: string[];
   warnings: string[];
-}
-
-export interface LocalModelsDegraded {
-  code: string;
-  message: string;
-  reasons?: string[];
 }
 
 const PLAN_SCHEMA = "linger.local-model-plan/v1";
@@ -197,35 +180,6 @@ export function reasonCodeList(value: unknown): string[] {
           typeof item === "string" && REASON_CODE.test(item),
       )
     : [];
-}
-
-export function localModelsDegradedFromOutcome(
-  outcome: InstallOutcome,
-): LocalModelsDegraded {
-  const details =
-    outcome.details && typeof outcome.details === "object"
-      ? (outcome.details as { code?: unknown; reasons?: unknown })
-      : undefined;
-  const code =
-    typeof details?.code === "string" && details.code.trim()
-      ? details.code.trim()
-      : "LOCAL_MODELS_RECOVERY_REQUIRED";
-  const reasons = reasonCodeList(details?.reasons);
-  return {
-    code,
-    message: outcome.message || "The local model is not ready.",
-    ...(reasons.length ? { reasons } : {}),
-  };
-}
-
-export function localModelsDegradedFromError(
-  error: unknown,
-): LocalModelsDegraded {
-  const message =
-    error instanceof Error && error.message.trim()
-      ? error.message.trim()
-      : "The local model is not ready.";
-  return { code: "LOCAL_MODELS_RECOVERY_REQUIRED", message };
 }
 
 /**
@@ -698,23 +652,6 @@ function buildPlanFromLibrary(
     approved: false,
     summary,
   };
-}
-
-function selectLibraryModel<T extends ObservedLibraryModel>(
-  models: readonly T[],
-  runtimeModel: string,
-  modelId?: string,
-): T | undefined {
-  if (runtimeModel) {
-    const byPi = models.find((model) =>
-      sameLocalPiModel(model.piModel, runtimeModel),
-    );
-    if (byPi) return byPi;
-  }
-  if (modelId) {
-    return models.find((model) => model.id === modelId);
-  }
-  return undefined;
 }
 
 function libraryFailureOutcome(
@@ -1373,383 +1310,4 @@ export async function restoreByokSource(
       message: `${failure.message} (${failure.code}) The Computer reconciles the BYOK profile before the next Run once the endpoint is reachable.`,
     });
   return failure;
-}
-
-/**
- * Reports whether a saved `runtime_model` names a local model managed by the
- * localmodels library (`localmodels-lib-...`, or legacy `localmodels/...` and
- * `localmodels-library/...`, excluding BYOK sentinel IDs).
- */
-export function isLocalRuntimeModel(runtimeModel: string): boolean {
-  if (
-    runtimeModel === "localmodels-byok" ||
-    runtimeModel.startsWith("localmodels-byok/") ||
-    runtimeModel.endsWith("/localmodels-byok")
-  )
-    return false;
-  return (
-    runtimeModel.startsWith("localmodels-lib-") ||
-    runtimeModel.startsWith("localmodels/") ||
-    runtimeModel.startsWith("localmodels-library/")
-  );
-}
-
-function stoppedDownloadOutcome(
-  failedTarget: ObservedFailedLibraryModel,
-): InstallOutcome {
-  const code = validErrorCode(
-    failedTarget.errorCode,
-    "LOCAL_MODEL_LOAD_FAILED",
-  );
-  const cause = cleanUserCause(failedTarget.errorDetail);
-  return {
-    code: 1,
-    state: "failed",
-    message: formatLocalmodelsFailureMessage(
-      `Could not reload local model ${failedTarget.id}`,
-      cause,
-    ),
-    details: { code },
-  };
-}
-
-interface LibraryRestorePlan {
-  isLocalSource: boolean;
-  savedRuntimeModel: string;
-  savedPlanModelId?: string;
-  wantedModelIds: string[];
-  wantsFallbackSavedRuntimeModel: boolean;
-  resumeFileModels: string[] | undefined;
-  applyIfAlreadyLoaded: boolean;
-}
-
-// Checks whether target local models are loaded, loading, idle, or failed
-// while the caller holds the local models lock, reloading any idle or crashed
-// targets and (only in local mode) re-applying the local source.
-async function restoreLibraryModelsUnderLock(
-  home: string,
-  plan: LibraryRestorePlan,
-  options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
-  dependencies: RestoreDependencies,
-): Promise<{
-  handled: boolean;
-  outcome?: InstallOutcome;
-  restoredIds: string[];
-}> {
-  if (
-    plan.wantedModelIds.length === 0 &&
-    !plan.wantsFallbackSavedRuntimeModel
-  ) {
-    return { handled: false, restoredIds: [] };
-  }
-  const invoke = dependencies.localmodels ?? runLocalmodels;
-  const library = await observeLibraryModels(home, invoke, options.signal);
-  if (!library) {
-    return {
-      handled: true,
-      outcome: {
-        code: 4,
-        state: "action_required",
-        message:
-          "Could not inspect the local model library while resuming. Open the Models page to manage local models.",
-        details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-      },
-      restoredIds: [],
-    };
-  }
-
-  const loadedById = new Map(library.loadedModels.map((m) => [m.id, m]));
-  const loadingSet = new Set(library.loadingIds);
-  const idleById = new Map(library.idleModels.map((m) => [m.id, m]));
-  const failedById = new Map(library.failedModels.map((m) => [m.id, m]));
-
-  let targetIds: string[];
-  if (plan.wantedModelIds.length > 0) {
-    targetIds = plan.wantedModelIds;
-  } else {
-    // Legacy fallback (no resume-models.json and no on-disk loaded records):
-    // match the single saved runtime_model or saved plan model in local mode.
-    const loaded = selectLibraryModel(
-      library.loadedModels,
-      plan.savedRuntimeModel,
-      plan.savedPlanModelId,
-    );
-    if (loaded) {
-      if (
-        !plan.applyIfAlreadyLoaded &&
-        plan.savedRuntimeModel !== "" &&
-        loaded.piModel === plan.savedRuntimeModel
-      )
-        return { handled: true, restoredIds: [] };
-      const applied = await applyNativeSource(
-        home,
-        "local",
-        "pi",
-        { signal: options.signal, onEvent: options.onEvent, model: loaded.id },
-        dependencies,
-      );
-      return applied
-        ? { handled: true, outcome: applied, restoredIds: [] }
-        : { handled: true, restoredIds: [] };
-    }
-    if (library.loadingIds.length > 0)
-      return { handled: true, restoredIds: [] };
-    const idleTarget = selectLibraryModel(
-      library.idleModels,
-      plan.savedRuntimeModel,
-      plan.savedPlanModelId,
-    );
-    const failedTarget = idleTarget
-      ? undefined
-      : selectLibraryModel(
-          library.failedModels,
-          plan.savedRuntimeModel,
-          plan.savedPlanModelId,
-        );
-    const target = idleTarget ?? failedTarget;
-    if (!target) {
-      if (plan.savedPlanModelId) {
-        return {
-          handled: true,
-          outcome: {
-            code: 4,
-            state: "action_required",
-            message: `The saved local model ${plan.savedPlanModelId} is not downloaded on this computer. Open the Models page to download or select a model.`,
-            details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-          },
-          restoredIds: [],
-        };
-      }
-      return { handled: false, restoredIds: [] };
-    }
-    targetIds = [target.id];
-  }
-
-  const hasResumeRecord = plan.resumeFileModels !== undefined;
-  const remainingPending = new Set(plan.resumeFileModels ?? []);
-  const settlePending = async (modelId: string) => {
-    if (!hasResumeRecord) return;
-    const removed = remainingPending.delete(modelId);
-    if (!removed) return;
-    try {
-      if (remainingPending.size > 0) {
-        await writeResumeLocalModels(home, [...remainingPending]);
-      } else {
-        await clearResumeLocalModels(home);
-      }
-    } catch {
-      // Updating the resume record is best-effort; restore already completed.
-    }
-  };
-
-  const restoredIds: string[] = [];
-  const activeLoaded: ObservedLibraryModel[] = [];
-  let firstFailure: InstallOutcome | undefined;
-  let matchedAnyInLibrary = false;
-
-  for (const modelId of targetIds) {
-    options.signal.throwIfAborted();
-    const loaded = loadedById.get(modelId);
-    if (loaded) {
-      matchedAnyInLibrary = true;
-      activeLoaded.push(loaded);
-      await settlePending(modelId);
-      continue;
-    }
-    if (loadingSet.has(modelId)) {
-      matchedAnyInLibrary = true;
-      await settlePending(modelId);
-      continue;
-    }
-    const idle = idleById.get(modelId);
-    const failed = idle ? undefined : failedById.get(modelId);
-    if (!idle && !failed) {
-      // Model was removed from the library since the stop; drop it from pending.
-      await settlePending(modelId);
-      continue;
-    }
-    matchedAnyInLibrary = true;
-    if (failed && isNonRecoverableFailedErrorCode(failed.errorCode)) {
-      firstFailure ??= stoppedDownloadOutcome(failed);
-      await settlePending(modelId);
-      continue;
-    }
-    if (failed) {
-      const unloadOutcome = await runUnloadLibraryModel(
-        home,
-        failed.id,
-        options,
-        invoke,
-      );
-      options.signal.throwIfAborted();
-      if (unloadOutcome) {
-        firstFailure ??= unloadOutcome;
-        await settlePending(modelId);
-        continue;
-      }
-    }
-    const loadOutcome = await runLoadLibraryModel(
-      home,
-      modelId,
-      options,
-      invoke,
-    );
-    options.signal.throwIfAborted();
-    if (loadOutcome) {
-      firstFailure ??= loadOutcome;
-      await settlePending(modelId);
-      continue;
-    }
-    restoredIds.push(modelId);
-    activeLoaded.push(idle ?? failed!);
-    await settlePending(modelId);
-  }
-
-  if (hasResumeRecord && remainingPending.size === 0) {
-    await clearResumeLocalModels(home).catch(() => undefined);
-  }
-
-  if (!matchedAnyInLibrary) {
-    return { handled: false, restoredIds };
-  }
-
-  // Only local mode binds `model-source.json` to a loaded local model. When
-  // the user's active source is `subscription` or `byok`, `library load` has
-  // already started the model server without switching sources.
-  if (
-    plan.isLocalSource &&
-    activeLoaded.length > 0 &&
-    (restoredIds.length > 0 || plan.applyIfAlreadyLoaded)
-  ) {
-    const primary =
-      activeLoaded.find((model) =>
-        sameLocalPiModel(model.piModel, plan.savedRuntimeModel),
-      ) ?? activeLoaded[0]!;
-    const applied = await applyNativeSource(
-      home,
-      "local",
-      "pi",
-      { signal: options.signal, onEvent: options.onEvent, model: primary.id },
-      dependencies,
-    );
-    if (applied) {
-      return { handled: true, outcome: firstFailure ?? applied, restoredIds };
-    }
-  }
-
-  return firstFailure
-    ? { handled: true, outcome: firstFailure, restoredIds }
-    : { handled: true, restoredIds };
-}
-
-/**
- * Brings back previously loaded local library models after a quit, crash,
- * reboot, or app update. Restores any models recorded in `resume-models.json`
- * or left `loaded` on disk regardless of active model source mode (`local`,
- * `subscription`, or `byok`) without switching away from a `subscription` or
- * `byok` source. When no post-stop record exists and the active source is
- * `local` (or unset on a `local-models` setup), falls back to the saved
- * `runtime_model` or saved plan model ID without ever guessing an arbitrary
- * idle model. Returns an outcome when library restoration fails, which resume
- * callers surface via `details.localModelsDegraded`.
- */
-export async function restoreLocalModels(
-  instance: Instance,
-  options: {
-    signal: AbortSignal;
-    onEvent: (e: InstallerEvent) => void;
-    onRestored?: (models: string[]) => void;
-  },
-  dependencies: RestoreDependencies = {},
-): Promise<InstallOutcome | undefined> {
-  const setupChoice = await readSetupChoice(instance);
-  const home = path.resolve(instance.root, "../..");
-  const source = await readByokEnvironment(home);
-  const resumeFileModels = await readResumeLocalModels(home);
-  const onDiskLoaded = await readOnDiskLoadedLibraryModels(home);
-  let savedPlanModelIdFromFile: string | undefined;
-  const rawPlan = await readPrivate(localmodelsPlanFile(home)).catch(
-    () => undefined,
-  );
-  if (rawPlan) {
-    try {
-      savedPlanModelIdFromFile = parseSavedPlan(rawPlan).model_id;
-    } catch {
-      savedPlanModelIdFromFile = parseLegacyStackPlan(rawPlan)?.modelId;
-    }
-  }
-
-  // Installs from earlier releases may have no model source saved yet; their
-  // source is the local model they set up. Conversely, a non-local setup that
-  // later switched to local mode on the Models page still counts as local.
-  const isLocalSource =
-    source?.mode === "local" || (!source && setupChoice === "local-models");
-  const explicitlyEmptyResume =
-    resumeFileModels !== undefined && resumeFileModels.length === 0;
-  const wantedModelIds = uniqueLibraryModelIds([
-    ...(resumeFileModels ?? []),
-    ...onDiskLoaded,
-  ]);
-
-  const savedRuntimeModel = source?.mode === "local" ? source.runtimeModel : "";
-  const savedPlanModelId =
-    isLocalSource && !explicitlyEmptyResume
-      ? savedPlanModelIdFromFile
-      : undefined;
-  const wantsFallbackSavedRuntimeModel =
-    isLocalSource &&
-    !explicitlyEmptyResume &&
-    wantedModelIds.length === 0 &&
-    (isLocalRuntimeModel(savedRuntimeModel) || Boolean(savedPlanModelId));
-  const wantsLocalModel =
-    wantedModelIds.length > 0 || wantsFallbackSavedRuntimeModel;
-  if (!wantsLocalModel) return undefined;
-
-  const needsLegacySourceMigration =
-    isLocalSource &&
-    (!source ||
-      source.runtime !== "pi" ||
-      Boolean(source.gatewayUrl) ||
-      source.runtimeModel.startsWith("localmodels-library/") ||
-      source.runtimeModel.startsWith("localmodels/"));
-
-  const held = await waitForLocalModelsLock(
-    home,
-    async (): Promise<InstallOutcome | undefined> => {
-      const restored = await restoreLibraryModelsUnderLock(
-        home,
-        {
-          isLocalSource,
-          savedRuntimeModel,
-          ...(savedPlanModelId ? { savedPlanModelId } : {}),
-          wantedModelIds,
-          wantsFallbackSavedRuntimeModel,
-          resumeFileModels,
-          applyIfAlreadyLoaded: needsLegacySourceMigration,
-        },
-        options,
-        dependencies,
-      );
-      if (restored.restoredIds.length > 0) {
-        options.onRestored?.(restored.restoredIds);
-      }
-      return restored.outcome;
-    },
-    options.signal,
-    dependencies,
-  );
-  if (!held)
-    return {
-      code: 4,
-      state: "action_required",
-      message:
-        "Another local model operation is still running. Try again once it ends.",
-      details: {
-        code:
-          wantedModelIds.length > 0 || isLocalRuntimeModel(savedRuntimeModel)
-            ? "LOCAL_MODELS_BUSY"
-            : "LOCAL_MODELS_RECOVERY_REQUIRED",
-      },
-    };
-  return held.value;
 }

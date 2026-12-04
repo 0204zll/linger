@@ -149,6 +149,7 @@ func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cm
 		case "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONPATH",
 			"PYTHONUTF8", "PYTHONIOENCODING",
 			"LOCALMODELS_STATE", "LOCALMODELS_TOOLS_DIR",
+			"LOCALMODELS_BIFROST_DIR", "LOCALMODELS_BIFROST_ADDR",
 			"SIMPLEX_REGION", "SIMPLEX_REGION_FILE":
 			continue
 		}
@@ -308,6 +309,9 @@ func (t Tool) runBufferedWith(
 	stdin []byte,
 	customize func(*exec.Cmd),
 ) (stdoutBytes, stderrBytes []byte, exitCode int, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, -1, context.Cause(ctx)
+	}
 	if tempDir != "" {
 		if mkErr := os.MkdirAll(tempDir, 0o700); mkErr != nil {
 			return nil, nil, -1, mkErr
