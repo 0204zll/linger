@@ -5556,12 +5556,6 @@ try {
 const fnMatched = await ui.window(910, 61).waitFor(v => Boolean(v), { timeoutMs: 120, intervalMs: 50 });
 return { goneErr, absentErr, presentErr, fnOk: Boolean(fnMatched) };
 `, tc.proseNeedle))
-			val := string(out.Value)
-			for _, field := range []string{"goneErr", "absentErr", "presentErr"} {
-				if !strings.Contains(val, `waitFor timed out`) || !strings.Contains(val, tc.wantReason) {
-					t.Fatalf("%s: expected timeout with %q, got %s", field, tc.wantReason, val)
-				}
-			}
 			var parsed struct {
 				GoneErr    string `json:"goneErr"`
 				AbsentErr  string `json:"absentErr"`

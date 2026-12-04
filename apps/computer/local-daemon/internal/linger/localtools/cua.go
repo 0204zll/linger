@@ -3538,9 +3538,10 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	var detectedBotWall *botWallSignal
 	var detectedBotWallHint string
 	type readOutcome struct {
-		content     []json.RawMessage
-		sinceStatus string
-		reindexed   bool
+		content        []json.RawMessage
+		sinceStatus    string
+		reindexed      bool
+		degradedReason string
 	}
 	readMeta := func(args map[string]any) readOutcome {
 		args["pid"], args["window_id"], args["session"] = pid, window, arguments["session"]
@@ -3594,7 +3595,12 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 				}
 			}
 		}
-		return readOutcome{content: view.Content, sinceStatus: view.Structured.SinceStatus, reindexed: reindexed}
+		return readOutcome{
+			content:        view.Content,
+			sinceStatus:    view.Structured.SinceStatus,
+			reindexed:      reindexed,
+			degradedReason: strings.TrimSpace(view.Structured.Degraded),
+		}
 	}
 	read := func(args map[string]any) []json.RawMessage {
 		return readMeta(args).content
@@ -3602,10 +3608,12 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	var added []json.RawMessage
 	wasReindexed := false
 	wasUnchanged := false
+	visualDegraded := ""
 	if visual != "" {
 		merged["visual_status"] = json.RawMessage(`"unavailable"`)
 		if ctx.Err() == nil {
 			visualRead := func(args map[string]any) []json.RawMessage {
+				visualDegraded = ""
 				req := maps.Clone(args)
 				req["max_elements"] = float64(500)
 				req["timeout_ms"] = float64(windowReadTimeoutMs)
@@ -3620,6 +3628,7 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 						if delta.reindexed {
 							wasReindexed = true
 						} else if !wantImage || slices.ContainsFunc(delta.content, isImagePart) {
+							visualDegraded = delta.degradedReason
 							if delta.sinceStatus == "diff" {
 								return compactDiffContent(delta.content)
 							}
@@ -3628,7 +3637,9 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 					}
 					delete(req, "since")
 				}
-				return read(req)
+				full := readMeta(req)
+				visualDegraded = full.degradedReason
+				return full.content
 			}
 			added = c.frame.visualRead(runtime.GOOS, visualRead, merged)
 		}
@@ -3722,6 +3733,21 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 				added = append(added, note)
 			}
 			meta["bot_wall"] = detectedBotWall
+			if encodedMeta, err := json.Marshal(meta); err == nil {
+				merged["_meta"] = encodedMeta
+			}
+		}
+	}
+	if visualDegraded != "" {
+		var meta map[string]any
+		if rawMeta, ok := merged["_meta"]; ok {
+			_ = json.Unmarshal(rawMeta, &meta)
+		}
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		if _, exists := meta["degraded_reason"]; !exists {
+			meta["degraded_reason"] = visualDegraded
 			if encodedMeta, err := json.Marshal(meta); err == nil {
 				merged["_meta"] = encodedMeta
 			}

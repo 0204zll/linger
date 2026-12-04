@@ -178,26 +178,24 @@ func TestWaitPollStripsFieldSkipsModalPanelsAndPropagatesDegradedAndClosed(t *te
 		t.Fatalf("expected structuredContent stripped, got %s", res1)
 	}
 
-	// 2. Normal get_window_state (without wait_poll) still runs modalPanels on macOS.
+	// 2. Normal get_window_state (without wait_poll) still runs modalPanels.
 	res2, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42,"window_id":7,"include_screenshot":false}`))
 	if err != nil {
 		t.Fatalf("normal get_window_state failed: %v", err)
 	}
-	if runtime.GOOS == "darwin" {
-		if panelCalls.Load() != 1 {
-			t.Fatalf("expected normal get_window_state to query modalPanels once, got %d", panelCalls.Load())
-		}
-		var meta2 struct {
-			Meta struct {
-				ModalWindowIDs []uint32 `json:"modal_window_ids"`
-			} `json:"_meta"`
-		}
-		if err := json.Unmarshal(res2, &meta2); err != nil {
-			t.Fatal(err)
-		}
-		if len(meta2.Meta.ModalWindowIDs) != 1 || meta2.Meta.ModalWindowIDs[0] != 99 {
-			t.Fatalf("expected _meta.modal_window_ids=[99] on normal get_window_state, got %+v (raw=%s)", meta2.Meta.ModalWindowIDs, res2)
-		}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("expected normal get_window_state to query modalPanels once, got %d", panelCalls.Load())
+	}
+	var meta2 struct {
+		Meta struct {
+			ModalWindowIDs []uint32 `json:"modal_window_ids"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(res2, &meta2); err != nil {
+		t.Fatal(err)
+	}
+	if len(meta2.Meta.ModalWindowIDs) != 1 || meta2.Meta.ModalWindowIDs[0] != 99 {
+		t.Fatalf("expected _meta.modal_window_ids=[99] on normal get_window_state, got %+v (raw=%s)", meta2.Meta.ModalWindowIDs, res2)
 	}
 
 	// 3. wait_poll: true with degraded_reason preserves _meta.degraded_reason after withoutStructured
@@ -266,5 +264,196 @@ func TestWaitPollStripsFieldSkipsModalPanelsAndPropagatesDegradedAndClosed(t *te
 		if !parsed4.Meta.WindowClosed {
 			t.Fatalf("expected _meta.window_closed=true on closed wait_poll window, got %s", res4)
 		}
+	}
+}
+
+func TestWaitPollVisualClickReadbackDegradedReason(t *testing.T) {
+	origPanels := modalPanels
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	t.Cleanup(func() { modalPanels = origPanels })
+
+	runVisualClick := func(t *testing.T, seedBaseline bool, handler func(args map[string]any) map[string]any) (json.RawMessage, []map[string]any) {
+		t.Helper()
+		clientEnd, driverEnd := net.Pipe()
+		client := &mcpClient{
+			stdin:     clientEnd,
+			stdout:    clientEnd,
+			stop:      func() {},
+			done:      make(chan struct{}),
+			exited:    make(chan struct{}),
+			pending:   map[uint64]chan rpcReply{},
+			writeSlot: make(chan struct{}, 1),
+		}
+		close(client.exited)
+		go client.read()
+		t.Cleanup(func() {
+			_ = driverEnd.Close()
+			_ = clientEnd.Close()
+			<-client.done
+		})
+
+		var (
+			mu       sync.Mutex
+			readArgs []map[string]any
+		)
+		go func() {
+			dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+			for {
+				var req struct {
+					ID     uint64 `json:"id"`
+					Params struct {
+						Name      string         `json:"name"`
+						Arguments map[string]any `json:"arguments"`
+					} `json:"params"`
+				}
+				if dec.Decode(&req) != nil {
+					return
+				}
+				var reply map[string]any
+				if req.Params.Name == "get_window_state" {
+					mu.Lock()
+					copyArgs := make(map[string]any, len(req.Params.Arguments))
+					for k, v := range req.Params.Arguments {
+						copyArgs[k] = v
+					}
+					readArgs = append(readArgs, copyArgs)
+					mu.Unlock()
+					reply = handler(req.Params.Arguments)
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+				}
+				if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+					return
+				}
+			}
+		}()
+
+		var gen atomic.Uint64
+		snaps := newSnapshotRows(&gen)
+		if seedBaseline {
+			snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [1] AXButton \"Go\""})
+		}
+		c := &cuaSession{
+			op:           &operation{},
+			client:       client,
+			snapshots:    snaps,
+			label:        "s",
+			desktopCheck: func() error { return nil },
+		}
+		clickReply := json.RawMessage(`{"content":[{"type":"text","text":"clicked"}],"structuredContent":{"ok":true}}`)
+		out, err := c.finishInput(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, false, true, "always", clickReply, nil)
+		if err != nil {
+			t.Fatalf("finishInput click failed: %v", err)
+		}
+		mu.Lock()
+		gotArgs := append([]map[string]any(nil), readArgs...)
+		mu.Unlock()
+		return out, gotArgs
+	}
+
+	// 1. Accepted degraded visual readback preserves _meta.degraded_reason after withoutStructured.
+	out1, args1 := runVisualClick(t, false, func(_ map[string]any) map[string]any {
+		return map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02\n- [1] AXStaticText \"Partial\""},
+				{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+			},
+			"structuredContent": map[string]any{
+				"snapshot_id":     "s02",
+				"degraded_reason": "ax_timeout",
+			},
+		}
+	})
+	if len(args1) != 1 {
+		t.Fatalf("expected 1 visual get_window_state readback, got %d: %+v", len(args1), args1)
+	}
+	var parsed1 struct {
+		Structured json.RawMessage `json:"structuredContent"`
+		Meta       struct {
+			DegradedReason string `json:"degraded_reason"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(out1, &parsed1); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed1.Structured) != 0 {
+		t.Fatalf("expected structuredContent stripped on visual click reply, got %s", out1)
+	}
+	if parsed1.Meta.DegradedReason != "ax_timeout" {
+		t.Fatalf("expected _meta.degraded_reason=ax_timeout on degraded visual click readback, got %+v (raw=%s)", parsed1.Meta, out1)
+	}
+
+	// 1b. Accepted non-reindexed degraded delta preserves _meta.degraded_reason.
+	outDelta, argsDelta := runVisualClick(t, true, func(args map[string]any) map[string]any {
+		return map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since=s01 since_status=diff\n~ [1] AXButton \"Working\""},
+				{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+			},
+			"structuredContent": map[string]any{
+				"snapshot_id":     "s02",
+				"since":           "s01",
+				"since_status":    "diff",
+				"degraded_reason": "ax_timeout",
+			},
+		}
+	})
+	if len(argsDelta) != 1 || argsDelta[0]["since"] != "latest" {
+		t.Fatalf("expected single accepted delta readback, got %+v", argsDelta)
+	}
+	var parsedDelta struct {
+		Structured json.RawMessage `json:"structuredContent"`
+		Meta       struct {
+			DegradedReason string `json:"degraded_reason"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(outDelta, &parsedDelta); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsedDelta.Structured) != 0 || parsedDelta.Meta.DegradedReason != "ax_timeout" {
+		t.Fatalf("expected accepted degraded delta to preserve _meta.degraded_reason=ax_timeout without structuredContent, got %s", outDelta)
+	}
+
+	// 2. Discarded reindexed degraded delta falling back to a healthy full readback omits _meta.degraded_reason.
+	out2, args2 := runVisualClick(t, true, func(args map[string]any) map[string]any {
+		if args["since"] == "latest" {
+			return map[string]any{
+				"content": []map[string]string{
+					{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since=s01 since_status=reindexed\nreindexed: rows shifted"},
+					{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+				},
+				"structuredContent": map[string]any{
+					"snapshot_id":     "s02",
+					"since":           "s01",
+					"since_status":    "reindexed",
+					"degraded_reason": "ax_timeout",
+				},
+			}
+		}
+		return map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03\n- [1] AXButton \"Done\""},
+				{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+			},
+			"structuredContent": map[string]any{
+				"snapshot_id": "s03",
+			},
+		}
+	})
+	if len(args2) != 2 || args2[0]["since"] != "latest" || args2[1]["since"] != nil {
+		t.Fatalf("expected [delta(since=latest), full] visual readback sequence, got %+v", args2)
+	}
+	var parsed2 struct {
+		Structured json.RawMessage `json:"structuredContent"`
+		Meta       map[string]any  `json:"_meta"`
+	}
+	if err := json.Unmarshal(out2, &parsed2); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed2.Structured) != 0 {
+		t.Fatalf("expected structuredContent stripped on visual click fallback reply, got %s", out2)
+	}
+	if _, leaked := parsed2.Meta["degraded_reason"]; leaked {
+		t.Fatalf("discarded degraded delta must not leak _meta.degraded_reason onto healthy full fallback: %s", out2)
 	}
 }
