@@ -4,7 +4,7 @@ import {
   ArrowRight02Icon,
   Building03Icon,
 } from "@hugeicons/core-free-icons";
-import { lazy, type ReactNode, Suspense, useMemo } from "react";
+import { lazy, type ReactNode, Suspense, useId, useMemo } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { Icon } from "@/components/ui/icon";
@@ -391,6 +391,8 @@ function DailyReportPreview({
   onOpen: (day: string) => void;
 }) {
   const t = useT();
+  // The buttons are named for what they open; the summaries describe them.
+  const summaryId = useId();
   const [latest, ...recent] = entries;
   if (!latest) return null;
   const latestDay = reportDate(latest)!;
@@ -399,6 +401,7 @@ function DailyReportPreview({
   return (
     <div className="mt-3 space-y-1">
       <button
+        aria-describedby={`${summaryId}-latest`}
         aria-label={t(m.openDaily, { day: latestDay })}
         className="w-full cursor-pointer rounded-[var(--app-card-radius)] bg-muted/50 px-5 py-4 text-left transition-colors duration-150 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => onOpen(latestDay)}
@@ -410,11 +413,12 @@ function DailyReportPreview({
         >
           {formatReportDay(latestDay)}
         </time>
-        <div className="mt-1.5 min-w-0">
-          <p className="m-0 line-clamp-3 text-[15px] leading-relaxed font-medium text-foreground">
-            {latestSummary}
-          </p>
-        </div>
+        <span
+          className="mt-1.5 line-clamp-3 min-w-0 text-[15px] leading-relaxed font-medium text-foreground"
+          id={`${summaryId}-latest`}
+        >
+          {latestSummary}
+        </span>
       </button>
 
       {recent.length ? (
@@ -424,6 +428,7 @@ function DailyReportPreview({
             const summary = parseDailyReport(entry, t).summary;
             return (
               <button
+                aria-describedby={`${summaryId}-${day}`}
                 aria-label={t(m.openDaily, { day })}
                 className="-mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer items-baseline gap-4 rounded-[var(--app-card-radius)] px-3 py-2 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 key={entry.id}
@@ -436,7 +441,10 @@ function DailyReportPreview({
                 >
                   {formatEntryShortDate(day, "daily", locale)}
                 </time>
-                <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+                <span
+                  className="min-w-0 flex-1 truncate text-sm text-foreground"
+                  id={`${summaryId}-${day}`}
+                >
                   {summary}
                 </span>
               </button>

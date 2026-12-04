@@ -48,9 +48,7 @@ describe("Wiki display decisions", () => {
     ]);
     expect(shown.edges).toEqual([{ source: meeting, target: "projects/a" }]);
     expect(nodeMoments(shown).has("projects/a")).toBe(false);
-    expect(nodeMoments(shown).get(meeting)).toEqual([
-      { day: "2026-09-24", strength: "session" },
-    ]);
+    expect(nodeMoments(shown).get(meeting)).toEqual([{ day: "2026-09-24" }]);
     expect(graph).toEqual(snapshot);
   });
 });

@@ -110,19 +110,6 @@ export function WikiGraphPage() {
     (refresh.hasPublishedWiki || Boolean(graph.data)) &&
     Boolean(filteredGraph);
 
-  const selectedIndex =
-    selectedReport?.orderedDays?.indexOf(selectedReport.day) ?? -1;
-  const newerDay =
-    selectedIndex > 0
-      ? selectedReport?.orderedDays?.[selectedIndex - 1]
-      : undefined;
-  const olderDay =
-    selectedIndex >= 0 &&
-    selectedReport?.orderedDays &&
-    selectedIndex < selectedReport.orderedDays.length - 1
-      ? selectedReport.orderedDays[selectedIndex + 1]
-      : undefined;
-
   const failureNotice = (
     <WikiRefreshFailureNotice {...refresh} tenantId={tenantId} />
   );
@@ -206,7 +193,7 @@ export function WikiGraphPage() {
             <WikiReportStream
               granularity={granularity}
               headerNotice={failureNotice}
-              key={`${tenantId}:${graph.dataUpdatedAt}`}
+              key={tenantId}
               moments={timelineMoments!}
               onGranularityChange={(next) => {
                 setSelectedReport(undefined);
@@ -226,14 +213,13 @@ export function WikiGraphPage() {
                   day={selectedReport.day}
                   key={tenantId}
                   kind={selectedReport.kind}
-                  newerDay={newerDay}
-                  olderDay={olderDay}
                   onClose={() => setSelectedReport(undefined)}
                   onNavigate={(day) =>
                     setSelectedReport((current) =>
                       current ? { ...current, day } : current,
                     )
                   }
+                  orderedDays={selectedReport.orderedDays}
                   tenantId={tenantId}
                 />
               </Suspense>

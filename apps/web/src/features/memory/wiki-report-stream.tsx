@@ -47,24 +47,30 @@ import {
   formatEntrySubDate,
   formatMonthShortLabel,
   groupDaysByMonth,
+  isoWeekYear,
   matchesReportQuery,
   monthKeyOf,
   shiftMonth,
-  yearOfDay,
   type HeatmapCell,
 } from "./wiki-report-stream-model";
 import { wikiTimelineMessages as m } from "./wiki-timeline.messages";
 
 const PAGE_SIZE = 15;
 
-const HEAT_CELL_CLASS = [
-  "bg-muted/70",
-  "bg-muted-foreground/30",
-  "bg-muted-foreground/60",
-  "bg-foreground/85",
-] as const;
+const TOOLTIP_ID = "wiki-report-heatmap-tooltip";
+
+// The nearest scrolling ancestor, so lazy loading measures against what the
+// reader actually scrolls rather than the window.
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+  }
+  return null;
+}
 
 interface TooltipState {
+  day: string;
   label: string;
   summary: string;
   x: number;
@@ -99,7 +105,8 @@ export function WikiReportStream({
 
   const today = dayKey(new Date());
   const todayMonth = monthKeyOf(today);
-  const currentYear = yearOfDay(today);
+  // Weeks belong to the ISO week-year that holds their Thursday.
+  const currentYear = isoWeekYear(today);
 
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -142,10 +149,10 @@ export function WikiReportStream({
     rawMonth < minMonth ? minMonth : rawMonth > maxMonth ? maxMonth : rawMonth;
 
   const minYear = earliestDay
-    ? Math.min(yearOfDay(earliestDay), currentYear)
+    ? Math.min(isoWeekYear(earliestDay), currentYear)
     : currentYear;
   const maxYear = latestDay
-    ? Math.max(yearOfDay(latestDay), currentYear)
+    ? Math.max(isoWeekYear(latestDay), currentYear)
     : currentYear;
   const viewedYear = Math.min(maxYear, Math.max(minYear, rawYear));
 
@@ -166,11 +173,10 @@ export function WikiReportStream({
               pageSearchByBucket.get(day),
               kind,
               locale,
-              t,
             ),
           )
         : sortedDays,
-    [entriesByDate, kind, locale, needle, pageSearchByBucket, sortedDays, t],
+    [entriesByDate, kind, locale, needle, pageSearchByBucket, sortedDays],
   );
 
   const displayedDays = useMemo(
@@ -206,7 +212,7 @@ export function WikiReportStream({
           loadMore();
         }
       },
-      { rootMargin: "220px" },
+      { root: scrollParent(sentinel), rootMargin: "220px" },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
@@ -224,6 +230,7 @@ export function WikiReportStream({
     const rect = target.getBoundingClientRect();
     const summary = cell.entry ? parseDailyReport(cell.entry, t).summary : "";
     setTooltip({
+      day: cell.day,
       label: cell.label,
       summary,
       x: rect.left + rect.width / 2,
@@ -373,6 +380,9 @@ export function WikiReportStream({
                     const hasReport = Boolean(cell.entry);
                     return (
                       <button
+                        aria-describedby={
+                          tooltip?.day === cell.day ? TOOLTIP_ID : undefined
+                        }
                         aria-label={
                           hasReport
                             ? t(
@@ -388,7 +398,9 @@ export function WikiReportStream({
                           daily ? "rounded-[4px]" : "rounded-[3px]",
                           cell.isFuture
                             ? "bg-muted/40 opacity-35"
-                            : HEAT_CELL_CLASS[cell.intensity],
+                            : hasReport
+                              ? "bg-muted-foreground/60"
+                              : "bg-muted/70",
                           hasReport
                             ? "cursor-pointer hover:ring-1 hover:ring-foreground"
                             : "cursor-default",
@@ -474,6 +486,7 @@ export function WikiReportStream({
       {tooltip ? (
         <div
           className="pointer-events-none fixed z-50 max-w-[280px] -translate-x-1/2 -translate-y-full rounded-lg border border-border bg-popover px-3 py-2 shadow-md"
+          id={TOOLTIP_ID}
           role="tooltip"
           style={{
             left: Math.max(
@@ -526,72 +539,69 @@ function ReportStreamRow({
   const daily = kind === "daily";
 
   return (
-    <article>
+    // The overlay button makes the whole row open the report while the
+    // summary and highlights stay ordinary, readable content.
+    <article className="group relative -mx-3 flex flex-col gap-2.5 rounded-xl px-3 py-5 transition-colors duration-150 hover:bg-muted/55 sm:flex-row sm:gap-8">
       <button
         aria-label={t(
           daily ? wikiMessages.openDaily : wikiMessages.openWeekly,
-          {
-            day,
-          },
+          { day },
         )}
-        className="group -mx-3 flex w-[calc(100%+1.5rem)] cursor-pointer flex-col gap-2.5 rounded-xl px-3 py-5 text-left transition-colors duration-150 hover:bg-muted/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-row sm:gap-8"
+        className="absolute inset-0 z-[1] cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={onOpen}
         type="button"
-      >
-        <div className="flex shrink-0 items-baseline gap-2 pt-0.5 sm:w-32 sm:flex-col sm:items-start sm:gap-0.5">
-          <time
-            className="text-sm font-semibold text-foreground tabular-nums"
-            dateTime={day}
+      />
+      <div className="flex shrink-0 items-baseline gap-2 pt-0.5 sm:w-32 sm:flex-col sm:items-start sm:gap-0.5">
+        <time
+          className="text-sm font-semibold text-foreground tabular-nums"
+          dateTime={day}
+        >
+          {formatEntryShortDate(day, kind, locale)}
+        </time>
+        <span className="text-xs text-muted-foreground">
+          {formatEntrySubDate(day, kind, locale)}
+        </span>
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <p className="m-0 line-clamp-3 min-w-0 flex-1 break-words text-[15px] leading-snug font-semibold text-foreground">
+            {parts.summary}
+          </p>
+          <span
+            aria-hidden="true"
+            className="mt-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
           >
-            {formatEntryShortDate(day, kind, locale)}
-          </time>
-          <span className="text-xs text-muted-foreground">
-            {formatEntrySubDate(day, kind, locale)}
+            <Icon icon={ArrowUpRight01Icon} size={15} />
           </span>
         </div>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <p className="m-0 line-clamp-3 break-words text-[15px] leading-snug font-semibold text-foreground">
-                {parts.summary}
-              </p>
-            </div>
-            <span
-              aria-hidden="true"
-              className="mt-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-            >
-              <Icon icon={ArrowUpRight01Icon} size={15} />
+        {parts.highlights.length ? (
+          <ul className="mt-2.5 mb-0 list-none space-y-1 pl-0">
+            {parts.highlights.map((item) => (
+              <li
+                className="relative truncate pl-3.5 text-sm leading-relaxed text-muted-foreground"
+                key={item}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute top-[9px] left-0.5 size-1 rounded-full bg-muted-foreground/60"
+                />
+                {item}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {parts.next ? (
+          <div className="mt-2.5 flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
+            <span className="shrink-0 font-semibold tracking-wider uppercase">
+              {t(wikiMessages.next)}
             </span>
+            <span className="truncate">{parts.next}</span>
           </div>
-
-          {parts.highlights.length ? (
-            <ul className="mt-2.5 mb-0 list-none space-y-1 pl-0">
-              {parts.highlights.map((item) => (
-                <li
-                  className="relative truncate pl-3.5 text-sm leading-relaxed text-muted-foreground"
-                  key={item}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-[9px] left-0.5 size-1 rounded-full bg-muted-foreground/60"
-                  />
-                  {item}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {parts.next ? (
-            <div className="mt-2.5 flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
-              <span className="shrink-0 font-semibold tracking-wider uppercase">
-                {t(wikiMessages.next)}
-              </span>
-              <span className="truncate">{parts.next}</span>
-            </div>
-          ) : null}
-        </div>
-      </button>
+        ) : null}
+      </div>
     </article>
   );
 }

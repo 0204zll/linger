@@ -7,8 +7,11 @@ import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-import { buildTimeline } from "./wiki-graph-model";
 import { WikiReportStream } from "./wiki-report-stream";
+import {
+  formatMonthHeading,
+  formatMonthShortLabel,
+} from "./wiki-report-stream-model";
 
 const words = zhCN.wikiTimeline;
 
@@ -28,7 +31,7 @@ function entry(day: string, kind: "daily" | "weekly"): TeamHubMemoryEntry {
     title: `${kind} ${day}`,
     summary: `Report ${day}`,
     updated_at: `${day}T00:00:00Z`,
-    content: `## Daily Work\n- Report ${day}`,
+    content: "",
   };
 }
 
@@ -45,6 +48,9 @@ function wrapper() {
     [entry("2026-08-31", "weekly")],
   );
   const runtime = createTestTeamHubRuntime();
+  runtime.server.on("GET", "/v0/tenants/{tenantId}/memory/{entryId}", () =>
+    entry("2026-09-03", "daily"),
+  );
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -66,24 +72,15 @@ describe("Wiki Timeline in the language on screen", () => {
     resetLanguageForTest();
   });
 
-  it("names the months of the timeline model in that language", async () => {
-    const moments = new Map([
-      ["a", [{ day: "2026-08-31", strength: "session" as const }]],
-    ]);
-    const months = () =>
-      buildTimeline(moments, "day", "2026-09-01").buckets.map(
-        (bucket) => bucket.monthLabel,
-      );
-    expect(months()).toEqual(["Aug", "Sep"]);
-    await setLanguage("zh-CN");
-    expect(months()).toEqual([
-      chinese("2026-08-31", { month: "short" }),
-      chinese("2026-09-01", { month: "short" }),
-    ]);
-    expect(
-      buildTimeline(moments, "day", "2026-09-01", "en-US").buckets[0]!
-        .monthLabel,
-    ).toBe("Aug");
+  it("names report months in the language passed in", () => {
+    expect(formatMonthHeading("2026-08", "en-US")).toBe("August 2026");
+    expect(formatMonthHeading("2026-08", "zh-CN")).toBe(
+      chinese("2026-08-01", { month: "long", year: "numeric" }),
+    );
+    expect(formatMonthShortLabel("2026-08", 2026, "en-US")).toBe("Aug");
+    expect(formatMonthShortLabel("2025-08", 2026, "zh-CN")).toBe(
+      chinese("2025-08-01", { month: "short", year: "numeric" }),
+    );
   });
 
   it("words the report stream in Chinese and switches back to English in place", async () => {

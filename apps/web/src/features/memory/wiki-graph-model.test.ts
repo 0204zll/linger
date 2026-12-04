@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  buildTimeline,
+  bucketStart,
   nodeMoments,
-  pageTitle,
   parseEmbeddedWikiGraph,
   type WikiGraphData,
   type WikiGraphNode,
@@ -48,7 +47,6 @@ const graph: WikiGraphData = {
       target: "projects/lev8",
     },
   ],
-  timelineEvents: [{ id: "one", day: "2026-08-30", title: "Kickoff" }],
 };
 
 describe("parseEmbeddedWikiGraph", () => {
@@ -70,14 +68,11 @@ describe("parseEmbeddedWikiGraph", () => {
 describe("nodeMoments", () => {
   const moments = nodeMoments(graph);
 
-  it("uses Session dates and indexed events, not dates mentioned in Wiki prose", () => {
+  it("uses Session dates, not dates mentioned in Wiki prose", () => {
     expect(moments.get("sessions/2026-09-01/capture_session_a")).toEqual([
-      { day: "2026-09-01", strength: "session" },
+      { day: "2026-09-01" },
     ]);
     expect(moments.has("projects/lev8")).toBe(false);
-    expect(moments.get("event:one")).toEqual([
-      { day: "2026-08-30", strength: "event" },
-    ]);
   });
 
   it("ignores impossible dates and leaves undated pages out", () => {
@@ -86,73 +81,10 @@ describe("nodeMoments", () => {
   });
 });
 
-describe("buildTimeline", () => {
-  const moments = nodeMoments(graph);
-
-  it("keeps empty days between the first and last moment", () => {
-    const timeline = buildTimeline(moments, "day", "2026-09-03");
-    expect(timeline.buckets.map((b) => b.start)).toEqual([
-      "2026-08-30",
-      "2026-08-31",
-      "2026-09-01",
-      "2026-09-02",
-      "2026-09-03",
-    ]);
-    expect(timeline.buckets[2]!.counts).toEqual({
-      session: 1,
-      event: 0,
-    });
-    expect(timeline.buckets[0]!.monthLabel).toBe("Aug");
-    expect(timeline.buckets[2]!.monthLabel).toBe("Sep");
-    expect(timeline.buckets[1]!.monthLabel).toBeUndefined();
-    expect(timeline.buckets.map((b) => b.yearLabel)).toEqual([
-      "2026",
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
-  });
-
-  it("groups by Monday-start weeks", () => {
-    const timeline = buildTimeline(moments, "week", "2026-09-03");
-    expect(timeline.buckets.map((b) => b.start)).toEqual([
-      "2026-08-24",
-      "2026-08-31",
-    ]);
-    expect(timeline.nodeBuckets.get("event:one")).toEqual([0]);
-  });
-
-  it("continues through today with empty buckets after the last update", () => {
-    const daily = buildTimeline(moments, "day", "2026-09-06");
-    expect(daily.buckets.map((b) => b.start).slice(-4)).toEqual([
-      "2026-09-03",
-      "2026-09-04",
-      "2026-09-05",
-      "2026-09-06",
-    ]);
-    expect(daily.buckets.at(-1)!.counts).toEqual({
-      session: 0,
-      event: 0,
-    });
-    expect(daily.nodeBuckets.get("event:one")).toEqual([0]);
-    expect(
-      buildTimeline(moments, "week", "2026-09-08").buckets.map((b) => b.start),
-    ).toEqual(["2026-08-24", "2026-08-31", "2026-09-07"]);
-  });
-});
-
-describe("pageTitle and pageSummary", () => {
-  it("drops the repeated date from Session titles", () => {
-    expect(
-      pageTitle(
-        node("sessions/2026-08-25/capture_session_a", {
-          title: "2026-08-25 Shisuo and JieLi hardware discussion",
-        }),
-      ),
-    ).toBe("Shisuo and JieLi hardware discussion");
-    expect(pageTitle(node("projects/lev8", { title: "Lev8 Outbound" }))).toBe(
-      "Lev8 Outbound",
-    );
+describe("bucketStart", () => {
+  it("keeps a day and maps a week to its Monday", () => {
+    expect(bucketStart("2026-09-03", "day")).toBe("2026-09-03");
+    expect(bucketStart("2026-09-03", "week")).toBe("2026-08-31");
+    expect(bucketStart("2026-08-31", "week")).toBe("2026-08-31");
   });
 });

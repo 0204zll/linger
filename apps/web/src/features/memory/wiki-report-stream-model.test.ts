@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
-import { translate } from "@/i18n/language";
 import {
   buildMonthStripCells,
   buildYearWeekCells,
@@ -8,7 +7,10 @@ import {
   formatEntryShortDate,
   formatEntrySubDate,
   formatMonthShortLabel,
+  formatWeekRange,
   groupDaysByMonth,
+  isoWeekNumber,
+  isoWeekYear,
   matchesReportQuery,
   shiftMonth,
 } from "./wiki-report-stream-model";
@@ -30,6 +32,11 @@ function memoryEntry(
   };
 }
 
+// ICU separates ranges with thin spaces; compare with plain ones.
+function plain(text: string) {
+  return text.replace(/\s/gu, " ");
+}
+
 describe("wiki-report-stream helpers", () => {
   it("shifts calendar months across year boundaries", () => {
     expect(shiftMonth("2026-01", -1)).toBe("2025-12");
@@ -42,7 +49,6 @@ describe("wiki-report-stream helpers", () => {
     const dec = buildMonthStripCells("2026-12", entries, "2026-12-03", "en-US");
     expect(dec).toHaveLength(31);
     expect(dec[0]!.entry?.id).toBe("2026-12-01");
-    expect(dec[0]!.intensity).toBeGreaterThan(0);
     expect(dec[2]!.isCurrent).toBe(true);
     expect(dec[2]!.isFuture).toBe(false);
     expect(dec[3]!.isFuture).toBe(true);
@@ -64,6 +70,27 @@ describe("wiki-report-stream helpers", () => {
     expect(weeks.at(-1)!.isFuture).toBe(true);
   });
 
+  it("assigns weeks near New Year to the ISO week-year of their Thursday", () => {
+    expect(isoWeekYear("2025-12-29")).toBe(2026);
+    expect(isoWeekNumber("2025-12-29")).toBe(1);
+    expect(isoWeekYear("2027-01-01")).toBe(2026);
+    expect(isoWeekNumber("2027-01-01")).toBe(53);
+    expect(isoWeekYear("2026-06-15")).toBe(2026);
+  });
+
+  it("formats week ranges within and across months, with or without the year", () => {
+    expect(plain(formatWeekRange("2026-12-07", "en-US", true))).toBe(
+      "Dec 7 – 13, 2026",
+    );
+    expect(plain(formatWeekRange("2026-11-30", "en-US", true))).toBe(
+      "Nov 30 – Dec 6, 2026",
+    );
+    expect(plain(formatWeekRange("2026-12-28", "en-US", true))).toBe(
+      "Dec 28, 2026 – Jan 3, 2027",
+    );
+    expect(plain(formatWeekRange("2026-12-07", "en-US"))).toBe("Dec 7 – 13");
+  });
+
   it("omits the year from short month labels only in the current year", () => {
     expect(formatMonthShortLabel("2026-12", 2026, "en-US")).toBe("Dec");
     expect(formatMonthShortLabel("2025-12", 2026, "en-US")).toBe("Dec 2025");
@@ -72,7 +99,7 @@ describe("wiki-report-stream helpers", () => {
   it("formats daily and weekly date rails and groups days by month", () => {
     expect(formatEntryShortDate("2026-12-02", "daily", "en-US")).toBe("Dec 2");
     expect(formatEntrySubDate("2026-12-02", "daily", "en-US")).toBe("Wed");
-    expect(formatEntryShortDate("2026-11-30", "weekly", "en-US")).toBe(
+    expect(plain(formatEntryShortDate("2026-11-30", "weekly", "en-US"))).toBe(
       "Nov 30 – Dec 6",
     );
     expect(formatEntrySubDate("2026-11-30", "weekly", "en-US")).toBe("W49");
@@ -113,12 +140,7 @@ describe("wiki-report-stream helpers", () => {
           backlinks: [],
         },
       ],
-      new Map([
-        [
-          "sessions/2026-12-01/chat",
-          [{ day: "2026-12-01", strength: "session" }],
-        ],
-      ]),
+      new Map([["sessions/2026-12-01/chat", [{ day: "2026-12-01" }]]]),
       "day",
     );
 
@@ -130,7 +152,6 @@ describe("wiki-report-stream helpers", () => {
         pageText.get("2026-12-01"),
         "daily",
         "en-US",
-        translate,
       ),
     ).toBe(true);
     expect(
@@ -141,7 +162,6 @@ describe("wiki-report-stream helpers", () => {
         pageText.get("2026-12-01"),
         "daily",
         "en-US",
-        translate,
       ),
     ).toBe(true);
     expect(
@@ -152,7 +172,18 @@ describe("wiki-report-stream helpers", () => {
         pageText.get("2026-12-01"),
         "daily",
         "en-US",
-        translate,
+      ),
+    ).toBe(false);
+
+    // List entries carry no body, and an empty summary matches nothing.
+    expect(
+      matchesReportQuery(
+        "2026-12-01",
+        memoryEntry("2026-12-01", { summary: "" }),
+        "timeline",
+        undefined,
+        "daily",
+        "en-US",
       ),
     ).toBe(false);
   });

@@ -224,6 +224,59 @@ describe("WikiGraphPage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Day" }));
     expect(screen.queryByRole("dialog", { name: /^Weekly report/ })).toBeNull();
   });
+  it("steps through Daily reports when one opens from a link", async () => {
+    const runtime = await loggedInRuntime();
+    serveWikiStatus(runtime).mockResolvedValue(wikiStatus());
+    vi.spyOn(
+      runtime.client,
+      "getPersonalKnowledgeGraphVisualization",
+    ).mockResolvedValue(
+      `const graph=${JSON.stringify({ types: [], nodes: [], edges: [] })};\n`,
+    );
+    const report = (day: string): TeamHubMemoryEntry => ({
+      id: day,
+      kind: "daily",
+      path: `timeline/daily/${day}.md`,
+      date: day,
+      title: `Daily ${day}`,
+      summary: `Summary ${day}`,
+      updated_at: `${day}T00:00:00Z`,
+      content: "",
+    });
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", () => ({
+      items: ["2026-09-01", "2026-09-02", "2026-09-03"].map(report),
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/memory/{entryId}",
+      ({ params: { entryId = "" } }) => ({
+        ...report(entryId),
+        content: `# Daily ${entryId}\n\nReport for ${entryId}.`,
+      }),
+    );
+    renderPage(
+      runtime,
+      "/t/tenant-northstar/library/wiki/graph?day=2026-09-02",
+    );
+
+    const panel = await screen.findByRole("dialog", { name: /^Daily report/ });
+    expect(
+      await screen.findByRole("article", { name: "2026-09-02 Daily content" }),
+    ).toBeVisible();
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Older report" }),
+    );
+    expect(
+      await screen.findByRole("article", { name: "2026-09-01 Daily content" }),
+    ).toBeVisible();
+    expect(
+      within(panel).getByRole("button", { name: "Older report" }),
+    ).toBeDisabled();
+    expect(
+      within(panel).getByRole("button", { name: "Newer report" }),
+    ).toBeEnabled();
+  });
+
   it("keeps the existing graph while an update fails", async () => {
     const runtime = await loggedInRuntime();
     const html = "<!doctype html><title>Existing graph</title>";
@@ -445,7 +498,10 @@ async function loggedInRuntime() {
   return runtime;
 }
 
-function renderPage(runtime: ReturnType<typeof createTestTeamHubRuntime>) {
+function renderPage(
+  runtime: ReturnType<typeof createTestTeamHubRuntime>,
+  path = "/t/tenant-northstar/library/wiki/graph",
+) {
   window.sessionStorage.setItem(
     "linger:library-owned-collapsed:v2:tenant-northstar",
     "false",
@@ -469,7 +525,7 @@ function renderPage(runtime: ReturnType<typeof createTestTeamHubRuntime>) {
         ],
       },
     ],
-    { initialEntries: ["/t/tenant-northstar/library/wiki/graph"] },
+    { initialEntries: [path] },
   );
   render(
     <QueryClientProvider client={queryClient}>

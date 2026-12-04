@@ -30,16 +30,15 @@ export function WikiGraphDailyPanel({
   tenantId,
   day,
   kind = "daily",
-  olderDay,
-  newerDay,
+  orderedDays,
   onNavigate,
   onClose,
 }: {
   tenantId: string;
   day: string;
   kind?: PeriodReportKind;
-  olderDay?: string;
-  newerDay?: string;
+  /** Newest first; defaults to every report of this kind. */
+  orderedDays?: readonly string[];
   onNavigate?: (day: string) => void;
   onClose: () => void;
 }) {
@@ -52,6 +51,15 @@ export function WikiGraphDailyPanel({
   const [activeHeading, setActiveHeading] = useState<string>();
   const reports = usePeriodReports(tenantId, kind);
   const listedEntry = reports.data?.find((item) => reportDate(item) === day);
+  const days =
+    orderedDays ??
+    (reports.data ?? [])
+      .map(reportDate)
+      .filter((date): date is string => Boolean(date))
+      .sort((a, b) => b.localeCompare(a));
+  const index = days.indexOf(day);
+  const newerDay = index > 0 ? days[index - 1] : undefined;
+  const olderDay = index >= 0 ? days[index + 1] : undefined;
   const daily = usePeriodReport(tenantId, kind, day, listedEntry);
   const entry = daily.data;
   const pending =

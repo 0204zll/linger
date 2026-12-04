@@ -1,7 +1,5 @@
-import { formatDateTime } from "@/lib/date-format";
+import { dateTimeFormat, formatDateTime } from "@/lib/date-format";
 import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
-import { parseDailyReport } from "@/features/wiki/wiki-daily-card";
-import type { Translate } from "@/i18n/language";
 import {
   bucketStart,
   type NodeMoment,
@@ -16,7 +14,6 @@ export interface HeatmapCell {
   day: string;
   label: string;
   entry?: TeamHubMemoryEntry;
-  intensity: 0 | 1 | 2 | 3;
   isCurrent: boolean;
   isFuture: boolean;
 }
@@ -32,11 +29,6 @@ export function monthKeyOf(day: string): string {
   return day.slice(0, 7);
 }
 
-/** Returns the numeric calendar year for a `YYYY-MM-DD` date string. */
-export function yearOfDay(day: string): number {
-  return Number(day.slice(0, 4));
-}
-
 /** Shifts a `YYYY-MM` month key by `delta` calendar months. */
 export function shiftMonth(monthKey: string, delta: number): string {
   const [yearPart, monthPart] = monthKey.split("-");
@@ -44,17 +36,6 @@ export function shiftMonth(monthKey: string, delta: number): string {
     Date.UTC(Number(yearPart), Number(monthPart) - 1 + delta, 1),
   );
   return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-
-/** Derives a 1–3 visual shading level for a present report entry. */
-export function reportIntensity(
-  entry: TeamHubMemoryEntry | undefined,
-): 0 | 1 | 2 | 3 {
-  if (!entry) return 0;
-  const text = (entry.content || entry.summary || "").trim();
-  if (text.length >= 600) return 3;
-  if (text.length >= 160) return 2;
-  return 1;
 }
 
 /** Builds the 28–31 daily cells for a single `YYYY-MM` month strip. */
@@ -81,7 +62,6 @@ export function buildMonthStripCells(
       day,
       label,
       entry,
-      intensity: reportIntensity(entry),
       isCurrent: day === today,
       isFuture: day > today,
     });
@@ -121,7 +101,6 @@ export function buildYearWeekCells(
       day,
       label: formatWeekRange(day, locale, true),
       entry,
-      intensity: reportIntensity(entry),
       isCurrent: day === currentWeekStart,
       isFuture: day > currentWeekStart,
     });
@@ -161,7 +140,7 @@ export function formatMonthHeading(monthKey: string, locale: string): string {
   );
 }
 
-/** Localized week date range, e.g. "Nov 30 – Dec 6" or "Nov 30 – Dec 6, 2026". */
+/** Localized week date range, e.g. "Nov 30 – Dec 6" or "Dec 7 – 13, 2026". */
 export function formatWeekRange(
   weekStart: string,
   locale: string,
@@ -169,31 +148,15 @@ export function formatWeekRange(
 ): string {
   const start = new Date(`${weekStart}T00:00:00Z`);
   const end = new Date(start.getTime() + 6 * DAY_MS);
-  const sameMonth =
-    start.getUTCFullYear() === end.getUTCFullYear() &&
-    start.getUTCMonth() === end.getUTCMonth();
-  const sameYear = start.getUTCFullYear() === end.getUTCFullYear();
-  const startText = formatDateTime(
-    start,
+  return dateTimeFormat(
     {
       month: "short",
-      day: "numeric",
-      ...(includeYear && !sameYear ? { year: "numeric" } : {}),
-      timeZone: "UTC",
-    },
-    locale,
-  );
-  const endText = formatDateTime(
-    end,
-    {
-      ...(sameMonth ? {} : { month: "short" }),
       day: "numeric",
       ...(includeYear ? { year: "numeric" } : {}),
       timeZone: "UTC",
     },
     locale,
-  );
-  return `${startText} – ${endText}`;
+  ).formatRange(start, end);
 }
 
 /** Primary date label on an editorial row ("Dec 2" or "Nov 30 – Dec 6"). */
@@ -228,14 +191,23 @@ export function formatEntrySubDate(
   );
 }
 
+// An ISO week belongs to the year that holds its Thursday.
+function weekThursday(day: string): Date {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7) + 3);
+  return date;
+}
+
 /** Returns the ISO-8601 week number (1–53) for a `YYYY-MM-DD` date. */
 export function isoWeekNumber(day: string): number {
-  const date = new Date(`${day}T00:00:00Z`);
-  const dayNum = (date.getUTCDay() + 6) % 7;
-  date.setUTCDate(date.getUTCDate() - dayNum + 3);
-  const firstThursday = Date.UTC(date.getUTCFullYear(), 0, 4);
-  const diffDays = (date.getTime() - firstThursday) / DAY_MS;
-  return 1 + Math.round(diffDays / 7);
+  const thursday = weekThursday(day);
+  const firstThursday = Date.UTC(thursday.getUTCFullYear(), 0, 4);
+  return 1 + Math.round((thursday.getTime() - firstThursday) / DAY_MS / 7);
+}
+
+/** Returns the ISO-8601 week-numbering year for a `YYYY-MM-DD` date. */
+export function isoWeekYear(day: string): number {
+  return weekThursday(day).getUTCFullYear();
 }
 
 /** Groups an already-sorted list of report dates by their `YYYY-MM` month. */
@@ -286,7 +258,10 @@ export function datedPageSearchText(
   );
 }
 
-/** True when a report entry (or dated Wiki pages in that period) matches the query. */
+/**
+ * True when a report matches the query. The report list carries only the
+ * title and summary, so the body is not searched.
+ */
 export function matchesReportQuery(
   day: string,
   entry: TeamHubMemoryEntry,
@@ -294,21 +269,15 @@ export function matchesReportQuery(
   pageText: string | undefined,
   kind: PeriodReportKind,
   locale: string,
-  t: Translate,
 ): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  const parts = parseDailyReport(entry, t);
   const haystack = [
     day,
     formatEntryShortDate(day, kind, locale),
     formatMonthHeading(monthKeyOf(day), locale),
     entry.title,
     entry.summary,
-    parts.summary,
-    ...parts.highlights,
-    parts.next,
-    entry.content,
     pageText ?? "",
   ]
     .join(" ")

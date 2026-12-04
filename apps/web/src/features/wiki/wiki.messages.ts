@@ -69,12 +69,8 @@ export const wikiMessages = defineMessages("wiki", {
 
   // Daily and Weekly report cards.
   openTimelineToRead: "Open the timeline to read this report.",
-  dailyReportFor: "Daily report {day}",
-  weeklyReportFor: "Weekly report {day}",
   openDaily: "Open Daily for {day}",
   openWeekly: "Open Weekly for {day}",
-  noDailyReport: "No daily report for this day.",
-  noWeeklyReport: "No weekly report for this week.",
   next: "Next",
 
   // The Profile tab.

@@ -7,6 +7,7 @@ import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { WikiReportStream } from "./wiki-report-stream";
 
+// The list API returns entries without a body, like TeamHub does.
 function makeEntry(
   day: string,
   kind: "daily" | "weekly" = "daily",
@@ -20,7 +21,14 @@ function makeEntry(
     title: `${kind} ${day}`,
     summary,
     updated_at: `${day}T00:00:00Z`,
-    content: `---\ndescription: ${summary}\n---\n## Daily Work\n- **Work ${day}**: Detail for ${day}.`,
+    content: "",
+  };
+}
+
+function withBody(entry: TeamHubMemoryEntry): TeamHubMemoryEntry {
+  return {
+    ...entry,
+    content: `---\ndescription: ${entry.summary}\n---\n## Daily Work\n- Work ${entry.date}: Detail for ${entry.date}.`,
   };
 }
 
@@ -40,6 +48,12 @@ function createWrapper(
     weekly,
   );
   const runtime = createTestTeamHubRuntime();
+  const byID = new Map([...daily, ...weekly].map((item) => [item.id, item]));
+  runtime.server.on(
+    "GET",
+    "/v0/tenants/{tenantId}/memory/{entryId}",
+    ({ params }) => withBody(byID.get(params.entryId ?? "")!),
+  );
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -61,7 +75,7 @@ describe("WikiReportStream", () => {
     vi.restoreAllMocks();
   });
 
-  it("clamps the monthly heatmap to earliest recorded month and opens reports directly on click", () => {
+  it("clamps the monthly heatmap to earliest recorded month and opens reports directly on click", async () => {
     const onSelectReport = vi.fn();
     render(
       <WikiReportStream
@@ -119,6 +133,11 @@ describe("WikiReportStream", () => {
       "2026-11-28",
     ]);
 
+    // Each visible row loads its body for the highlights.
+    expect(
+      await screen.findByText("Work 2026-12-02: Detail for 2026-12-02."),
+    ).toBeVisible();
+
     // Clamped summary lines must never stack Tailwind's `block` with `line-clamp-*`.
     const summary = screen.getByText("Greeting in iMessage.");
     expect(summary.className).toContain("line-clamp-3");
@@ -168,6 +187,39 @@ describe("WikiReportStream", () => {
       "2026-11-30",
       "2025-12-15",
     ]);
+  });
+
+  it("opens on the ISO week-year that holds the current week around New Year", () => {
+    vi.setSystemTime(new Date("2025-12-30T12:00:00Z"));
+    render(
+      <WikiReportStream
+        granularity="week"
+        moments={new Map()}
+        onGranularityChange={vi.fn()}
+        onSelectReport={vi.fn()}
+        pages={[]}
+        tenantId="tenant-northstar"
+      />,
+      {
+        wrapper: createWrapper(
+          [],
+          [makeEntry("2025-12-29", "weekly", "First week of 2026.")],
+        ),
+      },
+    );
+
+    const heatmap = screen.getByRole("region", {
+      name: "Weekly report heatmap",
+    });
+    expect(within(heatmap).getByText("2026")).toBeVisible();
+    expect(
+      within(heatmap).getByRole("button", { name: "Previous year" }),
+    ).toBeDisabled();
+    expect(
+      within(heatmap).getByRole("button", {
+        name: "Open Weekly for 2025-12-29",
+      }),
+    ).toBeEnabled();
   });
 
   it("renders 15 reports initially and loads more on demand", () => {

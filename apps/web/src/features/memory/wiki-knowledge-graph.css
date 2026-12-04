@@ -8,11 +8,6 @@
   --accent: hsl(var(--town-info));
 }
 
-:where(.wiki-report-dialog) :where(button, input) {
-  font: inherit;
-  color: inherit;
-}
-
 .wiki-report-dialog :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
