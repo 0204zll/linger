@@ -49,6 +49,28 @@ function syncHarness() {
   return { index, extract, sql, sync };
 }
 
+describe("Session fact window queue", () => {
+  it("extracts and stores a window that repeats within one source once", async () => {
+    const { extract, sync } = syncHarness();
+    // Each ~2,800 character paragraph is its own window with the same text.
+    const paragraph =
+      "The export job retried the same batch and printed the same warning again. "
+        .repeat(38)
+        .trim();
+    const result = await sync("agent_a", [
+      `I cleaned my white Adidas last month. Here is the log.\n\n${Array.from({ length: 4 }, () => paragraph).join("\n\n")}`,
+    ]);
+    const queued = extract.mock.calls.flatMap(([batch]) => batch);
+    const hashes = queued.map(({ window }) => window.sha256);
+    expect(new Set(hashes).size).toBe(hashes.length);
+    expect(queued.length).toBeLessThan(result.windows);
+    // The repeated window keeps the position of its first occurrence.
+    expect(queued.map(({ index }) => index)).toEqual([0, 1, 3]);
+    expect(result.windows).toBe(4);
+    expect(result).toMatchObject({ extracted: queued.length, failed: 0 });
+  });
+});
+
 describe("Session fact failure diagnostics", () => {
   it("reports partial extraction and clears a failure only after that Agent succeeds", async () => {
     const { index, extract, sync } = syncHarness();
