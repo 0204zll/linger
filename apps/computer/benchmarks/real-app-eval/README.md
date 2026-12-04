@@ -38,7 +38,7 @@ For deterministic synthetic benchmarks (Tier 0-3), see
 - `suites/`: Pluggable OS, negative/safety (`E4`), and live SaaS canary (`E5`)
   scenario modules discovered dynamically through `suites/index.mjs` (including
   `macos_core.mjs` `S1-S14`, `macos_daily.mjs` `M1-M12`, `win11_daily.mjs`
-  `W1-W10`, and `linux_daily.mjs` `L1-L8`).
+  `W1-W10`, `linux_daily.mjs` `L1-L8`, and `negative_safety.mjs` `N1-N10`).
 - `runners/`: `run_ab.mjs`, `run_small_model.mjs`, `run_3os.mjs`, and
   `summarize_3os.mjs`.
 
