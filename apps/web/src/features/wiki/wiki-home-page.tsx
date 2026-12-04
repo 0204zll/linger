@@ -66,6 +66,12 @@ export function entityColor(index: number): string {
   return entityHues[Math.abs(index) % entityHues.length]!;
 }
 
+/** A person's initials sit on a light tint of their color. */
+export function personAvatarStyle(index: number) {
+  const color = entityColor(index);
+  return { background: `${color}1a`, color };
+}
+
 export function pageName(page: TeamHubDocument) {
   return documentFileName(page).replace(/\.md$/i, "");
 }
@@ -333,7 +339,7 @@ function WikiOverview({
                   >
                     <span
                       className="person-avatar"
-                      style={{ color: entityColor(index) }}
+                      style={personAvatarStyle(index)}
                     >
                       {initials(entryName(entry))}
                     </span>

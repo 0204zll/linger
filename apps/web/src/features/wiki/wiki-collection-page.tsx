@@ -15,6 +15,7 @@ import {
   entityColor,
   entryName,
   initials,
+  personAvatarStyle,
   useWikiCollectionPages,
   useWikiGraphNodes,
   WikiBack,
@@ -135,7 +136,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
                 <span
                   aria-hidden="true"
                   className="person-avatar"
-                  style={{ color: entityColor(index) }}
+                  style={personAvatarStyle(index)}
                 >
                   {initials(entryName(entry))}
                 </span>
