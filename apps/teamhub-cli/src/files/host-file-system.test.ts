@@ -443,4 +443,36 @@ describe("protectWindowsDirectories", () => {
       "UNCHECKED: stage=owner, type=UnauthorizedAccessException, hresult=0x80070005",
     );
   });
+
+  it("ignores relative entryPath and root-relative or UNC LINGER_COMPUTER_DAEMON paths", async () => {
+    const base = await root();
+    const stateDir = path.join(base, ".teamhub");
+    await mkdir(stateDir, { recursive: true });
+    for (const daemonPath of [
+      "\\daemon.exe",
+      "\\\\attacker\\share\\daemon.exe",
+    ]) {
+      const execHelper = vi.fn<
+        (
+          file: string,
+          args: readonly string[],
+          options: WindowsHelperExecOptions,
+        ) => Promise<WindowsHelperExecResult>
+      >(async () => ({ code: 0, stdout: "" }));
+      await protectWindowsDirectories([stateDir], {
+        platform: "win32",
+        entryPath: "teamhub.js",
+        env: {
+          SystemRoot: "C:\\Windows",
+          LINGER_COMPUTER_DAEMON: daemonPath,
+        },
+        existsSync: () => true,
+        execFile: execHelper,
+      });
+      expect(execHelper).toHaveBeenCalledTimes(1);
+      expect(execHelper.mock.calls[0]![0]).toBe(
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      );
+    }
+  });
 });

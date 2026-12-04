@@ -101,11 +101,18 @@
   launcher Desktop ships as `dist/teamhub-cli/teamhub.exe`; it runs `teamhub.js`
   on the Desktop bundled Node (or `Linger.exe` with `ELECTRON_RUN_AS_NODE=1`,
   falling back to `LINGER_NODE` or `node` on `PATH` from source) inside a
-  kill-on-close Job Object without routing arguments through `cmd.exe`. The
+  kill-on-close Job Object without routing arguments through `cmd.exe`. Both
+  `cmd/linger-computer-launcher` and `cmd/linger-teamhub-launcher` also expose
+  an internal `--linger-internal-protect-windows-dirs` mode (stdin/stdout JSON
+  protocol `linger-win-private-v1`) that delegates directly to
+  `internal/platform/privatefs.ValidateOrRepair` so `apps/teamhub-cli` can
+  protect Windows private directories without spawning PowerShell. The
   Daemon's Windows-only `platform` subcommand (including persistent NDJSON
   `platform --worker` mode) serves the Windows installer helper (owner-only
   files, `validate-private-path`, `process-snapshot`, process identity, and
-  owned-process cleanup); its Windows-only `apply-windows-update <config-json>`
+  owned-process cleanup) and `apps/teamhub-cli`'s secondary `validate-private-path`
+  fallback when `LINGER_COMPUTER_DAEMON` is configured; its Windows-only
+  `apply-windows-update <config-json>`
   subcommand (`internal/platform/winupdate`) serves Desktop background
   self-updates by moving its cwd to the config file's folder (Windows
   refuses to rename a directory that is any process's cwd), waiting for the

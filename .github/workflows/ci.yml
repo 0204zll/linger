@@ -430,8 +430,8 @@ jobs:
           path: ${{ runner.temp }}/go-build
           key: go-computer-go-windows-${{ hashFiles('apps/computer/local-daemon/go.sum') }}-${{ github.sha }}
 
-  # Runs native Windows filesystem and DACL tests for teamhub-cli (including the
-  # Go teamhub.exe native helper) and @linger/local-installation.
+  # Runs native Windows filesystem and DACL tests for @linger/service-kit and
+  # teamhub-cli (including the Go teamhub.exe native helper).
   teamhub_cli_windows:
     name: check (teamhub-cli-windows)
     needs: changes

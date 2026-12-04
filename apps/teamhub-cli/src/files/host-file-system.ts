@@ -29,6 +29,11 @@ const WINDOWS_SHARING_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const REPLACE_RETRY_BUDGET_MS = 3_000;
 const WINDOWS_PROTECT_TIMEOUT_MS = 30_000;
 const WINDOWS_PROTECT_PROTOCOL = "linger-win-private-v1";
+const WINDOWS_DRIVE_ABSOLUTE_PATH = /^[a-z]:[\\/]/iu;
+
+function isWindowsLocalAbsolutePath(candidate: string): boolean {
+  return WINDOWS_DRIVE_ABSOLUTE_PATH.test(candidate);
+}
 
 /**
  * Windows refuses to replace a file another process holds open without
@@ -201,26 +206,28 @@ function resolveColocatedTeamHubExe(
   isExistingFile: (filePath: string) => boolean,
 ): string | undefined {
   const candidates: string[] = [];
-  if (entryPath) {
+  if (entryPath && isWindowsLocalAbsolutePath(entryPath)) {
     candidates.push(
       path.win32.join(path.win32.dirname(entryPath), "teamhub.exe"),
     );
   }
   try {
     const modulePath = fileURLToPath(import.meta.url);
-    const moduleDir = path.win32.dirname(modulePath);
-    if (path.win32.basename(moduleDir) === "teamhub-chunks") {
-      candidates.push(
-        path.win32.join(path.win32.dirname(moduleDir), "teamhub.exe"),
-      );
+    if (isWindowsLocalAbsolutePath(modulePath)) {
+      const moduleDir = path.win32.dirname(modulePath);
+      if (path.win32.basename(moduleDir) === "teamhub-chunks") {
+        candidates.push(
+          path.win32.join(path.win32.dirname(moduleDir), "teamhub.exe"),
+        );
+      }
+      candidates.push(path.win32.join(moduleDir, "teamhub.exe"));
     }
-    candidates.push(path.win32.join(moduleDir, "teamhub.exe"));
   } catch {
     // Ignore non-file module URLs.
   }
   const seen = new Set<string>();
   for (const candidate of candidates) {
-    if (seen.has(candidate)) continue;
+    if (!isWindowsLocalAbsolutePath(candidate) || seen.has(candidate)) continue;
     seen.add(candidate);
     if (isExistingFile(candidate)) return candidate;
   }
@@ -312,7 +319,7 @@ export async function protectWindowsDirectories(
     const daemonPath = env.LINGER_COMPUTER_DAEMON?.trim();
     if (
       daemonPath &&
-      path.win32.isAbsolute(daemonPath) &&
+      isWindowsLocalAbsolutePath(daemonPath) &&
       isExistingFile(daemonPath)
     ) {
       let allSucceeded = true;
