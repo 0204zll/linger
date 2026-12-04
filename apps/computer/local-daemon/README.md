@@ -512,7 +512,10 @@ before a Run, the downloaded model that Run's Agent names.
   `<state>/pi-home/.pi/agent/models.json` (`SyncLocalPiProfile` in
   `pi_profile.go`) with one provider entry (`localmodels-lib-<slug>`) per
   loaded model while preserving any configured `localmodels-byok` provider,
-  setting `headers: {"Connection": "close"}` and escaping any API key literal
+  setting `headers: {"Connection": "close"}`, setting
+  `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
+  `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
+  instead of `role: "developer"`, and escaping any API key literal
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
   env vars. Each model's `pi_model`
   (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`

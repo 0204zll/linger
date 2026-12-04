@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,6 +112,44 @@ type piModelEntry struct {
 	ContextWindow    uint64             `json:"contextWindow"`
 	MaxTokens        uint64             `json:"maxTokens"`
 	Cost             piModelCost        `json:"cost"`
+	Compat           *piModelCompat     `json:"compat,omitempty"`
+}
+
+type piModelCompat struct {
+	SupportsDeveloperRole *bool `json:"supportsDeveloperRole,omitempty"`
+}
+
+// piModelCompatForEndpoint returns Pi's model-level compat override for an
+// endpoint. Pi's openai-completions adapter defaults supportsDeveloperRole to
+// true for unrecognized hosts, causing third-party OpenAI-compatible providers
+// and local inference servers to reject reasoning models with HTTP 400 when Pi
+// sends role "developer". Official OpenAI and OpenRouter keep Pi's built-in
+// detection; non-openai-completions APIs omit compat.
+func piModelCompatForEndpoint(piAPI, baseURL string) *piModelCompat {
+	if piAPI != "openai-completions" || piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
+		return nil
+	}
+	supportsDeveloperRole := false
+	return &piModelCompat{SupportsDeveloperRole: &supportsDeveloperRole}
+}
+
+func piHostUsesBuiltinDeveloperRoleCompat(rawBaseURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
+	return host == "api.openai.com" || host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")
+}
+
+func samePiModelCompat(a, b *piModelCompat) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.SupportsDeveloperRole == nil || b.SupportsDeveloperRole == nil {
+		return a.SupportsDeveloperRole == b.SupportsDeveloperRole
+	}
+	return *a.SupportsDeveloperRole == *b.SupportsDeveloperRole
 }
 
 type piModelCost struct {
@@ -316,6 +355,7 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        piMaxTokens(contextWindow),
+				Compat:           piModelCompatForEndpoint(piAPI, piBaseURL),
 			},
 		},
 	}
@@ -469,8 +509,9 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 		if displayName == "" {
 			displayName = spec.Model
 		}
+		baseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
 		providers[spec.Provider] = piProviderEntry{
-			BaseURL: strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/"),
+			BaseURL: baseURL,
 			API:     api,
 			APIKey:  escapePiConfigLiteral(readLocalAPIKey(spec.APIKeyFile)),
 			// Local llama-server closes idle keep-alive sockets after ~5s;
@@ -485,6 +526,7 @@ func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, pref
 					Input:            input,
 					ContextWindow:    contextWindow,
 					MaxTokens:        piMaxTokens(contextWindow),
+					Compat:           piModelCompatForEndpoint(api, baseURL),
 				},
 			},
 		}
@@ -638,7 +680,8 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	}
 	return entry.Models[0].ID == expected.Models[0].ID &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
-		entry.Models[0].MaxTokens == expected.Models[0].MaxTokens
+		entry.Models[0].MaxTokens == expected.Models[0].MaxTokens &&
+		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat)
 }
 
 // specsFromSnapshot extracts DirectPiModelSpecs from parsed status specs or

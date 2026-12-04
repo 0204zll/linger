@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -766,7 +767,10 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 	if entry.BaseURL != expectedBaseURL || entry.API != expectedAPI || entry.APIKey != expectedKey {
 		return false
 	}
-	return providerHasModel(providers, spec.Provider, spec.Model)
+	expectedCompat := piModelCompatForEndpoint(expectedAPI, expectedBaseURL)
+	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
+		return model.ID == spec.Model && samePiModelCompat(model.Compat, expectedCompat)
+	})
 }
 
 // collectLoadedDiskSpecs converts all loaded disk records with valid loopback
