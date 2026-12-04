@@ -776,3 +776,45 @@ func TestPublishLocalModelsGatesCatalogV2(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishLocalModelsGatesBestForTier(t *testing.T) {
+	best := true
+	snapshot := wire.LocalModelsSnapshot{
+		Models: []wire.LocalModel{{
+			ID: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S", Name: "Inkling 2 Mini (GSQ-RCO IQ3_S)", Quant: "GSQ-RCO-IQ3_S",
+			Fit: "gpu", Pool: "gpu:0", State: "absent",
+			GroupID: "inkling-2-mini", BestForHost: &best, BestForTier: &best,
+		}},
+	}
+	publish := func(feature bool) map[string]any {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsCatalogV2.Store(true)
+		d.localModelsBestForTier.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels struct {
+				Models []map[string]any `json:"models"`
+			} `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels.Models[0]
+	}
+	legacy := publish(false)
+	if _, ok := legacy["best_for_tier"]; ok {
+		t.Fatalf("service without the feature received best_for_tier: %+v", legacy)
+	}
+	if _, ok := legacy["group_id"]; !ok {
+		t.Fatalf("catalog v2 metadata was stripped with the per-tier feature: %+v", legacy)
+	}
+	if snapshot.Models[0].BestForTier == nil {
+		t.Fatalf("stripping mutated the caller's snapshot: %+v", snapshot.Models[0])
+	}
+	current := publish(true)
+	if _, ok := current["best_for_tier"]; !ok {
+		t.Fatalf("service with the feature lost best_for_tier: %+v", current)
+	}
+}

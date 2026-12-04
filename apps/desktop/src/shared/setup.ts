@@ -325,6 +325,9 @@ export interface SetupModelOption {
   readonly offloadMode?: SetupModelOffloadMode;
   readonly suitabilityRank?: number;
   readonly bestForHost?: true;
+  // The catalog's first pick for this card's hardware tier, when that is a
+  // different row than `recommended` (the one-click default).
+  readonly bestForTier?: true;
   readonly quantMethod?: SetupModelQuantMethod;
   readonly bitsPerWeight?: number;
   readonly quantFidelity?: SetupModelQuantFidelity;

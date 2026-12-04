@@ -34,6 +34,7 @@ const maxRecommendationReasons = 16
 func applyCatalogMeta(model *wire.LocalModel, entry libraryModel) {
 	model.FitsNow = rawBool(entry.FitsNow)
 	model.BestForHost = rawBool(entry.BestForHost)
+	model.BestForTier = rawBool(entry.BestForTier)
 	if id := rawString(entry.GroupID); len(id) <= 120 && groupIDPattern.MatchString(id) {
 		model.GroupID = id
 	}

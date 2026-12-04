@@ -1561,6 +1561,7 @@ type LocalModel struct {
 	DisplayName              string                        `json:"display_name,omitempty"`
 	SuitabilityRank          *uint64                       `json:"suitability_rank,omitempty"`
 	BestForHost              *bool                         `json:"best_for_host,omitempty"`
+	BestForTier              *bool                         `json:"best_for_tier,omitempty"`
 	QuantMethod              string                        `json:"quant_method,omitempty"`
 	BitsPerWeight            *float64                      `json:"bits_per_weight,omitempty"`
 	QuantFidelity            string                        `json:"quant_fidelity,omitempty"`

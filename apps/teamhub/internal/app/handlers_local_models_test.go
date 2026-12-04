@@ -683,7 +683,7 @@ func TestSanitizeLocalModelsSnapshotCatalogMetadata(t *testing.T) {
 		teamhubinternal.LocalModelRecommendationReasonPolystrataEngine,
 	}
 	model := &snapshot.Models[0]
-	model.FitsNow, model.BestForHost = &fits, &best
+	model.FitsNow, model.BestForHost, model.BestForTier = &fits, &best, &best
 	model.GroupId, model.DisplayName = &group, &name
 	model.SuitabilityRank, model.QualityScore = &rank, &score
 	model.BitsPerWeight, model.EstimatedTokensPerSecond = &bits, &speed
@@ -698,6 +698,7 @@ func TestSanitizeLocalModelsSnapshotCatalogMetadata(t *testing.T) {
 		t.Fatal("catalog metadata snapshot was rejected")
 	}
 	if *model.DisplayName != "Inkling 2 Mini" || *model.GroupId != group || model.BaselineComparison == nil ||
+		model.BestForTier == nil || !*model.BestForTier ||
 		len(*model.RecommendationReasons) != 2 || model.QuantFidelity == nil || model.EstimatedTokensPerSecond == nil {
 		t.Fatalf("valid catalog metadata was not kept: %+v", model)
 	}

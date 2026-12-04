@@ -156,6 +156,7 @@ func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
 	first["display_name"] = "Inkling 2 Mini"
 	first["suitability_rank"] = 1
 	first["best_for_host"] = true
+	first["best_for_tier"] = true
 	first["quant_method"] = "gsq_rco"
 	first["bits_per_weight"] = 3.5
 	first["quant_fidelity"] = "high_fidelity_compact"
@@ -175,6 +176,7 @@ func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
 	second["group_id"] = "Not A Slug"
 	second["suitability_rank"] = 0
 	second["best_for_host"] = 1
+	second["best_for_tier"] = "yes"
 	second["quant_method"] = "future_method"
 	second["bits_per_weight"] = "3.5"
 	second["quant_fidelity"] = "future_tier"
@@ -196,6 +198,7 @@ func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
 	m0 := snapshot.Models[0]
 	if m0.FitsNow == nil || !*m0.FitsNow || m0.GroupID != "inkling-2-mini" || m0.DisplayName != "Inkling 2 Mini" ||
 		m0.SuitabilityRank == nil || *m0.SuitabilityRank != 1 || m0.BestForHost == nil || !*m0.BestForHost ||
+		m0.BestForTier == nil || !*m0.BestForTier ||
 		m0.QuantMethod != "gsq_rco" || m0.BitsPerWeight == nil || *m0.BitsPerWeight != 3.5 ||
 		m0.QuantFidelity != "high_fidelity_compact" || m0.EngineDisplayName != "PolyStrata" ||
 		m0.OffloadMode != "gpu_resident" || m0.QualityScore == nil || *m0.QualityScore != 53 ||
@@ -211,7 +214,7 @@ func TestMapStatusKeepsAndSanitizesCatalogMetadata(t *testing.T) {
 		t.Fatalf("model 0 baseline = %+v", m0.BaselineComparison)
 	}
 	m1 := snapshot.Models[1]
-	if m1.FitsNow != nil || m1.GroupID != "" || m1.SuitabilityRank != nil || m1.BestForHost != nil ||
+	if m1.FitsNow != nil || m1.GroupID != "" || m1.SuitabilityRank != nil || m1.BestForHost != nil || m1.BestForTier != nil ||
 		m1.QuantMethod != "" || m1.BitsPerWeight != nil || m1.QuantFidelity != "" || m1.EngineDisplayName != "" ||
 		m1.OffloadMode != "" || m1.RecommendationReasons != nil || m1.BaselineComparison != nil ||
 		m1.QualityScore != nil || m1.EstimatedTokensPerSecond != nil {

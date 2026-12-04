@@ -101,6 +101,12 @@ const serviceFeatureLocalModelsAdmissionV2 = "local_models_admission_v2"
 // services close the connection on unknown LocalModel properties.
 const serviceFeatureLocalModelsCatalogV2 = "local_models_catalog_v2"
 
+// serviceFeatureLocalModelsBestForTier in runner.welcome's service_features
+// says the Agent Service accepts the per-tier presentation pick (best_for_tier)
+// on LocalModel rows. Older services close the connection on unknown LocalModel
+// properties.
+const serviceFeatureLocalModelsBestForTier = "local_models_best_for_tier"
+
 // serviceFeatureLocalModelLoadingStatus in runner.welcome's service_features
 // says the Agent Service accepts pre-run.started status.changed events carrying
 // stage loading_local_model while EnsureLoaded wakes a standby model.
@@ -423,6 +429,9 @@ func (d *Daemon) PublishLocalModels(snapshot wire.LocalModelsSnapshot) {
 	if !d.localModelsCatalogV2.Load() {
 		snapshot = stripLocalModelsCatalogV2(snapshot)
 	}
+	if !d.localModelsBestForTier.Load() {
+		snapshot = stripLocalModelsBestForTier(snapshot)
+	}
 	d.localModelsRevision++
 	sentAt := time.Now().UTC()
 	frame := wire.RunnerLocalModels{
@@ -688,6 +697,22 @@ func stripLocalModelsAdmissionV2(snapshot wire.LocalModelsSnapshot) wire.LocalMo
 	return snapshot
 }
 
+// stripLocalModelsBestForTier omits the per-tier presentation pick when
+// talking to an Agent Service that did not announce
+// serviceFeatureLocalModelsBestForTier.
+func stripLocalModelsBestForTier(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+	if len(snapshot.Models) == 0 {
+		return snapshot
+	}
+	models := make([]wire.LocalModel, len(snapshot.Models))
+	for i, model := range snapshot.Models {
+		model.BestForTier = nil
+		models[i] = model
+	}
+	snapshot.Models = models
+	return snapshot
+}
+
 // stripLocalModelsCatalogV2 omits the localmodels presentation metadata when
 // talking to an Agent Service that did not announce
 // serviceFeatureLocalModelsCatalogV2.
@@ -702,6 +727,7 @@ func stripLocalModelsCatalogV2(snapshot wire.LocalModelsSnapshot) wire.LocalMode
 		model.DisplayName = ""
 		model.SuitabilityRank = nil
 		model.BestForHost = nil
+		model.BestForTier = nil
 		model.QuantMethod = ""
 		model.BitsPerWeight = nil
 		model.QuantFidelity = ""

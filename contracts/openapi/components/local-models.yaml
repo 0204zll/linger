@@ -997,6 +997,9 @@ components:
         best_for_host:
           description: True on the top pick for this host, also after it is downloaded or loaded.
           type: boolean
+        best_for_tier:
+          description: True on the row the Computer presents first for this card's hardware tier, even though recommended still names the one-click default; absent from Computers that do not report it.
+          type: boolean
         quant_method:
           $ref: "#/components/schemas/LocalModelQuantMethod"
         bits_per_weight:

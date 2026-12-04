@@ -89,6 +89,7 @@ type libraryModel struct {
 	DisplayName              json.RawMessage `json:"display_name"`
 	SuitabilityRank          json.RawMessage `json:"suitability_rank"`
 	BestForHost              json.RawMessage `json:"best_for_host"`
+	BestForTier              json.RawMessage `json:"best_for_tier"`
 	QuantMethod              json.RawMessage `json:"quant_method"`
 	BitsPerWeight            json.RawMessage `json:"bits_per_weight"`
 	QuantFidelity            json.RawMessage `json:"quant_fidelity"`

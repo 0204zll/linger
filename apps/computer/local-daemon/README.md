@@ -459,7 +459,10 @@ before a Run, the downloaded model that Run's Agent names.
   `recommendation_reasons`, `baseline_comparison`, `quality_score`,
   `estimated_tokens_per_second` on `LocalModel`) is similarly sanitized
   forward-compatibly and sent only when `runner.welcome`'s `service_features`
-  names `local_models_catalog_v2` (and stripped otherwise). When
+  names `local_models_catalog_v2` (and stripped otherwise). The per-tier pick
+  `best_for_tier` on `LocalModel` is sent only when `service_features` names
+  `local_models_best_for_tier`: an Agent Service built before the field
+  otherwise closes the connection on the unknown model property. When
   `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
   `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
   concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)

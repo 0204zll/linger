@@ -6903,8 +6903,11 @@
             1,
             ...options.filter((o) => o.fits).map((o) => o.decodeTokS ?? 0),
           );
+          // The catalog's per-tier pick leads the builds that fit while the
+          // recommended one stays the default choice.
           const ordered = [
-            ...options.filter((o) => o.fits),
+            ...options.filter((o) => o.fits && o.bestForTier),
+            ...options.filter((o) => o.fits && !o.bestForTier),
             ...options.filter((o) => !o.fits),
           ];
           const renderRow = (option) => {

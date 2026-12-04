@@ -3162,6 +3162,8 @@ export interface components {
       suitability_rank?: number;
       /** @description True on the top pick for this host, also after it is downloaded or loaded. */
       best_for_host?: boolean;
+      /** @description True on the row the Computer presents first for this card's hardware tier, even though recommended still names the one-click default; absent from Computers that do not report it. */
+      best_for_tier?: boolean;
       quant_method?: components["schemas"]["LocalModelQuantMethod"];
       /** @description Average bits per weight of the quantization. */
       bits_per_weight?: number;

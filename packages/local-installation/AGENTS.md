@@ -434,6 +434,10 @@ download, memory and whether it fits (or needs more memory, or can never fit),
 and `stack hardware --json` (which takes no GPU-sharing flag; its estimates are
 for the model alone) gives the kit's quality score, the estimated decode speed
 and its `smartest`/`fastest` picks. A score of 0 means unscored and is left out.
+When the catalog marks one build as the first to present for this card's tier
+(`best_for_tier`, an 8-16 GiB NVIDIA card's compact candidate), the listing
+carries it as `bestForTier` and the setup page lists it first among the builds
+that fit, while `recommended` stays the model the page offers to install.
 A failing library report leaves the list empty (the page keeps the planned model
 alone) and a failing hardware report leaves it without estimates; neither fails
 the inspection. `checkSetupModel` prices one picked model for this computer with

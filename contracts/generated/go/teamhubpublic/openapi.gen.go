@@ -8062,6 +8062,9 @@ type LocalModel struct {
 	// BestForHost True on the top pick for this host, also after it is downloaded or loaded.
 	BestForHost *bool `json:"best_for_host,omitempty"`
 
+	// BestForTier True on the row the Computer presents first for this card's hardware tier, even though recommended still names the one-click default; absent from Computers that do not report it.
+	BestForTier *bool `json:"best_for_tier,omitempty"`
+
 	// BitsPerWeight Average bits per weight of the quantization.
 	BitsPerWeight *float32 `json:"bits_per_weight,omitempty"`
 

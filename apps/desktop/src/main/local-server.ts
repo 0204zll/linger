@@ -7468,6 +7468,7 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
           ? { suitabilityRank: row.suitabilityRank }
           : {}),
         ...(row.bestForHost === true ? { bestForHost: true as const } : {}),
+        ...(row.bestForTier === true ? { bestForTier: true as const } : {}),
         ...(quantMethod ? { quantMethod } : {}),
         ...(typeof row.bitsPerWeight === "number" &&
         Number.isFinite(row.bitsPerWeight) &&

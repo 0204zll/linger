@@ -2822,6 +2822,70 @@ describe("setup page model picker", () => {
     expect(stage()).toBe("settings");
   });
 
+  it("presents the catalog's per-tier build first while the recommended one stays the pick", async () => {
+    // An 8-16 GB card: localmodels marks the compact candidate as the build
+    // to present first, and the UD build stays the recommended default.
+    const tierListed: SetupLocalModelsCheck = {
+      ...listed,
+      models: [
+        option({
+          library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+          name: "Inkling 2 Mini (UD-Q3_K_XL)",
+          groupId: "inkling-2-mini",
+          quant: "UD-Q3_K_XL",
+          bestForHost: true,
+          recommended: true,
+          downloadBytes: 13 * GB,
+          memoryBytes: 15 * GB,
+          quality: 61,
+          decodeTokS: 54.9,
+        }),
+        option({
+          library: "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          name: "Inkling 2 Mini (GSQ-RCO-IQ3_S)",
+          groupId: "inkling-2-mini",
+          quant: "GSQ-RCO-IQ3_S",
+          bestForTier: true,
+          quantFidelity: "high_fidelity_compact",
+          downloadBytes: 11 * GB,
+          memoryBytes: 13 * GB,
+          quality: 58,
+          decodeTokS: 69.4,
+        }),
+      ],
+    };
+    await openPage(
+      { ...welcome(tierListed), platform: "linux" as const },
+      "welcome",
+    );
+    open("local");
+    // The card still offers the recommended build to install.
+    expect($("local-model-name").textContent).toBe(
+      "Inkling 2 Mini (UD-Q3_K_XL)",
+    );
+    $("model-change").click();
+    expect(
+      [
+        ...document.querySelectorAll<HTMLButtonElement>("#model-list .mrow"),
+      ].map((row) => row.dataset.library),
+    ).toEqual([
+      "inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+      "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    ]);
+    const tier = rowFor("inkling-2-mini-gsq-iq3s-poly:GSQ-RCO-IQ3_S");
+    const recommended = rowFor("inkling-2-mini-q3-poly:UD-Q3_K_XL");
+    // The candidate is presented first, never labelled the pick.
+    expect(tier.dataset.rec).toBe("false");
+    expect(recommended.dataset.rec).toBe("true");
+    expect(
+      [...tier.querySelectorAll(".mc")].map((chip) => chip.textContent),
+    ).toEqual(["11.0 GB", "High-fidelity compact"]);
+    expect(
+      [...recommended.querySelectorAll(".mc")].map((chip) => chip.textContent),
+    ).toEqual(["13.0 GB", "Best fit"]);
+    expect(recommended.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("finds each model's logo as the Local models page does", async () => {
     const other = (library: string, fields: Partial<SetupModelOption> = {}) =>
       option({ library, name: library, featured: undefined, ...fields });

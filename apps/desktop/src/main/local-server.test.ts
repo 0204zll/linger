@@ -11612,6 +11612,7 @@ describe("LocalServerModule setup sources", () => {
         offloadMode: "hybrid_gpu_ram",
         suitabilityRank: 1,
         bestForHost: true,
+        bestForTier: true,
         quantMethod: "gsq_rco",
         bitsPerWeight: 3.5,
         quantFidelity: "high_fidelity_compact",
@@ -11636,6 +11637,7 @@ describe("LocalServerModule setup sources", () => {
         groupId: "../bad",
         quant: "Q4_K_M",
         engine: "future-engine",
+        bestForTier: "yes",
         quantFidelity: "invented_tier",
         downloadBytes: 1,
         memoryBytes: 1,
@@ -11654,6 +11656,7 @@ describe("LocalServerModule setup sources", () => {
       offloadMode: "hybrid_gpu_ram",
       suitabilityRank: 1,
       bestForHost: true,
+      bestForTier: true,
       quantMethod: "gsq_rco",
       bitsPerWeight: 3.5,
       quantFidelity: "high_fidelity_compact",
@@ -11667,6 +11670,7 @@ describe("LocalServerModule setup sources", () => {
     });
     expect(sanitized?.groupId).toBeUndefined();
     expect(sanitized?.engine).toBeUndefined();
+    expect(sanitized?.bestForTier).toBeUndefined();
     expect(sanitized?.quantFidelity).toBeUndefined();
   });
 

@@ -103,7 +103,10 @@ info:
     quant_method, bits_per_weight, quant_fidelity, engine_display_name,
     offload_mode, recommendation_reasons, baseline_comparison, quality_score,
     estimated_tokens_per_second on LocalModel) travels only after a
-    runner.welcome whose service_features names local_models_catalog_v2.
+    runner.welcome whose service_features names local_models_catalog_v2. The
+    per-tier presentation pick (best_for_tier on LocalModel) travels only after
+    a runner.welcome whose service_features names local_models_best_for_tier,
+    which an Agent Service advertises only after TeamHub accepts the field.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status.

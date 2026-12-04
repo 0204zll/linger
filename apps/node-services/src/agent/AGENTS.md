@@ -256,6 +256,12 @@ take precedence.
   `quant_fidelity`, `engine_display_name`, `offload_mode`,
   `recommendation_reasons`, `baseline_comparison`, `quality_score`,
   `estimated_tokens_per_second`) from `LocalModel` rows.
+- `local_models_best_for_tier` follows the same pattern for the per-tier
+  presentation pick (`best_for_tier` on `LocalModel` rows): an older Agent
+  Service would reject the unknown property, so only a Daemon told the feature
+  sends it. TeamHub must accept the field before an Agent Service advertises
+  the feature, because the snapshot relay records the row unchanged and an
+  older TeamHub rejects unknown fields.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

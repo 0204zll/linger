@@ -117,6 +117,8 @@ export interface SetupModelOption {
   suitabilityRank?: number;
   /** True on the host's top pick even after download/load. */
   bestForHost?: boolean;
+  /** True on the row localmodels presents first for this card's tier. */
+  bestForTier?: boolean;
   /** Quantization method family (`gsq_rco`, `unsloth_dynamic`, …). */
   quantMethod?: SetupModelQuantMethod;
   /** Average bits per weight of this quantization. */
@@ -516,6 +518,7 @@ export async function listSetupModels(
       ...(offloadMode ? { offloadMode } : {}),
       ...(suitabilityRank !== undefined ? { suitabilityRank } : {}),
       ...(model.best_for_host === true ? { bestForHost: true } : {}),
+      ...(model.best_for_tier === true ? { bestForTier: true } : {}),
       ...(quantMethod ? { quantMethod } : {}),
       ...(bitsPerWeight !== undefined ? { bitsPerWeight } : {}),
       ...(quantFidelity ? { quantFidelity } : {}),
