@@ -150,8 +150,7 @@ export function VoiceKeyDialog({
         providers.includes("soniox") &&
         policy?.voice_media_supported === false &&
         policy.voice_available !== false &&
-        keyConfigured(policy, "soniox") &&
-        (!providers[0] || !keyConfigured(policy, providers[0]))
+        keyConfigured(policy, "soniox")
       ? "soniox"
       : (providers[0] ?? "soniox");
   const [selection, setSelection] = useState<DialogSelection>(defaultSelection);
@@ -171,6 +170,26 @@ export function VoiceKeyDialog({
 
   const cloudProvider: TeamHubVoiceProvider =
     selection === "local" ? "soniox" : selection;
+
+  async function switchToCloudSoniox(): Promise<
+    TeamHubVoiceMediaPolicy | undefined
+  > {
+    const updated = await updateVoiceSettings(client, tenantId, {
+      speech_provider: "cloud",
+    }).catch(() => undefined);
+    if (!updated) return undefined;
+    queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
+    const next = await teamHubData(
+      client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
+        params: { path: { tenantId } },
+      }),
+    ).catch(() => undefined);
+    if (next && voiceReady(next, "soniox")) {
+      publishVoiceMediaPolicy(tenantId, next);
+      return next;
+    }
+    return undefined;
+  }
 
   async function turnOn(targetProvider: TeamHubVoiceProvider) {
     const next = await teamHubData(
@@ -213,39 +232,17 @@ export function VoiceKeyDialog({
       }
       // Saving a Soniox key in activation mode switches away from an unready
       // local-only preference so transcription activates immediately.
-      const updated = await updateVoiceSettings(client, tenantId, {
-        speech_provider: "cloud",
-      }).catch(() => undefined);
-      if (updated) {
-        queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
-        const switched = await teamHubData(
-          client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
-            params: { path: { tenantId } },
-          }),
-        ).catch(() => undefined);
-        if (switched && voiceReady(switched, "soniox")) {
-          publishVoiceMediaPolicy(tenantId, switched);
-          if (!mountedRef.current) return;
-          setTurnOnFailedProvider(null);
-          onReady("soniox", switched);
-          return;
-        }
+      const switched = await switchToCloudSoniox();
+      if (switched) {
+        if (!mountedRef.current) return;
+        setTurnOnFailedProvider(null);
+        onReady("soniox", switched);
+        return;
       }
     }
     if (!mountedRef.current) return;
     setTurnOnFailedProvider(targetProvider);
   }
-
-  const details = VOICE_PROVIDER_DETAILS[cloudProvider];
-  const status = voiceProviderKeyStatus(policy, cloudProvider);
-  const canUseConfiguredSoniox =
-    !preferCloud &&
-    selection === "soniox" &&
-    !turnOnFailed &&
-    policy?.voice_media_supported === false &&
-    policy.voice_available !== false &&
-    Boolean(status && status.source !== "none");
-  const useConfiguredMode = canUseConfiguredSoniox && !replacingKey;
 
   async function activateConfiguredSoniox() {
     if (switchingRef.current) return;
@@ -254,39 +251,21 @@ export function VoiceKeyDialog({
     setSwitchError(null);
     const providerName = VOICE_PROVIDER_DETAILS.soniox.name;
     try {
-      const updated = await updateVoiceSettings(client, tenantId, {
-        speech_provider: "cloud",
-      });
-      queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
-      const next = await teamHubData(
-        client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
-          params: { path: { tenantId } },
-        }),
-      ).catch(() => undefined);
-      if (next && voiceReady(next, "soniox")) {
-        publishVoiceMediaPolicy(tenantId, next);
-        if (!mountedRef.current) return;
+      const next = await switchToCloudSoniox();
+      if (!mountedRef.current) return;
+      if (next) {
         onReady("soniox", next);
         return;
       }
-      if (!mountedRef.current) return;
       setSwitchError(t(m.switchFailed, { provider: providerName }));
-    } catch {
-      if (mountedRef.current) {
-        setSwitchError(t(m.switchFailed, { provider: providerName }));
-      }
     } finally {
       switchingRef.current = false;
       if (mountedRef.current) setSwitchingToCloud(false);
     }
   }
 
-  const canSaveForm =
-    selection !== "local" &&
-    !turnOnFailed &&
-    !useConfiguredMode &&
-    status?.source !== "environment" &&
-    status?.can_save !== false;
+  const details = VOICE_PROVIDER_DETAILS[cloudProvider];
+  const status = voiceProviderKeyStatus(policy, cloudProvider);
   // One form for every provider: switching starts a new draft instead of
   // remounting it, so focus stays on the provider switch.
   const keyForm = useProviderKeyForm({
@@ -311,6 +290,21 @@ export function VoiceKeyDialog({
       await turnOn(targetProvider);
     },
   });
+  const canUseConfiguredSoniox =
+    !preferCloud &&
+    selection === "soniox" &&
+    !turnOnFailed &&
+    !keyForm.pending &&
+    policy?.voice_media_supported === false &&
+    policy.voice_available !== false &&
+    Boolean(status && status.source !== "none");
+  const useConfiguredMode = canUseConfiguredSoniox && !replacingKey;
+  const canSaveForm =
+    selection !== "local" &&
+    !turnOnFailed &&
+    !useConfiguredMode &&
+    status?.source !== "environment" &&
+    status?.can_save !== false;
   const tabsDisabled = switchingToCloud || keyForm.pending;
   const dialogTitle =
     options.length > 1

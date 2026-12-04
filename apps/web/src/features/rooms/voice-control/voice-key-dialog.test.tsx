@@ -1589,4 +1589,113 @@ describe("VoiceKeyDialog", () => {
       unsubscribe();
     }
   });
+
+  it("keeps the Save key form pending when an SSE policy refresh arrives mid-save", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const queryClient = new QueryClient();
+    const storedInactive: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+    };
+    let resolveSave: (() => void) | undefined;
+    let switched = false;
+    runtime.server
+      .on(
+        "PUT",
+        "/v0/voice-provider-keys/{provider}",
+        () =>
+          new Promise((resolve) => {
+            resolveSave = () => resolve({ source: "stored", can_save: true });
+          }),
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched ? sonioxSaved : storedInactive,
+      );
+
+    const onReady = vi.fn();
+    const onClose = vi.fn();
+    const renderWithPolicy = (policy: TeamHubVoiceMediaPolicy) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceKeyDialog
+            onClose={onClose}
+            onReady={onReady}
+            policy={policy}
+            providers={["soniox"]}
+            tenantId="tenant-northstar"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(renderWithPolicy(noKeys));
+    fireEvent.change(screen.getByLabelText("Soniox API key"), {
+      target: { value: "soniox-key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+
+    expect(
+      await screen.findByRole("button", { name: /Turning on voice/ }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    // Simulate an SSE policy refresh reporting the stored key before PUT resolves.
+    view.rerender(renderWithPolicy(storedInactive));
+
+    expect(
+      screen.getByRole("button", { name: /Turning on voice/ }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Use Soniox" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
+
+    resolveSave!();
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
+    );
+  });
+
+  it("defaults a multi-provider dialog to configured Soniox even when xAI is also configured", () => {
+    const runtime = createTestTeamHubRuntime();
+    const bothConfigured: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      live_supported: true,
+      local_speech_available: false,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { source: "stored", can_save: true },
+      voice_available: true,
+      voice_media_supported: false,
+      xai_key: { source: "stored", can_save: true },
+    };
+
+    renderDialog(runtime, bothConfigured, vi.fn(), {
+      providers: ["xai", "soniox"],
+    });
+
+    const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
+    expect(within(dialog).getByRole("radio", { name: "Soniox" })).toBeChecked();
+    expect(
+      within(dialog).getByRole("radio", { name: "xAI" }),
+    ).not.toBeChecked();
+    expect(
+      within(dialog).getByRole("button", { name: "Use Soniox" }),
+    ).toBeVisible();
+  });
 });
