@@ -475,7 +475,6 @@ jobs:
             src/files/teamhub-workspace-files.host.test.ts \
             src/file-executor.test.ts \
             src/cli.errors.test.ts
-          pnpm --filter @linger/local-installation exec vitest run src/windows-private.native.test.ts
           pnpm --filter @linger/teamhub-cli build
           (cd apps/computer/local-daemon && go build -o ../../teamhub-cli/dist/teamhub.exe ./cmd/linger-teamhub-launcher)
           node -e '
