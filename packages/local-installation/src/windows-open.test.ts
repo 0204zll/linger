@@ -1,15 +1,32 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openWindowsTarget } from "./windows-open.js";
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 it("opens Windows targets without putting OAuth tokens into argv or a command shell", async () => {
+  vi.stubEnv("SystemRoot", "D:\\Windows");
+  vi.stubEnv("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules");
   const run = vi.fn().mockResolvedValue({ code: 0, stdout: "", stderr: "" });
   const target =
     "https://auth.example.com/authorize?state=private&redirect_uri=http%3A%2F%2Flocalhost";
   await openWindowsTarget(target, { run });
   const [executable, args, options] = run.mock.calls[0]!;
-  expect(executable).toBe("powershell.exe");
-  expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toContain(
-    "[Console]::InputEncoding",
+  expect(executable).toBe(
+    "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
   );
+  expect(options.env?.PSModulePath).toBe(
+    "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules",
+  );
+  const decodedScript = Buffer.from(args.at(-1), "base64").toString("utf16le");
+  expect(decodedScript).toContain(
+    "$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules');",
+  );
+  expect(
+    decodedScript.indexOf(
+      "$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules');",
+    ),
+  ).toBeLessThan(decodedScript.indexOf("ConvertFrom-Json"));
+  expect(decodedScript).toContain("[Console]::InputEncoding");
   expect(args).not.toContain(target);
   expect(args.join(" ")).not.toContain("private");
   expect(JSON.parse(options.input)).toBe(target);

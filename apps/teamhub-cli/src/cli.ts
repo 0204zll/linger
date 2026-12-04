@@ -331,6 +331,7 @@ export async function runCli(
           client,
           emit,
           dependencies.timing,
+          stateRoot,
         );
         return 0;
       }

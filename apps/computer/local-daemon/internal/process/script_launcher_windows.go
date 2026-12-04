@@ -56,7 +56,10 @@ func prepareScriptLauncher(cmd *exec.Cmd) {
 			Args []string `json:"args"`
 		}{cmd.Path, cmd.Args[1:]})
 		encoded := base64.StdEncoding.EncodeToString(payload)
-		script := `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$PSNativeCommandArgumentPassing='Standard';$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + encoded + `'))|ConvertFrom-Json;$a=@($p.args);& $p.path @a;if($null -ne $LASTEXITCODE){exit $LASTEXITCODE}`
+		// Isolate Windows PowerShell 5.1's PSModulePath around ConvertFrom-Json
+		// so inherited PowerShell 7 module paths cannot break built-in cmdlets,
+		// then restore the caller's original value before invoking the target script.
+		script := `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);$PSNativeCommandArgumentPassing='Standard';$__prev=$env:PSModulePath;if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')};$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + encoded + `'))|ConvertFrom-Json;if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=$__prev};$a=@($p.args);& $p.path @a;if($null -ne $LASTEXITCODE){exit $LASTEXITCODE}`
 		units := utf16.Encode([]rune(script))
 		data := make([]byte, len(units)*2)
 		for i, v := range units {

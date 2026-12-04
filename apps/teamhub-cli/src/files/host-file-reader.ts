@@ -5,7 +5,7 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 const FILE_READ_CHUNK_BYTES = 64 * 1024;
-const WSL_UNC = /^\\\\(?:wsl\.localhost|wsl\$)\\/iu;
+export const WSL_UNC = /^\\\\(?:wsl\.localhost|wsl\$)\\/iu;
 export const CONTEXT_FILE_MAX_BYTES = 50 * 1024 * 1024;
 
 export type ContextRuntimeFileErrorCode =

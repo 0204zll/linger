@@ -659,5 +659,84 @@ await runWindowsInstaller(settings,{platform});
       },
       watchdog(60_000),
     );
+
+    it(
+      "accepts nested non-reparse ancestors and rejects a junction ancestor",
+      async () => {
+        const scenario = path.join(root, "ancestor-policy");
+        const distribution = path.join(scenario, "distribution");
+        await release(distribution, "1.0.0");
+
+        const nestedParent = path.join(scenario, "nested-parent", "deeper");
+        await mkdir(nestedParent, { recursive: true });
+        const nestedDataRoot = path.join(nestedParent, "data");
+        await execute(
+          powershell,
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            path.join(distribution, "linger-computer.ps1"),
+          ],
+          {
+            env: {
+              ...process.env,
+              LINGER_COMPUTER_DATA_DIR: nestedDataRoot,
+              LINGER_COMPUTER_BIN_DIR: path.join(nestedDataRoot, "bin"),
+              LINGER_COMPUTER_CONFIG: "",
+              LINGER_WEB_URL: "http://localhost:3000",
+            },
+            encoding: "utf8",
+            timeout: watchdog(120_000),
+          },
+        );
+        expect(await readdir(nestedDataRoot)).toContain("active-bundle");
+
+        const junctionTarget = path.join(scenario, "junction-target");
+        const junctionLink = path.join(scenario, "junction-ancestor");
+        await mkdir(junctionTarget, { recursive: true });
+        await execute("cmd.exe", [
+          "/c",
+          "mklink",
+          "/J",
+          junctionLink,
+          junctionTarget,
+        ]);
+        try {
+          const junctionDataRoot = path.join(junctionLink, "data");
+          await expect(
+            execute(
+              powershell,
+              [
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                path.join(distribution, "linger-computer.ps1"),
+              ],
+              {
+                env: {
+                  ...process.env,
+                  LINGER_COMPUTER_DATA_DIR: junctionDataRoot,
+                  LINGER_COMPUTER_BIN_DIR: path.join(junctionDataRoot, "bin"),
+                  LINGER_COMPUTER_CONFIG: "",
+                  LINGER_WEB_URL: "http://localhost:3000",
+                },
+                encoding: "utf8",
+                timeout: watchdog(60_000),
+              },
+            ),
+          ).rejects.toThrow("Install path contains a reparse point");
+        } finally {
+          await execute("cmd.exe", ["/c", "rmdir", junctionLink]).catch(
+            () => {},
+          );
+        }
+      },
+      watchdog(180_000),
+    );
   },
 );

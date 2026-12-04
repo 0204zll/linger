@@ -500,32 +500,85 @@ function Set-PrivateWindowsDirectoryAcl([string]$Path) {
     }
 }
 
+$script:IsWindowsAdministrator = $null
+
+function Ensure-LingerWin32Native {
+    if ('LingerWin32Native' -as [type]) { return }
+    $asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+        [Reflection.AssemblyName]::new('LingerWin32'),
+        [Reflection.Emit.AssemblyBuilderAccess]::Run
+    )
+    $mod = $asm.DefineDynamicModule('LingerWin32')
+    $tb = $mod.DefineType('LingerWin32Native', [Reflection.TypeAttributes]'Public,Abstract,Sealed')
+    $ma = [Reflection.MethodAttributes]'Public,Static,HideBySig,PinvokeImpl'
+    $cc = [Runtime.InteropServices.CallingConvention]::Winapi
+    $cs = [Runtime.InteropServices.CharSet]::Unicode
+    foreach ($def in @(
+        @('OpenProcessToken', 'advapi32.dll', [bool], @([IntPtr], [uint32], [IntPtr].MakeByRefType())),
+        @('GetTokenInformation', 'advapi32.dll', [bool], @([IntPtr], [int], [IntPtr].MakeByRefType(), [int], [int].MakeByRefType())),
+        @('CheckTokenMembership', 'advapi32.dll', [bool], @([IntPtr], [byte[]], [bool].MakeByRefType())),
+        @('GetCurrentProcess', 'kernel32.dll', [IntPtr], [Type]::EmptyTypes),
+        @('CloseHandle', 'kernel32.dll', [bool], @([IntPtr]))
+    )) {
+        $m = $tb.DefinePInvokeMethod($def[0], $def[1], $ma, [Reflection.CallingConventions]::Standard, $def[2], [Type[]]$def[3], $cc, $cs)
+        $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $null = $tb.CreateType()
+}
+
+function Test-LinkedTokenAdministrator {
+    Ensure-LingerWin32Native
+    $administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $binary = [byte[]]::new($administrators.BinaryLength)
+    $administrators.GetBinaryForm($binary, 0)
+    $token = [IntPtr]::Zero
+    if (-not [LingerWin32Native]::OpenProcessToken([LingerWin32Native]::GetCurrentProcess(), [uint32]0x0008, [ref]$token)) { return $false }
+    $linked = [IntPtr]::Zero
+    $returned = 0
+    try {
+        if (-not [LingerWin32Native]::GetTokenInformation($token, 19, [ref]$linked, [IntPtr]::Size, [ref]$returned) -or $linked -eq [IntPtr]::Zero) { return $false }
+    } finally {
+        $null = [LingerWin32Native]::CloseHandle($token)
+    }
+    try {
+        $member = $false
+        $checked = [LingerWin32Native]::CheckTokenMembership($linked, $binary, [ref]$member)
+        return [bool]($checked -and $member)
+    } finally {
+        $null = [LingerWin32Native]::CloseHandle($linked)
+    }
+}
+
+# Administrators enabled in this token, or in the elevated token UAC links to
+# it (an administrator running without elevation).
+function Test-IsWindowsAdministrator {
+    if ($null -ne $script:IsWindowsAdministrator) { return $script:IsWindowsAdministrator }
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $script:IsWindowsAdministrator = $true
+            return $true
+        }
+        $script:IsWindowsAdministrator = Test-LinkedTokenAdministrator
+        return $script:IsWindowsAdministrator
+    } catch {
+        $script:IsWindowsAdministrator = $false
+        return $false
+    }
+}
+
 function Test-SafeAncestors([string]$Path) {
     try {
         $current = [IO.Path]::GetFullPath($Path).TrimEnd('\')
         $root = [IO.Path]::GetPathRoot($current).TrimEnd('\')
-        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-        $userSidVal = $id.User.Value
-        $allowedParentOwners = @($userSidVal, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-        $allowedParentAces = @($userSidVal, 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-3-4', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-        $unsafeRights = [Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership'
 
         $probe = Split-Path -Parent $current
         while ($probe -and $probe.TrimEnd('\') -ne $root) {
             $pTrim = $probe.TrimEnd('\')
             if (Test-Path -LiteralPath $pTrim) {
-                if (([IO.File]::GetAttributes($pTrim) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
-                $parentAcl = Get-Acl -LiteralPath $pTrim
-                $pOwner = $parentAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-                if ($allowedParentOwners -notcontains $pOwner) { return $false }
-                foreach ($rule in $parentAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-                    if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
-                    if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
-                        ($allowedParentAces -notcontains $rule.IdentityReference.Value) -and
-                        (($rule.FileSystemRights -band $unsafeRights) -ne 0)) {
-                        return $false
-                    }
-                }
+                $attrs = [IO.File]::GetAttributes($pTrim)
+                if (($attrs -band [IO.FileAttributes]::Directory) -eq 0) { return $false }
+                if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
             }
             $probe = Split-Path -Parent $pTrim
         }
@@ -546,7 +599,8 @@ function Test-PrivateWindowsDirectory([string]$Path) {
         $leafSec = Get-Acl -LiteralPath $current
         if (-not $leafSec.AreAccessRulesProtected) { return $false }
         $leafOwner = $leafSec.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($leafOwner -ne $userSidVal -and $leafOwner -ne 'S-1-5-18') { return $false }
+        $isAdminOwner = ($leafOwner -eq 'S-1-5-32-544') -and (Test-IsWindowsAdministrator)
+        if ($leafOwner -ne $userSidVal -and $leafOwner -ne 'S-1-5-18' -and -not $isAdminOwner) { return $false }
         foreach ($rule in $leafSec.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
             $sid = $rule.IdentityReference.Value

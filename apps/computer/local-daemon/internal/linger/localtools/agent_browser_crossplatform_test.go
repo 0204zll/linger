@@ -209,22 +209,27 @@ func TestWindowsListAllWindowsRejectsErrorsAndMissingList(t *testing.T) {
 }
 
 func TestParseWindowsAndLinuxEverydayBrowserProcesses(t *testing.T) {
-	// Single JSON object from PowerShell ConvertTo-Json.
-	pid, cmd := parseWindowsEverydayBrowserProcesses([]byte(`{"ProcessId":101,"CommandLine":"\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\""}`))
+	// Single matching Windows browser process (case-insensitive image name).
+	pid, cmd := findWindowsEverydayBrowserProcess("chrome.exe", []windowsProcessInfo{
+		{PID: 101, Name: "Chrome.EXE", Command: `"C:\Program Files\Google\Chrome\Application\chrome.exe"`},
+	})
 	if pid != 101 || !strings.Contains(cmd, "chrome.exe") {
 		t.Fatalf("single row: pid=%d cmd=%q", pid, cmd)
 	}
-	// Array with renderer + isolated profile + everyday process.
-	pid, cmd = parseWindowsEverydayBrowserProcesses([]byte(`[
-		{"ProcessId":201,"CommandLine":"chrome.exe --type=renderer"},
-		{"ProcessId":202,"CommandLine":"chrome.exe --user-data-dir=C:\\state\\agent-chrome"},
-		{"ProcessId":203,"CommandLine":"chrome.exe --disable-backgrounding-occluded-windows"}
-	]`))
+	// Multiple rows: skips unrelated processes, invalid PIDs, empty commands, renderers, and isolated profiles.
+	pid, cmd = findWindowsEverydayBrowserProcess("chrome.exe", []windowsProcessInfo{
+		{PID: 200, Name: "msedge.exe", Command: `msedge.exe`},
+		{PID: 0, Name: "chrome.exe", Command: `chrome.exe`},
+		{PID: 204, Name: "chrome.exe", Command: `   `},
+		{PID: 201, Name: "chrome.exe", Command: `chrome.exe --type=renderer`},
+		{PID: 202, Name: "chrome.exe", Command: `chrome.exe --user-data-dir=C:\state\agent-chrome`},
+		{PID: 203, Name: "CHROME.EXE", Command: `chrome.exe --disable-backgrounding-occluded-windows`},
+	})
 	if pid != 203 || !strings.Contains(cmd, "--disable-backgrounding-occluded-windows") {
-		t.Fatalf("array rows: pid=%d cmd=%q", pid, cmd)
+		t.Fatalf("filtered rows: pid=%d cmd=%q", pid, cmd)
 	}
-	if pid, _ := parseWindowsEverydayBrowserProcesses([]byte("")); pid != 0 {
-		t.Fatalf("empty output gave pid=%d", pid)
+	if pid, _ := findWindowsEverydayBrowserProcess("chrome.exe", nil); pid != 0 {
+		t.Fatalf("empty snapshot gave pid=%d", pid)
 	}
 
 	// Linux ps output parsing.

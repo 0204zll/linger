@@ -1,4 +1,5 @@
-import { realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isExcludedPublicationEntry } from "./files/publication-filter.js";
 import { createFileBackend } from "./file-backend.js";
@@ -11,6 +12,7 @@ export async function executeFileCommand(
   client: TeamHubHttpClient,
   emit: (result: Record<string, unknown>) => Promise<void>,
   timing?: CliTiming,
+  stateRoot?: string,
 ): Promise<void> {
   if (
     !["docs/ls", "docs/get", "docs/replace", "skill/publish"].includes(
@@ -85,10 +87,27 @@ export async function executeFileCommand(
       import("./files/teamhub-workspace-files.js"),
     ]),
   );
+  let stateWorkspace = directory;
+  let stateNamespace = client.config.identityKey;
+  let legacyWorkspacePath: string | undefined;
+  let legacyNamespace: string | undefined;
+  if (stateRoot !== undefined) {
+    await mkdir(stateRoot, { recursive: true, mode: 0o700 });
+    stateWorkspace = await realpath(stateRoot);
+    const normalizedDir =
+      process.platform === "win32" ? directory.toLowerCase() : directory;
+    stateNamespace = createHash("sha256")
+      .update(`${client.config.identityKey}\0${normalizedDir}`)
+      .digest("hex");
+    legacyWorkspacePath = directory;
+    legacyNamespace = client.config.identityKey;
+  }
   const stateFiles = createHostTeamHubWorkingCopyStateFiles({
-    workspacePath: directory,
+    workspacePath: stateWorkspace,
     signal,
-    namespace: client.config.identityKey,
+    namespace: stateNamespace,
+    ...(legacyWorkspacePath ? { legacyWorkspacePath } : {}),
+    ...(legacyNamespace ? { legacyNamespace } : {}),
   });
   await stateFiles.withPinnedDirectory(async (pinnedStateFiles) => {
     const files = createHostTeamHubWorkspaceFiles({

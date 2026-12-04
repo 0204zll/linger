@@ -51,6 +51,32 @@ public static class LingerInstallerFileIdentity {
     private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool CreateDirectoryW(string path, ref SecurityAttributes attributes);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, out IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CheckTokenMembership(IntPtr tokenHandle, byte[] sidToCheck, out bool isMember);
+    public static bool IsLinkedTokenAdministrator() {
+        var administrators = new System.Security.Principal.SecurityIdentifier("S-1-5-32-544");
+        byte[] binary = new byte[administrators.BinaryLength];
+        administrators.GetBinaryForm(binary, 0);
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out token)) return false;
+        IntPtr linked;
+        int returned;
+        try {
+            if (!GetTokenInformation(token, 19, out linked, IntPtr.Size, out returned) || linked == IntPtr.Zero) return false;
+        } finally { CloseHandle(token); }
+        try {
+            bool member;
+            return CheckTokenMembership(linked, binary, out member) && member;
+        } finally { CloseHandle(linked); }
+    }
     public static void CreatePrivateDirectory(string path, byte[] descriptor) {
         IntPtr memory = Marshal.AllocHGlobal(descriptor.Length);
         try {
@@ -160,33 +186,6 @@ function Write-LingerNote([string]$Text) {
 # seconds. Only a fully successful walk is remembered.
 $LingerTrustedDirectories = @{}
 
-# The Codex Windows sandbox grants its sandbox users group and the capability
-# SIDs recorded in its default home write access to its writable roots, which
-# can include AppData. Linger accepts that a sandboxed Codex command may replace
-# such an ancestor; product paths themselves stay private to the user.
-function Get-LingerCodexSandboxSids {
-    $sids = @()
-    try { $sids += (New-Object Security.Principal.NTAccount('CodexSandboxUsers')).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
-    $capFile = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.codex\cap_sid'
-    try { $caps = [IO.File]::ReadAllText($capFile) | ConvertFrom-Json } catch { return $sids }
-    $values = @([string]$caps.workspace)
-    foreach ($roots in @($caps.workspace_by_cwd, $caps.writable_root_by_path)) {
-        if ($roots) { $values += @($roots.PSObject.Properties | ForEach-Object { [string]$_.Value }) }
-    }
-    # Keep only the S-1-5-21 form with four 32-bit values that Codex generates,
-    # so a corrupted file cannot make a well-known SID such as Everyone trusted.
-    # A last value below 1000 is a well-known domain RID such as Domain Users.
-    foreach ($value in $values) {
-        $parts = $value -split '-'
-        if ($parts.Count -ne 8 -or ($parts[0..3] -join '-') -cne 'S-1-5-21') { continue }
-        $valid = $true
-        foreach ($part in $parts[4..7]) { $number = [uint32]0; if (-not [uint32]::TryParse($part, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { $valid = $false } }
-        if ($valid -and $number -ge 1000) { $sids += $value }
-    }
-    return $sids
-}
-$LingerCodexSandboxSids = @(Get-LingerCodexSandboxSids)
-
 function Assert-LingerAncestors([string]$Path) {
     $cursor = Get-LingerFullPath $Path
     $walked = @()
@@ -195,29 +194,31 @@ function Assert-LingerAncestors([string]$Path) {
         $ancestor = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
         if ($ancestor.PSIsContainer) { $walked += $cursor }
         if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Install path contains a reparse point: $cursor" }
-        $ancestorAcl = Get-Acl -LiteralPath $cursor
-        [LingerInstallerFileIdentity]::CheckDacl($ancestorAcl.GetSecurityDescriptorBinaryForm())
-        $trustedOwners = @($LingerSid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-        if ($ancestorAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trustedOwners) { throw "Install ancestor has an untrusted owner: $cursor" }
-        foreach ($access in $ancestorAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-            # Creating a sibling under C:\ is harmless. Replacing a protected
-            # child or its DACL is not. Ignore inherit-only permissions.
-            $inheritOnly = ($access.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0
-            $replaceRights = 0x00010000 -bor 0x00040000 -bor 0x00080000 -bor 0x40 -bor 0x10000000
-            # DELETE on the volume root cannot replace that root. Its children
-            # remain protected by the FILE_DELETE_CHILD and ACL-change checks.
-            if ($cursor -eq [IO.Path]::GetPathRoot($cursor)) { $replaceRights = $replaceRights -band (-bnot 0x00010000) }
-            if (-not $inheritOnly -and $access.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
-                $access.IdentityReference.Value -notin $trustedOwners -and $access.IdentityReference.Value -notin $LingerCodexSandboxSids -and
-                ([int]$access.FileSystemRights -band $replaceRights) -ne 0) {
-                throw "Install ancestor can be replaced by another user ($($access.IdentityReference.Value)): $cursor"
-            }
-        }
         $parent = [IO.Path]::GetDirectoryName($cursor)
         if ($parent -eq $cursor) { break }
         $cursor = $parent
     }
     foreach ($directory in $walked) { $LingerTrustedDirectories[$directory] = $true }
+}
+
+$script:LingerIsAdministrator = $null
+
+# Administrators enabled in this token, or in the elevated token UAC links to
+# it (an administrator running without elevation).
+function Test-LingerAdministrator {
+    if ($null -ne $script:LingerIsAdministrator) { return $script:LingerIsAdministrator }
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ((New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $script:LingerIsAdministrator = $true
+            return $true
+        }
+        $script:LingerIsAdministrator = [LingerInstallerFileIdentity]::IsLinkedTokenAdministrator()
+        return $script:LingerIsAdministrator
+    } catch {
+        $script:LingerIsAdministrator = $false
+        return $false
+    }
 }
 
 function Assert-LingerPath([string]$Path, [bool]$Directory) {
@@ -226,7 +227,11 @@ function Assert-LingerPath([string]$Path, [bool]$Directory) {
     if ($item.PSIsContainer -ne $Directory) { throw "Install path has the wrong kind: $full" }
     Assert-LingerAncestors $full
     $acl = Get-Acl -LiteralPath $full
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $LingerSid.Value) { throw "Install path has a different owner: $full" }
+    [LingerInstallerFileIdentity]::CheckDacl($acl.GetSecurityDescriptorBinaryForm())
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -ne $LingerSid.Value -and -not ($owner -eq 'S-1-5-32-544' -and (Test-LingerAdministrator))) {
+        throw "Install path has a different owner: $full"
+    }
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
             $rule.IdentityReference.Value -notin @($LingerSid.Value, 'S-1-5-18', 'S-1-5-32-544')) {

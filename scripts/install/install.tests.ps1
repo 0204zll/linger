@@ -935,6 +935,95 @@ exit 0
         $srvGood.Dispose()
     }
 
+    # --- 12. Windows private-path helpers: ancestors, reparse points, and admin owner ---
+    $secDir = Join-Path $workRoot 't12-private-path'
+    $null = New-Item -ItemType Directory -Path $secDir -Force
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($InstallScriptPath, [ref]$tokens, [ref]$parseErrors)
+    Assert-Equal $parseErrors.Count 0 'install.ps1 parses cleanly'
+    $helperNames = @(
+        'Set-PrivateWindowsDirectoryAcl',
+        'Ensure-LingerWin32Native',
+        'Test-LinkedTokenAdministrator',
+        'Test-IsWindowsAdministrator',
+        'Test-SafeAncestors',
+        'Test-PrivateWindowsDirectory'
+    )
+    $helperDefs = @(
+        $ast.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and ($helperNames -contains $node.Name)
+        }, $true) | ForEach-Object { $_.Extent.Text }
+    )
+    Assert-Equal $helperDefs.Count $helperNames.Count 'extracted all Windows private-path helper functions'
+    $helperPrelude = "`$script:IsWindowsAdministrator = `$null`n" + ($helperDefs -join "`n`n")
+
+    $secResult = & {
+        param([string]$Prelude, [string]$BaseDir)
+        Invoke-Expression $Prelude
+
+        $nestedLeaf = Join-Path $BaseDir 'nested\deeper\leaf'
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $nestedLeaf) -Force
+        $nestedOk = Test-SafeAncestors $nestedLeaf
+
+        $junctionTarget = Join-Path $BaseDir 'junction-target'
+        $junctionLink = Join-Path $BaseDir 'junction-link'
+        $null = New-Item -ItemType Directory -Path $junctionTarget -Force
+        cmd /c mklink /J "$junctionLink" "$junctionTarget" >$null 2>&1
+        $junctionRejected = -not (Test-SafeAncestors (Join-Path $junctionLink 'leaf'))
+
+        $fileAncestor = Join-Path $BaseDir 'not-a-dir'
+        [IO.File]::WriteAllText($fileAncestor, 'x', (New-Object System.Text.UTF8Encoding($false)))
+        $fileAncestorRejected = -not (Test-SafeAncestors (Join-Path $fileAncestor 'leaf'))
+
+        $linkedAdminType = (Test-LinkedTokenAdministrator).GetType().FullName
+        $isAdminType = (Test-IsWindowsAdministrator).GetType().FullName
+
+        $privDir = Join-Path $BaseDir 'nested\private-leaf'
+        Set-PrivateWindowsDirectoryAcl $privDir
+        $privOwnOk = Test-PrivateWindowsDirectory $privDir
+
+        $realAcl = Get-Acl -LiteralPath $privDir
+        $adminOwnerMock = New-Object PSObject
+        $adminOwnerMock | Add-Member -MemberType NoteProperty -Name AreAccessRulesProtected -Value $realAcl.AreAccessRulesProtected
+        $adminOwnerMock | Add-Member -MemberType ScriptMethod -Name GetOwner -Value ({
+            param($targetType)
+            return [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+        })
+        $adminOwnerMock | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value ({
+            param($includeExplicit, $includeInherited, $targetType)
+            return $realAcl.GetAccessRules($includeExplicit, $includeInherited, $targetType)
+        }.GetNewClosure())
+
+        function Get-Acl([string]$LiteralPath) { return $adminOwnerMock }
+        function Test-IsWindowsAdministrator { return $true }
+        $adminOwnerAccepted = Test-PrivateWindowsDirectory $privDir
+
+        function Test-IsWindowsAdministrator { return $false }
+        $adminOwnerRejected = -not (Test-PrivateWindowsDirectory $privDir)
+
+        return [PSCustomObject]@{
+            NestedOk = $nestedOk
+            JunctionRejected = $junctionRejected
+            FileAncestorRejected = $fileAncestorRejected
+            LinkedAdminType = $linkedAdminType
+            IsAdminType = $isAdminType
+            PrivOwnOk = $privOwnOk
+            AdminOwnerAccepted = $adminOwnerAccepted
+            AdminOwnerRejected = $adminOwnerRejected
+        }
+    } $helperPrelude $secDir
+
+    Assert-True $secResult.NestedOk 'Test-SafeAncestors accepts nested non-reparse directories'
+    Assert-True $secResult.JunctionRejected 'Test-SafeAncestors rejects junction ancestor'
+    Assert-True $secResult.FileAncestorRejected 'Test-SafeAncestors rejects file ancestor'
+    Assert-Equal $secResult.LinkedAdminType 'System.Boolean' 'Test-LinkedTokenAdministrator returns bool'
+    Assert-Equal $secResult.IsAdminType 'System.Boolean' 'Test-IsWindowsAdministrator returns bool'
+    Assert-True $secResult.PrivOwnOk 'Test-PrivateWindowsDirectory accepts freshly initialized private directory'
+    Assert-True $secResult.AdminOwnerAccepted 'Test-PrivateWindowsDirectory accepts S-1-5-32-544 owner for administrator'
+    Assert-True $secResult.AdminOwnerRejected 'Test-PrivateWindowsDirectory rejects S-1-5-32-544 owner for non-administrator'
+
     Write-Host "ALL $($script:Assertions) ASSERTIONS PASSED under $($script:CurrentExe)!"
 } finally {
     Remove-TreeClean $workRoot

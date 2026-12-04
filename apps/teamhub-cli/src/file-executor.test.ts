@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   realpath,
   rename,
@@ -480,6 +481,225 @@ describe("independent CLI local files", () => {
     await expect(
       readFile(path.join(f.cwd, ".teamhub", "files")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(realpath(path.join(f.cwd, ".teamhub"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("stores working-copy metadata under stateRoot without creating .teamhub in the output directory", async () => {
+    const f = await fixture();
+    const stateRoot = path.join(f.cwd, "state-root", "nested");
+    const outputDir = path.join(f.cwd, "output");
+    await mkdir(outputDir, { recursive: true });
+    const target = path.join(outputDir, "report.md");
+    f.fetcher.mockResolvedValueOnce(
+      new Response("original", {
+        headers: {
+          "x-content-sha256": digest("original"),
+          "x-document-version-id": "revision_one",
+          "x-document-read-only": "true",
+          "x-document-filename": Buffer.from("report.md").toString("base64url"),
+        },
+      }),
+    );
+    await executeFileCommand(
+      {
+        route: "docs/get",
+        body: { name: "document_abc", target_path: target, format: "html" },
+      },
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+    expect(await readFile(target, "utf8")).toBe("original");
+    await expect(
+      realpath(path.join(outputDir, ".teamhub")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const stateFilesDir = path.join(stateRoot, ".teamhub", "files");
+    const buckets = await readdir(stateFilesDir);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]).toMatch(/^[0-9a-f]{64}$/u);
+    const records = await readdir(path.join(stateFilesDir, buckets[0]!));
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.every((name) => /^[0-9a-f]{64}\.json$/u.test(name))).toBe(
+      true,
+    );
+
+    await writeFile(target, "edited");
+    const emit = vi.fn<(result: Record<string, unknown>) => Promise<void>>(
+      async () => {},
+    );
+    f.fetcher.mockClear();
+    await executeFileCommand(
+      replaceCommand(target),
+      f.client,
+      emit,
+      undefined,
+      stateRoot,
+    );
+    const endpoint = new URL(displayText(f.fetcher.mock.calls[0]![0]));
+    expect(endpoint.searchParams.get("base_revision_id")).toBe("revision_one");
+    expect(emit.mock.calls[0]![0]).toMatchObject({
+      status: "replaced",
+      document_id: "document_abc",
+      revision_id: "revision_two",
+    });
+    await expect(
+      realpath(path.join(outputDir, ".teamhub")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("isolates same-basename files in different output directories under one stateRoot", async () => {
+    const f = await fixture();
+    const stateRoot = path.join(f.cwd, "shared-state");
+    const dirA = path.join(f.cwd, "dir-a");
+    const dirB = path.join(f.cwd, "dir-b");
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+    const fileA = path.join(dirA, "report.md");
+    const fileB = path.join(dirB, "report.md");
+
+    f.fetcher
+      .mockResolvedValueOnce(
+        new Response("content-a", {
+          headers: {
+            "x-content-sha256": digest("content-a"),
+            "x-document-version-id": "rev_a1",
+            "x-document-read-only": "true",
+            "x-document-filename":
+              Buffer.from("report.md").toString("base64url"),
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("content-b", {
+          headers: {
+            "x-content-sha256": digest("content-b"),
+            "x-document-version-id": "rev_b1",
+            "x-document-read-only": "true",
+            "x-document-filename":
+              Buffer.from("report.md").toString("base64url"),
+          },
+        }),
+      );
+
+    await executeFileCommand(
+      {
+        route: "docs/get",
+        body: { name: "document_aaa", target_path: fileA, format: "html" },
+      },
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+    await executeFileCommand(
+      {
+        route: "docs/get",
+        body: { name: "document_bbb", target_path: fileB, format: "html" },
+      },
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+
+    await writeFile(fileA, "edited-a");
+    await writeFile(fileB, "edited-b");
+    f.fetcher.mockClear();
+
+    f.fetcher
+      .mockResolvedValueOnce(
+        Response.json({
+          document_id: "document_aaa",
+          revision_id: "rev_a2",
+          history_entry_id: "hist_a2",
+          sha256: digest("edited-a"),
+          unchanged: false,
+          read_only: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          document_id: "document_bbb",
+          revision_id: "rev_b2",
+          history_entry_id: "hist_b2",
+          sha256: digest("edited-b"),
+          unchanged: false,
+          read_only: false,
+        }),
+      );
+
+    await executeFileCommand(
+      {
+        route: "docs/replace",
+        body: { file_path: fileA, document_id: "document_aaa" },
+      },
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+    await executeFileCommand(
+      {
+        route: "docs/replace",
+        body: { file_path: fileB, document_id: "document_bbb" },
+      },
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+
+    const urlA = new URL(displayText(f.fetcher.mock.calls[0]![0]));
+    const urlB = new URL(displayText(f.fetcher.mock.calls[1]![0]));
+    expect(urlA.pathname).toBe("/api/agent/v1/files/document_aaa/body");
+    expect(urlA.searchParams.get("base_revision_id")).toBe("rev_a1");
+    expect(urlB.pathname).toBe("/api/agent/v1/files/document_bbb/body");
+    expect(urlB.searchParams.get("base_revision_id")).toBe("rev_b1");
+  });
+
+  it("falls back read-only to legacy output-directory metadata and migrates updates to stateRoot", async () => {
+    const f = await fixture();
+    // Simulate a pre-upgrade download that stored metadata in <outputDir>/.teamhub/files/<identityKey>.
+    await trackedCopy(f);
+    await writeFile(f.source, "edited");
+
+    const stateRoot = path.join(f.cwd, "new-state-root");
+    const emit = vi.fn<(result: Record<string, unknown>) => Promise<void>>(
+      async () => {},
+    );
+    await executeFileCommand(
+      replaceCommand(f.source),
+      f.client,
+      emit,
+      undefined,
+      stateRoot,
+    );
+    const endpoint = new URL(displayText(f.fetcher.mock.calls[0]![0]));
+    expect(endpoint.searchParams.get("base_revision_id")).toBe("revision_one");
+    expect(emit.mock.calls[0]![0]).toMatchObject({
+      status: "replaced",
+      document_id: "document_abc",
+      revision_id: "revision_two",
+    });
+
+    // Remove the legacy .teamhub directory and verify subsequent replace uses the migrated base in stateRoot.
+    await rm(path.join(f.cwd, ".teamhub"), { recursive: true, force: true });
+    await writeFile(f.source, "edited again");
+    f.fetcher.mockClear();
+    await executeFileCommand(
+      replaceCommand(f.source),
+      f.client,
+      async () => {},
+      undefined,
+      stateRoot,
+    );
+    const secondEndpoint = new URL(displayText(f.fetcher.mock.calls[0]![0]));
+    expect(secondEndpoint.searchParams.get("base_revision_id")).toBe(
+      "revision_two",
+    );
     await expect(realpath(path.join(f.cwd, ".teamhub"))).rejects.toMatchObject({
       code: "ENOENT",
     });

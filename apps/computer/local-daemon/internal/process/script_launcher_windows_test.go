@@ -3,6 +3,8 @@
 package process
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // runArgvFixture echoes argv and stdin when TestMain runs the test binary as
@@ -85,6 +88,51 @@ func TestPowerShellScriptPreservesArguments(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, args) {
 		t.Fatalf("argv=%q want=%q", got, args)
+	}
+}
+
+func TestPowerShellScriptLauncherIsolatesPSModulePathAroundConvertFromJson(t *testing.T) {
+	binDir := t.TempDir()
+	host := filepath.Join(binDir, "powershell.exe")
+	if err := os.WriteFile(host, []byte("exe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "fixture.ps1")
+	if err := os.WriteFile(script, []byte("Write-Output ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(script, "arg1")
+	cmd.Env = []string{"PATH=" + binDir}
+	prepareScriptLauncher(cmd)
+	if cmd.Err != nil {
+		t.Fatalf("prepareScriptLauncher failed: %v", cmd.Err)
+	}
+	if len(cmd.Args) < 2 || cmd.Args[len(cmd.Args)-2] != "-EncodedCommand" {
+		t.Fatalf("unexpected args: %q", cmd.Args)
+	}
+	raw, err := base64.StdEncoding.DecodeString(cmd.Args[len(cmd.Args)-1])
+	if err != nil {
+		t.Fatalf("decode EncodedCommand: %v", err)
+	}
+	if len(raw)%2 != 0 {
+		t.Fatalf("odd UTF-16LE byte length: %d", len(raw))
+	}
+	units := make([]uint16, len(raw)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(raw[2*i:])
+	}
+	decoded := string(utf16.Decode(units))
+
+	saveIdx := strings.Index(decoded, "$__prev=$env:PSModulePath;")
+	isolateIdx := strings.Index(decoded, "if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')};")
+	parseIdx := strings.Index(decoded, "|ConvertFrom-Json;")
+	restoreIdx := strings.Index(decoded, "if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=$__prev};")
+	invokeIdx := strings.Index(decoded, "& $p.path @a;")
+	if saveIdx < 0 || isolateIdx < 0 || parseIdx < 0 || restoreIdx < 0 || invokeIdx < 0 {
+		t.Fatalf("missing PSModulePath isolation sequence in script: %s", decoded)
+	}
+	if !(saveIdx < isolateIdx && isolateIdx < parseIdx && parseIdx < restoreIdx && restoreIdx < invokeIdx) {
+		t.Fatalf("unexpected PSModulePath isolation order in script: %s", decoded)
 	}
 }
 

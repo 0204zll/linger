@@ -1,7 +1,6 @@
 package localtools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
 // windowsAgentBrowser describes one installed Windows browser usable for
@@ -30,12 +28,20 @@ type windowsAgentBrowser struct {
 	AppTokens  []string
 }
 
+// windowsProcessInfo holds the process fields needed to inspect running
+// Windows browsers without depending on Windows-only winprocess types.
+type windowsProcessInfo struct {
+	PID     int
+	Name    string
+	Command string
+}
+
 // windowsEverydayBrowserPID inspects whether the user's everyday instance of b
 // (without a custom --user-data-dir) is already running on Windows, returning
 // its PID and command line (or 0, "", nil when not running). Replaced in tests.
 var windowsEverydayBrowserPID = inspectWindowsEverydayBrowserPID
 
-func inspectWindowsEverydayBrowserPID(ctx context.Context, b windowsAgentBrowser, env []string) (int, string, error) {
+func inspectWindowsEverydayBrowserPID(_ context.Context, b windowsAgentBrowser, _ []string) (int, string, error) {
 	if runtime.GOOS != "windows" || !b.Chromium {
 		return 0, "", nil
 	}
@@ -48,54 +54,28 @@ func inspectWindowsEverydayBrowserPID(ctx context.Context, b windowsAgentBrowser
 	default:
 		return 0, "", nil
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	powershell := "powershell.exe"
-	if root := environmentValue(env, "SYSTEMROOT"); root != "" {
-		powershell = filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-	}
-	script := fmt.Sprintf(`Get-CimInstance Win32_Process -Filter "Name='%s'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`, imageName)
-	cmd := exec.CommandContext(probeCtx, powershell, "-NoProfile", "-NonInteractive", "-Command", script)
-	process.HideWindow(cmd)
-	output, err := cmd.Output()
+	processes, err := snapshotWindowsProcesses()
 	if err != nil {
 		slog.Warn("agent_browser.windows_process_inspect_failed", "browser", b.Name, "error", err)
 		return 0, "", err
 	}
-	pid, command := parseWindowsEverydayBrowserProcesses(output)
+	pid, command := findWindowsEverydayBrowserProcess(imageName, processes)
 	return pid, command, nil
 }
 
-func parseWindowsEverydayBrowserProcesses(data []byte) (int, string) {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return 0, ""
-	}
-	type procRow struct {
-		ProcessID   int    `json:"ProcessId"`
-		CommandLine string `json:"CommandLine"`
-	}
-	var rows []procRow
-	if trimmed[0] == '[' {
-		if json.Unmarshal(trimmed, &rows) != nil {
-			return 0, ""
-		}
-	} else {
-		var single procRow
-		if json.Unmarshal(trimmed, &single) != nil {
-			return 0, ""
-		}
-		rows = []procRow{single}
-	}
-	for _, row := range rows {
-		if row.ProcessID <= 0 || strings.TrimSpace(row.CommandLine) == "" {
+func findWindowsEverydayBrowserProcess(imageName string, processes []windowsProcessInfo) (int, string) {
+	for _, proc := range processes {
+		if !strings.EqualFold(proc.Name, imageName) {
 			continue
 		}
-		lower := strings.ToLower(row.CommandLine)
+		if proc.PID <= 0 || strings.TrimSpace(proc.Command) == "" {
+			continue
+		}
+		lower := strings.ToLower(proc.Command)
 		if strings.Contains(lower, "--type=") || strings.Contains(lower, "--user-data-dir=") {
 			continue
 		}
-		return row.ProcessID, row.CommandLine
+		return proc.PID, proc.Command
 	}
 	return 0, ""
 }

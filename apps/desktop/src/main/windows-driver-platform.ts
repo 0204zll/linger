@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
-import path from "node:path";
 import { promisify } from "node:util";
+
+import {
+  windowsPowerShellEnv,
+  windowsPowerShellPath,
+} from "@linger/service-kit/windows-private";
 
 import type {
   AuthenticodeCheckResult,
@@ -11,19 +15,8 @@ const runFile = promisify(execFile);
 
 const EXPECTED_SIGNER_CN = "NVIDIA Corporation";
 const BASE_ARGS = ["-NoProfile", "-NonInteractive", "-Command"] as const;
-
-function windowsPowerShellPath(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  const systemRoot = env.SystemRoot?.trim() || "C:\\Windows";
-  return path.win32.join(
-    systemRoot,
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
-}
+const ISOLATE_PS_MODULE_PATH =
+  "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules'); ";
 
 /**
  * Extracts the exact Common Name (CN) relative distinguished name from an X.509
@@ -116,12 +109,13 @@ export async function detectWindowsNvidiaGpuName(): Promise<
 > {
   try {
     const { stdout } = await runFile(
-      windowsPowerShellPath(),
+      windowsPowerShellPath(process.env),
       [
         ...BASE_ARGS,
-        "Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1 -ExpandProperty Name",
+        `${ISOLATE_PS_MODULE_PATH}Get-CimInstance -ClassName Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1 -ExpandProperty Name`,
       ],
       {
+        env: windowsPowerShellEnv(process.env),
         timeout: 10_000,
         windowsHide: true,
       },
@@ -143,13 +137,16 @@ export async function verifyWindowsAuthenticode(
 ): Promise<AuthenticodeCheckResult> {
   try {
     const { stdout } = await runFile(
-      windowsPowerShellPath(),
+      windowsPowerShellPath(process.env),
       [
         ...BASE_ARGS,
-        "$sig = Get-AuthenticodeSignature -LiteralPath $env:LINGER_DRIVER_EXE; [PSCustomObject]@{ Status = [string]$sig.Status; Subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }; SimpleName = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } else { '' } } | ConvertTo-Json -Compress",
+        `${ISOLATE_PS_MODULE_PATH}$sig = Get-AuthenticodeSignature -LiteralPath $env:LINGER_DRIVER_EXE; [PSCustomObject]@{ Status = [string]$sig.Status; Subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }; SimpleName = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) } else { '' } } | ConvertTo-Json -Compress`,
       ],
       {
-        env: { ...process.env, LINGER_DRIVER_EXE: exePath },
+        env: {
+          ...windowsPowerShellEnv(process.env),
+          LINGER_DRIVER_EXE: exePath,
+        },
         timeout: 30_000,
         windowsHide: true,
       },
@@ -170,8 +167,7 @@ export async function verifyWindowsAuthenticode(
  * inside the `Win32Exception` catch block because PowerShell wraps .NET method
  * exceptions in `MethodInvocationException`.
  */
-export const WINDOWS_DRIVER_INSTALLER_SCRIPT =
-  "$ErrorActionPreference = 'Stop'; try { $psi = [System.Diagnostics.ProcessStartInfo]::new($env:LINGER_DRIVER_EXE, '-s -noreboot -noeula'); $psi.UseShellExecute = $true; $psi.Verb = 'runas'; $p = [System.Diagnostics.Process]::Start($psi); if ($null -eq $p) { [PSCustomObject]@{ win32Error = $null } | ConvertTo-Json -Compress } else { try { $p.WaitForExit(); [PSCustomObject]@{ exitCode = $p.ExitCode } | ConvertTo-Json -Compress } finally { $p.Dispose() } } } catch [System.ComponentModel.Win32Exception] { $e = $_.Exception; $win32 = $null; while ($e) { if ($e -is [System.ComponentModel.Win32Exception]) { $win32 = $e.NativeErrorCode; break }; $e = $e.InnerException }; [PSCustomObject]@{ win32Error = $win32 } | ConvertTo-Json -Compress } catch { [PSCustomObject]@{ win32Error = $null } | ConvertTo-Json -Compress }";
+export const WINDOWS_DRIVER_INSTALLER_SCRIPT = `${ISOLATE_PS_MODULE_PATH}$ErrorActionPreference = 'Stop'; try { $psi = [System.Diagnostics.ProcessStartInfo]::new($env:LINGER_DRIVER_EXE, '-s -noreboot -noeula'); $psi.UseShellExecute = $true; $psi.Verb = 'runas'; $p = [System.Diagnostics.Process]::Start($psi); if ($null -eq $p) { [PSCustomObject]@{ win32Error = $null } | ConvertTo-Json -Compress } else { try { $p.WaitForExit(); [PSCustomObject]@{ exitCode = $p.ExitCode } | ConvertTo-Json -Compress } finally { $p.Dispose() } } } catch [System.ComponentModel.Win32Exception] { $e = $_.Exception; $win32 = $null; while ($e) { if ($e -is [System.ComponentModel.Win32Exception]) { $win32 = $e.NativeErrorCode; break }; $e = $e.InnerException }; [PSCustomObject]@{ win32Error = $win32 } | ConvertTo-Json -Compress } catch { [PSCustomObject]@{ win32Error = $null } | ConvertTo-Json -Compress }`;
 
 /**
  * Runs a verified NVIDIA Windows DCH installer with UAC elevation in silent,
@@ -183,10 +179,13 @@ export async function runWindowsDriverInstaller(
 ): Promise<WindowsInstallerRunResult> {
   try {
     const { stdout } = await runFile(
-      windowsPowerShellPath(),
+      windowsPowerShellPath(process.env),
       [...BASE_ARGS, WINDOWS_DRIVER_INSTALLER_SCRIPT],
       {
-        env: { ...process.env, LINGER_DRIVER_EXE: exePath },
+        env: {
+          ...windowsPowerShellEnv(process.env),
+          LINGER_DRIVER_EXE: exePath,
+        },
         timeout: 30 * 60_000,
         windowsHide: true,
       },

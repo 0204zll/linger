@@ -18,9 +18,12 @@ import {
   syncHostDirectory,
 } from "./host-file-system.js";
 import {
+  ContextRuntimeFileError,
   normalizeWorkspaceLogicalPath,
   readExactHostFile,
   CONTEXT_FILE_MAX_BYTES,
+  windowsWslPathIsAlias,
+  WSL_UNC,
 } from "./host-file-reader.js";
 import {
   TeamHubFileError,
@@ -32,6 +35,8 @@ export function createHostTeamHubWorkingCopyStateFiles(input: {
   readonly workspacePath: string;
   readonly signal: AbortSignal;
   readonly namespace?: string;
+  readonly legacyWorkspacePath?: string;
+  readonly legacyNamespace?: string;
 }): TeamHubWorkingCopyStateFiles & {
   /** Pin directories for one operation. */
   withPinnedDirectory<T>(
@@ -44,6 +49,11 @@ export function createHostTeamHubWorkingCopyStateFiles(input: {
     !/^[A-Za-z0-9_-]{1,128}$/.test(input.namespace)
   )
     throw invalidStateDirectory();
+  if (
+    input.legacyNamespace !== undefined &&
+    !/^[A-Za-z0-9_-]{1,128}$/.test(input.legacyNamespace)
+  )
+    throw invalidStateDirectory();
   const baseDirectory = path.join(workspace, ".teamhub", "files");
   const directory = input.namespace
     ? path.join(baseDirectory, input.namespace)
@@ -51,6 +61,91 @@ export function createHostTeamHubWorkingCopyStateFiles(input: {
   const privateDirectories = [
     ...new Set([path.join(workspace, ".teamhub"), baseDirectory, directory]),
   ];
+  let legacyDirectory: string | undefined;
+  let legacyAncestors: readonly string[] = [];
+  if (input.legacyWorkspacePath !== undefined) {
+    let legacyWorkspace: string | undefined;
+    try {
+      legacyWorkspace = realpathSync(path.resolve(input.legacyWorkspacePath));
+    } catch {
+      legacyWorkspace = undefined;
+    }
+    if (legacyWorkspace) {
+      const legacyRoot = path.join(legacyWorkspace, ".teamhub");
+      const legacyBase = path.join(legacyRoot, "files");
+      const legacyNs = input.legacyNamespace ?? input.namespace;
+      const candidateLegacyDirectory = legacyNs
+        ? path.join(legacyBase, legacyNs)
+        : legacyBase;
+      if (candidateLegacyDirectory !== directory) {
+        legacyDirectory = candidateLegacyDirectory;
+        legacyAncestors = [
+          ...new Set([legacyRoot, legacyBase, legacyDirectory]),
+        ];
+      }
+    }
+  }
+  const isUnreadableLegacyError = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException).code;
+    return (
+      code === "ENOENT" ||
+      code === "ENOTDIR" ||
+      code === "EACCES" ||
+      code === "EPERM"
+    );
+  };
+  const readLegacy = async (
+    value: string,
+    limit: number,
+  ): Promise<Uint8Array | null> => {
+    if (!legacyDirectory) return null;
+    input.signal.throwIfAborted();
+    for (const ancestor of legacyAncestors) {
+      const info = await lstat(ancestor).catch((error: unknown) => {
+        if (isUnreadableLegacyError(error)) return null;
+        throw error;
+      });
+      if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
+    }
+    const canonicalLegacyDir = await realpath(legacyDirectory).catch(
+      (error: unknown) => {
+        if (isUnreadableLegacyError(error)) return null;
+        throw error;
+      },
+    );
+    if (!canonicalLegacyDir) return null;
+    if (
+      process.platform === "win32" && WSL_UNC.test(legacyDirectory)
+        ? windowsWslPathIsAlias(legacyDirectory, canonicalLegacyDir)
+        : canonicalLegacyDir !== legacyDirectory
+    )
+      return null;
+    const legacyTarget = path.join(legacyDirectory, value);
+    const metadata = await lstat(legacyTarget).catch((error: unknown) => {
+      if (isUnreadableLegacyError(error)) return null;
+      throw error;
+    });
+    if (
+      !metadata ||
+      metadata.isSymbolicLink() ||
+      !metadata.isFile() ||
+      metadata.nlink !== 1
+    )
+      return null;
+    try {
+      const snapshot = await readExactHostFile(
+        legacyDirectory,
+        value,
+        limit,
+        input.signal,
+      );
+      return snapshot.content;
+    } catch (error) {
+      if (input.signal.aborted) throw error;
+      if (error instanceof ContextRuntimeFileError) return null;
+      throw error;
+    }
+  };
   let protectedIdentity = "";
   const filename = (root: string, value: string) => {
     if (!/^[0-9a-f]{64}\.json$/u.test(value))
@@ -90,7 +185,7 @@ export function createHostTeamHubWorkingCopyStateFiles(input: {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
       });
-      if (!metadata) return null;
+      if (!metadata) return readLegacy(value, limit);
       if (
         metadata.isSymbolicLink() ||
         !metadata.isFile() ||

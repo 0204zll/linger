@@ -140,4 +140,13 @@ describe("WINDOWS_DRIVER_INSTALLER_SCRIPT", () => {
     );
     expect(WINDOWS_DRIVER_INSTALLER_SCRIPT).toContain("NativeErrorCode");
   });
+
+  it("resets PSModulePath to Windows PowerShell 5.1 Modules before invoking cmdlets", () => {
+    const resetSnippet =
+      "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules'); ";
+    expect(WINDOWS_DRIVER_INSTALLER_SCRIPT.startsWith(resetSnippet)).toBe(true);
+    expect(WINDOWS_DRIVER_INSTALLER_SCRIPT.indexOf(resetSnippet)).toBeLessThan(
+      WINDOWS_DRIVER_INSTALLER_SCRIPT.indexOf("ConvertTo-Json"),
+    );
+  });
 });
