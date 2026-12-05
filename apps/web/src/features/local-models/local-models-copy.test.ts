@@ -10,6 +10,8 @@ import {
   engineHintCopy,
   memoryInsufficientRefusalCopy,
   memoryLoadShortfallShortCopy,
+  modelErrorCopy,
+  modelErrorShortCopy,
   modelSourceFailureCopy,
   offloadModeCopy,
   quantDisplayCopy,
@@ -351,6 +353,33 @@ describe("local-models-copy catalog v2 presentation helpers", () => {
     );
     expect(memoryInsufficientRefusalCopy(undefined, translate)).toBe(
       "The computer doesn't have enough memory for this model.",
+    );
+    expect(
+      modelErrorShortCopy(
+        {
+          code: "MEMORY_INSUFFICIENT",
+          free_bytes: gb(8),
+          need_bytes: gb(18.6),
+          shortfall_bytes: gb(10.6),
+        },
+        translate,
+      ),
+    ).toBe("needs 10.6 GB more free memory");
+    expect(
+      modelErrorCopy(
+        {
+          code: "MEMORY_INSUFFICIENT",
+          free_bytes: gb(8),
+          need_bytes: gb(18.6),
+          shortfall_bytes: gb(10.6),
+        },
+        translate,
+      ),
+    ).toBe(
+      "Needs 10.6 GB more free memory (8 GB free, 18.6 GB minimum required).",
+    );
+    expect(modelErrorCopy({ code: "MEMORY_INSUFFICIENT" }, translate)).toBe(
+      "The computer doesn't have enough memory for it.",
     );
 
     await setLanguage("zh-CN");

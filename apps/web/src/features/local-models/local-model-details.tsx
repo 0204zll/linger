@@ -34,6 +34,7 @@ import {
   degradedDetailCopy,
   downloadOnlyDetailCopy,
   engineHintCopy,
+  isMemoryLoadErrorCode,
   modelErrorCopy,
   modelNoteCopy,
   offloadModeCopy,
@@ -462,9 +463,7 @@ export function ModelFacts({
       ? pressureWarningCopy(model.memory_pressure_warning, t)
       : undefined;
   const memoryLoadError =
-    !stopped &&
-    (model.error?.code === "LOAD_NO_ROOM" ||
-      model.error?.code === "MEMORY_INSUFFICIENT")
+    !stopped && isMemoryLoadErrorCode(model.error?.code)
       ? model.error
       : undefined;
 

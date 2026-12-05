@@ -41,37 +41,6 @@ export const modelStatuses = [
 
 export type ModelStatus = (typeof modelStatuses)[number];
 
-/**
- * Structured availability and standby classification for a catalog model row.
- *
- * - `ready`: absent, downloadable, and fits this Computer's memory.
- * - `download_only`: absent, downloadable (`downloadable === true`), and cannot
- *   currently fit in VRAM/RAM (`fit === "none"` or `MEMORY_INSUFFICIENT`).
- * - `standby_no_room`: on disk in `idle` standby waiting on VRAM/RAM headroom
- *   (`note.code === "NO_ROOM_TO_LOAD"`, `fit === "none"`, or
- *   `MEMORY_INSUFFICIENT`).
- * - `blocked`: absent and `downloadable === false` (disk space, unsupported
- *   platform/GPU/driver/runtime, or an older localmodels release blocking it).
- * - `active`: on the Computer and not in memory-constrained standby.
- */
-export type ModelAvailabilityState =
-  | { kind: "ready" }
-  | {
-      kind: "download_only";
-      reason: LocalModel["availability"]["reason"] | undefined;
-    }
-  | {
-      kind: "standby_no_room";
-      hasMemoryShortfall: boolean;
-      hasNote: boolean;
-      reason: LocalModel["availability"]["reason"] | undefined;
-    }
-  | {
-      kind: "blocked";
-      reason: LocalModel["availability"]["reason"] | undefined;
-    }
-  | { kind: "active"; state: Exclude<LocalModel["state"], "absent"> };
-
 export interface ModelEntry extends LocalModelView {
   status: ModelStatus;
 }
@@ -81,20 +50,6 @@ export function hasMemoryFitShortfall(model: LocalModel): boolean {
   return (
     model.fit === "none" ||
     model.availability.reason?.code === "MEMORY_INSUFFICIENT"
-  );
-}
-
-/**
- * Whether an absent model can be downloaded to standby even though it cannot
- * currently fit in VRAM/RAM. Strictly gated on `availability.downloadable === true`
- * so older localmodels releases that still block download on memory shortfalls
- * stay blocked instead of exposing a failing button.
- */
-export function isDownloadOnlyModel(model: LocalModel): boolean {
-  return (
-    model.state === "absent" &&
-    model.availability.downloadable &&
-    hasMemoryFitShortfall(model)
   );
 }
 
@@ -109,34 +64,16 @@ export function isStandbyNoRoomModel(model: LocalModel): boolean {
   );
 }
 
-/** Classifies a catalog model into its availability or standby state. */
-export function modelAvailabilityState(
-  model: LocalModel,
-): ModelAvailabilityState {
-  if (model.state === "absent") {
-    if (!model.availability.downloadable) {
-      return { kind: "blocked", reason: model.availability.reason };
-    }
-    if (hasMemoryFitShortfall(model)) {
-      return { kind: "download_only", reason: model.availability.reason };
-    }
-    return { kind: "ready" };
-  }
-  if (isStandbyNoRoomModel(model)) {
-    return {
-      hasMemoryShortfall: hasMemoryFitShortfall(model),
-      hasNote: model.note?.code === "NO_ROOM_TO_LOAD",
-      kind: "standby_no_room",
-      reason: model.availability.reason,
-    };
-  }
-  return { kind: "active", state: model.state };
-}
-
+/**
+ * Classifies an absent model as `download_only` strictly when
+ * `availability.downloadable === true` and it cannot currently fit in VRAM/RAM,
+ * so older localmodels releases that still block download on memory shortfalls
+ * stay `unavailable` instead of exposing a failing button.
+ */
 export function modelStatus(model: LocalModel): ModelStatus {
   if (model.state !== "absent") return model.state;
   if (!model.availability.downloadable) return "unavailable";
-  return isDownloadOnlyModel(model) ? "download_only" : "available";
+  return hasMemoryFitShortfall(model) ? "download_only" : "available";
 }
 
 /**

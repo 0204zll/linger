@@ -1582,11 +1582,7 @@ function Library({
     driverInstallState.resumeModelId
       ? find(driverInstallState.resumeModelId)
       : undefined;
-  const resumeModelDownloadable = Boolean(
-    resumeModelEntry &&
-    resumeModelEntry.model.state === "absent" &&
-    resumeModelEntry.model.availability.downloadable,
-  );
+  const resumeModelDownloadable = resumeModelEntry?.status === "available";
   const showDriverResumeBanner =
     !driverBannerDismissed &&
     (driverInstallState?.phase === "completed" ||

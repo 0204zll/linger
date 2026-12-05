@@ -7978,4 +7978,136 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       }),
     ).toHaveTextContent(zhCN.localModels.actionDownloadOnly);
   });
+
+  it("shows shortfall copy and collapsed Load anyway CTA for async MEMORY_INSUFFICIENT load errors", async () => {
+    const failedMemoryModel = localModel({
+      availability: { downloadable: true },
+      error: {
+        can_force: true,
+        code: "MEMORY_INSUFFICIENT",
+        free_bytes: gb(8),
+        need_bytes: gb(18.6),
+        shortfall_bytes: gb(10.6),
+      },
+      fit: "none",
+      id: "standby-27b:Q4",
+      memory_bytes: gb(18.6),
+      name: "Standby 27B",
+      pool: undefined,
+      state: "failed",
+    });
+    const fixture = setup([
+      labView({
+        models: [modelView(failedMemoryModel)],
+        pools: [gpuPool(0, 8)],
+      }),
+    ]);
+
+    await renderPage(fixture);
+    const region = await findModels();
+    const card = within(region)
+      .getAllByRole("article")
+      .find((item) => item.textContent?.includes("Standby 27B"))!;
+    expect(card).toBeDefined();
+    expect(card).toHaveTextContent("needs 10.6 GB more free memory");
+
+    const forceButton = within(card).getByRole("button", {
+      name: "Load Standby 27B anyway",
+    });
+    expect(forceButton).toHaveTextContent("Load Anyway");
+    fireEvent.click(forceButton);
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        body: { action: "load", force: true },
+        computerId: "computer-lab",
+        modelId: "standby-27b:Q4",
+      }),
+    );
+  });
+
+  it("does not show a ready-to-download driver resume CTA when the target model is download_only", async () => {
+    const previousDesktop = (window as { lingerDesktop?: unknown })
+      .lingerDesktop;
+    const clearInstallState = vi.fn(async () => ({ phase: "idle" }));
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      computer: {
+        enroll: vi.fn(),
+        getStatus: vi.fn(async () => ({
+          computerId: "computer-lab",
+          daemonRunning: true,
+          enrolled: true,
+        })),
+        onStatus: vi.fn(() => () => {}),
+        unenroll: vi.fn(),
+      },
+      driverUpdate: {
+        clearInstallState,
+        getCapabilities: vi.fn(async () => ({
+          directInstallSupported: true,
+          nvidiaApp: "nvidia_app",
+          platform: "win32",
+        })),
+        getInstallState: vi.fn(async () => ({
+          phase: "completed",
+          resumeModelId: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+          version: "621.24",
+        })),
+        onInstallState: vi.fn(() => () => {}),
+        openGuide: vi.fn(),
+        openNvidiaApp: vi.fn(),
+        openOfficialDownload: vi.fn(),
+        startInstall: vi.fn(),
+      },
+      platform: "win32",
+      version: "0.16.20",
+    };
+
+    try {
+      const downloadOnlyInkling = localModel({
+        availability: {
+          downloadable: true,
+          reason: {
+            code: "MEMORY_INSUFFICIENT",
+            have_bytes: gb(8),
+            memory_kind: "vram",
+            need_bytes: gb(24),
+          },
+        },
+        engine: "polystrata",
+        engine_label: "PolyStrata 0.2.19-poly.1",
+        fit: "none",
+        id: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+        memory_bytes: gb(24),
+        name: "Inkling 2 Mini (UD-Q3_K_XL)",
+        pool: undefined,
+        quant: "UD-Q3_K_XL",
+        state: "absent",
+      });
+      const fixture = setup([
+        labView({
+          models: [modelView(downloadOnlyInkling)],
+          pools: [gpuPool(0, 8)],
+        }),
+      ]);
+      await renderPage(fixture);
+      await findModels();
+
+      const banner = await screen.findByRole("complementary", {
+        name: "NVIDIA driver update status",
+      });
+      expect(banner).toHaveTextContent("NVIDIA driver 621.24 is ready");
+      expect(banner).not.toHaveTextContent("is ready to download");
+      expect(
+        within(banner).queryByRole("button", {
+          name: "Download Inkling 2 Mini (UD-Q3_K_XL)",
+        }),
+      ).toBeNull();
+    } finally {
+      if (previousDesktop === undefined) {
+        delete (window as { lingerDesktop?: unknown }).lingerDesktop;
+      } else {
+        (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
+      }
+    }
+  });
 });

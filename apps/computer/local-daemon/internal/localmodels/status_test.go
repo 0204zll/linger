@@ -946,6 +946,44 @@ func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *test
 		},
 	}
 
+	cloneRow := func(src any, id string) map[string]any {
+		raw, _ := json.Marshal(src)
+		var cp map[string]any
+		_ = json.Unmarshal(raw, &cp)
+		cp["id"] = id
+		return cp
+	}
+
+	// Cross-case 1: downloadable=true, fit=none with non-memory reason must strip Reason
+	// so it never leaks a false hostBlocker or violates the wire contract.
+	nonMemoryOnFitNone := cloneRow(rows[0], "dl-fit-none-driver:Q4")
+	nonMemoryOnFitNone["state"] = "absent"
+	nonMemoryOnFitNone["fit"] = "none"
+	delete(nonMemoryOnFitNone, "pool")
+	nonMemoryOnFitNone["availability"] = map[string]any{
+		"downloadable": true,
+		"reason": map[string]any{
+			"code": "DRIVER_UPDATE_REQUIRED",
+		},
+	}
+
+	// Cross-case 2: downloadable=true, fit=gpu with stale MEMORY_INSUFFICIENT must strip Reason
+	// so fitting models are never misclassified as download_only.
+	staleMemoryOnFitting := cloneRow(rows[0], "dl-fit-gpu-stale-mem:Q4")
+	staleMemoryOnFitting["state"] = "absent"
+	staleMemoryOnFitting["fit"] = "gpu"
+	staleMemoryOnFitting["pool"] = "gpu:0"
+	staleMemoryOnFitting["availability"] = map[string]any{
+		"downloadable": true,
+		"reason": map[string]any{
+			"code":        "MEMORY_INSUFFICIENT",
+			"memory_kind": "vram",
+			"need_bytes":  float64(24 << 30),
+			"have_bytes":  float64(8 << 30),
+		},
+	}
+	document["models"] = append(rows, nonMemoryOnFitNone, staleMemoryOnFitting)
+
 	encoded, err = json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)
@@ -979,5 +1017,15 @@ func TestMapStatusPreservesMemoryShortfallOnDownloadableNonFittingModels(t *test
 	m3 := snapshot.Models[3]
 	if m3.Availability.Downloadable || m3.Availability.Reason == nil || m3.Availability.Reason.Code != "DISK_INSUFFICIENT" {
 		t.Fatalf("blocked model = %+v, reason = %+v", m3, m3.Availability.Reason)
+	}
+
+	m4 := modelState(snapshot, "dl-fit-none-driver:Q4")
+	if m4 == nil || !m4.Availability.Downloadable || m4.Fit != "none" || m4.Availability.Reason != nil {
+		t.Fatalf("downloadable fit=none non-memory reason should be stripped, got %+v", m4)
+	}
+
+	m5 := modelState(snapshot, "dl-fit-gpu-stale-mem:Q4")
+	if m5 == nil || !m5.Availability.Downloadable || m5.Fit != "gpu" || m5.Availability.Reason != nil {
+		t.Fatalf("downloadable fitting model stale MEMORY_INSUFFICIENT should be stripped, got %+v", m5)
 	}
 }

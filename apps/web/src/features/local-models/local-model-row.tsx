@@ -31,6 +31,7 @@ import {
   baselineSavingsCopy,
   degradedBadgeCopy,
   engineHintCopy,
+  isMemoryLoadErrorCode,
   memoryLoadShortfallShortCopy,
   modelErrorShortCopy,
   offloadModeCopy,
@@ -54,7 +55,6 @@ import {
   hasMemoryFitShortfall,
   isStandbyNoRoomModel,
   joinList,
-  modelAvailabilityState,
   modelBaseName,
   placeName,
   placeTitle,
@@ -585,11 +585,20 @@ export function ModelRow({
             (entry.status === "available" || entry.status === "download_only"))
         ? "downloading"
         : entry.status;
-  const availability = modelAvailabilityState(model);
   const started = status !== entry.status;
   const stopped = status === "failed" && downloadStopped(model);
   const standbyNoRoom = status === "idle" && isStandbyNoRoomModel(model);
   const standbyMemoryShortfall = standbyNoRoom && hasMemoryFitShortfall(model);
+  const availabilityKind =
+    status === "available"
+      ? "ready"
+      : status === "download_only"
+        ? "download_only"
+        : status === "unavailable"
+          ? "blocked"
+          : standbyNoRoom
+            ? "standby_no_room"
+            : "active";
   const where = placeName(view, model.pool, t);
   const ending = requested && endingLabels[requested];
   const probingConcurrency =
@@ -728,8 +737,8 @@ export function ModelRow({
   const canForceNoRoom =
     status === "failed" &&
     !stopped &&
-    model.error?.code === "LOAD_NO_ROOM" &&
-    model.error.can_force === true &&
+    isMemoryLoadErrorCode(model.error?.code) &&
+    model.error?.can_force === true &&
     Boolean(handlers.onForceLoad);
   const detail = {
     available: availableSummary,
@@ -840,7 +849,7 @@ export function ModelRow({
         "@container overflow-hidden transition-colors duration-150 has-[button:focus-visible]:bg-muted/35 motion-reduce:transition-none",
         rowTone(status, expanded),
       )}
-      data-availability={availability.kind}
+      data-availability={availabilityKind}
       data-featured={featured || undefined}
       data-recommended={recommended || undefined}
       data-status={status}

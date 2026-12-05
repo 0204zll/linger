@@ -29,7 +29,6 @@ import {
   hasMemoryFitShortfall,
   hostBlocker,
   isActiveOnComputer,
-  isDownloadOnlyModel,
   isModelOnComputer,
   isStandbyNoRoomModel,
   loadCheck,
@@ -37,7 +36,6 @@ import {
   makeRoomSelection,
   makesRoom,
   memoryReclaimable,
-  modelAvailabilityState,
   modelBaseName,
   modelCapabilities,
   modelEntries,
@@ -1788,54 +1786,28 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       state: "idle",
     });
 
-    expect(modelAvailabilityState(ready)).toEqual({ kind: "ready" });
     expect(modelStatus(ready)).toBe("available");
-    expect(isDownloadOnlyModel(ready)).toBe(false);
+    expect(hasMemoryFitShortfall(ready)).toBe(false);
 
-    expect(modelAvailabilityState(downloadOnlyVram)).toEqual({
-      kind: "download_only",
-      reason: downloadOnlyVram.availability.reason,
-    });
     expect(modelStatus(downloadOnlyVram)).toBe("download_only");
-    expect(isDownloadOnlyModel(downloadOnlyVram)).toBe(true);
+    expect(hasMemoryFitShortfall(downloadOnlyVram)).toBe(true);
     expect(isActiveOnComputer("download_only")).toBe(false);
     expect(isModelOnComputer(downloadOnlyVram, "download_only")).toBe(false);
 
-    expect(modelAvailabilityState(downloadOnlyNoReason)).toEqual({
-      kind: "download_only",
-      reason: undefined,
-    });
     expect(modelStatus(downloadOnlyNoReason)).toBe("download_only");
+    expect(hasMemoryFitShortfall(downloadOnlyNoReason)).toBe(true);
 
     // Legacy dev111 downloadable: false MUST remain blocked, never download_only.
-    expect(modelAvailabilityState(legacyMemoryBlocked)).toEqual({
-      kind: "blocked",
-      reason: legacyMemoryBlocked.availability.reason,
-    });
     expect(modelStatus(legacyMemoryBlocked)).toBe("unavailable");
-    expect(isDownloadOnlyModel(legacyMemoryBlocked)).toBe(false);
 
-    expect(modelAvailabilityState(diskBlocked)).toEqual({
-      kind: "blocked",
-      reason: diskBlocked.availability.reason,
-    });
     expect(modelStatus(diskBlocked)).toBe("unavailable");
 
-    expect(modelAvailabilityState(standbyNoRoom)).toEqual({
-      hasMemoryShortfall: true,
-      hasNote: true,
-      kind: "standby_no_room",
-      reason: standbyNoRoom.availability.reason,
-    });
     expect(isStandbyNoRoomModel(standbyNoRoom)).toBe(true);
     expect(hasMemoryFitShortfall(standbyNoRoom)).toBe(true);
     expect(modelStatus(standbyNoRoom)).toBe("idle");
 
-    expect(modelAvailabilityState(standbyNormalIdle)).toEqual({
-      kind: "active",
-      state: "idle",
-    });
     expect(isStandbyNoRoomModel(standbyNormalIdle)).toBe(false);
+    expect(modelStatus(standbyNormalIdle)).toBe("idle");
 
     // Ordering: onComputer -> available -> downloadOnly -> unavailable.
     const view = labView({

@@ -126,6 +126,31 @@ const modelErrorsShort: Record<
   UNKNOWN_ERROR: m.shortUnknownError,
 };
 
+/** Whether an async model error code represents a memory headroom load failure. */
+export function isMemoryLoadErrorCode(
+  code: Schemas["LocalModelError"]["code"] | undefined,
+): boolean {
+  return code === "LOAD_NO_ROOM" || code === "MEMORY_INSUFFICIENT";
+}
+
+function formatLoadShortfallCopy(
+  input: LocalModelRefusalDetails | undefined,
+  t: Translate,
+): string | undefined {
+  const shortfall = loadNoRoomShortfallBytes(input);
+  if (shortfall === undefined) return undefined;
+  if (input?.freeBytes !== undefined && input.needBytes !== undefined) {
+    return t(m.errorLoadNoRoomShortfall, {
+      free: formatGigabytes(input.freeBytes, t),
+      need: formatGigabytes(input.needBytes, t),
+      shortfall: formatGigabytes(shortfall, t),
+    });
+  }
+  return t(m.errorLoadNoRoomShortfallOnly, {
+    shortfall: formatGigabytes(shortfall, t),
+  });
+}
+
 /** Short failure summary for a collapsed model row; undefined when the status label suffices. */
 export function modelErrorShortCopy(
   error: Schemas["LocalModelError"] | undefined,
@@ -135,7 +160,7 @@ export function modelErrorShortCopy(
   if (error.code === "INVALID_STATE" && error.detail?.trim()) {
     return error.detail.trim();
   }
-  if (error.code === "LOAD_NO_ROOM") {
+  if (isMemoryLoadErrorCode(error.code)) {
     const shortfall = loadNoRoomShortfallBytes({
       freeBytes: error.free_bytes,
       needBytes: error.need_bytes,
@@ -170,24 +195,16 @@ export function modelErrorCopy(
   if (error.code === "INVALID_STATE" && error.detail?.trim()) {
     return error.detail.trim();
   }
-  if (error.code === "LOAD_NO_ROOM") {
-    const shortfall = loadNoRoomShortfallBytes({
-      freeBytes: error.free_bytes,
-      needBytes: error.need_bytes,
-      shortfallBytes: error.shortfall_bytes,
-    });
-    if (shortfall !== undefined) {
-      if (error.free_bytes !== undefined && error.need_bytes !== undefined) {
-        return t(m.errorLoadNoRoomShortfall, {
-          free: formatGigabytes(error.free_bytes, t),
-          need: formatGigabytes(error.need_bytes, t),
-          shortfall: formatGigabytes(shortfall, t),
-        });
-      }
-      return t(m.errorLoadNoRoomShortfallOnly, {
-        shortfall: formatGigabytes(shortfall, t),
-      });
-    }
+  if (isMemoryLoadErrorCode(error.code)) {
+    const shortfallCopy = formatLoadShortfallCopy(
+      {
+        freeBytes: error.free_bytes,
+        needBytes: error.need_bytes,
+        shortfallBytes: error.shortfall_bytes,
+      },
+      t,
+    );
+    if (shortfallCopy) return shortfallCopy;
   }
   return t(
     Object.hasOwn(modelErrors, error.code)
@@ -201,20 +218,7 @@ export function loadNoRoomRefusalCopy(
   refusal: LocalModelRefusalDetails | undefined,
   t: Translate,
 ): string {
-  const shortfall = loadNoRoomShortfallBytes(refusal);
-  if (shortfall !== undefined) {
-    if (refusal?.freeBytes !== undefined && refusal.needBytes !== undefined) {
-      return t(m.errorLoadNoRoomShortfall, {
-        free: formatGigabytes(refusal.freeBytes, t),
-        need: formatGigabytes(refusal.needBytes, t),
-        shortfall: formatGigabytes(shortfall, t),
-      });
-    }
-    return t(m.errorLoadNoRoomShortfallOnly, {
-      shortfall: formatGigabytes(shortfall, t),
-    });
-  }
-  return t(m.refusalNoRoom);
+  return formatLoadShortfallCopy(refusal, t) ?? t(m.refusalNoRoom);
 }
 
 /** Exact shortfall copy for a 409 LOCAL_MODEL_MEMORY_INSUFFICIENT action refusal. */
@@ -222,20 +226,7 @@ export function memoryInsufficientRefusalCopy(
   refusal: LocalModelRefusalDetails | undefined,
   t: Translate,
 ): string {
-  const shortfall = loadNoRoomShortfallBytes(refusal);
-  if (shortfall !== undefined) {
-    if (refusal?.freeBytes !== undefined && refusal.needBytes !== undefined) {
-      return t(m.errorLoadNoRoomShortfall, {
-        free: formatGigabytes(refusal.freeBytes, t),
-        need: formatGigabytes(refusal.needBytes, t),
-        shortfall: formatGigabytes(shortfall, t),
-      });
-    }
-    return t(m.errorLoadNoRoomShortfallOnly, {
-      shortfall: formatGigabytes(shortfall, t),
-    });
-  }
-  return t(m.refusalMemoryInsufficient);
+  return formatLoadShortfallCopy(refusal, t) ?? t(m.refusalMemoryInsufficient);
 }
 
 /** Compact pill and tooltip for a loaded model running on a lower-memory posture. */
@@ -351,9 +342,42 @@ export function memoryLoadShortfallShortCopy(
     : t(m.shortLoadNeedsMemorySize, { need: formatGigabytes(needBytes, t) });
 }
 
-/** Full amber warning explaining why a downloadable model downloads to standby only. */
-export function downloadOnlyDetailCopy(
+type MemoryNeedMessage = Message<`${string}{need}${string}`>;
+type MemorySizesMessage = Message<`${string}{need}${string}{have}${string}`>;
+
+interface MemoryShortfallDetailMessages {
+  memory: Message<string>;
+  memoryNeedOnly: MemoryNeedMessage;
+  memorySizes: MemorySizesMessage;
+  ram: Message<string>;
+  ramSizes: MemorySizesMessage;
+  vram: Message<string>;
+  vramSizes: MemorySizesMessage;
+}
+
+const downloadOnlyDetailMessages: MemoryShortfallDetailMessages = {
+  memory: m.downloadOnlyMemory,
+  memoryNeedOnly: m.downloadOnlyMemoryNeedOnly,
+  memorySizes: m.downloadOnlyMemorySizes,
+  ram: m.downloadOnlyRam,
+  ramSizes: m.downloadOnlyRamSizes,
+  vram: m.downloadOnlyVram,
+  vramSizes: m.downloadOnlyVramSizes,
+};
+
+const standbyShortfallDetailMessages: MemoryShortfallDetailMessages = {
+  memory: m.standbyShortfallMemory,
+  memoryNeedOnly: m.standbyShortfallMemoryNeedOnly,
+  memorySizes: m.standbyShortfallMemorySizes,
+  ram: m.standbyShortfallRam,
+  ramSizes: m.standbyShortfallRamSizes,
+  vram: m.standbyShortfallVram,
+  vramSizes: m.standbyShortfallVramSizes,
+};
+
+function memoryShortfallDetailCopy(
   model: MemoryShortfallSource,
+  messages: MemoryShortfallDetailMessages,
   t: Translate,
 ): string {
   const reason =
@@ -369,18 +393,26 @@ export function downloadOnlyDetailCopy(
         }
       : undefined;
   if (reason?.memory_kind === "vram") {
-    return sizes ? t(m.downloadOnlyVramSizes, sizes) : t(m.downloadOnlyVram);
+    return sizes ? t(messages.vramSizes, sizes) : t(messages.vram);
   }
   if (reason?.memory_kind === "ram") {
-    return sizes ? t(m.downloadOnlyRamSizes, sizes) : t(m.downloadOnlyRam);
+    return sizes ? t(messages.ramSizes, sizes) : t(messages.ram);
   }
-  if (sizes) return t(m.downloadOnlyMemorySizes, sizes);
+  if (sizes) return t(messages.memorySizes, sizes);
   if (needBytes !== undefined) {
-    return t(m.downloadOnlyMemoryNeedOnly, {
+    return t(messages.memoryNeedOnly, {
       need: formatGigabytes(needBytes, t),
     });
   }
-  return t(m.downloadOnlyMemory);
+  return t(messages.memory);
+}
+
+/** Full amber warning explaining why a downloadable model downloads to standby only. */
+export function downloadOnlyDetailCopy(
+  model: MemoryShortfallSource,
+  t: Translate,
+): string {
+  return memoryShortfallDetailCopy(model, downloadOnlyDetailMessages, t);
 }
 
 /** Full amber standby callout for an on-disk `idle` model currently short on VRAM/RAM. */
@@ -388,35 +420,7 @@ export function standbyMemoryShortfallCopy(
   model: MemoryShortfallSource,
   t: Translate,
 ): string {
-  const reason =
-    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
-      ? model.availability.reason
-      : undefined;
-  const needBytes = memoryShortfallNeedBytes(model);
-  const sizes =
-    needBytes !== undefined && reason?.have_bytes !== undefined
-      ? {
-          have: formatGigabytes(reason.have_bytes, t),
-          need: formatGigabytes(needBytes, t),
-        }
-      : undefined;
-  if (reason?.memory_kind === "vram") {
-    return sizes
-      ? t(m.standbyShortfallVramSizes, sizes)
-      : t(m.standbyShortfallVram);
-  }
-  if (reason?.memory_kind === "ram") {
-    return sizes
-      ? t(m.standbyShortfallRamSizes, sizes)
-      : t(m.standbyShortfallRam);
-  }
-  if (sizes) return t(m.standbyShortfallMemorySizes, sizes);
-  if (needBytes !== undefined) {
-    return t(m.standbyShortfallMemoryNeedOnly, {
-      need: formatGigabytes(needBytes, t),
-    });
-  }
-  return t(m.standbyShortfallMemory);
+  return memoryShortfallDetailCopy(model, standbyShortfallDetailMessages, t);
 }
 
 type AvailabilityReason = Schemas["LocalModelAvailabilityReason"];
