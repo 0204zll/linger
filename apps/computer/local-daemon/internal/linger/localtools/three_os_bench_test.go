@@ -392,6 +392,17 @@ return next;
 				_, isErr2, ms2 := execTimed(f2, `const r = await ui.computer.list_windows({}); return r.structuredContent.windows.length;`)
 				results["mac_cua_op2_list_ms"] = ms2
 				results["mac_cua_op2_list_ok"] = !isErr2
+				if !isErr2 {
+					_, isWarmErr, warmMs := execTimed(f2, `const r = await ui.computer.list_windows({}); return r.structuredContent.windows.length;`)
+					results["mac_cua_op2_warm_list_ms"] = warmMs
+					results["mac_cua_op2_warm_list_ok"] = !isWarmErr
+				}
+				cgStarted := time.Now()
+				_, cgErr := allFloatingPanels(ctx)
+				results["mac_cg_query_ms"] = time.Since(cgStarted).Milliseconds()
+				results["mac_cg_query_ok"] = cgErr == nil
+				results["mac_cg_query_helper_active"] = macQueryHelperActive()
+				results["mac_cg_query_native_expected"] = macQueryNativeExpected(ctx)
 			}
 		}
 	}
@@ -438,6 +449,19 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 	if nativeDesktop() && os.Getenv("LINGER_BENCH_BROWSER_ONLY") != "1" && os.Getenv("LINGER_BENCH_SKIP_DESKTOP") != "1" {
 		if reason, _ := results["desktop_skipped_reason"].(string); reason != "" {
 			t.Fatalf("Tier 0 strict assertion failed: desktop benchmark skipped (%s); configure LINGER_COMPUTER_CUA_PATH/LINGER_COMPUTER_TOOLS or set LINGER_BENCH_BROWSER_ONLY=1", reason)
+		}
+		if runtime.GOOS == "darwin" && results["mac_cua_op1_list_ok"] == true {
+			if results["mac_cua_op2_list_ok"] != true || results["mac_cua_op2_warm_list_ok"] != true || results["mac_cg_query_ok"] != true {
+				t.Fatalf("Tier 0 strict assertion failed: darwin list/query ok flags: op2=%v warm=%v cg=%v", results["mac_cua_op2_list_ok"], results["mac_cua_op2_warm_list_ok"], results["mac_cg_query_ok"])
+			}
+			if results["mac_cg_query_native_expected"] == true {
+				if results["mac_cg_query_helper_active"] != true {
+					t.Fatal("Tier 0 strict assertion failed: expected native macOS Swift query helper to be active")
+				}
+				if cgMs, ok := results["mac_cg_query_ms"].(int64); !ok || cgMs >= 30 {
+					t.Fatalf("Tier 0 strict assertion failed: mac_cg_query_ms=%v, want < 30ms with native helper", results["mac_cg_query_ms"])
+				}
+			}
 		}
 	}
 }

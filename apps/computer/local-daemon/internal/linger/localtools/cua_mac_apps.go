@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -118,10 +119,8 @@ type windowDisplayInfo struct {
 	Height   float64 `json:"height"`
 }
 
-// lookupWindowDisplayInfo queries CoreGraphics metadata for a single window of
-// pid to distinguish invisible, tiny, or floating overlays from blocking windows.
-var lookupWindowDisplayInfo = func(ctx context.Context, pid int, windowID float64) (windowDisplayInfo, bool) {
-	if runtime.GOOS != "darwin" || pid <= 0 || windowID <= 0 {
+func lookupWindowDisplayInfoOSAScript(ctx context.Context, pid int, windowID float64) (windowDisplayInfo, bool) {
+	if runtime.GOOS != "darwin" || pid <= 0 || !(windowID > 0) || math.IsInf(windowID, 0) {
 		return windowDisplayInfo{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
@@ -135,6 +134,21 @@ var lookupWindowDisplayInfo = func(ctx context.Context, pid int, windowID float6
 		return windowDisplayInfo{}, false
 	}
 	return info, true
+}
+
+// lookupWindowDisplayInfo queries CoreGraphics metadata for a single window of
+// pid to distinguish invisible, tiny, or floating overlays from blocking windows.
+var lookupWindowDisplayInfo = func(ctx context.Context, pid int, windowID float64) (windowDisplayInfo, bool) {
+	if runtime.GOOS != "darwin" || pid <= 0 || !(windowID > 0) || math.IsInf(windowID, 0) {
+		return windowDisplayInfo{}, false
+	}
+	if info, ok, err := queryMacWindowDisplayInfo(ctx, pid, windowID); err == nil {
+		return info, ok
+	}
+	if ctx.Err() != nil {
+		return windowDisplayInfo{}, false
+	}
+	return lookupWindowDisplayInfoOSAScript(ctx, pid, windowID)
 }
 
 // nonBlockingOverlayWindow reports whether CoreGraphics proves windowID cannot
@@ -171,13 +185,7 @@ func panelIsOverlay(panel modalPanel) bool {
 	return panel.Layer == 0 || panel.Layer == modalPanelLayer || panel.Layer == floatingPanelLayer
 }
 
-// modalPanels lists an app's visible floating and modal panels and distinguishes
-// a lookup failure (non-nil error) from a confirmed empty panel list. Cua
-// list_windows lists only layer-0 windows and a window's screenshot shows only
-// that window, so a dialog an input opened is in neither: Bambu Studio's Send
-// print job dialog was open while the Agent, seeing the main window unchanged,
-// clicked the button that opens it again.
-var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
+func modalPanelsOSAScript(ctx context.Context, pid int) ([]modalPanel, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, nil
 	}
@@ -197,10 +205,29 @@ var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
 	return panels, nil
 }
 
-// allFloatingPanels lists every visible, named layer-3 floating utility panel
-// across running macOS apps in a single CoreGraphics pass for unfiltered
-// list_windows({}) discovery.
-var allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
+// modalPanels lists an app's visible floating and modal panels and distinguishes
+// a lookup failure (non-nil error) from a confirmed empty panel list. Cua
+// list_windows lists only layer-0 windows and a window's screenshot shows only
+// that window, so a dialog an input opened is in neither: Bambu Studio's Send
+// print job dialog was open while the Agent, seeing the main window unchanged,
+// clicked the button that opens it again.
+var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	if pid <= 0 {
+		return nil, fmt.Errorf("invalid pid %d", pid)
+	}
+	if panels, err := queryMacModalPanels(ctx, pid); err == nil {
+		return panels, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return modalPanelsOSAScript(ctx, pid)
+}
+
+func allFloatingPanelsOSAScript(ctx context.Context) ([]modalPanel, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, nil
 	}
@@ -215,6 +242,22 @@ var allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
 		return nil, err
 	}
 	return panels, nil
+}
+
+// allFloatingPanels lists every visible, named layer-3 floating utility panel
+// across running macOS apps in a single CoreGraphics pass for unfiltered
+// list_windows({}) discovery.
+var allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	if panels, err := queryMacAllFloatingPanels(ctx); err == nil {
+		return panels, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return allFloatingPanelsOSAScript(ctx)
 }
 
 // isMacModalWindowState confirms from a shallow cua-driver get_window_state
@@ -648,9 +691,10 @@ function run(argv) {
 	return '';
 }`
 
-// appPathByName finds an installed app by the name its bundle declares, for a
-// name open -a does not know. It is empty when no app declares the name.
-var appPathByName = func(ctx context.Context, name string) string {
+func appPathByNameOSAScript(ctx context.Context, name string) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", appPathScript, name).Output()
@@ -658,6 +702,21 @@ var appPathByName = func(ctx context.Context, name string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// appPathByName finds an installed app by the name its bundle declares, for a
+// name open -a does not know. It is empty when no app declares the name.
+var appPathByName = func(ctx context.Context, name string) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	if path, err := queryMacAppPathByName(ctx, name); err == nil {
+		return path
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+	return appPathByNameOSAScript(ctx, name)
 }
 
 const activatePIDScript = `ObjC.import('AppKit');
@@ -670,6 +729,15 @@ function run(argv) {
 	return 'ok';
 }`
 
+func activateAppPIDOSAScript(ctx context.Context, pid int) {
+	if runtime.GOOS != "darwin" || pid <= 0 {
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	_ = exec.CommandContext(lookupCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", activatePIDScript, strconv.Itoa(pid)).Run()
+}
+
 // activateAppPID silently restores focus to a previously frontmost macOS app
 // when a background launch or background click caused the target app to
 // self-activate (as wxWidgets/AppKit dialogs often do).
@@ -677,9 +745,13 @@ var activateAppPID = func(ctx context.Context, pid int) {
 	if runtime.GOOS != "darwin" || pid <= 0 {
 		return
 	}
-	lookupCtx, cancel := context.WithTimeout(ctx, macLookupTimeout)
-	defer cancel()
-	_ = exec.CommandContext(lookupCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", activatePIDScript, strconv.Itoa(pid)).Run()
+	if err := queryMacActivateAppPID(ctx, pid); err == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	activateAppPIDOSAScript(ctx, pid)
 }
 
 // reopenMacApp sends a foreground Launch Services reopen event for a running

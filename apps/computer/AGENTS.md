@@ -286,7 +286,11 @@
   native ScreenCaptureKit per-window capture streams (displaying macOS's
   system menu bar screen-sharing indicator with no custom border overlay) and
   report active apps and stop commands to the Desktop purple tray indicator
-  (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`).
+  (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`). The same
+  helper binary also exposes a ScreenCaptureKit-free `--query-daemon` JSON-line
+  mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
+  embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
+  automatic fallback to `/usr/bin/osascript`).
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

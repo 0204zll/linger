@@ -954,6 +954,7 @@ func (m *Manager) Close() error {
 		}
 	}
 	m.mu.Unlock()
+	closeMacQueryHelper()
 	return errors.Join(errs...)
 }
 

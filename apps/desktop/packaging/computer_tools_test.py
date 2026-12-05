@@ -250,6 +250,101 @@ class MacSigningTest(unittest.TestCase):
         self.assertIn(f"{expected_rel}:runtime", flags)
         self.assertFalse(any(item.startswith(f"{expected_rel}:") for item in entitlements))
 
+    @staticmethod
+    def _macos_swift_toolchain():
+        if sys.platform != "darwin" or not os.path.isfile("/usr/bin/xcode-select"):
+            return None
+        probe = subprocess.run(
+            ["/usr/bin/xcode-select", "-p"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            check=False,
+        )
+        dev_dir = probe.stdout.strip() if probe.returncode == 0 else ""
+        if not dev_dir or not os.path.isdir(dev_dir):
+            return None
+        swiftc_bin = next(
+            (
+                candidate
+                for candidate in (
+                    os.path.join(dev_dir, "usr", "bin", "swiftc"),
+                    os.path.join(dev_dir, "Toolchains", "XcodeDefault.xctoolchain", "usr", "bin", "swiftc"),
+                )
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+            ),
+            None,
+        )
+        sdk_dir = next(
+            (
+                candidate
+                for candidate in (
+                    os.path.join(dev_dir, "SDKs", "MacOSX.sdk"),
+                    os.path.join(dev_dir, "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk"),
+                )
+                if os.path.isdir(candidate)
+            ),
+            None,
+        )
+        if not swiftc_bin or not sdk_dir:
+            return None
+        return swiftc_bin, sdk_dir
+
+    @staticmethod
+    def _extract_shared_mac_query_block(src: str, name: str) -> str:
+        begin_marker = "// BEGIN LINGER_MAC_CG_QUERY"
+        end_marker = "// END LINGER_MAC_CG_QUERY"
+        start = src.find(begin_marker)
+        end = src.find(end_marker)
+        if start < 0 or end < 0 or end <= start:
+            raise AssertionError(f"{name} missing shared query markers")
+        return src[start : end + len(end_marker)]
+
+    def test_window_share_swift_supports_query_daemon_mode(self):
+        swift_path = os.path.join(HERE, "mac", "linger-window-share.swift")
+        embedded_path = os.path.join(
+            HERE, "..", "..", "..", "apps", "computer", "local-daemon", "internal", "linger", "localtools", "mac_cg_query_darwin.swift"
+        )
+        with open(swift_path, encoding="utf-8") as source:
+            text = source.read()
+        with open(embedded_path, encoding="utf-8") as embedded_source:
+            embedded_text = embedded_source.read()
+        self.assertEqual(
+            self._extract_shared_mac_query_block(text, "linger-window-share.swift"),
+            self._extract_shared_mac_query_block(embedded_text, "mac_cg_query_darwin.swift"),
+        )
+        self.assertIn('"--query-daemon"', text)
+        self.assertIn('"linger-cg-query-v1"', text)
+        for op_name in (
+            "window_display_info",
+            "modal_panels",
+            "all_floating_panels",
+            "app_path_by_name",
+            "activate_pid",
+        ):
+            self.assertIn(f'"{op_name}"', text)
+        toolchain = self._macos_swift_toolchain()
+        if toolchain is not None:
+            swiftc_bin, sdk_dir = toolchain
+            out_bin = os.path.join(tempfile.mkdtemp(prefix="lws-query-test-"), "linger-window-share")
+            self.addCleanup(shutil.rmtree, os.path.dirname(out_bin), True)
+            subprocess.run([swiftc_bin, "-sdk", sdk_dir, "-O", swift_path, "-o", out_bin], check=True)
+            with subprocess.Popen(
+                [out_bin, "--query-daemon"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            ) as proc:
+                assert proc.stdin is not None and proc.stdout is not None
+                banner = json.loads(proc.stdout.readline())
+                self.assertEqual(banner, {"ready": "linger-cg-query-v1"})
+                proc.stdin.write(json.dumps({"id": 1, "op": "window_display_info", "pid": os.getpid(), "window_id": 999999999}) + "\n")
+                proc.stdin.flush()
+                reply = json.loads(proc.stdout.readline())
+                self.assertEqual(reply, {"id": 1, "ok": True, "result": {"found": False}})
+                proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=5), 0)
+
     def test_cua_app_keeps_its_vendor_signature(self):
         app = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, app)

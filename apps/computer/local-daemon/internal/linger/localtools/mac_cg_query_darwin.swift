@@ -1,0 +1,316 @@
+import AppKit
+import CoreGraphics
+import Darwin
+import Foundation
+
+// Standalone macOS CoreGraphics / AppKit / Foundation JSON-line query helper.
+// Invoked with `--query-daemon` when compiled into the user cache directory on
+// developer hosts without a sibling LingerWindowShare.app bundle.
+
+// BEGIN LINGER_MAC_CG_QUERY
+private let macCGQueryReadyProtocol = "linger-cg-query-v1"
+
+private func emitMacCGQueryJSON(_ payload: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          var line = String(data: data, encoding: .utf8) else {
+        return
+    }
+    line.append("\n")
+    try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+}
+
+private func sanitizeFiniteDouble(_ value: Double, fallback: Double = 0.0) -> Double {
+    value.isFinite ? value : fallback
+}
+
+private func queryWindowDisplayInfo(pid: Int, windowID: Int64) -> [String: Any] {
+    guard pid > 0, windowID > 0, windowID <= Int64(UInt32.max) else {
+        return ["found": false]
+    }
+    let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowID)) as? [[String: Any]] ?? []
+    guard let w = list.first else {
+        return ["found": false]
+    }
+    guard let ownerPID = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue,
+          ownerPID == pid else {
+        return ["found": false]
+    }
+    let bounds = w[kCGWindowBounds as String] as? [String: Any]
+    let alpha = sanitizeFiniteDouble((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0, fallback: 1.0)
+    let width = sanitizeFiniteDouble((bounds?["Width"] as? NSNumber)?.doubleValue ?? 0.0)
+    let height = sanitizeFiniteDouble((bounds?["Height"] as? NSNumber)?.doubleValue ?? 0.0)
+    // Treat omitted kCGWindowIsOnscreen as off-screen to match windowDisplayScript.
+    let onScreen = (w[kCGWindowIsOnscreen as String] as? Bool) == true
+    let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+    return [
+        "found": true,
+        "on_screen": onScreen,
+        "layer": layer,
+        "alpha": alpha,
+        "width": width,
+        "height": height,
+    ]
+}
+
+private func queryModalPanels(pid: Int, layers: [Int]) -> [[String: Any]] {
+    guard pid > 0, !layers.isEmpty else {
+        return []
+    }
+    let layerSet = Set(layers)
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    var out: [[String: Any]] = []
+    for w in list {
+        guard let ownerPID = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue,
+              ownerPID == pid,
+              let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+              layerSet.contains(layer) else {
+            continue
+        }
+        if (w[kCGWindowIsOnscreen as String] as? Bool) == false {
+            continue
+        }
+        let alpha = sanitizeFiniteDouble((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0, fallback: 1.0)
+        if alpha <= 0.01 {
+            continue
+        }
+        let bounds = w[kCGWindowBounds as String] as? [String: Any]
+        let width = sanitizeFiniteDouble((bounds?["Width"] as? NSNumber)?.doubleValue ?? 0.0)
+        let height = sanitizeFiniteDouble((bounds?["Height"] as? NSNumber)?.doubleValue ?? 0.0)
+        if width <= 40.0 || height <= 40.0 {
+            continue
+        }
+        guard let windowNumber = w[kCGWindowNumber as String] as? NSNumber else {
+            continue
+        }
+        let title = (w[kCGWindowName as String] as? String) ?? ""
+        out.append([
+            "window_id": windowNumber,
+            "title": title,
+            "layer": layer,
+            "width": width,
+            "height": height,
+            "alpha": alpha,
+        ])
+    }
+    return out
+}
+
+private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    var out: [[String: Any]] = []
+    for w in list {
+        guard let winLayer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue,
+              winLayer == layer else {
+            continue
+        }
+        if (w[kCGWindowIsOnscreen as String] as? Bool) == false {
+            continue
+        }
+        let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+        if pid <= 0 {
+            continue
+        }
+        let title = (w[kCGWindowName as String] as? String) ?? ""
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            continue
+        }
+        let alpha = sanitizeFiniteDouble((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0, fallback: 1.0)
+        if alpha <= 0.01 {
+            continue
+        }
+        let bounds = w[kCGWindowBounds as String] as? [String: Any]
+        let width = sanitizeFiniteDouble((bounds?["Width"] as? NSNumber)?.doubleValue ?? 0.0)
+        let height = sanitizeFiniteDouble((bounds?["Height"] as? NSNumber)?.doubleValue ?? 0.0)
+        if width <= 40.0 || height <= 40.0 {
+            continue
+        }
+        guard let windowNumber = w[kCGWindowNumber as String] as? NSNumber else {
+            continue
+        }
+        let appName = (w[kCGWindowOwnerName as String] as? String) ?? ""
+        out.append([
+            "window_id": windowNumber,
+            "pid": pid,
+            "app_name": appName,
+            "title": title,
+            "layer": winLayer,
+            "width": width,
+            "height": height,
+            "alpha": alpha,
+        ])
+    }
+    return out
+}
+
+private func dictStringForPlatformKey(_ dict: [String: Any], key: String) -> String? {
+    if let value = dict[key + "-macos"] as? String {
+        return value
+    }
+    return dict[key] as? String
+}
+
+private func nsDictStringForPlatformKey(_ dict: NSDictionary, key: String) -> String? {
+    if let value = dict[key + "-macos"] as? String {
+        return value
+    }
+    return dict[key] as? String
+}
+
+private func bundleInfoString(
+    _ bundle: Bundle,
+    fullPath: String,
+    key: String,
+    preferredLanguages: [String]
+) -> String? {
+    let localizations = bundle.localizations
+    if !localizations.isEmpty {
+        let preferred = Bundle.preferredLocalizations(from: localizations, forPreferences: preferredLanguages)
+        let loctable = bundle.url(forResource: "InfoPlist", withExtension: "loctable")
+            .flatMap { NSDictionary(contentsOf: $0) }
+        for loc in preferred {
+            if let table = loctable?[loc] as? [String: Any],
+               let value = dictStringForPlatformKey(table, key: key) {
+                return value
+            }
+            if let stringsURL = bundle.url(
+                forResource: "InfoPlist",
+                withExtension: "strings",
+                subdirectory: nil,
+                localization: loc
+            ),
+               let dict = NSDictionary(contentsOf: stringsURL),
+               let value = nsDictStringForPlatformKey(dict, key: key) {
+                return value
+            }
+        }
+    }
+    if let dict = bundle.localizedInfoDictionary,
+       let value = dictStringForPlatformKey(dict, key: key) {
+        return value
+    }
+    if let dict = bundle.infoDictionary,
+       let value = dictStringForPlatformKey(dict, key: key) {
+        return value
+    }
+    let plistPath = (fullPath as NSString).appendingPathComponent("Contents/Info.plist")
+    if let raw = NSDictionary(contentsOfFile: plistPath),
+       let value = nsDictStringForPlatformKey(raw, key: key) {
+        return value
+    }
+    return nil
+}
+
+private func queryAppPathByName(_ rawName: String, customDirs: [String]? = nil) -> String {
+    let want = rawName.lowercased()
+    guard !want.isEmpty else {
+        return ""
+    }
+    let fm = FileManager.default
+    let home = NSHomeDirectory()
+    let preferredLanguages = Locale.preferredLanguages
+    let dirs = customDirs ?? [
+        "/Applications",
+        home + "/Applications",
+        "/System/Applications",
+        "/Applications/Utilities",
+        "/System/Applications/Utilities",
+    ]
+    for dir in dirs {
+        let items = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+        for item in items where item.hasSuffix(".app") {
+            let fullPath = dir + "/" + item
+            guard let bundle = Bundle(path: fullPath) else {
+                continue
+            }
+            for key in ["CFBundleDisplayName", "CFBundleName"] {
+                if let value = bundleInfoString(
+                    bundle,
+                    fullPath: fullPath,
+                    key: key,
+                    preferredLanguages: preferredLanguages
+                ),
+                   value.lowercased() == want {
+                    return fullPath
+                }
+            }
+        }
+    }
+    return ""
+}
+
+private func activateProcessPID(_ pid: Int) -> String {
+    guard pid > 0, pid <= Int(Int32.max),
+          let app = NSRunningApplication(processIdentifier: pid_t(pid)) else {
+        return ""
+    }
+    let ignoreOtherApps = NSApplication.ActivationOptions(rawValue: 1 << 1)
+    _ = app.activate(options: ignoreOtherApps)
+    return "ok"
+}
+
+private func runMacCGQueryDaemon() {
+    emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
+    while let line = readLine(strippingNewline: true) {
+        autoreleasepool {
+            guard let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let reqID = object["id"] as? NSNumber else {
+                return
+            }
+            let op = (object["op"] as? String) ?? ""
+            switch op {
+            case "window_display_info":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let wid = (object["window_id"] as? NSNumber)?.int64Value ?? 0
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": queryWindowDisplayInfo(pid: pid, windowID: wid),
+                ])
+            case "modal_panels":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let layers = (object["layers"] as? [NSNumber])?.map(\.intValue) ?? [8, 3]
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": queryModalPanels(pid: pid, layers: layers),
+                ])
+            case "all_floating_panels":
+                let layer = (object["layer"] as? NSNumber)?.intValue ?? 3
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": queryAllFloatingPanels(layer: layer),
+                ])
+            case "app_path_by_name":
+                let name = (object["name"] as? String) ?? ""
+                let customDirs = object["dirs"] as? [String]
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": queryAppPathByName(name, customDirs: customDirs),
+                ])
+            case "activate_pid":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": activateProcessPID(pid),
+                ])
+            default:
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": false,
+                    "error": "unsupported_op",
+                ])
+            }
+        }
+    }
+}
+// END LINGER_MAC_CG_QUERY
+
+if CommandLine.arguments.dropFirst().contains("--query-daemon") || CommandLine.arguments.count == 1 {
+    signal(SIGPIPE, SIG_IGN)
+    _ = CGMainDisplayID()
+    runMacCGQueryDaemon()
+}

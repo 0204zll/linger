@@ -1423,9 +1423,16 @@ transparent, tiny, or untitled child windows without an AX window during
 foreground pointer clicks) do not hijack `focusedWindow` or block input to the
 application's main window, while unfiltered `list_windows({})` merges visible
 named layer-3 floating panels in one CoreGraphics pass and `focusedWindow`
-surfaces newly opened named layer-3 panels that appeared after input. Each query takes about 150 ms: a read or a
-background input makes one, and a foreground input or key that names a window
-makes two.
+surfaces newly opened named layer-3 panels that appeared after input. On macOS,
+CoreGraphics window metadata (`lookupWindowDisplayInfo`), floating and modal
+panel enumeration (`modalPanels`, `allFloatingPanels`), bundle display-name
+resolution (`appPathByName`), and background focus-restore PID activation
+(`activateAppPID`) run over a lazy persistent JSON-line child process
+(`LingerWindowShare.app/Contents/MacOS/linger-window-share --query-daemon` in
+packaged builds, or an embedded Swift helper compiled once into
+`~/Library/Caches/linger/mac-cg-query-<sha256>` on developer Macs with Command
+Line Tools installed), auto-restarting if the helper exits and falling back to
+`/usr/bin/osascript` whenever the native helper is unavailable.
 
 The Daemon remembers the application it raised last. When the user brings
 another application forward, key input returns `COMPUTER_USER_TOOK_OVER` and the
