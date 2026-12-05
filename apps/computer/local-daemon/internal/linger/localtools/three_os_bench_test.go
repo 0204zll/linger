@@ -91,7 +91,7 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
 		case "/next":
-			_, _ = fmt.Fprint(w, `<!doctype html><title>Form Page</title><h1>Second page</h1><form id="f"><label>Note<input name="note"></label><button type="submit">Save #42</button></form><script>f.onsubmit=async e=>{e.preventDefault();await fetch('/saved',{method:'POST'});document.body.innerHTML='<h1>Saved OK</h1>';};</script>`)
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Form Page</title><h1>Second page</h1><form id="f"><label>Note<input name="note"></label><label>Route<select name="route"><option value="West">West</option><option value="East">East</option></select></label><button type="submit">Save #42</button></form><script>f.onsubmit=async e=>{e.preventDefault();const r=new FormData(f).get('route');await fetch('/saved',{method:'POST'});document.body.innerHTML='<h1>Saved OK ('+r+')</h1>';};</script>`)
 		case "/saved":
 			submits.Add(1)
 			_, _ = fmt.Fprint(w, "ok")
@@ -230,6 +230,28 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		raw, isErr, firstPageMs := execTimed(f1, fmt.Sprintf(`const v = await ui.page(%q); return v.text;`, fixture.URL))
 		results["browser_op1_first_page_ms"] = firstPageMs
 		results["browser_op1_first_page_ok"] = !isErr && strings.Contains(string(raw), "First page")
+		navExtraSnapshots := -1
+		var firstPageWrap struct {
+			Structured struct {
+				Receipts []uiDispatchReceipt `json:"receipts"`
+			} `json:"structuredContent"`
+		}
+		if !isErr && json.Unmarshal(raw, &firstPageWrap) == nil {
+			extra := 0
+			sawNav := false
+			for _, rec := range firstPageWrap.Structured.Receipts {
+				if rec.Method == "browser_navigate" {
+					sawNav = true
+				} else if rec.Method == "browser_snapshot" {
+					extra++
+				}
+			}
+			if sawNav {
+				navExtraSnapshots = extra
+			}
+		}
+		results["browser_nav_extra_snapshots"] = navExtraSnapshots
+		results["browser_nav_reuse_snapshot_ok"] = navExtraSnapshots == 0
 		if isErr {
 			results["browser_op1_first_page_err"] = truncateBench(string(raw), 300)
 		}
@@ -239,13 +261,14 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 const p1 = await ui.page();
 const p2 = await p1.click('link', 'Next');
 const p3 = await p2.type('textbox', 'Note', 'hello 3os');
-await p3.click('button', 'Save #42');
-await ui.browser.wait_for({text: 'Saved OK'});
+const p4 = await p3.select('combobox', 'Route', 'East');
+await p4.click('button', 'Save #42');
+await ui.browser.wait_for({text: 'Saved OK (East)'});
 const finalView = await ui.page();
 return finalView.text;
 `)
 			results["browser_op1_flow_ms"] = flowMs
-			results["browser_op1_flow_ok"] = !flowErr && submits.Load() == 1 && strings.Contains(string(rawFlow), "Saved OK")
+			results["browser_op1_flow_ok"] = !flowErr && submits.Load() == 1 && strings.Contains(string(rawFlow), "Saved OK (East)")
 			if flowErr {
 				results["browser_op1_flow_err"] = truncateBench(string(rawFlow), 300)
 			}
@@ -382,6 +405,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 	if os.Getenv("LINGER_BENCH_SKIP_BROWSER") != "1" {
 		mustTrue = append(mustTrue,
 			"browser_op1_first_page_ok",
+			"browser_nav_reuse_snapshot_ok",
 			"browser_op1_flow_ok",
 			"browser_page_screenshot_ok",
 			"browser_local_file_ok",

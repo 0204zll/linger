@@ -1211,10 +1211,6 @@ func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedU
 
 const liveBotWallFallbackHint = "COMPUTER_BOT_WALL: this page hit an anti-bot or verification check. Stop interacting with this page, tell the user, and wait for them to take over on their desktop; do not retry, replay, or start a background task."
 
-func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, lastURL string) (json.RawMessage, *botWallSignal, string, string, bool) {
-	return annotateBotWallForChannelMode(result, channel, requestedURL, lastURL, false)
-}
-
 func annotateBotWallForChannelMode(result json.RawMessage, channel, requestedURL, lastURL string, live bool) (json.RawMessage, *botWallSignal, string, string, bool) {
 	var reply map[string]any
 	if json.Unmarshal(result, &reply) != nil {

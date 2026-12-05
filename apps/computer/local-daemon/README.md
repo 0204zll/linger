@@ -1063,9 +1063,11 @@ alongside driver/ScreenCaptureKit helpers, and filtered `list_windows({pid|app})
 calls also include visible named layer-3 floating utility panels such as
 `Adjust Color` while `ui.app()` keeps preferring ordinary layer-0 windows).
 `await ui.page(url)` (and alias `await ui.page.open(url)`) navigates and returns
-the observation itself (supporting `text`, `url`, `title`, `observe()`, `snapshot()`,
-`waitFor(targetOrPredicate, opts?)`, `click`, `type`, `select`, `fill`, and
-`screenshot()`), fast-failing immediately on
+the observation itself directly from `browser_navigate`'s trailing `### Snapshot`
+block without a second full-page `browser_snapshot` round trip (supporting
+`text`, `url`, `title`, `observe()`, `snapshot()`,
+`waitFor(targetOrPredicate, opts?)`, `click`, `type`, `select` accepting scalar
+values or `string[]`, `fill`, and `screenshot()`), fast-failing immediately on
 `[disabled]` targets or strictly non-editable `type` roles (`separator`/`img`/
 `progressbar`) before calling Playwright, and performing a single event-aware
 `<=200ms` settle wait after `combobox` actions when popup options or `[expanded]`

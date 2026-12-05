@@ -479,6 +479,10 @@ async function assertPlaywrightPatched(root, packages) {
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the inlineGenericRows patch`,
       );
+    if (!bundle.includes("hasSnapshot"))
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the structured page metadata patch`,
+      );
   }
 }
 
