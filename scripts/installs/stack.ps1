@@ -3,59 +3,59 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 # >>> release pin
-$StackVersion = '0.1.0.dev111'
-$StackSourceCommit = '8c8199ad13c2d3a8726dadef935fd75b5e196a27'
-$StackNpmVersion = '0.1.0-dev.111'
+$StackVersion = '0.1.0.dev113'
+$StackSourceCommit = '0a89c934d48242c56d3cd94169ad2dd71f5b900b'
+$StackNpmVersion = '0.1.0-dev.113'
 $StackKits = @{
-    'darwin-arm64' = '8fbc1d17e3cda47af3cda44aedbe090a717885f8840340eb1622afcadc71c541'
-    'darwin-x64' = 'fbabcf1de9ae06c3f505d2e5c6753a0832b2cd74035277fed582779bd227ab1f'
-    'linux-arm64' = '9d4b11b5e14bb334b94bad9acb4259ea5f75e33e367be8fbe8c08f4a9451fb2f'
-    'linux-x64' = '95fe1b05b270f8ece4c75ceeed777fe31bea5f35720373df7ee59214fcdc2639'
-    'win32-x64' = 'a60ca71911ebf99f036f9d0e7259c8dee35fb913fbbdf95dcdba2333dfb3ba98'
+    'darwin-arm64' = 'dd7ee7402beed7cc76713e85f6f67a25b982411ab3f49003924633b3f1c7eb95'
+    'darwin-x64' = 'a00d713a2c3d7c51c41d799e240d6273f1525d816b20b5c00bbdf42ee516e4b0'
+    'linux-arm64' = '25d7e6377e4834f11fbfced829a45171500b4410862fd5e3dbb8c04201d1079a'
+    'linux-x64' = 'e706352b32477a881400feedb20ce49bc292da98f1d011374650bcef48525638'
+    'win32-x64' = '8e59419f2b5f6021c8d56fc66a6915146748c0b1c7367314b2a87ff5b2607241'
 }
 $StackBootstrap = @{
     'darwin-arm64' = @{
-        manifest = 'dba88a28064004c3e06ace461447770744bc8f7d73a849448a7a0cbd7f3e9e1f'
-        inventory = '030817896b2f1662e63532955006951e301bc3c47fc5fd502a1bbd8f4f65dc2b'
-        bytes = '15257148'
-        files = '1406'
-        entries = '1548'
+        manifest = 'f098ef302d4d43ba9a3f6a0f577bcd3ff83fa010cd492366781751f7ccc62b05'
+        inventory = '8f5c2c7c7b3a26df76e809137d50cb02d2b5a3b4ed5f84eac03813dea463ebd0'
+        bytes = '15307320'
+        files = '1413'
+        entries = '1555'
         python = 'python/bin/python3.12'
         modules = 'modules'
     }
     'darwin-x64' = @{
-        manifest = 'fcd5fa853099f46b25cf45b567936a7097c3ef5213099d6db36f0b0478b38314'
-        inventory = 'a1291353bd15e8184d92b9fca29e99391ab91560ed1c19e5cd0ab7757a4fc88f'
-        bytes = '15087254'
-        files = '1403'
-        entries = '1544'
+        manifest = '4aabb362a1c79a6914405b1d04683b4cf83038732e467f03784681ed9ded39d4'
+        inventory = '1f8a00785dd93e882281e72219d4916f9c6e5601ec88a5b15039d03a4d71504b'
+        bytes = '15133962'
+        files = '1410'
+        entries = '1551'
         python = 'python/bin/python3.12'
         modules = 'modules'
     }
     'linux-arm64' = @{
-        manifest = '91b8de93aa3772343d10e25740d7e3f7bb2d93380858f75972ceaae877c74afe'
-        inventory = 'd6b5f154c91b35cea788db9daa130ad4f92ff0168fd9be07d23f879ef54554b9'
-        bytes = '17767516'
-        files = '4277'
-        entries = '4463'
+        manifest = '994f98f1c6cb0066471b35028d8eb4f92e2df3789879b1817269f1628cc044a7'
+        inventory = '50325ebc653049c0d87c244df6c0ca750d4c55c9196194764c6d58f68da7f76b'
+        bytes = '17817108'
+        files = '4284'
+        entries = '4470'
         python = 'python/bin/python3.12'
         modules = 'modules'
     }
     'linux-x64' = @{
-        manifest = '2cd7d0c80446f777e2dbe9de1c4e4ebf386b9a3c93b4ec5101d6e42667548b2f'
-        inventory = 'd0ea7b5be07de20c5717e04631ca674d24aabbbc45bc2f926eb929a960be0d24'
-        bytes = '21091873'
-        files = '4277'
-        entries = '4463'
+        manifest = 'b94dea0b846ebb33cc9a5d75439851a1274dbb099d1bb1b73efbf996a75a0403'
+        inventory = '83fa3daf5c82718a12dadf52dafe664492c41da84359a585cbd76fc2383db0d4'
+        bytes = '21136128'
+        files = '4284'
+        entries = '4470'
         python = 'python/bin/python3.12'
         modules = 'modules'
     }
     'win32-x64' = @{
-        manifest = '3080ab5a483c3d061e0e81117e3673ff73bb91624151e325d8f5f6836301df5c'
-        inventory = '6a066308edb6bb28b11d6d5bf17d53b71034dd71f832f067ba5bdea23205e85d'
-        bytes = '23494067'
-        files = '3447'
-        entries = '3716'
+        manifest = '6bdf189cd49d4a1defc1ca0737e1688a4343e39aada9db6f0ef398c721d59d7c'
+        inventory = 'beafa4890aa44cad5932d4e857c0259dc593b7a95c044afb72f516ed2b562e70'
+        bytes = '23547787'
+        files = '3454'
+        entries = '3723'
         python = 'python/python.exe'
         modules = 'modules'
     }
@@ -264,6 +264,7 @@ function Assert-Kit([string]$Directory) {
     if ($body.schemaVersion -isnot [ValueType] -or
         $body.schemaVersion -is [bool] -or $body.schemaVersion -ne 1 -or "$($body.platform)-$($body.arch)" -cne $target -or
         $body.sourceCommit -cne $StackSourceCommit -or $body.python -cne $pin.python -or $body.moduleDir -cne $pin.modules -or
+        ($null -ne $body.version -and $body.version -cne $StackVersion) -or
         -not $assets.ContainsKey($pin.python)) { Stop-Stack 'manifest target or source mismatch' }
     $lines = [IO.File]::ReadAllLines($inventory)
     $checks = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)

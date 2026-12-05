@@ -2,17 +2,18 @@
 set -eu
 
 # >>> release pin
-STACK_VERSION='0.1.0.dev111'
-STACK_SOURCE_COMMIT='8c8199ad13c2d3a8726dadef935fd75b5e196a27'
-STACK_NPM_VERSION='0.1.0-dev.111'
+STACK_VERSION='0.1.0.dev113'
+STACK_SOURCE_COMMIT='0a89c934d48242c56d3cd94169ad2dd71f5b900b'
+STACK_NPM_VERSION='0.1.0-dev.113'
+STACK_CAPABILITIES='{"engineUpgrade":"1.0","fullShutdown":"1.0","kitMigrate":"1.0","library":"2.1","runtimeIndex":"1.0","speech":"1.1","tts":"1.0"}'
 # shellcheck disable=SC2034
 STACK_RUNTIMES='claude=2.1.326 codex=0.171.0 pi=1.5.2'
 # shellcheck disable=SC2034
 STACK_RUNTIME_BASELINES='claude=2.1.282 codex=0.166.0 pi=1.2.0'
-STACK_KIT_darwin_arm64='8fbc1d17e3cda47af3cda44aedbe090a717885f8840340eb1622afcadc71c541'
-STACK_KIT_darwin_x64='fbabcf1de9ae06c3f505d2e5c6753a0832b2cd74035277fed582779bd227ab1f'
-STACK_KIT_linux_arm64='9d4b11b5e14bb334b94bad9acb4259ea5f75e33e367be8fbe8c08f4a9451fb2f'
-STACK_KIT_linux_x64='95fe1b05b270f8ece4c75ceeed777fe31bea5f35720373df7ee59214fcdc2639'
+STACK_KIT_darwin_arm64='dd7ee7402beed7cc76713e85f6f67a25b982411ab3f49003924633b3f1c7eb95'
+STACK_KIT_darwin_x64='a00d713a2c3d7c51c41d799e240d6273f1525d816b20b5c00bbdf42ee516e4b0'
+STACK_KIT_linux_arm64='25d7e6377e4834f11fbfced829a45171500b4410862fd5e3dbb8c04201d1079a'
+STACK_KIT_linux_x64='e706352b32477a881400feedb20ce49bc292da98f1d011374650bcef48525638'
 # <<< release pin
 
 die() {
@@ -60,10 +61,10 @@ esac
 manifest='' inventory='' bytes='' files='' entries='' python='' modules=''
 # >>> bootstrap targets
 case "$target" in
-  darwin-arm64) manifest='dba88a28064004c3e06ace461447770744bc8f7d73a849448a7a0cbd7f3e9e1f'; inventory='030817896b2f1662e63532955006951e301bc3c47fc5fd502a1bbd8f4f65dc2b'; bytes='15257148'; files='1406'; entries='1548'; python='python/bin/python3.12'; modules='modules' ;;
-  darwin-x64) manifest='fcd5fa853099f46b25cf45b567936a7097c3ef5213099d6db36f0b0478b38314'; inventory='a1291353bd15e8184d92b9fca29e99391ab91560ed1c19e5cd0ab7757a4fc88f'; bytes='15087254'; files='1403'; entries='1544'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-arm64) manifest='91b8de93aa3772343d10e25740d7e3f7bb2d93380858f75972ceaae877c74afe'; inventory='d6b5f154c91b35cea788db9daa130ad4f92ff0168fd9be07d23f879ef54554b9'; bytes='17767516'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-x64) manifest='2cd7d0c80446f777e2dbe9de1c4e4ebf386b9a3c93b4ec5101d6e42667548b2f'; inventory='d0ea7b5be07de20c5717e04631ca674d24aabbbc45bc2f926eb929a960be0d24'; bytes='21091873'; files='4277'; entries='4463'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-arm64) manifest='f098ef302d4d43ba9a3f6a0f577bcd3ff83fa010cd492366781751f7ccc62b05'; inventory='8f5c2c7c7b3a26df76e809137d50cb02d2b5a3b4ed5f84eac03813dea463ebd0'; bytes='15307320'; files='1413'; entries='1555'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-x64) manifest='4aabb362a1c79a6914405b1d04683b4cf83038732e467f03784681ed9ded39d4'; inventory='1f8a00785dd93e882281e72219d4916f9c6e5601ec88a5b15039d03a4d71504b'; bytes='15133962'; files='1410'; entries='1551'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-arm64) manifest='994f98f1c6cb0066471b35028d8eb4f92e2df3789879b1817269f1628cc044a7'; inventory='50325ebc653049c0d87c244df6c0ca750d4c55c9196194764c6d58f68da7f76b'; bytes='17817108'; files='4284'; entries='4470'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-x64) manifest='b94dea0b846ebb33cc9a5d75439851a1274dbb099d1bb1b73efbf996a75a0403'; inventory='83fa3daf5c82718a12dadf52dafe664492c41da84359a585cbd76fc2383db0d4'; bytes='21136128'; files='4284'; entries='4470'; python='python/bin/python3.12'; modules='modules' ;;
   *) die 'release lacks bootstrap pins' ;;
 esac
 # <<< bootstrap targets
@@ -127,7 +128,7 @@ verify_tree() (
   [ "$(cat "$directory/bootstrap.identity")" = "$target $STACK_SOURCE_COMMIT $STACK_VERSION $python $modules" ] || exit 1
   platform=${target%-*}
   arch=${target##*-}
-  prefix="{\"schemaVersion\":1,\"platform\":\"$platform\",\"arch\":\"$arch\",\"sourceCommit\":\"$STACK_SOURCE_COMMIT\",\"python\":\"$python\",\"moduleDir\":\"$modules\""
+  prefix="{\"schemaVersion\":1,\"platform\":\"$platform\",\"arch\":\"$arch\",\"sourceCommit\":\"$STACK_SOURCE_COMMIT\",\"python\":\"$python\",\"moduleDir\":\"$modules\",\"version\":\"$STACK_VERSION\",\"capabilities\":$STACK_CAPABILITIES"
   reconstructed=$(LC_ALL=C awk -v prefix="$prefix" '
     BEGIN {printf "%s,\"assets\":{", prefix}
     $2!="tool.json" && $2!="bootstrap.identity" {
