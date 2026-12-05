@@ -54,6 +54,7 @@ function managedCodexPath(home: string) {
   return managedNativeRuntimePath(home, "codex");
 }
 vi.mock("./localmodels-tool.js", () => ({
+  configuredDevTool: () => undefined,
   // The distribution ships a tool when the test stubs its metadata.
   pinnedToolSource: () =>
     process.env.LINGER_LOCALMODELS_TOOL_JSON ? { sha256: "0" } : undefined,
