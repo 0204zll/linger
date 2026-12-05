@@ -2,6 +2,7 @@ package computerconfig
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -40,5 +41,76 @@ func TestLocalModelsConfigRejectsRelativeOrMissingPaths(t *testing.T) {
 		if _, err := loadConfigFields(t, field); err == nil {
 			t.Fatalf("invalid local_models accepted: %s", field)
 		}
+	}
+}
+
+func writeLocalModelsConfigFixture(t *testing.T, extraFields string) (string, map[string]string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "computer.json")
+	encoded := fmt.Sprintf(
+		`{"runner_id":"computer-1","display_name":"Computer","gateway":{"url":"wss://agent.example.test/v1/runner-gateway","token_env":"TEST_TOKEN"},"state_directory":%q,"workspace_grants":[]%s}`,
+		stateDir,
+		extraFields,
+	)
+	if err := os.WriteFile(configPath, []byte(encoded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return configPath, map[string]string{"TEST_TOKEN": testToken("computer-1", "tenant-1", "owner-1")}
+}
+
+func TestUpdateLocalModelsToolAtomicallyPreservesOtherFields(t *testing.T) {
+	root := t.TempDir()
+	oldPy := filepath.Join(root, "tools", "old", "python3")
+	oldMod := filepath.Join(root, "tools", "old", "modules")
+	newPy := filepath.Join(root, "tools", "new", "python3")
+	newMod := filepath.Join(root, "tools", "new", "modules")
+	stateDir := filepath.Join(root, "lm-state")
+	baseDir := filepath.Join(root, "lm-models")
+
+	configPath, env := writeLocalModelsConfigFixture(t, fmt.Sprintf(
+		`,"preferred_runtime":"pi","local_models":{"python":%q,"module_directory":%q,"state_directory":%q,"base_directory":%q}`,
+		oldPy, oldMod, stateDir, baseDir,
+	))
+
+	if err := UpdateLocalModelsTool(configPath, newPy, newMod); err != nil {
+		t.Fatalf("UpdateLocalModelsTool: %v", err)
+	}
+	loaded, err := Load(configPath, env)
+	if err != nil {
+		t.Fatalf("Load updated config: %v", err)
+	}
+	if loaded.PreferredRuntime != "pi" {
+		t.Fatalf("preferred_runtime lost: %q", loaded.PreferredRuntime)
+	}
+	if loaded.LocalModels == nil ||
+		loaded.LocalModels.Python != newPy ||
+		loaded.LocalModels.ModuleDirectory != newMod ||
+		loaded.LocalModels.StateDirectory != stateDir ||
+		loaded.LocalModels.BaseDirectory != baseDir {
+		t.Fatalf("unexpected LocalModels after update: %+v", loaded.LocalModels)
+	}
+
+	// Idempotent no-op when already pointing at newPy/newMod.
+	if err := UpdateLocalModelsTool(configPath, newPy, newMod); err != nil {
+		t.Fatalf("idempotent UpdateLocalModelsTool: %v", err)
+	}
+
+	// Reject relative paths.
+	if err := UpdateLocalModelsTool(configPath, "relative/python3", newMod); err == nil {
+		t.Fatal("expected error for relative python path")
+	}
+
+	// Reject config without local_models section.
+	noLMPath, _ := writeLocalModelsConfigFixture(t, "")
+	if err := UpdateLocalModelsTool(noLMPath, newPy, newMod); err == nil {
+		t.Fatal("expected error when config has no local_models section")
 	}
 }

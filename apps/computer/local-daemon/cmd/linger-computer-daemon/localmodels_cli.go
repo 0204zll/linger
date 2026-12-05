@@ -31,18 +31,20 @@ type localModelsStopCLIResponse struct {
 	Errors           []string `json:"errors,omitempty"`
 }
 
-// runLocalModelsCLI executes stateless localmodels subcommands: stop,
-// setup-inspect, setup-check, and prepare. stop delegates to a live Daemon.
-// prepare fences when that Daemon owns the state directory and never creates
-// operation.sqlite.
+// runLocalModelsCLI executes stateless localmodels subcommands: stop, update,
+// setup-inspect, setup-check, and prepare. stop and update delegate to a live
+// Daemon when reachable. prepare fences when that Daemon owns the state
+// directory and never creates operation.sqlite.
 func runLocalModelsCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
 	if len(args) == 0 {
-		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop, setup-inspect, setup-check, or prepare.")
+		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop, update, setup-inspect, setup-check, or prepare.")
 		return 2
 	}
 	switch args[0] {
 	case "stop":
 		return runLocalModelsStopCLI(ctx, args[1:], environment, stdout)
+	case "update":
+		return runLocalModelsUpdateCLI(ctx, args[1:], environment, stdout)
 	case "setup-inspect":
 		return runLocalModelsSetupInspectCLI(ctx, args[1:], environment, stdout)
 	case "setup-check":

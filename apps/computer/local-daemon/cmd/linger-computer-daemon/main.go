@@ -150,6 +150,10 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	absoluteConfig, err := filepath.Abs(args[1])
+	if err != nil {
+		return err
+	}
 	if err := privatefs.EnsureDir(computer.StateDirectory); err != nil {
 		return err
 	}
@@ -207,7 +211,13 @@ func run(args []string) (resultErr error) {
 			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
 	}
-	localModelsToolHandle, _ := resolveStartupLocalModelsTool(localModelsTool, environment, true)
+	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsTool(localModelsTool, environment, true)
+	bundledLocalModelsTool := startupKitRes.BundledTool
+	if bundledLocalModelsTool == nil && localModelsTool != nil {
+		copied := *localModelsTool
+		bundledLocalModelsTool = &copied
+	}
+	reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
 	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
 	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
 	var activeModelSource atomic.Pointer[localmodels.ModelSource]
@@ -598,10 +608,19 @@ func run(args []string) (resultErr error) {
 	defer stopSignals()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
-	absoluteConfig, err := filepath.Abs(args[1])
-	if err != nil {
-		return err
-	}
+	kitUpdater := buildDaemonKitUpdater(
+		computer,
+		absoluteConfig,
+		localModelsToolHandle,
+		bundledLocalModelsTool,
+		localModelsStateDir,
+		resolveLingerAppVersion(environment),
+		baseProviderEnvironment,
+		localModels,
+		localSpeech,
+		localTts,
+	)
+	defer kitUpdater.Close()
 	// The Desktop app ships and updates its Daemon; an upgrade request only
 	// shows as the upgrade-required Gateway state.
 	var updates *selfupdate.Manager
@@ -623,6 +642,7 @@ func run(args []string) (resultErr error) {
 		launchNonce: os.Getenv("LINGER_DAEMON_LAUNCH_NONCE"), cancel: cancel,
 		localModels: localModels, localSpeech: localSpeech, localTts: localTts,
 		localModelsStateDir: localModelsStateDir,
+		kitUpdater:          kitUpdater,
 	}
 	controlServer, err := lingercontrol.New(computer.StateDirectory, controller)
 	if err != nil {
@@ -655,6 +675,7 @@ func run(args []string) (resultErr error) {
 	}
 	inventory.start(ctx, localDaemon)
 	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
+	kitUpdater.Start(ctx)
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -742,6 +763,7 @@ type controlController struct {
 	localSpeech         *localmodels.SpeechLibrary
 	localTts            *localmodels.TtsLibrary
 	localModelsStateDir string
+	kitUpdater          *localmodels.KitUpdater
 	stopLocalModels     atomic.Bool
 }
 
@@ -874,6 +896,169 @@ func (c *controlController) StopLocalModels(ctx context.Context, opts lingercont
 		Speech:          c.localSpeech,
 		Tts:             c.localTts,
 	})
+}
+
+func (c *controlController) LocalModelsKitUpdateStatus(context.Context) (any, error) {
+	if c.kitUpdater == nil {
+		return localmodels.KitUpdateStatus{State: localmodels.KitUpdateStateDisabled}, nil
+	}
+	return c.kitUpdater.Status(), nil
+}
+
+func (c *controlController) LocalModelsKitUpdateAction(ctx context.Context, req lingercontrol.LocalModelsKitUpdateRequest) (any, error) {
+	if c.kitUpdater == nil {
+		return nil, lingercontrol.ErrLocalModelsKitUpdateDisabled
+	}
+	var (
+		status localmodels.KitUpdateStatus
+		err    error
+	)
+	switch req.Action {
+	case "check":
+		status, err = c.kitUpdater.Check(ctx, localmodels.KitCheckOptions{
+			Channel:    req.Channel,
+			FeedURL:    req.FeedURL,
+			ForceRetry: req.ForceRetry,
+		})
+	case "apply":
+		status, err = c.kitUpdater.Apply(ctx, localmodels.KitApplyOptions{
+			Channel:    req.Channel,
+			FeedURL:    req.FeedURL,
+			ForceRetry: req.ForceRetry,
+		})
+	case "rollback":
+		status, err = c.kitUpdater.Rollback(ctx)
+	case "dismiss":
+		return c.kitUpdater.Dismiss(), nil
+	default:
+		return nil, errors.New("unsupported localmodels kit update action")
+	}
+	if errors.Is(err, localmodels.ErrKitUpdateInProgress) {
+		return nil, lingercontrol.ErrLocalModelsKitUpdateBusy
+	}
+	if errors.Is(err, localmodels.ErrKitUpdateDisabled) {
+		return nil, lingercontrol.ErrLocalModelsKitUpdateDisabled
+	}
+	// Return the full structured KitUpdateStatus (including rolled_back,
+	// incompatible, or failed diagnostics) so callers inspect structured fields.
+	return status, nil
+}
+
+func buildDaemonKitUpdater(
+	computer computerconfig.Config,
+	absoluteConfig string,
+	toolHandle *localmodels.ToolHandle,
+	bundledTool *localmodels.Tool,
+	localModelsStateDir string,
+	lingerVersion string,
+	environment map[string]string,
+	library *localmodels.Library,
+	speech *localmodels.SpeechLibrary,
+	tts *localmodels.TtsLibrary,
+) *localmodels.KitUpdater {
+	return localmodels.NewKitUpdater(buildDaemonKitUpdaterOptions(
+		computer,
+		absoluteConfig,
+		toolHandle,
+		bundledTool,
+		localModelsStateDir,
+		lingerVersion,
+		environment,
+		library,
+		speech,
+		tts,
+	))
+}
+
+func buildDaemonKitUpdaterOptions(
+	computer computerconfig.Config,
+	absoluteConfig string,
+	toolHandle *localmodels.ToolHandle,
+	bundledTool *localmodels.Tool,
+	localModelsStateDir string,
+	lingerVersion string,
+	environment map[string]string,
+	library *localmodels.Library,
+	speech *localmodels.SpeechLibrary,
+	tts *localmodels.TtsLibrary,
+) localmodels.KitUpdaterOptions {
+	toolsRoot := localmodels.KitToolsRoot(toolHandle.Current())
+	if toolsRoot == "" {
+		toolsRoot = localmodels.KitToolsRoot(bundledTool)
+	}
+	baseDir := ""
+	if cur := toolHandle.Current(); cur != nil {
+		baseDir = cur.BaseDirectory
+	} else if bundledTool != nil {
+		baseDir = bundledTool.BaseDirectory
+	}
+	daemonVersion := ""
+	if localmodels.IsValidSemver(transport.ReleaseVersion) {
+		daemonVersion = transport.ReleaseVersion
+	}
+	lingerVersion = strings.TrimSpace(lingerVersion)
+	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
+		lingerVersion = ""
+	}
+	var updateConfig func(pythonPath, moduleDir string) error
+	if absoluteConfig != "" {
+		updateConfig = func(pythonPath, moduleDir string) error {
+			return computerconfig.UpdateLocalModelsTool(absoluteConfig, pythonPath, moduleDir)
+		}
+	}
+	return localmodels.KitUpdaterOptions{
+		ToolHandle:           toolHandle,
+		BundledTool:          bundledTool,
+		ToolsRoot:            toolsRoot,
+		StateDirectory:       localModelsStateDir,
+		BaseDirectory:        baseDir,
+		ComputerID:           computer.ComputerID,
+		LingerVersion:        lingerVersion,
+		DaemonVersion:        daemonVersion,
+		Environment:          environment,
+		Library:              library,
+		Speech:               speech,
+		Tts:                  tts,
+		UpdateComputerConfig: updateConfig,
+		Logger:               slog.Default(),
+	}
+}
+
+func resolveLingerAppVersion(environment map[string]string) string {
+	lingerVersion := strings.TrimSpace(environment["LINGER_APP_VERSION"])
+	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
+		slog.Warn("localmodels.active_invalid_linger_version", "value", lingerVersion)
+		return ""
+	}
+	return lingerVersion
+}
+
+func reconcileStartupLocalModelsConfig(
+	absoluteConfig string,
+	configuredTool *localmodels.Tool,
+	res localmodels.EffectiveKitResolution,
+) {
+	if res.Tool == nil {
+		return
+	}
+	if res.RetiredStale && configuredTool != nil && absoluteConfig != "" {
+		if !sameCleanPath(res.Tool.Python, configuredTool.Python) || !sameCleanPath(res.Tool.ModuleDirectory, configuredTool.ModuleDirectory) {
+			if err := computerconfig.UpdateLocalModelsTool(absoluteConfig, res.Tool.Python, res.Tool.ModuleDirectory); err != nil {
+				slog.Warn("localmodels.active_retire_config_revert_failed", "error", err)
+			}
+		}
+	}
+	if res.Origin == localmodels.KitOriginBundled && res.Err == nil {
+		if toolsRoot := localmodels.KitToolsRoot(res.Tool); toolsRoot != "" {
+			if existingBundled, existingDir, readErr := localmodels.ReadVerifiedBundledKit(toolsRoot, res.Tool); readErr == nil && existingBundled != nil {
+				if _, curDir, ok := localmodels.KitDirFromTool(res.Tool); ok && !sameCleanPath(curDir, existingDir) {
+					if err := localmodels.WriteBundledKitRecord(toolsRoot, res.Tool); err != nil {
+						slog.Warn("localmodels.bundled_baseline_refresh_failed", "error", err)
+					}
+				}
+			}
+		}
+	}
 }
 
 // runtimeRefreshAllowed stops periodic CLI probes once the daemon is parked in
@@ -1535,11 +1720,7 @@ func resolveStartupLocalModelsToolWithKeys(
 	if localmodels.IsValidSemver(transport.ReleaseVersion) {
 		daemonVersion = transport.ReleaseVersion
 	}
-	lingerVersion := strings.TrimSpace(environment["LINGER_APP_VERSION"])
-	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
-		slog.Warn("localmodels.active_invalid_linger_version", "value", lingerVersion)
-		lingerVersion = ""
-	}
+	lingerVersion := resolveLingerAppVersion(environment)
 	resolution := localmodels.ResolveEffectiveKit(toolsRoot, cfgTool, localmodels.ResolveEffectiveKitOptions{
 		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{
 			PublicKeys:    publicKeys,

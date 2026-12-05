@@ -16,6 +16,29 @@ import (
 // localmodels state directory owned by a different home than this Daemon.
 var ErrLocalModelsStateMismatch = errors.New("localmodels state directory mismatch")
 
+// ErrLocalModelsKitUpdateBusy reports that a localmodels kit update operation
+// is already in progress.
+var ErrLocalModelsKitUpdateBusy = errors.New("localmodels kit update already in progress")
+
+// ErrLocalModelsKitUpdateDisabled reports that the localmodels kit updater is
+// disabled on this Daemon (for example under a developer checkout override).
+var ErrLocalModelsKitUpdateDisabled = errors.New("localmodels kit updater is disabled")
+
+// LocalModelsKitUpdateRequest configures one POST /localmodels/kit-update call.
+type LocalModelsKitUpdateRequest struct {
+	Action     string `json:"action"`
+	ForceRetry bool   `json:"force_retry,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+	FeedURL    string `json:"feed_url,omitempty"`
+}
+
+// LocalModelsKitUpdateController is optionally implemented by a Controller
+// that owns localmodels kit update status and lifecycle actions.
+type LocalModelsKitUpdateController interface {
+	LocalModelsKitUpdateStatus(context.Context) (any, error)
+	LocalModelsKitUpdateAction(context.Context, LocalModelsKitUpdateRequest) (any, error)
+}
+
 // ShutdownOptions configures optional local-model teardown during Daemon shutdown.
 type ShutdownOptions struct {
 	StopLocalModels bool `json:"stop_localmodels,omitempty"`
@@ -195,6 +218,37 @@ func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		writeResult(writer, data, err)
+	case "/localmodels/kit-update":
+		updater, supported := s.controller.(LocalModelsKitUpdateController)
+		if !supported {
+			writeError(writer, http.StatusNotImplemented, "not_implemented", "Local models kit update is not supported")
+			return
+		}
+		switch request.Method {
+		case http.MethodGet:
+			if !requireEmptyBody(writer, request) {
+				return
+			}
+			data, err := updater.LocalModelsKitUpdateStatus(ctx)
+			writeResult(writer, data, err)
+		case http.MethodPost:
+			input, ok := readLocalModelsKitUpdateRequest(writer, request)
+			if !ok {
+				return
+			}
+			data, err := updater.LocalModelsKitUpdateAction(ctx, input)
+			if errors.Is(err, ErrLocalModelsKitUpdateBusy) {
+				writeError(writer, http.StatusConflict, "update_in_progress", "A localmodels kit update operation is already in progress")
+				return
+			}
+			if errors.Is(err, ErrLocalModelsKitUpdateDisabled) {
+				writeError(writer, http.StatusConflict, "updater_disabled", "Local models kit updater is disabled")
+				return
+			}
+			writeResult(writer, data, err)
+		default:
+			writeMethod(writer)
+		}
 	case "/shutdown":
 		if request.Method != http.MethodPost {
 			writeMethod(writer)
@@ -367,6 +421,52 @@ func readLocalModelsStopOptions(writer http.ResponseWriter, request *http.Reques
 		return LocalModelsStopOptions{}, false
 	}
 	return opts, true
+}
+
+func readLocalModelsKitUpdateRequest(writer http.ResponseWriter, request *http.Request) (LocalModelsKitUpdateRequest, bool) {
+	body, err := io.ReadAll(io.LimitReader(request.Body, 8193))
+	if err != nil || len(strings.TrimSpace(string(body))) == 0 {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update request")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	if len(body) > 8192 {
+		writeError(writer, http.StatusRequestEntityTooLarge, "payload_too_large", "Control request is too large")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	var req LocalModelsKitUpdateRequest
+	if err := decoder.Decode(&req); err != nil {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update request")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update request")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	switch req.Action {
+	case "check", "apply", "rollback", "dismiss":
+	default:
+		writeError(writer, http.StatusBadRequest, "bad_request", "Unsupported localmodels kit update action")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	if req.Channel != "" && req.Channel != "stable" && req.Channel != "next" {
+		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update channel")
+		return LocalModelsKitUpdateRequest{}, false
+	}
+	if req.FeedURL != "" {
+		if len(req.FeedURL) > 1024 || strings.TrimSpace(req.FeedURL) != req.FeedURL {
+			writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update feed URL")
+			return LocalModelsKitUpdateRequest{}, false
+		}
+		parsed, parseErr := url.Parse(req.FeedURL)
+		if parseErr != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
+			writeError(writer, http.StatusBadRequest, "bad_request", "Localmodels kit update feed URL must be HTTPS")
+			return LocalModelsKitUpdateRequest{}, false
+		}
+	}
+	return req, true
 }
 
 func readServiceStart(writer http.ResponseWriter, request *http.Request) (ServiceStart, bool) {

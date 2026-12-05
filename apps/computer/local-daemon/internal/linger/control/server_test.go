@@ -22,6 +22,12 @@ type fakeController struct {
 	stopModelsOpts     LocalModelsStopOptions
 	stopModelsResult   any
 	stopModelsErr      error
+	kitUpdateMu        sync.Mutex
+	kitUpdateStatus    any
+	kitUpdateStatusErr error
+	kitUpdateReq       LocalModelsKitUpdateRequest
+	kitUpdateResult    any
+	kitUpdateErr       error
 }
 
 func (c *fakeController) Status(context.Context) (map[string]any, error) {
@@ -83,6 +89,33 @@ func (c *fakeController) StopLocalModels(_ context.Context, opts LocalModelsStop
 	}
 	if res == nil {
 		return map[string]any{"ok": true}, nil
+	}
+	return res, nil
+}
+
+func (c *fakeController) LocalModelsKitUpdateStatus(context.Context) (any, error) {
+	c.kitUpdateMu.Lock()
+	defer c.kitUpdateMu.Unlock()
+	if c.kitUpdateStatusErr != nil {
+		return nil, c.kitUpdateStatusErr
+	}
+	if c.kitUpdateStatus == nil {
+		return map[string]any{"state": "idle"}, nil
+	}
+	return c.kitUpdateStatus, nil
+}
+
+func (c *fakeController) LocalModelsKitUpdateAction(_ context.Context, req LocalModelsKitUpdateRequest) (any, error) {
+	c.kitUpdateMu.Lock()
+	c.kitUpdateReq = req
+	res := c.kitUpdateResult
+	err := c.kitUpdateErr
+	c.kitUpdateMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return map[string]any{"state": "up_to_date"}, nil
 	}
 	return res, nil
 }
@@ -286,6 +319,99 @@ func TestServerLocalModelsStopAndShutdownOptions(t *testing.T) {
 		}
 		if resp.Status != http.StatusBadRequest || controller.shutdown.Load() {
 			t.Fatalf("status=%d shutdown=%v", resp.Status, controller.shutdown.Load())
+		}
+	})
+}
+
+func TestServerLocalModelsKitUpdateEndpoints(t *testing.T) {
+	controller := &fakeController{
+		kitUpdateStatus: map[string]any{"state": "available", "available_version": "0.1.0.dev120"},
+		kitUpdateResult: map[string]any{"state": "up_to_date", "current_version": "0.1.0.dev120"},
+	}
+	dir := controlTestDirectory(t)
+	server, err := New(dir, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close(context.Background())
+
+	t.Run("GET /localmodels/kit-update returns status", func(t *testing.T) {
+		resp, err := Call(context.Background(), dir, http.MethodGet, "/localmodels/kit-update", nil)
+		if err != nil {
+			t.Fatalf("GET /localmodels/kit-update: %v", err)
+		}
+		if resp.Status != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.Status, string(resp.Body))
+		}
+		var env struct {
+			OK   bool           `json:"ok"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(resp.Body, &env); err != nil || !env.OK || env.Data["state"] != "available" {
+			t.Fatalf("unexpected envelope: %s", string(resp.Body))
+		}
+	})
+
+	t.Run("POST /localmodels/kit-update dispatches action and options", func(t *testing.T) {
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/localmodels/kit-update",
+			json.RawMessage(`{"action":"apply","force_retry":true,"channel":"next","feed_url":"https://releases.heylinger.com/cli/localmodels"}`))
+		if err != nil {
+			t.Fatalf("POST /localmodels/kit-update: %v", err)
+		}
+		if resp.Status != http.StatusOK {
+			t.Fatalf("status=%d body=%s", resp.Status, string(resp.Body))
+		}
+		controller.kitUpdateMu.Lock()
+		got := controller.kitUpdateReq
+		controller.kitUpdateMu.Unlock()
+		if got.Action != "apply" || !got.ForceRetry || got.Channel != "next" || got.FeedURL != "https://releases.heylinger.com/cli/localmodels" {
+			t.Fatalf("unexpected request forwarded: %+v", got)
+		}
+	})
+
+	t.Run("POST /localmodels/kit-update rejects invalid payloads", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"action":"unknown"}`,
+			`{"action":"check","channel":"beta"}`,
+			`{"action":"check","feed_url":"http://insecure.example.com/feed"}`,
+			`{"action":"check","extra":1}`,
+		} {
+			resp, err := Call(context.Background(), dir, http.MethodPost, "/localmodels/kit-update", json.RawMessage(payload))
+			if err != nil {
+				t.Fatalf("Call(%s): %v", payload, err)
+			}
+			if resp.Status != http.StatusBadRequest {
+				t.Fatalf("payload %s -> status=%d, want 400 (body=%s)", payload, resp.Status, string(resp.Body))
+			}
+		}
+	})
+
+	t.Run("POST /localmodels/kit-update returns 409 when busy or disabled", func(t *testing.T) {
+		controller.kitUpdateMu.Lock()
+		controller.kitUpdateErr = ErrLocalModelsKitUpdateBusy
+		controller.kitUpdateMu.Unlock()
+
+		resp, err := Call(context.Background(), dir, http.MethodPost, "/localmodels/kit-update", json.RawMessage(`{"action":"check"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != http.StatusConflict {
+			t.Fatalf("busy status=%d, want 409 (body=%s)", resp.Status, string(resp.Body))
+		}
+
+		controller.kitUpdateMu.Lock()
+		controller.kitUpdateErr = ErrLocalModelsKitUpdateDisabled
+		controller.kitUpdateMu.Unlock()
+
+		resp, err = Call(context.Background(), dir, http.MethodPost, "/localmodels/kit-update", json.RawMessage(`{"action":"apply"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Status != http.StatusConflict {
+			t.Fatalf("disabled status=%d, want 409 (body=%s)", resp.Status, string(resp.Body))
 		}
 	})
 }

@@ -83,6 +83,17 @@ func (t *Tool) CacheVersion(version string) {
 	toolVersionMu.Unlock()
 }
 
+// ClearVersionCache removes any memoized localmodels version entry for this Tool.
+func (t *Tool) ClearVersionCache() {
+	if t == nil {
+		return
+	}
+	key := t.versionCacheKey()
+	toolVersionMu.Lock()
+	delete(toolVersionCache, key)
+	toolVersionMu.Unlock()
+}
+
 // normalizeToolVersion accepts PEP 440 versions as-is and converts npm kit
 // prerelease strings such as "0.1.0-dev.103" into "0.1.0.dev103".
 func normalizeToolVersion(raw string) string {

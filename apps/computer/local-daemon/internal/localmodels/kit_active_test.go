@@ -508,3 +508,158 @@ func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T) {
+	toolsRoot := filepath.Join(t.TempDir(), "tools", "localmodels")
+	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	signer := newTestKitSigner(t, "test-bundled-key", 0x31)
+
+	v1SHA := strings.Repeat("1", 64)
+	v2SHA := strings.Repeat("2", 64)
+	v3SHA := strings.Repeat("3", 64)
+	v4SHA := strings.Repeat("4", 64)
+
+	v1Dir, v1Py, v1Mod, _ := createFakeKitDir(t, toolsRoot, v1SHA, "0.1.0.dev111", strings.Repeat("a", 40))
+	v2Dir, v2Py, v2Mod, v2ManifestSHA := createFakeKitDir(t, toolsRoot, v2SHA, "0.1.0.dev120", strings.Repeat("b", 40))
+	v3Dir, v3Py, v3Mod, _ := createFakeKitDir(t, toolsRoot, v3SHA, "0.1.0.dev130", strings.Repeat("c", 40))
+	v4Dir, _, _, _ := createFakeKitDir(t, toolsRoot, v4SHA, "0.1.0.dev140", strings.Repeat("d", 40))
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	baseDir := filepath.Join(t.TempDir(), "models")
+	v1Tool := &Tool{Python: v1Py, ModuleDirectory: v1Mod, StateDirectory: stateDir, BaseDirectory: baseDir}
+	v2Tool := &Tool{Python: v2Py, ModuleDirectory: v2Mod, StateDirectory: stateDir, BaseDirectory: baseDir}
+	v3Tool := &Tool{Python: v3Py, ModuleDirectory: v3Mod, StateDirectory: stateDir, BaseDirectory: baseDir}
+
+	if err := WriteBundledKitRecord(toolsRoot, v1Tool); err != nil {
+		t.Fatalf("WriteBundledKitRecord: %v", err)
+	}
+	readBack, readDir, err := ReadVerifiedBundledKit(toolsRoot, v2Tool)
+	if err != nil {
+		t.Fatalf("ReadVerifiedBundledKit: %v", err)
+	}
+	if readDir != v1Dir || readBack.Python != v1Py || readBack.ModuleDirectory != v1Mod || readBack.StateDirectory != stateDir || readBack.BaseDirectory != baseDir {
+		t.Fatalf("unexpected ReadVerifiedBundledKit result: dir=%q tool=%+v", readDir, readBack)
+	}
+
+	// Reject tampered bundled.json pointing outside verified tool.json.
+	tamperedBytes := []byte(`{"schema":"linger.localmodels-bundled/v1","kitDir":"` + filepath.ToSlash(v1Dir) + `","python":"/bin/sh","moduleDirectory":"` + filepath.ToSlash(v1Mod) + `"}`)
+	if err := os.WriteFile(BundledKitFilePath(toolsRoot), tamperedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadVerifiedBundledKit(toolsRoot, nil); err == nil {
+		t.Fatal("expected tampered bundled.json python path to fail verification")
+	}
+	if err := WriteBundledKitRecord(toolsRoot, v1Tool); err != nil {
+		t.Fatalf("rewrite clean bundled.json: %v", err)
+	}
+
+	// 1. Valid active.json (v2) with computer.json already pointing at v2 recovers v1 as BundledTool.
+	rawV2, sigV2 := buildSignedTestManifest(t, signer, KitChannelNext, "0.1.0.dev120", v2SHA, strings.Repeat("b", 40), v2ManifestSHA, "0.2.2")
+	if err := WriteActiveKitRecord(toolsRoot, ActiveKitRecord{
+		Schema:      ActiveKitRecordSchema,
+		ManifestRaw: string(rawV2),
+		Signature:   sigV2,
+		Target:      CurrentKitTarget(),
+		KitDir:      v2Dir,
+		UpdatedAt:   "2026-12-06T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("WriteActiveKitRecord: %v", err)
+	}
+	res := ResolveEffectiveKit(toolsRoot, v2Tool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			LingerVersion: "0.2.5",
+		},
+	})
+	if res.Origin != KitOriginActive || res.Tool == nil || res.Tool.Python != v2Py {
+		t.Fatalf("expected active v2, got %+v", res)
+	}
+	if res.BundledTool == nil || res.BundledTool.Python != v1Py {
+		t.Fatalf("expected BundledTool v1 recovered from bundled.json, got %+v", res.BundledTool)
+	}
+
+	// 2. Incompatible active.json (minLingerVersion > current) retires active.json and falls back to v1 (never retired v2).
+	rawIncompat, sigIncompat := buildSignedTestManifest(t, signer, KitChannelNext, "0.1.0.dev120", v2SHA, strings.Repeat("b", 40), v2ManifestSHA, "0.9.0")
+	if err := WriteActiveKitRecord(toolsRoot, ActiveKitRecord{
+		Schema:      ActiveKitRecordSchema,
+		ManifestRaw: string(rawIncompat),
+		Signature:   sigIncompat,
+		Target:      CurrentKitTarget(),
+		KitDir:      v2Dir,
+		UpdatedAt:   "2026-12-06T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("WriteActiveKitRecord incompatible: %v", err)
+	}
+	resIncompat := ResolveEffectiveKit(toolsRoot, v2Tool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			LingerVersion: "0.2.5",
+		},
+		RetireStale: true,
+	})
+	if resIncompat.Origin != KitOriginBundled || !resIncompat.RetiredStale || resIncompat.Reason != "active_incompatible" {
+		t.Fatalf("expected active_incompatible retirement, got %+v", resIncompat)
+	}
+	if resIncompat.Tool == nil || resIncompat.Tool.Python != v1Py {
+		t.Fatalf("expected fallback to bundled v1 %q, got %+v", v1Py, resIncompat.Tool)
+	}
+
+	// 3. Corrupted active.json (invalid JSON) while computer.json still points at v2 fails closed to v1.
+	if err := os.WriteFile(ActiveKitFilePath(toolsRoot), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resCorrupt := ResolveEffectiveKit(toolsRoot, v2Tool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			LingerVersion: "0.2.5",
+		},
+	})
+	if resCorrupt.Origin != KitOriginBundled || resCorrupt.Reason != "active_unverified" || resCorrupt.Tool == nil || resCorrupt.Tool.Python != v1Py {
+		t.Fatalf("expected fail-closed fallback to v1 on corrupt active.json, got %+v", resCorrupt)
+	}
+
+	// 4. Desktop Shell bundled upgrade to v3 (distinct from active.json v2) overtakes active.json despite old bundled.json v1.
+	if err := WriteActiveKitRecord(toolsRoot, ActiveKitRecord{
+		Schema:      ActiveKitRecordSchema,
+		ManifestRaw: string(rawV2),
+		Signature:   sigV2,
+		Target:      CurrentKitTarget(),
+		KitDir:      v2Dir,
+		UpdatedAt:   "2026-12-06T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("rewrite active.json v2: %v", err)
+	}
+	resUpgraded := ResolveEffectiveKit(toolsRoot, v3Tool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			LingerVersion: "0.2.5",
+		},
+		RetireStale: true,
+	})
+	if resUpgraded.Origin != KitOriginBundled || !resUpgraded.RetiredStale || resUpgraded.Reason != "bundled_overtook_active" || resUpgraded.Tool == nil || resUpgraded.Tool.Python != v3Py {
+		t.Fatalf("expected bundled v3 to overtake active v2, got %+v", resUpgraded)
+	}
+
+	// 5. PruneUnusedKitDirs always protects bundled.json's v1 even when newer kits exist.
+	now := time.Now()
+	_ = os.Chtimes(v1Dir, now.Add(-4*time.Hour), now.Add(-4*time.Hour))
+	_ = os.Chtimes(v2Dir, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	_ = os.Chtimes(v3Dir, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	_ = os.Chtimes(v4Dir, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+	pruneRes, err := PruneUnusedKitDirs(toolsRoot, PruneKitDirsOptions{
+		KeepDirs:    []string{v4Dir},
+		MinRetained: 2,
+	})
+	if err != nil {
+		t.Fatalf("PruneUnusedKitDirs: %v", err)
+	}
+	if _, err := os.Stat(v1Dir); err != nil {
+		t.Fatalf("bundled.json kit dir v1 was pruned (removed=%v kept=%v): %v", pruneRes.Removed, pruneRes.Kept, err)
+	}
+	if _, err := os.Stat(v2Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected unreferenced older kit v2 to be pruned, stat err=%v", err)
+	}
+	_ = v3Dir
+}

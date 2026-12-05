@@ -361,6 +361,46 @@ func (l *Library) ToolHandle() *ToolHandle {
 	return l.toolHandle
 }
 
+// ActiveJobCount reports the number of active localmodels CLI download, load,
+// unload, pre-launch, or adopted jobs. Active LLM inference leases are
+// intentionally excluded so kit hot-swaps never wait on or interrupt chat turns.
+func (l *Library) ActiveJobCount() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	count := len(l.jobs) + l.activePreLaunch + len(l.unloading)
+	if l.current != nil {
+		for _, model := range l.current.Models {
+			if model.State != "downloading" && model.State != "loading" {
+				continue
+			}
+			if _, probing := l.probes[model.ID]; probing {
+				continue
+			}
+			if _, supervised := l.jobs[model.ID]; !supervised {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func (l *Library) isStoppingOrClosed() bool {
+	stopping, _ := l.stopState()
+	return stopping
+}
+
+func (l *Library) stopState() (stopping bool, stopGen uint64) {
+	if l == nil {
+		return false, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed || l.stoppingCount > 0, l.stopGen
+}
+
 func (l *Library) currentTool() *Tool {
 	if l == nil {
 		return nil

@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -260,6 +261,97 @@ func MigrateSetupConfig(path, lockedStateDirectory string) error {
 	}
 	_, err = removeOperationLimit(path, encoded, lockedStateDirectory)
 	return err
+}
+
+// UpdateLocalModelsTool atomically updates local_models.python and
+// local_models.module_directory inside the Computer config at path while
+// holding setup.lock and preserving all other fields.
+func UpdateLocalModelsTool(path, pythonPath, moduleDirectory string) error {
+	trimmedPath := strings.TrimSpace(path)
+	cleanPython := filepath.Clean(strings.TrimSpace(pythonPath))
+	cleanModule := filepath.Clean(strings.TrimSpace(moduleDirectory))
+	if trimmedPath == "" || !filepath.IsAbs(cleanPython) || !filepath.IsAbs(cleanModule) {
+		return errors.New("local_models update requires config path and absolute python/module_directory paths")
+	}
+	initial, err := readOwnerFile(trimmedPath, 1024*1024)
+	if err != nil {
+		return fmt.Errorf("read Computer config: %w", err)
+	}
+	var peek struct {
+		StateDirectory string `json:"state_directory"`
+	}
+	if err := json.Unmarshal(initial, &peek); err != nil || !filepath.IsAbs(peek.StateDirectory) {
+		return errors.New("Computer state directory is invalid")
+	}
+	if err := privatefs.EnsureDir(peek.StateDirectory); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(peek.StateDirectory, SetupLockName)
+	var lock *os.File
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var acquired bool
+		lock, acquired, err = privatefs.AcquireLock(lockPath)
+		if err != nil {
+			return err
+		}
+		if acquired {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("Computer configuration is being updated")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	defer privatefs.ReleaseLock(lock)
+
+	current, err := readOwnerFile(trimmedPath, 1024*1024)
+	if err != nil {
+		return fmt.Errorf("read Computer config: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(current, &fields); err != nil || fields == nil {
+		return errors.New("decode Computer config: invalid JSON object")
+	}
+	rawLM, exists := fields["local_models"]
+	if !exists || len(bytes.TrimSpace(rawLM)) == 0 || bytes.Equal(bytes.TrimSpace(rawLM), []byte("null")) {
+		return errors.New("Computer config has no local_models section")
+	}
+	var lmFields map[string]json.RawMessage
+	if err := json.Unmarshal(rawLM, &lmFields); err != nil || lmFields == nil {
+		return errors.New("Computer config local_models section is invalid")
+	}
+	var existingPython, existingModule string
+	_ = json.Unmarshal(lmFields["python"], &existingPython)
+	_ = json.Unmarshal(lmFields["module_directory"], &existingModule)
+	if existingPython == cleanPython && existingModule == cleanModule {
+		return nil
+	}
+	encodedPython, err := json.Marshal(cleanPython)
+	if err != nil {
+		return err
+	}
+	encodedModule, err := json.Marshal(cleanModule)
+	if err != nil {
+		return err
+	}
+	lmFields["python"] = encodedPython
+	lmFields["module_directory"] = encodedModule
+	updatedLM, err := json.Marshal(lmFields)
+	if err != nil {
+		return err
+	}
+	fields["local_models"] = updatedLM
+	encoded, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	var validated encodedConfig
+	if err := decodeConfig(encoded, &validated); err != nil {
+		return fmt.Errorf("validate updated Computer config: %w", err)
+	}
+	return privatefs.WriteFile(trimmedPath, encoded, false)
 }
 
 func removeOperationLimit(path string, original []byte, lockedStateDirectory string) (*encodedConfig, error) {

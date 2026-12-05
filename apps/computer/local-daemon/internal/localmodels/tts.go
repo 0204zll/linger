@@ -313,6 +313,36 @@ func (t *TtsLibrary) ResetKitCaches() {
 	t.mu.Unlock()
 }
 
+// ActiveJobCount reports the number of active TTS CLI download, load, or
+// adopted jobs. Active loopback synthesis requests are intentionally excluded.
+func (t *TtsLibrary) ActiveJobCount() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	count := 0
+	for _, active := range t.jobs {
+		if active > 0 {
+			count += active
+		}
+	}
+	if t.activeLoad != nil && t.jobs[t.activeLoad.model] == 0 {
+		count++
+	}
+	if t.current != nil && t.current.Available {
+		for _, model := range t.current.Models {
+			if model.State != "downloading" && model.State != "loading" {
+				continue
+			}
+			if t.jobs[model.ID] == 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // Close stops background supervision goroutines; detached jobs continue.
 func (t *TtsLibrary) Close() {
 	t.stop()

@@ -310,6 +310,37 @@ func (s *SpeechLibrary) ResetKitCaches() {
 	s.mu.Unlock()
 }
 
+// ActiveJobCount reports the number of active speech CLI download, load, or
+// adopted jobs. Active loopback transcription requests are intentionally
+// excluded.
+func (s *SpeechLibrary) ActiveJobCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, active := range s.jobs {
+		if active > 0 {
+			count += active
+		}
+	}
+	if s.activeLoad != nil && s.jobs[s.activeLoad.model] == 0 {
+		count++
+	}
+	if s.current != nil && s.current.Available {
+		for _, model := range s.current.Models {
+			if model.State != "downloading" && model.State != "loading" {
+				continue
+			}
+			if s.jobs[model.ID] == 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // Close stops background supervision goroutines; detached jobs continue.
 func (s *SpeechLibrary) Close() {
 	s.stop()

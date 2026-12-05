@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
@@ -517,12 +518,16 @@ func validatePublicHTTPSURL(raw string) error {
 	if parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#") {
 		return errors.New("query strings and fragments are forbidden")
 	}
-	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
+	return validatePublicHTTPSHost(parsed.Hostname())
+}
+
+func validatePublicHTTPSHost(hostname string) error {
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(hostname)), ".")
 	if host == "" {
 		return errors.New("missing hostname")
 	}
 	if addr, parseErr := netip.ParseAddr(host); parseErr == nil {
-		if !isPublicIP(addr) {
+		if !isPublicIP(addr) || netguard.IsDisallowedIP(addr) {
 			return fmt.Errorf("non-public IP host %q", host)
 		}
 		return nil

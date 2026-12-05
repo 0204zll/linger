@@ -43,21 +43,47 @@
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
-  - Signed `localmodels` kit resolution (`internal/localmodels/kit_manifest.go`,
-    `kit_active.go`, `tool_handle.go`): on startup (and in stateless
-    `localmodels`, `model-source`, and `setup-*` CLI paths), the Daemon verifies
-    any `<toolsRoot>/active.json` record (`linger.localmodels-active/v1`)
-    fail-closed against the pinned Ed25519 `keyId` registry, Schema v2
-    compatibility gates (`cliContract` major `3`, `archiveLayout`,
-    `LINGER_APP_VERSION` vs `min/maxLingerVersion`, `minDaemonVersion`,
-    `maxCatalogModels`, required disk/HTTP contracts, managed runtime
-    baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json` integrity,
-    activating it when newer than the bundled baseline and retiring stale or
-    incompatible records on startup while leaving `LINGER_LOCALMODELS_DEV_*`
-    untouched. `Library`, `ModelSource`, `SpeechLibrary`, and `TtsLibrary`
-    share one lock-free atomic `ToolHandle` so in-process kit swaps bump the
-    tool generation and automatically invalidate cached Speech/TTS support
-    probes and TTS voice lists without restarting the Daemon.
+  - Signed `localmodels` kit resolution and component updater
+    (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
+    `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in
+    stateless `localmodels`, `model-source`, and `setup-*` CLI paths), the
+    Daemon verifies any `<toolsRoot>/active.json` record
+    (`linger.localmodels-active/v1`) fail-closed against the pinned Ed25519
+    `keyId` registry, Schema v2 compatibility gates (`cliContract` major `3`,
+    `archiveLayout`, `LINGER_APP_VERSION` vs `min/maxLingerVersion`,
+    `minDaemonVersion`, `maxCatalogModels`, required disk/HTTP contracts,
+    managed runtime baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json`
+    integrity, activating it when newer than the bundled baseline and retiring
+    stale or incompatible records on startup while leaving
+    `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
+    `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
+    in-process kit swaps bump the tool generation and automatically invalidate
+    cached Speech/TTS support probes and TTS voice lists without restarting the
+    Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
+    initial delay plus bounded jitter, 6 h interval; disabled under
+    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds with region-ordered
+    npm dist-tag fallback, never auto-downloading or auto-applying without an
+    explicit trigger. On apply, it downloads via region-ordered mirrors over
+    `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
+    with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
+    PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
+    checks (`capabilities --json` and `library status --json`), waits only for
+    active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
+    active LLM inference leases, persists the verified bundled baseline in
+    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
+    first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
+    `active.json` retirements, and kit GC never lose the baseline, atomically
+    updates `active.json`, `computer.json`
+    (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`, runs
+    `kit migrate --base-dir <dir> --json`, and verifies live `Library.Refresh`
+    — rolling back automatically to the prior kit and recording
+    `<version>:<sha256>` in `rejected.json` on genuine live failure (while
+    aborting and restoring cleanly without blacklisting when `StopAll` or
+    cancellation interrupts activation). The
+    owner-only control socket exposes `GET /localmodels/kit-update` and
+    `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
+    and `linger-computer-daemon localmodels update` delegates to a live Daemon
+    when reachable or runs standalone when offline.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to

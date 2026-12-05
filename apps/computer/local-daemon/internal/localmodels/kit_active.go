@@ -23,6 +23,10 @@ const (
 	ActiveKitRecordSchema = "linger.localmodels-active/v1"
 	// ActiveKitFileName is the filename of the verified active override record.
 	ActiveKitFileName = "active.json"
+	// BundledKitRecordSchema identifies <toolsRoot>/bundled.json documents.
+	BundledKitRecordSchema = "linger.localmodels-bundled/v1"
+	// BundledKitFileName is the filename persisting the bundled baseline kit.
+	BundledKitFileName = "bundled.json"
 	// RejectedKitsRecordSchema identifies <toolsRoot>/rejected.json documents.
 	RejectedKitsRecordSchema = "linger.localmodels-rejected/v1"
 	// RejectedKitsFileName is the filename tracking rolled-back kit versions.
@@ -30,6 +34,8 @@ const (
 
 	// MaxActiveKitFileBytes bounds active.json reads (current + previous signed manifests).
 	MaxActiveKitFileBytes = 640 * 1024
+	// MaxBundledKitFileBytes bounds bundled.json reads.
+	MaxBundledKitFileBytes = 64 * 1024
 	// MaxRejectedKitsFileBytes bounds rejected.json reads.
 	MaxRejectedKitsFileBytes = 128 * 1024
 	// MaxRejectedKitEntries caps persisted rollback rejection records.
@@ -84,9 +90,23 @@ type ResolveEffectiveKitOptions struct {
 	RetireStale bool
 }
 
+// BundledKitRecord persists the verified bundled baseline kit under
+// <toolsRoot>/bundled.json so restarts, rollbacks, incompatible active.json
+// retirements, and kit GC retain the baseline even when computer.json points
+// at the active kit.
+type BundledKitRecord struct {
+	Schema          string `json:"schema"`
+	KitDir          string `json:"kitDir"`
+	Python          string `json:"python"`
+	ModuleDirectory string `json:"moduleDirectory"`
+	Version         string `json:"version,omitempty"`
+	UpdatedAt       string `json:"updatedAt,omitempty"`
+}
+
 // EffectiveKitResolution describes which kit should be used and why.
 type EffectiveKitResolution struct {
 	Tool         *Tool
+	BundledTool  *Tool
 	Origin       KitOrigin
 	Active       *VerifiedActiveKit
 	RetiredStale bool
@@ -158,6 +178,15 @@ func ActiveKitFilePath(toolsRoot string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Clean(trimmed), ActiveKitFileName)
+}
+
+// BundledKitFilePath returns <toolsRoot>/bundled.json, or "" when toolsRoot is empty.
+func BundledKitFilePath(toolsRoot string) string {
+	trimmed := strings.TrimSpace(toolsRoot)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmed), BundledKitFileName)
 }
 
 // RejectedKitsFilePath returns <toolsRoot>/rejected.json, or "" when toolsRoot is empty.
@@ -336,7 +365,7 @@ func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*Ve
 	if err != nil {
 		return nil, err
 	}
-	pythonPath, moduleDir, verifiedDir, err := verifyActiveKitDirectory(cleanRoot, record.KitDir, target, kit)
+	pythonPath, moduleDir, verifiedDir, err := verifyKitDirectory(cleanRoot, record.KitDir, target, &kit)
 	if err != nil {
 		return nil, err
 	}
@@ -351,22 +380,34 @@ func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*Ve
 	}, nil
 }
 
-func verifyActiveKitDirectory(cleanRoot, rawKitDir, target string, kit KitManifestTarget) (pythonPath, moduleDir, verifiedDir string, err error) {
+func verifyKitDirectory(cleanRoot, rawKitDir, target string, expected *KitManifestTarget) (pythonPath, moduleDir, verifiedDir string, err error) {
+	kind := "bundled"
+	if expected != nil {
+		kind = "active"
+	}
+	if strings.TrimSpace(target) == "" {
+		target = CurrentKitTarget()
+	}
 	trimmedKitDir := strings.TrimSpace(rawKitDir)
 	if trimmedKitDir == "" || !filepath.IsAbs(trimmedKitDir) || hasDotDotSegment(trimmedKitDir) {
-		return "", "", "", errors.New("active kitDir must be a clean absolute path")
+		return "", "", "", fmt.Errorf("%s kitDir must be a clean absolute path", kind)
 	}
 	cleanKitDir := filepath.Clean(trimmedKitDir)
-	if filepath.Base(cleanKitDir) != kit.SHA256 {
-		return "", "", "", errors.New("active kitDir basename does not match manifest sha256")
+	sha := filepath.Base(cleanKitDir)
+	if expected != nil {
+		if sha != expected.SHA256 {
+			return "", "", "", errors.New("active kitDir basename does not match manifest sha256")
+		}
+	} else if !kitHex64Pattern.MatchString(sha) {
+		return "", "", "", errors.New("bundled kitDir basename must be a 64-hex sha256")
 	}
-	expectedDir := filepath.Join(cleanRoot, kit.SHA256)
+	expectedDir := filepath.Join(cleanRoot, sha)
 	if !samePathOrResolvedParent(cleanKitDir, expectedDir) {
-		return "", "", "", errors.New("active kitDir does not match <toolsRoot>/<sha256>")
+		return "", "", "", fmt.Errorf("%s kitDir does not match <toolsRoot>/<sha256>", kind)
 	}
 	// Verify no symlink escapes toolsRoot or redirects expectedDir.
 	if err := privatefs.CheckPath(expectedDir, "directory", false); err != nil {
-		return "", "", "", fmt.Errorf("verify active kit directory: %w", err)
+		return "", "", "", fmt.Errorf("verify %s kit directory: %w", kind, err)
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(cleanRoot)
 	if err != nil {
@@ -374,41 +415,43 @@ func verifyActiveKitDirectory(cleanRoot, rawKitDir, target string, kit KitManife
 	}
 	resolvedKit, err := filepath.EvalSymlinks(expectedDir)
 	if err != nil {
-		return "", "", "", fmt.Errorf("resolve active kit directory: %w", err)
+		return "", "", "", fmt.Errorf("resolve %s kit directory: %w", kind, err)
 	}
-	if !samePathString(resolvedKit, filepath.Join(resolvedRoot, kit.SHA256)) {
-		return "", "", "", errors.New("resolved active kit directory escapes tools root")
+	if !samePathString(resolvedKit, filepath.Join(resolvedRoot, sha)) {
+		return "", "", "", fmt.Errorf("resolved %s kit directory escapes tools root", kind)
 	}
 
 	toolManifestPath := filepath.Join(expectedDir, "tool.json")
 	manifestBytes, err := privatefs.ReadFile(toolManifestPath, maxToolManifestBytes)
 	if err != nil {
-		return "", "", "", fmt.Errorf("read active kit tool.json: %w", err)
+		return "", "", "", fmt.Errorf("read %s kit tool.json: %w", kind, err)
 	}
-	sum := sha256.Sum256(manifestBytes)
-	if hex.EncodeToString(sum[:]) != kit.ManifestSHA256 {
-		return "", "", "", errors.New("active kit tool.json checksum mismatch")
+	if expected != nil {
+		sum := sha256.Sum256(manifestBytes)
+		if hex.EncodeToString(sum[:]) != expected.ManifestSHA256 {
+			return "", "", "", errors.New("active kit tool.json checksum mismatch")
+		}
 	}
 	var doc kitToolManifest
 	if err := json.Unmarshal(manifestBytes, &doc); err != nil {
-		return "", "", "", fmt.Errorf("parse active kit tool.json: %w", err)
+		return "", "", "", fmt.Errorf("parse %s kit tool.json: %w", kind, err)
 	}
 	if doc.SchemaVersion != 1 ||
 		doc.Platform+"-"+doc.Arch != target ||
-		doc.SourceCommit != kit.SourceCommit ||
+		(expected != nil && doc.SourceCommit != expected.SourceCommit) ||
 		!safeRelativeKitPath(doc.Python) ||
 		!safeRelativeKitPath(doc.ModuleDir) ||
 		doc.Assets == nil ||
 		doc.Assets[doc.Python] == "" {
-		return "", "", "", errors.New("active kit tool.json metadata mismatch")
+		return "", "", "", fmt.Errorf("%s kit tool.json metadata invalid", kind)
 	}
 	pythonPath, err = verifyRelativeKitEntry(expectedDir, doc.Python, false)
 	if err != nil {
-		return "", "", "", fmt.Errorf("active kit python: %w", err)
+		return "", "", "", fmt.Errorf("%s kit python: %w", kind, err)
 	}
 	moduleDir, err = verifyRelativeKitEntry(expectedDir, doc.ModuleDir, true)
 	if err != nil {
-		return "", "", "", fmt.Errorf("active kit modules: %w", err)
+		return "", "", "", fmt.Errorf("%s kit modules: %w", kind, err)
 	}
 	return pythonPath, moduleDir, expectedDir, nil
 }
@@ -460,19 +503,160 @@ func verifyRelativeKitEntry(kitDir, rel string, expectDir bool) (string, error) 
 	return current, nil
 }
 
+// WriteBundledKitRecord atomically persists a verified bundled baseline kit at
+// <toolsRoot>/bundled.json with 0600 owner-only permissions.
+func WriteBundledKitRecord(toolsRoot string, tool *Tool) error {
+	trimmedRoot := strings.TrimSpace(toolsRoot)
+	if trimmedRoot == "" {
+		return errors.New("tools root is required")
+	}
+	if tool == nil {
+		return errors.New("bundled tool is required")
+	}
+	cleanRoot := filepath.Clean(trimmedRoot)
+	toolRoot, kitDir, ok := KitDirFromTool(tool)
+	if !ok || !samePathOrResolvedParent(toolRoot, cleanRoot) {
+		return errors.New("bundled tool must reside inside <toolsRoot>/<sha256>")
+	}
+	pythonPath, moduleDir, verifiedDir, err := verifyKitDirectory(cleanRoot, kitDir, "", nil)
+	if err != nil {
+		return err
+	}
+	if !samePathOrResolvedParent(pythonPath, tool.Python) || !samePathOrResolvedParent(moduleDir, tool.ModuleDirectory) {
+		return errors.New("bundled tool paths do not match kit tool.json")
+	}
+	record := BundledKitRecord{
+		Schema:          BundledKitRecordSchema,
+		KitDir:          verifiedDir,
+		Python:          pythonPath,
+		ModuleDirectory: moduleDir,
+		Version:         tool.VersionFromDisk(),
+		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
+	}
+	encoded, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return privatefs.WriteFile(BundledKitFilePath(cleanRoot), encoded, false)
+}
+
+// ReadVerifiedBundledKit loads and verifies <toolsRoot>/bundled.json against
+// the kit directory's tool.json on disk, copying StateDirectory and
+// BaseDirectory from template when provided.
+func ReadVerifiedBundledKit(toolsRoot string, template *Tool) (*Tool, string, error) {
+	trimmedRoot := strings.TrimSpace(toolsRoot)
+	if trimmedRoot == "" {
+		return nil, "", os.ErrNotExist
+	}
+	cleanRoot := filepath.Clean(trimmedRoot)
+	raw, err := privatefs.ReadFile(BundledKitFilePath(cleanRoot), MaxBundledKitFileBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	var record BundledKitRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, "", fmt.Errorf("parse bundled.json: %w", err)
+	}
+	if record.Schema != BundledKitRecordSchema {
+		return nil, "", fmt.Errorf("unsupported bundled.json schema %q", record.Schema)
+	}
+	pythonPath, moduleDir, verifiedDir, err := verifyKitDirectory(cleanRoot, record.KitDir, "", nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.TrimSpace(record.Python) != "" && !samePathOrResolvedParent(record.Python, pythonPath) {
+		return nil, "", errors.New("bundled.json python path does not match tool.json")
+	}
+	if strings.TrimSpace(record.ModuleDirectory) != "" && !samePathOrResolvedParent(record.ModuleDirectory, moduleDir) {
+		return nil, "", errors.New("bundled.json moduleDirectory does not match tool.json")
+	}
+	tool := &Tool{
+		Python:          pythonPath,
+		ModuleDirectory: moduleDir,
+	}
+	if template != nil {
+		tool.StateDirectory = template.StateDirectory
+		tool.BaseDirectory = template.BaseDirectory
+	}
+	return tool, verifiedDir, nil
+}
+
+func readUnverifiedActiveKitDir(cleanRoot string) (kitDir string, fileExists bool) {
+	activePath := ActiveKitFilePath(cleanRoot)
+	if activePath == "" {
+		return "", false
+	}
+	if _, err := os.Lstat(activePath); errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	raw, err := readBounded(activePath, MaxActiveKitFileBytes)
+	if err != nil || len(raw) == 0 {
+		return "", true
+	}
+	var partial struct {
+		KitDir string `json:"kitDir"`
+	}
+	if json.Unmarshal(raw, &partial) != nil {
+		return "", true
+	}
+	return strings.TrimSpace(partial.KitDir), true
+}
+
+func resolveBundledBaseline(cleanRoot string, configured *Tool) *Tool {
+	if cleanRoot == "" || cleanRoot == "." {
+		return cloneTool(configured)
+	}
+	recorded, recordedDir, err := ReadVerifiedBundledKit(cleanRoot, configured)
+	if err != nil || recorded == nil {
+		return cloneTool(configured)
+	}
+	if configured == nil {
+		return recorded
+	}
+	rawActiveKitDir, activeExists := readUnverifiedActiveKitDir(cleanRoot)
+	if !activeExists {
+		return cloneTool(configured)
+	}
+	_, cfgDir, okCfg := KitDirFromTool(configured)
+	if !okCfg {
+		return cloneTool(configured)
+	}
+	if samePathOrResolvedParent(cfgDir, recordedDir) {
+		return cloneTool(configured)
+	}
+	if rawActiveKitDir != "" {
+		if samePathOrResolvedParent(cfgDir, rawActiveKitDir) {
+			return recorded
+		}
+		// configured points at a distinct non-active kit (e.g., a newer bundled
+		// baseline installed by a Desktop Shell upgrade).
+		return cloneTool(configured)
+	}
+	// active.json exists on disk but could not be parsed while configured
+	// diverges from the verified bundled baseline: fail closed to bundled.json.
+	return recorded
+}
+
 // ResolveEffectiveKit decides between a verified <toolsRoot>/active.json kit
 // and the bundled/configured baseline kit. It activates active.json iff it
 // verifies cleanly, passes compatibility gates, and is strictly newer than the
 // bundled baseline (or matches an already-reconciled computer.json kitDir when
 // no separate BundledVersion was provided).
 func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveKitOptions) EffectiveKitResolution {
+	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	effectiveBundled := cloneTool(bundled)
+	if cleanRoot != "" && cleanRoot != "." {
+		effectiveBundled = resolveBundledBaseline(cleanRoot, bundled)
+	}
 	active, err := ReadVerifiedActiveKit(toolsRoot, opts.VerifyKitManifestOptions)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return EffectiveKitResolution{
-				Tool:   cloneTool(bundled),
-				Origin: KitOriginBundled,
-				Reason: "no_active_record",
+				Tool:        cloneTool(effectiveBundled),
+				BundledTool: cloneTool(effectiveBundled),
+				Origin:      KitOriginBundled,
+				Reason:      "no_active_record",
 			}
 		}
 		if IsCompatibilityError(err) {
@@ -481,7 +665,8 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 				retired = true
 			}
 			return EffectiveKitResolution{
-				Tool:         cloneTool(bundled),
+				Tool:         cloneTool(effectiveBundled),
+				BundledTool:  cloneTool(effectiveBundled),
 				Origin:       KitOriginBundled,
 				RetiredStale: retired,
 				Reason:       "active_incompatible",
@@ -489,25 +674,27 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 			}
 		}
 		return EffectiveKitResolution{
-			Tool:   cloneTool(bundled),
-			Origin: KitOriginBundled,
-			Reason: "active_unverified",
-			Err:    err,
+			Tool:        cloneTool(effectiveBundled),
+			BundledTool: cloneTool(effectiveBundled),
+			Origin:      KitOriginBundled,
+			Reason:      "active_unverified",
+			Err:         err,
 		}
 	}
 
 	bundledVersion := strings.TrimSpace(opts.BundledVersion)
-	if bundledVersion == "" && bundled != nil {
-		if _, configuredKitDir, ok := KitDirFromTool(bundled); ok && samePathOrResolvedParent(configuredKitDir, active.KitDir) {
-			activeTool := buildActiveTool(active, bundled)
+	if bundledVersion == "" && effectiveBundled != nil {
+		if _, configuredKitDir, ok := KitDirFromTool(effectiveBundled); ok && samePathOrResolvedParent(configuredKitDir, active.KitDir) {
+			activeTool := buildActiveTool(active, effectiveBundled)
 			return EffectiveKitResolution{
-				Tool:   activeTool,
-				Origin: KitOriginActive,
-				Active: active,
-				Reason: "active_matches_configured",
+				Tool:        activeTool,
+				BundledTool: cloneTool(effectiveBundled),
+				Origin:      KitOriginActive,
+				Active:      active,
+				Reason:      "active_matches_configured",
 			}
 		}
-		bundledVersion = bundled.VersionFromDisk()
+		bundledVersion = effectiveBundled.VersionFromDisk()
 	}
 
 	if bundledVersion != "" {
@@ -517,7 +704,8 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 				retired = true
 			}
 			return EffectiveKitResolution{
-				Tool:         cloneTool(bundled),
+				Tool:         cloneTool(effectiveBundled),
+				BundledTool:  cloneTool(effectiveBundled),
 				Origin:       KitOriginBundled,
 				RetiredStale: retired,
 				Reason:       "active_channel_disallowed",
@@ -530,7 +718,8 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 				retired = true
 			}
 			return EffectiveKitResolution{
-				Tool:         cloneTool(bundled),
+				Tool:         cloneTool(effectiveBundled),
+				BundledTool:  cloneTool(effectiveBundled),
 				Origin:       KitOriginBundled,
 				RetiredStale: retired,
 				Reason:       "bundled_overtook_active",
@@ -538,12 +727,13 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		}
 	}
 
-	activeTool := buildActiveTool(active, bundled)
+	activeTool := buildActiveTool(active, effectiveBundled)
 	return EffectiveKitResolution{
-		Tool:   activeTool,
-		Origin: KitOriginActive,
-		Active: active,
-		Reason: "active_newer",
+		Tool:        activeTool,
+		BundledTool: cloneTool(effectiveBundled),
+		Origin:      KitOriginActive,
+		Active:      active,
+		Reason:      "active_newer",
 	}
 }
 
@@ -746,8 +936,10 @@ func PruneUnusedKitDirs(toolsRoot string, opts PruneKitDirsOptions) (PruneKitDir
 		}
 	}
 	// Always protect active and previous rollback kits recorded in active.json,
-	// even if the caller did not pass them explicitly.
+	// and the persisted bundled baseline in bundled.json, even if the caller did
+	// not pass them explicitly.
 	collectActiveRecordRefs(cleanRoot, protectDir)
+	collectBundledRecordRefs(cleanRoot, protectDir)
 	// Always protect any kit referenced by live model deployments, launchers,
 	// pyvenv.cfg files, or Speech/TTS sidecar runtime descriptors.
 	collectLiveLauncherRefs(cleanRoot, opts, knownSHAs, protected)
@@ -823,6 +1015,21 @@ func collectActiveRecordRefs(cleanRoot string, protectDir func(string)) {
 		protectDir(record.Previous.KitDir)
 		protectManifestKitRefs(record.Previous.ManifestRaw, protectDir)
 	}
+}
+
+func collectBundledRecordRefs(cleanRoot string, protectDir func(string)) {
+	raw, err := privatefs.ReadFile(BundledKitFilePath(cleanRoot), MaxBundledKitFileBytes)
+	if err != nil {
+		raw, err = readBounded(BundledKitFilePath(cleanRoot), MaxBundledKitFileBytes)
+		if err != nil {
+			return
+		}
+	}
+	var record BundledKitRecord
+	if json.Unmarshal(raw, &record) != nil {
+		return
+	}
+	protectDir(record.KitDir)
 }
 
 func protectManifestKitRefs(manifestRaw string, protectDir func(string)) {
