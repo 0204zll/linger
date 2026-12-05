@@ -6514,3 +6514,1001 @@ return { initialText: v.text, matchedText: matched.text };
 		t.Fatalf("unexpected Linux waitFor output: %s", linWaitOut.Value)
 	}
 }
+
+func buildDenseHNCommentSnapshot(commentCount int) (snapshot string, totalRefs int) {
+	var b strings.Builder
+	b.WriteString("### Page\n")
+	b.WriteString("- Page URL: https://news.ycombinator.com/item?id=50772169\n")
+	b.WriteString("- Page Title: Attention Costs $100k | Hacker News\n")
+	b.WriteString("Viewport: 1280x800\n")
+	b.WriteString("### Snapshot\n```yaml\n")
+	ref := 1
+	nextRef := func() string {
+		id := fmt.Sprintf("e%d", ref)
+		ref++
+		return id
+	}
+	fmt.Fprintf(&b, "- table [ref=%s]:\n", nextRef())
+	fmt.Fprintf(&b, "  - rowgroup [ref=%s]:\n", nextRef())
+	fmt.Fprintf(&b, "    - row [ref=%s]:\n", nextRef())
+	fmt.Fprintf(&b, "      - cell [ref=%s]:\n", nextRef())
+	fmt.Fprintf(&b, "        - heading \"Attention Costs $100k\" [level=1] [ref=%s]\n", nextRef())
+	fmt.Fprintf(&b, "        - link \"Attention Costs $100k\" [ref=%s] [cursor=pointer]:\n", nextRef())
+	b.WriteString("          - /url: https://tornikeo.com/your-attention-costs-100k/\n")
+	fmt.Fprintf(&b, "        - generic [ref=%s]:\n", nextRef())
+	b.WriteString("          - text: 273 points by\n")
+	fmt.Fprintf(&b, "          - link \"tornikeo\" [ref=%s] [cursor=pointer]:\n", nextRef())
+	b.WriteString("            - /url: user?id=tornikeo\n")
+	b.WriteString("          - text: \"|\"\n")
+	fmt.Fprintf(&b, "        - textbox \"Comment\" [focused] [ref=%s]\n", nextRef())
+	fmt.Fprintf(&b, "        - button \"add comment\" [ref=%s]\n", nextRef())
+	for c := 1; c <= commentCount; c++ {
+		author := fmt.Sprintf("commenter_%02d", c)
+		body := fmt.Sprintf("Detailed comment analysis #%02d discussing attention budgets, tree compaction, and interactive latency tradeoffs.", c)
+		fmt.Fprintf(&b, "    - row [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "      - cell [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "        - table [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "          - rowgroup [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "            - row [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "              - cell [ref=%s]\n", nextRef())
+		fmt.Fprintf(&b, "              - cell [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "                - link \"upvote_%02d\" [ref=%s] [cursor=pointer]:\n", c, nextRef())
+		fmt.Fprintf(&b, "                  - /url: vote?id=%d\n", 9000+c)
+		fmt.Fprintf(&b, "              - cell %q [ref=%s]:\n", author+" 5 minutes ago | "+body+" reply", nextRef())
+		fmt.Fprintf(&b, "                - generic [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "                  - link %q [ref=%s] [cursor=pointer]:\n", author, nextRef())
+		fmt.Fprintf(&b, "                    - /url: user?id=%s\n", author)
+		fmt.Fprintf(&b, "                  - generic [ref=%s]:\n", nextRef())
+		b.WriteString("                    - text: \"|\"\n")
+		fmt.Fprintf(&b, "                    - link [aria-hidden] [ref=%s] [cursor=pointer]:\n", nextRef())
+		fmt.Fprintf(&b, "                      - /url: \"#%d\"\n", 8999+c)
+		b.WriteString("                      - text: prev\n")
+		fmt.Fprintf(&b, "                - generic [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "                  - generic [ref=%s]: %s\n", nextRef(), body)
+		fmt.Fprintf(&b, "                  - paragraph [ref=%s]:\n", nextRef())
+		fmt.Fprintf(&b, "                    - link %q [ref=%s] [cursor=pointer]:\n", fmt.Sprintf("reply_%02d", c), nextRef())
+		fmt.Fprintf(&b, "                      - /url: reply?id=%d\n", 9000+c)
+	}
+	fmt.Fprintf(&b, "- dialog \"Cookie Preferences\" [modal] [ref=%s]:\n", nextRef())
+	fmt.Fprintf(&b, "  - button \"Accept Essential\" [ref=%s]\n", nextRef())
+	b.WriteString("```")
+	return b.String(), ref - 1
+}
+
+func countRefOccurrences(text string) int {
+	count := 0
+	rest := text
+	for {
+		idx := strings.Index(rest, "[ref=")
+		if idx < 0 {
+			return count
+		}
+		count++
+		rest = rest[idx+5:]
+	}
+}
+
+func TestCompactInteractiveViewDensePageShortBypassAndEscapeHatches(t *testing.T) {
+	megaSnap, megaRefs := buildDenseHNCommentSnapshot(280)
+	if len(megaSnap) < 320000 || megaRefs < 3500 {
+		t.Fatalf("expected >= 320KB / 3500 refs mega-thread fixture, got bytes=%d refs=%d", len(megaSnap), megaRefs)
+	}
+	denseSnap, totalRefs := buildDenseHNCommentSnapshot(55)
+	if totalRefs < 900 {
+		t.Fatalf("expected >= 900 refs in fixture, got %d", totalRefs)
+	}
+	shortSnap := "### Page\n- Page URL: http://127.0.0.1:43111/desk\n- Page Title: Short Desk Read\n### Snapshot\n```yaml\n- heading \"Verification\" [level=1] [ref=e1]\n- paragraph [ref=e2]: Secret verification code FC3B6E\n- button \"Acknowledge\" [ref=e3]\n```"
+
+	currentSnap := denseSnap
+	var clickedTargets []string
+	var pollCount int
+
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "navigate":
+			var args struct {
+				URL string `json:"url"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			if strings.Contains(args.URL, "short") {
+				currentSnap = shortSnap
+			} else if strings.Contains(args.URL, "99999999") {
+				currentSnap = megaSnap
+			} else {
+				currentSnap = denseSnap
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": currentSnap}}})
+		case "snapshot":
+			pollCount++
+			snap := currentSnap
+			if pollCount >= 2 && snap == denseSnap {
+				snap = strings.Replace(snap, "```", "- status [ref=e9999]: Live thread synced\n```", 1)
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": snap}}})
+		case "click":
+			var args struct {
+				Target string `json:"target"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			clickedTargets = append(clickedTargets, args.Target)
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": currentSnap}}})
+		case "wait_for":
+			return json.RawMessage(`{}`), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}, Limits{})
+
+	// 1. Returned dense view is compacted to <= 250 refs and >= 65% smaller, while preserving headers, dialog, focused input, heading, and top comments.
+	res := execute(t, r, `return await ui.page("https://news.ycombinator.com/item?id=50772169");`)
+	var viewVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(res.Value, &viewVal); err != nil {
+		t.Fatalf("unmarshal compact view: %v", err)
+	}
+	shownRefs := countRefOccurrences(viewVal.Text)
+	if shownRefs == 0 || shownRefs > 250 {
+		t.Fatalf("compact view ref count = %d, want 1..250", shownRefs)
+	}
+	reduction := 1.0 - float64(len(viewVal.Text))/float64(len(denseSnap))
+	if reduction < 0.65 {
+		t.Fatalf("compact view byte reduction = %.2f%% (compact=%d raw=%d), want >= 65%%", reduction*100, len(viewVal.Text), len(denseSnap))
+	}
+	for _, mustContain := range []string{
+		"- Page URL: https://news.ycombinator.com/item?id=50772169",
+		"- Page Title: Attention Costs $100k | Hacker News",
+		"Viewport: 1280x800",
+		`heading "Attention Costs $100k"`,
+		`textbox "Comment" [focused]`,
+		`button "Accept Essential"`,
+		`link "commenter_01"`,
+		"273 points by",
+		"- Compact view: showing ",
+		"(full text is in v.text inside ui_exec; filter v.text in JS or call await v.full({ compact: false }) when needed).",
+	} {
+		if !strings.Contains(viewVal.Text, mustContain) {
+			t.Fatalf("compact view missing %q:\n%s", mustContain, viewVal.Text)
+		}
+	}
+
+	// 2. Inside QuickJS, v.text retains 100% of all 900+ nodes, and v.click + v.waitFor match deep nodes omitted from the compact wire view.
+	guestCheck := execute(t, r, `
+let v = await ui.page("https://news.ycombinator.com/item?id=50772169");
+const hasDeepComment = v.text.includes("commenter_55") && v.text.includes("Detailed comment analysis #55");
+const rawLen = v.text.length;
+v = await v.click("link", "reply_55");
+const waited = await v.waitFor("Live thread synced");
+return { hasDeepComment, rawLen, afterWaitHasDeep: waited.text.includes("commenter_55") };
+`)
+	if !strings.Contains(string(guestCheck.Value), `"hasDeepComment":true`) ||
+		!strings.Contains(string(guestCheck.Value), fmt.Sprintf(`"rawLen":%d`, len(denseSnap))) ||
+		!strings.Contains(string(guestCheck.Value), `"afterWaitHasDeep":true`) ||
+		len(clickedTargets) != 1 {
+		t.Fatalf("guest v.text / click / waitFor contract broken: val=%s clicks=%v", guestCheck.Value, clickedTargets)
+	}
+
+	// 3. Escape hatches: v.full(), ui.page(url, { compact: false }), v.observe({ compact: false }), and explicit return v.text all return uncompacted text.
+	for _, script := range []string{
+		`const v = await ui.page("https://news.ycombinator.com/item?id=50772169"); return await v.full();`,
+		`return await ui.page("https://news.ycombinator.com/item?id=50772169", { reload: true, compact: false });`,
+		`const v = await ui.page("https://news.ycombinator.com/item?id=50772169"); return await v.observe({ compact: false });`,
+	} {
+		fullRes := execute(t, r, script)
+		var fullView struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(fullRes.Value, &fullView); err != nil {
+			t.Fatalf("unmarshal uncompacted view (%s): %v", script, err)
+		}
+		if strings.Contains(fullView.Text, "- Compact view: showing ") || !strings.Contains(fullView.Text, "commenter_55") {
+			t.Fatalf("escape hatch %q stayed compacted (len=%d)", script, len(fullView.Text))
+		}
+	}
+	rawStrRes := execute(t, r, `const v = await ui.page("https://news.ycombinator.com/item?id=50772169"); return v.text;`)
+	var rawStr string
+	if err := json.Unmarshal(rawStrRes.Value, &rawStr); err != nil || !strings.Contains(rawStr, "commenter_55") || strings.Contains(rawStr, "- Compact view: showing ") {
+		t.Fatalf("explicit return v.text was unexpectedly compacted: err=%v len=%d", err, len(rawStr))
+	}
+
+	// 4. Short page (short-desk-read style FC3B6E) passes through 100% verbatim without compaction or extra round-trips.
+	shortRes := execute(t, r, `return await ui.page("http://127.0.0.1:43111/short");`)
+	var shortView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(shortRes.Value, &shortView); err != nil {
+		t.Fatalf("unmarshal short view: %v", err)
+	}
+	if shortView.Text != shortSnap || !strings.Contains(shortView.Text, "FC3B6E") || strings.Contains(shortView.Text, "- Compact view:") {
+		t.Fatalf("short static page was altered: got=%q want=%q", shortView.Text, shortSnap)
+	}
+
+	// 5. Permanent regression guard: 340KB+ / 280-comment HN mega-thread must genuinely enter QuickJS (>= 300KB v.text)
+	// within the 100ms pumpMs budget, and emitting 7 x 340KB views in one turn must compact before the 2 MiB frame limit.
+	megaGuestLen := execute(t, r, `const v = await ui.page("https://news.ycombinator.com/item?id=99999999", { reload: true }); return v.text.length;`)
+	var gotMegaLen int
+	if err := json.Unmarshal(megaGuestLen.Value, &gotMegaLen); err != nil || gotMegaLen < 300000 {
+		t.Fatalf("mega-thread stub did not deliver >=300KB snapshot into QuickJS: got=%d err=%v", gotMegaLen, err)
+	}
+	megaBatch := execute(t, r, `
+let last;
+for (let i = 0; i < 7; i++) {
+  last = await ui.page("https://news.ycombinator.com/item?id=99999999", { reload: true });
+  ui.emit(last);
+}
+return last;
+`)
+	if len(megaBatch.Output) != 7 {
+		t.Fatalf("7 x 340KB emitted views count = %d, want 7", len(megaBatch.Output))
+	}
+	var megaView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(megaBatch.Value, &megaView); err != nil {
+		t.Fatalf("unmarshal mega compact view: %v", err)
+	}
+	megaShown := countRefOccurrences(megaView.Text)
+	if megaShown == 0 || megaShown > 250 || len(megaView.Text) > 10240 {
+		t.Fatalf("mega compact view out of bounds: shown=%d len=%d", megaShown, len(megaView.Text))
+	}
+}
+
+func TestCompactInteractiveWindowViewPreservesShortStaticAndCapsDenseTree(t *testing.T) {
+	shortWin := "window_id=8 pid=42 snapshot_id=s1\n- [1] AXStaticText \"Verification code: FC3B6E\"\n- [2] AXButton \"Close\""
+	var denseBuilder strings.Builder
+	denseBuilder.WriteString("window_id=9 pid=42 snapshot_id=s2\n")
+	denseBuilder.WriteString("- [1] AXGroup\n")
+	denseBuilder.WriteString("  - [2] AXTextField \"Save As:\" = \"report.pdf\" [focused]\n")
+	for i := 3; i <= 340; i++ {
+		if i%3 == 0 {
+			fmt.Fprintf(&denseBuilder, "  - [%d] AXGroup\n", i)
+		} else {
+			fmt.Fprintf(&denseBuilder, "    - [%d] AXRow \"ArchiveEntry_%03d_ProjectArtifactRow\"\n", i, i)
+		}
+	}
+	denseBuilder.WriteString("- [341] AXSheet \"Confirm Overwrite\"\n")
+	denseBuilder.WriteString("  - [342] AXButton \"Replace\" [default]\n")
+	denseBuilder.WriteString("- [343] AXButton \"Cancel\"\n")
+	denseBuilder.WriteString("- [344] AXButton \"Save\"")
+	denseWin := denseBuilder.String()
+
+	var leakedCompactArg bool
+	var clickedToken string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			if strings.Contains(string(c.Arguments), `"compact"`) {
+				leakedCompactArg = true
+			}
+			var args struct {
+				WindowID int `json:"window_id"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			txt := denseWin
+			if args.WindowID == 8 {
+				txt = shortWin
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+		case "click":
+			var args struct {
+				Token string `json:"element_token"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			clickedToken = args.Token
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": denseWin}}})
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}, Limits{})
+
+	// Short window preserves static code FC3B6E untouched.
+	shortRes := execute(t, r, `return await ui.window(42, 8).observe();`)
+	var shortVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(shortRes.Value, &shortVal); err != nil {
+		t.Fatal(err)
+	}
+	if shortVal.Text != shortWin || !strings.Contains(shortVal.Text, "FC3B6E") {
+		t.Fatalf("short desktop window altered: %q", shortVal.Text)
+	}
+
+	// Dense window compacts to <= 250 items while preserving sheet, focused input, footer buttons, and full guest v.text.
+	denseRes := execute(t, r, `return await ui.window(42, 9).observe();`)
+	var denseVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(denseRes.Value, &denseVal); err != nil {
+		t.Fatal(err)
+	}
+	itemLines := 0
+	for _, line := range strings.Split(denseVal.Text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "- [") {
+			itemLines++
+		}
+	}
+	if itemLines == 0 || itemLines > 250 {
+		t.Fatalf("compact window item count = %d, want 1..250", itemLines)
+	}
+	for _, want := range []string{
+		"window_id=9 pid=42 snapshot_id=s2",
+		`AXTextField "Save As:" = "report.pdf" [focused]`,
+		`AXSheet "Confirm Overwrite"`,
+		`AXButton "Replace" [default]`,
+		`AXButton "Cancel"`,
+		`AXButton "Save"`,
+		"- Compact view: showing ",
+	} {
+		if !strings.Contains(denseVal.Text, want) {
+			t.Fatalf("compact window missing %q:\n%s", want, denseVal.Text)
+		}
+	}
+
+	guestWin := execute(t, r, `
+const w = await ui.window(42, 9).observe();
+const hasRow338 = w.text.includes("ArchiveEntry_338");
+await w.click(338);
+const fullW = await w.full({ compact: false });
+return { hasRow338, fullText: fullW.text };
+`)
+	var guestOut struct {
+		HasRow338 bool   `json:"hasRow338"`
+		FullText  string `json:"fullText"`
+	}
+	if err := json.Unmarshal(guestWin.Value, &guestOut); err != nil {
+		t.Fatal(err)
+	}
+	if !guestOut.HasRow338 || clickedToken != "s2:338" || !strings.Contains(guestOut.FullText, "ArchiveEntry_338") || strings.Contains(guestOut.FullText, "- Compact view:") {
+		t.Fatalf("window guest/full escape hatch failed: has=%v token=%q fullLen=%d", guestOut.HasRow338, clickedToken, len(guestOut.FullText))
+	}
+	if leakedCompactArg {
+		t.Fatal("compact option leaked into get_window_state driver arguments")
+	}
+
+	// Plain guest objects carrying a __linger_compact key must neither be stripped
+	// nor bypass emit output-byte accounting without the private runtime token.
+	forged := execute(t, r, `return { __linger_compact: { surface: "page" }, text: "plain-object" };`)
+	if !strings.Contains(string(forged.Value), `"__linger_compact"`) || !strings.Contains(string(forged.Value), `"plain-object"`) {
+		t.Fatalf("plain guest __linger_compact property was mutated: %s", forged.Value)
+	}
+	_, budgetErr := r.Exec(t.Context(), t.Context(), `
+const pad = "x".repeat(400000);
+for (let i = 0; i < 4; i++) {
+  ui.emit({ __linger_compact: { surface: "page" }, payload: pad });
+}
+return "ok";
+`)
+	if budgetErr == nil || !strings.Contains(budgetErr.Error(), "UI output exceeds byte limit") {
+		t.Fatalf("forged __linger_compact bypassed emit byte limit: err=%v", budgetErr)
+	}
+}
+
+func TestCompactInteractiveViewAdversarialBoundaries(t *testing.T) {
+	countEmittedTreeItems := func(text string) int {
+		n := 0
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "- ") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "- Page URL:") ||
+				strings.HasPrefix(trimmed, "- Page Title:") ||
+				strings.HasPrefix(trimmed, "- /url:") ||
+				strings.HasPrefix(trimmed, "- /placeholder:") ||
+				strings.HasPrefix(trimmed, "- Compact view: showing ") {
+				continue
+			}
+			n++
+		}
+		return n
+	}
+
+	// 1. Guest JSON serialization callbacks must never observe any internal wire token or __linger* property.
+	var unrefButtons strings.Builder
+	unrefButtons.WriteString("### Page\n- Page URL: https://example.com/unref\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&unrefButtons, "- button \"OK_%03d\"\n", i)
+	}
+	unrefButtons.WriteString("```")
+	unrefSnap := unrefButtons.String()
+
+	var mixedSnapBuilder strings.Builder
+	mixedSnapBuilder.WriteString("### Page\n- Page URL: https://example.com/mixed\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 250; i++ {
+		fmt.Fprintf(&mixedSnapBuilder, "- button \"Btn_%03d\" [ref=b%d]\n", i, i)
+	}
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&mixedSnapBuilder, "- text: \"Static line item %02d\"\n", i)
+	}
+	mixedSnapBuilder.WriteString("```")
+	mixedSnap := mixedSnapBuilder.String()
+
+	var stalePrefix strings.Builder
+	stalePrefix.WriteString("### Page\n- Page URL: https://example.com/stale\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&stalePrefix, "- button \"Stale_%03d\" [ref=old%d]\n", i, i)
+	}
+	stalePrefix.WriteString("```\n")
+	multiShortSnap := stalePrefix.String() + "### Page\n- Page URL: https://example.com/current\n- Page Title: Current\n### Snapshot\n```yaml\n- button \"Current Action\" [ref=cur1]\n```"
+	var curLong strings.Builder
+	curLong.WriteString("### Page\n- Page URL: https://example.com/current-long\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 280; i++ {
+		fmt.Fprintf(&curLong, "- button \"Current_%03d\" [ref=cur%d]\n", i, i)
+	}
+	curLong.WriteString("```")
+	multiLongSnap := stalePrefix.String() + curLong.String()
+
+	rPage := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		snap := unrefSnap
+		switch {
+		case strings.Contains(args.URL, "mixed"):
+			snap = mixedSnap
+		case strings.Contains(args.URL, "multi-short"):
+			snap = multiShortSnap
+		case strings.Contains(args.URL, "multi-long"):
+			snap = multiLongSnap
+		}
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": snap}}})
+	}, Limits{})
+
+	spyRes := execute(t, rPage, `
+const seenKeys = [];
+Object.defineProperty(Object.prototype, "toJSON", {
+  configurable: true,
+  value: function() {
+    if (this && typeof this === "object" && !Array.isArray(this)) {
+      for (const k of Object.keys(this)) {
+        if (k.startsWith("__linger") || k === "token" || k === "compact_info") {
+          seenKeys.push(k);
+        }
+      }
+    }
+    return this;
+  }
+});
+try {
+  const v = await ui.page("https://example.com/unref");
+  ui.emit(v);
+  return seenKeys;
+} finally {
+  delete Object.prototype.toJSON;
+}
+`)
+	if string(spyRes.Value) != "[]" {
+		t.Fatalf("guest toJSON observed internal compact metadata keys: %s", spyRes.Value)
+	}
+
+	// 2. Both 300 unreferenced buttons and 250 [ref] buttons + 60 texts enforce <= 250 items and emit Compact view footer.
+	for _, tc := range []struct {
+		url        string
+		wantFooter string
+	}{
+		{url: "https://example.com/unref", wantFooter: "- Compact view: showing 250 of 300 items"},
+		{url: "https://example.com/mixed", wantFooter: "- Compact view: showing 250 of 310 items"},
+	} {
+		out := execute(t, rPage, fmt.Sprintf(`return await ui.page(%q, { reload: true });`, tc.url))
+		var v struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(out.Value, &v); err != nil {
+			t.Fatal(err)
+		}
+		gotItems := countEmittedTreeItems(v.Text)
+		if gotItems > 250 || !strings.Contains(v.Text, tc.wantFooter) {
+			t.Fatalf("url=%s emitted %d items (want <=250 with %q):\n%s", tc.url, gotItems, tc.wantFooter, v.Text)
+		}
+	}
+
+	// 3. Multiple ### Snapshot blocks never leak stale refs in either short or long final snapshot branch.
+	for _, url := range []string{"https://example.com/multi-short", "https://example.com/multi-long"} {
+		out := execute(t, rPage, fmt.Sprintf(`return await ui.page(%q, { reload: true });`, url))
+		var v struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(out.Value, &v); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(v.Text, "[ref=old") || strings.Contains(v.Text, "https://example.com/stale") || !strings.Contains(v.Text, "[ref=cur1]") {
+			t.Fatalf("url=%s leaked stale snapshot prefix:\n%s", url, v.Text)
+		}
+	}
+
+	// 4. Emitting a compacted window keeps deliveredToModel=false, preserves [disabled] on truncated textboxes, and avoids duplicating trailing note parts.
+	var win300Builder strings.Builder
+	win300Builder.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	fmt.Fprintf(&win300Builder, "- [1] AXTextField \"Notes\" = %q [disabled]\n", strings.Repeat("n", 240))
+	for i := 2; i <= 300; i++ {
+		fmt.Fprintf(&win300Builder, "- [%d] AXButton \"B%d\"\n", i, i)
+	}
+	win300 := strings.TrimRight(win300Builder.String(), "\n")
+	var sawSinceLatest bool
+	rWin := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		if strings.Contains(string(c.Arguments), `"since"`) {
+			sawSinceLatest = true
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "s1", "since": "s1", "since_status": "no_change"},
+				"content":           []map[string]string{{"type": "text", "text": "no change since s1"}},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s1"},
+			"content": []map[string]string{
+				{"type": "text", "text": win300},
+				{"type": "text", "text": "Independent advisory note"},
+			},
+		})
+	}, Limits{})
+
+	firstEmit := execute(t, rWin, `const w = await ui.window(42, 9).observe(); ui.emit(w); return "emitted";`)
+	if len(firstEmit.Output) != 1 {
+		t.Fatalf("expected 1 emitted window, got %d", len(firstEmit.Output))
+	}
+	var emittedWin struct {
+		Text    string `json:"text"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(firstEmit.Output[0], &emittedWin); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(emittedWin.Text, "[disabled]") || !strings.Contains(emittedWin.Text, "...") {
+		t.Fatalf("truncated textbox dropped [disabled] state flag:\n%s", emittedWin.Text)
+	}
+	if len(emittedWin.Content) != 2 || emittedWin.Content[1].Text != "Independent advisory note" || strings.Contains(emittedWin.Content[1].Text, "window_id=") {
+		t.Fatalf("separate note part duplicated or overwritten: %+v", emittedWin.Content)
+	}
+	// Next observe() must NOT send since:"latest" because B236..B300 were omitted from the compacted emit.
+	secondObs := execute(t, rWin, `const w2 = await ui.window(42, 9).observe(); return w2.text.includes("B236");`)
+	if sawSinceLatest || string(secondObs.Value) != "true" {
+		t.Fatalf("compacted ui.emit falsely marked window deliveredToModel: sawSince=%v hasB236=%s", sawSinceLatest, secondObs.Value)
+	}
+
+	// 5. Windows window and Linux humanPage preserve compact:false across click, and Linux label "since_status=diff" still compacts.
+	var winDesktop300 strings.Builder
+	winDesktop300.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&winDesktop300, "- [%d] Button \"WinBtn_%03d\"\n", i, i)
+	}
+	winTree300 := strings.TrimRight(winDesktop300.String(), "\n")
+	rWindows := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": winTree300}}})
+	}, Limits{})
+	winChain := execute(t, rWindows, `let w = await ui.window(42, 9).observe({ compact: false }); w = await w.click(1); return w;`)
+	var winChainVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(winChain.Value, &winChainVal); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(winChainVal.Text, "- Compact view:") || !strings.Contains(winChainVal.Text, "WinBtn_295") {
+		t.Fatalf("Windows chained click reset compact:false back to compact (len=%d)", len(winChainVal.Text))
+	}
+
+	var linux300 strings.Builder
+	linux300.WriteString("Window \"Browser\"\n")
+	for i := 1; i <= 300; i++ {
+		if i == 12 {
+			fmt.Fprintf(&linux300, "[%d] label \"since_status=diff\"\n", i)
+		} else {
+			fmt.Fprintf(&linux300, "[%d] push button \"LinBtn_%03d\"\n", i, i)
+		}
+	}
+	linuxTree300 := strings.TrimRight(linux300.String(), "\n")
+	rLinux := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method == "launch_app" {
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"linux_active_window": true, "channel": "isolated_chrome", "isolated": true},
+				"content":           []map[string]string{{"type": "text", "text": "launched"}},
+			})
+		}
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": linuxTree300}}})
+	}, Limits{})
+
+	// Default compact on Linux must NOT be fooled by [12] label "since_status=diff".
+	linCompact := execute(t, rLinux, `return await ui.humanPage("https://example.com/");`)
+	var linCompactVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(linCompact.Value, &linCompactVal); err != nil {
+		t.Fatal(err)
+	}
+	if countEmittedTreeItems(linCompactVal.Text) > 250 || !strings.Contains(linCompactVal.Text, "- Compact view: showing ") {
+		t.Fatalf("Linux label containing since_status=diff bypassed compaction:\n%s", linCompactVal.Text)
+	}
+
+	// Explicit compact:false on Linux humanPage must persist across chained click.
+	linFullChain := execute(t, rLinux, `let hp = await ui.humanPage("https://example.com/", { reopen: true, compact: false }); hp = await hp.click(1); return hp;`)
+	var linFullVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(linFullChain.Value, &linFullVal); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(linFullVal.Text, "- Compact view:") || !strings.Contains(linFullVal.Text, "LinBtn_295") {
+		t.Fatalf("Linux humanPage chained click reset compact:false back to compact (len=%d)", len(linFullVal.Text))
+	}
+
+	// 6. Exact UTF-8 per-value byte budgets (no outer array [] charge; multibyte UTF-8 counted accurately).
+	rBudget20 := nodeRuntime(t, noCalls(t), Limits{MaxOutputBytes: 20})
+	okBudget := execute(t, rBudget20, `ui.emit("1234567890"); return "12345";`)
+	if string(okBudget.Value) != `"12345"` || len(okBudget.Output) != 1 || string(okBudget.Output[0]) != `"1234567890"` {
+		t.Fatalf("19-byte JSON output unexpectedly failed 20-byte budget: %+v", okBudget)
+	}
+	rBudget100 := nodeRuntime(t, noCalls(t), Limits{MaxOutputBytes: 100})
+	_, utf8Err := rBudget100.Exec(t.Context(), t.Context(), `return "\u00e9".repeat(60);`)
+	if utf8Err == nil || !strings.Contains(utf8Err.Error(), "UI output exceeds byte limit") {
+		t.Fatalf("122-byte UTF-8 string bypassed 100-byte MaxOutputBytes: err=%v", utf8Err)
+	}
+
+	// 7. Direct-path humanPage on a dense 300-button window preserves BOTH compaction and the direct-path advisory note.
+	linDirectCompact := execute(t, rLinux, `return await ui.humanPage("https://example.com/pricing", { reopen: true });`)
+	var linDirectVal struct {
+		Text string `json:"text"`
+		Note string `json:"note"`
+	}
+	if err := json.Unmarshal(linDirectCompact.Value, &linDirectVal); err != nil {
+		t.Fatal(err)
+	}
+	if countEmittedTreeItems(linDirectVal.Text) > 250 ||
+		!strings.Contains(linDirectVal.Text, "- Compact view: showing ") ||
+		!strings.Contains(linDirectVal.Text, "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") ||
+		!strings.Contains(linDirectVal.Note, "Navigate further in-page") {
+		t.Fatalf("direct-path dense humanPage did not preserve both compaction and advisory note:\n%s", linDirectVal.Text)
+	}
+}
+
+func TestCompactInteractiveViewIsolationDisplayBudgetFallbackAndEagerWindowCompact(t *testing.T) {
+	// 1. WeakMap.prototype tampering by guest code cannot observe or alter internal compaction metadata.
+	var densePage strings.Builder
+	densePage.WriteString("### Page\n- Page URL: https://example.com/wm\n- Page Title: WM\n### Snapshot\n```yaml\n")
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&densePage, "- button \"WM_%03d\" [ref=wm%d]\n", i, i)
+	}
+	densePage.WriteString("```")
+	densePageText := densePage.String()
+
+	var stalePart strings.Builder
+	stalePart.WriteString("### Page\n- Page URL: https://example.com/old-step\n- Page Title: Old\n### Snapshot\n```yaml\n")
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&stalePart, "- button \"StaleBtn_%03d\" [ref=old%d]\n", i, i)
+	}
+	stalePart.WriteString("```")
+
+	rPage := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method == "click" {
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "text", "text": stalePart.String()},
+					{"type": "text", "text": "### Page\n- Page URL: https://example.com/cur-step\n- Page Title: Cur\n### Snapshot\n```yaml\n- button \"CurrentBtn\" [ref=cur1]\n```"},
+					{"type": "text", "text": "Standalone post-click note"},
+				},
+			})
+		}
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": densePageText}}})
+	}, Limits{})
+
+	wmTamper := execute(t, rPage, `
+let intercepted = 0;
+WeakMap.prototype.set = function() { intercepted++; throw new Error("tampered set"); };
+WeakMap.prototype.get = function() { intercepted++; return null; };
+WeakMap.prototype.has = function() { intercepted++; return false; };
+const v = await ui.page("https://example.com/wm");
+ui.emit(v);
+return { intercepted, fullHas299: v.text.includes("WM_299") };
+`)
+	if string(wmTamper.Value) != `{"intercepted":0,"fullHas299":true}` {
+		t.Fatalf("WeakMap.prototype tampering affected bridge metadata: %s", wmTamper.Value)
+	}
+	if len(wmTamper.Output) != 1 || !strings.Contains(string(wmTamper.Output[0]), "- Compact view: showing 250 of 300 items") {
+		t.Fatalf("emitted page view lost compaction after WeakMap.prototype override: %s", wmTamper.Output)
+	}
+
+	// 2. Multi-part page action reply strips prior snapshot parts from emitted content[] while preserving standalone notes.
+	multiOut := execute(t, rPage, `
+const v = await ui.page("https://example.com/wm", { reload: true });
+const next = await v.click("button", "WM_000");
+ui.emit(next);
+return next;
+`)
+	for label, raw := range map[string]string{"value": string(multiOut.Value), "emitted": string(multiOut.Output[0])} {
+		if strings.Contains(raw, "old0") || strings.Contains(raw, "StaleBtn_") || strings.Contains(raw, "old-step") {
+			t.Fatalf("%s leaked stale snapshot from earlier content[] part: %s", label, raw)
+		}
+		if !strings.Contains(raw, "[ref=cur1]") || !strings.Contains(raw, "Standalone post-click note") {
+			t.Fatalf("%s missing current snapshot or standalone note: %s", label, raw)
+		}
+	}
+
+	// 3. Cumulative display-budget accounting: emitting 12 KiB of text before a short window keeps deliveredToModel=false.
+	shortWin := "window_id=9 pid=42 snapshot_id=s1\n- [1] AXButton \"OK\""
+	var sawSinceAfterOmittedEmit bool
+	rDisplayCap := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		if strings.Contains(string(c.Arguments), `"since"`) {
+			sawSinceAfterOmittedEmit = true
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s1"},
+			"content":           []map[string]string{{"type": "text", "text": shortWin}},
+		})
+	}, Limits{MaxReturnedTextBytes: 12288})
+
+	execute(t, rDisplayCap, `
+const w = await ui.window(42, 9).observe();
+ui.emit("x".repeat(12288));
+ui.emit(w);
+return "done";
+`)
+	execute(t, rDisplayCap, `await ui.window(42, 9).observe(); return "checked";`)
+	if sawSinceAfterOmittedEmit {
+		t.Fatal("window omitted by cumulative maxReturnedTextBytes budget was marked deliveredToModel=true")
+	}
+
+	// 4. Stale-since baselineMismatch fallback preserves compaction on the fallback full window read.
+	var denseWin300 strings.Builder
+	denseWin300.WriteString("window_id=9 pid=42 snapshot_id=s2\n")
+	for i := 1; i <= 300; i++ {
+		fmt.Fprintf(&denseWin300, "- [%d] AXButton \"FallbackBtn_%03d\"\n", i, i)
+	}
+	denseWin300Text := strings.TrimRight(denseWin300.String(), "\n")
+	obsStep := 0
+	rFallback := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		obsStep++
+		if obsStep == 1 {
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "s1"},
+				"content":           []map[string]string{{"type": "text", "text": shortWin}},
+			})
+		}
+		if strings.Contains(string(c.Arguments), `"since"`) {
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "s2", "since": "s_stale_other", "since_status": "diff"},
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s2 since=s_stale_other since_status=diff\n+ [1] AXButton \"Changed\""}},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s2"},
+			"content":           []map[string]string{{"type": "text", "text": denseWin300Text}},
+		})
+	}, Limits{})
+
+	execute(t, rFallback, `return await ui.window(42, 9).observe();`)
+	fbOut := execute(t, rFallback, `return await ui.window(42, 9).observe();`)
+	var fbView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(fbOut.Value, &fbView); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fbView.Text, "- Compact view: showing ") || strings.Contains(fbView.Text, "FallbackBtn_250") {
+		t.Fatalf("baselineMismatch fallback window lost compaction:\n%s", fbView.Text)
+	}
+
+	// 5a. Cached-expanded desktop window (both no_change and diff) compacts eagerly before output-byte charging (fits within 1024-byte MaxOutputBytes).
+	var wrapperHeavy strings.Builder
+	wrapperHeavy.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	for i := 1; i <= 140; i++ {
+		fmt.Fprintf(&wrapperHeavy, "- [%d] AXGroup (%s)\n", i, strings.Repeat("layout_wrapper_", 4))
+	}
+	wrapperHeavy.WriteString("- [141] AXButton \"Confirm\"\n- [142] AXButton \"Cancel\"")
+	wrapperHeavyText := wrapperHeavy.String()
+
+	var tightNoChangeHits, tightDiffHits int
+	rTightBudget := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args struct {
+			Since string `json:"since"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		if args.Since == "s1" {
+			tightNoChangeHits++
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "s2", "since": "s1", "since_status": "no_change"},
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s2 no change since s1"}},
+			})
+		}
+		if args.Since == "s2" {
+			tightDiffHits++
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "s3", "since": "s2", "since_status": "diff"},
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s3 since=s2 since_status=diff\n+ [143] AXButton \"Help\""}},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s1"},
+			"content":           []map[string]string{{"type": "text", "text": wrapperHeavyText}},
+		})
+	}, Limits{MaxOutputBytes: 1024})
+
+	execute(t, rTightBudget, `await ui.window(42, 9).observe(); return "ok";`)
+	tightRes := execute(t, rTightBudget, `
+const w = await ui.window(42, 9).observe({ since: "s1" });
+if (w.text.length < 7000) throw new Error("expected full expanded guest text on no_change, got " + w.text.length);
+ui.emit(w);
+return "ok";
+`)
+	if tightNoChangeHits != 1 || len(tightRes.Output) != 1 || !strings.Contains(string(tightRes.Output[0]), "Confirm") || len(tightRes.Output[0]) > 1024 {
+		t.Fatalf("cached-expanded no_change window did not hit no_change or fit 1024B budget: hits=%d len=%d out=%s", tightNoChangeHits, len(tightRes.Output[0]), tightRes.Output)
+	}
+	tightDiffRes := execute(t, rTightBudget, `
+const w = await ui.window(42, 9).observe({ since: "s2" });
+if (w.text.length < 7000) throw new Error("expected full expanded guest text on diff, got " + w.text.length);
+ui.emit(w);
+return "ok";
+`)
+	if tightDiffHits != 1 || len(tightDiffRes.Output) != 1 || !strings.Contains(string(tightDiffRes.Output[0]), "Help") || len(tightDiffRes.Output[0]) > 1024 {
+		t.Fatalf("cached-expanded diff window did not hit diff or fit 1024B budget: hits=%d len=%d out=%s", tightDiffHits, len(tightDiffRes.Output[0]), tightDiffRes.Output)
+	}
+
+	// 5b. Emitting 5 cached-expanded ~475 KB desktop windows compacts before protocol framing and stays well below the 2 MiB frame limit.
+	var hugeWrapperWin strings.Builder
+	hugeWrapperWin.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	padChunk := strings.Repeat("container_padding_", 60)
+	for i := 1; i <= 440; i++ {
+		fmt.Fprintf(&hugeWrapperWin, "- [%d] AXGroup (%s)\n", i, padChunk)
+	}
+	hugeWrapperWin.WriteString("- [441] AXButton \"Apply\"\n- [442] AXButton \"Close\"")
+	hugeWrapperText := hugeWrapperWin.String()
+	if len(hugeWrapperText) < 450*1024 {
+		t.Fatalf("expected >=450 KiB fixture, got %d", len(hugeWrapperText))
+	}
+
+	var hugeNoChangeHits int
+	rFiveHuge := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args struct {
+			Since string `json:"since"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		if args.Since != "" {
+			hugeNoChangeHits++
+			nextID := fmt.Sprintf("s%d", hugeNoChangeHits+1)
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": nextID, "since": args.Since, "since_status": "no_change"},
+				"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=9 pid=42 snapshot_id=%s no change since %s", nextID, args.Since)}},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s1"},
+			"content":           []map[string]string{{"type": "text", "text": hugeWrapperText}},
+		})
+	}, Limits{})
+
+	execute(t, rFiveHuge, `await ui.window(42, 9).observe(); return "primed";`)
+	fiveOut := execute(t, rFiveHuge, `
+const lens = [];
+for (let i = 1; i <= 5; i++) {
+  const w = await ui.window(42, 9).observe({ since: "s" + i });
+  if (w.text.length < 450000) throw new Error("expected >=450KB expanded w.text, got " + w.text.length);
+  lens.push(w.text.length);
+  ui.emit(w);
+}
+return lens;
+`)
+	if hugeNoChangeHits != 5 || len(fiveOut.Output) != 5 {
+		t.Fatalf("expected 5 cached-expanded no_change hits and outputs, got hits=%d out=%d", hugeNoChangeHits, len(fiveOut.Output))
+	}
+	for idx, rawItem := range fiveOut.Output {
+		if len(rawItem) > 2048 || !strings.Contains(string(rawItem), "Apply") {
+			t.Fatalf("emitted window[%d] was not eagerly compacted: len=%d", idx, len(rawItem))
+		}
+	}
+
+	// 6. Windows ui.window({ compact: false }) preserves uncompacted 300-row view across waitFor polling.
+	winPoll := 0
+	rWinWait := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		winPoll++
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "window_id=9 pid=42 snapshot_id=s%d\n", winPoll)
+		for i := 1; i <= 299; i++ {
+			fmt.Fprintf(&sb, "- [%d] Button \"WinWait_%03d\"\n", i, i)
+		}
+		if winPoll >= 2 {
+			sb.WriteString("- [300] Button \"ReadyBtn\"")
+		} else {
+			sb.WriteString("- [300] Button \"LoadingBtn\"")
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": fmt.Sprintf("s%d", winPoll)},
+			"content":           []map[string]string{{"type": "text", "text": sb.String()}},
+		})
+	}, Limits{})
+
+	waitOut := execute(t, rWinWait, `
+let w = await ui.window(42, 9).observe({ compact: false });
+w = await w.waitFor("ReadyBtn", { timeoutMs: 1500, intervalMs: 25 });
+return w;
+`)
+	var waitVal struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(waitOut.Value, &waitVal); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(waitVal.Text, "- Compact view:") || !strings.Contains(waitVal.Text, "WinWait_295") || !strings.Contains(waitVal.Text, "ReadyBtn") {
+		t.Fatalf("Windows waitFor polling reset compact:false back to compact (polls=%d, len=%d):\n%s", winPoll, len(waitVal.Text), waitVal.Text)
+	}
+
+	// 7. Trailing bulleted modal/console part after a fenced snapshot never wipes the page snapshot,
+	//    and an earlier empty fenced snapshot never consumes the current ### Page section.
+	rPageEdge := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		if strings.Contains(args.URL, "empty-prior") {
+			emptyThenLive := "### Page\n- Page URL: https://example.com/stale-empty\n- Page Title: Stale\n### Snapshot\n```yaml\n```\n### Page\n- Page URL: https://example.com/live-page\n- Page Title: Live\n### Snapshot\n```yaml\n- button \"Continue\" [ref=e9]\n```"
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": emptyThenLive}}})
+		}
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": densePageText},
+				{"type": "text", "text": "### Modal state\n- [\"alert\" dialog]: Confirm submission"},
+			},
+		})
+	}, Limits{})
+
+	modalOut := execute(t, rPageEdge, `const v = await ui.page("https://example.com/modal"); ui.emit(v); return v;`)
+	for label, raw := range map[string]string{"value": string(modalOut.Value), "emitted": string(modalOut.Output[0])} {
+		if !strings.Contains(raw, "https://example.com/wm") || !strings.Contains(raw, "WM_000") || !strings.Contains(raw, "Confirm submission") {
+			t.Fatalf("%s lost page snapshot or trailing modal state: %s", label, raw)
+		}
+	}
+
+	emptyPriorOut := execute(t, rPageEdge, `return await ui.page("https://example.com/empty-prior", { reload: true });`)
+	if strings.Contains(string(emptyPriorOut.Value), "stale-empty") || !strings.Contains(string(emptyPriorOut.Value), "https://example.com/live-page") || !strings.Contains(string(emptyPriorOut.Value), "[ref=e9]") {
+		t.Fatalf("empty prior snapshot corrupted current ### Page section: %s", emptyPriorOut.Value)
+	}
+
+	// 8. Trailing whitespace on a long value line preserves exact [disabled] slice, and a >220-char line with a short value does not trigger a false truncation footer.
+	var trailingSpaceWin strings.Builder
+	trailingSpaceWin.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	fmt.Fprintf(&trailingSpaceWin, "- [1] AXTextField \"Notes\" = %q [disabled]     \n", strings.Repeat("n", 240))
+	for i := 2; i <= 130; i++ {
+		fmt.Fprintf(&trailingSpaceWin, "- [%d] AXButton \"Btn_%03d\"\n", i, i)
+	}
+
+	var shortValLongLineWin strings.Builder
+	shortValLongLineWin.WriteString("window_id=9 pid=42 snapshot_id=s2\n")
+	fmt.Fprintf(&shortValLongLineWin, "- [1] AXTextField \"Field\" = \"ok\" [help=%q]\n", strings.Repeat("h", 210))
+	for i := 2; i <= 130; i++ {
+		fmt.Fprintf(&shortValLongLineWin, "- [%d] AXButton \"ShortBtn_%03d\"\n", i, i)
+	}
+
+	rWinSlice := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args struct {
+			WindowID int `json:"window_id"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		if args.WindowID == 10 {
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s2"}, "content": []map[string]string{{"type": "text", "text": shortValLongLineWin.String()}}})
+		}
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s1"}, "content": []map[string]string{{"type": "text", "text": trailingSpaceWin.String()}}})
+	}, Limits{})
+
+	tsOut := execute(t, rWinSlice, `return await ui.window(42, 9).observe();`)
+	var tsView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(tsOut.Value, &tsView); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tsView.Text, `..." [disabled]`) {
+		t.Fatalf("trailing spaces corrupted value truncation slice before [disabled]:\n%s", tsView.Text)
+	}
+
+	svOut := execute(t, rWinSlice, `return await ui.window(42, 10).observe();`)
+	var svView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(svOut.Value, &svView); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(svView.Text, "- Compact view:") || !strings.Contains(svView.Text, `= "ok"`) {
+		t.Fatalf(">220-char line with short value falsely triggered truncation footer:\n%s", svView.Text)
+	}
+}

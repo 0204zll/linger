@@ -152,6 +152,7 @@ type Library struct {
 	closed  bool
 	current *wire.LocalModelsSnapshot
 	specs   []DirectPiModelSpec
+	specGen uint64
 	// loaded identifies the loaded models of the last status read; nil
 	// before the first one.
 	loaded *string
@@ -891,26 +892,81 @@ func (l *Library) PublishCachedIfFresh(ctx context.Context) bool {
 	return true
 }
 
+func mergeLoadedSpecsInto(existing, incoming []DirectPiModelSpec) []DirectPiModelSpec {
+	if len(existing) == 0 {
+		return slices.Clone(incoming)
+	}
+	out := slices.Clone(existing)
+	for _, spec := range incoming {
+		idx := slices.IndexFunc(out, func(cur DirectPiModelSpec) bool {
+			return sameLocalPiModel(cur.PiModel, spec.PiModel) || (cur.Provider != "" && cur.Provider == spec.Provider && cur.Model == spec.Model)
+		})
+		if idx >= 0 {
+			out[idx] = spec
+		} else {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+func canonicalSpecPiModel(s DirectPiModelSpec) string {
+	if strings.TrimSpace(s.PiModel) != "" {
+		return s.PiModel
+	}
+	if s.Provider != "" && s.Model != "" {
+		return s.Provider + "/" + s.Model
+	}
+	return ""
+}
+
+func sameDirectPiSpecConfig(a, b DirectPiModelSpec) bool {
+	return a.Provider == b.Provider &&
+		a.Model == b.Model &&
+		sameLocalPiModel(canonicalSpecPiModel(a), canonicalSpecPiModel(b)) &&
+		normalizeProviderBaseURLForMatch(a.BaseURL) == normalizeProviderBaseURLForMatch(b.BaseURL) &&
+		a.ContextTokens == b.ContextTokens &&
+		strings.TrimSpace(a.API) == strings.TrimSpace(b.API) &&
+		a.Vision == b.Vision &&
+		strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) &&
+		strings.TrimSpace(a.APIKeyFile) == strings.TrimSpace(b.APIKeyFile) &&
+		strings.TrimSpace(a.DefaultEffort) == strings.TrimSpace(b.DefaultEffort) &&
+		slices.Equal(a.Efforts, b.Efforts)
+}
+
 func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpec DirectPiModelSpec) {
 	tool := l.currentTool()
 	if tool == nil || tool.StateDirectory == "" {
 		return
 	}
 	stateDir := tool.StateDirectory
-	loadedSpecs := collectLoadedDiskSpecs(records, targetSpec)
-	l.mu.Lock()
-	l.recordDiskEnginesLocked(records)
-	if len(l.specs) == 0 || !slices.ContainsFunc(l.specs, func(s DirectPiModelSpec) bool {
-		return sameLocalPiModel(s.PiModel, targetSpec.PiModel) && s.BaseURL == targetSpec.BaseURL
-	}) {
-		l.specs = loadedSpecs
+	if targetSpec.PiModel == "" && targetSpec.Provider != "" && targetSpec.Model != "" {
+		targetSpec.PiModel = targetSpec.Provider + "/" + targetSpec.Model
 	}
+	l.mu.Lock()
+	if l.closed || l.stoppingCount > 0 {
+		l.mu.Unlock()
+		return
+	}
+	startStopGen := l.stopGen
+	l.recordDiskEnginesLocked(records)
+	// Merge only targetSpec (never pre-unload disk records) and do not bump
+	// specGen so an authoritative Refresh still prunes unloaded providers.
+	l.specs = mergeLoadedSpecsInto(l.specs, []DirectPiModelSpec{targetSpec})
 	l.mu.Unlock()
 	if managedPiMatchesLocalSpec(stateDir, targetSpec) {
 		return
 	}
 	syncProfile := func() {
-		if _, _, err := SyncLocalPiProfile(stateDir, loadedSpecs, ""); err != nil {
+		l.mu.Lock()
+		stillCurrent := !l.closed && l.stoppingCount == 0 && l.stopGen == startStopGen && slices.ContainsFunc(l.specs, func(s DirectPiModelSpec) bool {
+			return sameDirectPiSpecConfig(s, targetSpec)
+		})
+		l.mu.Unlock()
+		if !stillCurrent {
+			return
+		}
+		if _, _, err := upsertLocalPiModelSpecs(stateDir, []DirectPiModelSpec{targetSpec}, ""); err != nil {
 			slog.Warn("local_models.pi_profile_sync_failed", "error", err)
 		}
 	}
@@ -1082,6 +1138,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.mu.Unlock()
 	tool := l.currentTool()
 	var effectiveSpecs []DirectPiModelSpec
+	var refreshGen uint64
 	if snapshot.Available {
 		l.reconcileProbes(&snapshot)
 		toolStateDir := ""
@@ -1090,10 +1147,24 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		}
 		effectiveSpecs = specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
 		l.mu.Lock()
+		if l.stoppingCount > 0 || l.stopGen != startStopGen {
+			current := l.currentSnapshotLocked()
+			l.mu.Unlock()
+			l.refreshMu.Unlock()
+			return current
+		}
 		l.specs = effectiveSpecs
+		l.specGen++
+		refreshGen = l.specGen
 		l.mu.Unlock()
 		if toolStateDir != "" {
 			syncProfile := func() {
+				l.mu.Lock()
+				skipStale := l.closed || l.stoppingCount > 0 || l.stopGen != startStopGen || l.specGen != refreshGen
+				l.mu.Unlock()
+				if skipStale {
+					return
+				}
 				if _, _, err := SyncLocalPiProfile(toolStateDir, effectiveSpecs, ""); err != nil {
 					slog.Warn("local_models.pi_profile_sync_failed", "error", err)
 				}
@@ -1126,8 +1197,16 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	changed := false
 	catalogChanged := false
 	l.mu.Lock()
+	if l.stoppingCount > 0 || l.stopGen != startStopGen {
+		current := l.currentSnapshotLocked()
+		l.mu.Unlock()
+		l.refreshMu.Unlock()
+		return current
+	}
 	if snapshot.Available {
-		l.specs = effectiveSpecs
+		if l.specGen == refreshGen {
+			l.specs = effectiveSpecs
+		}
 		if runtimeIndexHealth != nil {
 			l.healthURLs = runtimeIndexHealth
 		} else {
@@ -1420,6 +1499,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 			remaining = append(remaining, spec)
 		}
 		l.specs = remaining
+		l.specGen++
 	}
 	for key := range l.diskEngines {
 		if _, dropModel := unloadedPiModels[key]; dropModel {

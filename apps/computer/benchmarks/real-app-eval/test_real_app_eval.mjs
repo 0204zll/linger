@@ -46,6 +46,8 @@ import {
   extractUsageAndTimingsFromRawResponse,
   loadRepoToolGuides,
   normalizeUpstreamLlamaOrigin,
+  resolveLocalMaxTokens,
+  resolvePiCompactionThresholds,
   runLocalCodexAgainstMcp,
   shQuote,
   startModelSpy,
@@ -3309,4 +3311,19 @@ test("TOML provider extraction handles quoted brackets, multiline arrays, root p
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
+});
+
+test("resolveLocalMaxTokens defaults to 8192 for 24K-32K windows and clamps tiny windows safely", () => {
+  assert.equal(resolveLocalMaxTokens(0), 16384);
+  assert.equal(resolveLocalMaxTokens(4096), 2048);
+  assert.equal(resolveLocalMaxTokens(8192), 4096);
+  assert.equal(resolveLocalMaxTokens(16384), 8192);
+  assert.equal(resolveLocalMaxTokens(24576), 8192);
+  assert.equal(resolveLocalMaxTokens(32768), 8192);
+  assert.equal(resolveLocalMaxTokens(65536), 16384);
+  assert.equal(resolveLocalMaxTokens(131072), 32768);
+  assert.deepEqual(resolvePiCompactionThresholds(24576), {
+    reserveTokens: 6144,
+    keepRecentTokens: 3072,
+  });
 });

@@ -1,10 +1,13 @@
 package localmodels
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func readRawPiModelJSON(t *testing.T, piDir, providerID string) map[string]any {
@@ -342,5 +345,834 @@ func TestManagedPiMatchesLocalSpecDetectsMissingCompat(t *testing.T) {
 	assertRawCompatSupportsDeveloperRole(t, readRawPiModelJSON(t, piDir, spec.Provider), true, false)
 	if !managedPiMatchesLocalSpec(stateDir, spec) {
 		t.Fatal("managedPiMatchesLocalSpec = false after SyncLocalPiProfile, want true")
+	}
+}
+
+func TestPiMaxTokensDefaultAndTinyContextClamp(t *testing.T) {
+	for _, tc := range []struct {
+		contextWindow uint64
+		want          uint64
+	}{
+		{contextWindow: 0, want: 16384},
+		{contextWindow: 1, want: 1},
+		{contextWindow: 1024, want: 512},
+		{contextWindow: 4096, want: 2048},
+		{contextWindow: 8192, want: 4096},
+		{contextWindow: 12288, want: 6144},
+		{contextWindow: 16384, want: 8192},
+		{contextWindow: 24576, want: 8192},
+		{contextWindow: 32768, want: 8192},
+		{contextWindow: 65536, want: 16384},
+		{contextWindow: 131072, want: 32768},
+		{contextWindow: 262144, want: 32768},
+	} {
+		got := piMaxTokens(tc.contextWindow)
+		if got != tc.want {
+			t.Fatalf("piMaxTokens(%d) = %d, want %d", tc.contextWindow, got, tc.want)
+		}
+		if tc.contextWindow >= 2 && got > tc.contextWindow/2 {
+			t.Fatalf("piMaxTokens(%d) = %d exceeds half of contextWindow", tc.contextWindow, got)
+		}
+	}
+}
+
+func TestManagedPiProfileUpgradesLegacyMaxTokensAndPreservesOverridesAndByok(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+
+	spec24k := DirectPiModelSpec{
+		Provider:      "localmodels-lib-inkling",
+		Model:         "Inkling-2-Mini-UD-Q4_K_M",
+		PiModel:       "localmodels-lib-inkling/Inkling-2-Mini-UD-Q4_K_M",
+		Name:          "Inkling 2 Mini",
+		API:           "openai-completions",
+		BaseURL:       "http://127.0.0.1:18199/v1",
+		ContextTokens: 24576,
+		Vision:        true,
+		Efforts:       []string{"low", "medium", "high"},
+		DefaultEffort: "medium",
+	}
+	specManual := DirectPiModelSpec{
+		Provider:      "localmodels-lib-custom-cap",
+		Model:         "qwen-custom",
+		PiModel:       "localmodels-lib-custom-cap/qwen-custom",
+		Name:          "Qwen Custom",
+		API:           "openai-completions",
+		BaseURL:       "http://127.0.0.1:18200/v1",
+		ContextTokens: 24576,
+		Efforts:       []string{"low", "medium"},
+		DefaultEffort: "low",
+	}
+
+	seedJSON := `{
+  "providers": {
+    "localmodels-lib-inkling": {
+      "baseUrl": "http://127.0.0.1:18199/v1",
+      "api": "openai-completions",
+      "apiKey": "localmodels-direct",
+      "headers": {"Connection": "close", "X-User-Header": "keep-header"},
+      "modelOverrides": {"Inkling-2-Mini-UD-Q4_K_M": {"samplingParams": {"temperature": 0.2}}},
+      "models": [{
+        "id": "Inkling-2-Mini-UD-Q4_K_M",
+        "name": "Inkling 2 Mini",
+        "reasoning": true,
+        "thinkingLevelMap": {"minimal": null, "low": "low", "medium": "medium", "high": "high", "xhigh": null, "max": null},
+        "input": ["text", "image"],
+        "contextWindow": 24576,
+        "maxTokens": 4096,
+        "customModelNote": "keep-model-note",
+        "compat": {"supportsDeveloperRole": false}
+      }]
+    },
+    "localmodels-lib-custom-cap": {
+      "baseUrl": "http://127.0.0.1:18200/v1",
+      "api": "openai-completions",
+      "apiKey": "localmodels-direct",
+      "headers": {"Connection": "close"},
+      "models": [{
+        "id": "qwen-custom",
+        "name": "Qwen Custom",
+        "reasoning": true,
+        "thinkingLevelMap": {"minimal": null, "low": "low", "medium": "medium", "high": null, "xhigh": null, "max": null},
+        "input": ["text"],
+        "contextWindow": 24576,
+        "maxTokens": 5120,
+        "compat": {"supportsDeveloperRole": false}
+      }]
+    },
+    "localmodels-byok": {
+      "baseUrl": "https://api.example.com/v1",
+      "api": "openai-completions",
+      "apiKey": "sk-remote",
+      "modelOverrides": {"remote-24k": {"samplingParams": {"top_p": 0.95}}},
+      "models": [{
+        "id": "remote-24k",
+        "name": "remote-24k",
+        "reasoning": true,
+        "input": ["text", "image"],
+        "contextWindow": 24576,
+        "maxTokens": 6144,
+        "compat": {"supportsDeveloperRole": false}
+      }]
+    },
+    "ollama-user": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "customTag": "keep-me",
+      "models": [{"id": "llama3.2", "contextWindow": 16384, "maxTokens": 2048}]
+    }
+  }
+}`
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelsPath, []byte(seedJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedPiSettings(piDir, piSettingsFile{
+		DefaultProvider:      spec24k.Provider,
+		DefaultModel:         spec24k.Model,
+		DefaultThinkingLevel: "medium",
+		ModelThinkingLevels: map[string]string{
+			spec24k.PiModel:    "medium",
+			specManual.PiModel: "low",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if managedPiMatchesLocalSpec(stateDir, spec24k) {
+		t.Fatal("managedPiMatchesLocalSpec = true on stale maxTokens=4096 entry, want false")
+	}
+	if !managedPiMatchesLocalSpec(stateDir, specManual) {
+		t.Fatal("managedPiMatchesLocalSpec = false on valid manual maxTokens=5120 override, want true")
+	}
+
+	// Increase specManual contextWindow from 24576 to 32768; manual maxTokens=5120 must survive.
+	specManual32k := specManual
+	specManual32k.ContextTokens = 32768
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec24k, specManual32k}, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile: %v", err)
+	}
+
+	inklingModel := readRawPiModelJSON(t, piDir, spec24k.Provider)
+	if got := inklingModel["maxTokens"]; got != float64(8192) {
+		t.Fatalf("upgraded Inkling maxTokens = %v, want 8192", got)
+	}
+	if got := inklingModel["customModelNote"]; got != "keep-model-note" {
+		t.Fatalf("custom model field lost during upgrade: %#v", inklingModel)
+	}
+	manualModel := readRawPiModelJSON(t, piDir, specManual32k.Provider)
+	if got := manualModel["maxTokens"]; got != float64(5120) {
+		t.Fatalf("manual maxTokens=5120 reset across contextWindow 24576->32768: got %v, want 5120", got)
+	}
+	if got := manualModel["contextWindow"]; got != float64(32768) {
+		t.Fatalf("manual model contextWindow = %v, want 32768", got)
+	}
+	// Remote BYOK model maxTokens=6144 must NOT be touched by local sync.
+	byokModel := readRawPiModelJSON(t, piDir, byokPiProviderID)
+	if got := byokModel["maxTokens"]; got != float64(6144) {
+		t.Fatalf("remote BYOK maxTokens mutated by local sync: got %v, want 6144", got)
+	}
+
+	rawAfter, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawDoc struct {
+		Providers map[string]map[string]any `json:"providers"`
+	}
+	if err := json.Unmarshal(rawAfter, &rawDoc); err != nil {
+		t.Fatal(err)
+	}
+	overrides, ok := rawDoc.Providers[spec24k.Provider]["modelOverrides"].(map[string]any)
+	inklingOverride, _ := overrides["Inkling-2-Mini-UD-Q4_K_M"].(map[string]any)
+	samplingOverride, _ := inklingOverride["samplingParams"].(map[string]any)
+	if !ok || samplingOverride["temperature"] != float64(0.2) {
+		t.Fatalf("managed provider lost modelOverrides: %#v", rawDoc.Providers[spec24k.Provider])
+	}
+	if headers, ok := rawDoc.Providers[spec24k.Provider]["headers"].(map[string]any); !ok || headers["X-User-Header"] != "keep-header" || headers["Connection"] != "close" {
+		t.Fatalf("managed provider headers not merged: %#v", rawDoc.Providers[spec24k.Provider]["headers"])
+	}
+	if gotTag := rawDoc.Providers["ollama-user"]["customTag"]; gotTag != "keep-me" {
+		t.Fatalf("custom user provider lost customTag: %#v", rawDoc.Providers["ollama-user"])
+	}
+
+	// WriteByokPiProfile must keep BYOK 24k default at 6144 while preserving BYOK modelOverrides.
+	creds := ByokCredentials{
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-remote",
+		ModelID:       "remote-24k",
+		ContextWindow: 24576,
+		KeySaved:      true,
+	}
+	if _, _, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions"); err != nil {
+		t.Fatalf("WriteByokPiProfile: %v", err)
+	}
+	if got := readRawPiModelJSON(t, piDir, byokPiProviderID)["maxTokens"]; got != float64(6144) {
+		t.Fatalf("BYOK 24k maxTokens = %v, want 6144", got)
+	}
+	if !managedPiMatchesByok(stateDir, creds, "https://api.example.com/v1", "openai-completions") {
+		t.Fatal("managedPiMatchesByok = false after WriteByokPiProfile")
+	}
+	rawAfterByok, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var byokRawDoc struct {
+		Providers map[string]map[string]any `json:"providers"`
+	}
+	if err := json.Unmarshal(rawAfterByok, &byokRawDoc); err != nil {
+		t.Fatal(err)
+	}
+	byokOverrides, _ := byokRawDoc.Providers[byokPiProviderID]["modelOverrides"].(map[string]any)
+	remoteOverride, _ := byokOverrides["remote-24k"].(map[string]any)
+	remoteSampling, _ := remoteOverride["samplingParams"].(map[string]any)
+	if remoteSampling["top_p"] != float64(0.95) {
+		t.Fatalf("BYOK modelOverrides lost after WriteByokPiProfile: %#v", byokRawDoc.Providers[byokPiProviderID])
+	}
+}
+
+func TestSyncLocalPiProfilePreservesOversizedAndCorruptedModelsJSON(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spec := DirectPiModelSpec{
+		Provider:      "localmodels-lib-inkling",
+		Model:         "Inkling-2-Mini-UD-Q4_K_M",
+		PiModel:       "localmodels-lib-inkling/Inkling-2-Mini-UD-Q4_K_M",
+		BaseURL:       "http://127.0.0.1:18199/v1",
+		ContextTokens: 24576,
+	}
+	creds := ByokCredentials{
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-test",
+		ModelID:       "byok-24k",
+		ContextWindow: 24576,
+		KeySaved:      true,
+	}
+
+	// 1. Valid >512 KiB models.json (513 KiB) must not be truncated or overwritten.
+	padding := strings.Repeat("a", 513*1024)
+	oversized := `{"providers":{"custom-user":{"baseUrl":"http://127.0.0.1:11434/v1","api":"openai-completions","apiKey":"ollama","pad":"` + padding + `","models":[{"id":"m1"}]}}}`
+	if err := os.WriteFile(modelsPath, []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, ""); err == nil {
+		t.Fatal("SyncLocalPiProfile succeeded on >512 KiB models.json, want error")
+	}
+	if _, _, err := WriteByokPiProfile(stateDir, creds, "https://api.example.com/v1", "openai-completions"); err == nil {
+		t.Fatal("WriteByokPiProfile succeeded on >512 KiB models.json, want error")
+	}
+	if err := RemoveProxyByokPiProvider(stateDir); err == nil {
+		t.Fatal("RemoveProxyByokPiProvider succeeded on >512 KiB models.json, want error")
+	}
+	gotOversized, err := os.ReadFile(modelsPath)
+	if err != nil || string(gotOversized) != oversized {
+		t.Fatalf("oversized models.json was modified (len=%d, want %d)", len(gotOversized), len(oversized))
+	}
+
+	// 2. Corrupted JSON must fail closed and preserve exact original bytes.
+	corrupted := `{"providers":{"custom-user":{"models":[`
+	if err := os.WriteFile(modelsPath, []byte(corrupted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, ""); err == nil {
+		t.Fatal("SyncLocalPiProfile succeeded on corrupted models.json, want error")
+	}
+	gotCorrupted, err := os.ReadFile(modelsPath)
+	if err != nil || string(gotCorrupted) != corrupted {
+		t.Fatalf("corrupted models.json was overwritten: %q", string(gotCorrupted))
+	}
+}
+
+func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	specA := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-a",
+		Model:         "model-a",
+		PiModel:       "localmodels-lib-model-a/model-a",
+		BaseURL:       "http://127.0.0.1:18101/v1",
+		ContextTokens: 24576,
+		Efforts:       []string{"low", "medium"},
+		DefaultEffort: "low",
+	}
+	specB := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-b",
+		Model:         "model-b",
+		PiModel:       "localmodels-lib-model-b/model-b",
+		BaseURL:       "http://127.0.0.1:18102/v1",
+		ContextTokens: 32768,
+		Efforts:       []string{"low", "high"},
+		DefaultEffort: "high",
+	}
+
+	// Seed models.json with stale maxTokens=4096 for model A so EnsureLoaded(A) triggers an upgrade.
+	staleSeed := `{
+  "providers": {
+    "localmodels-lib-model-a": {
+      "baseUrl": "http://127.0.0.1:18101/v1",
+      "api": "openai-completions",
+      "apiKey": "localmodels-direct",
+      "headers": {"Connection": "close"},
+      "models": [{
+        "id": "model-a",
+        "name": "model-a",
+        "reasoning": true,
+        "thinkingLevelMap": {"minimal": null, "low": "low", "medium": "medium", "high": null, "xhigh": null, "max": null},
+        "input": ["text"],
+        "contextWindow": 24576,
+        "maxTokens": 4096,
+        "compat": {"supportsDeveloperRole": false}
+      }]
+    }
+  }
+}`
+	if err := os.WriteFile(modelsPath, []byte(staleSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enteredSync := make(chan struct{})
+	releaseSync := make(chan struct{})
+	lib := &Library{
+		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
+		diskEngines: make(map[string]string),
+		healthURLs:  make(map[string]cachedHealthEndpoint),
+		withPiSettingsSync: func(fn func()) {
+			close(enteredSync)
+			<-releaseSync
+			fn()
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lib.ensureDiskPiProfileSynced(nil, specA)
+	}()
+
+	<-enteredSync
+	// While EnsureLoaded(A) is paused holding only {A}, another sync records {A, B}.
+	lib.mu.Lock()
+	lib.specs = []DirectPiModelSpec{specA, specB}
+	lib.specGen++
+	lib.mu.Unlock()
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{specA, specB}, specB.PiModel); err != nil {
+		t.Fatalf("concurrent SyncLocalPiProfile({A,B}): %v", err)
+	}
+	close(releaseSync)
+	<-done
+
+	providers := readManagedPiModels(piDir)
+	if _, hasA := providers[specA.Provider]; !hasA {
+		t.Fatalf("provider A missing after concurrent upsert: %+v", providers)
+	}
+	if _, hasB := providers[specB.Provider]; !hasB {
+		t.Fatalf("provider B deleted by stale EnsureLoaded(A) upsert: %+v", providers)
+	}
+	if gotA := providers[specA.Provider].Models[0].MaxTokens; gotA != 8192 {
+		t.Fatalf("model A maxTokens = %d, want 8192", gotA)
+	}
+	if gotB := providers[specB.Provider].Models[0].MaxTokens; gotB != 8192 {
+		t.Fatalf("model B maxTokens = %d, want 8192", gotB)
+	}
+	settings := readManagedPiSettings(piDir)
+	if settings.ModelThinkingLevels[specB.PiModel] != "high" {
+		t.Fatalf("model B thinking level lost during concurrent A upsert: %+v", settings.ModelThinkingLevels)
+	}
+}
+
+func TestWriteByokPiProfileIsolatesHeadersAcrossEndpointSwitch(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	seedOldEndpoint := `{
+  "providers": {
+    "localmodels-byok": {
+      "baseUrl": "https://old.example.com/v1",
+      "api": "openai-completions",
+      "apiKey": "sk-old",
+      "authHeader": false,
+      "headers": {
+        "Authorization": "Bearer old-endpoint-token",
+        "X-Custom-Auth": "old-gateway-secret"
+      },
+      "modelOverrides": {
+        "byok-model": {
+          "headers": {"X-Override-Secret": "old-override-token"},
+          "samplingParams": {"temperature": 0.1}
+        }
+      },
+      "models": [{
+        "id": "byok-model",
+        "name": "byok-model",
+        "baseUrl": "https://old.example.com/v1",
+        "headers": {"X-Model-Secret": "old-model-token"},
+        "input": ["text"],
+        "contextWindow": 65536,
+        "maxTokens": 16384
+      }]
+    }
+  }
+}`
+	if err := os.WriteFile(modelsPath, []byte(seedOldEndpoint), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	newCreds := ByokCredentials{
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       "https://new.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-new",
+		ModelID:       "byok-model",
+		ContextWindow: 65536,
+		KeySaved:      true,
+	}
+	if _, _, err := WriteByokPiProfile(stateDir, newCreds, "https://new.example.com/v1", "openai-completions"); err != nil {
+		t.Fatalf("WriteByokPiProfile switch endpoint: %v", err)
+	}
+
+	rawSwitched, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switchedText := string(rawSwitched)
+	for _, leaked := range []string{"old-endpoint-token", "old-gateway-secret", "old-override-token", "old-model-token", "old.example.com", "authHeader"} {
+		if strings.Contains(switchedText, leaked) {
+			t.Fatalf("endpoint switch leaked %q into new models.json:\n%s", leaked, switchedText)
+		}
+	}
+
+	var doc struct {
+		Providers map[string]map[string]any `json:"providers"`
+	}
+	if err := json.Unmarshal(rawSwitched, &doc); err != nil {
+		t.Fatal(err)
+	}
+	byokProv := doc.Providers[byokPiProviderID]
+	if _, hasHeaders := byokProv["headers"]; hasHeaders {
+		t.Fatalf("expected provider headers cleared on endpoint switch, got %#v", byokProv["headers"])
+	}
+	ov, _ := byokProv["modelOverrides"].(map[string]any)
+	modelOv, _ := ov["byok-model"].(map[string]any)
+	sampling, _ := modelOv["samplingParams"].(map[string]any)
+	if sampling["temperature"] != float64(0.1) {
+		t.Fatalf("non-auth modelOverrides lost on endpoint switch: %#v", byokProv["modelOverrides"])
+	}
+
+	// Same-endpoint updates (including trailing-slash normalization) preserve custom headers on that endpoint.
+	byokProv["headers"] = map[string]any{"X-Same-Endpoint": "keep-same-header"}
+	docBytes, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelsPath, docBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newCreds.APIKey = "sk-rotated"
+	if _, _, err := WriteByokPiProfile(stateDir, newCreds, "https://new.example.com/v1/", "openai-completions"); err != nil {
+		t.Fatalf("WriteByokPiProfile same endpoint: %v", err)
+	}
+	rawSame, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawSame), "keep-same-header") {
+		t.Fatalf("same-endpoint custom header dropped: %s", string(rawSame))
+	}
+}
+
+func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	specOldPort := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-a",
+		Model:         "model-a",
+		PiModel:       "localmodels-lib-model-a/model-a",
+		BaseURL:       "http://127.0.0.1:18101/v1",
+		ContextTokens: 24576,
+	}
+	specNewPort := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-a",
+		Model:         "model-a",
+		PiModel:       "localmodels-lib-model-a/model-a",
+		BaseURL:       "http://127.0.0.1:18199/v1",
+		ContextTokens: 24576,
+	}
+
+	staleSeed := `{
+  "providers": {
+    "localmodels-lib-model-a": {
+      "baseUrl": "http://127.0.0.1:18101/v1",
+      "api": "openai-completions",
+      "apiKey": "localmodels-direct",
+      "models": [{
+        "id": "model-a",
+        "name": "model-a",
+        "input": ["text"],
+        "contextWindow": 24576,
+        "maxTokens": 4096
+      }]
+    }
+  }
+}`
+	if err := os.WriteFile(modelsPath, []byte(staleSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enteredSync := make(chan struct{})
+	releaseSync := make(chan struct{})
+	lib := &Library{
+		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
+		diskEngines: make(map[string]string),
+		healthURLs:  make(map[string]cachedHealthEndpoint),
+		withPiSettingsSync: func(fn func()) {
+			close(enteredSync)
+			<-releaseSync
+			fn()
+		},
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lib.ensureDiskPiProfileSynced(nil, specOldPort)
+	}()
+
+	<-enteredSync
+	// Same model reloads on port 18199 while the 18101 profile sync is waiting.
+	lib.mu.Lock()
+	lib.specs = []DirectPiModelSpec{specNewPort}
+	lib.specGen++
+	lib.mu.Unlock()
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{specNewPort}, specNewPort.PiModel); err != nil {
+		t.Fatalf("SyncLocalPiProfile(newPort): %v", err)
+	}
+	close(releaseSync)
+	<-done
+
+	providers := readManagedPiModels(piDir)
+	if gotBase := providers[specNewPort.Provider].BaseURL; gotBase != "http://127.0.0.1:18199/v1" {
+		t.Fatalf("stale EnsureLoaded overwrote reloaded port: baseUrl = %q, want http://127.0.0.1:18199/v1", gotBase)
+	}
+}
+
+func TestSyncLocalPiProfilePreservesExact64BitIntegers(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := `{
+  "customRevision": 9007199254740993,
+  "providers": {
+    "ollama-user": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "exactProviderTag": 9007199254740993,
+      "models": [{"id": "llama3.2", "exactModelTag": 9007199254740993}]
+    },
+    "localmodels-lib-inkling": {
+      "baseUrl": "http://127.0.0.1:18199/v1",
+      "api": "openai-completions",
+      "apiKey": "localmodels-direct",
+      "exactManagedTag": 9007199254740993,
+      "models": [{
+        "id": "Inkling-2-Mini-UD-Q4_K_M",
+        "exactInnerTag": 9007199254740993,
+        "input": ["text"],
+        "contextWindow": 24576,
+        "maxTokens": 4096
+      }]
+    }
+  }
+}`
+	if err := os.WriteFile(modelsPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := DirectPiModelSpec{
+		Provider:      "localmodels-lib-inkling",
+		Model:         "Inkling-2-Mini-UD-Q4_K_M",
+		PiModel:       "localmodels-lib-inkling/Inkling-2-Mini-UD-Q4_K_M",
+		BaseURL:       "http://127.0.0.1:18199/v1",
+		ContextTokens: 24576,
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, ""); err != nil {
+		t.Fatalf("SyncLocalPiProfile: %v", err)
+	}
+
+	rawAfter, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterText := string(rawAfter)
+	if strings.Contains(afterText, "9007199254740992") {
+		t.Fatalf("64-bit integer lost precision via float64 rounding:\n%s", afterText)
+	}
+	if got := strings.Count(afterText, "9007199254740993"); got != 5 {
+		t.Fatalf("expected all 5 exact integer occurrences preserved, got %d:\n%s", got, afterText)
+	}
+}
+
+func TestSyncLocalPiProfileWriterNeverExceedsReaderSizeLimit(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	modelsPath := filepath.Join(piDir, "models.json")
+	if err := os.MkdirAll(piDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a compact models.json (~100 KiB) whose pretty-printed indentation alone exceeds 512 KiB.
+	elems := strings.Repeat("0,", 49900) + "0"
+	compactSeed := `{"providers":{"ollama-user":{"baseUrl":"http://127.0.0.1:11434/v1","api":"openai-completions","apiKey":"ollama","customWeights":[` + elems + `],"models":[{"id":"llama3.2"}]}}}`
+	if len(compactSeed) > 120*1024 {
+		t.Fatalf("compactSeed unexpectedly large: %d bytes", len(compactSeed))
+	}
+	var checkAny map[string]any
+	if err := json.Unmarshal([]byte(compactSeed), &checkAny); err != nil {
+		t.Fatal(err)
+	}
+	indentedCheck, err := json.MarshalIndent(checkAny, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(indentedCheck)) <= maxPiModelsFileBytes {
+		t.Fatalf("test fixture indented size = %d, expected > %d", len(indentedCheck), maxPiModelsFileBytes)
+	}
+
+	if err := os.WriteFile(modelsPath, []byte(compactSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	spec := DirectPiModelSpec{
+		Provider:      "localmodels-lib-inkling",
+		Model:         "Inkling-2-Mini-UD-Q4_K_M",
+		PiModel:       "localmodels-lib-inkling/Inkling-2-Mini-UD-Q4_K_M",
+		BaseURL:       "http://127.0.0.1:18199/v1",
+		ContextTokens: 24576,
+	}
+	// Two consecutive syncs verify the first write produces a file the second sync can still read.
+	for round := 1; round <= 2; round++ {
+		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, ""); err != nil {
+			t.Fatalf("SyncLocalPiProfile round %d failed: %v", round, err)
+		}
+	}
+	written, err := os.ReadFile(modelsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(written)) > maxPiModelsFileBytes {
+		t.Fatalf("written models.json = %d bytes, exceeds reader limit %d", len(written), maxPiModelsFileBytes)
+	}
+	if !strings.Contains(string(written), `"ollama-user"`) || !strings.Contains(string(written), `"localmodels-lib-inkling"`) {
+		t.Fatalf("written compact models.json missing expected providers")
+	}
+}
+
+func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *testing.T) {
+	// 1. Concurrent ensureDiskPiProfileSynced(A) during Refresh must neither cancel
+	// Refresh's SyncLocalPiProfile (which prunes unloaded B) nor resurrect B into l.specs.
+	fake := newFakeTool(t)
+	stateDir := fake.tool.StateDirectory
+	piDir := ManagedPiDir(stateDir)
+
+	specA := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-a",
+		Model:         "model-a",
+		PiModel:       "localmodels-lib-model-a/model-a",
+		BaseURL:       "http://127.0.0.1:18101/v1",
+		ContextTokens: 24576,
+	}
+	specB := DirectPiModelSpec{
+		Provider:      "localmodels-lib-model-b",
+		Model:         "model-b",
+		PiModel:       "localmodels-lib-model-b/model-b",
+		BaseURL:       "http://127.0.0.1:18102/v1",
+		ContextTokens: 24576,
+	}
+	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{specA, specB}, specA.PiModel); err != nil {
+		t.Fatal(err)
+	}
+
+	loadedRowA := model("model-a:Q4_K_M", "loaded")
+	loadedRowA["pi_model"] = specA.PiModel
+	loadedRowA["endpoint"] = map[string]any{
+		"base_url": specA.BaseURL,
+		"model":    specA.Model,
+		"api":      "openai-completions",
+	}
+	idleRowB := model("model-b:Q4_K_M", "idle")
+	idleRowB["pi_model"] = specB.PiModel
+	fake.write("status.json", status(loadedRowA, idleRowB))
+
+	refreshEntered := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	var pauseOnce bool
+	lib := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		ProgressInterval: time.Second,
+		WithPiSettingsSync: func(fn func()) {
+			if !pauseOnce {
+				pauseOnce = true
+				close(refreshEntered)
+				<-releaseRefresh
+			}
+			fn()
+		},
+	})
+	t.Cleanup(lib.Close)
+
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		lib.Refresh(context.Background())
+	}()
+
+	<-refreshEntered
+	// Simulate concurrent EnsureLoaded(A) carrying a pre-unload disk scan that still listed B.
+	staleRecords := []diskModelRecord{
+		{ID: "model-a:Q4_K_M", State: "loaded", PiModel: specA.PiModel, ServedModel: "model-a", BaseURL: specA.BaseURL, ContextTokens: 24576, PiSpec: &specA},
+		{ID: "model-b:Q4_K_M", State: "loaded", PiModel: specB.PiModel, ServedModel: "model-b", BaseURL: specB.BaseURL, ContextTokens: 24576, PiSpec: &specB},
+	}
+	lib.ensureDiskPiProfileSynced(staleRecords, specA)
+	close(releaseRefresh)
+	<-refreshDone
+
+	providers := readManagedPiModels(piDir)
+	if _, hasA := providers[specA.Provider]; !hasA {
+		t.Fatalf("expected loaded model A in models.json, got %+v", providers)
+	}
+	if _, hasB := providers[specB.Provider]; hasB {
+		t.Fatalf("unloaded model B survived Refresh because ensureDiskPiProfileSynced bumped specGen: %+v", providers)
+	}
+	for _, s := range lib.Specs() {
+		if s.Provider == specB.Provider {
+			t.Fatalf("stale disk record resurrected unloaded model B in Library.Specs(): %+v", lib.Specs())
+		}
+	}
+
+	// 2. StopAll (stopGen++ and resetStateAfterStop) while Refresh is paused must fence Refresh from re-writing stopped models.
+	stopFake := newFakeTool(t)
+	stopStateDir := stopFake.tool.StateDirectory
+	stopPiDir := ManagedPiDir(stopStateDir)
+	stopFake.write("status.json", status(loadedRowA))
+
+	stopRefreshEntered := make(chan struct{})
+	releaseStopRefresh := make(chan struct{})
+	var pausedStop bool
+	stopLib := New(Options{
+		Tool:             &stopFake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs2"),
+		ProgressInterval: time.Second,
+		WithPiSettingsSync: func(fn func()) {
+			if !pausedStop {
+				pausedStop = true
+				close(stopRefreshEntered)
+				<-releaseStopRefresh
+			}
+			fn()
+		},
+	})
+	t.Cleanup(stopLib.Close)
+
+	stopRefreshDone := make(chan struct{})
+	go func() {
+		defer close(stopRefreshDone)
+		stopLib.Refresh(context.Background())
+	}()
+
+	<-stopRefreshEntered
+	// Simulate StopAll completing (bumping stopGen, returning stoppingCount to 0, and clearing state).
+	stopLib.mu.Lock()
+	stopLib.stopGen++
+	stopLib.stoppingCount = 0
+	stopLib.mu.Unlock()
+	stopLib.resetStateAfterStop(stopStateDir)
+	close(releaseStopRefresh)
+	<-stopRefreshDone
+
+	afterStopProviders := readManagedPiModels(stopPiDir)
+	if _, hasA := afterStopProviders[specA.Provider]; hasA {
+		t.Fatalf("Refresh overwrote StopAll and restored stopped model A in models.json: %+v", afterStopProviders)
+	}
+	if gotSpecs := stopLib.Specs(); len(gotSpecs) != 0 {
+		t.Fatalf("Refresh restored stopped specs after StopAll: %+v", gotSpecs)
 	}
 }

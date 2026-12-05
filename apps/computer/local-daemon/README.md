@@ -542,7 +542,12 @@ before a Run, the downloaded model that Run's Agent names.
   omitted `reasoning_effort` as `high` still receive top-level
   `"reasoning_effort": "none"`) and records each loaded model's resolved
   default effort in `settings.json` (`defaultThinkingLevel` and per-model
-  `modelThinkingLevels`), clamping equal-distance effort ties downward.
+  `modelThinkingLevels`), clamping equal-distance effort ties downward. Managed
+  local models default `maxTokens` to `min(max(contextWindow/4, 8192), 32768)`
+  clamped to `max(contextWindow/2, 1)` on small context windows (`16384` when
+  unknown), upgrading legacy auto-generated defaults in place while preserving
+  manual `maxTokens` overrides, provider `modelOverrides`, custom providers,
+  and remote BYOK `maxTokens` (`min(max(contextWindow/4, 4096), 32768)`).
 
 ## Zero-Python engine telemetry and Hub search
 
@@ -1153,9 +1158,13 @@ normalize variadic or `cmd+s` chord strings. Direct browser refs accept `"e4"`,
 Open/Save file sheets across macOS, Windows, and Linux using parsed structural
 accessibility rows and `windowRowCaches` (including macOS `Cmd+Shift+G`
 Go-to-Folder navigation and localized `id=open-panel`/`id=save-panel`/`id=OKButton`
-panels). Returned verbatim text and observations are capped at 12 KiB for the
-model (using tail-preserving accessibility tree compaction when a window tree
-exceeds the cap, while `v.text` inside QuickJS retains the full snapshot),
+panels). Returned dense page and window observations automatically render a
+compact interactive view (`<= 250` items, preserving headers, dialogs, focused/selected
+controls, form inputs, headings, and concise leaf previews while stripping structural
+wrappers; pass `{compact: false}` or call `await v.full()` for uncompacted model
+output) and verbatim returned text/observations are capped at 12 KiB for the model
+(using tail-preserving accessibility tree compaction when an uncompacted window tree
+exceeds the cap, while `v.text` inside QuickJS always retains the full snapshot),
 error `last_results` entries cap embedded text at 2 KiB so failed turns never
 leak full snapshots, `ui.help("<namespace>")` strips verbose per-property prose
 while keeping valid JSON schemas (`type`, `required`, `enum`, `items`) to keep

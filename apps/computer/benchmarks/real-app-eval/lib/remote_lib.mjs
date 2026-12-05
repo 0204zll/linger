@@ -733,6 +733,28 @@ export async function ensureLlamaServer({
   );
 }
 
+export function resolveLocalMaxTokens(contextWindow) {
+  const ctx = Math.floor(Number(contextWindow) || 0);
+  if (ctx <= 0) return 16384;
+  const tokens = Math.min(Math.max(Math.floor(ctx / 4), 8192), 32768);
+  return Math.min(tokens, Math.max(1, Math.floor(ctx / 2)));
+}
+
+export function resolvePiCompactionThresholds(contextWindow) {
+  const ctx = Math.floor(Number(contextWindow) || 0);
+  if (ctx <= 0) return null;
+  const reserveTokens = Math.min(
+    Math.min(Math.max(Math.floor(ctx / 4), 6144), 16384),
+    Math.floor(ctx / 2),
+  );
+  const maxKeep = Math.floor(Math.max(0, ctx - reserveTokens) / 2);
+  const keepRecentTokens = Math.min(
+    Math.min(Math.max(Math.floor(ctx / 8), 1024), 20000),
+    maxKeep,
+  );
+  return { reserveTokens, keepRecentTokens };
+}
+
 export function extractUsageAndTimingsFromRawResponse(rawBody) {
   const text = String(rawBody || "").trim();
   if (!text) return null;
@@ -1144,6 +1166,8 @@ export async function runLocalPiAgainstMcp({
     await writeCrossPlatformFakeTeamhub(binDir);
 
     spy = await startModelSpy(llamaBase);
+    const localMaxTokens = resolveLocalMaxTokens(ctxSize);
+    const compactionThresholds = resolvePiCompactionThresholds(ctxSize);
     await writeFile(
       path.join(agentDir, "models.json"),
       JSON.stringify({
@@ -1156,7 +1180,7 @@ export async function runLocalPiAgainstMcp({
               {
                 id: modelId,
                 contextWindow: ctxSize,
-                maxTokens: 4096,
+                maxTokens: localMaxTokens,
                 reasoning: true,
                 input: enableVision ? ["text", "image"] : ["text"],
                 compat: { supportsDeveloperRole: false },
@@ -1166,6 +1190,19 @@ export async function runLocalPiAgainstMcp({
         },
       }),
     );
+    if (compactionThresholds) {
+      await writeFile(
+        path.join(agentDir, "settings.json"),
+        JSON.stringify({
+          compaction: {
+            modelOverrides: {
+              [`localmodels/${modelId}`]: compactionThresholds,
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+    }
 
     let effectiveMcpUrl = mcpUrl;
     if (!effectiveMcpUrl) {

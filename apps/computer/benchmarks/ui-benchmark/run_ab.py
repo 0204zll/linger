@@ -317,6 +317,22 @@ _QUANT_RE = re.compile(
 )
 
 
+def _resolve_local_max_tokens(context_window: int) -> int:
+    if context_window <= 0:
+        return 16384
+    tokens = min(max(context_window // 4, 8192), 32768)
+    return min(tokens, max(1, context_window // 2))
+
+
+def _resolve_pi_compaction_thresholds(context_window: int) -> dict[str, int] | None:
+    if context_window <= 0:
+        return None
+    reserve_tokens = min(min(max(context_window // 4, 6144), 16384), context_window // 2)
+    max_keep = max(0, context_window - reserve_tokens) // 2
+    keep_recent_tokens = min(min(max(context_window // 8, 1024), 20000), max_keep)
+    return {"reserveTokens": reserve_tokens, "keepRecentTokens": keep_recent_tokens}
+
+
 def _write_private_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = content.encode("utf-8")
@@ -914,6 +930,8 @@ def run_pi_local_turn(
         agent_dir = pi_tmp / "agent"
         agent_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         cwd.mkdir(parents=True, exist_ok=True)
+        ctx_int = int(llama_ctx)
+        local_max_tokens = _resolve_local_max_tokens(ctx_int)
         models_cfg = {
             "providers": {
                 "localmodels": {
@@ -923,8 +941,8 @@ def run_pi_local_turn(
                     "models": [
                         {
                             "id": local_model,
-                            "contextWindow": int(llama_ctx),
-                            "maxTokens": 4096,
+                            "contextWindow": ctx_int,
+                            "maxTokens": local_max_tokens,
                             "reasoning": True,
                             "thinkingLevelMap": {"off": "none"},
                             "input": ["text", "image"] if enable_vision else ["text"],
@@ -937,6 +955,22 @@ def run_pi_local_turn(
             }
         }
         _write_private_text(agent_dir / "models.json", json.dumps(models_cfg, indent=2) + "\n")
+        compaction_thresholds = _resolve_pi_compaction_thresholds(ctx_int)
+        if compaction_thresholds is not None:
+            _write_private_text(
+                agent_dir / "settings.json",
+                json.dumps(
+                    {
+                        "compaction": {
+                            "modelOverrides": {
+                                f"localmodels/{local_model}": compaction_thresholds,
+                            }
+                        }
+                    },
+                    indent=2,
+                )
+                + "\n",
+            )
         mcp_cfg_path = pi_tmp / "linger-mcp.json"
         _write_private_text(
             mcp_cfg_path,

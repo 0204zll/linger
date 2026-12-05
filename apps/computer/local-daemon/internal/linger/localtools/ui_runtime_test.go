@@ -1544,13 +1544,17 @@ func TestUnifiedUIOutputBudgetAndCompactHelp(t *testing.T) {
 		t.Fatalf("guest v.text was unexpectedly truncated: %s", lenRes)
 	}
 
-	// Returned observation to the model is capped at maxReturnedTextBytes in both content and structuredContent.
+	// Returned observation to the model is compacted by default and capped at maxReturnedTextBytes when uncompacted.
 	obsRes := f.execute(t, `return await ui.page();`)
 	if strings.Contains(string(obsRes), `"isError":true`) {
 		t.Fatalf("returning huge page failed: %s", obsRes)
 	}
-	if !strings.Contains(string(obsRes), "...(truncated ") || len(obsRes) > maxReturnedTextBytes*3 {
-		t.Fatalf("huge returned observation was not capped (total len=%d): %.260s", len(obsRes), obsRes)
+	if (!strings.Contains(string(obsRes), "- Compact view: showing ") && !strings.Contains(string(obsRes), "...(truncated ")) || len(obsRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("huge returned observation was not compacted/capped (total len=%d): %.260s", len(obsRes), obsRes)
+	}
+	fullObsRes := f.execute(t, `const p = await ui.page(); return await p.full({ compact: false });`)
+	if strings.Contains(string(fullObsRes), `"isError":true`) || !strings.Contains(string(fullObsRes), "...(truncated ") || len(fullObsRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("uncompacted full() observation was not capped at maxReturnedTextBytes (total len=%d): %.260s", len(fullObsRes), fullObsRes)
 	}
 
 	// Returning a huge plain string directly is also capped at maxReturnedTextBytes.

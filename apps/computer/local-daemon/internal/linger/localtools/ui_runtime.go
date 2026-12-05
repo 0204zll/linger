@@ -163,7 +163,7 @@ func unifiedUITools() []tool {
 			Description: uiExecDescription(runtime.GOOS),
 			InputSchema: schema(map[string]any{
 				"code": map[string]any{"type": "string", "minLength": 1, "maxLength": 65536, "description": "Async JavaScript body. Put repeated decisions in a for loop: inspect v.text, stop on completion or ambiguity, derive values from that view, then assign each awaited action back to v. " +
-					"Return what you read, e.g. return v.text. Do not yield between known stages. Single-step tasks need no loop."},
+					"Return what you read, e.g. return v (or extracted data). Do not yield between known stages. Single-step tasks need no loop."},
 				"timeout_ms": map[string]any{"type": "integer", "minimum": minUIExecutionBudget.Milliseconds(), "maximum": 540000},
 			}, "code"),
 		},

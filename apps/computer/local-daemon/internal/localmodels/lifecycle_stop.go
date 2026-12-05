@@ -1422,6 +1422,10 @@ func resetInMemoryAfterStop(lib *Library, speech *SpeechLibrary, tts *TtsLibrary
 }
 
 func (l *Library) resetStateAfterStop(stateDir string) {
+	l.mu.Lock()
+	l.specs = nil
+	l.specGen++
+	l.mu.Unlock()
 	if stateDir != "" {
 		syncProfile := func() {
 			if _, _, err := SyncLocalPiProfile(stateDir, nil, ""); err != nil {

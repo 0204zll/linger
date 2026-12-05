@@ -66,28 +66,452 @@ function fail(message) {
 // The CPU budget bounds guest work. The trusted bridge setup runs unbounded,
 // so a slow host cannot fail the runtime before it is ready.
 function evaluate(source, budgetMs = limits.pumpMs) {
+  // Only bytecode produced by our own compiler enters the guest.
+  const bytecode =
+    source instanceof Uint8Array
+      ? source
+      : source === drain
+        ? drain
+        : compiler.compile(source);
   deadline = performance.now() + budgetMs;
   try {
-    // Only bytecode produced by our own compiler enters the guest.
-    const bytecode =
-      source instanceof Uint8Array
-        ? source
-        : source === drain
-          ? drain
-          : compiler.compile(source);
-    using value = guest.evalBytecode(bytecode);
-    guest.executePendingJobs();
-    if (unhandled > 0) throw new Error("UI unhandled asynchronous rejection");
-    return value.typeof === "string" ? value.toString() : undefined;
+    return guest.withScope(() => {
+      using value = guest.evalBytecode(bytecode);
+      guest.executePendingJobs();
+      if (unhandled > 0) throw new Error("UI unhandled asynchronous rejection");
+      return value.typeof === "string" ? value.toString() : undefined;
+    });
   } finally {
     deadline = Infinity;
   }
 }
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
-const bridgeBytecode = compiler.compile(`(() => {
+const MAX_COMPACT_VIEW_ITEMS = 250;
+const MAX_COMPACT_VIEW_BYTES = 8200;
+const COMPACT_BYPASS_LINES = 120;
+const COMPACT_BYPASS_BYTES = 6144;
+function wordSet(words) {
+  return new Set(words.split(" "));
+}
+const DESKTOP_WRAPPER_ROLES_WORDS =
+  "axgroup axsplitgroup axscrollarea axlayoutarea axlayoutitem axlist axoutline axtable axtoolbar axunknown axscrollbar axsplitter group pane custom scrollviewer scrollbar thumb panel filler scrollpane viewport layeredpane rootpane separator";
+const DESKTOP_DIALOG_ROLES_WORDS =
+  "axsheet axdialog axsystemdialog dialog alert alertdialog filechooser";
+const desktopWrapperRoles = wordSet(DESKTOP_WRAPPER_ROLES_WORDS);
+const desktopDialogRoles = wordSet(DESKTOP_DIALOG_ROLES_WORDS);
+function buildWindowRoleGroups() {
+  const out = Object.create(null);
+  for (const [canon, aliases] of [
+    ["button", "axbutton button pushbutton togglebutton splitbutton"],
+    [
+      "textinput",
+      "axtextfield axtextarea axsearchfield axsecuretextfield axedit textfield textarea searchfield textbox searchbox edit document input entry passwordtext",
+    ],
+    ["checkbox", "checkbox axcheckbox"],
+    [
+      "menuitem",
+      "menuitem axmenuitem checkmenuitem radiomenuitem menubaritem axmenubaritem",
+    ],
+    ["statictext", "statictext axstatictext label"],
+    ["link", "link axlink hyperlink"],
+    [
+      "combobox",
+      "combobox axcombobox popupbutton axpopupbutton dropdown select",
+    ],
+    ["slider", "slider axslider"],
+    [
+      "tabradio",
+      "tabgroup axtabgroup radiobutton axradiobutton tabitem pagetab tab radio",
+    ],
+    ["item", "listitem treeitem dataitem axrow"],
+  ]) {
+    for (const alias of aliases.split(" ")) out[alias] = canon;
+  }
+  return out;
+}
+const windowRoleGroups = buildWindowRoleGroups();
+function canonicalWindowRole(role) {
+  if (typeof role !== "string") return "";
+  const trimmed = role.trim();
+  if (!trimmed) return "";
+  // Keep Windows UIA static "Text" separate from Linux AT-SPI editable "text".
+  if (trimmed === "Text") return "statictext";
+  if (trimmed === "text") return "textinput";
+  return windowRoleGroups[trimmed.toLowerCase().replace(/[\s_-]+/g, "")] || "";
+}
+function unquoteRowField(raw) {
+  if (!raw) return "";
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw;
+}
+function findLastSnapshotYaml(normalized) {
+  if (!normalized) return null;
+  const marker = "### Snapshot\n```yaml\n";
+  let searchEnd = normalized.length;
+  let lastBodyStart = -1;
+  let lastHeaderStart = -1;
+  while (searchEnd >= 0) {
+    const idx = normalized.lastIndexOf(marker, searchEnd);
+    if (idx < 0) break;
+    if (idx === 0 || normalized.charCodeAt(idx - 1) === 10) {
+      lastHeaderStart = idx;
+      lastBodyStart = idx + marker.length;
+      break;
+    }
+    searchEnd = idx - 1;
+  }
+  if (lastBodyStart < 0) return null;
+  if (
+    normalized.startsWith("```", lastBodyStart) &&
+    (lastBodyStart + 3 === normalized.length ||
+      normalized.charCodeAt(lastBodyStart + 3) === 10)
+  ) {
+    return {
+      start: lastHeaderStart,
+      bodyStart: lastBodyStart,
+      bodyEnd: lastBodyStart,
+      body: "",
+      fenced: true,
+    };
+  }
+  let fencePos = lastBodyStart;
+  let bodyEnd = normalized.length;
+  while (fencePos < normalized.length) {
+    const nlFence = normalized.indexOf("\n```", fencePos);
+    if (nlFence < 0) break;
+    const afterFence = nlFence + 4;
+    if (
+      afterFence === normalized.length ||
+      normalized.charCodeAt(afterFence) === 10
+    ) {
+      bodyEnd = nlFence;
+      break;
+    }
+    fencePos = nlFence + 1;
+  }
+  return {
+    start: lastHeaderStart,
+    bodyStart: lastBodyStart,
+    bodyEnd,
+    body: normalized.slice(lastBodyStart, bodyEnd),
+    fenced: true,
+  };
+}
+const sharedBridgeHelpersSource = [
+  buildWindowRoleGroups.toString(),
+  "const windowRoleGroups = buildWindowRoleGroups();",
+  canonicalWindowRole.toString(),
+  unquoteRowField.toString(),
+  findLastSnapshotYaml.toString(),
+].join("\n");
+function isPurePunctuation(str) {
+  return /^[\s|\u2022\u00b7/\\()[\]{}<>.,:;\u2013\u2014-]+$/.test(str);
+}
+function truncateCompactPreview(str, maxLen = 180) {
+  const clean = String(str || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (clean.length <= maxLen) return { text: clean, truncated: false };
+  return {
+    text: clean.slice(0, maxLen - 3).trimEnd() + "...",
+    truncated: true,
+  };
+}
+function compactViewFooter(shown, total) {
+  return `- Compact view: showing ${shown} of ${total} items (full text is in v.text inside ui_exec; filter v.text in JS or call await v.full({ compact: false }) when needed).`;
+}
+function selectCompactCandidates(candidates, totalItems, anyTruncated) {
+  const ranked = candidates
+    .slice()
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+  const chosen = [];
+  let shownItems = 0;
+  let usedBytes = 0;
+  for (const c of ranked) {
+    const isCountedItem = c.kind !== "banner";
+    if (isCountedItem && shownItems >= MAX_COMPACT_VIEW_ITEMS) continue;
+    const lineBytes = Buffer.byteLength(c.line, "utf8") + 1;
+    if (usedBytes + lineBytes > MAX_COMPACT_VIEW_BYTES) {
+      if (
+        !(
+          c.tier <= 1 &&
+          (!isCountedItem || shownItems < MAX_COMPACT_VIEW_ITEMS) &&
+          usedBytes + lineBytes <= MAX_COMPACT_VIEW_BYTES + 800
+        )
+      ) {
+        continue;
+      }
+    }
+    chosen.push(c);
+    if (isCountedItem) shownItems++;
+    usedBytes += lineBytes;
+  }
+  chosen.sort((a, b) => a.idx - b.idx);
+  const effectiveTotal = Math.max(totalItems, shownItems);
+  const outLines = chosen.map((c) => c.line);
+  if (shownItems < effectiveTotal || anyTruncated) {
+    outLines.push(compactViewFooter(shownItems, effectiveTotal));
+  }
+  return outLines;
+}
+function isWindowHeaderDelta(allLines, firstItemIdx) {
+  const firstLine = (allLines[0] || "").trim();
+  if (/^no change since\s+s[0-9a-f]+\b/.test(firstLine)) return true;
+  const limit = firstItemIdx >= 0 ? firstItemIdx : allLines.length;
+  for (let i = 0; i < limit; i++) {
+    const hdr = allLines[i].trim();
+    if (!hdr) continue;
+    if (/^since\s+s[0-9a-f]+:/.test(hdr)) return true;
+    if (
+      /^(?:window_id=|-\s+)/.test(hdr) &&
+      /\bsince_status=(?:diff|no_change)\b/.test(hdr)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
+  if (typeof rawText !== "string" || !rawText) return rawText;
+  const normalized =
+    rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
+  if (
+    !normalized.startsWith("window_id=") &&
+    !normalized.startsWith('Window "')
+  )
+    return rawText;
+  const allLines = normalized.split("\n");
+  let firstItemIdx = -1;
+  let lastItemIdx = -1;
+  let nonEmptyBodyLines = 0;
+  let totalItems = 0;
+  const itemLineRe =
+    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser))?)(.*)$/;
+  for (let i = 1; i < allLines.length; i++) {
+    const trimmed = allLines[i].trim();
+    if (!trimmed) continue;
+    nonEmptyBodyLines++;
+    if (itemLineRe.test(allLines[i])) {
+      if (firstItemIdx < 0) firstItemIdx = i;
+      lastItemIdx = i;
+      totalItems++;
+    }
+  }
+  if (!ignoreHeaderDelta && isWindowHeaderDelta(allLines, firstItemIdx)) {
+    return rawText;
+  }
+  if (firstItemIdx < 0) return rawText;
+  if (
+    nonEmptyBodyLines <= COMPACT_BYPASS_LINES &&
+    totalItems <= MAX_COMPACT_VIEW_ITEMS &&
+    Buffer.byteLength(normalized, "utf8") < COMPACT_BYPASS_BYTES
+  ) {
+    return rawText;
+  }
+  const headerBlock = allLines.slice(0, firstItemIdx).join("\n");
+  const trailingBlock =
+    lastItemIdx + 1 < allLines.length
+      ? allLines.slice(lastItemIdx + 1).join("\n")
+      : "";
+  const nodes = [];
+  const stack = [];
+  let anyTruncated = false;
+  for (let i = firstItemIdx; i <= lastItemIdx; i++) {
+    const line = allLines[i].trimEnd();
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const m = itemLineRe.exec(line);
+    if (!m) {
+      if (/^(?:Viewport:|Note:|Modal:|NEW_OWNED_WINDOW)/i.test(trimmed)) {
+        nodes.push({
+          idx: nodes.length,
+          kind: "banner",
+          tier: 0,
+          line: trimmed,
+        });
+      }
+      continue;
+    }
+    const indent = m[1].length;
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+      stack.pop();
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+    const itemNum = m[2];
+    const role = m[3].trim();
+    const roleCompact = role.toLowerCase().replace(/[\s_-]+/g, "");
+    const tail = m[4] || "";
+    const nameMatch = /^\s+("(?:[^"\\]|\\.)*")/.exec(tail);
+    const quotedName = nameMatch ? nameMatch[1] : "";
+    const afterNameOffset = nameMatch ? nameMatch[0].length : 0;
+    const afterName = tail.slice(afterNameOffset);
+    const valMatch = /^(\s+=\s+)("(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.exec(
+      afterName,
+    );
+    const rawVal = valMatch ? valMatch[2] : "";
+    const lowLine = line.toLowerCase();
+    const focused =
+      lowLine.includes("[focused]") || /\([^)]*\bfocused\b[^)]*\)/i.test(tail);
+    const selected =
+      lowLine.includes("[selected]") ||
+      /\([^)]*\bselected\b[^)]*\)/i.test(tail);
+    const checked =
+      lowLine.includes("[checked]") || /\([^)]*\bchecked\b[^)]*\)/i.test(tail);
+    const isDefault =
+      lowLine.includes("[default]") ||
+      roleCompact === "axdefaultbutton" ||
+      tail.includes("id=OKButton");
+    if (parent) parent.hasElementChild = true;
+    const isDialogNode =
+      desktopDialogRoles.has(roleCompact) || lowLine.includes("[modal]");
+    const inDialog = Boolean((parent && parent.inDialog) || isDialogNode);
+    const rawTrimmed = trimmed.startsWith("- ") ? trimmed : "- " + trimmed;
+    const headLenInTrimmed = rawTrimmed.length - tail.length + afterNameOffset;
+    const node = {
+      idx: nodes.length,
+      kind: "item",
+      indent,
+      itemNum,
+      role,
+      roleCompact,
+      quotedName,
+      nameSpanStart:
+        rawTrimmed.length -
+        tail.length +
+        (nameMatch ? nameMatch[0].indexOf('"') : 0),
+      nameSpanEnd: rawTrimmed.length - tail.length + afterNameOffset,
+      rawVal,
+      valSpanStart: valMatch ? headLenInTrimmed + valMatch[1].length : -1,
+      valSpanEnd: valMatch ? headLenInTrimmed + valMatch[0].length : -1,
+      focused,
+      selected,
+      checked,
+      isDefault,
+      isDialogNode,
+      inDialog,
+      hasElementChild: false,
+      rawTrimmed,
+    };
+    nodes.push(node);
+    stack.push(node);
+  }
+  const candidates = [];
+  const footerThreshold = Math.max(nodes.length - 18, 0);
+  for (let idx = 0; idx < nodes.length; idx++) {
+    const n = nodes[idx];
+    if (n.kind === "banner") {
+      candidates.push(n);
+      continue;
+    }
+    const canon = canonicalWindowRole(n.role);
+    const isStateful = n.focused || n.selected || n.checked || n.isDefault;
+    const isFooterRegion = idx >= footerThreshold;
+    if (
+      desktopWrapperRoles.has(n.roleCompact) &&
+      !isStateful &&
+      !n.isDialogNode
+    ) {
+      if (!n.quotedName && !n.rawVal) continue;
+      if (n.hasElementChild && n.quotedName.length > 80) continue;
+    }
+    if (canon === "statictext" && !isStateful) {
+      const txt = unquoteRowField(n.quotedName || n.rawVal || "");
+      if (!txt.trim() || isPurePunctuation(txt)) continue;
+    }
+    let renderedLine = n.rawTrimmed;
+    if (renderedLine.length > 220) {
+      if (n.rawVal && n.valSpanStart >= 0 && n.valSpanEnd >= n.valSpanStart) {
+        const valPreview = truncateCompactPreview(
+          unquoteRowField(n.rawVal),
+          160,
+        );
+        if (valPreview.truncated) {
+          anyTruncated = true;
+          renderedLine =
+            renderedLine.slice(0, n.valSpanStart) +
+            JSON.stringify(valPreview.text) +
+            renderedLine.slice(n.valSpanEnd);
+        }
+      } else if (
+        (canon === "statictext" || (!canon && n.quotedName.length > 180)) &&
+        n.quotedName &&
+        n.nameSpanStart >= 0 &&
+        n.nameSpanEnd >= n.nameSpanStart
+      ) {
+        const txtPreview = truncateCompactPreview(
+          unquoteRowField(n.quotedName),
+          160,
+        );
+        if (txtPreview.truncated) {
+          anyTruncated = true;
+          renderedLine =
+            renderedLine.slice(0, n.nameSpanStart) +
+            JSON.stringify(txtPreview.text) +
+            renderedLine.slice(n.nameSpanEnd);
+        }
+      }
+    }
+    if (n.inDialog && !n.isDialogNode) {
+      renderedLine = "  " + renderedLine;
+    }
+    let tier = 4;
+    if (n.inDialog) tier = 0;
+    else if (
+      isStateful ||
+      n.roleCompact === "axalert" ||
+      n.roleCompact === "alert" ||
+      (isFooterRegion &&
+        (canon === "button" || canon === "textinput" || canon === "combobox"))
+    )
+      tier = 1;
+    else if (
+      canon === "textinput" ||
+      canon === "button" ||
+      canon === "combobox" ||
+      canon === "checkbox" ||
+      canon === "slider" ||
+      canon === "tabradio" ||
+      canon === "menuitem" ||
+      canon === "link"
+    )
+      tier = 2;
+    else if (
+      n.roleCompact === "axheading" ||
+      n.roleCompact === "heading" ||
+      canon === "statictext"
+    )
+      tier = 3;
+    candidates.push({
+      idx: n.idx,
+      kind: "item",
+      tier,
+      line: renderedLine,
+    });
+  }
+  const outLines = selectCompactCandidates(
+    candidates,
+    totalItems,
+    anyTruncated,
+  );
+  let rebuilt = headerBlock + "\n" + outLines.join("\n");
+  if (trailingBlock.trim()) rebuilt += "\n" + trailingBlock;
+  return rebuilt;
+}
+const bridgeBytecode =
+  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow) => {
   'use strict';
-  const stringify = JSON.stringify, parse = JSON.parse;
+  const stringify = globalThis.JSON.stringify, parse = globalThis.JSON.parse;
+  const JSON = Object.freeze({ stringify, parse });
+  const wmGet = Function.prototype.call.bind(WeakMap.prototype.get);
+  const wmSet = Function.prototype.call.bind(WeakMap.prototype.set);
+  const wmHas = Function.prototype.call.bind(WeakMap.prototype.has);
   const dateNow = Date.now;
   const arrayShift = Array.prototype.shift;
   const arrayPush = Array.prototype.push;
@@ -95,23 +519,10 @@ const bridgeBytecode = compiler.compile(`(() => {
   let queue = [], outputs = [], outputSize = 0, next = 0;
   let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', resourceFailure = false, epoch = 0;
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes}, maxReturnedText = ${limits.maxReturnedTextBytes || 8192};
+  ${sharedBridgeHelpersSource}
   const utf8ByteLength = str => {
-    let bytes = 0;
-    for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i);
-      if (code < 0x80) bytes += 1;
-      else if (code < 0x800) bytes += 2;
-      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-        const next = str.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 4;
-          i++;
-          continue;
-        }
-        bytes += 3;
-      } else bytes += 3;
-    }
-    return bytes;
+    if (!/[^\\x00-\\x7f]/.test(str)) return str.length;
+    return __hostUtf8Bytes(str);
   };
   const platform = ${JSON.stringify(String(limits.platform || ""))};
   const isDarwin = platform === 'darwin';
@@ -120,8 +531,88 @@ const bridgeBytecode = compiler.compile(`(() => {
   const appHandleCache = new Map();
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
+  const rawReplyCompact = new WeakMap();
   const viewWireText = new WeakMap();
+  const viewCompactWire = new WeakMap();
   const viewParsedInfo = new WeakMap();
+  let uncompactedOutputSlots = [];
+  let emittedDisplayBytes = 0;
+  const extractAfterFirstLine = str => {
+    if (typeof str !== 'string' || !str) return '';
+    const nl = str.indexOf('\\n');
+    return nl >= 0 ? str.slice(nl + 1) : '';
+  };
+  const estimateExpandedDisplayBytes = (val, serialized, precomputedBytes, depth = 0) => {
+    if (depth > 1) return 0;
+    if (typeof val === 'string') return utf8ByteLength(val);
+    if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      return precomputedBytes !== null ? precomputedBytes : utf8ByteLength(serialized ?? stringify(val));
+    }
+    if (val.type === 'image') return 0;
+    if (Array.isArray(val.content)) {
+      let sum = 0;
+      for (let i = 0; i < val.content.length; i++) {
+        sum += estimateExpandedDisplayBytes(val.content[i], null, null, depth + 1);
+        if (sum > maxReturnedText) return sum;
+      }
+      return sum;
+    }
+    if (val.type === 'text' && typeof val.text === 'string') {
+      return utf8ByteLength(val.text);
+    }
+    return precomputedBytes !== null ? precomputedBytes : utf8ByteLength(serialized ?? stringify(val));
+  };
+  const replaceSingleContentTextPart = (contentArr, rawPartText, nextPartText) => {
+    if (!Array.isArray(contentArr) || typeof rawPartText !== 'string' || !rawPartText) return contentArr;
+    let replaced = false;
+    return contentArr.map(part => {
+      if (!replaced && part && typeof part === 'object' && part.type === 'text' && part.text === rawPartText) {
+        replaced = true;
+        return { ...part, text: nextPartText };
+      }
+      return part;
+    });
+  };
+  const materializeWireView = val => {
+    if (!val || typeof val !== 'object') return val;
+    if (wmHas(viewWireText, val)) {
+      const wireSpec = wmGet(viewWireText, val);
+      const nextWireText = typeof wireSpec === 'string' ? wireSpec : wireSpec.text;
+      const rawPart = typeof wireSpec === 'object' && wireSpec ? wireSpec.rawPartText : '';
+      const nextPart = typeof wireSpec === 'object' && wireSpec ? wireSpec.partText : nextWireText;
+      const nextContent = rawPart && Array.isArray(val.content)
+        ? replaceSingleContentTextPart(val.content, rawPart, nextPart)
+        : val.content;
+      return {
+        ...val,
+        text: nextWireText,
+        ...(nextContent !== undefined ? { content: nextContent } : {}),
+      };
+    }
+    if (wmHas(viewCompactWire, val)) {
+      const cw = wmGet(viewCompactWire, val);
+      let nextContent = val.content;
+      if (Array.isArray(cw.compactParts) && Array.isArray(val.content)) {
+        const baseImages = new Set(
+          cw.compactParts
+            .filter(p => p && p.type === 'image' && p.image_id)
+            .map(p => p.image_id),
+        );
+        const extraImages = val.content.filter(
+          p => p && p.type === 'image' && p.image_id && !baseImages.has(p.image_id),
+        );
+        nextContent = extraImages.length > 0 ? [...cw.compactParts, ...extraImages] : cw.compactParts;
+      } else if (cw.rawPartText && Array.isArray(val.content)) {
+        nextContent = replaceSingleContentTextPart(val.content, cw.rawPartText, cw.partText);
+      }
+      return {
+        ...val,
+        text: cw.text,
+        ...(nextContent !== undefined ? { content: nextContent } : {}),
+      };
+    }
+    return val;
+  };
   let humanPageSession = null;
   const extractOrigin = raw => {
     const s = String(raw || '').trim();
@@ -131,14 +622,6 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const isNonRootPath = (url, origin) => { const rest = url.slice(origin.length); return rest !== '' && rest !== '/'; };
   const humanPageDirectPathNote = 'Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.';
-  const unquoteRowField = raw => {
-    if (!raw) return '';
-    if (raw.startsWith('"') && raw.endsWith('"')) {
-      try { return JSON.parse(raw); } catch {}
-      return raw.slice(1, -1);
-    }
-    return raw;
-  };
   const parseScrollArgs = (dirOrOpts = 'down', amt = 5) => {
     let direction = 'down';
     let amount = 5;
@@ -224,24 +707,9 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const revisions = {browser:0, computer:0};
   let lastPageURL = '';
-  const normalizeLF = text => typeof text === 'string' ? text.replace(/\\r\\n/g, '\\n') : '';
-  const findLastSnapshotYaml = normalized => {
-    if (!normalized) return null;
-    const headerRe = /(?:^|\\n)### Snapshot\\n\`\`\`yaml\\n/g;
-    let match;
-    let lastHeaderStart = -1;
-    let lastBodyStart = -1;
-    while ((match = headerRe.exec(normalized)) !== null) {
-      lastHeaderStart = match.index + (normalized[match.index] === '\\n' ? 1 : 0);
-      lastBodyStart = match.index + match[0].length;
-    }
-    if (lastBodyStart < 0) return null;
-    const rest = normalized.slice(lastBodyStart);
-    const fenceMatch = /(?:^|\\n)\`\`\`(?=\\n|$)/.exec(rest);
-    const body = fenceMatch
-      ? (fenceMatch.index === 0 ? '' : rest.slice(0, fenceMatch.index))
-      : rest;
-    return { start: lastHeaderStart, body };
+  const normalizeLF = text => {
+    if (typeof text !== 'string') return '';
+    return text.indexOf('\\r') >= 0 ? text.replace(/\\r\\n/g, '\\n') : text;
   };
   const extractLastPageSection = text => {
     const normalized = normalizeLF(text);
@@ -320,70 +788,6 @@ const bridgeBytecode = compiler.compile(`(() => {
   const tokenizeLabel = value => {
     if (typeof value !== 'string' || !value) return [];
     return value.toLowerCase().split(/[\\s"':;,./\\\\|()\\[\\]{}<>!?@#$%^&*+=~\\x60-]+/).filter(Boolean);
-  };
-  const windowRoleGroups = Object.assign(Object.create(null), {
-    button: 'button',
-    axbutton: 'button',
-    pushbutton: 'button',
-    togglebutton: 'button',
-    axtextfield: 'textinput',
-    axtextarea: 'textinput',
-    axsearchfield: 'textinput',
-    axedit: 'textinput',
-    textfield: 'textinput',
-    textarea: 'textinput',
-    searchfield: 'textinput',
-    textbox: 'textinput',
-    searchbox: 'textinput',
-    edit: 'textinput',
-    document: 'textinput',
-    input: 'textinput',
-    entry: 'textinput',
-    passwordtext: 'textinput',
-    checkbox: 'checkbox',
-    axcheckbox: 'checkbox',
-    menuitem: 'menuitem',
-    axmenuitem: 'menuitem',
-    checkmenuitem: 'menuitem',
-    radiomenuitem: 'menuitem',
-    menubaritem: 'menuitem',
-    axmenubaritem: 'menuitem',
-    statictext: 'statictext',
-    axstatictext: 'statictext',
-    label: 'statictext',
-    link: 'link',
-    axlink: 'link',
-    hyperlink: 'link',
-    combobox: 'combobox',
-    axcombobox: 'combobox',
-    popupbutton: 'combobox',
-    axpopupbutton: 'combobox',
-    dropdown: 'combobox',
-    select: 'combobox',
-    slider: 'slider',
-    axslider: 'slider',
-    tabgroup: 'tabradio',
-    axtabgroup: 'tabradio',
-    radiobutton: 'tabradio',
-    axradiobutton: 'tabradio',
-    tabitem: 'tabradio',
-    pagetab: 'tabradio',
-    tab: 'tabradio',
-    radio: 'tabradio',
-    listitem: 'item',
-    treeitem: 'item',
-    dataitem: 'item',
-    axrow: 'item',
-  });
-  const canonicalWindowRole = role => {
-    if (typeof role !== 'string') return '';
-    const trimmed = role.trim();
-    if (!trimmed) return '';
-    // Keep Windows UIA static "Text" separate from Linux AT-SPI editable "text".
-    if (trimmed === 'Text') return 'statictext';
-    if (trimmed === 'text') return 'textinput';
-    const compact = trimmed.toLowerCase().replace(/[\\s_-]+/g, '');
-    return windowRoleGroups[compact] || '';
   };
   const rolesMatchAlias = (requestedRole, entryRole) => {
     const reqGroup = canonicalWindowRole(requestedRole);
@@ -546,9 +950,28 @@ const bridgeBytecode = compiler.compile(`(() => {
     return /^- (?:'?(?:link|button|textbox|searchbox|combobox|heading)\\b)/.test(trimmed) || trimmed.includes('[cursor=pointer]');
   });
   const needsSPAHydrationRetry = text => {
-    const count = countSnapshotElementLines(text);
-    if (count === 0) return true;
-    return count < 25 && !hasInteractiveSnapshotControl(text);
+    const normalized = normalizeLF(text);
+    const snap = findLastSnapshotYaml(normalized);
+    const body = snap ? snap.body : normalized;
+    if (!body) return true;
+    let nonEmpty = 0;
+    let pos = 0;
+    const len = body.length;
+    while (pos < len) {
+      let nl = body.indexOf('\\n', pos);
+      if (nl < 0) nl = len;
+      for (let k = pos; k < nl; k++) {
+        const ch = body.charCodeAt(k);
+        if (ch !== 32 && ch !== 9) {
+          nonEmpty++;
+          break;
+        }
+      }
+      if (nonEmpty >= 25) return false;
+      pos = nl + 1;
+    }
+    if (nonEmpty === 0) return true;
+    return !hasInteractiveSnapshotControl(body);
   };
   const fatalAutoContextCodes = new Set([
     'COMPUTER_USER_TOOK_OVER',
@@ -613,14 +1036,16 @@ const bridgeBytecode = compiler.compile(`(() => {
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
     throw new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
   };
+  const emptyTrailingAttrs = Object.freeze({ elemId: '', focused: false, isDefault: false, disabled: false, attrValue: '' });
   const parseTrailingAttrs = tail => {
+    if (!tail || tail.indexOf(']') < 0) return emptyTrailingAttrs;
+    const trimmed = tail.trim();
+    if (!trimmed.endsWith(']')) return emptyTrailingAttrs;
     let elemId = '';
     let focused = false;
     let isDefault = false;
     let disabled = false;
     let attrValue = '';
-    const trimmed = String(tail || '').trim();
-    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault, disabled, attrValue };
     // Collect trailing balanced [...] blocks at the end of tail while skipping
     // quoted strings and balanced (...) AXDescription annotations of any depth.
     const blocks = [];
@@ -739,7 +1164,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     return { elemId, focused, isDefault, disabled, attrValue };
   };
   const isEmptyDesktopTree = (treeText, rows) => {
-    if (rows && rows.size > 0) return false;
+    if (rows === true || (rows && rows.size > 0)) return false;
     const normalized = String(treeText || '').replace(/\\r\\n/g, '\\n');
     const lines = normalized.split('\\n');
     const header = (lines[0] || '').trim();
@@ -779,22 +1204,51 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const parseWindowView = (cacheKey, result, text, isFullTreeRead = true) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
-    const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
+    const headerSlice = text.length > 1024 ? text.slice(0, 1024) : text;
+    const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(headerSlice);
     const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
     const sinceStatus = typeof sc?.since_status === 'string' ? sc.since_status : '';
-    const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(text);
-    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text) || Boolean(noChangeMatch);
-    const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(text) || (/^since\\s+s[0-9a-f]+:/m.test(text) && !isNoChange);
-    const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(text) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
-    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text) || noChangeMatch;
+    const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(headerSlice);
+    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(headerSlice) || Boolean(noChangeMatch);
+    const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(headerSlice) || (/^since\\s+s[0-9a-f]+:/m.test(headerSlice) && !isNoChange);
+    const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(headerSlice) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(headerSlice);
+    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(headerSlice) || /\\bsince=(s[0-9a-f]+)\\b/.exec(headerSlice) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
+    const windowItemRegex = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?=\\s|$)/;
+    const parseRowsInto = (targetMap, sourceText, isDiffView) => {
+      for (const line of sourceText.split('\\n')) {
+        if (isDiffView) {
+          const removedRange = /^\\s*-\\s+\\[(\\d+)\\.\\.(\\d+)\\](?:\\s|$)/.exec(line);
+          if (removedRange) {
+            const start = Number(removedRange[1]), end = Number(removedRange[2]);
+            if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start && end - start <= 100000) {
+              for (let id = start; id <= end; id++) targetMap.delete(String(id));
+            }
+            continue;
+          }
+        }
+        const match = windowItemRegex.exec(line);
+        if (!match) continue;
+        if (isDiffView && match[1] === '-') {
+          targetMap.delete(match[2]);
+          continue;
+        }
+        const { elemId, focused, isDefault, disabled, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
+        const rawVal = match[5] || match[7] || attrValue || '';
+        const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
+        const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
+        targetMap.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, rawLine: normalizedLine });
+      }
+      return targetMap;
+    };
     const prev = windowRowCaches.get(cacheKey);
-    const baselineMatches = Boolean(prev && prev.rows.size > 0 && baselineId && prev.snapshotId === baselineId);
+    const baselineMatches = Boolean(prev && prev.hasRows && baselineId && prev.snapshotId === baselineId);
     if ((isDiff || isNoChange) && !reindexed && !baselineMatches) {
       windowRowCaches.delete(cacheKey);
-      return { snapshotId, rows: new Map(), baselineMismatch: true, unchangedFrom: new Set() };
+      const empty = new Map();
+      return { snapshotId, hasRows: false, getRows: () => empty, rows: empty, baselineMismatch: true, unchangedFrom: new Set() };
     }
-    const buildExpandedTree = (headerLine, cachedFullText, rowMap) => {
+    const buildExpandedTree = (headerLine, cachedFullText, getRowsFn) => {
       if (typeof cachedFullText === 'string' && cachedFullText) {
         const treeStart = cachedFullText.search(/^\\s*-\\s+\\[\\d+\\]/m);
         if (treeStart >= 0) {
@@ -802,6 +1256,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           return (headerLine ? headerLine + '\\n\\n' : '') + body;
         }
       }
+      const rowMap = typeof getRowsFn === 'function' ? getRowsFn() : getRowsFn;
       if (!rowMap || rowMap.size === 0) return '';
       const lines = [];
       for (const entry of rowMap.values()) {
@@ -812,57 +1267,70 @@ const bridgeBytecode = compiler.compile(`(() => {
     };
     const baselineDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
     const prevDelivered = Boolean(isNoChange && baselineDelivered);
-    let rows;
+    let hasRows = false;
+    let getRows;
     const unchangedFrom = new Set();
     let expandedText = '';
     let nextFullText = '';
-    let nextHeaderLine = text.split('\\n')[0] || '';
+    const firstNl = text.indexOf('\\n');
+    const nextHeaderLine = firstNl >= 0 ? text.slice(0, firstNl) : text;
+    let compactExpandedText = '';
+    let nextCompactAfterFirstLine = '';
     if (isNoChange && baselineMatches) {
-      rows = new Map(prev.rows);
+      hasRows = prev.hasRows;
+      getRows = prev.getRows;
       if (prev.unchangedFrom) {
         for (const id of Array.from(prev.unchangedFrom).slice(-15)) {
           unchangedFrom.add(id);
         }
       }
       unchangedFrom.add(baselineId);
-      expandedText = buildExpandedTree(nextHeaderLine || prev.headerLine || '', prev.fullText, rows);
+      expandedText = buildExpandedTree(nextHeaderLine || prev.headerLine || '', prev.fullText, getRows);
       nextFullText = expandedText;
-    } else {
-      rows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.rows) : new Map();
-      const isDiffView = isDiff || reindexed;
-      for (const line of text.split('\\n')) {
-        if (isDiffView) {
-          const removedRange = /^\\s*-\\s+\\[(\\d+)\\.\\.(\\d+)\\](?:\\s|$)/.exec(line);
-          if (removedRange) {
-            const start = Number(removedRange[1]), end = Number(removedRange[2]);
-            if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start && end - start <= 100000) {
-              for (let id = start; id <= end; id++) rows.delete(String(id));
-            }
-            continue;
+      if (expandedText) {
+        if (prev.compactAfterFirstLine) {
+          compactExpandedText = (nextHeaderLine || prev.headerLine || '') + '\\n' + prev.compactAfterFirstLine;
+          nextCompactAfterFirstLine = prev.compactAfterFirstLine;
+        } else {
+          const cand = __hostCompactWindow(expandedText, true);
+          if (cand !== expandedText) {
+            compactExpandedText = cand;
+            nextCompactAfterFirstLine = extractAfterFirstLine(cand);
           }
         }
-        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?=\\s|$)/.exec(line);
-        if (!match) continue;
-        if (isDiffView && match[1] === '-') {
-          rows.delete(match[2]);
-          continue;
-        }
-        const { elemId, focused, isDefault, disabled, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
-        const rawVal = match[5] || match[7] || attrValue || '';
-        const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-        const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, rawLine: normalizedLine });
       }
-      if (!isDiff && !reindexed && isFullTreeRead && rows.size > 0) {
+    } else if (!isDiff && !reindexed) {
+      // Defer parsing thousands of rows until an action resolves a target on this view.
+      hasRows = /^\\s*(?:[-+~]\\s+)?\\[\\d+\\]\\*?\\s+/m.test(text);
+      let lazyRows = null;
+      getRows = () => {
+        if (!lazyRows) lazyRows = hasRows ? parseRowsInto(new Map(), text, false) : new Map();
+        return lazyRows;
+      };
+      if (isFullTreeRead && hasRows) {
         nextFullText = text;
-      } else if (isDiff && !reindexed && baselineMatches && isFullTreeRead && rows.size > 0) {
-        nextFullText = buildExpandedTree(nextHeaderLine, '', rows);
+        if (result && typeof result === 'object' && wmHas(rawReplyCompact, result)) {
+          nextCompactAfterFirstLine = extractAfterFirstLine(wmGet(rawReplyCompact, result).partText);
+        }
+      }
+    } else {
+      const mergedRows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.getRows()) : new Map();
+      parseRowsInto(mergedRows, text, true);
+      hasRows = mergedRows.size > 0;
+      getRows = () => mergedRows;
+      if (isDiff && !reindexed && baselineMatches && isFullTreeRead && hasRows) {
+        nextFullText = buildExpandedTree(nextHeaderLine, '', getRows);
         if (!baselineDelivered) {
           expandedText = nextFullText;
         }
+        const cand = __hostCompactWindow(nextFullText, true);
+        if (cand !== nextFullText) {
+          nextCompactAfterFirstLine = extractAfterFirstLine(cand);
+          if (expandedText) compactExpandedText = cand;
+        }
       }
     }
-    if (!isFullTreeRead || rows.size === 0 || reindexed) {
+    if (!isFullTreeRead || !hasRows || reindexed) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
       const isFullRead = !(isDiff || isNoChange);
@@ -871,13 +1339,37 @@ const bridgeBytecode = compiler.compile(`(() => {
       // turn rather than chaining auto-diffs (see TestWindowCacheDeliveryOffscreenEvictionAndInputArgs).
       const expandedUndelivered = Boolean(isNoChange && !baselineDelivered && expandedText);
       const deliveredCandidateText = expandedUndelivered ? expandedText : text;
-      const fitsModelTextCap = utf8ByteLength(deliveredCandidateText) <= maxReturnedText;
+      const fitsModelTextCap = deliveredCandidateText.length <= maxReturnedText && utf8ByteLength(deliveredCandidateText) <= maxReturnedText;
       const canDeliverComplete = Boolean((isFullRead || baselineDelivered || expandedUndelivered) && fitsModelTextCap);
       const deliveryText = canDeliverComplete ? deliveredCandidateText : '';
       const deliveredToModel = Boolean(isNoChange && baselineDelivered);
-      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel, canDeliverComplete, deliveryText, unchangedFrom: new Set(unchangedFrom), fullText: nextFullText, headerLine: nextHeaderLine });
+      windowRowCaches.set(cacheKey, {
+        snapshotId,
+        hasRows,
+        getRows,
+        get rows() { return getRows(); },
+        deliveredToModel,
+        canDeliverComplete,
+        deliveryText,
+        unchangedFrom: new Set(unchangedFrom),
+        fullText: nextFullText,
+        headerLine: nextHeaderLine,
+        compactAfterFirstLine: nextCompactAfterFirstLine,
+      });
     }
-    return { snapshotId, rows, baselineMismatch: false, reindexed, unchangedFrom, expandedText, fullText: nextFullText, priorDelivered: prevDelivered };
+    return {
+      snapshotId,
+      hasRows,
+      getRows,
+      get rows() { return getRows(); },
+      baselineMismatch: false,
+      reindexed,
+      unchangedFrom,
+      expandedText,
+      compactExpandedText,
+      fullText: nextFullText,
+      priorDelivered: prevDelivered,
+    };
   };
   const resolveWindowTarget = (snapshotId, rows, targetOrRole, name, unchangedFrom) => {
     if (!snapshotId) throw new Error("Window snapshot_id unavailable; observe again (if this window has no accessibility tree, click logical screenshot coordinates with v.click({x, y}) or send keys with v.press('escape')/'return').");
@@ -1029,6 +1521,13 @@ const bridgeBytecode = compiler.compile(`(() => {
       throw new Error('Ref ' + normalized + ' is not in the current snapshot; observe again or copy a ref from v.text.');
     };
     const pageViewInlineRows = new WeakMap();
+    const carryPageWireMeta = (targetObj, sourceView) => {
+      if (!targetObj || typeof targetObj !== 'object' || !sourceView || typeof sourceView !== 'object') return targetObj;
+      if (wmHas(viewWireText, sourceView)) wmSet(viewWireText, targetObj, wmGet(viewWireText, sourceView));
+      if (wmHas(viewCompactWire, sourceView)) wmSet(viewCompactWire, targetObj, wmGet(viewCompactWire, sourceView));
+      if (wmHas(pageViewInlineRows, sourceView)) wmSet(pageViewInlineRows, targetObj, wmGet(pageViewInlineRows, sourceView));
+      return targetObj;
+    };
     const parseWaitForTarget = targetOrPredicate => {
       if (typeof targetOrPredicate === 'number' && Number.isFinite(targetOrPredicate) && targetOrPredicate > 0) {
         return { mode: 'delay', delayMs: Math.max(50, Math.min(5000, Math.round(targetOrPredicate))), fn: null, textNeedle: '', roleWanted: '', nameWanted: undefined, gone: false, requireEnabled: false, desc: targetOrPredicate + 'ms' };
@@ -1102,7 +1601,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const hasControlInView = (view, role, name, needEnabled) => {
         if (surfaceKind === 'page') {
           const text = String(view?.text || '');
-          const inlineRows = pageViewInlineRows.get(view);
+          const inlineRows = wmGet(pageViewInlineRows, view);
           if (name === undefined) {
             return matchPageLines(text, inlineRows, role, undefined, needEnabled);
           }
@@ -1119,7 +1618,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             return false;
           }
         }
-        const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+        const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
         const rows = info?.rows;
         if (!rows || !rows.size) return false;
         if (name === undefined) {
@@ -1159,7 +1658,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       };
       const textForMatch = view => {
         if (surfaceKind === 'desktop') {
-          const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+          const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
           if (info && typeof info.fullText === 'string' && info.fullText) return info.fullText;
         }
         return String(view?.text || '');
@@ -1174,14 +1673,14 @@ const bridgeBytecode = compiler.compile(`(() => {
             '';
           if (degraded) return 'degraded (' + degraded + ')';
           if (view?._meta?.window_tree_empty === true) return 'empty window tree';
-          const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+          const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
           if (info && (info.hasTreeText === false || info.emptyTree === true)) return 'empty window tree';
           if (!info && (!view?.text || !String(view.text).trim())) return 'empty window tree';
           return '';
         }
         if (surfaceKind === 'page') {
           if (typeof view?.text !== 'string') return 'empty page snapshot';
-          const inlineRows = pageViewInlineRows.get(view);
+          const inlineRows = wmGet(pageViewInlineRows, view);
           if (countSnapshotElementLines(view.text) === 0 && !(Array.isArray(inlineRows) && inlineRows.length > 0)) {
             return 'empty page snapshot';
           }
@@ -1213,7 +1712,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             const shotImages = Array.isArray(shot?.content) ? shot.content.filter(p => p && p.type === 'image') : [];
             if (shotImages.length > 0) {
               const baseParts = Array.isArray(view?.content) ? view.content : [{ type: 'text', text: view.text }];
-              return Object.freeze({ ...view, content: [...baseParts, ...shotImages] });
+              return carryPageWireMeta(Object.freeze({ ...view, content: [...baseParts, ...shotImages] }), view);
             }
           }
         }
@@ -1261,11 +1760,15 @@ const bridgeBytecode = compiler.compile(`(() => {
           (preview ? '; last view: ' + preview : ''),
       );
     };
-    const buildPageView = (snapshot, revision, ui) => {
-      const read = async () => {
+    const buildPageView = (snapshot, revision, ui, viewOpts = null) => {
+      const wantCompact = !(viewOpts && typeof viewOpts === 'object' && viewOpts.compact === false);
+      const read = async (obsOpts) => {
+        const nextCompact = (obsOpts && typeof obsOpts === 'object' && typeof obsOpts.compact === 'boolean')
+          ? obsOpts.compact
+          : wantCompact;
         const pending = b.snapshot({});
         const nextRevision = revisions.browser;
-        return buildPageView(await pending, nextRevision, ui);
+        return buildPageView(await pending, nextRevision, ui, { compact: nextCompact });
       };
       const snapshotText = ui.text(snapshot);
       const pageURL = typeof snapshot?._meta?.pageURL === 'string'
@@ -1301,7 +1804,9 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (nextRevision !== revisions.browser || !frame._meta?.viewportObservation || !frame.content.some(p => p.type === 'image'))
           throw new Error('Viewport capture unavailable; observe again');
         const nextSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta.viewportObservation}};
-        return Object.freeze({...frame, ...buildPageView(nextSnapshot, nextRevision, ui)});
+        if (wmHas(rawReplyCompact, snapshot)) wmSet(rawReplyCompact, nextSnapshot, wmGet(rawReplyCompact, snapshot));
+        const nextView = buildPageView(nextSnapshot, nextRevision, ui, { compact: wantCompact });
+        return carryPageWireMeta(Object.freeze({...frame, ...nextView}), nextView);
       };
       const clickAt = async (x, y, {visual} = {}) => {
         checkRevision();
@@ -1312,16 +1817,16 @@ const bridgeBytecode = compiler.compile(`(() => {
         const pending = b.mouse_click_xy(args);
         const nextRevision = revisions.browser;
         const receipt = await pending;
-        const next = buildPageView(receipt, nextRevision, ui);
+        const next = buildPageView(receipt, nextRevision, ui, { compact: wantCompact });
         if (receipt._meta?.viewportObservation && nextRevision === revisions.browser) {
-          if (!visual) return Object.freeze({...receipt, ...next});
+          if (!visual) return carryPageWireMeta(Object.freeze({...receipt, ...next}), next);
           try {
             return await next.capture();
           } catch (error) {
-            return Object.freeze({...receipt, text: next.text, visual_status: 'unavailable', visual_error: errorText(error)});
+            return carryPageWireMeta(Object.freeze({...receipt, text: next.text, visual_status: 'unavailable', visual_error: errorText(error)}), next);
           }
         }
-        return Object.freeze({...receipt, text: next.text, visual_status: 'unavailable'});
+        return carryPageWireMeta(Object.freeze({...receipt, text: next.text, visual_status: 'unavailable'}), next);
       };
       const assertActionableTarget = (target, method) => {
         const meta = findPageRefMetaFromText(snapshotText, snapshot._meta?.inlineGenericRows, target);
@@ -1369,13 +1874,13 @@ const bridgeBytecode = compiler.compile(`(() => {
         let currentSnap = result;
         let next;
         if (resultHasSnapshot) {
-          next = buildPageView(result, nextRevision, ui);
+          next = buildPageView(result, nextRevision, ui, { compact: wantCompact });
         } else {
           const snapPending = b.snapshot({});
           const snapRev = revisions.browser;
           currentSnap = await snapPending;
           if (snapRev !== revisions.browser) throw new Error('Page changed during action; observe again');
-          next = buildPageView(currentSnap, snapRev, ui);
+          next = buildPageView(currentSnap, snapRev, ui, { compact: wantCompact });
         }
         // Event-aware <=200ms micro-wait for async combobox dropdowns when the
         // post-action snapshot did not already surface updated popup items or [expanded].
@@ -1399,15 +1904,25 @@ const bridgeBytecode = compiler.compile(`(() => {
             const settledSnap = await settledPending;
             if (settledRev !== revisions.browser) throw new Error('Page changed during action; observe again');
             finalResult = settledSnap;
-            next = buildPageView(settledSnap, settledRev, ui);
+            next = buildPageView(settledSnap, settledRev, ui, { compact: wantCompact });
           }
         }
-        return Object.freeze({...finalResult, ...next});
+        return carryPageWireMeta(Object.freeze({...finalResult, ...next}), next);
       };
       const reportBlocker = (kind, blockerUrl) => c.report_blocker({
         kind: String(kind || '').trim(),
         url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
       });
+      const full = async (fullOpts) => {
+        const nextCompact = (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean')
+          ? fullOpts.compact
+          : false;
+        const forceReload = Boolean(fullOpts && typeof fullOpts === 'object' && fullOpts.reload === true);
+        if (!forceReload && revision === revisions.browser) {
+          return buildPageView(snapshot, revision, ui, { compact: nextCompact });
+        }
+        return read({ compact: nextCompact });
+      };
       let pageView;
       const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
       pageView = Object.freeze({
@@ -1417,6 +1932,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         title: pageTitle,
         observe: read,
         snapshot: read,
+        full,
         waitFor,
         wait_for: waitFor,
         capture,
@@ -1476,7 +1992,16 @@ const bridgeBytecode = compiler.compile(`(() => {
         report_blocker: reportBlocker,
       });
       if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
-        pageViewInlineRows.set(pageView, snapshot._meta.inlineGenericRows);
+        wmSet(pageViewInlineRows, pageView, snapshot._meta.inlineGenericRows);
+      }
+      if (wantCompact && wmHas(rawReplyCompact, snapshot)) {
+        const info = wmGet(rawReplyCompact, snapshot);
+        wmSet(viewCompactWire, pageView, {
+          text: info.text,
+          partText: info.partText,
+          rawPartText: info.rawPartText,
+          ...(Array.isArray(info.compactParts) ? { compactParts: info.compactParts } : {}),
+        });
       }
       return pageView;
     };
@@ -1494,18 +2019,25 @@ const bridgeBytecode = compiler.compile(`(() => {
         promise.clickAt = saved.clickAt;
         return promise;
       }
+      let navURL = url;
+      let pageOpts = opts;
+      if (url && typeof url === 'object' && !Array.isArray(url) && opts === undefined) {
+        navURL = undefined;
+        pageOpts = url;
+      }
+      const wantCompact = !(pageOpts && typeof pageOpts === 'object' && pageOpts.compact === false);
       return (async () => {
         const read = async () => {
           const pending = b.snapshot({});
           const revision = revisions.browser;
-          return buildPageView(await pending, revision, ui);
+          return buildPageView(await pending, revision, ui, { compact: wantCompact });
         };
         let didNavigateHTTP = false;
         let navResult = null;
         let navRevision = -1;
-        if (typeof url === 'string') {
-          const target = url.trim();
-          const forceReload = Boolean(opts && typeof opts === 'object' && opts.reload === true);
+        if (typeof navURL === 'string') {
+          const target = navURL.trim();
+          const forceReload = Boolean(pageOpts && typeof pageOpts === 'object' && pageOpts.reload === true);
           const isHTTP = /^https?:\\/\\//i.test(target);
           if (!forceReload && isHTTP && target && lastPageURL && lastPageURL === target) {
             const current = await read();
@@ -1516,8 +2048,8 @@ const bridgeBytecode = compiler.compile(`(() => {
           navResult = await navPending;
           didNavigateHTTP = isHTTP;
           lastPageURL = (isHTTP && !navResult?._meta?.bot_wall?.detected) ? target : '';
-        } else if (url !== undefined) {
-          const navPending = b.navigate({url});
+        } else if (navURL !== undefined) {
+          const navPending = b.navigate({url: navURL});
           navRevision = revisions.browser;
           navResult = await navPending;
         }
@@ -1525,7 +2057,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         // browser call interleaved; fall back to snapshot() only when navigate
         // returned no snapshot block or the browser revision advanced.
         const canReuseNav = Boolean(navResult && navRevision === revisions.browser && hasSnapshotBlock(navResult));
-        let view = canReuseNav ? buildPageView(navResult, navRevision, ui) : await read();
+        let view = canReuseNav ? buildPageView(navResult, navRevision, ui, { compact: wantCompact }) : await read();
         const needsHydration = canReuseNav && navResult?._meta?.ariaEmpty === true
           ? true
           : needsSPAHydrationRetry(view.text);
@@ -1635,6 +2167,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const normLinuxObs = o => {
         const out = o && typeof o === 'object' ? {...o} : {};
         delete out.full;
+        delete out.compact;
         delete out.wait_poll;
         if (out.screenshot === true) { out.include_screenshot = true; }
         delete out.screenshot;
@@ -1667,31 +2200,42 @@ const bridgeBytecode = compiler.compile(`(() => {
         const prefix = codeMatch ? codeMatch[1] + ': ' : '';
         throw new Error(prefix + 'Failed to set sensitive field value (value redacted)');
       };
-      const wrap = (sess, baseView, linRows = null, advisoryNote = '') => {
+      const wrap = (sess, baseView, linRows = null, wrapOpts = null) => {
+        const resolvedWrapOpts = typeof wrapOpts === 'string'
+          ? { advisoryNote: wrapOpts, compact: true }
+          : (wrapOpts && typeof wrapOpts === 'object' ? wrapOpts : {});
+        const hpCompact = resolvedWrapOpts.compact !== false;
+        const advisoryNote = typeof resolvedWrapOpts.advisoryNote === 'string' ? resolvedWrapOpts.advisoryNote : '';
+        const rewrap = (nextBase, nextLinRows = null) => wrap(sess, nextBase, nextLinRows, { compact: hpCompact });
         const everyday = isDarwin && sess.channel === 'everyday_chrome';
-        const baseInfo = baseView && typeof baseView === 'object' ? viewParsedInfo.get(baseView) : null;
+        const baseInfo = baseView && typeof baseView === 'object' ? wmGet(viewParsedInfo, baseView) : null;
         const obs = async o => {
           const oObj = o && typeof o === 'object' ? o : {};
+          const nextCompact = typeof oObj.compact === 'boolean' ? oObj.compact : hpCompact;
           if (sess.linuxActive) {
             const raw = await c.get_window_state(normLinuxObs(oObj));
             const txt = textOf(raw);
-            return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt));
+            const wrappedRaw = {...raw, text: txt};
+            if (wmHas(rawReplyCompact, raw)) wmSet(rawReplyCompact, wrappedRaw, wmGet(rawReplyCompact, raw));
+            return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: nextCompact });
           }
-          return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(oObj));
+          return wrap(sess, await ui.window(sess.pid, sess.window_id).observe({...oObj, compact: nextCompact}), null, { compact: nextCompact });
         };
         const wrapLinuxOrObs = async res => {
           const parts = Array.isArray(res?.content) ? res.content : [];
           const hasTree = parts.some(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
           if (hasTree) {
             const txt = textOf(res);
-            return wrap(sess, {...res, text: txt}, parseLinuxNativeRows(txt));
+            const wrappedRes = {...res, text: txt};
+            if (wmHas(rawReplyCompact, res)) wmSet(rawReplyCompact, wrappedRes, wmGet(rawReplyCompact, res));
+            return rewrap(wrappedRes, parseLinuxNativeRows(txt));
           }
           return obs();
         };
         const wrapHydratedOrObs = async nextWin => {
-          const info = nextWin && typeof nextWin === 'object' ? viewParsedInfo.get(nextWin) : null;
-          if (info && info.rows && info.rows.size > 0) {
-            return wrap(sess, nextWin);
+          const info = nextWin && typeof nextWin === 'object' ? wmGet(viewParsedInfo, nextWin) : null;
+          if (info && (info.hasRows || (info.rows && info.rows.size > 0))) {
+            return rewrap(nextWin);
           }
           return obs();
         };
@@ -1721,7 +2265,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             // permitted in the background, avoiding run_script double-pacing and extra rereads.
             const targetMethod = everyday ? 'setValue' : method;
             const nextWin = p.n === undefined ? await baseView[targetMethod](p.r, p.t) : await baseView[targetMethod](p.r, p.n, p.t);
-            return wrap(sess, nextWin);
+            return rewrap(nextWin);
           } catch (err) {
             redactIfSensitive(err, entry, typeof p.r === 'string' ? p.r : '', p.n);
           }
@@ -1742,9 +2286,9 @@ const bridgeBytecode = compiler.compile(`(() => {
             return wrapLinuxOrObs(await c.click_element({element: Number(tok.slice(tok.indexOf(':') + 1))}));
           }
           if (name === undefined && target && typeof target === 'object' && !Array.isArray(target) && typeof target.role === 'string') {
-            return wrap(sess, o !== undefined ? await baseView.click(target.role, target.name, o) : await baseView.click(target.role, target.name));
+            return rewrap(o !== undefined ? await baseView.click(target.role, target.name, o) : await baseView.click(target.role, target.name));
           }
-          return wrap(sess, o !== undefined ? await baseView.click(target, name, o) : (name !== undefined ? await baseView.click(target, name) : await baseView.click(target)));
+          return rewrap(o !== undefined ? await baseView.click(target, name, o) : (name !== undefined ? await baseView.click(target, name) : await baseView.click(target)));
         };
         const scroll = async (d = 'down', amt = 5) => {
           const { direction, amount, element_token } = parseScrollArgs(d, amt);
@@ -1768,7 +2312,7 @@ const bridgeBytecode = compiler.compile(`(() => {
               : await c.press_key({key: normalizeDesktopKey(first, false)});
             return wrapLinuxOrObs(res);
           }
-          return wrap(sess, await baseView.press(...args));
+          return rewrap(await baseView.press(...args));
         };
         const hotkey = async (...args) => {
           if (everyday) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no synthetic keys; use v.type(...) or v.click(...) instead.");
@@ -1776,7 +2320,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             const rawKeys = args.length === 1 && typeof args[0] === 'string' && args[0].includes('+') ? splitKeyCombo(args[0]) : (Array.isArray(args[0]) ? args[0] : args);
             return wrapLinuxOrObs(await c.hotkey({keys: normalizeDesktopChord(rawKeys)}));
           }
-          return wrap(sess, await baseView.hotkey(...args));
+          return rewrap(await baseView.hotkey(...args));
         };
         const reportBlocker = (kind, blockerUrl) => c.report_blocker({kind: String(kind || '').trim(), url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : sess.url});
         const fillAndSubmit = async (fieldTarget, value, submitTarget) => {
@@ -1786,7 +2330,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           const fName = isArr ? fieldTarget[1] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.name : '');
           const afterType = isArr ? await setText('type', fRole, fName, valStr) : await setText('type', fieldTarget, valStr);
           if (valStr.trim() && !isSensitiveField(fRole, fName)) {
-            const postRows = viewParsedInfo.get(afterType)?.rows;
+            const postRows = wmGet(viewParsedInfo, afterType)?.rows;
             if (postRows && postRows.size > 0) {
               let row = isNumericIndex(fieldTarget) ? (postRows.get(normalizeWindowIndex(fieldTarget)) || null) : null;
               if (!row && fRole && fName) {
@@ -1827,6 +2371,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
           channel: sess.channel, isolated: sess.isolated, url: sess.url,
           observe: obs,
+          full: fullOpts => obs({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
           waitFor,
           wait_for: waitFor,
           screenshot: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
@@ -1836,31 +2381,51 @@ const bridgeBytecode = compiler.compile(`(() => {
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
-        if (baseView && typeof baseView === 'object' && viewWireText.has(baseView)) {
-          const rawWire = viewWireText.get(baseView);
-          viewWireText.set(hv, advisoryNote ? (rawWire ? rawWire + '\\n' + advisoryNote : advisoryNote) : rawWire);
+        const appendAdvisory = txt => advisoryNote ? (txt ? txt + '\\n' + advisoryNote : advisoryNote) : txt;
+        if (baseView && typeof baseView === 'object' && wmHas(viewWireText, baseView)) {
+          const baseWire = wmGet(viewWireText, baseView);
+          if (typeof baseWire === 'string') {
+            wmSet(viewWireText, hv, appendAdvisory(baseWire));
+          } else {
+            wmSet(viewWireText, hv, { ...baseWire, text: appendAdvisory(baseWire.text) });
+          }
+        } else if (baseView && typeof baseView === 'object' && wmHas(viewCompactWire, baseView)) {
+          const baseCw = wmGet(viewCompactWire, baseView);
+          wmSet(viewCompactWire, hv, { ...baseCw, text: appendAdvisory(baseCw.text) });
+
+        } else if (sess.linuxActive && hpCompact && baseView && typeof baseView === 'object' && wmHas(rawReplyCompact, baseView)) {
+          const info = wmGet(rawReplyCompact, baseView);
+          wmSet(viewCompactWire, hv, {
+            text: appendAdvisory(info.partText),
+            partText: info.partText,
+            rawPartText: info.rawPartText,
+          });
         }
         if (sess.linuxActive && linRows) {
           const parts = Array.isArray(baseView?.content) ? baseView.content : [];
           const linuxState = parts.find(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
           const hasTreeText = Boolean(linuxState);
           const emptyTree = Boolean(linuxState && isEmptyDesktopTree(linuxState.text, linRows));
-          viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, fullText: rawBaseText, revision: revisions.computer, hasTreeText, emptyTree });
+          wmSet(viewParsedInfo, hv, { rows: linRows, reindexed: false, linuxNative: true, fullText: rawBaseText, revision: revisions.computer, hasTreeText, emptyTree });
         } else if (baseInfo) {
-          viewParsedInfo.set(hv, baseInfo);
+          wmSet(viewParsedInfo, hv, baseInfo);
         }
         return hv;
       };
       const obsOpts = {};
       if (typeof optsObj.query === 'string' && optsObj.query.trim()) obsOpts.query = optsObj.query.trim();
       if (optsObj.screenshot === true) obsOpts.screenshot = true;
+      const wantHpCompact = optsObj.compact !== false;
+      if (typeof optsObj.compact === 'boolean') obsOpts.compact = optsObj.compact;
       const openSessionView = async sess => {
         if (sess.linuxActive) {
           const raw = await c.get_window_state(normLinuxObs(obsOpts));
           const txt = textOf(raw);
-          return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt), initialAdvisoryNote);
+          const wrappedRaw = {...raw, text: txt};
+          if (wmHas(rawReplyCompact, raw)) wmSet(rawReplyCompact, wrappedRaw, wmGet(rawReplyCompact, raw));
+          return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: wantHpCompact, advisoryNote: initialAdvisoryNote });
         }
-        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, initialAdvisoryNote);
+        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote });
       };
       const sameURLAllowed = trimmedURL === humanPageSession?.url && (!humanPageSession?.deepLinkAllowed || allowDeepLink);
       const isRootOrSameURL = !hasURL || sameURLAllowed || (requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin));
@@ -1917,7 +2482,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         priorDelivered: false,
         linuxNative: true,
       });
-      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false) => {
+      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false, wantCompact = true) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         let stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
@@ -1925,14 +2490,14 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (platform === 'linux') {
             const linuxIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith('Window "'));
             if (linuxIndex >= 0) {
-              return view(result, revision, parseLinuxNativeView(parts[linuxIndex].text));
+              return view(result, revision, parseLinuxNativeView(parts[linuxIndex].text), wantCompact);
             }
           }
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
           if (isActionResult || result?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, result, '');
           }
-          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false });
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false }, wantCompact);
         }
         const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
         if (parsed.baselineMismatch || (fallbackOnReindexed && parsed.reindexed)) {
@@ -1953,6 +2518,9 @@ const bridgeBytecode = compiler.compile(`(() => {
             }
           }
           const mergedResult = {...fullResult, content: fullContent};
+          if (wmHas(rawReplyCompact, fullResult)) {
+            wmSet(rawReplyCompact, mergedResult, wmGet(rawReplyCompact, fullResult));
+          }
           if (result.visual_status !== undefined && mergedResult.visual_status === undefined) {
             mergedResult.visual_status = result.visual_status;
           }
@@ -1967,14 +2535,14 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (isActionResult || mergedResult?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, mergedResult, fullParsed.snapshotId);
           }
-          return view(mergedResult, fullRevision, fullParsed);
+          return view(mergedResult, fullRevision, fullParsed, wantCompact);
         }
         if (isActionResult || result?._meta?.window_closed === true) {
           syncAppHandleCacheFromWindowResult(pid, window_id, result, parsed.snapshotId);
         }
-        return view(result, revision, parsed);
+        return view(result, revision, parsed, wantCompact);
       };
-      const dispatchWindowCall = async (method, buildArgs) => {
+      const dispatchWindowCall = async (method, buildArgs, wantCompact = true) => {
         const args = buildArgs();
         invalidateDeliveredCache();
         const pending = c[method](args);
@@ -1988,7 +2556,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             return textOf(fresh);
           });
         }
-        return hydrateView(res, nextRevision, null, true, true);
+        return hydrateView(res, nextRevision, null, true, true, false, wantCompact);
       };
       const assertBoundWindowTarget = obj => {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
@@ -2028,7 +2596,9 @@ const bridgeBytecode = compiler.compile(`(() => {
       const observe = async opts => {
         const extra = opts && typeof opts === 'object' ? {...opts} : {};
         const forceFull = extra.full === true;
+        const wantCompact = extra.compact !== false;
         delete extra.full;
+        delete extra.compact;
         if (platform === 'linux' || extra.wait_poll !== true) {
           delete extra.wait_poll;
         }
@@ -2048,12 +2618,12 @@ const bridgeBytecode = compiler.compile(`(() => {
         const canAutoDiff = !forceFull &&
           extra.since === undefined &&
           !isFiltered &&
-          Boolean(cached && cached.deliveredToModel === true && cached.rows.size > 0);
+          Boolean(cached && cached.deliveredToModel === true && cached.hasRows);
         if (canAutoDiff) extra.since = 'latest';
         const fallbackOpts = extra.include_screenshot === true ? {include_screenshot: true} : null;
         const pending = c.get_window_state({...extra, pid, window_id});
         const revision = revisions.computer;
-        return hydrateView(await pending, revision, fallbackOpts, !isFiltered, false, canAutoDiff);
+        return hydrateView(await pending, revision, fallbackOpts, !isFiltered, false, canAutoDiff, wantCompact);
       };
       const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
       let linuxBringToFrontProbeCalls = 0;
@@ -2113,7 +2683,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         linuxBringToFrontProbeCalls = 1;
         return c.bring_to_front({pid, window_id});
       };
-      const view = (result, revision, parsed) => {
+      const view = (result, revision, parsed, wantCompact = true) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         const stateIndex = parts.findIndex(part => part.type === 'text' && typeof part.text === 'string' && (part.text.startsWith(prefix) || (parsed.linuxNative && part.text.startsWith('Window "'))));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
@@ -2133,7 +2703,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         let activeRevision = revision;
         const send = async (method, buildArgs) => {
           if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
-          return dispatchWindowCall(method, buildArgs);
+          return dispatchWindowCall(method, buildArgs, wantCompact);
         };
         const viewBringToFront = async () => {
           const before = revisions.computer;
@@ -2146,7 +2716,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         // Keyboard actions address the window by pid/window_id without relying
         // on snapshot element_tokens, so chaining await v.hotkey(...) then
         // await v.press(...) without reassigning v stays valid.
-        const sendKey = (method, buildArgs) => dispatchWindowCall(method, buildArgs);
+        const sendKey = (method, buildArgs) => dispatchWindowCall(method, buildArgs, wantCompact);
         const runRepeatedKey = async (method, args, repeatCount) => {
           if (repeatCount <= 1) return sendKey(method, () => args);
           if (platform === 'linux') {
@@ -2266,20 +2836,40 @@ const bridgeBytecode = compiler.compile(`(() => {
         };
         const doubleClick = (roleOrIdx, nameOrOpts, maybeOpts) => send('double_click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts, false));
         const rightClick = (roleOrIdx, nameOrOpts, maybeOpts) => send('right_click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts, false));
+        const viewObserve = obsOpts => observe({
+          ...(obsOpts && typeof obsOpts === 'object' ? obsOpts : {}),
+          compact: (obsOpts && typeof obsOpts === 'object' && typeof obsOpts.compact === 'boolean') ? obsOpts.compact : wantCompact,
+        });
+        const viewInvokeMenu = (pathOrObj, ...rest) => {
+          if (platform !== 'darwin') {
+            return Promise.reject(new Error('invokeMenu is only supported on macOS; use v.hotkey(...) or v.click(...) instead'));
+          }
+          return dispatchWindowCall('invoke_menu', () => ({
+            pid,
+            window_id,
+            path: normalizeMenuPath(pathOrObj, rest),
+          }), wantCompact);
+        };
+        const fullWindow = fullOpts => observe({
+          ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}),
+          full: true,
+          compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false,
+        });
         const viewObj = Object.freeze({
           ...result,
           pid,
           window_id,
           windowId: window_id,
           text,
-          observe,
+          observe: viewObserve,
+          full: fullWindow,
           screenshot,
           capture: screenshot,
           bringToFront: viewBringToFront,
           bring_to_front: viewBringToFront,
           raiseToFront: viewBringToFront,
-          invokeMenu,
-          invoke_menu: invokeMenu,
+          invokeMenu: viewInvokeMenu,
+          invoke_menu: viewInvokeMenu,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => {
             if (parsed.linuxNative && !parseCoordTarget(roleOrIdx)) {
               return send('click_element', () => {
@@ -2307,7 +2897,7 @@ const bridgeBytecode = compiler.compile(`(() => {
                 invalidateDeliveredCache();
                 await c.click_element({element: idx});
                 const typedResult = await c.type_text({pid, window_id, text: String(rawText)});
-                return hydrateView(typedResult, revisions.computer, null, true, true);
+                return hydrateView(typedResult, revisions.computer, null, true, true, false, wantCompact);
               }
               return send('type_text', () => ({pid, window_id, element_token: token, text: String(rawText)}));
             };
@@ -2399,7 +2989,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (parsed.linuxNative) {
               invalidateDeliveredCache();
               const typedResult = await c.type_text({pid, window_id, text: payload});
-              return hydrateView(typedResult, revisions.computer, null, true, true);
+              return hydrateView(typedResult, revisions.computer, null, true, true, false, wantCompact);
             }
             let previous = null;
             let canPreserveClipboard = false;
@@ -2443,7 +3033,7 @@ const bridgeBytecode = compiler.compile(`(() => {
                 } catch {}
               }
             }
-            return hydrateView(pastedResult, revisions.computer, null, true, true);
+            return hydrateView(pastedResult, revisions.computer, null, true, true, false, wantCompact);
           },
           press: (keyOrObj, ...rest) => {
             if (
@@ -2544,18 +3134,21 @@ const bridgeBytecode = compiler.compile(`(() => {
             const args = {pid, window_id, direction, amount};
             if (element_token) args.element_token = element_token;
             return args;
-          }),
-          waitFor: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
+          }, wantCompact),
+          waitFor: (target, opts) => runWaitFor(viewObj, viewObserve, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
           }, true),
-          wait_for: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
+          wait_for: (target, opts) => runWaitFor(viewObj, viewObserve, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
           }, true),
         });
         const hasTreeText = Boolean(state);
-        const emptyTree = Boolean(state && isEmptyDesktopTree(state.text, parsed.rows));
-        viewParsedInfo.set(viewObj, {
-          rows: parsed.rows,
+        const parsedHasRows = parsed.hasRows !== undefined ? Boolean(parsed.hasRows) : Boolean(parsed.rows && parsed.rows.size > 0);
+        const resolveParsedRows = typeof parsed.getRows === 'function' ? parsed.getRows : () => parsed.rows;
+        const emptyTree = Boolean(state && isEmptyDesktopTree(state.text, parsedHasRows));
+        wmSet(viewParsedInfo, viewObj, {
+          hasRows: parsedHasRows,
+          get rows() { return resolveParsedRows(); },
           reindexed: Boolean(parsed.reindexed),
           linuxNative: Boolean(parsed.linuxNative),
           unchangedFrom: parsed.unchangedFrom,
@@ -2565,7 +3158,22 @@ const bridgeBytecode = compiler.compile(`(() => {
           emptyTree,
         });
         if (text !== wireText && parsed.priorDelivered === true) {
-          viewWireText.set(viewObj, wireText);
+          wmSet(viewWireText, viewObj, { text: wireText, partText: state ? state.text : wireText, rawPartText: state ? state.text : '' });
+        } else if (wantCompact) {
+          if (!parsed.expandedText && wmHas(rawReplyCompact, result)) {
+            const info = wmGet(rawReplyCompact, result);
+            wmSet(viewCompactWire, viewObj, {
+              text: info.partText + notesSuffix,
+              partText: info.partText,
+              rawPartText: info.rawPartText,
+            });
+          } else if (parsed.expandedText && parsed.compactExpandedText) {
+            wmSet(viewCompactWire, viewObj, {
+              text: parsed.compactExpandedText + notesSuffix,
+              partText: parsed.compactExpandedText,
+              rawPartText: state ? state.text : '',
+            });
+          }
         }
         return viewObj;
       };
@@ -2575,6 +3183,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         window_id,
         windowId: window_id,
         observe,
+        full: fullOpts => observe({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
         waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
         wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
         screenshot,
@@ -3079,7 +3688,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (viewObj?._meta?.window_closed === true) {
             return { view: viewObj, rows: [] };
           }
-          const info = viewParsedInfo.get(viewObj);
+          const info = wmGet(viewParsedInfo, viewObj);
           if (info && (info.linuxNative || !info.reindexed)) {
             return { view: viewObj, rows: mapToSheetRows(info.rows) };
           }
@@ -3087,7 +3696,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (targetWid > 0) {
             try {
               const fresh = await ui.window(pid, targetWid).observe({full: true});
-              const freshInfo = viewParsedInfo.get(fresh);
+              const freshInfo = wmGet(viewParsedInfo, fresh);
               if (freshInfo) return { view: fresh, rows: mapToSheetRows(freshInfo.rows) };
             } catch (obsErr) {
               if (!shouldAttachAutoContext(obsErr)) throw obsErr;
@@ -3604,6 +4213,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         windows: () => c.list_windows({pid}),
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
+        full: fullOpts => observe({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
         waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
         wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
         screenshot,
@@ -3629,7 +4239,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         press: (...args) => actOnApp('press', args),
         hotkey: (...args) => actOnApp('hotkey', args),
       });
-      appHandleLastView.set(handle, () => lastView);
+      wmSet(appHandleLastView, handle, () => lastView);
       return handle;
     },
     help(topic = "") {
@@ -3641,11 +4251,25 @@ const bridgeBytecode = compiler.compile(`(() => {
     },
     emit(value) {
       if (owner !== epoch || !active || completed) throw new Error('UI execution is not active');
-      const copy = clone(value), size = stringify(copy).length;
+      const isPreCompacted = Boolean(value && typeof value === 'object' && wmHas(viewCompactWire, value));
+      const materialized = materializeWireView(value);
+      const copy = clone(materialized);
+      const serialized = stringify(copy);
+      if (outputSize + serialized.length > maxOutput) {
+        failure = 'UI output exceeds byte limit'; resourceFailure = true; throw new Error(failure);
+      }
+      const size = utf8ByteLength(serialized);
       if (outputSize + size > maxOutput) {
         failure = 'UI output exceeds byte limit'; resourceFailure = true; throw new Error(failure);
       }
-      outputSize += size; outputs.push(copy);
+      if (emittedDisplayBytes <= maxReturnedText) {
+        const itemDisplayBytes = estimateExpandedDisplayBytes(copy, serialized, size, 0);
+        if (!isPreCompacted && emittedDisplayBytes + itemDisplayBytes <= maxReturnedText) {
+          arrayPush.call(uncompactedOutputSlots, serialized);
+        }
+        emittedDisplayBytes += itemDisplayBytes;
+      }
+      outputSize += size; arrayPush.call(outputs, copy);
     }
     });
     return ui;
@@ -3664,7 +4288,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     }).join(' ');
     const size = utf8ByteLength(stringify(line));
     if (consoleBytes + size > Math.floor(maxOutput / 4) || outputSize + size > maxOutput) return;
-    consoleBytes += size; outputSize += size; outputs.push(line);
+    consoleBytes += size; outputSize += size; emittedDisplayBytes += utf8ByteLength(line); arrayPush.call(outputs, line);
   };
   Object.defineProperty(globalThis, 'console', { value: Object.freeze({ log, info: log, warn: log, error: log, debug: log }) });
   Object.defineProperty(globalThis, '__uiBridge', { value: Object.freeze({
@@ -3674,6 +4298,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     start(fn) {
       if (active || pending.size) throw new Error('UI runtime is busy');
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
+      uncompactedOutputSlots = []; emittedDisplayBytes = 0;
       execSleepCount = 0; execSleepTotalMs = 0;
       completed = false; failure = ''; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
@@ -3699,6 +4324,9 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (message.no_auto_context === true) err.__noAutoContext = true;
         item.reject(err);
       } else {
+        if (message.compact_info && message.value && typeof message.value === 'object') {
+          wmSet(rawReplyCompact, message.value, message.compact_info);
+        }
         item.resolve(message.value);
       }
     },
@@ -3714,6 +4342,8 @@ const bridgeBytecode = compiler.compile(`(() => {
           finalValue = undefined;
           failure = '';
           outputs = [];
+          uncompactedOutputSlots = [];
+          emittedDisplayBytes = 0;
           outputSize = 0;
           consoleBytes = 0;
         }
@@ -3722,42 +4352,51 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (completed) {
         if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
         let resolvedFinal = finalValue;
-        if (resolvedFinal && typeof resolvedFinal === 'object' && appHandleLastView.has(resolvedFinal)) {
-          const latestView = appHandleLastView.get(resolvedFinal)();
+        if (resolvedFinal && typeof resolvedFinal === 'object' && wmHas(appHandleLastView, resolvedFinal)) {
+          const latestView = wmGet(appHandleLastView, resolvedFinal)();
           if (latestView) resolvedFinal = latestView;
         } else if (resolvedFinal === undefined && outputs.length === 0 && lastHelpValue !== undefined) {
           resolvedFinal = lastHelpValue;
         }
-        if (resolvedFinal && typeof resolvedFinal === 'object' && viewWireText.has(resolvedFinal)) {
-          resolvedFinal = { ...resolvedFinal, text: viewWireText.get(resolvedFinal) };
-        }
+        const finalWasPreCompacted = Boolean(resolvedFinal && typeof resolvedFinal === 'object' && wmHas(viewCompactWire, resolvedFinal));
+        resolvedFinal = materializeWireView(resolvedFinal);
         const value = clone(resolvedFinal);
         const serializedValue = stringify(value);
-        if (outputSize + serializedValue.length > maxOutput) throw new Error('UI output exceeds byte limit');
-        const serializedOutputs = outputs.length > 0 ? stringify(outputs) : '';
+        if (outputSize + serializedValue.length > maxOutput || outputSize + utf8ByteLength(serializedValue) > maxOutput) {
+          throw new Error('UI output exceeds byte limit');
+        }
         const valueFitsModelCap =
-          (typeof value !== 'string' || utf8ByteLength(value) <= maxReturnedText) &&
-          !(value && typeof value === 'object' && typeof value.text === 'string' && utf8ByteLength(value.text) > maxReturnedText);
+          !finalWasPreCompacted &&
+          (typeof value !== 'string' || (value.length <= maxReturnedText && utf8ByteLength(value) <= maxReturnedText)) &&
+          !(value && typeof value === 'object' && typeof value.text === 'string' && (value.text.length > maxReturnedText || utf8ByteLength(value.text) > maxReturnedText));
+        const uncompactedSerializedOutputs = uncompactedOutputSlots.length > 0 ? uncompactedOutputSlots.join('\\n') : '';
         for (const entry of windowRowCaches.values()) {
           if (!entry.snapshotId || !entry.canDeliverComplete || !entry.deliveryText) continue;
           const encodedBody = stringify(entry.deliveryText).slice(1, -1);
           if (!encodedBody) continue;
           if (
             (valueFitsModelCap && serializedValue.includes(encodedBody)) ||
-            serializedOutputs.includes(encodedBody)
+            (uncompactedSerializedOutputs && uncompactedSerializedOutputs.includes(encodedBody))
           ) {
             entry.deliveredToModel = true;
           }
         }
         lastHelpValue = undefined;
+        uncompactedOutputSlots = [];
+        emittedDisplayBytes = 0;
         active = false;
-        return stringify({ type: 'done', value, output: outputs, human_session: humanPageSession });
+        return stringify({
+          type: 'done',
+          value,
+          output: outputs,
+          human_session: humanPageSession,
+        });
       }
       if (queue.length) return stringify(arrayShift.call(queue));
       return '';
     }
   }) });
-})()`);
+})`);
 
 let persistedHumanSession = null;
 
@@ -3784,7 +4423,35 @@ async function initGuest(preserveSession = false) {
       unhandled += handled ? -1 : 1;
     },
   });
-  evaluate(bridgeBytecode, Infinity);
+  deadline = Infinity;
+  guest.withScope(() => {
+    using initBridge = guest.evalBytecode(bridgeBytecode);
+    using hostUtf8Fn = guest.newFunction("__hostUtf8Bytes", (strHandle) =>
+      guest.newNumber(Buffer.byteLength(strHandle.toString(), "utf8")),
+    );
+    using hostCompactWinFn = guest.newFunction(
+      "__hostCompactWindow",
+      (rawHandle, ignoreDeltaHandle) =>
+        guest.newString(
+          formatCompactWindowTree(
+            rawHandle.toString(),
+            Boolean(
+              ignoreDeltaHandle &&
+              !ignoreDeltaHandle.isUndefined &&
+              ignoreDeltaHandle.toString() === "true",
+            ),
+          ),
+        ),
+    );
+    using bootResult = guest.callFunction(
+      initBridge,
+      guest.undefined,
+      hostUtf8Fn,
+      hostCompactWinFn,
+    );
+    void bootResult;
+    guest.executePendingJobs();
+  });
   if (preserveSession && persistedHumanSession) {
     evaluate(
       `__uiBridge.restoreHumanSession(${JSON.stringify(JSON.stringify(persistedHumanSession))})`,
@@ -3842,6 +4509,467 @@ function annotateGuestError(errMessage) {
   return errMessage;
 }
 
+const interactivePageRoles = wordSet(
+  "button link textbox searchbox combobox listbox option checkbox radio switch slider spinbutton menuitem menuitemcheckbox menuitemradio tab treeitem summary",
+);
+const primaryControlPageRoles = wordSet(
+  "textbox searchbox combobox listbox checkbox radio switch slider spinbutton button menuitem menuitemcheckbox menuitemradio tab",
+);
+const landmarkPageRoles = wordSet(
+  "heading dialog alertdialog alert status progressbar meter timer",
+);
+const namedSectionPageRoles = wordSet("region navigation main banner form");
+function stripPriorSnapshotBlocks(prefix) {
+  if (!prefix || !/(?:^|\n)### Snapshot\n```yaml\n/.test(prefix)) {
+    return { cleanPrefix: prefix, hadPriorSnapshot: false };
+  }
+  let stripped = prefix.replace(
+    /(?:^|\n)### Snapshot\n```yaml\n(?:```(?=\n|$)|[\s\S]*?(?:\n```(?=\n|$)|$))\n?/g,
+    "\n",
+  );
+  const pageHeaderRe = /(?:^|\n)### Page(?=\n|$)/g;
+  let match;
+  let lastPageIdx = -1;
+  while ((match = pageHeaderRe.exec(stripped)) !== null) {
+    lastPageIdx = match.index + (stripped[match.index] === "\n" ? 1 : 0);
+  }
+  if (lastPageIdx >= 0) {
+    stripped = stripped.slice(lastPageIdx);
+  } else {
+    stripped = stripped.replace(/^\n+/, "");
+  }
+  if (stripped && !stripped.endsWith("\n")) stripped += "\n";
+  return { cleanPrefix: stripped, hadPriorSnapshot: true };
+}
+function extractHostPageSnapBounds(normalized) {
+  const snap = findLastSnapshotYaml(normalized);
+  if (snap) return snap;
+  const allLines = normalized.split("\n");
+  let firstTreeIdx = -1;
+  let lastTreeIdx = -1;
+  let treeLines = 0;
+  for (let i = 0; i < allLines.length; i++) {
+    const trimmed = allLines[i].trimStart();
+    if (!trimmed) continue;
+    const isHeader =
+      /^(?:###\s|-\s+Page (?:URL|Title):|Page (?:URL|Title):|Viewport:|Note:)/i.test(
+        trimmed,
+      );
+    if (!isHeader && trimmed.startsWith("- ")) {
+      if (firstTreeIdx < 0) firstTreeIdx = i;
+      lastTreeIdx = i;
+      treeLines++;
+    }
+  }
+  if (firstTreeIdx < 0 || treeLines === 0) return null;
+  const prefixLines = allLines.slice(0, firstTreeIdx);
+  const bodyLines = allLines.slice(firstTreeIdx, lastTreeIdx + 1);
+  const bodyStart =
+    prefixLines.length > 0 ? prefixLines.join("\n").length + 1 : 0;
+  const body = bodyLines.join("\n");
+  const bodyEnd = bodyStart + body.length;
+  return { start: bodyStart, bodyStart, bodyEnd, body, fenced: false };
+}
+function formatCompactPageSnapshot(rawText) {
+  if (typeof rawText !== "string" || !rawText) return rawText;
+  const normalized =
+    rawText.indexOf("\r") >= 0 ? rawText.replace(/\r\n/g, "\n") : rawText;
+  const snap = extractHostPageSnapBounds(normalized);
+  if (!snap) return rawText;
+  const { cleanPrefix, hadPriorSnapshot } = snap.fenced
+    ? stripPriorSnapshotBlocks(normalized.slice(0, snap.start))
+    : { cleanPrefix: normalized.slice(0, snap.start), hadPriorSnapshot: false };
+  const rawLines = snap.body ? snap.body.split("\n") : [];
+  let nonEmptyLines = 0;
+  let totalRefs = 0;
+  for (const l of rawLines) {
+    if (l.trim().length > 0) {
+      nonEmptyLines++;
+      if (/\[ref=[a-zA-Z0-9_-]+\]/.test(l)) totalRefs++;
+    }
+  }
+  if (
+    nonEmptyLines <= COMPACT_BYPASS_LINES &&
+    nonEmptyLines <= MAX_COMPACT_VIEW_ITEMS &&
+    totalRefs <= MAX_COMPACT_VIEW_ITEMS &&
+    Buffer.byteLength(snap.body, "utf8") < COMPACT_BYPASS_BYTES
+  ) {
+    return hadPriorSnapshot
+      ? cleanPrefix + normalized.slice(snap.start)
+      : rawText;
+  }
+  const nodes = [];
+  const stack = [];
+  let anyTruncated = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const indent = line.length - trimmed.length;
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+      stack.pop();
+    }
+    const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+    let row = trimmed;
+    if (row.startsWith("- '")) {
+      const quoted = /^- '((?:[^']|'')*)'(?=:|$)/.exec(row);
+      if (quoted) {
+        row =
+          "- " + quoted[1].replace(/''/g, "'") + row.slice(quoted[0].length);
+      }
+    }
+    const propMatch = /^-\s+\/(url|placeholder):\s*(.*)$/.exec(row);
+    if (propMatch) {
+      if (parent) {
+        if (propMatch[1] === "url") parent.urlProp = propMatch[2].trim();
+        else if (propMatch[1] === "placeholder")
+          parent.placeholderProp = propMatch[2].trim();
+      }
+      continue;
+    }
+    const textMatch = /^-\s+text:\s*(.*)$/.exec(row);
+    if (textMatch) {
+      let val = textMatch[1].trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (!parent || !parent.inAriaHidden) {
+        nodes.push({
+          idx: nodes.length,
+          kind: "text",
+          indent,
+          textVal: val,
+          inDialog: Boolean(parent && parent.inDialog),
+          inAriaHidden: false,
+          hasElementChild: false,
+        });
+      }
+      continue;
+    }
+    const elemMatch = /^-\s+([^\s"[\]:]+)(.*)$/.exec(row);
+    if (!elemMatch) continue;
+    const role = elemMatch[1].toLowerCase();
+    let rest = elemMatch[2];
+    let quotedName = "";
+    const nameMatch = /^\s+("(?:[^"\\]|\\.)*")/.exec(rest);
+    if (nameMatch) {
+      quotedName = nameMatch[1];
+      rest = rest.slice(nameMatch[0].length);
+    }
+    let ref = "";
+    const keptAttrs = [];
+    let ariaHidden = false,
+      cursorPointer = false,
+      focused = false,
+      selected = false,
+      checked = false,
+      expanded = false,
+      modal = false;
+    const attrRe = /\s+\[([^\][\n]+)\]/g;
+    let am;
+    let lastAttrEnd = 0;
+    while ((am = attrRe.exec(rest)) !== null) {
+      if (
+        am.index !== lastAttrEnd &&
+        rest.slice(lastAttrEnd, am.index).trim() !== ""
+      )
+        break;
+      lastAttrEnd = am.index + am[0].length;
+      const attr = am[1].trim();
+      if (attr.startsWith("ref=")) {
+        ref = attr.slice(4);
+      } else if (attr === "aria-hidden") {
+        ariaHidden = true;
+      } else if (attr === "cursor=pointer") {
+        cursorPointer = true;
+      } else {
+        const lowAttr = attr.toLowerCase();
+        if (lowAttr === "focused") focused = true;
+        else if (lowAttr === "selected") selected = true;
+        else if (lowAttr === "checked" || lowAttr.startsWith("checked="))
+          checked = true;
+        else if (lowAttr === "expanded" || lowAttr.startsWith("expanded="))
+          expanded = true;
+        else if (lowAttr === "modal") modal = true;
+        keptAttrs.push("[" + attr + "]");
+      }
+    }
+    const afterAttrs = rest.slice(lastAttrEnd);
+    let inlineVal = "";
+    const colonMatch = /^:\s+(.+)$/.exec(afterAttrs);
+    if (colonMatch) inlineVal = colonMatch[1].trim();
+    if (parent) parent.hasElementChild = true;
+    const inDialog = Boolean(
+      (parent && parent.inDialog) ||
+      role === "dialog" ||
+      role === "alertdialog" ||
+      modal,
+    );
+    const inAriaHidden = Boolean((parent && parent.inAriaHidden) || ariaHidden);
+    const node = {
+      idx: nodes.length,
+      kind: "elem",
+      indent,
+      role,
+      quotedName,
+      ref,
+      keptAttrs,
+      cursorPointer,
+      focused,
+      selected,
+      checked,
+      expanded,
+      inlineVal,
+      urlProp: "",
+      placeholderProp: "",
+      inDialog,
+      inAriaHidden,
+      hasElementChild: false,
+    };
+    nodes.push(node);
+    stack.push(node);
+  }
+  const candidates = [];
+  let textCount = 0;
+  let totalMeaningfulItems = 0;
+  for (const n of nodes) {
+    if (n.inAriaHidden && !(interactivePageRoles.has(n.role) && n.quotedName))
+      continue;
+    if (n.kind === "text") {
+      const preview = truncateCompactPreview(n.textVal, 180);
+      if (!preview.text || isPurePunctuation(preview.text)) continue;
+      totalMeaningfulItems++;
+      if (textCount >= 80) {
+        anyTruncated = true;
+        continue;
+      }
+      if (preview.truncated) anyTruncated = true;
+      textCount++;
+      candidates.push({
+        idx: n.idx,
+        kind: "text",
+        tier: n.inDialog ? 0 : 4,
+        line:
+          (n.inDialog ? "  " : "") + "- text: " + JSON.stringify(preview.text),
+      });
+      continue;
+    }
+    const isInteractive =
+      interactivePageRoles.has(n.role) ||
+      (n.cursorPointer && Boolean(n.quotedName || n.inlineVal)) ||
+      n.focused ||
+      n.selected ||
+      n.checked ||
+      n.expanded;
+    const isLandmark =
+      landmarkPageRoles.has(n.role) ||
+      (namedSectionPageRoles.has(n.role) &&
+        Boolean(n.quotedName) &&
+        n.quotedName.length <= 120);
+    let keep = false;
+    if (isInteractive || isLandmark) {
+      keep = true;
+    } else if (!n.hasElementChild || n.inlineVal) {
+      const rawLeaf = n.inlineVal || unquoteRowField(n.quotedName || "");
+      const preview = truncateCompactPreview(rawLeaf, 180);
+      if (preview.text && !isPurePunctuation(preview.text)) {
+        keep = true;
+      }
+    }
+    if (!keep) continue;
+    totalMeaningfulItems++;
+    let tier = 4;
+    if (n.inDialog) tier = 0;
+    else if (
+      n.focused ||
+      n.selected ||
+      n.checked ||
+      n.expanded ||
+      n.role === "alert" ||
+      n.role === "status"
+    )
+      tier = 1;
+    else if (primaryControlPageRoles.has(n.role)) tier = 2;
+    else if (n.role === "heading") tier = 3;
+    const parts = [
+      (n.inDialog && n.role !== "dialog" && n.role !== "alertdialog"
+        ? "  - "
+        : "- ") + n.role,
+    ];
+    if (n.quotedName) {
+      const unquoted = unquoteRowField(n.quotedName);
+      if (unquoted.length > 160 && !isInteractive) {
+        const preview = truncateCompactPreview(unquoted, 160);
+        anyTruncated = true;
+        parts.push(JSON.stringify(preview.text));
+      } else {
+        parts.push(n.quotedName);
+      }
+    }
+    for (const a of n.keptAttrs) parts.push(a);
+    if (n.ref) parts.push("[ref=" + n.ref + "]");
+    if (n.cursorPointer && n.role === "generic") parts.push("[cursor=pointer]");
+    let rendered = parts.join(" ");
+    if (n.inlineVal) {
+      const preview = truncateCompactPreview(n.inlineVal, 180);
+      if (preview.truncated) anyTruncated = true;
+      rendered += ": " + preview.text;
+    } else if (
+      n.role === "link" &&
+      n.urlProp &&
+      n.urlProp !== "javascript:void(0)" &&
+      n.urlProp !== "#"
+    ) {
+      const u = n.urlProp.length > 160 ? n.urlProp.slice(0, 160) : n.urlProp;
+      rendered += ":\n" + (n.inDialog ? "    " : "  ") + "- /url: " + u;
+    } else if (n.placeholderProp && !n.quotedName) {
+      const preview = truncateCompactPreview(n.placeholderProp, 80);
+      rendered +=
+        ":\n" +
+        (n.inDialog ? "    " : "  ") +
+        "- /placeholder: " +
+        preview.text;
+    }
+    candidates.push({
+      idx: n.idx,
+      kind: "elem",
+      tier,
+      line: rendered,
+    });
+  }
+  const totalCount = Math.max(totalRefs, totalMeaningfulItems);
+  const outLines = selectCompactCandidates(
+    candidates,
+    totalCount,
+    anyTruncated,
+  );
+  const snapLead = normalized.slice(snap.start, snap.bodyStart);
+  const suffix = normalized.slice(snap.bodyEnd);
+  const sep = suffix.length > 0 && suffix[0] !== "\n" ? "\n" : "";
+  return cleanPrefix + snapLead + outLines.join("\n") + sep + suffix;
+}
+function stripSnapshotAndPageFromPart(rawPartText) {
+  const norm = rawPartText.replace(/\r\n/g, "\n");
+  const withoutSnap = norm.replace(
+    /(?:^|\n)### Snapshot\n```yaml\n(?:```(?=\n|$)|[\s\S]*?(?:\n```(?=\n|$)|$))\n?/g,
+    "\n",
+  );
+  const withoutPage = withoutSnap.replace(
+    /(?:^|\n)### Page\n(?:- [^\n]*\n)*(?:Viewport:[^\n]*\n?)?/g,
+    "\n",
+  );
+  const lines = withoutPage.split("\n");
+  const kept = lines.filter((l) => !/\[ref=[a-zA-Z0-9_-]+\]/.test(l));
+  return kept.join("\n").trim();
+}
+function computeReplyCompactInfo(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.content)) {
+    return null;
+  }
+  const parts = value.content;
+  const winIdx = parts.findIndex(
+    (p) =>
+      p &&
+      p.type === "text" &&
+      typeof p.text === "string" &&
+      (p.text.startsWith("window_id=") || p.text.startsWith('Window "')),
+  );
+  if (winIdx >= 0) {
+    const rawPart = parts[winIdx].text;
+    const compacted = formatCompactWindowTree(rawPart, false);
+    if (compacted !== rawPart) {
+      return {
+        surface: "window",
+        text: compacted,
+        partText: compacted,
+        rawPartText: rawPart,
+      };
+    }
+    return null;
+  }
+  let lastSnapIdx = -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (p && p.type === "text" && typeof p.text === "string") {
+      const norm =
+        p.text.indexOf("\r") >= 0 ? p.text.replace(/\r\n/g, "\n") : p.text;
+      if (
+        findLastSnapshotYaml(norm) !== null ||
+        /\[ref=[a-zA-Z0-9_-]+\]/.test(norm)
+      ) {
+        lastSnapIdx = i;
+        break;
+      }
+    }
+  }
+  if (lastSnapIdx < 0) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      if (p && p.type === "text" && typeof p.text === "string") {
+        const norm =
+          p.text.indexOf("\r") >= 0 ? p.text.replace(/\r\n/g, "\n") : p.text;
+        if (extractHostPageSnapBounds(norm) !== null) {
+          lastSnapIdx = i;
+          break;
+        }
+      }
+    }
+  }
+  if (lastSnapIdx < 0) return null;
+  const compactParts = [];
+  let partsChanged = false;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (
+      i < lastSnapIdx &&
+      p &&
+      p.type === "text" &&
+      typeof p.text === "string"
+    ) {
+      const norm =
+        p.text.indexOf("\r") >= 0 ? p.text.replace(/\r\n/g, "\n") : p.text;
+      if (
+        /(?:^|\n)### Snapshot\n```yaml\n/.test(norm) ||
+        /\[ref=[a-zA-Z0-9_-]+\]/.test(norm)
+      ) {
+        partsChanged = true;
+        const remainder = stripSnapshotAndPageFromPart(norm);
+        if (remainder) {
+          compactParts.push({ ...p, text: remainder });
+        }
+        continue;
+      }
+    }
+    if (i === lastSnapIdx) {
+      const compactedSnap = formatCompactPageSnapshot(p.text);
+      if (compactedSnap !== p.text) partsChanged = true;
+      compactParts.push({ ...p, text: compactedSnap });
+      continue;
+    }
+    compactParts.push(p);
+  }
+  const rawJoined = parts
+    .filter((p) => p && p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n");
+  const compactedJoined = compactParts
+    .filter((p) => p && p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("\n");
+  if (partsChanged || compactedJoined !== rawJoined) {
+    return {
+      surface: "page",
+      text: compactedJoined,
+      partText: compactedJoined,
+      rawPartText: "",
+      compactParts,
+    };
+  }
+  return null;
+}
 function pump() {
   if (dead || !active || waiting) return;
   if (process.memoryUsage().rss > limits.rssBytes)
@@ -3897,6 +5025,7 @@ function pump() {
       persistedHumanSession = message.human_session || null;
       delete message.human_session;
     }
+
     if (typeof message.error === "string") {
       message.error = annotateGuestError(message.error);
     }
@@ -3976,9 +5105,29 @@ async function receive(message) {
     )
       throw new Error("Invalid UI reply");
     waiting = 0;
-    evaluate(
-      "__uiBridge.reply(" + JSON.stringify(JSON.stringify(message)) + ")",
-    );
+    const compactInfo =
+      typeof message.error === "string"
+        ? null
+        : computeReplyCompactInfo(message.value);
+    const bridgeReply = compactInfo
+      ? { ...message, compact_info: compactInfo }
+      : message;
+    const serializedReply = JSON.stringify(bridgeReply);
+    deadline = performance.now() + limits.pumpMs;
+    try {
+      guest.withScope(() => {
+        using bridgeObj = guest.global.getProp("__uiBridge");
+        using replyFn = bridgeObj.getProp("reply");
+        using argStr = guest.newString(serializedReply);
+        using res = guest.callFunction(replyFn, bridgeObj, argStr);
+        void res;
+        guest.executePendingJobs();
+        if (unhandled > 0)
+          throw new Error("UI unhandled asynchronous rejection");
+      });
+    } finally {
+      deadline = Infinity;
+    }
   } else throw new Error("Invalid UI request");
   pump();
 }
