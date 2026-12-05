@@ -680,8 +680,10 @@ Gateway and runs Agents. The daemon exits with the app.
   runtime lookup) before recording state, calling `enroll()`, preloading the
   hidden window (`preloadAuthenticated`), and awaiting agents.
 - `src/main/updater.ts`: `UpdaterModule` defers startup leftover cleanup
-  (`.Linger-old-*`, stale `.Linger-update-*` beside the macOS app bundle or
-  Windows `installDir`, and previous downloads including update helper copies)
+  (`.Linger-old-*` and stale `.Linger-update-*` in `downloadDirectory` as well
+  as legacy entries beside the macOS app bundle or Windows `installDir`, plus
+  stale downloads and update helper copies, while preserving active downloads
+  and any staged update)
   until 5 s after `local-server.busy` clears (pausing while busy, with a 60 s
   fallback when no busy event arrives), runs it at most once via a memoized
   promise, and flushes or coalesces onto any in-flight cleanup before
@@ -710,7 +712,15 @@ Gateway and runs Agents. The daemon exits with the app.
   `installDir`, but exit with the main process within the swap helper's
   rename retry window. A failure logs `app.chdir_failed` and startup
   continues.
-  On packaged macOS builds (`app-bundle`), update and permission restarts use a
+  On packaged macOS builds (`app-bundle`), updates verify write access to the
+  bundle's parent directory before downloading, unpack `.Linger-update-<ver>`
+  and move replaced `.Linger-old-<timestamp>` bundles inside `downloadDirectory`
+  (`<userData>/updates`) when it shares a volume with the installed `.app`
+  bundle so `/Applications` stays clean (falling back to a same-directory
+  `.Linger-old-<timestamp>` backup when `Linger.app` itself is not user-writable,
+  falling back to staging and swapping beside the bundle on cross-volume mounts,
+  and restoring the replaced bundle if the second rename fails), and update and
+  permission restarts use a
   detached LaunchServices helper (`src/main/macos-relaunch.ts`) instead of
   `app.relaunch()`: after `host.stop("update")`, the helper waits for the
   outgoing PID to exit, runs `lsregister -f` on the `.app` bundle, and launches
