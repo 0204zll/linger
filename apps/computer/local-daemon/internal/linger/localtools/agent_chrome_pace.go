@@ -136,19 +136,163 @@ func siteOf(address string) string {
 	return host
 }
 
-// homePage refuses a web address other than a site's home page in the
-// Computer's own browser. A person opens a site and reaches a search,
-// listing or item through its own search box, menus and links; a built
-// address skips that and reads to the site as automation.
-func homePage(address string) error {
-	parsed, err := url.Parse(address)
-	if err != nil {
-		return nil //nolint:nilerr // an address that does not parse names no site page
+var (
+	agentBrowserSearchSegments = map[string]bool{
+		"search":  true,
+		"explore": true,
+		"results": true,
 	}
-	if !webAddress(parsed) || (parsed.Path == "" || parsed.Path == "/") && parsed.RawQuery == "" && parsed.Fragment == "" {
+	agentBrowserQueryEndpointSegments = map[string]bool{
+		"hashtag":  true,
+		"hashtags": true,
+		"tag":      true,
+		"tags":     true,
+		"topic":    true,
+		"topics":   true,
+		"s":        true,
+		"query":    true,
+		"filter":   true,
+		"filters":  true,
+	}
+	agentBrowserSearchQueryKeys = map[string]bool{
+		"q": true, "query": true, "search": true, "search_query": true,
+		"keyword": true, "keywords": true, "k": true,
+		"term": true, "terms": true, "wd": true,
+		"filter": true, "filters": true, "facet": true, "facets": true, "refine": true,
+		"sort": true, "sort_by": true, "sortby": true, "order": true, "order_by": true, "orderby": true,
+		"category": true, "categories": true, "cat": true,
+		"tag": true, "tags": true, "hashtag": true, "topic": true, "type": true,
+		"location": true, "near": true, "adults": true, "guests": true,
+		"checkin": true, "checkout": true,
+		"min_price": true, "max_price": true, "price_min": true, "price_max": true,
+	}
+)
+
+func hasConstructedSearchQuery(rawQuery string, isRootPath bool) bool {
+	if rawQuery == "" {
+		return false
+	}
+	for _, pair := range strings.Split(rawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		rawKey, _, _ := strings.Cut(pair, "=")
+		decoded, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			decoded = strings.ReplaceAll(rawKey, "+", " ")
+		}
+		key := strings.ToLower(strings.TrimSpace(decoded))
+		if bracket := strings.IndexByte(key, '['); bracket >= 0 && strings.HasSuffix(key, "]") {
+			key = key[:bracket]
+		}
+		if key == "" {
+			continue
+		}
+		if isRootPath && key == "s" {
+			return true
+		}
+		if agentBrowserSearchQueryKeys[key] ||
+			strings.HasPrefix(key, "search_") || strings.HasSuffix(key, "_search") ||
+			strings.HasPrefix(key, "query_") || strings.HasSuffix(key, "_query") ||
+			strings.HasPrefix(key, "filter_") || strings.HasSuffix(key, "_filter") ||
+			strings.HasPrefix(key, "sort_") || strings.HasSuffix(key, "_sort") ||
+			strings.HasPrefix(key, "find_") {
+			return true
+		}
+	}
+	return false
+}
+
+func isConstructedAgentBrowserRoute(rawPath, rawQuery string) bool {
+	nonEmptySegments := 0
+	for _, rawSeg := range strings.Split(rawPath, "/") {
+		if rawSeg == "" {
+			continue
+		}
+		decoded, err := url.PathUnescape(rawSeg)
+		if err != nil {
+			decoded = rawSeg
+		}
+		seg := strings.ToLower(strings.TrimSpace(decoded))
+		if seg == "" {
+			continue
+		}
+		nonEmptySegments++
+		if agentBrowserSearchSegments[seg] {
+			return true
+		}
+		if rawQuery != "" && agentBrowserQueryEndpointSegments[seg] {
+			return true
+		}
+	}
+	return hasConstructedSearchQuery(rawQuery, nonEmptySegments == 0)
+}
+
+func allowDeepLinkArg(arguments map[string]any) bool {
+	if allow, ok := arguments["allow_deep_link"].(bool); ok && allow {
+		return true
+	}
+	allow, _ := arguments["allowDeepLink"].(bool)
+	return allow
+}
+
+// checkAgentBrowserURL refuses constructed search or filter URLs in the
+// Computer's own anti-bot browser unless allowDeepLink is explicitly set, while
+// permitting site roots and clean non-search direct item/profile paths.
+func checkAgentBrowserURL(address string, allowDeepLink bool) error {
+	trimmed := strings.TrimSpace(address)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !webAddress(parsed) || siteOf(trimmed) == "" {
+		return fmt.Errorf("launch_app agent_browser requires an http:// or https:// URL: %w", errNotSent)
+	}
+	if allowDeepLink {
 		return nil
 	}
-	return fmt.Errorf("COMPUTER_HOME_PAGE_ONLY: the Computer's own browser opens a site at its home page, such as %s://%s/; reach the page you need through the site's search box, menus and links: %w", parsed.Scheme, parsed.Host, errNotSent)
+	blocked := isConstructedAgentBrowserRoute(parsed.EscapedPath(), parsed.RawQuery)
+	if !blocked && (strings.HasPrefix(parsed.Fragment, "/") || strings.HasPrefix(parsed.Fragment, "!/")) {
+		spa := strings.TrimPrefix(parsed.Fragment, "!")
+		spaPath, spaQuery, _ := strings.Cut(spa, "?")
+		blocked = isConstructedAgentBrowserRoute(spaPath, spaQuery)
+	}
+	if !blocked {
+		return nil
+	}
+	return fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked in the anti-bot browser; open %s://%s/ and navigate through the site's live search box and links instead (pass allow_deep_link: true only for an explicit user-supplied URL): %w", trimmed, parsed.Scheme, parsed.Host, errNotSent)
+}
+
+// checkAgentBrowserLaunchArgs validates launch_app arguments when agent_browser
+// is enabled, enforcing non-empty http(s) URLs without userinfo or flag
+// prefixes and rejecting constructed search or filter deep links before any
+// permission prompt or browser launch runs.
+func checkAgentBrowserLaunchArgs(arguments map[string]any) error {
+	own, _ := arguments["agent_browser"].(bool)
+	if !own {
+		return nil
+	}
+	allowDeepLink := allowDeepLinkArg(arguments)
+	var rawItems []any
+	switch typed := arguments["urls"].(type) {
+	case []any:
+		rawItems = typed
+	case []string:
+		rawItems = make([]any, len(typed))
+		for i, s := range typed {
+			rawItems[i] = s
+		}
+	}
+	if len(rawItems) == 0 {
+		return fmt.Errorf("launch_app agent_browser requires an http:// or https:// URL: %w", errNotSent)
+	}
+	for _, item := range rawItems {
+		address, ok := item.(string)
+		if !ok || strings.HasPrefix(strings.TrimSpace(address), "-") || siteOf(address) == "" {
+			return fmt.Errorf("launch_app agent_browser requires an http:// or https:// URL: %w", errNotSent)
+		}
+		if err := checkAgentBrowserURL(address, allowDeepLink); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // coolingSite refuses work on a site in its cooldown.

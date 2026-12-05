@@ -355,7 +355,8 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		if item.Name == "launch_app" && runtime.GOOS == "darwin" {
 			item.Description = "Open a macOS app in the background through Launch Services, as `open -g` does, and return its pid and windows. Optional urls are handed to the app; for Finder, pass a folder to open it in a window."
 			item.InputSchema = schema(map[string]any{"bundle_id": map[string]string{"type": "string", "description": "Preferred, for example com.apple.TextEdit."}, "name": map[string]string{"type": "string", "description": "App name, when the bundle id is unknown."}, "urls": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "description": "Files or folders to open in the app."},
-				"agent_browser": map[string]string{"type": "boolean", "description": "Open the URLs in the Computer's own browser window, which keeps working while other windows cover it on the user's desktop. Only a site's home page opens there, such as https://www.example.com/. With no bundle_id it is the first installed of Chrome, Edge, Firefox and Safari; a bundle_id of com.google.Chrome, com.microsoft.edgemac, org.mozilla.firefox or com.apple.Safari picks one. In Chrome and Safari it is a window of the Computer's own in the user's everyday browser, with the user's sign-ins; in Chrome it opens one site per call. Edge and Firefox run as separate instances with their own sign-ins."}})
+				"agent_browser":   map[string]string{"type": "boolean", "description": "Open the URLs in the Computer's own browser window, which keeps working while other windows cover it on the user's desktop. Opens a site's home page or a clean non-search direct URL; constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true. With no bundle_id it is the first installed of Chrome, Edge, Firefox and Safari; a bundle_id of com.google.Chrome, com.microsoft.edgemac, org.mozilla.firefox or com.apple.Safari picks one. In Chrome and Safari it is a window of the Computer's own in the user's everyday browser, with the user's sign-ins; in Chrome it opens one site per call. Edge and Firefox run as separate instances with their own sign-ins."},
+				"allow_deep_link": map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."}})
 		}
 		if item.Name == "launch_app" && runtime.GOOS == "windows" {
 			props, _ := input["properties"].(map[string]any)
@@ -363,7 +364,8 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 				props = map[string]any{}
 				input["properties"] = props
 			}
-			props["agent_browser"] = map[string]string{"type": "boolean", "description": "Open one site's home page in a new window of the user's everyday Chrome, Edge, or Firefox on Windows without remote debugging, keeping the user's sign-ins and applying humanlike pacing and blocker guardrails. Optional name or bundle_id selects chrome, edge, or firefox."}
+			props["agent_browser"] = map[string]string{"type": "boolean", "description": "Open one site's home page or clean non-search direct URL in a new window of the user's everyday Chrome, Edge, or Firefox on Windows without remote debugging, keeping the user's sign-ins and applying humanlike pacing and blocker guardrails (constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true). Optional name or bundle_id selects chrome, edge, or firefox."}
+			props["allow_deep_link"] = map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."}
 			item.InputSchema, _ = json.Marshal(input)
 		}
 		if item.Name == "get_desktop_state" {
@@ -651,15 +653,10 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			return nil, err
 		}
 	}
-	if own, _ := arguments["agent_browser"].(bool); own && name == "launch_app" {
+	if name == "launch_app" {
 		// Refused before the launch takes the browser, the pace or the journal.
-		urls, _ := arguments["urls"].([]any)
-		for _, item := range urls {
-			if address, ok := item.(string); ok {
-				if err := homePage(address); err != nil {
-					return nil, err
-				}
-			}
+		if err := checkAgentBrowserLaunchArgs(arguments); err != nil {
+			return nil, err
 		}
 	}
 	// A key or app-wide menu command to the user's Chrome reaches the window
@@ -896,7 +893,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 				}
 				addresses = append(addresses, strings.TrimSpace(u))
 			}
-			result, err := c.launchWindowsAgentBrowser(ctx, selector, addresses)
+			result, err := c.launchWindowsAgentBrowserOpts(ctx, selector, addresses, allowDeepLinkArg(arguments))
 			confirmed = !errors.Is(err, errOutcomeUnknown)
 			return result, err
 		}
@@ -6138,15 +6135,19 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 	bundle, _ := arguments["bundle_id"].(string)
 	name, _ := arguments["name"].(string)
 	urls, _ := arguments["urls"].([]any)
+	own, _ := arguments["agent_browser"].(bool)
 	var addresses []string
 	for _, item := range urls {
 		url, ok := item.(string)
+		if own {
+			url = strings.TrimSpace(url)
+		}
 		if !ok || url == "" || strings.HasPrefix(url, "-") {
 			return nil, errors.New("launch_app urls must be paths or URLs")
 		}
 		addresses = append(addresses, url)
 	}
-	if own, _ := arguments["agent_browser"].(bool); own {
+	if own {
 		b, err := pickAgentBrowser(bundle)
 		if err != nil {
 			return nil, err

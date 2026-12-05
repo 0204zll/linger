@@ -252,11 +252,14 @@ skills:
         version: 1.0.0
         package_path: builtin/personal-profile/1.0.0
   - skill_id: simplexai_humanlike_browse
-    bootstrap_manifest_id: skill_manifest_simplexai_humanlike_browse_1_3_0
+    bootstrap_manifest_id: skill_manifest_simplexai_humanlike_browse_1_4_0
     default_agent_types:
       - anotherme
       - general
     manifests:
+      - manifest_id: skill_manifest_simplexai_humanlike_browse_1_4_0
+        version: 1.4.0
+        package_path: builtin/humanlike-browse/1.4.0
       - manifest_id: skill_manifest_simplexai_humanlike_browse_1_3_0
         version: 1.3.0
         package_path: builtin/humanlike-browse/1.3.0

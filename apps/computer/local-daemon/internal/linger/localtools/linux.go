@@ -57,11 +57,12 @@ func nativeLinuxTools() []tool {
 		{Name: "scroll", Description: "Scroll the focused desktop window.", InputSchema: schema(map[string]any{"direction": direction, "steps": steps}, "direction")},
 		{Name: "open_application", Description: "Open an installed application in the signed-in user's desktop. Optional path is an absolute file or folder path. Applications remain open after the tool session ends.", InputSchema: schema(map[string]any{"application": application, "path": str}, "application")},
 		{Name: "open_url", Description: "Open an http(s) URL or a file:// URL inside the user's home in the user's default browser and its existing profile.", InputSchema: schema(map[string]any{"url": str}, "url")},
-		{Name: "launch_app", Description: "Open one site's home page in Chrome/Chromium or Firefox on Linux with no remote debugging port (agent_browser: true), applying humanlike pacing, budgets, and site cooldowns. Suited for unattended/Xvfb displays.", InputSchema: schema(map[string]any{
-			"agent_browser": map[string]string{"type": "boolean", "description": "Must be true on Linux to open a site in the Computer's humanlike browser."},
-			"bundle_id":     map[string]string{"type": "string", "description": "Optional browser selector (chrome, chromium, firefox)."},
-			"name":          map[string]string{"type": "string", "description": "Optional browser name (chrome, chromium, firefox)."},
-			"urls":          map[string]any{"type": "array", "items": str, "description": "Single home page URL (http:// or https://) to open."},
+		{Name: "launch_app", Description: "Open one site's home page or clean non-search direct URL in Chrome/Chromium or Firefox on Linux with no remote debugging port (agent_browser: true), applying humanlike pacing, budgets, and site cooldowns (constructed search/filter URLs fail with COMPUTER_DEEPLINK_BLOCKED unless allow_deep_link is true). Suited for unattended/Xvfb displays.", InputSchema: schema(map[string]any{
+			"agent_browser":   map[string]string{"type": "boolean", "description": "Must be true on Linux to open a site in the Computer's humanlike browser."},
+			"allow_deep_link": map[string]string{"type": "boolean", "description": "Explicitly allow opening a user-supplied search or filter URL when agent_browser is true."},
+			"bundle_id":       map[string]string{"type": "string", "description": "Optional browser selector (chrome, chromium, firefox)."},
+			"name":            map[string]string{"type": "string", "description": "Optional browser name (chrome, chromium, firefox)."},
+			"urls":            map[string]any{"type": "array", "items": str, "description": "Single http:// or https:// site home page or clean non-search direct URL to open."},
 		}, "agent_browser", "urls")},
 		{Name: "report_blocker", Description: reportBlockerDescription, InputSchema: reportBlockerSchema()},
 	}

@@ -1125,7 +1125,7 @@ values or `string[]`, `fill`, and `screenshot()`), fast-failing immediately on
 `progressbar`) before calling Playwright, and performing a single event-aware
 `<=200ms` settle wait after `combobox` actions when popup options or `[expanded]`
 state have not yet rendered; `await ui.humanPage(homeURL, opts?)` provides an isomorphic
-cross-OS zero-CDP entry for watched/signed-in sites (`humanlike-browse` `1.3.0`),
+cross-OS zero-CDP entry for watched/signed-in sites (`humanlike-browse` `1.4.0`),
 reusing the opened `{pid, window_id}` session across turns per origin
 (preserving the active session across error-triggered runtime resets unless
 cleared explicitly via `ui_reset` or the window disappears), routing macOS
@@ -1641,9 +1641,12 @@ run as a separate instance with their own profile under
 there once. Safari cannot run a second profile; the Computer uses its own window
 in the user's Safari. Without a `bundle_id`, the Daemon picks the first
 installed of Chrome, Edge, Firefox and Safari.
-It opens a site only at its home page and refuses any other web address with
-`COMPUTER_HOME_PAGE_ONLY`: the Agent reaches a search, listing or item through
-the site's own search box, menus and links, as a person does.
+It opens a site at its home page or a clean non-search direct URL (attaching a
+1-line advisory note in `ui.humanPage` reminding callers to continue navigating
+in-page) and refuses constructed search or filter URLs with
+`COMPUTER_DEEPLINK_BLOCKED` unless explicit deep-link authorization is passed:
+the Agent reaches a search or filtered listing through the site's own search
+box, menus and links, as a person does.
 Input to that browser is paced after each action completes: 650 to 1800 ms
 between inputs (plus an automatic 3 to 6 s reading breather once 10 inputs land
 within 60 s; 600 to 1500 ms inside a script; typed text 45 ms per character;
@@ -1763,13 +1766,15 @@ element positions of the earlier read belonged to the minimized window, so the
 Agent reads the window again first.
 
 On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens one
-site's home page in the user's browser without a remote debugging port (Chrome,
+site's home page or clean non-search direct URL in the user's browser without a
+remote debugging port (refusing constructed search or filter URLs with
+`COMPUTER_DEEPLINK_BLOCKED` unless `allow_deep_link: true` is passed; Chrome,
 Edge, Firefox, or Safari on macOS; Chrome, Edge, or Firefox on Windows; Chrome,
 Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and routes
 subsequent inputs through the shared pacing, burst breather, budget (`120`/task,
 `600`/day), site-lock, address-bar bot-wall circuit breaker, and
 `report_blocker` (60-minute domain cooldown) guardrails. The
-`humanlike-browse` built-in Skill (`1.3.0`) documents this cross-platform route.
+`humanlike-browse` built-in Skill (`1.4.0`) documents this cross-platform route.
 
 `ui_exec` exposes a concise OS-scoped tool description and lazily injects the
 full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`

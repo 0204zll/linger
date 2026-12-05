@@ -241,21 +241,27 @@ func windowsMatchesBrowser(w listedWindowWithPID, b windowsAgentBrowser) bool {
 	return false
 }
 
-// launchWindowsAgentBrowser opens one site's home page in a new window of the
+// launchWindowsAgentBrowser opens one site's home page or clean non-search direct URL in a new window of the
 // user's everyday Chrome, Edge, or Firefox on Windows with no CDP debugging
 // port, claims the window for this Operation, and routes subsequent inputs to
 // that window through the shared anti-bot pacing and blocker guardrails.
 func (c *cuaSession) launchWindowsAgentBrowser(ctx context.Context, selector string, urls []string) (json.RawMessage, error) {
-	if len(urls) != 1 {
+	return c.launchWindowsAgentBrowserOpts(ctx, selector, urls, false)
+}
+
+func (c *cuaSession) launchWindowsAgentBrowserOpts(ctx context.Context, selector string, urls []string, allowDeepLink bool) (json.RawMessage, error) {
+	if len(urls) > 1 {
 		return nil, fmt.Errorf("launch_app agent_browser opens one site at a time; call it once for each site: %w", errNotSent)
 	}
-	site := siteOf(urls[0])
-	if site == "" {
-		return nil, fmt.Errorf("launch_app agent_browser requires an http:// or https:// home page URL: %w", errNotSent)
-	}
-	if err := homePage(urls[0]); err != nil {
+	if err := checkAgentBrowserLaunchArgs(map[string]any{
+		"agent_browser":   true,
+		"allow_deep_link": allowDeepLink,
+		"urls":            urls,
+	}); err != nil {
 		return nil, err
 	}
+	targetURL := strings.TrimSpace(urls[0])
+	site := siteOf(targetURL)
 	b, err := pickWindowsAgentBrowser(selector, c.op.manager.env, windowsDefaultBrowserProgID())
 	if err != nil {
 		return nil, err
@@ -312,7 +318,7 @@ func (c *cuaSession) launchWindowsAgentBrowser(ctx context.Context, selector str
 		}
 	}
 	isolatedProfile := isolatedDir != ""
-	args := windowsAgentBrowserArgs(b, profile, isolatedDir, urls[0])
+	args := windowsAgentBrowserArgs(b, profile, isolatedDir, targetURL)
 	if err := windowsAgentBrowserLaunch(b.Executable, args, c.op.manager.env); err != nil {
 		return nil, fmt.Errorf("launch_app: start %s: %w", b.Name, err)
 	}
@@ -333,7 +339,7 @@ func (c *cuaSession) launchWindowsAgentBrowser(ctx context.Context, selector str
 	}
 	pidWindows = append(pidWindows, window.listedWindow)
 	c.recordWindowsList(int(window.PID), pidWindows)
-	c.op.recordLaunchDomainRoute(urls[0])
+	c.op.recordLaunchDomainRoute(targetURL)
 
 	channel := "everyday_browser"
 	note := "This is the Computer's own window in the user's everyday " + b.Name + " on Windows, with the user's sign-ins and no remote debugging port; work only in this window via ui.window(pid, window_id). Every input stays in the background without moving the user's pointer or stealing focus. Use v.type(role, name, text) or ui.computer.set_value for fields and v.click(role, name) for links and buttons; never use double_click or right_click in Chromium/Edge. For long lists in background Chromium/Edge, use get_window_state({pid, window_id, query}), scroll with a scrollable container's element_token, PageDown when accepted, or page pagination links. Call ui.computer.report_blocker({kind, url}) at once on any captcha, verification, sign-in wall, or rate limit."
@@ -341,7 +347,7 @@ func (c *cuaSession) launchWindowsAgentBrowser(ctx context.Context, selector str
 		channel = "isolated_antibot"
 		note = "This is the Computer's own isolated zero-CDP " + b.Name + " window on Windows, with its own persistent cookies and no remote debugging port; work only in this window via ui.window(pid, window_id). Every input stays in the background without moving the user's pointer or stealing focus. Use v.type(role, name, text) or ui.computer.set_value for fields and v.click(role, name) for links and buttons; never use double_click or right_click in Chromium/Edge. If a site asks to sign in, ask the user to sign in once in this window. Call ui.computer.report_blocker({kind, url}) at once on any captcha, verification, sign-in wall, or rate limit."
 	}
-	text := fmt.Sprintf("Opened %s in a new window of %s (pid %d), window %q [window_id: %v].\n%s", urls[0], b.Name, int(window.PID), window.Title, window.WindowID, note)
+	text := fmt.Sprintf("Opened %s in a new window of %s (pid %d), window %q [window_id: %v].\n%s", targetURL, b.Name, int(window.PID), window.Title, window.WindowID, note)
 	return json.Marshal(map[string]any{
 		"content": []any{map[string]string{"type": "text", "text": text}},
 		"structuredContent": map[string]any{

@@ -124,9 +124,13 @@ const bridgeBytecode = compiler.compile(`(() => {
   const viewParsedInfo = new WeakMap();
   let humanPageSession = null;
   const extractOrigin = raw => {
-    const m = /^(https?:\\/\\/[^/?#]+)/i.exec(String(raw || '').trim());
+    const s = String(raw || '').trim();
+    if (!s || /[\\s\\x00-\\x1f\\x7f]/.test(s)) return '';
+    const m = /^(https?:\\/\\/[^/?#@]+)(?=[/?#]|$)/i.exec(s);
     return m ? m[1].toLowerCase() : '';
   };
+  const isNonRootPath = (url, origin) => { const rest = url.slice(origin.length); return rest !== '' && rest !== '/'; };
+  const humanPageDirectPathNote = 'Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.';
   const unquoteRowField = raw => {
     if (!raw) return '';
     if (raw.startsWith('"') && raw.endsWith('"')) {
@@ -564,6 +568,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     'COMPUTER_BROWSER_REFUSED',
     'COMPUTER_KEYS_REFUSED',
     'COMPUTER_HOME_PAGE_ONLY',
+    'COMPUTER_DEEPLINK_BLOCKED',
     'COMPUTER_APP_NOT_APPROVED',
     'COMPUTER_WINDOW_MISMATCH',
     'COMPUTER_MULTI_APP_BATCH',
@@ -1619,6 +1624,8 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (hasURL && !requestedOrigin) {
         throw new Error('ui.humanPage requires a valid http:// or https:// URL');
       }
+      const allowDeepLink = optsObj.allowDeepLink === true || optsObj.allow_deep_link === true;
+      const initialAdvisoryNote = hasURL && isNonRootPath(trimmedURL, requestedOrigin) ? humanPageDirectPathNote : '';
       const pickWid = sc => {
         const wins = Array.isArray(sc?.windows) ? sc.windows : [];
         const pick = wins.find(w => w && w.on_screen !== false && w.is_on_screen !== false && Number(w.window_id) > 0) || wins.find(w => w && Number(w.window_id) > 0);
@@ -1660,7 +1667,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const prefix = codeMatch ? codeMatch[1] + ': ' : '';
         throw new Error(prefix + 'Failed to set sensitive field value (value redacted)');
       };
-      const wrap = (sess, baseView, linRows = null) => {
+      const wrap = (sess, baseView, linRows = null, advisoryNote = '') => {
         const everyday = isDarwin && sess.channel === 'everyday_chrome';
         const baseInfo = baseView && typeof baseView === 'object' ? viewParsedInfo.get(baseView) : null;
         const obs = async o => {
@@ -1810,10 +1817,13 @@ const bridgeBytecode = compiler.compile(`(() => {
         const hvMeta = baseView?._meta || baseDegraded
           ? { ...(baseView?._meta && typeof baseView._meta === 'object' ? baseView._meta : {}), ...(baseDegraded && !baseView?._meta?.degraded_reason ? { degraded_reason: baseDegraded } : {}) }
           : null;
+        const rawBaseText = typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []});
+        const hvText = advisoryNote ? (rawBaseText ? rawBaseText + '\\n' + advisoryNote : advisoryNote) : rawBaseText;
         hv = Object.freeze({
           ...(hvMeta ? { _meta: hvMeta } : {}),
           ...(Array.isArray(baseView?.content) ? { content: baseView.content } : {}),
-          text: typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []}),
+          ...(advisoryNote ? { note: advisoryNote } : {}),
+          text: hvText,
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
           channel: sess.channel, isolated: sess.isolated, url: sess.url,
           observe: obs,
@@ -1826,13 +1836,16 @@ const bridgeBytecode = compiler.compile(`(() => {
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
           scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
         });
-        if (baseView && typeof baseView === 'object' && viewWireText.has(baseView)) viewWireText.set(hv, viewWireText.get(baseView));
+        if (baseView && typeof baseView === 'object' && viewWireText.has(baseView)) {
+          const rawWire = viewWireText.get(baseView);
+          viewWireText.set(hv, advisoryNote ? (rawWire ? rawWire + '\\n' + advisoryNote : advisoryNote) : rawWire);
+        }
         if (sess.linuxActive && linRows) {
           const parts = Array.isArray(baseView?.content) ? baseView.content : [];
           const linuxState = parts.find(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
           const hasTreeText = Boolean(linuxState);
           const emptyTree = Boolean(linuxState && isEmptyDesktopTree(linuxState.text, linRows));
-          viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, revision: revisions.computer, hasTreeText, emptyTree });
+          viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, fullText: rawBaseText, revision: revisions.computer, hasTreeText, emptyTree });
         } else if (baseInfo) {
           viewParsedInfo.set(hv, baseInfo);
         }
@@ -1845,11 +1858,12 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (sess.linuxActive) {
           const raw = await c.get_window_state(normLinuxObs(obsOpts));
           const txt = textOf(raw);
-          return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt));
+          return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt), initialAdvisoryNote);
         }
-        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts));
+        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, initialAdvisoryNote);
       };
-      const isRootOrSameURL = !hasURL || trimmedURL === humanPageSession?.url || (requestedOrigin && (trimmedURL.toLowerCase() === requestedOrigin || trimmedURL.toLowerCase() === requestedOrigin + '/'));
+      const sameURLAllowed = trimmedURL === humanPageSession?.url && (!humanPageSession?.deepLinkAllowed || allowDeepLink);
+      const isRootOrSameURL = !hasURL || sameURLAllowed || (requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin));
       if (humanPageSession && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
         try {
           const reusedView = await openSessionView(humanPageSession);
@@ -1870,6 +1884,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
       if (!hasURL) throw new Error('No active humanPage session; open one first with await ui.humanPage("https://...")');
       const launchArgs = { agent_browser: true, urls: [trimmedURL] };
+      if (allowDeepLink) launchArgs.allow_deep_link = true;
       if (typeof optsObj.bundle_id === 'string' && optsObj.bundle_id.trim()) launchArgs.bundle_id = optsObj.bundle_id.trim();
       if (typeof optsObj.name === 'string' && optsObj.name.trim()) launchArgs.name = optsObj.name.trim();
       const sc = (await c.launch_app(launchArgs))?.structuredContent || {};
@@ -1877,7 +1892,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       let window_id = pickWid(sc);
       if (pid > 0 && !(window_id > 0) && platform !== 'linux') window_id = pickWid((await c.list_windows({pid}))?.structuredContent);
       if (platform !== 'linux' && (!(pid > 0) || !(window_id > 0))) throw new Error('ui.humanPage could not locate the opened browser window from launch_app');
-      humanPageSession = { origin: requestedOrigin, url: trimmedURL, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) };
+      humanPageSession = { origin: requestedOrigin, url: trimmedURL, deepLinkAllowed: allowDeepLink, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) };
       return openSessionView(humanPageSession);
     },
     human_page(homeURL, opts) {

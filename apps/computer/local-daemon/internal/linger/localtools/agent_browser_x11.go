@@ -271,16 +271,18 @@ func linuxAgentBrowserArgs(b linuxAgentBrowser, isolatedDir string, url string) 
 	return []string{"--disable-backgrounding-occluded-windows", "--new-window", url}
 }
 
-// launchLinuxAgentBrowser opens a site's home page in an installed Linux
+// launchLinuxAgentBrowser opens a site's home page or clean non-search direct URL in an installed Linux
 // browser with NO remote debugging port, enforces the shared anti-bot pacing,
 // domain cooldown, and site-lock guardrails, and switches the Operation's
 // Linux desktop inputs into paced mode.
 func (op *operation) launchLinuxAgentBrowser(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var params struct {
-		AgentBrowser bool     `json:"agent_browser"`
-		BundleID     string   `json:"bundle_id"`
-		Name         string   `json:"name"`
-		URLs         []string `json:"urls"`
+		AgentBrowser   bool     `json:"agent_browser"`
+		AllowDeepLink  bool     `json:"allow_deep_link"`
+		AllowDeepCamel bool     `json:"allowDeepLink"`
+		BundleID       string   `json:"bundle_id"`
+		Name           string   `json:"name"`
+		URLs           []string `json:"urls"`
 	}
 	if json.Unmarshal(args, &params) != nil {
 		return nil, fmt.Errorf("invalid launch_app arguments: %w", errNotSent)
@@ -288,17 +290,18 @@ func (op *operation) launchLinuxAgentBrowser(ctx context.Context, args json.RawM
 	if !params.AgentBrowser {
 		return nil, fmt.Errorf("launch_app on Linux requires agent_browser: true; use open_application for general desktop apps: %w", errNotSent)
 	}
-	if len(params.URLs) != 1 {
+	if len(params.URLs) > 1 {
 		return nil, fmt.Errorf("launch_app agent_browser opens one site at a time; call it once for each site: %w", errNotSent)
+	}
+	if err := checkAgentBrowserLaunchArgs(map[string]any{
+		"agent_browser":   params.AgentBrowser,
+		"allow_deep_link": params.AllowDeepLink || params.AllowDeepCamel,
+		"urls":            params.URLs,
+	}); err != nil {
+		return nil, err
 	}
 	url := strings.TrimSpace(params.URLs[0])
 	site := siteOf(url)
-	if site == "" {
-		return nil, fmt.Errorf("launch_app agent_browser requires an http:// or https:// home page URL: %w", errNotSent)
-	}
-	if err := homePage(url); err != nil {
-		return nil, err
-	}
 	selector := params.BundleID
 	if selector == "" {
 		selector = params.Name

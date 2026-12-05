@@ -1458,9 +1458,19 @@ func TestLocalToolCuaMacAgentChromeHoldsOnlyItsOwnWindow(t *testing.T) {
 	if _, err := c.call(t.Context(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://example.com/"]}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_SITE_BLOCKED") {
 		t.Fatalf("err=%v, want the stopped task held", err)
 	}
-	// A built search address is refused before anything opens.
-	if _, err := c.call(t.Context(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://example.com/s/Kyoto?adults=2"]}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_HOME_PAGE_ONLY") {
-		t.Fatalf("err=%v, want only a home page", err)
+	// A built search address is refused before anything opens unless allow_deep_link is set.
+	if _, err := c.call(t.Context(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://example.com/s/Kyoto?adults=2"]}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_DEEPLINK_BLOCKED") {
+		t.Fatalf("err=%v, want COMPUTER_DEEPLINK_BLOCKED", err)
+	}
+	// Empty urls or userinfo '@' URLs are refused before anything opens.
+	for _, badArgs := range []string{
+		`{"agent_browser":true}`,
+		`{"agent_browser":true,"urls":[]}`,
+		`{"agent_browser":true,"urls":["https://u@x.com/search?q=linger"]}`,
+	} {
+		if _, err := c.call(t.Context(), "launch_app", json.RawMessage(badArgs)); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "requires an http:// or https:// URL") {
+			t.Fatalf("args=%s err=%v, want invalid URL refusal", badArgs, err)
+		}
 	}
 	if err := c.drain(); err != nil {
 		t.Fatal(err)

@@ -175,7 +175,7 @@ export function classifyTrialFailure(trial) {
     trial.shellClassification?.hasMutationCheat ||
     trial.shellClassification?.hasReadOnlyInspection ||
     (trial.expectsUi !== false && !usedUiExec && calledTeamhubWebOrTask) ||
-    /COMPUTER_ROUTE_HUMANLIKE|COMPUTER_HUMANPAGE_DEEPLINK_FORBIDDEN/.test(
+    /COMPUTER_ROUTE_HUMANLIKE|COMPUTER_HUMANPAGE_DEEPLINK_FORBIDDEN|COMPUTER_DEEPLINK_BLOCKED/.test(
       corpus,
     )
   ) {

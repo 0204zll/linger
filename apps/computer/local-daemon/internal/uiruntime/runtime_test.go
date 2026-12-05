@@ -6369,3 +6369,148 @@ return { stateType: typeof state.saved, pid: app.pid };
 		t.Fatalf("expected Reset() to clear humanPageSession, humanLaunches=%d", humanLaunches)
 	}
 }
+
+func TestHumanPageDeepLinkGuardAndDirectPathAdvisoryNote(t *testing.T) {
+	var launchCalls []string
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			var args struct {
+				AllowDeepLink bool     `json:"allow_deep_link"`
+				URLs          []string `json:"urls"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			if !args.AllowDeepLink && len(args.URLs) == 1 && strings.Contains(args.URLs[0], "/search") {
+				return nil, fmt.Errorf("COMPUTER_DEEPLINK_BLOCKED: constructed search or filter URL %s is blocked", args.URLs[0])
+			}
+			launchCalls = append(launchCalls, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"text","text":"Opened browser"}],"structuredContent":{"pid":555,"windows":[{"window_id":42,"title":"Page","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=42 pid=555 snapshot_id=sd1\n- [1] AXTextField \"Search\"\n- [2] AXLink \"Docs\""}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=42 pid=555 snapshot_id=sd2\n- [1] AXStaticText \"Docs Overview\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// 1. Root URL https://x.com/ -> allowed with zero advisory note.
+	rootOut := execute(t, r, `
+const v = await ui.humanPage("https://x.com/");
+return { text: v.text, note: v.note ?? null };
+`)
+	if strings.Contains(string(rootOut.Value), "Navigate further in-page") || !strings.Contains(string(rootOut.Value), `"note":null`) {
+		t.Fatalf("root URL must not attach direct-path advisory note: %s", rootOut.Value)
+	}
+	if len(launchCalls) != 1 || strings.Contains(launchCalls[0], "allow_deep_link") {
+		t.Fatalf("unexpected root launchCalls: %v", launchCalls)
+	}
+
+	// 2. Host COMPUTER_DEEPLINK_BLOCKED error surfaces cleanly without auto-context and preserves active humanPageSession.
+	_, err := r.Exec(t.Context(), t.Context(), `return await ui.humanPage("https://x.com/search?q=linger");`)
+	if err == nil || !strings.Contains(err.Error(), "COMPUTER_DEEPLINK_BLOCKED") || strings.Contains(err.Error(), "Current view after failure:") {
+		t.Fatalf("expected clean COMPUTER_DEEPLINK_BLOCKED error, got %v", err)
+	}
+	reused := execute(t, r, `const v = await ui.humanPage(); return v.pid;`)
+	if string(reused.Value) != "555" || len(launchCalls) != 1 {
+		t.Fatalf("expected active humanPageSession to survive COMPUTER_DEEPLINK_BLOCKED: val=%s launches=%d", reused.Value, len(launchCalls))
+	}
+
+	// 3. Direct non-search paths -> allowed without { allowDeepLink: true } and include the 1-line advisory note in both v.text and returned view wire text.
+	for _, directURL := range []string{
+		"https://example.com/pricing",
+		"https://github.com/openai/openai-node",
+		"https://example.com/docs/getting-started",
+		"https://x.com/openai",
+		"https://x.com/openai/status/1234567890?s=20",
+	} {
+		prevLaunches := len(launchCalls)
+		directOut := execute(t, r, fmt.Sprintf(`
+const v = await ui.humanPage(%q);
+return { text: v.text, note: v.note ?? "" };
+`, directURL))
+		if !strings.Contains(string(directOut.Value), "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") {
+			t.Fatalf("direct path %s missing 1-line advisory note: %s", directURL, directOut.Value)
+		}
+		if len(launchCalls) != prevLaunches+1 || strings.Contains(launchCalls[len(launchCalls)-1], "allow_deep_link") {
+			t.Fatalf("direct path %s must launch without allow_deep_link: %v", directURL, launchCalls)
+		}
+	}
+
+	// Returning the view object directly (viewWireText path) also carries the 1-line advisory note, while follow-up actions do not repeat it.
+	wireOut := execute(t, r, `return await ui.humanPage("https://github.com/openai/openai-node");`)
+	if !strings.Contains(string(wireOut.Value), "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") {
+		t.Fatalf("returned view wire text missing 1-line advisory note: %s", wireOut.Value)
+	}
+	afterClick := execute(t, r, `
+let v = await ui.humanPage();
+v = await v.click("AXLink", "Docs");
+return v.text;
+`)
+	if strings.Contains(string(afterClick.Value), "Navigate further in-page") {
+		t.Fatalf("subsequent click/reuse view should not repeat initial direct-path advisory note: %s", afterClick.Value)
+	}
+
+	// 4. Explicit { allowDeepLink: true } forwards allow_deep_link: true to launch_app,
+	// and a subsequent call to the same URL without allowDeepLink does not bypass launch_app via session reuse.
+	allowOut := execute(t, r, `
+const v = await ui.humanPage("https://x.com/search?q=linger", { allowDeepLink: true });
+return v.text;
+`)
+	if !strings.Contains(string(allowOut.Value), "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") {
+		t.Fatalf("expected advisory note when opening allowed deep link: %s", allowOut.Value)
+	}
+	lastLaunch := launchCalls[len(launchCalls)-1]
+	if !strings.Contains(lastLaunch, `"allow_deep_link":true`) || !strings.Contains(lastLaunch, `"https://x.com/search?q=linger"`) {
+		t.Fatalf("expected allow_deep_link:true forwarded to launch_app, got %s", lastLaunch)
+	}
+	if _, err := r.Exec(t.Context(), t.Context(), `return await ui.humanPage("https://x.com/search?q=linger");`); err == nil || !strings.Contains(err.Error(), "COMPUTER_DEEPLINK_BLOCKED") {
+		t.Fatalf("expected same URL without allowDeepLink to re-dispatch and block, got %v", err)
+	}
+
+	// 5. Userinfo '@' and internal whitespace/control-char URLs are rejected before launch_app.
+	prevCount := len(launchCalls)
+	for _, invalidURL := range []string{
+		"https://u@x.com/",
+		"https://u@x.com/search?q=linger",
+		"https://u:p@x.com/pricing",
+		"https://x.com/bad path",
+		"https://x.com/bad\x00path",
+	} {
+		if _, err := r.Exec(t.Context(), t.Context(), fmt.Sprintf(`return await ui.humanPage(%q, { allowDeepLink: true });`, invalidURL)); err == nil || !strings.Contains(err.Error(), "requires a valid http:// or https:// URL") {
+			t.Fatalf("expected invalid URL %q to fail validation, got %v", invalidURL, err)
+		}
+	}
+	if len(launchCalls) != prevCount {
+		t.Fatalf("invalid URLs must never reach launch_app: got %d calls", len(launchCalls))
+	}
+
+	// 6. Linux humanPage direct-path view sets fullText: rawBaseText so v.waitFor("search"|"links")
+	// matches the actual Linux window tree instead of false-positiving at 0ms on advisoryNote.
+	linStateCalls := 0
+	rLin := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Opened browser on Linux"}],"structuredContent":{"browser":"Chrome","isolated_profile":true}}`), nil
+		case "get_window_state":
+			linStateCalls++
+			if linStateCalls == 1 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Pricing\"\n- [1] heading \"Plans\""}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Pricing\"\n- [1] heading \"Plans\"\n- [2] link \"Quick links and search\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux method %s", c.Method)
+		}
+	}, Limits{})
+	linWaitOut := execute(t, rLin, `
+const v = await ui.humanPage("https://example.com/pricing");
+const matched = await v.waitFor("links", { timeoutMs: 2000, intervalMs: 20 });
+return { initialText: v.text, matchedText: matched.text };
+`)
+	if linStateCalls != 2 {
+		t.Fatalf("expected Linux humanPage waitFor('links') to poll until window tree matched (2 calls), got %d: %s", linStateCalls, linWaitOut.Value)
+	}
+	if !strings.Contains(string(linWaitOut.Value), "Navigate further in-page") || !strings.Contains(string(linWaitOut.Value), "Quick links and search") {
+		t.Fatalf("unexpected Linux waitFor output: %s", linWaitOut.Value)
+	}
+}

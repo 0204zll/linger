@@ -366,7 +366,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["last_results"] = compactLastResults(u.lastResults)
 		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
 		// its own guidance; only a JavaScript runtime throw gets the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
 			if stateReset {
 				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 			} else {
@@ -837,7 +837,8 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_MULTI_APP_BATCH",
 			code == "COMPUTER_MULTI_APP_SCRIPT",
 			code == "COMPUTER_VIEW_UNAVAILABLE",
-			code == "COMPUTER_TAB_CHANGED":
+			code == "COMPUTER_TAB_CHANGED",
+			code == "COMPUTER_DEEPLINK_BLOCKED":
 			return "retry"
 		}
 	}
@@ -948,6 +949,14 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 		u.browserDispatched = true
 		u.viewportObservation, u.viewportImageID, u.viewportDelivered = "", "", false
+	}
+	if call.Namespace == "computer" && name == "launch_app" {
+		var launchArgs map[string]any
+		if json.Unmarshal(call.Arguments, &launchArgs) == nil {
+			if err = checkAgentBrowserLaunchArgs(launchArgs); err != nil {
+				return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}
+			}
+		}
 	}
 	fullName := "mcp__" + endpoint.Name + "__" + name
 	write := !permission.ReadOnlyLocalTool(fullName, string(call.Arguments)) || isBlockedOnUnknownDesktopTool(endpoint.Name, name)

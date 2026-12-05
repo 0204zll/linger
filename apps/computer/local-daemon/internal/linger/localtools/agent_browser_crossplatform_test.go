@@ -133,12 +133,12 @@ func TestLinuxAgentBrowserLaunchPacingBlockerAndSiteLock(t *testing.T) {
 	}
 	op := &operation{manager: m}
 
-	// Non-homepage URL is refused before launching anything.
-	if _, err := op.launchLinuxAgentBrowser(t.Context(), json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/search?q=kettle"]}`)); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_HOME_PAGE_ONLY") {
-		t.Fatalf("expected COMPUTER_HOME_PAGE_ONLY, got %v", err)
+	// Constructed search URL is refused with COMPUTER_DEEPLINK_BLOCKED before launching anything.
+	if _, err := op.launchLinuxAgentBrowser(t.Context(), json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/search?q=kettle"]}`)); !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_DEEPLINK_BLOCKED") {
+		t.Fatalf("expected COMPUTER_DEEPLINK_BLOCKED, got %v", err)
 	}
 	if launchedExe != "" {
-		t.Fatalf("browser launched despite homepage refusal: %s", launchedExe)
+		t.Fatalf("browser launched despite search deep-link refusal: %s", launchedExe)
 	}
 
 	// Valid homepage launches without CDP and switches Operation to paced mode.
@@ -531,5 +531,63 @@ func TestLinuxX11WindowReadinessPollingAndWmctrlParsing(t *testing.T) {
 	}
 	if err := waitLinuxAgentBrowserWindow(t.Context(), linuxAgentBrowser{Chromium: true}, map[string]bool{"0x02000002": true}, nil); err == nil {
 		t.Fatal("expected error when display tool sees no new browser window")
+	}
+}
+
+func TestCheckAgentBrowserURLDeepLinkGuard(t *testing.T) {
+	for _, allowed := range []string{
+		"https://x.com/",
+		"https://x.com",
+		"https://example.com/pricing",
+		"https://github.com/openai/openai-node",
+		"https://example.com/docs/getting-started",
+		"https://x.com/openai",
+		"https://x.com/openai/status/1234567890?s=20",
+	} {
+		if err := checkAgentBrowserURL(allowed, false); err != nil {
+			t.Fatalf("checkAgentBrowserURL(%q, false) = %v, want nil", allowed, err)
+		}
+	}
+	for _, blocked := range []string{
+		"https://x.com/search?q=linger",
+		"https://www.google.com/search?q=test",
+		"https://example.com/s/Kyoto?adults=2",
+		"https://x.com/explore",
+		"https://x.com/hashtag/ai?f=live",
+		"https://shop.example.com/?filter=instock",
+		"https://blog.example.com/?s=kettle",
+		"https://example.com/#%2Fsearch?q=linger",
+		"https://example.com/#/search%3Fq%3Dlinger",
+	} {
+		err := checkAgentBrowserURL(blocked, false)
+		if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_DEEPLINK_BLOCKED") {
+			t.Fatalf("checkAgentBrowserURL(%q, false) = %v, want COMPUTER_DEEPLINK_BLOCKED", blocked, err)
+		}
+		if err := checkAgentBrowserURL(blocked, true); err != nil {
+			t.Fatalf("checkAgentBrowserURL(%q, true) = %v, want nil with allowDeepLink", blocked, err)
+		}
+	}
+	for _, invalid := range []string{
+		"https://u@x.com/",
+		"https://u@x.com/search?q=linger",
+		"https://u:p@x.com/pricing",
+		"ftp://x.com/",
+		"",
+	} {
+		for _, allow := range []bool{false, true} {
+			err := checkAgentBrowserURL(invalid, allow)
+			if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "requires an http:// or https:// URL") {
+				t.Fatalf("checkAgentBrowserURL(%q, %v) = %v, want invalid URL refusal", invalid, allow, err)
+			}
+		}
+	}
+	var linuxHasAllowDeepLink bool
+	for _, item := range nativeLinuxTools() {
+		if item.Name == "launch_app" && strings.Contains(string(item.InputSchema), `"allow_deep_link"`) && strings.Contains(item.Description, "COMPUTER_DEEPLINK_BLOCKED") {
+			linuxHasAllowDeepLink = true
+		}
+	}
+	if !linuxHasAllowDeepLink {
+		t.Fatal("nativeLinuxTools() launch_app missing allow_deep_link schema property or COMPUTER_DEEPLINK_BLOCKED description")
 	}
 }

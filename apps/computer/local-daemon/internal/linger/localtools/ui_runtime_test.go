@@ -1000,6 +1000,7 @@ func TestClassifyUIEscalationMatrix(t *testing.T) {
 		{"app not approved", nil, "COMPUTER_APP_NOT_APPROVED", "ask_user"},
 		{"desktop locked", nil, "COMPUTER_DESKTOP_LOCKED", "ask_user"},
 		{"window mismatch", nil, "COMPUTER_WINDOW_MISMATCH", "retry"},
+		{"deeplink blocked", nil, "COMPUTER_DEEPLINK_BLOCKED", "retry"},
 		{"multi app batch", nil, "COMPUTER_MULTI_APP_BATCH", "retry"},
 		{"multi app script", nil, "COMPUTER_MULTI_APP_SCRIPT", "retry"},
 		{"browser connection required", nil, "BROWSER_CONNECTION_REQUIRED", "ask_user"},
@@ -1922,5 +1923,69 @@ func TestUnifiedUISyntaxAndRuntimeErrorsPreserveStateUntilReset(t *testing.T) {
 	cleared := cancellationSummary(t, f.execute(t, `await ui.browser.snapshot({}); return typeof state.items;`))
 	if cleared.IsError || cleared.Structured.Generation <= seed.Structured.Generation || string(cleared.Structured.Value) != `"undefined"` {
 		t.Fatalf("ui_reset did not clear state or bump generation: %+v", cleared)
+	}
+}
+
+func TestUnifiedUIHumanPageDeepLinkEnvelopeAndDirectPathNote(t *testing.T) {
+	var driverLaunches atomic.Int32
+	handler := func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "launch_app":
+			driverLaunches.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"Opened browser"}],"structuredContent":{"pid":777,"windows":[{"window_id":19,"title":"Repo","on_screen":true}],"channel":"isolated","isolated_profile":true}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=19 pid=777 snapshot_id=sh1\n- [1] AXLink \"Issues\""}]}`), nil
+		default:
+			return uiTextResult("ok"), nil
+		}
+	}
+	f := newUIRuntimeDriverFixture(t, true, "computer", []string{"launch_app", "get_window_state"}, handler)
+	requester := &denyUIRequester{}
+	clear, err := f.set.RegisterToolReviewer(&permission.Reviewer{Requester: requester, LocalAllowed: f.set.LocalAllowed, LocalEvidence: f.set.LocalEvidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// Both ui.humanPage(...) and direct ui.computer.launch_app({agent_browser: true, ...})
+	// reject constructed search/filter URLs in Go BEFORE ReviewTool or driver launch runs.
+	for _, script := range []string{
+		`return await ui.humanPage("https://x.com/search?q=linger");`,
+		`return await ui.humanPage("https://www.google.com/search?q=test");`,
+		`return await ui.humanPage("https://x.com/explore");`,
+		`return await ui.humanPage("https://x.com/hashtag/ai?f=live");`,
+		`return await ui.humanPage("https://shop.example.com/?q=kettle");`,
+		`return await ui.humanPage("https://blog.example.com/?s=kettle");`,
+		`return await ui.humanPage("https://example.com/#/search?q=linger");`,
+		`return await ui.humanPage("https://example.com/#%2Fsearch?q=linger");`,
+		`return await ui.humanPage("https://example.com/#/search%3Fq%3Dlinger");`,
+		`return await ui.computer.launch_app({agent_browser: true, urls: ["https://x.com/search?q=linger"]});`,
+	} {
+		blockedRaw := f.execute(t, script)
+		blocked := cancellationSummary(t, blockedRaw)
+		if !blocked.IsError || !strings.Contains(string(blockedRaw), `"error_code":"COMPUTER_DEEPLINK_BLOCKED"`) || !strings.Contains(string(blockedRaw), `"escalation":"retry"`) {
+			t.Fatalf("script %s unexpected blocked envelope: %s", script, blockedRaw)
+		}
+		if strings.Contains(string(blockedRaw), "The script threw a JS error") {
+			t.Fatalf("script %s must not attach generic JS error hint: %s", script, blockedRaw)
+		}
+	}
+	if requester.calls != 0 || driverLaunches.Load() != 0 {
+		t.Fatalf("pre-review guard must block before ReviewTool or launch_app: reviewCalls=%d driverLaunches=%d", requester.calls, driverLaunches.Load())
+	}
+
+	fAllow := newUIRuntimeDriverFixture(t, false, "computer", []string{"launch_app", "get_window_state"}, handler)
+	clearAllow, err := fAllow.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearAllow()
+	directRaw := fAllow.execute(t, `return await ui.humanPage("https://github.com/openai/openai-node");`)
+	direct := cancellationSummary(t, directRaw)
+	if direct.IsError || !strings.Contains(string(directRaw), "Note: Navigate further in-page via links and search inputs; do not construct search or filter URLs.") {
+		t.Fatalf("direct non-search humanPage missing 1-line advisory note: %s", directRaw)
+	}
+	if driverLaunches.Load() != 1 {
+		t.Fatalf("expected clean direct path to launch once, got %d", driverLaunches.Load())
 	}
 }
