@@ -11,7 +11,7 @@ import (
 )
 
 // maxLocalModelsSnapshotBytes bounds one stored snapshot. The contract caps a
-// snapshot at 256 models and 65 pools, which stays far below it.
+// snapshot at 1024 models and 65 pools, which stays far below it.
 const maxLocalModelsSnapshotBytes = 4 << 20
 
 // RecordLocalModelsInput is the latest model library a Computer reported.

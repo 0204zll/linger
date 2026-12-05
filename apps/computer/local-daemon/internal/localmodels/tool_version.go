@@ -307,20 +307,11 @@ func parseToolCapabilities(raw json.RawMessage) (parsedToolCapabilities, bool) {
 func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return false, true
+		return false, false
 	}
 	var b bool
 	if json.Unmarshal(trimmed, &b) == nil {
 		return b, true
-	}
-	var n float64
-	if json.Unmarshal(trimmed, &n) == nil {
-		return n != 0, true
-	}
-	var s string
-	if json.Unmarshal(trimmed, &s) == nil {
-		normalized := strings.TrimSpace(s)
-		return normalized != "" && !strings.EqualFold(normalized, "false") && normalized != "0", true
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(trimmed, &obj) == nil {
@@ -331,7 +322,6 @@ func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
 				}
 			}
 		}
-		return len(obj) > 0, true
 	}
 	return false, false
 }
@@ -352,7 +342,9 @@ func capabilityAliases(capability string) []string {
 // HasCapabilityFromDisk reads optional structured capabilities (either a string
 // list or a capability map) from the installed kit's tool.json without spawning
 // Python or probing private Python filenames. known is false when tool.json has
-// no capabilities declaration covering capability.
+// no capabilities declaration covering capability (including when a capability
+// array does not mention it, so partial feature lists fall back to subcommands,
+// version floors, and asset probes rather than negating unmentioned features).
 func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known bool) {
 	if t == nil {
 		return false, false
@@ -377,7 +369,7 @@ func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known b
 					return true, true
 				}
 			}
-			return false, true
+			continue
 		}
 		if val, exists := parsed.values[normalized]; exists {
 			return val, true

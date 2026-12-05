@@ -44,10 +44,6 @@ import {
   type WindowsProcess,
 } from "./native-process-identity.js";
 const TOOL_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
-const TOOL_URL_VERSION_PATTERN =
-  /\/localmodels\/([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\/[^/]+\.tgz$/;
-const TOOL_NPM_URL_VERSION_PATTERN =
-  /-([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)\.tgz$/;
 
 export type LocalmodelsToolSource = PublishedServiceSource & {
   version?: string;
@@ -74,20 +70,6 @@ type Options = ProcessOptions & {
   // kit locates its per-home Bifrost directory.
   legacyBifrostDir?: string;
 };
-export function localmodelsToolVersion(
-  source: Pick<LocalmodelsToolSource, "version" | "url">,
-): string | undefined {
-  if (
-    typeof source.version === "string" &&
-    TOOL_VERSION_PATTERN.test(source.version)
-  ) {
-    return source.version;
-  }
-  const direct = TOOL_URL_VERSION_PATTERN.exec(source.url)?.[1];
-  if (direct) return direct;
-  const npm = TOOL_NPM_URL_VERSION_PATTERN.exec(source.url)?.[1];
-  return npm && TOOL_VERSION_PATTERN.test(npm) ? npm : undefined;
-}
 export function validateToolSource(value: unknown): LocalmodelsToolSource {
   const source = validatePublishedServiceSource(value);
   const extra = value as LocalmodelsToolSource;

@@ -1078,7 +1078,11 @@ func runLegacyStopFallback(
 		}
 		stepCtx, stepCancel := context.WithTimeout(ctx, stepTimeout)
 		fullArgs := append([]string{"-P", "-s", "-m", "localmodels"}, subArgs...)
-		stdout, _, exitCode, err := tool.runBufferedWith(stepCtx, environment, tempDir, "stop-step", maxEventLine, fullArgs, nil, customize)
+		var limit int64 = maxEventLine
+		if len(subArgs) >= 2 && subArgs[0] == "library" && subArgs[1] == "status" {
+			limit = maxStatusOutputBytes
+		}
+		stdout, _, exitCode, err := tool.runBufferedWith(stepCtx, environment, tempDir, "stop-step", limit, fullArgs, nil, customize)
 		stepCancel()
 		if err != nil {
 			if report {

@@ -43,9 +43,10 @@ const (
 	// not yet implement the `localmodels speech` subcommand.
 	CodeSpeechUnsupported = "SPEECH_UNSUPPORTED"
 
-	maxSpeechKeyBytes        = 4096
-	maxSpeechResponseBytes   = 4 << 20
-	defaultSpeechHTTPTimeout = 90 * time.Second
+	maxSpeechKeyBytes            = 4096
+	maxSpeechResponseBytes       = 4 << 20
+	maxLocalSpeechSnapshotModels = 64
+	defaultSpeechHTTPTimeout     = 90 * time.Second
 )
 
 type speechSupportState int
@@ -2140,7 +2141,12 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		baseURL = rtBaseURL
 		keyFile = rtKeyFile
 	}
+	seenModels := make(map[string]struct{}, len(doc.Models))
 	for _, rawModel := range doc.Models {
+		if len(snap.Models) >= maxLocalSpeechSnapshotModels {
+			slog.Warn("local_speech.model_skipped", "id", extractRawID(rawModel), "reason", "model count exceeds contract limit")
+			break
+		}
 		var m speechStatusModel
 		if err := json.Unmarshal(rawModel, &m); err != nil {
 			slog.Warn("local_speech.model_skipped", "id", extractRawID(rawModel), "reason", err.Error())
@@ -2157,6 +2163,11 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 			slog.Warn("local_speech.model_skipped", "id", m.ID, "engine", m.Engine, "state", m.State)
 			continue
 		}
+		if _, dup := seenModels[m.ID]; dup {
+			slog.Warn("local_speech.model_skipped", "id", m.ID, "reason", "duplicate model id")
+			continue
+		}
+		seenModels[m.ID] = struct{}{}
 		qualityRating := strings.TrimSpace(m.QualityRating)
 		if !slices.Contains(speechQualityRatings, qualityRating) {
 			qualityRating = ""

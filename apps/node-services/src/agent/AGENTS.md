@@ -272,7 +272,10 @@ take precedence.
   1024 `LocalModelsSnapshot.models` rows without tripping older Agent Services'
   enum or 256-item ceiling; the latter lets a Daemon send bounded ASCII Speech
   engine identifiers outside `sherpa-onnx`/`whisper.cpp` and empty degraded
-  `quality_rating` values.
+  `quality_rating` values. TeamHub must accept these shapes before an Agent
+  Service advertises either feature, because `RunnerSnapshotRelay` forwards the
+  snapshot unchanged and an older TeamHub rejects `>256` local models,
+  non-legacy Speech engines, or `""` `quality_rating` with HTTP 400.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

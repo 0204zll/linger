@@ -1136,7 +1136,7 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	if m.tool == nil || !m.tool.installed() {
 		return
 	}
-	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionRefresh}))
+	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		return
 	}
@@ -1146,7 +1146,7 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 	}
 	for _, row := range snapshot.Models {
 		if row.State == "loaded" {
-			_, _, _ = m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionUnload, Model: row.ID}))
+			_, _, _ = m.runToolOnce(ctx, Action{Name: ActionUnload, Model: row.ID})
 		}
 	}
 	_, _, _ = SyncLocalPiProfile(m.stateDir, nil, "")
@@ -1374,7 +1374,7 @@ func snapshotHasLoadedModel(snapshot wire.LocalModelsSnapshot, modelID string) b
 }
 
 func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
-	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionRefresh}))
+	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		return wire.LocalModelsSnapshot{}, nil, &ModelSourceError{
 			Code:      CodeToolFailed,
@@ -1394,7 +1394,7 @@ func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context) (wire.Lo
 }
 
 func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID string) error {
-	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionLoad, Model: modelID}))
+	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionLoad, Model: modelID})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return &ModelSourceError{Code: "MODEL_SOURCE_TIMEOUT", Message: "Timed out loading the local model.", Retryable: true}
@@ -1416,12 +1416,16 @@ func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID s
 	return nil
 }
 
-func (m *ModelSource) runToolOnce(ctx context.Context, args []string) ([]byte, int, error) {
+func (m *ModelSource) runToolOnce(ctx context.Context, action Action) ([]byte, int, error) {
 	dir := m.jobDirectory
 	if dir == "" {
 		dir = os.TempDir()
 	}
-	stdout, _, exitCode, err := m.tool.runBuffered(ctx, m.environment, dir, "model-source", maxEventLine, args, nil)
+	var limit int64 = maxEventLine
+	if action.Name == ActionRefresh {
+		limit = maxStatusOutputBytes
+	}
+	stdout, _, exitCode, err := m.tool.runBuffered(ctx, m.environment, dir, "model-source", limit, m.tool.arguments(action), nil)
 	return stdout, exitCode, err
 }
 

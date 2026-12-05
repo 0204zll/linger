@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1112,5 +1113,54 @@ func TestMapSpeechStatusAcceptsFutureEngineAndUnknownQualityRating(t *testing.T)
 	second := snap.Models[1]
 	if second.ID != "sensevoice-small" || second.Engine != "sherpa-onnx" || second.QualityRating != "fast-cjk" {
 		t.Fatalf("existing speech model = %+v", second)
+	}
+}
+
+func TestMapSpeechStatusDeduplicatesAndCapsAt64Models(t *testing.T) {
+	models := make([]map[string]any, 0, 70)
+	models = append(models, map[string]any{
+		"id": "dup-speech", "name": "First", "engine": "sherpa-onnx",
+		"languages": []string{"en"}, "language_count": 1, "quality_rating": "fast-cjk",
+		"license": "MIT", "license_url": "https://example.com/mit",
+		"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+		"gpu_supported": false, "state": "idle", "active": false,
+	})
+	models = append(models, map[string]any{
+		"id": "dup-speech", "name": "Duplicate", "engine": "sherpa-onnx",
+		"languages": []string{"en"}, "language_count": 1, "quality_rating": "fast-cjk",
+		"license": "MIT", "license_url": "https://example.com/mit",
+		"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+		"gpu_supported": false, "state": "loaded", "active": true,
+	})
+	for i := range 68 {
+		models = append(models, map[string]any{
+			"id": fmt.Sprintf("speech-model-%02d", i), "name": "Model", "engine": "sherpa-onnx",
+			"languages": []string{"en"}, "language_count": 1, "quality_rating": "fast-cjk",
+			"license": "MIT", "license_url": "https://example.com/mit",
+			"disk_size_bytes": 100, "vram_estimate_bytes": 0, "ram_estimate_bytes": 100,
+			"gpu_supported": false, "state": "idle", "active": false,
+		})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema":       "localmodels.speech-status/v1",
+		"observed_at":  "2026-12-05T08:00:00Z",
+		"tool_version": "0.2.0",
+		"models":       models,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _, _, err := mapSpeechStatus(string(raw), time.Now())
+	if err != nil {
+		t.Fatalf("mapSpeechStatus failed: %v", err)
+	}
+	if len(snap.Models) != maxLocalSpeechSnapshotModels {
+		t.Fatalf("len(snap.Models) = %d, want %d", len(snap.Models), maxLocalSpeechSnapshotModels)
+	}
+	if snap.Models[0].ID != "dup-speech" || snap.Models[0].Name != "First" {
+		t.Fatalf("first row should keep first non-duplicate entry, got %+v", snap.Models[0])
+	}
+	if snap.Models[1].ID != "speech-model-00" {
+		t.Fatalf("second row should skip duplicate id, got %+v", snap.Models[1])
 	}
 }

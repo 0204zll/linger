@@ -42,7 +42,49 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		}
 	})
 
-	t.Run("list_capabilities_disable_even_when_legacy_py_files_exist", func(t *testing.T) {
+	t.Run("partial_list_capabilities_fall_back_instead_of_negating_unmentioned_features", func(t *testing.T) {
+		root := t.TempDir()
+		modDir := filepath.Join(root, "modules")
+		pkgDir := filepath.Join(modDir, "localmodels")
+		if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"__main__.py", "speech_cli.py", "tts_cli.py", "library_unload.py"} {
+			if err := os.WriteFile(filepath.Join(pkgDir, name), []byte(""), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A decoupled kit publishing only new opt-in features in capabilities alongside
+		// subcommands must never disable speech, tts, or full shutdown.
+		manifest := `{
+			"schemaVersion": 1,
+			"version": "0.2.0",
+			"subcommands": ["library", "speech", "tts"],
+			"capabilities": ["mlx"]
+		}`
+		if err := os.WriteFile(filepath.Join(root, "tool.json"), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		tool := &Tool{ModuleDirectory: modDir}
+		if supported, known := tool.HasCapabilityFromDisk("speech"); known || supported {
+			t.Fatalf("HasCapabilityFromDisk(speech) = (%v, %v), want (false, false)", supported, known)
+		}
+		if supported, known := tool.HasCapabilityFromDisk("library_unload_all"); known || supported {
+			t.Fatalf("HasCapabilityFromDisk(library_unload_all) = (%v, %v), want (false, false)", supported, known)
+		}
+		if supported, known := tool.HasSubcommandFromDisk("speech"); !known || !supported {
+			t.Fatalf("HasSubcommandFromDisk(speech) = (%v, %v), want (true, true) via subcommands fallback", supported, known)
+		}
+		if supported, known := tool.HasSubcommandFromDisk("tts"); !known || !supported {
+			t.Fatalf("HasSubcommandFromDisk(tts) = (%v, %v), want (true, true) via subcommands fallback", supported, known)
+		}
+		if !toolMightSupportFullShutdown(tool) {
+			t.Fatalf("toolMightSupportFullShutdown = false, want true via library_unload.py fallback")
+		}
+	})
+
+	t.Run("explicit_map_false_disables_without_spawning_python", func(t *testing.T) {
 		fake := newFakeTool(t)
 		pkgDir := filepath.Join(fake.tool.ModuleDirectory, "localmodels")
 		if err := os.MkdirAll(pkgDir, 0o700); err != nil {
@@ -56,14 +98,18 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		manifest := `{
 			"schemaVersion": 1,
 			"version": "0.2.0",
-			"capabilities": ["library_status_v1"]
+			"capabilities": {
+				"speech": false,
+				"tts": {"enabled": false},
+				"library_unload_all": false
+			}
 		}`
 		if err := os.WriteFile(filepath.Join(fake.tool.ModuleDirectory, "tool.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
 		if toolMightSupportFullShutdown(&fake.tool) {
-			t.Fatalf("toolMightSupportFullShutdown = true, want false when omitted from capabilities list")
+			t.Fatalf("toolMightSupportFullShutdown = true, want false when explicitly false in capabilities map")
 		}
 		speech := NewSpeech(SpeechOptions{
 			Tool:         &fake.tool,
@@ -72,7 +118,7 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		})
 		defer speech.Close()
 		if snap := speech.Refresh(context.Background()); snap.Available || snap.Reason == nil || snap.Reason.Code != CodeSpeechUnsupported {
-			t.Fatalf("expected SPEECH_UNSUPPORTED from tool.json capabilities, got %+v", snap)
+			t.Fatalf("expected SPEECH_UNSUPPORTED from tool.json capabilities map, got %+v", snap)
 		}
 
 		tts := NewTts(TtsOptions{
@@ -82,14 +128,14 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		})
 		defer tts.Close()
 		if snap := tts.Refresh(context.Background()); snap.Available || snap.Reason == nil || snap.Reason.Code != CodeTtsUnsupported {
-			t.Fatalf("expected TTS_UNSUPPORTED from tool.json capabilities, got %+v", snap)
+			t.Fatalf("expected TTS_UNSUPPORTED from tool.json capabilities map, got %+v", snap)
 		}
 		if calls := recordedCalls(fake); len(calls) != 0 {
-			t.Fatalf("expected 0 Python executions when capabilities decides, got %v", calls)
+			t.Fatalf("expected 0 Python executions when capabilities map explicitly disables, got %v", calls)
 		}
 	})
 
-	t.Run("map_capabilities_support_booleans_objects_and_partial_fallback", func(t *testing.T) {
+	t.Run("map_capabilities_support_booleans_objects_and_ignore_ambiguous_values", func(t *testing.T) {
 		root := t.TempDir()
 		modDir := filepath.Join(root, "modules")
 		pkgDir := filepath.Join(modDir, "localmodels")
@@ -101,11 +147,13 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 				t.Fatal(err)
 			}
 		}
-		// Explicitly disable speech, enable library_unload_all via object form, and leave tts unmentioned.
+		// Ambiguous non-boolean values ("disabled", {"reason": "not_built"}) must NOT
+		// evaluate as supported and must instead fall back cleanly.
 		manifest := `{
 			"schemaVersion": 1,
 			"capabilities": {
-				"speech": false,
+				"speech": "disabled",
+				"tts": {"reason": "not_built"},
 				"library_unload_all": {"supported": true}
 			}
 		}`
@@ -114,15 +162,14 @@ func TestToolCapabilitiesFromToolJSONTakesPrecedenceOverFilenameProbes(t *testin
 		}
 
 		tool := &Tool{ModuleDirectory: modDir}
-		if supported, known := tool.HasSubcommandFromDisk("speech"); !known || supported {
-			t.Fatalf("HasSubcommandFromDisk(speech) = (%v, %v), want (false, true)", supported, known)
+		if supported, known := tool.HasCapabilityFromDisk("speech"); known || supported {
+			t.Fatalf("HasCapabilityFromDisk(speech='disabled') = (%v, %v), want (false, false)", supported, known)
+		}
+		if supported, known := tool.HasCapabilityFromDisk("tts"); known || supported {
+			t.Fatalf("HasCapabilityFromDisk(tts={reason}) = (%v, %v), want (false, false)", supported, known)
 		}
 		if !toolMightSupportFullShutdown(tool) {
 			t.Fatalf("toolMightSupportFullShutdown = false, want true from capability object")
-		}
-		// Unmentioned key in map falls back cleanly to legacy .py filename probe.
-		if supported, known := tool.HasCapabilityFromDisk("tts"); known || supported {
-			t.Fatalf("HasCapabilityFromDisk(tts) = (%v, %v), want (false, false)", supported, known)
 		}
 		if supported, known := tool.HasSubcommandFromDisk("tts"); !known || !supported {
 			t.Fatalf("HasSubcommandFromDisk(tts) fallback = (%v, %v), want (true, true)", supported, known)
