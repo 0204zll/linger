@@ -478,10 +478,16 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		if err := json.Unmarshal(event.Payload, &diagnostics); err != nil {
 			return fmt.Errorf("decode Runtime diagnostics: %w", err)
 		}
+		var windowsGitBash *bool
+		if event.WindowsGitBash != nil {
+			enabled := *event.WindowsGitBash
+			windowsGitBash = &enabled
+		}
 		value = wire.RunnerRuntimeDiagnostics{
 			Type: wire.TypeRunnerRuntimeDiagnostics, ProtocolVersion: protocol.Version,
 			RunnerID: event.RunnerID, SentAt: event.SentAt.Format(time.RFC3339Nano),
 			Revision: event.Revision, RuntimeDiagnostics: diagnostics,
+			WindowsGitBash: windowsGitBash,
 		}
 	case event.Type == protocol.EventRunnerHeartbeat:
 		var payload struct {

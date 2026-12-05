@@ -14,6 +14,10 @@ if (process.env.LINGER_PI_INHERITED_NODE_PATH !== undefined) {
 // before Pi runs it; the commands Pi starts do not inherit it.
 const shellTextHook = process.env.LINGER_PI_SHELL_TEXT_HOOK;
 delete process.env.LINGER_PI_SHELL_TEXT_HOOK;
+// The resolved non-WSL Git Bash executable on Windows; consumed at load so
+// child processes never inherit it and WSL System32\bash.exe cannot hijack Pi.
+const windowsGitBashPath = process.env.LINGER_PI_GIT_BASH_PATH;
+delete process.env.LINGER_PI_GIT_BASH_PATH;
 // One-shot prefix warm-up pin metadata consumed at extension load; cleared
 // immediately so child processes never observe it.
 const strataPinEnvRaw = process.env.LINGER_PI_STRATA_PIN;
@@ -24,6 +28,7 @@ const {
   SettingsManager,
   compact,
   convertToLlm,
+  createBashToolDefinition,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
@@ -65,6 +70,80 @@ export function registerWindowsPowerShellTool(
     createToolDefinition(cwd, {
       commandPrefix: POWERSHELL_UTF8_PREFIX,
       ...(operations ? { operations } : {}),
+    }),
+  );
+  return true;
+}
+
+// Defaults applied to Windows Git Bash invocations so MSYS2 does not rewrite
+// native CLI flags such as "/plan" or "/api/v1" into Git install paths and
+// stdio stays UTF-8.
+export const WINDOWS_BASH_ENV = Object.freeze({
+  MSYS_NO_PATHCONV: "1",
+  MSYS2_ARG_CONV_EXCL: "*",
+  LANG: "C.UTF-8",
+  LC_ALL: "C.UTF-8",
+});
+
+const WINDOWS_BASH_ENV_KEYS_LOWER = new Set(
+  Object.keys(WINDOWS_BASH_ENV).map((key) => key.toLowerCase()),
+);
+
+export function applyWindowsBashEnv(env) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!WINDOWS_BASH_ENV_KEYS_LOWER.has(key.toLowerCase())) {
+      cleaned[key] = value;
+    }
+  }
+  return {
+    ...cleaned,
+    ...WINDOWS_BASH_ENV,
+  };
+}
+
+// Git Bash resolves extensionless `teamhub` before `teamhub.exe`; when
+// MSYS_NO_PATHCONV=1 is active, older POSIX `teamhub` shims pass `/c/...`
+// script paths to native Windows Node/Electron and fail. Routing `teamhub`
+// directly to `teamhub.exe` keeps Git Bash invocations fast and immune to path
+// conversion issues across Desktop versions.
+export const WINDOWS_BASH_PREFIX =
+  'if command -v teamhub.exe >/dev/null 2>&1; then teamhub() { command teamhub.exe "$@"; }; export -f teamhub; fi';
+
+// Overrides Pi's built-in bash tool on Windows so Git Bash runs with MSYS2
+// path conversion disabled, UTF-8 locale defaults, explicit shellPath (preventing
+// WSL System32\bash.exe hijacking), and direct teamhub.exe dispatch. Pi activates
+// the tool only when --tools allows "bash".
+export function registerWindowsBashTool(
+  pi,
+  {
+    platform = process.platform,
+    cwd = process.cwd(),
+    createToolDefinition = createBashToolDefinition,
+    shellPath = windowsGitBashPath,
+    operations,
+  } = {},
+) {
+  if (
+    platform !== "win32" ||
+    typeof pi?.registerTool !== "function" ||
+    typeof createToolDefinition !== "function"
+  ) {
+    return false;
+  }
+  const resolvedShellPath =
+    typeof shellPath === "string" && shellPath.trim()
+      ? shellPath.trim()
+      : undefined;
+  pi.registerTool(
+    createToolDefinition(cwd, {
+      commandPrefix: WINDOWS_BASH_PREFIX,
+      ...(resolvedShellPath ? { shellPath: resolvedShellPath } : {}),
+      ...(operations ? { operations } : {}),
+      spawnHook: (context) => ({
+        ...context,
+        env: applyWindowsBashEnv(context.env),
+      }),
     }),
   );
   return true;
@@ -220,14 +299,16 @@ export async function refuseRewrittenShellText(
   }
   let payload;
   if (event.toolName === "bash") {
-    if (!command.includes("teamhub") || !/[$`]/u.test(command)) {
+    if (!TEAMHUB_PROGRAM_PATTERN.test(command) || !/[$`]/u.test(command)) {
       return undefined;
     }
     payload = { tool_name: "bash", tool_input: { command } };
   } else if (event.toolName === "powershell") {
+    const hasDollar = command.includes("$");
+    const hasHeredoc = command.includes("<<");
     if (
       !TEAMHUB_PROGRAM_PATTERN.test(command) ||
-      (!command.includes('"') && !command.includes("<<"))
+      (!command.includes('"') && !hasHeredoc && !hasDollar)
     ) {
       return undefined;
     }
@@ -235,7 +316,7 @@ export async function refuseRewrittenShellText(
       typeof isPowerShell51 === "function"
         ? Boolean(isPowerShell51())
         : isWindowsPowerShell51();
-    if (!ps51 && !command.includes("<<")) {
+    if (!ps51 && !hasHeredoc && !hasDollar) {
       return undefined;
     }
     payload = {
@@ -2909,6 +2990,7 @@ export function registerIncompleteResponseGuard(pi) {
 // neither run nor rewritten.
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
+  registerWindowsBashTool(pi);
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   registerProviderRequestTelemetry(pi);
   registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });

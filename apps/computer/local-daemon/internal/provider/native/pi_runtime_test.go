@@ -607,7 +607,7 @@ func TestPiLaunchArguments(t *testing.T) {
 		t.Fatalf("outcome = %+v", outcome)
 	}
 	data, _ := os.ReadFile(argv)
-	baseTools := piBaseToolsFor(runtime.GOOS)
+	baseTools := piBaseToolsFor(runtime.GOOS, false)
 	sessionDir := filepath.Join(h.root, "args-session")
 	want := append([]string{"--mode", "rpc", "--session-dir", sessionDir, "--session-id", "args-session"}, PiRPCResourceArgs(filepath.Join(sessionDir, piInstructionsName))...)
 	want = append(want, "--model", "fixture/model", "--thinking", "off", "--name", "Title",
@@ -636,18 +636,14 @@ func TestPiLaunchArguments(t *testing.T) {
 		t.Fatalf("default NODE_PATH = %q, want %q", nodePath, wantNodePath)
 	}
 
-	// On POSIX the managed extension runs the shell-text-hook without MCP servers;
-	// on Windows PowerShell skips the POSIX shell text check while still loading
-	// the managed extension for UTF-8 encoding.
+	// The managed extension runs shell-text-hook on both POSIX and Windows
+	// (covering bash and powershell) without MCP servers.
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel, ShellTextHook: "/opt/linger/linger-computer-daemon"}))
 	data, _ = os.ReadFile(argv)
 	if outcome.Status != statusCompleted || !strings.HasSuffix(string(data), "--extension\n"+extension+"\n--tools\n"+baseTools) {
 		t.Fatalf("shell text argv = %q (%+v)", data, outcome)
 	}
 	wantHook := "/opt/linger/linger-computer-daemon"
-	if piUsesPowerShell(runtime.GOOS) {
-		wantHook = ""
-	}
 	if hook, _ := os.ReadFile(argv + ".shell_text_hook"); string(hook) != wantHook {
 		t.Fatalf("%s = %q, want %q", piShellTextHookEnvKey, hook, wantHook)
 	}
@@ -745,11 +741,17 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 	}
 	wantNodePath := filepath.Join(filepath.Dir(filepath.Dir(extension)), "node_modules")
 
-	t.Run("windows with managed extension", func(t *testing.T) {
+	t.Run("windows with managed extension and git bash", func(t *testing.T) {
 		argv := filepath.Join(t.TempDir(), "argv")
 		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
+		const gitBash = `C:\Linger\resources\runtime\git-bash\bin\bash.exe`
 		rt := &piRuntime{
-			profile:      Profile{Program: h.runtime.(*piRuntime).profile.Program, Env: h.env, ManagedMCPExtension: extension},
+			profile: Profile{
+				Program:             h.runtime.(*piRuntime).profile.Program,
+				Env:                 h.env,
+				ManagedMCPExtension: extension,
+				WindowsGitBashPath:  gitBash,
+			},
 			goosOverride: "windows",
 		}
 		h.runtime = rt
@@ -763,6 +765,9 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 		}
 		if hook, _ := os.ReadFile(argv + ".shell_text_hook"); len(hook) != 0 {
 			t.Fatalf("windows default %s = %q, want empty", piShellTextHookEnvKey, hook)
+		}
+		if bashPath, _ := os.ReadFile(argv + ".git_bash_path"); string(bashPath) != gitBash {
+			t.Fatalf("windows %s = %q, want %q", piGitBashPathEnvKey, bashPath, gitBash)
 		}
 
 		spec := RunSpec{Model: piDefaultModel, ShellTextHook: "/opt/linger/linger-computer-daemon"}
@@ -817,6 +822,27 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 		}
 	})
 
+	t.Run("windows without git bash falls back to powershell only", func(t *testing.T) {
+		argv := filepath.Join(t.TempDir(), "argv")
+		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
+		rt := &piRuntime{
+			profile:      Profile{Program: h.runtime.(*piRuntime).profile.Program, Env: h.env, ManagedMCPExtension: extension},
+			goosOverride: "windows",
+		}
+		h.runtime = rt
+
+		if _, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel})); outcome.Status != statusCompleted {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+		data, _ := os.ReadFile(argv)
+		if !strings.HasSuffix(string(data), "--extension\n"+extension+"\n--tools\n"+piWindowsPowerShellBaseTools) {
+			t.Fatalf("bash-less windows argv = %q", data)
+		}
+		if bashPath, _ := os.ReadFile(argv + ".git_bash_path"); len(bashPath) != 0 {
+			t.Fatalf("bash-less windows %s = %q, want empty", piGitBashPathEnvKey, bashPath)
+		}
+	})
+
 	t.Run("windows without managed extension", func(t *testing.T) {
 		argv := filepath.Join(t.TempDir(), "argv")
 		h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
@@ -830,7 +856,7 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 			t.Fatalf("outcome = %+v", outcome)
 		}
 		data, _ := os.ReadFile(argv)
-		if strings.Contains(string(data), "--extension") || !strings.HasSuffix(string(data), "--tools\n"+piWindowsBaseTools) {
+		if strings.Contains(string(data), "--extension") || !strings.HasSuffix(string(data), "--tools\n"+piWindowsPowerShellBaseTools) {
 			t.Fatalf("windows without extension argv = %q", data)
 		}
 		if nodePath, _ := os.ReadFile(argv + ".node_path"); len(nodePath) != 0 {

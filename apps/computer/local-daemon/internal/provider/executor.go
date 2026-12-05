@@ -131,6 +131,11 @@ type Executor struct {
 	// of a models cache for a Context's new home.
 	CodexModelSessionHome string
 	PiMCPExtension        string
+	WindowsGitBashPath    string
+	// WindowsGitBashEnabled gates WindowsGitBashPath dynamically on whether the
+	// connected Agent Service negotiated windows_git_bash. Nil enables
+	// WindowsGitBashPath whenever non-empty.
+	WindowsGitBashEnabled func() bool
 	// ManagedPiRoots resolves the verified Linger-managed Pi profile roots
 	// for syncing managed Pi settings.
 	ManagedPiRoots func() []string
@@ -140,6 +145,13 @@ type Executor struct {
 	// ShellTextHook is the Daemon's own executable, which Runs start as
 	// shell-text-hook before a shell command; empty runs no hook.
 	ShellTextHook string
+}
+
+func (e Executor) activeWindowsGitBashPath() string {
+	if e.WindowsGitBashEnabled != nil && !e.WindowsGitBashEnabled() {
+		return ""
+	}
+	return e.WindowsGitBashPath
 }
 
 // SyncPiCompactionSettings updates Linger-managed Pi compaction overrides for
@@ -538,6 +550,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 	backend, err := newBackend(spec.Provider, native.Profile{
 		Program:             spec.ExecutablePath,
 		ManagedMCPExtension: e.PiMCPExtension,
+		WindowsGitBashPath:  e.activeWindowsGitBashPath(),
 		Env:                 environment,
 		RetainProcessTemp:   retainProcessTemp,
 		TempBase:            e.TempBase,

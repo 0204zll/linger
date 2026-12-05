@@ -2262,6 +2262,47 @@ func TestWithBundledPowerShellPath(t *testing.T) {
 	}
 }
 
+func TestWithBundledGitBashPath(t *testing.T) {
+	binDir := filepath.Join(t.TempDir(), "runtime", "git-bash", "bin")
+	bashPath := filepath.Join(binDir, "bash.exe")
+
+	env := map[string]string{"Path": `C:\Windows\System32;C:\Users\alice\bin`}
+	updated := withBundledGitBashPath(env, bashPath, "windows")
+	if got, want := updated["PATH"], `C:\Windows\System32;C:\Users\alice\bin;`+binDir; got != want {
+		t.Fatalf("updated Windows PATH = %q, want %q", got, want)
+	}
+	if updated["MSYS_NO_PATHCONV"] != "1" || updated["MSYS2_ARG_CONV_EXCL"] != "*" {
+		t.Fatalf("missing MSYS pathconv disable vars: %+v", updated)
+	}
+	if env["MSYS_NO_PATHCONV"] != "" {
+		t.Fatalf("caller environment map mutated: %+v", env)
+	}
+
+	// Inherited lowercase variants are replaced case-insensitively on Windows.
+	lowerEnv := map[string]string{
+		"Path":                `C:\Windows\System32`,
+		"msys_no_pathconv":    "0",
+		"msys2_arg_conv_excl": "",
+	}
+	overridden := withBundledGitBashPath(lowerEnv, bashPath, "windows")
+	if overridden["MSYS_NO_PATHCONV"] != "1" || overridden["MSYS2_ARG_CONV_EXCL"] != "*" {
+		t.Fatalf("case-insensitive override failed: %+v", overridden)
+	}
+	if _, dup := overridden["msys_no_pathconv"]; dup {
+		t.Fatalf("lowercase duplicate msys_no_pathconv survived: %+v", overridden)
+	}
+	if _, dup := overridden["msys2_arg_conv_excl"]; dup {
+		t.Fatalf("lowercase duplicate msys2_arg_conv_excl survived: %+v", overridden)
+	}
+
+	if got := withBundledGitBashPath(env, bashPath, "linux"); !reflect.DeepEqual(got, env) {
+		t.Fatalf("non-Windows modified env: %+v", got)
+	}
+	if got := withBundledGitBashPath(env, "", "windows"); !reflect.DeepEqual(got, env) {
+		t.Fatalf("empty git-bash path modified env: %+v", got)
+	}
+}
+
 func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "localmodels", "state")
 	agentDir := filepath.Join(stateDir, "gateway-home", ".pi", "agent")

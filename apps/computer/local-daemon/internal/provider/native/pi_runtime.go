@@ -13,23 +13,23 @@ import (
 )
 
 const (
-	piDefaultModel     = "pi-default"
-	piBaseTools        = "read,bash,edit,write,grep,find,ls"
-	piWindowsBaseTools = "read,powershell,edit,write,grep,find,ls"
-	piChildPipeDrain   = time.Second
+	piDefaultModel               = "pi-default"
+	piBaseTools                  = "read,bash,edit,write,grep,find,ls"
+	piWindowsPowerShellBaseTools = "read,powershell,edit,write,grep,find,ls"
+	piWindowsBaseTools           = "read,bash,powershell,edit,write,grep,find,ls"
+	piChildPipeDrain             = time.Second
 )
 
 // piAuthCheckTimeout bounds the pre-flight `pi auth check`. A var so tests can
 // shorten it without waiting the production budget.
 var piAuthCheckTimeout = 15 * time.Second
 
-func piUsesPowerShell(goos string) bool {
-	return goos == "windows"
-}
-
-func piBaseToolsFor(goos string) string {
-	if piUsesPowerShell(goos) {
-		return piWindowsBaseTools
+func piBaseToolsFor(goos string, hasWindowsGitBash bool) string {
+	if goos == "windows" {
+		if hasWindowsGitBash {
+			return piWindowsBaseTools
+		}
+		return piWindowsPowerShellBaseTools
 	}
 	return piBaseTools
 }
@@ -308,6 +308,9 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	}
 	if p.profile.ManagedMCPExtension != "" {
 		piExtensionNodePath(env, p.profile.ManagedMCPExtension)
+		if p.goos() == "windows" && strings.TrimSpace(p.profile.WindowsGitBashPath) != "" {
+			env[piGitBashPathEnvKey] = strings.TrimSpace(p.profile.WindowsGitBashPath)
+		}
 	}
 	if p.guardsShellText(spec) {
 		env[piShellTextHookEnvKey] = spec.ShellTextHook
@@ -401,7 +404,7 @@ func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []s
 	// guard, permission review, and the Windows PowerShell UTF-8 override. Its
 	// tool_call hook asks the Daemon over RPC for each bash, powershell, and
 	// MCP call, which the Daemon allows when permission review is off.
-	tools := piBaseToolsFor(p.goos())
+	tools := piBaseToolsFor(p.goos(), strings.TrimSpace(p.profile.WindowsGitBashPath) != "")
 	if p.profile.ManagedMCPExtension != "" {
 		args = append(args, "--extension", p.profile.ManagedMCPExtension)
 	}

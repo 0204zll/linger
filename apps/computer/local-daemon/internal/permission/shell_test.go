@@ -232,3 +232,67 @@ func TestShellNeverAllowsPowerShellHereStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestShellAllowsTeamHubExeAndNormalizesMSYSDrivePaths(t *testing.T) {
+	workspace, _ := shellWorkspace(t)
+	for _, command := range []string{
+		"teamhub.exe message list",
+		"TEAMHUB.EXE message list",
+	} {
+		if decision, _ := Shell(command, workspace, workspace, shellCommands); decision != ShellAllow {
+			t.Fatalf("Shell(%q) = %d, want ShellAllow", command, decision)
+		}
+	}
+	if got := normalizeMSYSDrivePath("/c/Users/alice/work/a.md", `C:\Users\alice\work`); got != `C:\Users\alice\work\a.md` {
+		t.Fatalf("normalizeMSYSDrivePath = %q, want Windows path", got)
+	}
+	if got := normalizeMSYSDrivePath("/tmp/out.md", `C:\Users\alice\work`); got != "/tmp/out.md" {
+		t.Fatalf("normalizeMSYSDrivePath non-drive = %q, want /tmp/out.md", got)
+	}
+	if got := normalizeMSYSDrivePath("/c/Users/alice/work", "/Users/alice/work"); got != "/c/Users/alice/work" {
+		t.Fatalf("normalizeMSYSDrivePath on POSIX workspace = %q", got)
+	}
+}
+
+func TestShellReviewsTeamHubCmd(t *testing.T) {
+	workspace, _ := shellWorkspace(t)
+	for _, command := range []string{
+		"teamhub.cmd message send --content 'x&calc.exe'",
+		"teamhub.cmd message list",
+		"TEAMHUB.CMD message list",
+		"TEAMHUB message list",
+	} {
+		if decision, confirm := Shell(command, workspace, workspace, shellCommands); decision != ShellReview || confirm != "" {
+			t.Errorf("Shell(%q) = (%d, %q), want (%d, \"\")", command, decision, confirm, ShellReview)
+		}
+	}
+}
+
+func TestShellCDNormalizesMSYSDrivePathAndBlocksLinkEscape(t *testing.T) {
+	ws, hasOutsideLink := shellWorkspace(t)
+	if !hasOutsideLink {
+		t.Skip("environment cannot create directory links")
+	}
+	sub := filepath.Join(ws, "notes")
+	subLink := filepath.Join(sub, "escape")
+	if err := workspace.CreateDirectoryLink(t.TempDir(), subLink); err != nil {
+		t.Fatal(err)
+	}
+	// On Windows, exercise the MSYS /c/... form; on POSIX, exercise the
+	// equivalent absolute subdirectory path.
+	cdTarget := sub
+	if runtime.GOOS == "windows" && len(sub) >= 3 && sub[1] == ':' {
+		drive := strings.ToLower(string(sub[0]))
+		cdTarget = "/" + drive + filepath.ToSlash(sub[2:])
+	}
+	cmd := "cd '" + cdTarget + "' && cat <<'EOF' > escape/evil.txt\nhi\nEOF\nteamhub message list"
+	if decision, _ := Shell(cmd, ws, ws, shellCommands); decision != ShellReview {
+		t.Fatalf("Shell(%q) = %d, want ShellReview", cmd, decision)
+	}
+
+	// Safe write inside the cd target remains allowed.
+	safe := "cd '" + cdTarget + "' && cat <<'EOF' > safe.txt\nhi\nEOF\nteamhub message list"
+	if decision, _ := Shell(safe, ws, ws, shellCommands); decision != ShellAllow {
+		t.Fatalf("Shell(%q) = %d, want ShellAllow", safe, decision)
+	}
+}

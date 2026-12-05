@@ -254,12 +254,17 @@ export class RunnerGateway
         ...options.contextContent,
         isCurrentConnection: (computerId, connectionEpoch) =>
           this.#connections.isCurrentConnection(computerId, connectionEpoch),
-        staticPrefixes: (computerId) =>
+        staticPrefixes: (computerId, prefixOptions) =>
           renderStaticPrefixBundle({
             ...context.deploymentFeatures,
             shellDialect: shellDialectFromPlatform(
               this.#connections.localComputerPlatform(computerId),
               "pi",
+              {
+                windowsGitBash:
+                  prefixOptions?.windowsGitBash ??
+                  this.#connections.localComputerHasWindowsGitBash(computerId),
+              },
             ),
           }),
       });
@@ -484,6 +489,10 @@ export class RunnerGateway
 
   localComputerPlatform(computerId: string): string | undefined {
     return this.#connections.localComputerPlatform(computerId);
+  }
+
+  localComputerHasWindowsGitBash(computerId: string): boolean {
+    return this.#connections.localComputerHasWindowsGitBash(computerId);
   }
 
   /** The models a connected Computer reports for a Runtime; undefined while

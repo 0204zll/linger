@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -85,6 +86,219 @@ func TestDaemonFiltersDynamicReasoningEffortsForLegacyServicesAndPublishesAfterW
 			published[0].Models[0].DefaultReasoningEffort != "minimal" {
 			t.Fatalf("post-welcome diagnostics = %+v, want unfiltered minimal effort", published[0].Models[0])
 		}
+	})
+
+	t.Run("welcome negotiates windows_git_bash post-welcome without mutating runner.hello capabilities", func(t *testing.T) {
+		piDiagnostics := json.RawMessage(`[{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-11-25T00:00:00Z","models":[{"id":"local/qwen","label":"Qwen"}]}]`)
+		boolPtr := func(value bool) *bool { return &value }
+
+		t.Run("with windows_git_bash service feature", func(t *testing.T) {
+			device, err := transport.GenerateIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := &fakeStream{commands: []protocol.Command{
+				{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: []string{serviceFeatureWindowsGitBash}},
+			}}
+			cp := &recordingControlPlane{stream: stream}
+			d, err := newTestDaemon(t, Options{
+				ComputerID:         "computer-1",
+				OperationResolver:  fakeOperationResolver{},
+				ControlPlane:       cp,
+				IdentityStore:      fakeStore{value: device},
+				Runtimes:           []string{"pi"},
+				RuntimeDiagnostics: piDiagnostics,
+				WindowsGitBash:     boolPtr(true),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.daemonID = device.DaemonID
+			if err := d.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection() = %v, want EOF", err)
+			}
+			if d.WindowsGitBashActive() || d.WindowsGitBashReport() != nil {
+				t.Fatal("WindowsGitBash state was not cleared after disconnect")
+			}
+			if len(cp.hellos) != 1 || slices.Contains(cp.hellos[0].Capabilities, serviceFeatureWindowsGitBash) {
+				t.Fatalf("runner.hello capabilities leaked windows_git_bash: %+v", cp.hellos)
+			}
+			var diagEvents []protocol.Event
+			for _, event := range stream.snapshotEvents() {
+				if event.Type == protocol.EventRuntimeDiagnostics {
+					diagEvents = append(diagEvents, event)
+				}
+			}
+			if len(diagEvents) != 1 || diagEvents[0].WindowsGitBash == nil || !*diagEvents[0].WindowsGitBash {
+				t.Fatalf("post-welcome runtime_diagnostics = %+v, want 1 event with WindowsGitBash=true", diagEvents)
+			}
+		})
+
+		t.Run("with windows_git_bash service feature and Git Bash unavailable reports false", func(t *testing.T) {
+			device, err := transport.GenerateIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			stream := &fakeStream{
+				commands: []protocol.Command{
+					{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: []string{serviceFeatureWindowsGitBash}},
+				},
+				wait: release,
+			}
+			cp := &recordingControlPlane{stream: stream}
+			d, err := newTestDaemon(t, Options{
+				ComputerID:         "computer-1",
+				OperationResolver:  fakeOperationResolver{},
+				ControlPlane:       cp,
+				IdentityStore:      fakeStore{value: device},
+				Runtimes:           []string{"pi"},
+				RuntimeDiagnostics: piDiagnostics,
+				WindowsGitBash:     boolPtr(false),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.daemonID = device.DaemonID
+			done := make(chan error, 1)
+			go func() { done <- d.runConnection(context.Background(), device) }()
+			waitForEvents(t, stream, 2)
+			if d.WindowsGitBashActive() {
+				t.Fatal("WindowsGitBashActive = true when host has no Git Bash")
+			}
+			if report := d.WindowsGitBashReport(); report == nil || *report {
+				t.Fatalf("WindowsGitBashReport() = %v, want false", report)
+			}
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitForEvents(t, stream, 3)
+			var diagEvents []protocol.Event
+			for _, event := range stream.snapshotEvents() {
+				if event.Type == protocol.EventRuntimeDiagnostics {
+					diagEvents = append(diagEvents, event)
+				}
+			}
+			if len(diagEvents) != 2 {
+				t.Fatalf("runtime_diagnostics event count = %d, want 2", len(diagEvents))
+			}
+			for i, event := range diagEvents {
+				if event.WindowsGitBash == nil || *event.WindowsGitBash {
+					t.Fatalf("diagEvents[%d].WindowsGitBash = %v, want explicit false", i, event.WindowsGitBash)
+				}
+			}
+			close(release)
+			if err := <-done; !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection() = %v, want EOF", err)
+			}
+		})
+
+		t.Run("without windows_git_bash service feature stays PowerShell-only", func(t *testing.T) {
+			device, err := transport.GenerateIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			stream := &fakeStream{
+				commands: []protocol.Command{
+					{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1},
+				},
+				wait: release,
+			}
+			cp := &recordingControlPlane{stream: stream}
+			d, err := newTestDaemon(t, Options{
+				ComputerID:         "computer-1",
+				OperationResolver:  fakeOperationResolver{},
+				ControlPlane:       cp,
+				IdentityStore:      fakeStore{value: device},
+				Runtimes:           []string{"pi"},
+				RuntimeDiagnostics: piDiagnostics,
+				WindowsGitBash:     boolPtr(true),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.daemonID = device.DaemonID
+			done := make(chan error, 1)
+			go func() { done <- d.runConnection(context.Background(), device) }()
+			waitForEvents(t, stream, 1)
+			if d.WindowsGitBashActive() || d.WindowsGitBashReport() != nil {
+				t.Fatal("WindowsGitBash active/reported against legacy Agent Service without windows_git_bash")
+			}
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitForEvents(t, stream, 2)
+			var diagCount int
+			for _, event := range stream.snapshotEvents() {
+				if event.Type == protocol.EventRuntimeDiagnostics {
+					diagCount++
+					if event.WindowsGitBash != nil {
+						t.Fatalf("legacy Agent Service unexpectedly received windows_git_bash: %+v", event)
+					}
+				}
+			}
+			if diagCount != 1 {
+				t.Fatalf("runtime_diagnostics event count = %d, want 1 (update only)", diagCount)
+			}
+			close(release)
+			if err := <-done; !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection() = %v, want EOF", err)
+			}
+		})
+
+		t.Run("non-Windows Computer omits windows_git_bash even when service feature is advertised", func(t *testing.T) {
+			device, err := transport.GenerateIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			stream := &fakeStream{
+				commands: []protocol.Command{
+					{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1, ServiceFeatures: []string{serviceFeatureWindowsGitBash}},
+				},
+				wait: release,
+			}
+			cp := &recordingControlPlane{stream: stream}
+			d, err := newTestDaemon(t, Options{
+				ComputerID:         "computer-1",
+				OperationResolver:  fakeOperationResolver{},
+				ControlPlane:       cp,
+				IdentityStore:      fakeStore{value: device},
+				Runtimes:           []string{"pi"},
+				RuntimeDiagnostics: piDiagnostics,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.daemonID = device.DaemonID
+			done := make(chan error, 1)
+			go func() { done <- d.runConnection(context.Background(), device) }()
+			waitForEvents(t, stream, 1)
+			if d.WindowsGitBashActive() || d.WindowsGitBashReport() != nil {
+				t.Fatal("non-Windows Computer unexpectedly reported windows_git_bash")
+			}
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitForEvents(t, stream, 2)
+			var diagCount int
+			for _, event := range stream.snapshotEvents() {
+				if event.Type == protocol.EventRuntimeDiagnostics {
+					diagCount++
+					if event.WindowsGitBash != nil {
+						t.Fatalf("non-Windows Computer leaked windows_git_bash: %+v", event)
+					}
+				}
+			}
+			if diagCount != 1 {
+				t.Fatalf("runtime_diagnostics event count = %d, want 1 (update only)", diagCount)
+			}
+			close(release)
+			if err := <-done; !errors.Is(err, io.EOF) {
+				t.Fatalf("runConnection() = %v, want EOF", err)
+			}
+		})
 	})
 
 	t.Run("welcome without dynamic_reasoning_efforts keeps legacy filtering", func(t *testing.T) {

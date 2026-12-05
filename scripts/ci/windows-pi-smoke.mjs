@@ -6,9 +6,9 @@ import {
   runPackagedInstallerPiSmoke,
 } from "./desktop-smoke-helpers.mjs";
 
-function runPowerShellCommand(executable, args, timeoutMs) {
+function runSmokeCommand(label, executable, args, timeoutMs, extraEnv = {}) {
   return new Promise((resolve, reject) => {
-    const env = { ...process.env };
+    const env = { ...process.env, ...extraEnv };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.NODE_PATH;
     delete env.NODE_OPTIONS;
@@ -24,7 +24,7 @@ function runPowerShellCommand(executable, args, timeoutMs) {
       if (finished) return;
       finished = true;
       child.kill();
-      reject(new Error(`PowerShell smoke: timed out after ${timeoutMs}ms`));
+      reject(new Error(`${label}: timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout?.setEncoding("utf8").on("data", (chunk) => {
       stdout += chunk;
@@ -36,11 +36,7 @@ function runPowerShellCommand(executable, args, timeoutMs) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      reject(
-        new Error(
-          `PowerShell smoke: process error: ${error.code ?? error.name}`,
-        ),
-      );
+      reject(new Error(`${label}: process error: ${error.code ?? error.name}`));
     });
     child.on("close", (code) => {
       if (finished) return;
@@ -50,7 +46,7 @@ function runPowerShellCommand(executable, args, timeoutMs) {
         const diagnostic = stderr.trim().slice(-1500);
         reject(
           new Error(
-            `PowerShell smoke: exited with ${code}${diagnostic ? `\n${diagnostic}` : ""}`,
+            `${label}: exited with ${code}${diagnostic ? `\n${diagnostic}` : ""}`,
           ),
         );
         return;
@@ -64,7 +60,8 @@ export async function probeBundledPowerShell(
   executable,
   { nodeExecutable, expectedVersion = "7.6.10", timeoutMs = 15_000 } = {},
 ) {
-  const versionOutput = await runPowerShellCommand(
+  const versionOutput = await runSmokeCommand(
+    "PowerShell smoke",
     executable,
     [
       "-NoProfile",
@@ -84,7 +81,8 @@ export async function probeBundledPowerShell(
     const quotedNode = nodeExecutable.replaceAll("'", "''");
     const expectedArg = '[{"question":"a b"}]';
     const command = `& '${quotedNode}' -e 'process.stdout.write(process.argv[1])' '${expectedArg}'`;
-    const echoed = await runPowerShellCommand(
+    const echoed = await runSmokeCommand(
+      "PowerShell smoke",
       executable,
       ["-NoProfile", "-NonInteractive", "-Command", command],
       timeoutMs,
@@ -94,6 +92,37 @@ export async function probeBundledPowerShell(
         `PowerShell smoke: native JSON argument mismatch: expected ${expectedArg}, got ${echoed}`,
       );
     }
+  }
+}
+
+export async function probeBundledGitBash(
+  executable,
+  { timeoutMs = 15_000 } = {},
+) {
+  const versionOutput = await runSmokeCommand(
+    "Git Bash smoke",
+    executable,
+    ["--version"],
+    timeoutMs,
+    { MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+  );
+  if (!/gnu bash/i.test(versionOutput)) {
+    throw new Error(
+      `Git Bash smoke: expected GNU bash banner, got ${versionOutput.trim() || "(empty)"}`,
+    );
+  }
+  const expectedArg = '[{"question":"a b"}]';
+  const echoed = await runSmokeCommand(
+    "Git Bash smoke",
+    executable,
+    ["-c", 'printf "%s" "$1"', "_", expectedArg],
+    timeoutMs,
+    { MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+  );
+  if (echoed !== expectedArg) {
+    throw new Error(
+      `Git Bash smoke: argument mismatch: expected ${expectedArg}, got ${echoed}`,
+    );
   }
 }
 
@@ -111,6 +140,13 @@ async function main() {
   const resources = join(dirname(process.execPath), "resources");
   const node = join(resources, "runtime", "bin", "node.exe");
   const bundledPwsh = join(resources, "runtime", "pwsh", "pwsh.exe");
+  const bundledGitBash = join(
+    resources,
+    "runtime",
+    "git-bash",
+    "bin",
+    "bash.exe",
+  );
   const installer = join(resources, "app", "dist", "installer", "installer.js");
   const bundledPi = join(resources, "cli", "computer-tools", "bin", "pi.exe");
   const extension = join(
@@ -122,6 +158,7 @@ async function main() {
   );
   await access(node);
   await access(bundledPwsh);
+  await access(bundledGitBash);
   await access(installer);
   await access(bundledPi);
   await access(extension);
@@ -135,12 +172,22 @@ async function main() {
       elapsed_ms: Math.round(performance.now() - pwshStart),
     }),
   );
+  const gitBashStart = performance.now();
+  await probeBundledGitBash(bundledGitBash);
+  console.log(
+    JSON.stringify({
+      phase: "bundled_git_bash",
+      result: "passed",
+      elapsed_ms: Math.round(performance.now() - gitBashStart),
+    }),
+  );
   await runPackagedInstallerPiSmoke({
     nodeExecutable: node,
     installerEntry: installer,
     home,
     bundledPi,
     extension,
+    gitBashExecutable: bundledGitBash,
     platform: "win32",
   });
 }

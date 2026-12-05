@@ -21,7 +21,8 @@ progress page and starts it again. The zip has no self-update.
 
 The Go daemon goes to resources/computer/ and the browser and computer-control
 tools it loads to resources/cli/ and resources/runtime/ (../computer_tools.py);
-a portable PowerShell 7 runtime goes to resources/runtime/pwsh/ on Windows, and
+a portable PowerShell 7 runtime goes to resources/runtime/pwsh/ and a portable
+Git Bash runtime goes to resources/runtime/git-bash/ on Windows, and
 the finished zip is checked for them. With a bundled source package, the
 TeamHub binaries and the Native runtime build.mjs built from it must be there
 and match their manifests and that package (../native_bundle.py).
@@ -53,6 +54,22 @@ PWSH_SHA256 = "7d871531806eb1646264e4bbabd9f0c30c23355591bc756bb9909448c29ae166"
 PWSH_ARCHIVE_ENTRY = "Linger/resources/runtime/pwsh/pwsh.exe"
 PWSH_DEFAULT_MIRROR = "https://github.com/PowerShell/PowerShell/releases/download/"
 
+GIT_BASH_VERSION = "2.56.0.4"
+GIT_BASH_TAG = "v2.56.0.windows.4"
+GIT_BASH_ARCHIVE = f"PortableGit-{GIT_BASH_VERSION}-64-bit.7z.exe"
+GIT_BASH_SHA256 = "b1f3e52216e2ed6882d1bebfd4d3fdf319bec40d2edbbf9fd26ec4fd3fce7ed1"
+GIT_BASH_ARCHIVE_ENTRY = "Linger/resources/runtime/git-bash/bin/bash.exe"
+GIT_BASH_DEFAULT_MIRROR = "https://github.com/git-for-windows/git/releases/download/"
+GIT_BASH_PRUNE_PATHS = (
+    "mingw64/share/doc",
+    "mingw64/libexec/git-core/git-gui",
+    "mingw64/libexec/git-core/git-gui--askpass",
+    "mingw64/libexec/git-core/gitk",
+    "cmd/git-gui.exe",
+    "git-bash.exe",
+    "ReleaseNotes.html",
+)
+
 
 def verify_teamhub_cli_archive(archive):
     """Exits unless the finished zip holds a non-empty teamhub.exe and no teamhub.cmd."""
@@ -68,16 +85,26 @@ def verify_teamhub_cli_archive(archive):
         sys.exit(f"{os.path.basename(archive)} must not contain {TEAMHUB_ARCHIVE_LEGACY_CMD}")
 
 
-def verify_pwsh_archive(archive):
-    """Exits unless the finished zip holds a non-empty bundled pwsh.exe."""
+def _verify_archive_entry(archive, entry):
+    """Exits unless the finished zip holds a non-empty entry."""
     with zipfile.ZipFile(archive) as source:
         sizes = {
             info.filename.replace("\\", "/"): info.file_size
             for info in source.infolist()
             if not info.is_dir()
         }
-    if not sizes.get(PWSH_ARCHIVE_ENTRY):
-        sys.exit(f"{os.path.basename(archive)} is missing non-empty {PWSH_ARCHIVE_ENTRY}")
+    if not sizes.get(entry):
+        sys.exit(f"{os.path.basename(archive)} is missing non-empty {entry}")
+
+
+def verify_pwsh_archive(archive):
+    """Exits unless the finished zip holds a non-empty bundled pwsh.exe."""
+    _verify_archive_entry(archive, PWSH_ARCHIVE_ENTRY)
+
+
+def verify_git_bash_archive(archive):
+    """Exits unless the finished zip holds a non-empty bundled Git Bash bash.exe."""
+    _verify_archive_entry(archive, GIT_BASH_ARCHIVE_ENTRY)
 
 
 def run(*args, **kwargs):
@@ -102,32 +129,44 @@ def electron_zip(version, cache):
     return path
 
 
-def pwsh_zip(cache):
-    """Returns the cached PowerShell 7 archive path after verifying SHA-256."""
+def _cached_verified_archive(cache, filename, expected_sha256, mirror_env, default_mirror, release_tag):
+    """Returns a cached archive path after verifying its SHA-256 digest."""
     os.makedirs(cache, exist_ok=True)
-    path = os.path.join(cache, PWSH_ARCHIVE)
+    path = os.path.join(cache, filename)
     if os.path.exists(path):
-        if sha256(path) == PWSH_SHA256:
+        if sha256(path) == expected_sha256:
             return path
         os.remove(path)
-    mirror = os.environ.get("PWSH_MIRROR", PWSH_DEFAULT_MIRROR)
+    mirror = os.environ.get(mirror_env, default_mirror)
     if mirror and not mirror.endswith("/"):
         mirror += "/"
-    url = f"{mirror}v{PWSH_VERSION}/{PWSH_ARCHIVE}"
+    url = f"{mirror}{release_tag}/{filename}"
     part = path + ".part"
     print(f"downloading {url}")
     try:
         with urllib.request.urlopen(url) as response, open(part, "wb") as out:
             shutil.copyfileobj(response, out)
         actual = sha256(part)
-        if actual != PWSH_SHA256:
-            sys.exit(f"{PWSH_ARCHIVE} sha256 mismatch: expected {PWSH_SHA256}, got {actual}")
+        if actual != expected_sha256:
+            sys.exit(f"{filename} sha256 mismatch: expected {expected_sha256}, got {actual}")
         os.replace(part, path)
     except BaseException:
         if os.path.exists(part):
             os.remove(part)
         raise
     return path
+
+
+def pwsh_zip(cache):
+    """Returns the cached PowerShell 7 archive path after verifying SHA-256."""
+    return _cached_verified_archive(
+        cache,
+        PWSH_ARCHIVE,
+        PWSH_SHA256,
+        "PWSH_MIRROR",
+        PWSH_DEFAULT_MIRROR,
+        f"v{PWSH_VERSION}",
+    )
 
 
 def extract_pwsh(archive_path, destination):
@@ -138,6 +177,52 @@ def extract_pwsh(archive_path, destination):
     pwsh_exe = os.path.join(destination, "pwsh.exe")
     if not os.path.isfile(pwsh_exe) or os.path.getsize(pwsh_exe) <= 0:
         sys.exit(f"{os.path.basename(archive_path)} is missing non-empty pwsh.exe")
+
+
+def git_bash_archive(cache):
+    """Returns the cached PortableGit archive path after verifying SHA-256."""
+    return _cached_verified_archive(
+        cache,
+        GIT_BASH_ARCHIVE,
+        GIT_BASH_SHA256,
+        "GIT_BASH_MIRROR",
+        GIT_BASH_DEFAULT_MIRROR,
+        GIT_BASH_TAG,
+    )
+
+
+def _unpack_7z(archive_path, destination):
+    """Unpacks a PortableGit self-extracting 7z archive via host 7z or wintool."""
+    seven_zip = next((shutil.which(name) for name in ("7z", "7zz", "7za") if shutil.which(name)), None)
+    if seven_zip:
+        run(seven_zip, "x", "-y", f"-o{destination}", archive_path)
+        return
+    scratch = tempfile.mkdtemp(prefix="linger-gitbash-")
+    try:
+        staged_archive = os.path.join(scratch, os.path.basename(archive_path))
+        shutil.copy2(archive_path, staged_archive)
+        out_dir = os.path.join(scratch, "out")
+        os.makedirs(out_dir)
+        wintool(scratch, "7z", "x", "-y", "-oout", os.path.basename(archive_path))
+        shutil.copytree(out_dir, destination, dirs_exist_ok=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def extract_git_bash(archive_path, destination):
+    """Extracts the SHA-256-verified PortableGit archive, trims GUI/docs, and verifies bash.exe."""
+    os.makedirs(destination, exist_ok=True)
+    _unpack_7z(archive_path, destination)
+    for relative in GIT_BASH_PRUNE_PATHS:
+        target = os.path.join(destination, *relative.split("/"))
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        elif os.path.exists(target):
+            os.remove(target)
+    for required in (("bin", "bash.exe"), ("usr", "bin", "bash.exe")):
+        exe = os.path.join(destination, *required)
+        if not os.path.isfile(exe) or os.path.getsize(exe) <= 0:
+            sys.exit(f"{os.path.basename(archive_path)} is missing non-empty {'/'.join(required)}")
 
 
 def write_icon(output):
@@ -178,6 +263,7 @@ def stage_app(version, electron_version, workdir, cache):
     shutil.copy2(DAEMON, computer)
     computer_tools.copy(resources, "win32-x64")
     extract_pwsh(pwsh_zip(cache), os.path.join(resources, "runtime", "pwsh"))
+    extract_git_bash(git_bash_archive(cache), os.path.join(resources, "runtime", "git-bash"))
 
     write_icon(os.path.join(resources, "linger.ico"))
     os.rename(os.path.join(stage, "electron.exe"), os.path.join(stage, "Linger.exe"))
@@ -266,6 +352,7 @@ def main():
             computer_tools.check_archive(archive, "Linger/resources/", "win32-x64")
             verify_teamhub_cli_archive(archive)
             verify_pwsh_archive(archive)
+            verify_git_bash_archive(archive)
             report(archive)
 
         # Both read the finalized stage folder and write distinct outputs.

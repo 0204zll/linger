@@ -2741,6 +2741,7 @@ type RunnerRuntimeDiagnostics struct {
 	SentAt             string              `json:"sent_at"`
 	Revision           uint64              `json:"revision"`
 	RuntimeDiagnostics []RuntimeDiagnostic `json:"runtime_diagnostics"`
+	WindowsGitBash     *bool               `json:"windows_git_bash,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RunnerRuntimeDiagnostics.

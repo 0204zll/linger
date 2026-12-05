@@ -680,7 +680,7 @@ describe("platform-aware Pi helpers", () => {
 
   it("returns platform-appropriate Pi tools list", () => {
     expect(piToolsForPlatform("win32")).toBe(
-      "read,powershell,edit,write,grep,find,ls,mcp__*",
+      "read,bash,powershell,edit,write,grep,find,ls,mcp__*",
     );
     expect(piToolsForPlatform("darwin")).toBe(
       "read,bash,edit,write,grep,find,ls,mcp__*",

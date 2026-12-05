@@ -128,7 +128,10 @@ export function createContextViewContent(options: {
     connectionEpoch: number,
   ) => boolean;
   /** Optional deployment-wide static system-prompt prefixes for warm-up. */
-  readonly staticPrefixes?: (computerId: string) => StaticPrefixBundle;
+  readonly staticPrefixes?: (
+    computerId: string,
+    options?: { readonly windowsGitBash?: boolean },
+  ) => StaticPrefixBundle;
 }): ContextViewContent {
   const publicOrigin = new URL(options.publicOrigin).origin;
   if (Buffer.byteLength(options.signingKey) < 32)
@@ -351,8 +354,22 @@ export function createContextViewContent(options: {
       if (!principal) return notFound();
       if (kind === "static-prefixes" && id === "v1") {
         if (!options.staticPrefixes) return notFound();
+        const rawGitBash = new URL(request.url).searchParams.get(
+          "windows_git_bash",
+        );
+        const windowsGitBash =
+          rawGitBash === "1" || rawGitBash === "true"
+            ? true
+            : rawGitBash === "0" || rawGitBash === "false"
+              ? false
+              : undefined;
         return new Response(
-          JSON.stringify(options.staticPrefixes(principal.computerId)),
+          JSON.stringify(
+            options.staticPrefixes(
+              principal.computerId,
+              windowsGitBash === undefined ? undefined : { windowsGitBash },
+            ),
+          ),
           {
             headers: {
               "content-type": "application/json",

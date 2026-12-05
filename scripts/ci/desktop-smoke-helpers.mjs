@@ -148,7 +148,7 @@ export function piToolsForPlatform(platform = process.platform) {
   // Matches piBaseTools / piWindowsBaseTools in
   // apps/computer/local-daemon/internal/provider/native/pi_runtime.go.
   if (platform === "win32") {
-    return "read,powershell,edit,write,grep,find,ls,mcp__*";
+    return "read,bash,powershell,edit,write,grep,find,ls,mcp__*";
   }
   return "read,bash,edit,write,grep,find,ls,mcp__*";
 }
@@ -530,6 +530,7 @@ export async function runPackagedInstallerPiSmoke({
   home,
   bundledPi,
   extension,
+  gitBashExecutable,
   platform = process.platform,
   prepTimeoutMs = 780_000,
 }) {
@@ -700,6 +701,9 @@ export async function runPackagedInstallerPiSmoke({
       ...process.env,
       PI_CODING_AGENT_DIR: join(home, "pi-profile"),
       LINGER_PI_MANAGED_MCP_CONFIG: config,
+      ...(gitBashExecutable
+        ? { LINGER_PI_GIT_BASH_PATH: gitBashExecutable }
+        : {}),
     };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.NODE_PATH;

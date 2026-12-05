@@ -2,8 +2,8 @@ import type { InstructionTier } from "./instruction-tier.js";
 
 /**
  * Shell syntax dialect injected into deployment-static instruction prefixes:
- * - "posix": macOS/Linux shells and Windows Claude (Git Bash)
- * - "windows-pi": Windows Pi (`powershell` tool, UTF-8 `$OutputEncoding`, `@'...'@ | teamhub --file -`)
+ * - "posix": macOS/Linux shells, Windows Claude (Git Bash), and Windows Pi when the Computer advertises `windows_git_bash`
+ * - "windows-pi": Windows Pi PowerShell-only dialect (bash-less hosts and older Daemons without `windows_git_bash`)
  * - "windows": other Windows PowerShell Runtimes (Codex, Antigravity) without Pi-only tool name or stdin pipe
  */
 export type ShellDialect = "posix" | "windows" | "windows-pi";
@@ -13,17 +13,25 @@ export function isWindowsShellDialect(dialect?: ShellDialect): boolean {
   return dialect === "windows" || dialect === "windows-pi";
 }
 
+/** Optional host shell capabilities advertised by a Local Computer. */
+export interface PlatformShellCapabilities {
+  readonly windowsGitBash?: boolean;
+}
+
 /** Maps a Local Computer `hello.platform` and Runtime type to its prompt shell dialect. */
 export function shellDialectFromPlatform(
   platform?: string,
   runtimeType?: string,
+  capabilities?: PlatformShellCapabilities,
 ): ShellDialect {
   const normalized = platform?.trim().toLowerCase();
   const isWindows = normalized === "win32" || normalized === "windows";
   if (!isWindows) return "posix";
   const runtime = runtimeType?.trim().toLowerCase();
   if (runtime === "claude") return "posix";
-  if (runtime === "pi") return "windows-pi";
+  if (runtime === "pi") {
+    return capabilities?.windowsGitBash ? "posix" : "windows-pi";
+  }
   return "windows";
 }
 

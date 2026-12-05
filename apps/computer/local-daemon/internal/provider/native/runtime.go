@@ -79,7 +79,12 @@ type Profile struct {
 	ContextKey          string
 	AgentID             string
 	ManagedMCPExtension string
-	CodexConfigArgs     []string
+	// WindowsGitBashPath holds the resolved non-WSL Git Bash executable on
+	// Windows when available. Non-empty enables dual bash+powershell tools on
+	// Windows Pi and passes shellPath explicitly to the managed Pi extension;
+	// empty keeps Windows Pi in PowerShell-only mode.
+	WindowsGitBashPath string
+	CodexConfigArgs    []string
 	// ResidentSkillDigest identifies the Skills the Daemon delivered to this
 	// Operation. A parked process serves only the same digest.
 	ResidentSkillDigest string

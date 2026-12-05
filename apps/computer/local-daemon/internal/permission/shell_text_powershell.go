@@ -10,6 +10,16 @@ import (
 // heredoc to teamhub.
 const PowerShellHeredocMessage = "Not run: PowerShell does not support POSIX heredocs (<<'EOF'). Pipe a PowerShell single-quoted here-string instead (@' on its own line, the text, then '@ at column 0 | teamhub ... --file -)."
 
+// PowerShellDollarMessage refuses a PowerShell command whose double quotes,
+// double-quoted here-strings, or bare words would expand a numeric dollar
+// amount or leave a stray backslash before $ in teamhub text.
+const PowerShellDollarMessage = "Not run: PowerShell would rewrite this teamhub command's text before teamhub reads it. " +
+	"In double quotes, double-quoted here-strings (@\"...\"@), or bare words, PowerShell expands $<digits> (such as $6 in \"$6.4M\") to empty, " +
+	"and backslash is not an escape character (so \"\\$28,080\" arrives as \"\\,080\"). " +
+	"Use single quotes ('ARR is $6.4M') for short literal text, or pass multi-line text on stdin with a single-quoted here-string:\n" +
+	"@'\nThe quote is $180/store.\n'@ | teamhub message send --file -\n" +
+	"Or write a UTF-8 file with the write tool and pass its path."
+
 // PowerShell51QuotesMessage refuses a Windows PowerShell 5.1 command that
 // passes embedded double quotes in native teamhub arguments.
 const PowerShell51QuotesMessage = "Not run: Windows PowerShell 5.1 strips embedded double quotes from native command arguments, corrupting inline JSON and quoted text. Assigning JSON to a PowerShell variable (such as $q or @args) and passing it to an inline flag is corrupted the same way. Pass JSON or quoted text via the command's --*-file - flag using a PowerShell single-quoted here-string (@' on its own line, the content, then '@ at column 0 | teamhub ... --questions-file - / --message-file - / --file -), or write a UTF-8 file with the write tool (do not use PowerShell '>' or Set-Content without -Encoding utf8) and pass its path."
@@ -48,26 +58,31 @@ type psDoubleQuote struct {
 }
 
 type psSegment struct {
-	tokens       []psToken
-	singleQuotes []string
-	doubleQuotes []psDoubleQuote
+	pipelineID         int
+	tokens             []psToken
+	singleQuotes       []string
+	doubleQuotes       []psDoubleQuote
+	hasCorruptedDollar bool
 }
 
 // PowerShellTextProblem reports a refusal reason when a PowerShell command
-// passes a POSIX heredoc to teamhub (invalid on all PowerShell versions) or,
-// when powerShell51 is true, passes embedded double quotes in native teamhub
-// arguments that Windows PowerShell 5.1 strips before teamhub reads them.
-// Clean commands return "".
+// passes a POSIX heredoc to teamhub, would expand numeric dollar amounts or
+// bash-escaped \$ in double quotes / double-quoted here-strings / bare words
+// fed to teamhub (on all PowerShell versions), or when powerShell51 is true,
+// passes embedded double quotes in native teamhub arguments that Windows
+// PowerShell 5.1 strips before teamhub reads them. Clean commands return "".
 func PowerShellTextProblem(command string, powerShell51 bool) string {
 	if !strings.Contains(strings.ToLower(command), "teamhub") ||
-		(!strings.Contains(command, "<<") && (!powerShell51 || !strings.Contains(command, `"`))) {
+		(!strings.Contains(command, "<<") && !strings.Contains(command, "$") && (!powerShell51 || !strings.Contains(command, `"`))) {
 		return ""
 	}
 	segments, hasUnquotedHeredoc := scanPowerShellSegments(command)
 	var teamHubSegments []psSegment
+	teamHubPipelines := map[int]bool{}
 	for _, segment := range segments {
 		if hasPowerShellTeamHubInvocation(segment.tokens) {
 			teamHubSegments = append(teamHubSegments, segment)
+			teamHubPipelines[segment.pipelineID] = true
 		}
 	}
 	if len(teamHubSegments) == 0 {
@@ -75,6 +90,11 @@ func PowerShellTextProblem(command string, powerShell51 bool) string {
 	}
 	if hasUnquotedHeredoc {
 		return PowerShellHeredocMessage
+	}
+	for _, segment := range segments {
+		if teamHubPipelines[segment.pipelineID] && segment.hasCorruptedDollar {
+			return PowerShellDollarMessage
+		}
 	}
 	if !powerShell51 {
 		return ""
@@ -114,30 +134,83 @@ func isPSBoundaryByte(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || strings.IndexByte(";|&)+,}", b) >= 0
 }
 
-func skipPSHereString(script string, start int) int {
+func skipPSHereString(script string, start int) (int, bool) {
 	if start+2 > len(script) || script[start] != '@' || (script[start+1] != '\'' && script[start+1] != '"') {
-		return -1
+		return -1, false
 	}
+	doubleQuoted := script[start+1] == '"'
 	closing := string([]byte{script[start+1], '@'})
 	pos := start + 2
 	for pos < len(script) && (script[pos] == ' ' || script[pos] == '\t' || script[pos] == '\r') {
 		pos++
 	}
 	if pos >= len(script) || script[pos] != '\n' {
-		return -1
+		return -1, false
 	}
 	pos++
+	bodyStart := pos
 	for pos < len(script) {
 		if strings.HasPrefix(script[pos:], closing) {
-			return pos + 2
+			body := script[bodyStart:pos]
+			return pos + 2, doubleQuoted && hasPowerShellCorruptedDollar(body)
 		}
 		nl := strings.IndexByte(script[pos:], '\n')
 		if nl < 0 {
-			return len(script)
+			body := script[bodyStart:]
+			return len(script), doubleQuoted && hasPowerShellCorruptedDollar(body)
 		}
 		pos += nl + 1
 	}
-	return len(script)
+	return len(script), doubleQuoted && hasPowerShellCorruptedDollar(script[bodyStart:])
+}
+
+func isASCIIByteDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isPSDollarFollowByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '{' || b == '('
+}
+
+// isPowerShellCorruptedDollarAt reports whether s[i] (which must be '$') is an
+// unescaped numeric dollar expansion (such as $6 in "$6.4M") or a bash-escaped
+// \$ sequence that PowerShell does not treat as an escape.
+func isPowerShellCorruptedDollarAt(s string, i int) bool {
+	if i+1 >= len(s) {
+		return false
+	}
+	next := s[i+1]
+	if isASCIIByteDigit(next) {
+		return true
+	}
+	if i > 0 && s[i-1] == '\\' && (i < 2 || s[i-2] != ':') && isPSDollarFollowByte(next) {
+		return true
+	}
+	return false
+}
+
+// hasPowerShellCorruptedDollar scans the body of a double-quoted PowerShell
+// string or double-quoted here-string, respecting backtick escapes and $(...)
+// subexpressions.
+func hasPowerShellCorruptedDollar(body string) bool {
+	for i := 0; i < len(body); i++ {
+		if body[i] == '`' && i+1 < len(body) {
+			_, size := utf8.DecodeRuneInString(body[i+1:])
+			i += size
+			continue
+		}
+		if strings.HasPrefix(body[i:], "$(") {
+			if isPowerShellCorruptedDollarAt(body, i) {
+				return true
+			}
+			i = skipPSSubexpression(body, i) - 1
+			continue
+		}
+		if body[i] == '$' && isPowerShellCorruptedDollarAt(body, i) {
+			return true
+		}
+	}
+	return false
 }
 
 func skipPSSubexpression(script string, start int) int {
@@ -203,13 +276,15 @@ func skipPSSubexpression(script string, start int) int {
 func scanPowerShellSegments(script string) ([]psSegment, bool) {
 	var segments []psSegment
 	hasUnquotedHeredoc := false
-	var current psSegment
+	pipelineID := 0
+	current := psSegment{pipelineID: pipelineID}
 	var tokenText strings.Builder
 	tokenKind := psTokenBare
 	tokenDoubleQuoteSpans := 0
 	tokenHasBackslashQuoteBoundary := false
 	tokenHasEscapedBareQuote := false
 	inToken := false
+	afterPipe := false
 	scriptBlockDepth := 0
 	literalBraceDepth := 0
 
@@ -238,13 +313,16 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			kind: psTokenBare,
 		})
 	}
-	flushSegment := func() {
+	flushSegment := func(endPipeline bool) {
 		flushToken()
 		literalBraceDepth = 0
-		if len(current.tokens) > 0 || len(current.singleQuotes) > 0 || len(current.doubleQuotes) > 0 {
+		if len(current.tokens) > 0 || len(current.singleQuotes) > 0 || len(current.doubleQuotes) > 0 || current.hasCorruptedDollar {
 			segments = append(segments, current)
-			current = psSegment{}
 		}
+		if endPipeline {
+			pipelineID++
+		}
+		current = psSegment{pipelineID: pipelineID}
 	}
 
 	for i := 0; i < len(script); i++ {
@@ -255,8 +333,12 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 		}
 		if (!inToken || strings.HasSuffix(tokenText.String(), "=") || strings.HasSuffix(tokenText.String(), ",")) &&
 			(strings.HasPrefix(script[i:], "@'") || strings.HasPrefix(script[i:], `@"`)) {
-			if end := skipPSHereString(script, i); end >= 0 {
+			if end, corruptedDollar := skipPSHereString(script, i); end >= 0 {
 				flushToken()
+				afterPipe = false
+				if corruptedDollar {
+					current.hasCorruptedDollar = true
+				}
 				i = end - 1
 				continue
 			}
@@ -287,24 +369,33 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				}
 				tokenText.WriteRune(r)
 				inToken = true
+				afterPipe = false
 				i += size
 				continue
 			}
 		}
 		if ch == '\n' {
-			flushSegment()
+			// PowerShell allows a newline directly after a pipe operator to
+			// continue the same pipeline on the next line.
+			flushSegment(!afterPipe)
 			continue
 		}
 		if ch == ';' || ch == '|' {
-			flushSegment()
 			if ch == '|' && i+1 < len(script) && (script[i+1] == '|' || script[i+1] == '&') {
+				endPipeline := script[i+1] == '|'
+				flushSegment(endPipeline)
+				afterPipe = !endPipeline
 				i++
+			} else {
+				flushSegment(ch == ';')
+				afterPipe = ch == '|'
 			}
 			continue
 		}
+		afterPipe = false
 		if ch == '{' {
 			if !inToken && !hasPowerShellTeamHubInvocation(current.tokens) {
-				flushSegment()
+				flushSegment(true)
 				scriptBlockDepth++
 				continue
 			}
@@ -322,7 +413,7 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			}
 			if scriptBlockDepth > 0 {
 				scriptBlockDepth--
-				flushSegment()
+				flushSegment(true)
 				continue
 			}
 			tokenText.WriteByte(ch)
@@ -330,6 +421,9 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			continue
 		}
 		if strings.HasPrefix(script[i:], "$(") {
+			if isPowerShellCorruptedDollarAt(script, i) {
+				current.hasCorruptedDollar = true
+			}
 			pushBareToken("$(")
 			i++
 			continue
@@ -345,7 +439,7 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 		}
 		if ch == '&' {
 			if i+1 < len(script) && script[i+1] == '&' {
-				flushSegment()
+				flushSegment(true)
 				i++
 				continue
 			}
@@ -393,6 +487,7 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			}
 			var inner strings.Builder
 			hasEscapedQuote := false
+			hasCorruptedDollar := false
 			i++
 			for i < len(script) {
 				if script[i] == '`' && i+1 < len(script) {
@@ -405,10 +500,16 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 					continue
 				}
 				if strings.HasPrefix(script[i:], "$(") {
+					if isPowerShellCorruptedDollarAt(script, i) {
+						hasCorruptedDollar = true
+					}
 					subEnd := skipPSSubexpression(script, i)
 					inner.WriteString(script[i:subEnd])
 					i = subEnd
 					continue
+				}
+				if script[i] == '$' && isPowerShellCorruptedDollarAt(script, i) {
+					hasCorruptedDollar = true
 				}
 				if script[i] == '"' {
 					if i+1 < len(script) && script[i+1] == '"' {
@@ -427,6 +528,9 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 				text:            innerText,
 				hasEscapedQuote: hasEscapedQuote,
 			})
+			if hasCorruptedDollar {
+				current.hasCorruptedDollar = true
+			}
 			tokenDoubleQuoteSpans++
 			if i < len(script) && script[i] == '"' &&
 				strings.HasSuffix(innerText, `\`) &&
@@ -440,10 +544,13 @@ func scanPowerShellSegments(script string) ([]psSegment, bool) {
 			inToken = true
 			continue
 		}
+		if ch == '$' && isPowerShellCorruptedDollarAt(script, i) {
+			current.hasCorruptedDollar = true
+		}
 		tokenText.WriteByte(ch)
 		inToken = true
 	}
-	flushSegment()
+	flushSegment(true)
 	return segments, hasUnquotedHeredoc
 }
 

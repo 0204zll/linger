@@ -116,7 +116,10 @@ process.stdin.on("end", () => {
       assert.equal(await refuseRewrittenShellText(bash('teamhub message send --content "Total $TOTAL"'), hook), undefined);
       assert.equal(await refuseRewrittenShellText(bash('teamhub message send --content "Done."'), hook), undefined);
       assert.equal(await refuseRewrittenShellText({ toolName: "read", input: { path: "$1" } }, hook), undefined);
-      assert.equal(await refuseRewrittenShellText({ toolName: "powershell", input: { command: 'teamhub message send --content "Quote: $180"' } }, hook), undefined);
+      assert.deepEqual(
+        await refuseRewrittenShellText({ toolName: "powershell", input: { command: 'teamhub message send --content "Quote: $180"' } }, hook),
+        { block: true, reason: "Not run: use a quoted heredoc" },
+      );
       assert.equal(await refuseRewrittenShellText(bash('teamhub message send --content "$180"'), ${JSON.stringify(path.join(root, "missing"))}), undefined);
       assert.equal(await refuseRewrittenShellText(bash('teamhub message send --content "$180"'), undefined), undefined);
       console.log("shell text check passed");
@@ -266,6 +269,173 @@ it("registers the UTF-8 PowerShell override only on Windows", async () => {
       cwd: "C:\\workspace",
     },
   ]);
+});
+
+it("registers the Windows Git Bash override only on Windows with MSYS_NO_PATHCONV", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    WINDOWS_BASH_ENV,
+    WINDOWS_BASH_PREFIX,
+    applyWindowsBashEnv,
+    registerWindowsBashTool,
+  } = (await import(entry)) as {
+    WINDOWS_BASH_ENV: Record<string, string>;
+    WINDOWS_BASH_PREFIX: string;
+    applyWindowsBashEnv: (
+      env?: Record<string, string>,
+    ) => Record<string, string>;
+    registerWindowsBashTool: (
+      pi: { registerTool?: (tool: Record<string, unknown>) => void },
+      options?: {
+        platform?: string;
+        cwd?: string;
+        shellPath?: string;
+        createToolDefinition?: (
+          cwd: string,
+          opts?: Record<string, unknown>,
+        ) => Record<string, unknown>;
+        operations?: {
+          exec: (
+            command: string,
+            cwd: string,
+            options: {
+              onData: (data: Buffer) => void;
+              env?: Record<string, string>;
+            },
+          ) => Promise<{ exitCode: number }>;
+        };
+      },
+    ) => boolean;
+  };
+
+  const registered: Array<Record<string, unknown>> = [];
+  const fakePi = {
+    registerTool: (tool: Record<string, unknown>) => {
+      registered.push(tool);
+    },
+  };
+
+  expect(registerWindowsBashTool(fakePi, { platform: "darwin" })).toBe(false);
+  expect(registerWindowsBashTool(fakePi, { platform: "linux" })).toBe(false);
+  expect(registerWindowsBashTool({}, { platform: "win32" })).toBe(false);
+  expect(registered).toEqual([]);
+
+  // Inherited MSYS/locale overrides lose to WINDOWS_BASH_ENV case-insensitively.
+  const mergedEnv = applyWindowsBashEnv({
+    msys_no_pathconv: "0",
+    MSYS2_ARG_CONV_EXCL: "",
+    lc_all: "C",
+    LANG: "C",
+    KEEP_ME: "yes",
+  });
+  expect(mergedEnv).toEqual({
+    KEEP_ME: "yes",
+    ...WINDOWS_BASH_ENV,
+  });
+
+  // Verify shellPath forwarding without passing custom operations (which would
+  // bypass createLocalBashOperations({ shellPath })).
+  const capturedCalls: Array<{
+    cwd: string;
+    opts?: Record<string, unknown>;
+  }> = [];
+  const stubOk = registerWindowsBashTool(fakePi, {
+    platform: "win32",
+    cwd: "C:\\workspace",
+    shellPath: "  C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe  ",
+    createToolDefinition: (cwd, opts) => {
+      capturedCalls.push({ cwd, opts });
+      return { name: "bash", stub: true };
+    },
+  });
+  expect(stubOk).toBe(true);
+  expect(capturedCalls).toHaveLength(1);
+  expect(capturedCalls[0]?.cwd).toBe("C:\\workspace");
+  expect(capturedCalls[0]?.opts?.shellPath).toBe(
+    "C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe",
+  );
+  expect(capturedCalls[0]?.opts?.commandPrefix).toBe(WINDOWS_BASH_PREFIX);
+  expect(capturedCalls[0]?.opts?.operations).toBeUndefined();
+  registered.length = 0;
+
+  // Verify module-load consumption and deletion of LINGER_PI_GIT_BASH_PATH in a
+  // fresh child process so child commands never inherit the env var.
+  const envBashPath = "C:\\Linger\\resources\\runtime\\git-bash\\bin\\bash.exe";
+  const child = await run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+        import assert from "node:assert/strict";
+        const mod = await import(${JSON.stringify(entry)});
+        assert.equal(process.env.LINGER_PI_GIT_BASH_PATH, undefined);
+        let seenOpts;
+        const ok = mod.registerWindowsBashTool(
+          { registerTool() {} },
+          {
+            platform: "win32",
+            cwd: "C:\\\\workspace",
+            createToolDefinition: (_cwd, opts) => {
+              seenOpts = opts;
+              return { name: "bash" };
+            },
+          },
+        );
+        assert.equal(ok, true);
+        assert.equal(seenOpts?.shellPath, ${JSON.stringify(envBashPath)});
+        process.stdout.write("git-bash-env-consumed");
+      `,
+    ],
+    {
+      timeout: 20_000,
+      env: {
+        ...process.env,
+        LINGER_PI_GIT_BASH_PATH: envBashPath,
+      },
+    },
+  );
+  expect(child.stdout).toBe("git-bash-env-consumed");
+
+  const executed: Array<{
+    command: string;
+    cwd: string;
+    env?: Record<string, string>;
+  }> = [];
+  const ok = registerWindowsBashTool(fakePi, {
+    platform: "win32",
+    cwd: "C:\\workspace",
+    shellPath: envBashPath,
+    operations: {
+      exec: async (command, cwd, { onData, env }) => {
+        executed.push({ command, cwd, env });
+        onData(Buffer.from("ok\n", "utf8"));
+        return { exitCode: 0 };
+      },
+    },
+  });
+  expect(ok).toBe(true);
+  expect(registered).toHaveLength(1);
+  const tool = registered[0];
+  expect(tool?.name).toBe("bash");
+  const execute = tool?.execute as (
+    toolCallId: string,
+    params: { command: string },
+  ) => Promise<unknown>;
+  await execute("call_1", {
+    command: 'teamhub message send --content "/plan"',
+  });
+  expect(executed).toHaveLength(1);
+  expect(executed[0]?.command).toBe(
+    `${WINDOWS_BASH_PREFIX}\nteamhub message send --content "/plan"`,
+  );
+  expect(executed[0]?.cwd).toBe("C:\\workspace");
+  expect(executed[0]?.env).toMatchObject({
+    MSYS_NO_PATHCONV: WINDOWS_BASH_ENV.MSYS_NO_PATHCONV,
+    MSYS2_ARG_CONV_EXCL: WINDOWS_BASH_ENV.MSYS2_ARG_CONV_EXCL,
+    LC_ALL: WINDOWS_BASH_ENV.LC_ALL,
+  });
+  expect(executed[0]?.env?.LANG).toContain("UTF-8");
 });
 
 it("synchronizes managed MCP servers dynamically and reports structured verdicts", async () => {
@@ -1364,6 +1534,10 @@ process.stdin.on("end", () => {
     process.stderr.write("Not run: PowerShell does not support POSIX heredocs\\n");
     process.exit(2);
   }
+  if (payload.tool_input.command.includes("$6")) {
+    process.stderr.write("Not run: PowerShell would rewrite numeric dollar text\\n");
+    process.exit(2);
+  }
   if (payload.powershell_51 && payload.tool_input.command.includes("'[{")) {
     process.stderr.write("Not run: Windows PowerShell 5.1 strips embedded double quotes\\n");
     process.exit(2);
@@ -1462,6 +1636,17 @@ process.stdin.on("end", () => {
         reason: "Not run: PowerShell does not support POSIX heredocs",
       });
 
+      // PowerShell 7 with $ invokes shell-text-hook with powershell_51: false.
+      const dollarCmd = 'teamhub message send --content "ARR $6.4M"';
+      expect(
+        await refuseRewrittenShellText(ps(dollarCmd), hook, {
+          isPowerShell51: isPs51False,
+        }),
+      ).toEqual({
+        block: true,
+        reason: "Not run: PowerShell would rewrite numeric dollar text",
+      });
+
       // Missing or unset hook fails open.
       expect(
         await refuseRewrittenShellText(
@@ -1505,6 +1690,14 @@ process.stdin.on("end", () => {
             tool_name: "powershell",
             powershell_51: false,
             tool_input: { command: heredocCmd },
+          },
+        },
+        {
+          argv: ["shell-text-hook"],
+          payload: {
+            tool_name: "powershell",
+            powershell_51: false,
+            tool_input: { command: dollarCmd },
           },
         },
       ]);

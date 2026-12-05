@@ -188,12 +188,23 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	var bundledGitBashPath string
 	if toolInstallation == nil {
 		// Agents on this computer then have no browser or computer-control
 		// tools; say so instead of leaving them silently missing.
 		slog.Warn("computer_tools.missing: browser and computer-control tools are disabled", "expected", localtools.ToolsDirectory(executable))
-	} else if toolInstallation.PowerShellPath != "" {
-		baseProviderEnvironment = withBundledPowerShellPath(baseProviderEnvironment, toolInstallation.PowerShellPath, runtime.GOOS)
+	} else {
+		if toolInstallation.PowerShellPath != "" {
+			baseProviderEnvironment = withBundledPowerShellPath(baseProviderEnvironment, toolInstallation.PowerShellPath, runtime.GOOS)
+		}
+		bundledGitBashPath = toolInstallation.GitBashPath
+	}
+	var resolvedGitBashPath string
+	if runtime.GOOS == "windows" {
+		resolvedGitBashPath = localtools.ResolveWindowsGitBash(bundledGitBashPath, baseProviderEnvironment)
+		if resolvedGitBashPath != "" {
+			baseProviderEnvironment = withBundledGitBashPath(baseProviderEnvironment, resolvedGitBashPath, runtime.GOOS)
+		}
 	}
 	localModelsStateDir := resolveLocalModelsStateDir(computer, environment)
 	currentProviderEnvironment := func() map[string]string {
@@ -387,12 +398,16 @@ func run(args []string) (resultErr error) {
 	if !filepath.IsAbs(teamhubCLINodePath) {
 		teamhubCLINodePath = ""
 	}
+	windowsGitBashEnabled := func() bool {
+		return localDaemon != nil && localDaemon.WindowsGitBashActive()
+	}
 	resolver := lingercontext.ExecutionResolver{
-		ServiceCommand:       serviceCommand,
-		TeamHubCLIBin:        teamhubBin,
-		TeamHubCLINodePath:   teamhubCLINodePath,
-		HostEnvironmentGuide: hostEnvironmentGuide(runtime.GOOS),
-		ProviderLookup:       providerCatalog.Lookup, WorkspaceGrants: workspaceGrants, Views: views,
+		ServiceCommand:        serviceCommand,
+		TeamHubCLIBin:         teamhubBin,
+		TeamHubCLINodePath:    teamhubCLINodePath,
+		HostEnvironmentGuide:  hostEnvironmentGuide(runtime.GOOS),
+		WindowsGitBashEnabled: windowsGitBashEnabled,
+		ProviderLookup:        providerCatalog.Lookup, WorkspaceGrants: workspaceGrants, Views: views,
 		CLICredentials: cliCredentials,
 		RegistrationLookup: func(ctx context.Context, registrationID string) (lingercontext.RegistrationBinding, bool, error) {
 			items, err := registrationStore.List(ctx)
@@ -492,8 +507,15 @@ func run(args []string) (resultErr error) {
 		ToolGuide:            resolver.ToolGuide,
 		HostEnvironmentGuide: resolver.HostEnvironmentGuide,
 		TeamHubCLI:           teamhubBin != "",
-		TempBase:             operationTempBase,
-		WarmupMCPServers:     warmupMCPServers,
+		WindowsGitBashPath:   resolvedGitBashPath,
+		WindowsGitBashReport: func() *bool {
+			if localDaemon == nil {
+				return nil
+			}
+			return localDaemon.WindowsGitBashReport()
+		},
+		TempBase:         operationTempBase,
+		WarmupMCPServers: warmupMCPServers,
 	}).Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
 		ToolHandle:   localModelsToolHandle,
@@ -549,6 +571,11 @@ func run(args []string) (resultErr error) {
 	if localModelsTool != nil {
 		downloadSourceFile = localmodels.RegionFile(localModelsTool.StateDirectory)
 	}
+	var daemonWindowsGitBash *bool
+	if runtime.GOOS == "windows" {
+		hasGitBash := resolvedGitBashPath != ""
+		daemonWindowsGitBash = &hasGitBash
+	}
 	localDaemon, err = daemon.New(daemon.Options{
 		ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
 		Runtimes:           runtimes,
@@ -568,6 +595,8 @@ func run(args []string) (resultErr error) {
 			TempBase: operationTempBase, RuntimeHomeRoot: filepath.Join(computer.StateDirectory, "runtime-homes"),
 			CodexModelSessionHome: codexModelSessions.Home(),
 			PiMCPExtension:        piExtension,
+			WindowsGitBashPath:    resolvedGitBashPath,
+			WindowsGitBashEnabled: windowsGitBashEnabled,
 			ManagedPiRoots:        managedPiRoots.Roots,
 			WithPiSettingsSync:    withPiSettingsSync,
 			ShellTextHook:         executable,
@@ -578,6 +607,7 @@ func run(args []string) (resultErr error) {
 		ComputerPermissions: localtools.NewComputerPermissions(permissionOptions),
 		CLICredentials:      cliCredentials,
 		TeamHubCLIBin:       teamhubBin,
+		WindowsGitBash:      daemonWindowsGitBash,
 		LocalModels:         localModels,
 		DownloadSourceFile:  downloadSourceFile,
 		DownloadSourceEnv:   baseProviderEnvironment,
@@ -1439,7 +1469,30 @@ func bundledRuntimePaths(installation *localtools.Installation) map[string]strin
 }
 
 func withBundledPowerShellPath(env map[string]string, powerShellPath, goos string) map[string]string {
-	if goos != "windows" || strings.TrimSpace(powerShellPath) == "" {
+	return withBundledWindowsRuntimeDir(env, powerShellPath, goos)
+}
+
+func setEnvFold(env map[string]string, name, value string) {
+	for key := range env {
+		if strings.EqualFold(key, name) {
+			delete(env, key)
+		}
+	}
+	env[name] = value
+}
+
+func withBundledGitBashPath(env map[string]string, gitBashPath, goos string) map[string]string {
+	if goos != "windows" || strings.TrimSpace(gitBashPath) == "" {
+		return env
+	}
+	updated := withBundledWindowsRuntimeDir(env, gitBashPath, goos)
+	setEnvFold(updated, "MSYS_NO_PATHCONV", "1")
+	setEnvFold(updated, "MSYS2_ARG_CONV_EXCL", "*")
+	return updated
+}
+
+func withBundledWindowsRuntimeDir(env map[string]string, executablePath, goos string) map[string]string {
+	if goos != "windows" || strings.TrimSpace(executablePath) == "" {
 		return env
 	}
 	cloned := maps.Clone(env)
@@ -1462,7 +1515,7 @@ func withBundledPowerShellPath(env map[string]string, powerShellPath, goos strin
 		existing = provider.AppendWindowsSearchPath(existing, cloned[key])
 		delete(cloned, key)
 	}
-	cloned["PATH"] = provider.AppendWindowsSearchPath(existing, filepath.Dir(powerShellPath))
+	cloned["PATH"] = provider.AppendWindowsSearchPath(existing, filepath.Dir(executablePath))
 	return cloned
 }
 

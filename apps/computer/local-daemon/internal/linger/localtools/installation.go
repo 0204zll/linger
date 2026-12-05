@@ -22,6 +22,9 @@ type Installation struct {
 	// PowerShellPath holds the bundled PowerShell 7 executable on Windows when
 	// present under resources/runtime/pwsh/pwsh.exe.
 	PowerShellPath string
+	// GitBashPath holds the bundled PortableGit bash.exe on Windows when
+	// present under resources/runtime/git-bash/bin/bash.exe.
+	GitBashPath string
 }
 
 func cuaEntry(executable string) string {
@@ -162,16 +165,24 @@ func Installed(executable string) (*Installation, error) {
 		PiVersion:       manifest.Versions.Pi,
 	}
 	if strings.HasSuffix(strings.ToLower(executable), ".exe") {
-		candidates := []string{filepath.Join(root, "runtime", "pwsh", "pwsh.exe")}
+		roots := []string{root}
 		// When the daemon runs from an externalized V2 store directory and
 		// LINGER_COMPUTER_TOOLS_DIR points back to resources/cli/computer-tools,
-		// keep resolving the Shell-bundled PowerShell 7 under resources/runtime/pwsh.
+		// keep resolving Shell-bundled runtimes under resources/runtime/.
 		if toolsRoot := filepath.Dir(filepath.Dir(tools)); toolsRoot != root {
-			candidates = append(candidates, filepath.Join(toolsRoot, "runtime", "pwsh", "pwsh.exe"))
+			roots = append(roots, toolsRoot)
 		}
-		for _, pwsh := range candidates {
+		for _, candidateRoot := range roots {
+			pwsh := filepath.Join(candidateRoot, "runtime", "pwsh", "pwsh.exe")
 			if info, e := os.Stat(pwsh); e == nil && info.Mode().IsRegular() {
 				installed.PowerShellPath = pwsh
+				break
+			}
+		}
+		for _, candidateRoot := range roots {
+			gitBash := filepath.Join(candidateRoot, "runtime", "git-bash", "bin", "bash.exe")
+			if info, e := os.Stat(gitBash); e == nil && info.Mode().IsRegular() {
+				installed.GitBashPath = gitBash
 				break
 			}
 		}
@@ -184,4 +195,86 @@ func Installed(executable string) (*Installation, error) {
 		installed.CuaPath = filepath.Join(tools, manifest.Cua)
 	}
 	return installed, nil
+}
+
+// IsLegacyWSLBashPath reports whether path points to a Windows WSL shim
+// (`System32\bash.exe`, `SysWOW64\bash.exe`, or `WindowsApps\bash.exe`)
+// rather than a native Git for Windows / MSYS2 bash binary.
+func IsLegacyWSLBashPath(path string) bool {
+	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(path), "/", `\`))
+	return strings.HasSuffix(normalized, `\windows\system32\bash.exe`) ||
+		strings.HasSuffix(normalized, `\windows\syswow64\bash.exe`) ||
+		strings.HasSuffix(normalized, `\microsoft\windowsapps\bash.exe`)
+}
+
+// ResolveWindowsGitBash returns the highest-priority usable native Git Bash
+// executable on Windows: bundled PortableGit first, then standard Git for
+// Windows install directories, then the first non-WSL bash.exe on PATH.
+// Returns "" when no usable Git Bash is available.
+func ResolveWindowsGitBash(bundledPath string, env map[string]string) string {
+	return resolveWindowsGitBashWithStat(bundledPath, env, isRegularFile)
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func envLookupFold(env map[string]string, target string) string {
+	if value, ok := env[target]; ok && strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	for key, value := range env {
+		if strings.EqualFold(key, target) && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func joinWindowsChildPath(base string, parts ...string) string {
+	trimmed := strings.TrimRight(base, `\/`)
+	sep := `\`
+	if strings.Contains(base, "/") && !strings.Contains(base, `\`) {
+		sep = "/"
+	}
+	return strings.Join(append([]string{trimmed}, parts...), sep)
+}
+
+func resolveWindowsGitBashWithStat(bundledPath string, env map[string]string, exists func(string) bool) string {
+	if trimmed := strings.TrimSpace(bundledPath); trimmed != "" && !IsLegacyWSLBashPath(trimmed) && exists(trimmed) {
+		return trimmed
+	}
+	for _, rootKey := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+		root := envLookupFold(env, rootKey)
+		if root == "" {
+			continue
+		}
+		candidate := joinWindowsChildPath(root, "Git", "bin", "bash.exe")
+		if exists(candidate) {
+			return candidate
+		}
+	}
+	pathValue := envLookupFold(env, "PATH")
+	if pathValue == "" {
+		return ""
+	}
+	sep := ";"
+	if !strings.Contains(pathValue, ";") && strings.Contains(pathValue, ":") && !strings.Contains(pathValue, `\`) {
+		sep = ":"
+	}
+	for _, entry := range strings.Split(pathValue, sep) {
+		dir := strings.Trim(strings.TrimSpace(entry), `"`)
+		if dir == "" {
+			continue
+		}
+		candidate := joinWindowsChildPath(dir, "bash.exe")
+		if IsLegacyWSLBashPath(candidate) {
+			continue
+		}
+		if exists(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }

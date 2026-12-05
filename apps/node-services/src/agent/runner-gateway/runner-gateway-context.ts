@@ -277,6 +277,8 @@ export interface ConnectedRunner {
   phase: "reconciling" | "ready";
   operationReconciled: boolean;
   runtimeDiagnosticsRevision: number;
+  /** Whether the Windows Computer reported a usable non-WSL Git Bash runtime post-welcome. */
+  windowsGitBash: boolean;
   /**
    * Registration snapshots sent on this connection whose receipt has not
    * arrived. A diagnostics change can send a new snapshot before the Daemon

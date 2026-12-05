@@ -433,4 +433,99 @@ func TestInstalledToolsDetectsBundledWindowsPowerShell(t *testing.T) {
 	if err != nil || result == nil || result.PowerShellPath != "" {
 		t.Fatalf("non-Windows daemon unexpectedly set PowerShellPath: %+v, err=%v", result, err)
 	}
+
+	gitBash := filepath.Join(filepath.Dir(filepath.Dir(winExecutable)), "runtime", "git-bash", "bin", "bash.exe")
+	if err := os.MkdirAll(filepath.Dir(gitBash), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gitBash, []byte("MZ"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Installed(winExecutable)
+	if err != nil || result == nil || result.GitBashPath != gitBash {
+		t.Fatalf("with bundled git-bash = %+v, want %q, err=%v", result, gitBash, err)
+	}
+	t.Run("externalized V2 Windows daemon resolves Shell git-bash via LINGER_COMPUTER_TOOLS_DIR", func(t *testing.T) {
+		shellTools := filepath.Join(filepath.Dir(filepath.Dir(winExecutable)), "cli", "computer-tools")
+		shellNode := filepath.Join(filepath.Dir(filepath.Dir(winExecutable)), "runtime", "bin", "node.exe")
+		t.Setenv("LINGER_COMPUTER_TOOLS_DIR", shellTools)
+		t.Setenv("LINGER_TOOLS_NODE_PATH", shellNode)
+		storeExe := filepath.Join(resources, "store", "backend", "abc123", "computer-daemon", "linger-computer-daemon.exe")
+		got, err := Installed(storeExe)
+		if err != nil || got == nil || got.GitBashPath != gitBash {
+			t.Fatalf("externalized Windows git-bash = %+v, want %q, err=%v", got, gitBash, err)
+		}
+	})
+	posixGitBash := filepath.Join(filepath.Dir(filepath.Dir(posixExecutable)), "runtime", "git-bash", "bin", "bash.exe")
+	if err := os.MkdirAll(filepath.Dir(posixGitBash), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(posixGitBash, []byte("MZ"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Installed(posixExecutable)
+	if err != nil || result == nil || result.GitBashPath != "" {
+		t.Fatalf("non-Windows daemon unexpectedly set GitBashPath: %+v, err=%v", result, err)
+	}
+}
+
+func TestIsLegacyWSLBashPath(t *testing.T) {
+	for _, path := range []string{
+		`C:\Windows\System32\bash.exe`,
+		`c:/windows/system32/bash.exe`,
+		`C:\Windows\SysWOW64\bash.exe`,
+		`C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe`,
+	} {
+		if !IsLegacyWSLBashPath(path) {
+			t.Errorf("IsLegacyWSLBashPath(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{
+		`C:\Program Files\Git\bin\bash.exe`,
+		`C:\Users\alice\AppData\Local\Programs\Linger\resources\runtime\git-bash\bin\bash.exe`,
+		"",
+	} {
+		if IsLegacyWSLBashPath(path) {
+			t.Errorf("IsLegacyWSLBashPath(%q) = true, want false", path)
+		}
+	}
+}
+
+func TestResolveWindowsGitBashPriorityAndWSLExclusion(t *testing.T) {
+	existing := map[string]bool{}
+	stat := func(path string) bool { return existing[strings.ToLower(path)] }
+
+	bundled := `C:\Linger\resources\runtime\git-bash\bin\bash.exe`
+	progGit := `C:\Program Files\Git\bin\bash.exe`
+	wslBash := `C:\Windows\System32\bash.exe`
+	customGit := `D:\Tools\Git\bin\bash.exe`
+
+	env := map[string]string{
+		"ProgramFiles": `C:\Program Files`,
+		"Path":         `C:\Windows\System32;D:\Tools\Git\bin`,
+	}
+
+	// Only WSL bash exists: must return empty (never pick WSL shim).
+	existing[strings.ToLower(wslBash)] = true
+	if got := resolveWindowsGitBashWithStat("", env, stat); got != "" {
+		t.Fatalf("WSL-only resolve = %q, want empty", got)
+	}
+
+	// Non-WSL bash on PATH beats WSL bash earlier on PATH.
+	existing[strings.ToLower(customGit)] = true
+	if got := resolveWindowsGitBashWithStat("", env, stat); got != customGit {
+		t.Fatalf("PATH fallback resolve = %q, want %q", got, customGit)
+	}
+
+	// Standard Program Files Git Bash beats arbitrary PATH entry.
+	existing[strings.ToLower(progGit)] = true
+	if got := resolveWindowsGitBashWithStat("", env, stat); got != progGit {
+		t.Fatalf("ProgramFiles resolve = %q, want %q", got, progGit)
+	}
+
+	// Bundled PortableGit beats system Git Bash.
+	existing[strings.ToLower(bundled)] = true
+	if got := resolveWindowsGitBashWithStat(bundled, env, stat); got != bundled {
+		t.Fatalf("bundled resolve = %q, want %q", got, bundled)
+	}
 }

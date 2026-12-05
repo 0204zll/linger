@@ -659,6 +659,15 @@ describe("Windows vs POSIX conditional prompt rendering", () => {
     expect(shellDialectFromPlatform("windows")).toBe("windows");
     expect(shellDialectFromPlatform("win32", "pi")).toBe("windows-pi");
     expect(shellDialectFromPlatform("windows", "pi")).toBe("windows-pi");
+    expect(
+      shellDialectFromPlatform("win32", "pi", { windowsGitBash: false }),
+    ).toBe("windows-pi");
+    expect(
+      shellDialectFromPlatform("win32", "pi", { windowsGitBash: true }),
+    ).toBe("posix");
+    expect(
+      shellDialectFromPlatform("windows", "pi", { windowsGitBash: true }),
+    ).toBe("posix");
     expect(shellDialectFromPlatform("win32", "codex")).toBe("windows");
     expect(shellDialectFromPlatform("windows", "codex")).toBe("windows");
     expect(shellDialectFromPlatform("win32", "antigravity")).toBe("windows");

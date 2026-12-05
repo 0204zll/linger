@@ -1136,6 +1136,96 @@ describe("Context Runtime Activator", () => {
       },
     );
 
+    it("recycles an activated Context on prepareNextRun when shellDialect flips and preserves it while offline", async () => {
+      let currentDialect: "posix" | "windows" | "windows-pi" | undefined =
+        "windows-pi";
+      const provider = fakeProvider([]);
+      const harness = wired({
+        shellDialect: "windows-pi",
+        provider,
+        activate: async () => ({
+          ...fakeBackendActivation(provider),
+          resolveShellDialect: () => currentDialect,
+        }),
+      });
+      const active = await harness.activate({
+        renderDeveloperInstructions: (facts) =>
+          `dialect:${facts.shellDialect ?? "posix"}`,
+      });
+      try {
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+        // An offline Computer returns undefined and must not tear down the active Context.
+        currentDialect = undefined;
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+        currentDialect = "posix";
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(false);
+      } finally {
+        await active.deactivate();
+      }
+    });
+
+    it("keeps a Windows Codex Context alive while offline and recycles POSIX Contexts when Windows Pi drops Git Bash", async () => {
+      let codexDialect: "posix" | "windows" | "windows-pi" | undefined =
+        "windows";
+      const codexProvider = fakeProvider([]);
+      const codexHarness = wired({
+        shellDialect: "windows",
+        provider: codexProvider,
+        activate: async () => ({
+          ...fakeBackendActivation(codexProvider),
+          resolveShellDialect: () => codexDialect,
+        }),
+      });
+      const codexActive = await codexHarness.activate({
+        renderDeveloperInstructions: (facts) =>
+          `dialect:${facts.shellDialect ?? "posix"}`,
+      });
+      try {
+        codexDialect = undefined;
+        expect(
+          await codexActive.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+      } finally {
+        await codexActive.deactivate();
+      }
+
+      let posixDialect: "posix" | "windows" | "windows-pi" | undefined =
+        "posix";
+      const posixProvider = fakeProvider([]);
+      const posixHarness = wired({
+        provider: posixProvider,
+        activate: async () => ({
+          ...fakeBackendActivation(posixProvider),
+          resolveShellDialect: () => posixDialect,
+        }),
+      });
+      const posixActive = await posixHarness.activate({
+        renderDeveloperInstructions: (facts) =>
+          `dialect:${facts.shellDialect ?? "posix"}`,
+      });
+      try {
+        expect(
+          await posixActive.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+        posixDialect = undefined;
+        expect(
+          await posixActive.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+        posixDialect = "windows-pi";
+        expect(
+          await posixActive.prepareNextRun?.(new AbortController().signal),
+        ).toBe(false);
+      } finally {
+        await posixActive.deactivate();
+      }
+    });
+
     it("keeps Agent Memory out of the instructions and maps its files", async () => {
       const prepare = vi.fn(async () => ({
         summary: "memory summary",

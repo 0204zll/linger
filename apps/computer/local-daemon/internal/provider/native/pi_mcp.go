@@ -16,6 +16,8 @@ const (
 	piInheritedNodePathKey = "LINGER_PI_INHERITED_NODE_PATH"
 	// The Daemon executable the managed extension runs as shell-text-hook.
 	piShellTextHookEnvKey = "LINGER_PI_SHELL_TEXT_HOOK"
+	// The resolved non-WSL Git Bash executable on Windows passed to Pi's bash tool.
+	piGitBashPathEnvKey = "LINGER_PI_GIT_BASH_PATH"
 )
 
 // piMCPWiring is the managed MCP set prepared for one Pi process. A zero

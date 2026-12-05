@@ -301,6 +301,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_download_source",
         "local_models_forward_compat",
         "local_speech_forward_compat",
+        "windows_git_bash",
       ],
     },
     ReasoningEffort: {
@@ -5652,6 +5653,11 @@ export const runnerGatewayEnvelopeSchema = {
         },
         runtime_diagnostics: {
           $ref: "#/$defs/RuntimeDiagnostics",
+        },
+        windows_git_bash: {
+          description:
+            "Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.",
+          type: "boolean",
         },
       },
     },

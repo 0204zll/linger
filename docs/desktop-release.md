@@ -526,8 +526,13 @@ daemon from `resources/computer/`, so every package carries them as
 `packaging/win/package.py` also downloads, SHA-256-verifies, and unpacks
 portable PowerShell 7.6.10 LTS (`PowerShell-7.6.10-win-x64.zip`, cached in
 `~/.cache/linger-desktop`, optional `PWSH_MIRROR` override) into
-`resources/runtime/pwsh/pwsh.exe`, which the Daemon appends to the end of
-Windows Runtime `PATH` as the default `pwsh` fallback.
+`resources/runtime/pwsh/pwsh.exe`, and PortableGit 2.56.0.4
+(`PortableGit-2.56.0.4-64-bit.7z.exe`, cached in `~/.cache/linger-desktop`,
+optional `GIT_BASH_MIRROR` override) into
+`resources/runtime/git-bash/bin/bash.exe`. The Daemon appends both bundled
+runtimes to Windows Runtime `PATH` as fallbacks and passes the resolved Git
+Bash executable explicitly to Pi's Windows `bash` tool so WSL's
+`System32\bash.exe` cannot intercept it.
 
 `build.mjs` stages them for each daemon target into
 `dist/computer-tools/<target>/` (`scripts/stage-computer-tools.mjs`) with

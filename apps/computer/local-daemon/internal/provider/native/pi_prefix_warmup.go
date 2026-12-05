@@ -68,7 +68,11 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	}
 	env[piStrataPinEnvKey] = string(pinJSON)
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
-	tools := piBaseToolsFor(runtime.GOOS)
+	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""
+	if hasWindowsGitBash {
+		env[piGitBashPathEnvKey] = strings.TrimSpace(profile.WindowsGitBashPath)
+	}
+	tools := piBaseToolsFor(runtime.GOOS, hasWindowsGitBash)
 	if mcp.wired() {
 		env[piMCPConfigEnvKey] = mcp.configPath
 		tools += ",tool_search,mcp__*"

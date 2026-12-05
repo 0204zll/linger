@@ -69,7 +69,8 @@ export type ServiceFeature =
   | "local_models_best_for_tier"
   | "local_models_download_source"
   | "local_models_forward_compat"
-  | "local_speech_forward_compat";
+  | "local_speech_forward_compat"
+  | "windows_git_bash";
 export type JsonValue =
   | null
   | boolean
@@ -1788,6 +1789,10 @@ export interface RunnerRuntimeDiagnostics {
   sent_at: Timestamp;
   revision: PositiveInteger;
   runtime_diagnostics: RuntimeDiagnostics;
+  /**
+   * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.
+   */
+  windows_git_bash?: boolean;
 }
 /**
  * The Computer's model library. Sent after a runner.welcome whose service_features names local_models, after every library change, and at most every 2 seconds while a download or load runs. revision grows within one connection.

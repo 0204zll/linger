@@ -361,7 +361,7 @@ func TestGatewayStreamEncodesStrictOperationEvent(t *testing.T) {
 
 func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	received := make(chan map[string]any, 1)
+	received := make(chan map[string]any, 3)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		socket, err := upgrader.Upgrade(writer, request, nil)
 		if err != nil {
@@ -369,8 +369,11 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 			return
 		}
 		defer socket.Close()
-		var envelope map[string]any
-		if err := socket.ReadJSON(&envelope); err == nil {
+		for {
+			var envelope map[string]any
+			if err := socket.ReadJSON(&envelope); err != nil {
+				return
+			}
 			received <- envelope
 		}
 	}))
@@ -396,6 +399,35 @@ func TestGatewayStreamEncodesRuntimeDiagnosticsRevision(t *testing.T) {
 	}
 	if _, leaked := envelope["payload"]; leaked {
 		t.Fatal("Runtime diagnostics envelope leaked local payload wrapper")
+	}
+	if _, leaked := envelope["windows_git_bash"]; leaked {
+		t.Fatalf("Runtime diagnostics envelope unexpectedly included windows_git_bash when nil: %+v", envelope)
+	}
+
+	enabledTrue := true
+	if err := stream.Send(context.Background(), protocol.Event{
+		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: "2", RunnerID: "computer-local",
+		Revision: 3, SentAt: time.Date(2026, 9, 1, 0, 0, 16, 0, time.UTC), Payload: diagnostics,
+		WindowsGitBash: &enabledTrue,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withBash := <-received
+	if withBash["windows_git_bash"] != true {
+		t.Fatalf("Runtime diagnostics envelope missing windows_git_bash=true: %+v", withBash)
+	}
+
+	enabledFalse := false
+	if err := stream.Send(context.Background(), protocol.Event{
+		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: "2", RunnerID: "computer-local",
+		Revision: 4, SentAt: time.Date(2026, 9, 1, 0, 0, 17, 0, time.UTC), Payload: diagnostics,
+		WindowsGitBash: &enabledFalse,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withoutBash := <-received
+	if val, present := withoutBash["windows_git_bash"]; !present || val != false {
+		t.Fatalf("Runtime diagnostics envelope missing explicit windows_git_bash=false: %+v", withoutBash)
 	}
 }
 

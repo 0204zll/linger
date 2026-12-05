@@ -37,7 +37,7 @@ func TestWarmupPiPrefix(t *testing.T) {
 		Anchor:      "<!-- LINGER_STATIC_PREFIX_END -->",
 	}
 
-	baseTools := piBaseToolsFor(runtime.GOOS)
+	baseTools := piBaseToolsFor(runtime.GOOS, false)
 	for _, tc := range []struct {
 		name      string
 		mcpConfig json.RawMessage

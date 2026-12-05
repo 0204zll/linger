@@ -87,3 +87,44 @@ func TestPowerShellTextProblemAllowsSafeCommandsAndPS7(t *testing.T) {
 		t.Errorf("PowerShellTextProblem(..., false) = %q, want empty", got)
 	}
 }
+
+func TestPowerShellTextProblemBlocksCorruptedDollarsOnAllVersions(t *testing.T) {
+	for _, command := range []string{
+		`teamhub message send --content "ARR is $6.4M"`,
+		`teamhub message send --content "200 seats @ \$540"`,
+		`teamhub message send --content "\$28,080"`,
+		`teamhub message send --content "Total \$ARR"`,
+		`teamhub message send --content "Computed \$(Get-Date)"`,
+		`teamhub message send --content $180`,
+		`Write-Output "Quote: $180" | teamhub message send --file -`,
+		"@\"\nARR is $6.4M\n\"@ | teamhub message send --file -",
+		"@\"\nARR is $6.4M\n\"@ |\nteamhub message send --file -",
+		"Write-Output \"Quote: $180\" |&\n# comment\nteamhub message send --file -",
+		"@\"\nPrice is \\$28,080\n\"@ | teamhub message send --file -",
+	} {
+		for _, ps51 := range []bool{false, true} {
+			if got := PowerShellTextProblem(command, ps51); got != PowerShellDollarMessage {
+				t.Errorf("PowerShellTextProblem(%q, %v) = %q, want PowerShellDollarMessage", command, ps51, got)
+			}
+		}
+	}
+
+	// Single quotes, backtick-escaped $, single-quoted here-strings, named
+	// variables, drive paths, and separate statements remain allowed.
+	for _, command := range []string{
+		`teamhub message send --content 'ARR is $6.4M and \$28,080'`,
+		"teamhub message send --content \"Price is `$180\"",
+		"@'\nARR is $6.4M and \\$28,080\n'@ | teamhub message send --file -",
+		`teamhub message send --content "Total: $total"`,
+		`teamhub message send --content "Date: $(Get-Date -Format 'yyyy-MM-dd')"`,
+		`teamhub docs create --title "Path: C:\$Recycle.Bin"`,
+		`Write-Output "$180"; teamhub message send --content "Done."`,
+		`node -e 'console.log("$180")'`,
+	} {
+		for _, ps51 := range []bool{false, true} {
+			if got := PowerShellTextProblem(command, ps51); got != "" {
+				t.Errorf("PowerShellTextProblem(%q, %v) = %q, want empty", command, ps51, got)
+			}
+		}
+	}
+}

@@ -131,6 +131,14 @@ const legacyLocalModelsSnapshotMaxItems = 256
 // stage loading_local_model while EnsureLoaded wakes a standby model.
 const serviceFeatureLocalModelLoadingStatus = "local_model_loading_status"
 
+// serviceFeatureWindowsGitBash in runner.welcome's service_features says the
+// Agent Service accepts windows_git_bash on post-welcome
+// runner.runtime_diagnostics frames and serves POSIX-dialect prompts for
+// Windows Pi when reported true. Older Agent Services close the connection on
+// unknown runner.hello capabilities or runner.runtime_diagnostics fields, so
+// Windows Pi stays on PowerShell-only unless this feature is advertised.
+const serviceFeatureWindowsGitBash = "windows_git_bash"
+
 // LocalModelLibrary runs the actions a Computer owner chooses on this
 // Computer's localmodels library. The Daemon never picks a model: on its
 // own it loads only the downloaded model a Run's Agent already names, and it

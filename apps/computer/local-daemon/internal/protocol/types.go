@@ -91,6 +91,7 @@ type Event struct {
 	ThroughSequence     uint64          `json:"through_seq,omitempty"`
 	Sequence            uint64          `json:"seq,omitempty"`
 	Revision            uint64          `json:"revision,omitempty"`
+	WindowsGitBash      *bool           `json:"windows_git_bash,omitempty"`
 	SentAt              time.Time       `json:"sent_at"`
 	Payload             json.RawMessage `json:"payload,omitempty"`
 }

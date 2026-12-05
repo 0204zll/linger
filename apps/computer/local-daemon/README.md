@@ -730,16 +730,24 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `pipefail`, a producer killed by `SIGPIPE` when a downstream reader closes
   early (such as `| head`, exit `141`) or a non-zero upstream stage (such as
   `grep` with no matches piped to `wc -l`) fails the pipeline; a command that
-  wants to ignore upstream failures can run `set +o pipefail`. On Windows, Pi
-  uses the built-in `powershell` tool instead of `bash`, so it skips `pipefail`
-  and the managed extension overrides `powershell` to set UTF-8
-  `$OutputEncoding` and console encodings. Windows Pi also passes
+  wants to ignore upstream failures can run `set +o pipefail`. On Windows, when
+  a non-WSL Git Bash runtime (bundled PortableGit or installed Git for Windows)
+  is available and the connected Agent Service advertises `windows_git_bash` in
+  `runner.welcome.service_features`, Pi exposes both `bash` (with `pipefail`,
+  explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`, `MSYS_NO_PATHCONV=1`,
+  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, and `teamhub` → `teamhub.exe`
+  dispatch) and `powershell` (overridden to set UTF-8 `$OutputEncoding` and
+  console encodings); on bash-less hosts or older Agent Services, Windows Pi
+  falls back to `powershell` only (skipping `pipefail`). Windows Pi also passes
   `LINGER_PI_SHELL_TEXT_HOOK` so the extension invokes
-  `linger-computer-daemon shell-text-hook` with `tool_name: "powershell"` and
-  `powershell_51` for `teamhub` commands containing `"` or `<<`, refusing POSIX
-  heredocs (`<<'EOF'`) on all PowerShell versions and embedded double quotes in
-  native `teamhub` arguments (outside PowerShell here-strings) on Windows
-  PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
+  `linger-computer-daemon shell-text-hook` for both `bash` and `powershell`
+  calls (`powershell` passes `tool_name: "powershell"` and `powershell_51` for
+  `teamhub` commands containing `"`, `<<`, or `$`), refusing
+  POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in
+  `"$6.4M"`), and bash-escaped `\$` in double quotes, double-quoted
+  here-strings (`@"..."@`), or bare words on all PowerShell versions, plus
+  embedded double quotes in native `teamhub` arguments (outside PowerShell
+  here-strings) on Windows PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
   `mcp__computer__ui_exec`, `pi-mcp.mjs` also runs a per-Run consecutive-failure
   loop guard (reset on `before_agent_start`, exempting `--help`/`-h`/`--schema`
   on shell tools and pure `ui.help(...)` on `ui_exec`, and never cleared by

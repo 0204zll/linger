@@ -51,6 +51,7 @@ import {
 import {
   isWindowsShellDialect,
   shellDialectFromPlatform,
+  type ShellDialect,
 } from "../prompt/index.js";
 
 type CliRunContextScope = CliRunContext["scope"];
@@ -195,6 +196,7 @@ export interface LocalContextRuntimeGateway
     > {
   readonly readReadyLocalAgentRunnerRevision?: RunnerGateway["readReadyLocalAgentRunnerRevision"];
   readonly localComputerPlatform?: RunnerGateway["localComputerPlatform"];
+  readonly localComputerHasWindowsGitBash?: RunnerGateway["localComputerHasWindowsGitBash"];
   readonly contextViewContent?: ContextViewContent;
   readonly awaitLocalComputerReconnect?: RunnerGateway["awaitLocalComputerReconnect"];
   readonly inspectDetachedLocalHistory?: RunnerContextDebugInspector["inspectDetachedLocalHistory"];
@@ -244,6 +246,12 @@ export function createLocalContextRuntimeBackend(
           request.runtime.placement.computerId,
         ),
         request.runtime.placement.runtimeType,
+        {
+          windowsGitBash:
+            options.gateway.localComputerHasWindowsGitBash?.(
+              request.runtime.placement.computerId,
+            ) === true,
+        },
       );
       return {
         instructionTier,
@@ -679,6 +687,24 @@ async function activateLocalContextRuntime(
       ...(cliRuntimeConfiguration
         ? { prepareRunInput: cliRuntimeConfiguration.prepareRunInput }
         : {}),
+      resolveShellDialect(): ShellDialect | undefined {
+        const platform = options.gateway.localComputerPlatform?.(
+          request.runtime.placement.computerId,
+        );
+        if (!platform) {
+          return undefined;
+        }
+        return shellDialectFromPlatform(
+          platform,
+          request.runtime.placement.runtimeType,
+          {
+            windowsGitBash:
+              options.gateway.localComputerHasWindowsGitBash?.(
+                request.runtime.placement.computerId,
+              ) === true,
+          },
+        );
+      },
       async resolveInstructionTier(
         nextSignal: AbortSignal,
         tierOptions?: { readonly onLoadingLocalModel?: () => void },

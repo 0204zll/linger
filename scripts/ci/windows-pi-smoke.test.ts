@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { assertNoFreshHarnessPi, probePi } from "./desktop-smoke-helpers.mjs";
-import { probeBundledPowerShell } from "./windows-pi-smoke.mjs";
+import {
+  probeBundledGitBash,
+  probeBundledPowerShell,
+} from "./windows-pi-smoke.mjs";
 
 const tempDirs: string[] = [];
 
@@ -152,4 +155,46 @@ it("rejects unexpected bundled PowerShell version or stripped JSON quotes", asyn
       nodeExecutable: process.execPath,
     }),
   ).rejects.toThrow("native JSON argument mismatch");
+});
+
+it("verifies bundled Git Bash banner and verbatim JSON argument preservation", async () => {
+  const dir = await privateCwd();
+  const bash = await writeExecutableNodeShim(
+    dir,
+    `
+      const args = process.argv.slice(2);
+      if (args[0] === "--version") {
+        process.stdout.write("GNU bash, version 5.2.37(1)-release (x86_64-pc-msys)\\n");
+      } else {
+        process.stdout.write(args[args.length - 1] ?? "");
+      }
+    `,
+  );
+  await expect(probeBundledGitBash(bash)).resolves.toBeUndefined();
+});
+
+it("rejects non-GNU Git Bash banners or mangled arguments", async () => {
+  const dir = await privateCwd();
+  const wrongBanner = await writeExecutableNodeShim(
+    dir,
+    'process.stdout.write("Windows Subsystem for Linux\\n");',
+  );
+  await expect(probeBundledGitBash(wrongBanner)).rejects.toThrow(
+    "expected GNU bash banner",
+  );
+
+  const mangled = await writeExecutableNodeShim(
+    dir,
+    `
+      const args = process.argv.slice(2);
+      if (args[0] === "--version") {
+        process.stdout.write("GNU bash, version 5.2.37(1)-release\\n");
+      } else {
+        process.stdout.write("[{question:a");
+      }
+    `,
+  );
+  await expect(probeBundledGitBash(mangled)).rejects.toThrow(
+    "argument mismatch",
+  );
 });

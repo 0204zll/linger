@@ -82,10 +82,20 @@ const explicitBrowserSearchOverride = "When the user explicitly asks to search i
 // link that still has its own web tools.
 const teamHubWebOverOwnTools = "Use them instead of your built-in web search and fetch tools, which may not work through the API this model is served by."
 
-// piWindowsPowerShellGuide tells Windows Pi Agents to use PowerShell syntax
-// and file/here-string inputs that avoid Windows PowerShell 5.1 argument
-// corruption.
-const piWindowsPowerShellGuide = "Shell on Windows: your shell tool is `powershell` (PowerShell), not bash; do not use `<<'EOF'`, `&&`/`||`, or inline `VAR=val cmd`. Use single quotes `'...'` for short args (double quotes expand `$` like `\"$6.4M\"`, and PowerShell strips embedded `\"` from native args and `$var` JSON args). Prefer writing a UTF-8 file with `write` (never `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`) and passing `--file <path>`, `--message-file <path>`, `--questions-file <path>`, or `--arguments-file <path>` (e.g. `teamhub message send --file <path>`). The one allowed stdin pipe form is a single-quoted here-string (`@'` on its own line, content, then `'@ | teamhub message send --file -` with `'@` at column 0). Quote commas or repeat flags like `--message-id`."
+// piWindowsPowerShellGuide tells Windows Pi Agents on bash-less hosts (where
+// only PowerShell is available) to quote TeamHub text safely in PowerShell.
+const piWindowsPowerShellGuide = "Shell on Windows: your `powershell` tool runs PowerShell (not bash) with UTF-8 stdin/stdout. Never use `<<'EOF'` or bash `\\$` escapes (backslash is not an escape character and double-quoted `$<digits>` expands to empty). Use single quotes `'...'` for short args (e.g. `teamhub message send --content 'ARR is $6.4M'`). For multi-line text, JSON, or text with quotes/backticks/`$`, pipe a single-quoted here-string (`@'` on its own line, the text, then `'@` at column 0 `| teamhub message send --file -`) or write a UTF-8 file with `write` and pass `--file <path>` / `--message-file <path>` / `--questions-file <path>` (never `>`, `Out-File`, or `Set-Content` without `-Encoding utf8`). Quote commas or repeat flags like `--message-id`."
+
+// piWindowsDualShellGuide tells Windows Pi Agents how to choose between the
+// primary bash tool (Git Bash) and the secondary powershell tool (pwsh)
+// without mixing dialects.
+const piWindowsDualShellGuide = "Shell on Windows: you have two shell tools — `bash` (Git Bash / MSYS2 with `MSYS_NO_PATHCONV=1`) and `powershell` (`pwsh`). Never mix their syntax:\n" +
+	"- Default to `bash` for `teamhub`, git, Python/Node, and ordinary file/text commands. Use single quotes `'...'` for short literal strings with `$` (for example `'ARR is $6.4M'`), quoted heredocs (`<<'EOF'`) for multi-line text, backticks, `$`, or JSON piped to `--file -` / `--questions-file -` / `--message-file -`, and relative (`./playground/...`) or forward-slash Windows drive paths (`C:/Users/...`) for native Windows programs rather than `/c/...`. Example (`bash`):\n" +
+	"  teamhub message send --file - <<'EOF'\n" +
+	"  ARR is $6.4M (200 seats @ $540).\n" +
+	"  EOF\n" +
+	"- Use `powershell` only for Windows-native administration (Registry, WMI/CIM, COM/Office automation, Windows services, ACLs, .NET APIs). In `powershell`, never use `<<'EOF'` or bash `\\$` escapes (backslash is not an escape character and double-quoted `$<digits>` expands to empty); use single quotes `'...'`, a single-quoted here-string (`@'` ... `'@ | ...`), or the `write` tool plus `--file <path>`. Example (`powershell`):\n" +
+	"  Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version"
 
 // codexWindowsPowerShellGuide tells Windows Codex Agents to avoid PowerShell
 // 5.1 argument quote stripping and default ASCII stdin piping when invoking
@@ -107,11 +117,11 @@ const StaticPrefixEndMarker = "<!-- LINGER_STATIC_PREFIX_END -->"
 
 // PiDaemonStaticGuides returns the trusted Daemon static guides added before
 // StaticPrefixEndMarker for managed Pi Runs, keeping warm-up aligned byte for byte.
-func PiDaemonStaticGuides(serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI bool) []string {
-	return daemonStaticGuidesFor("trusted", "pi", runtime.GOOS, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI)
+func PiDaemonStaticGuides(serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool) []string {
+	return daemonStaticGuidesFor("trusted", "pi", runtime.GOOS, serviceCommand, toolGuide, hostEnvironmentGuide, apiLink, modelGateway, teamHubCLI, windowsGitBash)
 }
 
-func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI bool) []string {
+func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand []string, toolGuide, hostEnvironmentGuide string, apiLink, modelGateway, teamHubCLI, windowsGitBash bool) []string {
 	var guides []string
 	if hostAccess == "trusted" {
 		guides = append(guides, trustedHostServiceInstructions, boundServiceInstructions(serviceCommand))
@@ -120,7 +130,7 @@ func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand 
 		guides = append(guides, toolGuide)
 	}
 	if hostEnvironmentGuide != "" {
-		if goos == "windows" && runtimeType == "claude" && hostEnvironmentGuide == WindowsHostEnvironmentGuide {
+		if goos == "windows" && (runtimeType == "claude" || (runtimeType == "pi" && windowsGitBash)) && hostEnvironmentGuide == WindowsHostEnvironmentGuide {
 			guides = append(guides, windowsBashHostEnvironmentGuide)
 		} else {
 			guides = append(guides, hostEnvironmentGuide)
@@ -129,7 +139,7 @@ func daemonStaticGuidesFor(hostAccess, runtimeType, goos string, serviceCommand 
 	if webGuide := webToolGuide(runtimeType, apiLink, modelGateway, teamHubCLI); webGuide != "" {
 		guides = append(guides, webGuide)
 	}
-	if shellGuide := shellToolGuide(runtimeType, goos, teamHubCLI); shellGuide != "" {
+	if shellGuide := shellToolGuide(runtimeType, goos, teamHubCLI, windowsGitBash); shellGuide != "" {
 		guides = append(guides, shellGuide)
 	}
 	return guides
@@ -146,12 +156,15 @@ func AssembleWarmupSystemPrompt(staticPart string, daemonStaticGuides []string) 
 	return staticSection + "\n\n" + StaticPrefixEndMarker
 }
 
-func shellToolGuide(runtimeType, goos string, teamHubCLI bool) string {
+func shellToolGuide(runtimeType, goos string, teamHubCLI, windowsGitBash bool) string {
 	if goos != "windows" || !teamHubCLI {
 		return ""
 	}
 	switch runtimeType {
 	case "pi":
+		if windowsGitBash {
+			return piWindowsDualShellGuide
+		}
 		return piWindowsPowerShellGuide
 	case "codex":
 		return codexWindowsPowerShellGuide
@@ -190,11 +203,17 @@ type ExecutionResolver struct {
 	TeamHubCLINodePath   string
 	ToolGuide            string // describes the Computer's local tools to every Operation
 	HostEnvironmentGuide string // describes host OS environment caveats to every Operation
-	Providers            map[string]ProviderInstallation
-	ProviderLookup       func(context.Context, string) (ProviderInstallation, bool, error)
-	WorkspaceGrants      map[string]WorkspaceGrant
-	Registrations        map[string]RegistrationBinding
-	RegistrationLookup   func(context.Context, string) (RegistrationBinding, bool, error)
+	// WindowsGitBash reports whether a usable non-WSL Git Bash binary is
+	// available for Windows Pi Runs, enabling dual bash+powershell guidance.
+	// When WindowsGitBashEnabled is non-nil it takes precedence so Daemon
+	// connections can gate dual-shell mode on welcome-negotiated service_features.
+	WindowsGitBash        bool
+	WindowsGitBashEnabled func() bool
+	Providers             map[string]ProviderInstallation
+	ProviderLookup        func(context.Context, string) (ProviderInstallation, bool, error)
+	WorkspaceGrants       map[string]WorkspaceGrant
+	Registrations         map[string]RegistrationBinding
+	RegistrationLookup    func(context.Context, string) (RegistrationBinding, bool, error)
 	// CLICredentials finds the Agent-level TeamHub CLI credential the Daemon
 	// stored. Nil leaves every Operation without a TeamHub CLI profile.
 	CLICredentials CLICredentialLookup
@@ -203,6 +222,13 @@ type ExecutionResolver struct {
 	}
 	// goos overrides runtime.GOOS in tests.
 	goos string
+}
+
+func (r ExecutionResolver) windowsGitBashEnabled() bool {
+	if r.WindowsGitBashEnabled != nil {
+		return r.WindowsGitBashEnabled()
+	}
+	return r.WindowsGitBash
 }
 
 func (r ExecutionResolver) targetOS() string {
@@ -296,6 +322,7 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		installation.APILink,
 		installation.ModelGateway,
 		cliInstalled && r.TeamHubCLIBin != "",
+		r.windowsGitBashEnabled(),
 	)
 	resolvedBase, resolvedDeveloper, systemPrompt, baseHadMarker, devHadMarker := assembleResolvedInstructions(
 		instructionValue(request.SessionOptions.BaseInstructions),

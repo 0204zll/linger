@@ -28,7 +28,7 @@ const ShellTextMessage = "Not run: the shell would change this teamhub command's
 // parameters are its arguments, so functions are not checked. A command the
 // parser cannot read is not judged.
 func ShellTextRewritten(command string) bool {
-	if !strings.Contains(command, "teamhub") || !strings.ContainsAny(command, "$`") {
+	if !strings.Contains(strings.ToLower(command), "teamhub") || !strings.ContainsAny(command, "$`") {
 		return false
 	}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
@@ -74,7 +74,11 @@ func pipelineStages(command *syntax.BinaryCmd, stages []*syntax.Stmt) []*syntax.
 
 func runsTeamHub(stmt *syntax.Stmt) bool {
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	return ok && len(call.Args) > 0 && path.Base(call.Args[0].Lit()) == "teamhub"
+	if !ok || len(call.Args) == 0 {
+		return false
+	}
+	base := path.Base(strings.ReplaceAll(call.Args[0].Lit(), `\`, "/"))
+	return isBarePowerShellTeamHub(base)
 }
 
 // stageRewritten reports a rewrite in a simple command's arguments or in the

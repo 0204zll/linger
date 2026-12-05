@@ -233,6 +233,7 @@ function resolveTsxImportUrl(nodeServicesDir, repoRoot) {
 export function exportNodeServicesDeveloperInstructions({
   repoRoot = resolveLingerRepo(),
   platform = "macos",
+  windowsGitBash = true,
   instructionTier = "compact",
   roomKind = "direct",
 } = {}) {
@@ -255,7 +256,8 @@ export function exportNodeServicesDeveloperInstructions({
   );
   const useDist = fs.existsSync(distModule);
   const targetUrl = pathToFileURL(useDist ? distModule : srcModule).href;
-  const shellDialect = platform === "windows" ? "windows-pi" : "posix";
+  const shellDialect =
+    platform === "windows" && !windowsGitBash ? "windows-pi" : "posix";
 
   const exporterScript = `
 import { assembleExecutionContextDeveloperInstructions } from ${JSON.stringify(targetUrl)};

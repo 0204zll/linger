@@ -123,6 +123,7 @@ function backendFixture(
   readRevision: () => number = () => 7,
   credential?: (input: { runnerRevision: number }) => Promise<void>,
   platform?: string,
+  windowsGitBash?: boolean,
 ) {
   const targets: RunnerOperationTarget[] = [];
   const relay = { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() };
@@ -135,6 +136,9 @@ function backendFixture(
       ...(platform === undefined
         ? {}
         : { localComputerPlatform: () => platform }),
+      ...(windowsGitBash === undefined
+        ? {}
+        : { localComputerHasWindowsGitBash: () => windowsGitBash }),
       ...(credential ? { ensureAgentCliCredential: credential } : {}),
       ...(inspectLocalContext ? { inspectLocalContext } : {}),
       async startOperation(target) {
@@ -318,22 +322,45 @@ describe("Local Context Runtime backend", () => {
   );
 
   it.each([
-    ["win32", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
-    ["win32", "codex", { instructionTier: "full", shellDialect: "windows" }],
+    ["win32", "pi", true, { instructionTier: "full" }],
+    ["windows", "pi", true, { instructionTier: "full" }],
+    [
+      "win32",
+      "pi",
+      false,
+      { instructionTier: "full", shellDialect: "windows-pi" },
+    ],
+    [
+      "windows",
+      "pi",
+      undefined,
+      { instructionTier: "full", shellDialect: "windows-pi" },
+    ],
+    [
+      "win32",
+      "codex",
+      true,
+      { instructionTier: "full", shellDialect: "windows" },
+    ],
     [
       "win32",
       "antigravity",
+      false,
       { instructionTier: "full", shellDialect: "windows" },
     ],
-    ["windows", "pi", { instructionTier: "full", shellDialect: "windows-pi" }],
-    ["windows", "codex", { instructionTier: "full", shellDialect: "windows" }],
-    ["win32", "claude", { instructionTier: "full" }],
-    ["windows", "claude", { instructionTier: "full" }],
-    ["darwin", "pi", { instructionTier: "full" }],
-    ["linux", "codex", { instructionTier: "full" }],
+    [
+      "windows",
+      "codex",
+      undefined,
+      { instructionTier: "full", shellDialect: "windows" },
+    ],
+    ["win32", "claude", false, { instructionTier: "full" }],
+    ["windows", "claude", undefined, { instructionTier: "full" }],
+    ["darwin", "pi", false, { instructionTier: "full" }],
+    ["linux", "codex", false, { instructionTier: "full" }],
   ] as const)(
-    "returns %s (%s) platform shell dialect from preflight",
-    async (platform, runtimeType, expected) => {
+    "returns %s (%s, windowsGitBash=%s) platform shell dialect from preflight",
+    async (platform, runtimeType, windowsGitBash, expected) => {
       const base = requestFixture();
       const { backend } = backendFixture(
         viewContent(FIRST).content,
@@ -343,6 +370,7 @@ describe("Local Context Runtime backend", () => {
         undefined,
         undefined,
         platform,
+        windowsGitBash,
       );
       expect(
         await backend.preflight?.({
@@ -359,6 +387,76 @@ describe("Local Context Runtime backend", () => {
       ).toEqual(expected);
     },
   );
+
+  it("resolveShellDialect returns undefined while offline and tracks live Windows Git Bash transitions", async () => {
+    let platform: string | undefined = "win32";
+    let windowsGitBash = false;
+    const relay = {
+      register: vi.fn(() => []),
+      rebind: vi.fn(),
+      revoke: vi.fn(),
+    };
+    const backend = createLocalContextRuntimeBackend({
+      gateway: {
+        requireLocalPlacement: vi.fn(() => ({
+          id: "local/qwen",
+          label: "Qwen",
+        })),
+        ensureReadyLocalAgentRunner: async () => 7,
+        readReadyLocalAgentRunnerRevision: () => 7,
+        localComputerPlatform: () => platform,
+        localComputerHasWindowsGitBash: () => windowsGitBash,
+        async startOperation() {
+          return completedOperation({
+            type: "run",
+            final_response: "done",
+            session: { threadId: "thread-1" },
+          });
+        },
+      },
+      contextViewContent: viewContent(FIRST, SECOND).content,
+      mcpRelay: relay,
+    });
+
+    const base = requestFixture();
+    const piActivation = await backend.activate({
+      ...base,
+      runtime: {
+        ...base.runtime,
+        placement: { ...base.runtime.placement, runtimeType: "pi" },
+      },
+    });
+    try {
+      expect(piActivation.resolveShellDialect?.()).toBe("windows-pi");
+      windowsGitBash = true;
+      expect(piActivation.resolveShellDialect?.()).toBe("posix");
+      platform = undefined;
+      expect(piActivation.resolveShellDialect?.()).toBeUndefined();
+      platform = "win32";
+      windowsGitBash = false;
+      expect(piActivation.resolveShellDialect?.()).toBe("windows-pi");
+      platform = "darwin";
+      expect(piActivation.resolveShellDialect?.()).toBe("posix");
+    } finally {
+      await piActivation.deactivate();
+    }
+
+    platform = "win32";
+    const codexActivation = await backend.activate({
+      ...base,
+      runtime: {
+        ...base.runtime,
+        placement: { ...base.runtime.placement, runtimeType: "codex" },
+      },
+    });
+    try {
+      expect(codexActivation.resolveShellDialect?.()).toBe("windows");
+      platform = undefined;
+      expect(codexActivation.resolveShellDialect?.()).toBeUndefined();
+    } finally {
+      await codexActivation.deactivate();
+    }
+  });
 
   it("wraps compact and minimal instructions in the compact Codex rules", async () => {
     const baseInstructions = async (tier: "full" | "compact" | "minimal") => {

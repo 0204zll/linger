@@ -57,6 +57,8 @@ type PrefixWarmupRunner struct {
 	ToolGuide            string
 	HostEnvironmentGuide string
 	TeamHubCLI           bool
+	WindowsGitBashPath   string
+	WindowsGitBashReport func() *bool
 	TempBase             string
 	HTTPClient           *http.Client
 	Timeout              time.Duration
@@ -83,7 +85,22 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		return false, nil
 	}
 
-	bundle, supported, err := r.staticPrefixes(ctx, contentURL)
+	activeGitBashPath := strings.TrimSpace(r.WindowsGitBashPath)
+	var queryGitBash *bool
+	if r.WindowsGitBashReport != nil {
+		report := r.WindowsGitBashReport()
+		if report == nil || !*report {
+			activeGitBashPath = ""
+		}
+		if report != nil {
+			enabled := *report && activeGitBashPath != ""
+			queryGitBash = &enabled
+		}
+	} else if activeGitBashPath != "" {
+		enabled := true
+		queryGitBash = &enabled
+	}
+	bundle, supported, err := r.staticPrefixes(ctx, contentURL, queryGitBash)
 	if err != nil {
 		return false, err
 	}
@@ -106,7 +123,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		alterEgoPrefix = bundle.Prefixes.AlterEgo.Compact
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(r.ServiceCommand, r.ToolGuide, r.HostEnvironmentGuide, true, true, r.TeamHubCLI)
+	guides := lingercontext.PiDaemonStaticGuides(r.ServiceCommand, r.ToolGuide, r.HostEnvironmentGuide, true, true, r.TeamHubCLI, activeGitBashPath != "")
 	if r.TempBase != "" {
 		if err := os.MkdirAll(r.TempBase, 0o700); err != nil {
 			return false, fmt.Errorf("create prefix warm-up temp root: %w", err)
@@ -142,6 +159,7 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		Env:                 install.Environment,
 		Logger:              slog.Default(),
 		ManagedMCPExtension: r.ManagedMCPExtension,
+		WindowsGitBashPath:  activeGitBashPath,
 	}
 	run := r.RunWarmup
 	if run == nil {
@@ -183,10 +201,18 @@ func (r *PrefixWarmupRunner) httpClient() *http.Client {
 	return defaultPrefixFetchClient
 }
 
-func (r *PrefixWarmupRunner) staticPrefixes(ctx context.Context, contentURL string) (staticPrefixBundle, bool, error) {
+func (r *PrefixWarmupRunner) staticPrefixes(ctx context.Context, contentURL string, windowsGitBash *bool) (staticPrefixBundle, bool, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, defaultPrefixFetchTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, contentURL+"/static-prefixes/v1", nil)
+	endpoint := contentURL + "/static-prefixes/v1"
+	if windowsGitBash != nil {
+		if *windowsGitBash {
+			endpoint += "?windows_git_bash=1"
+		} else {
+			endpoint += "?windows_git_bash=0"
+		}
+	}
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return staticPrefixBundle{}, false, err
 	}

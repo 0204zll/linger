@@ -47,7 +47,10 @@ type Options struct {
 	CLICredentials      *clicredential.Store
 	// TeamHubCLIBin is the bundled TeamHub CLI directory; live voice cards
 	// post through it as the Agent.
-	TeamHubCLIBin       string
+	TeamHubCLIBin string
+	// WindowsGitBash reports whether a usable non-WSL Git Bash executable is
+	// available on this Windows Computer. Nil indicates a non-Windows Computer.
+	WindowsGitBash      *bool
 	ComputerID          string
 	OperationResolver   OperationResolver
 	RetryDelay          func(attempt int) time.Duration
@@ -133,6 +136,7 @@ type Daemon struct {
 	computerPermissions ComputerPermissions
 	owners              []ComputerOwner
 	cliCredentials      *clicredential.Store
+	windowsGitBash      *bool
 	teamhubCLIBin       string
 	onModelUnavailable  func(runtimeType, modelID string)
 	modelInvokeUnready  func(runtimeType string) bool
@@ -214,6 +218,9 @@ type Daemon struct {
 	// dynamicReasoningEfforts holds whether the current Agent Service declared
 	// serviceFeatureDynamicReasoningEfforts in its welcome.
 	dynamicReasoningEfforts atomic.Bool
+	// windowsGitBashFeature holds whether the current Agent Service declared
+	// serviceFeatureWindowsGitBash in its welcome.
+	windowsGitBashFeature atomic.Bool
 	// antigravityHistory holds whether the current Agent Service declared
 	// serviceFeatureAntigravityHistory in its welcome.
 	antigravityHistory atomic.Bool
@@ -359,6 +366,11 @@ func New(options Options) (*Daemon, error) {
 	if options.Ledger == nil || options.Registrations == nil || options.Assignments == nil {
 		return nil, errors.New("daemon requires Operation, Registration and Assignment stores")
 	}
+	var windowsGitBash *bool
+	if options.WindowsGitBash != nil {
+		enabled := *options.WindowsGitBash
+		windowsGitBash = &enabled
+	}
 	return &Daemon{
 		controlPlane:          options.ControlPlane,
 		identityStore:         options.IdentityStore,
@@ -409,11 +421,29 @@ func New(options Options) (*Daemon, error) {
 		computerPermissions:   options.ComputerPermissions,
 		owners:                options.Owners,
 		cliCredentials:        options.CLICredentials,
+		windowsGitBash:        windowsGitBash,
 		teamhubCLIBin:         options.TeamHubCLIBin,
 		openMCPProxies:        mcpproxy.Open,
 		onModelUnavailable:    options.OnModelUnavailable,
 		modelInvokeUnready:    options.ModelInvokeUnready,
 	}, nil
+}
+
+// WindowsGitBashActive reports whether this Computer has a usable non-WSL Git
+// Bash executable and the connected Agent Service negotiated windows_git_bash.
+func (d *Daemon) WindowsGitBashActive() bool {
+	return d.windowsGitBash != nil && *d.windowsGitBash && d.windowsGitBashFeature.Load()
+}
+
+// WindowsGitBashReport returns the negotiated windows_git_bash state to
+// advertise on Windows Computers, or nil on non-Windows Computers or when the
+// connected Agent Service did not advertise windows_git_bash.
+func (d *Daemon) WindowsGitBashReport() *bool {
+	if d.windowsGitBash == nil || !d.windowsGitBashFeature.Load() {
+		return nil
+	}
+	enabled := *d.windowsGitBash
+	return &enabled
 }
 
 // Run loads or creates the Daemon Identity and keeps the Gateway stream

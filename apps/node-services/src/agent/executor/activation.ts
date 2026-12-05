@@ -123,6 +123,8 @@ export interface ContextRuntimeBackendActivation {
     signal: AbortSignal,
     options?: { readonly onLoadingLocalModel?: () => void },
   ): Promise<InstructionTier | undefined>;
+  /** Re-resolves the shell dialect before starting a new Run when host shell capabilities may have changed; returns undefined when the host platform is currently unavailable. */
+  resolveShellDialect?(): ShellDialect | undefined;
   setActiveRunContext(context: ToolRunContext | null): void;
   /** Installs the Agent CLI credential and attaches the per-Run CLI context. */
   prepareRunInput?(input: AgentInput, signal: AbortSignal): Promise<AgentInput>;
@@ -554,6 +556,7 @@ async function activateContextRuntime<TRuntimeSettings>(
       activationView,
       backend: backendActivation,
       instructionTier,
+      shellDialect,
       activationFeatures: acquired.activationFeatures,
       featureChecks: featurePreparation.checks,
       viewSession: acquired.viewSession!,
@@ -848,6 +851,7 @@ interface ActiveContextRuntimeScope<TRuntimeSettings> {
   readonly activationView: ActivationFeatureView;
   readonly backend: ContextRuntimeBackendActivation;
   readonly instructionTier: InstructionTier;
+  readonly shellDialect: ShellDialect | undefined;
   readonly activationFeatures: ComposedActivationFeatures | null;
   readonly featureChecks: readonly ((
     signal: AbortSignal,
@@ -921,6 +925,7 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     agentResourcesResolver && ordinaryMeta && executionResources,
   );
   const checksInstructionTier = backend.resolveInstructionTier !== undefined;
+  const checksShellDialect = backend.resolveShellDialect !== undefined;
   return Object.freeze({
     ref: request.ref,
     provider,
@@ -928,12 +933,21 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     runtimeSession: scope.runtimeSession,
     sessionSpec: backend.sessionSpec,
     ...(executionResources ? { executionResources } : {}),
-    ...(checksExecutionResources || checksInstructionTier
+    ...(checksExecutionResources || checksInstructionTier || checksShellDialect
       ? {
           async prepareNextRun(
             nextSignal: AbortSignal,
             nextOptions?: { readonly onLoadingLocalModel?: () => void },
           ): Promise<boolean> {
+            if (backend.resolveShellDialect) {
+              const nextDialect = backend.resolveShellDialect();
+              if (
+                nextDialect !== undefined &&
+                nextDialect !== (scope.shellDialect ?? "posix")
+              ) {
+                return false;
+              }
+            }
             if (backend.resolveInstructionTier) {
               const nextTier = await backend.resolveInstructionTier(
                 nextSignal,

@@ -1,6 +1,15 @@
 #!/bin/sh
 # Runs the bundled teamhub CLI with the Node built into Linger.
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # Git Bash resolves extensionless "teamhub" before "teamhub.exe", and
+    # MSYS_NO_PATHCONV=1 leaves POSIX $dir paths unreadable by native Node/Electron.
+    if [ -x "$dir/teamhub.exe" ]; then
+      exec "$dir/teamhub.exe" "$@"
+    fi
+    ;;
+esac
 app=""
 if [ -n "${LINGER_CLI_NODE_PATH:-}" ] && [ -x "$LINGER_CLI_NODE_PATH" ]; then
   app="$LINGER_CLI_NODE_PATH"

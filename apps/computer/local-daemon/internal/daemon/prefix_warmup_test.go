@@ -234,7 +234,7 @@ func TestPrefixWarmupRunnerSelectsVariantAndCleansTempDir(t *testing.T) {
 		},
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(serviceCommand, toolGuide, hostGuide, true, true, true)
+	guides := lingercontext.PiDaemonStaticGuides(serviceCommand, toolGuide, hostGuide, true, true, true, false)
 
 	// <= 128K selects compact variants.
 	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
@@ -353,7 +353,7 @@ func TestPrefixWarmupRunnerSelectsMinimalVariantWithCompactFallback(t *testing.T
 		},
 	}
 
-	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true)
+	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true, false)
 	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
 		ModelID:       "model-16k",
 		PiModel:       "localmodels/model-16k",
@@ -448,5 +448,65 @@ func TestPrefixWarmupRunnerOpensAndClosesMCPServersOnce(t *testing.T) {
 	}
 	if len(seenConfigs) != 2 || seenConfigs[0] != string(wantMCP) || seenConfigs[1] != string(wantMCP) {
 		t.Fatalf("mcpConfigs = %q, want %s for both pins", seenConfigs, wantMCP)
+	}
+}
+
+func TestPrefixWarmupRunnerPassesWindowsGitBashQueryParamWhenNegotiated(t *testing.T) {
+	var seenQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/conn/static-prefixes/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		seenQueries = append(seenQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":                    1,
+			"marker":                     lingercontext.StaticPrefixEndMarker,
+			"compact_max_context_tokens": 128 * 1024,
+			"prefixes": map[string]any{
+				"meta":      map[string]any{"full": "META", "compact": "META"},
+				"alter_ego": map[string]any{"full": "ALTER", "compact": "ALTER"},
+			},
+		})
+	}))
+	defer server.Close()
+
+	var report *bool
+	var seenBashPaths []string
+	runner := &PrefixWarmupRunner{
+		ContentURL: func() string { return server.URL + "/conn" },
+		PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+			return lingercontext.ProviderInstallation{ExecutablePath: "/usr/local/bin/pi"}, true
+		},
+		ManagedMCPExtension:  "/opt/tools/pi-mcp.mjs",
+		WindowsGitBashPath:   `C:\Linger\resources\runtime\git-bash\bin\bash.exe`,
+		WindowsGitBashReport: func() *bool { return report },
+		HTTPClient:           server.Client(),
+		RunWarmup: func(_ context.Context, profile native.Profile, _ string, _ string, _ string, _ native.StrataPinSpec, _ json.RawMessage) error {
+			seenBashPaths = append(seenBashPaths, profile.WindowsGitBashPath)
+			return nil
+		},
+	}
+
+	if done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{ModelID: "m1", PiModel: "localmodels/m1", Engine: "polystrata"}); err != nil || !done {
+		t.Fatalf("unnegotiated Warmup = (%t, %v)", done, err)
+	}
+	disabled := false
+	report = &disabled
+	if done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{ModelID: "m1", PiModel: "localmodels/m1", Engine: "polystrata"}); err != nil || !done {
+		t.Fatalf("windows_git_bash=0 Warmup = (%t, %v)", done, err)
+	}
+	enabled := true
+	report = &enabled
+	if done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{ModelID: "m1", PiModel: "localmodels/m1", Engine: "polystrata"}); err != nil || !done {
+		t.Fatalf("windows_git_bash=1 Warmup = (%t, %v)", done, err)
+	}
+
+	if len(seenQueries) != 3 || seenQueries[0] != "" || seenQueries[1] != "windows_git_bash=0" || seenQueries[2] != "windows_git_bash=1" {
+		t.Fatalf("queries = %q, want [\"\", \"windows_git_bash=0\", \"windows_git_bash=1\"]", seenQueries)
+	}
+	if len(seenBashPaths) != 6 || seenBashPaths[0] != "" || seenBashPaths[2] != "" || seenBashPaths[4] != runner.WindowsGitBashPath {
+		t.Fatalf("profile WindowsGitBashPaths = %q", seenBashPaths)
 	}
 }

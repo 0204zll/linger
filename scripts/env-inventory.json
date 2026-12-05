@@ -66,7 +66,7 @@
     },
     "platform": {
       "owner": "out-of-env",
-      "description": "Variables injected by the runtime environment: image build info, the teamhub-cli runtime, Computer on user machines (including Antigravity's GEMINI_API_KEY and GOOGLE_API_KEY), deployment platforms, and the Room Document E2E harness. On Linux the Computer reads the desktop session's DISPLAY and WAYLAND_DISPLAY before it opens a browser window. The Desktop tray probe uses DBUS_SESSION_BUS_ADDRESS or the user bus socket in XDG_RUNTIME_DIR. The Desktop WSL launcher and Windows Local Computer Daemon use WSLENV and WSL_DISTRO_NAME to forward TeamHub CLI configuration and resolve local attachment paths across the Windows/WSL boundary. Not part of .env.",
+      "description": "Variables injected by the runtime environment: image build info, the teamhub-cli runtime, Computer on user machines (including Antigravity's GEMINI_API_KEY and GOOGLE_API_KEY), deployment platforms, and the Room Document E2E harness. On Linux the Computer reads the desktop session's DISPLAY and WAYLAND_DISPLAY before it opens a browser window. The Desktop tray probe uses DBUS_SESSION_BUS_ADDRESS or the user bus socket in XDG_RUNTIME_DIR. The Desktop WSL launcher and Windows Local Computer Daemon use WSLENV and WSL_DISTRO_NAME to forward TeamHub CLI configuration and resolve local attachment paths across the Windows/WSL boundary, and set MSYS_NO_PATHCONV and MSYS2_ARG_CONV_EXCL to prevent Git Bash MSYS2 path mangling. Not part of .env.",
       "names": [
         "APP_VERSION",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -96,6 +96,8 @@
         "LINGER_PI_SESSION_ROOT",
         "LINGER_TOOLS_NODE_PATH",
         "LINGER_WEB_URL",
+        "MSYS2_ARG_CONV_EXCL",
+        "MSYS_NO_PATHCONV",
         "TEAMHUB_AGENT_ID",
         "TEAMHUB_CONFIG",
         "TEAMHUB_PROFILE",

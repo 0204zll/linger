@@ -111,9 +111,25 @@ func TestShellTextHookPowerShellAndPosixRouting(t *testing.T) {
 		t.Fatalf("ps7 quotes = %d with %q, want 0", code, stderr.String())
 	}
 
+	// Both PowerShell 7 and 5.1 refuse numeric dollar amounts and \$ in double quotes.
+	for _, psDollar := range []string{
+		`{"tool_name":"powershell","powershell_51":false,"tool_input":{"command":"teamhub message send --content \"ARR $6.4M\""}}`,
+		`{"tool_name":"powershell","powershell_51":false,"tool_input":{"command":"teamhub message send --content \"\\$28,080\""}}`,
+		`{"tool_name":"powershell","powershell_51":true,"tool_input":{"command":"teamhub message send --content \"ARR $6.4M\""}}`,
+	} {
+		stderr.Reset()
+		if code := ShellTextHook(strings.NewReader(psDollar), &stderr); code != 2 {
+			t.Errorf("ShellTextHook(%q) = %d, want 2", psDollar, code)
+		}
+		if strings.TrimSpace(stderr.String()) != PowerShellDollarMessage {
+			t.Errorf("ShellTextHook(%q) stderr = %q, want PowerShellDollarMessage", psDollar, stderr.String())
+		}
+	}
+
 	// Bash and omitted tool_name remain routed to POSIX ShellTextRewritten.
 	for _, posix := range []string{
 		`{"tool_name":"bash","tool_input":{"command":"teamhub message send --content \"$180\""}}`,
+		`{"tool_name":"bash","tool_input":{"command":"teamhub.exe message send --content \"$180\""}}`,
 		`{"tool_input":{"command":"teamhub message send --content \"$180\""}}`,
 	} {
 		stderr.Reset()
