@@ -117,7 +117,7 @@ func windowsSchema(input map[string]any) {
 // and lock the workstation.
 func normalizeWindowsKeyToken(tok string) string {
 	switch strings.ToLower(strings.TrimSpace(tok)) {
-	case "cmd", "command", "super", "meta":
+	case "cmd", "command", "super", "meta", "control":
 		return "ctrl"
 	case "option", "opt":
 		return "alt"
@@ -251,8 +251,11 @@ func normalizeWindowsKeyArgs(name string, arguments map[string]any) {
 // isListableWindowsOwnedDialog reports whether a newly appeared visible owned
 // window on Windows looks like an interactive top-level dialog (such as Save
 // As, Open, Confirm, or Extract All) rather than an untitled or tiny helper.
-func isListableWindowsOwnedDialog(item listedWindow) bool {
+func isListableWindowsOwnedDialog(item listedWindow, candID windowsWindowIdentity) bool {
 	if !item.IsOnScreen || strings.TrimSpace(item.Title) == "" || item.WindowID <= 0 {
+		return false
+	}
+	if isExcludedWindowsBackgroundWindow(item, candID) || candID.ClassName == "ApplicationFrameWindow" {
 		return false
 	}
 	if (item.Bounds.Width > 0 || item.Bounds.Height > 0) && (item.Bounds.Width <= minVisiblePanelSide || item.Bounds.Height <= minVisiblePanelSide) {

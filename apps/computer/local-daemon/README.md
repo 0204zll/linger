@@ -1744,12 +1744,24 @@ window is in front or under the pointer when it arrives. The Daemon hides
 `bring_to_front`, which keeps another app in front of the user, `move_cursor`,
 which moves the user's pointer, and `invoke_menu`. As defense in depth against
 accidental workstation locks (`Win+L`), Windows `hotkey`, `press_key`, and
-modified pointer calls normalize `cmd`/`command`/`super`/`meta` to `ctrl` and
-`option`/`opt` to `alt`, and tool hints emit platform-appropriate `ctrl`
-shortcuts instead of macOS `cmd`/Finder hints. `run_actions` also exposes the
-optional `read` argument on Windows (for `clickMany({screenshot: true})`), and
-post-input `detectNewOwnedWindows` populates `_meta.modal_window_ids` for newly
-opened visible titled owned dialogs (larger than `40x40`). `double_click` and
+modified pointer calls normalize `cmd`/`command`/`super`/`meta`/`control` to
+`ctrl` and `option`/`opt` to `alt`, and tool hints emit platform-appropriate
+`ctrl` shortcuts instead of macOS `cmd`/Finder hints. Canonical Windows desktop
+selectors (`Calculator`, `Notepad`, `File Explorer`, `Settings`, `Paint`,
+`Photos`, `Terminal`, `PowerShell`, `Command Prompt`) resolve language-agnostically
+through OS-level `AppUserModelID`s, executable basenames, allowed Win32 window
+classes (`CabinetWClass`/`ExploreWClass`), and `ApplicationFrameHost` child or
+out-of-band `CoreWindow` inspection while filtering shell/helper/popup HWNDs
+(`Shell_TrayWnd`, `Progman`, `WorkerW`, `PopupWindowSiteBridge`, and driver
+cursor overlays). When a XAML `hotkey` misses a lazily materialized UIA
+`AcceleratorKey`, the Daemon expands top-level menu bar items in the background
+and retries (or routes hybrid Win32 + XAML Islands hotkeys through
+`DesktopChildSiteBridge`/`DesktopWindowXamlSource`), and `#32770` Common Item
+file dialogs normalize structural `AutomationId`s (`System.*`, `FileNameControlHost`,
+`1001`, and `IDOK` `1`) across full and delta reads. `run_actions` also exposes
+the optional `read` argument on Windows (for `clickMany({screenshot: true})`),
+and post-input `detectNewOwnedWindows` populates `_meta.modal_window_ids` for
+newly opened visible titled owned dialogs (larger than `40x40`). `double_click` and
 `right_click` are refused in a Chromium window (class `Chrome_WidgetWin_*` or
 `CefBrowser*`: Chrome, Edge and Electron apps), where Cua sends them as real
 mouse events. Cua's background refusals, which recommend a foreground retry or

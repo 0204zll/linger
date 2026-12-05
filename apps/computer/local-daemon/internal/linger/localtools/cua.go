@@ -105,8 +105,11 @@ type cuaSession struct {
 	// pixel scale factor (plus the window size it was measured at) used solely by
 	// retryEditableTextClickByCenter. Kept separate from coordScales so wide
 	// (>1366pt) windows never cross-contaminate normalized screenshot scaling.
-	logicalScales map[string]logicalWindowScale
-	frame         windowFrame
+	logicalScales  map[string]logicalWindowScale
+	winFileDialogs map[string]bool
+	frame          windowFrame
+	// goos overrides runtime.GOOS in cross-platform unit tests.
+	goos string
 }
 
 type cachedModalPanels struct {
@@ -1528,7 +1531,11 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 			}
 		}
 	}
-	result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	if c.targetOS() == "windows" {
+		result, err = c.dispatchWindowsDriverCall(ctx, name, arguments)
+	} else {
+		result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
+	}
 	if err == nil && runtime.GOOS == "darwin" && name == "bring_to_front" && !failed(result) && arguments["window_id"] != nil {
 		c.clearWindowOtherSpace(arguments["window_id"])
 		c.setWindowAXUnresolved(arguments["window_id"], false)
@@ -2693,7 +2700,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			}
 		}
 	}
-	if err == nil && runtime.GOOS == "windows" && !failed(result) && (name == "list_windows" || name == "launch_app") {
+	if err == nil && c.targetOS() == "windows" && !failed(result) && (name == "list_windows" || name == "launch_app") {
 		c.recordWindowsKnown(name, arguments, result)
 	}
 	var panelState panelProbeResult
@@ -2747,8 +2754,13 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			c.recordPanelsKnown(targetPID, panelState.panels)
 		}
 	}
+	if err == nil && name == "get_window_state" && !failed(result) && c.targetOS() == "windows" {
+		result = c.normalizeWindowsWindowState(arguments["pid"], arguments["window_id"], result)
+	}
 	if err == nil && name == "get_window_state" && arguments["include_accessibility_tree"] != false {
-		c.op.reads.observe(result)
+		if c.op != nil {
+			c.op.reads.observe(result)
+		}
 		c.readAgentChromeWindow(arguments["pid"], arguments["window_id"])
 	}
 	if name == "get_window_state" {
@@ -2757,7 +2769,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		}
 	}
 	if err == nil && name == "get_window_state" && !failed(result) {
-		result = cleanWindowStateResult(result, runtime.GOOS == "darwin")
+		result = cleanWindowStateResult(result, c.targetOS() == "darwin")
 		result = compactDiffResult(result)
 		if arguments["include_accessibility_tree"] != false {
 			if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
@@ -2833,7 +2845,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 	postMessageHotkey := err == nil && ctx.Value(cuaInternalInput{}) == nil && isWindowsPostMessageHotkey(runtime.GOOS, name, arguments, result)
 	var confirmedDialogIDs []uint32
 	didReadback := false
-	if err == nil && inputTools[name] && ctx.Value(cuaInternalInput{}) == nil && (runtime.GOOS != "darwin" || namedWindow) {
+	if err == nil && inputTools[name] && ctx.Value(cuaInternalInput{}) == nil && (c.targetOS() != "darwin" || namedWindow) {
 		var probed panelProbeResult
 		result, confirmedDialogIDs, probed = c.withWindowState(ctx, name, arguments, result, visual)
 		didReadback = true
@@ -3543,11 +3555,16 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	readMeta := func(args map[string]any) readOutcome {
 		args["pid"], args["window_id"], args["session"] = pid, window, arguments["session"]
 		data, err := c.client.request(ctx, "tools/call", map[string]any{"name": "get_window_state", "arguments": args})
-		if err == nil && args["include_accessibility_tree"] != false {
+		if err == nil && !failed(data) {
+			data = cleanWindowStateResult(data, false)
+			if c.targetOS() == "windows" {
+				data = c.normalizeWindowsWindowState(pid, window, data)
+			}
+		}
+		if err == nil && c.op != nil && args["include_accessibility_tree"] != false {
 			c.op.reads.observe(data)
 		}
 		if err == nil && !failed(data) {
-			data = cleanWindowStateResult(data, false)
 			if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && args["include_screenshot"] != false {
 				var scale windowCoordScale
 				var sawImage bool
@@ -3661,11 +3678,12 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		if added == nil {
 			added = read(map[string]any{"include_screenshot": false, "max_elements": float64(500), "timeout_ms": float64(windowReadTimeoutMs)})
 		}
-		if added == nil && sleepContext(ctx, windowRetryDelay) == nil {
+		windowClosedOnWindows := added == nil && c.targetOS() == "windows" && c.isWindowsTargetClosed(ctx, pid, window)
+		if added == nil && !windowClosedOnWindows && sleepContext(ctx, windowRetryDelay) == nil {
 			// A window that has just opened can be unreadable for a moment.
 			added = read(map[string]any{"include_screenshot": false, "max_elements": float64(500), "timeout_ms": float64(windowRetryTimeoutMs)})
 		}
-		if added == nil {
+		if added == nil && !windowClosedOnWindows {
 			for _, item := range read(map[string]any{"include_screenshot": true, "include_accessibility_tree": false, "display_only": true}) {
 				var kind struct {
 					Type string `json:"type"`
@@ -3677,10 +3695,28 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		}
 	}
 	readUnavailable := added == nil
+	windowClosedAfterInput := readUnavailable && c.targetOS() == "windows" && c.isWindowsTargetClosed(ctx, pid, window)
 	if added == nil {
-		// The input ran; only the read failed, so its effect is not known.
-		note, _ := json.Marshal(map[string]string{"type": "text", "text": "COMPUTER_VIEW_UNAVAILABLE: the window could not be read after this input, so its effect is not shown; read it with get_window_state before relying on the effect."})
-		added = []json.RawMessage{note}
+		if windowClosedAfterInput {
+			widInt, _ := asFloat64(window)
+			note, _ := json.Marshal(map[string]string{"type": "text", "text": fmt.Sprintf("Window %d closed after input.", int64(widInt))})
+			added = []json.RawMessage{note}
+			var meta map[string]any
+			if rawMeta, ok := merged["_meta"]; ok {
+				_ = json.Unmarshal(rawMeta, &meta)
+			}
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta["window_closed"] = true
+			if encodedMeta, err := json.Marshal(meta); err == nil {
+				merged["_meta"] = encodedMeta
+			}
+		} else {
+			// The input ran; only the read failed, so its effect is not known.
+			note, _ := json.Marshal(map[string]string{"type": "text", "text": "COMPUTER_VIEW_UNAVAILABLE: the window could not be read after this input, so its effect is not shown; read it with get_window_state before relying on the effect."})
+			added = []json.RawMessage{note}
+		}
 	} else if setValueCheck.active {
 		if noteText := c.verifySetValueReadback(setValueCheck, pid, window, added, wasUnchanged); noteText != "" {
 			if note, err := json.Marshal(map[string]string{"type": "text", "text": noteText}); err == nil {
@@ -3691,10 +3727,10 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	var newModalIDs []uint32
 	var probed panelProbeResult
 	var ownedNotes []json.RawMessage
-	if c.shouldProbeOwnedWindows(runtime.GOOS, toolName, pid, readUnavailable, wasReindexed, wasUnchanged) {
+	if c.shouldProbeOwnedWindows(c.targetOS(), toolName, pid, readUnavailable, wasReindexed, wasUnchanged) {
 		var detectedIDs []uint32
 		var panelResult panelProbeResult
-		ownedNotes, detectedIDs, panelResult = c.detectNewOwnedWindows(ctx, runtime.GOOS, pid, window, arguments["session"], panelProbeResult{})
+		ownedNotes, detectedIDs, panelResult = c.detectNewOwnedWindows(ctx, c.targetOS(), pid, window, arguments["session"], panelProbeResult{})
 		if len(ownedNotes) > 0 {
 			added = append(added, ownedNotes...)
 		}
@@ -4003,6 +4039,9 @@ func (c *cuaSession) shouldProbeOwnedWindows(platform, toolName string, pid any,
 	default:
 		return false
 	}
+	if platform == "windows" && (toolName == "hotkey" || toolName == "invoke_menu") {
+		return true
+	}
 	return readUnavailable || wasReindexed || wasUnchanged
 }
 
@@ -4029,6 +4068,9 @@ func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, r
 	if !hasFilter && listed.Structured.PID > 0 {
 		filterPID, hasFilter = listed.Structured.PID, true
 	}
+	appFilter, _ := arguments["app"].(string)
+	isWin := c.targetOS() == "windows"
+	partial := isWin && (name == "launch_app" || strings.TrimSpace(appFilter) != "")
 	grouped := map[int]map[float64]bool{}
 	if hasFilter && filterPID > 0 {
 		grouped[int(filterPID)] = map[float64]bool{}
@@ -4047,6 +4089,9 @@ func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, r
 		if p <= 0 || item.WindowID <= 0 {
 			continue
 		}
+		if isWin && isExcludedWindowsBackgroundWindow(item, windowsInspectWindow(int64(p), int64(item.WindowID))) {
+			continue
+		}
 		if grouped[int(p)] == nil {
 			grouped[int(p)] = map[float64]bool{}
 		}
@@ -4058,6 +4103,10 @@ func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, r
 		c.winKnown = map[int]map[float64]bool{}
 	}
 	for pid, known := range grouped {
+		if partial {
+			c.mergeWinKnownLocked(pid, known)
+			continue
+		}
 		if gone := c.replaceWinKnownLocked(pid, known); len(gone) > 0 {
 			if goneByPID == nil {
 				goneByPID = map[int][]float64{}
@@ -4068,6 +4117,22 @@ func (c *cuaSession) recordWindowsKnown(name string, arguments map[string]any, r
 	c.mu.Unlock()
 	for pid, gone := range goneByPID {
 		c.forgetWindows(pid, gone)
+	}
+}
+
+func (c *cuaSession) mergeWinKnownLocked(pid int, known map[float64]bool) {
+	if len(known) == 0 {
+		if c.winKnown[pid] == nil {
+			c.winKnown[pid] = map[float64]bool{}
+		}
+		return
+	}
+	if c.winKnown[pid] == nil {
+		c.winKnown[pid] = maps.Clone(known)
+		return
+	}
+	for wid := range known {
+		c.winKnown[pid][wid] = true
 	}
 }
 
@@ -4216,6 +4281,11 @@ func (c *cuaSession) forgetWindows(pid int, windowIDs []float64) {
 				delete(c.knownModals, pid)
 			}
 		}
+		if len(c.winFileDialogs) > 0 {
+			for _, wid := range windowIDs {
+				delete(c.winFileDialogs, fmt.Sprintf("%d:%d", pid, int64(wid)))
+			}
+		}
 		c.mu.Unlock()
 	}
 	if c.snapshots == nil {
@@ -4325,6 +4395,18 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 			panelState.ok = true
 		}
 	}
+	var winTargetID windowsWindowIdentity
+	var winCandIDs map[float64]windowsWindowIdentity
+	if platform == "windows" {
+		winTargetID = windowsInspectWindow(int64(p), int64(w))
+		winCandIDs = make(map[float64]windowsWindowIdentity, len(*listed.Structured.Windows))
+		for _, item := range *listed.Structured.Windows {
+			if item.WindowID <= 0 || (item.PID > 0 && int(item.PID) != int(p)) {
+				continue
+			}
+			winCandIDs[item.WindowID] = windowsInspectWindow(int64(p), int64(item.WindowID))
+		}
+	}
 	c.mu.Lock()
 	prev := c.winKnown[int(p)]
 	var prevPanels map[float64]bool
@@ -4347,6 +4429,13 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 		if platform == "darwin" && isHelperMacWindow(item) {
 			continue
 		}
+		var candID windowsWindowIdentity
+		if platform == "windows" {
+			candID = winCandIDs[item.WindowID]
+			if isExcludedWindowsBackgroundWindow(item, candID) {
+				continue
+			}
+		}
 		if platform == "darwin" && item.Layer == floatingPanelLayer {
 			if item.IsOnScreen && strings.TrimSpace(item.Title) != "" {
 				driverFloating[item.WindowID] = item
@@ -4357,16 +4446,19 @@ func (c *cuaSession) detectNewOwnedWindows(ctx context.Context, platform string,
 		if item.WindowID == w || !item.IsOnScreen {
 			continue
 		}
+		if platform == "windows" && !isWindowsCandidateOwnedByTarget(candID, winTargetID, int64(w)) {
+			continue
+		}
 		if prev != nil && !prev[item.WindowID] && !emitted[item.WindowID] {
 			emitted[item.WindowID] = true
 			note, _ := json.Marshal(map[string]string{
 				"type": "text",
-				"text": fmt.Sprintf("NEW_OWNED_WINDOW window_id=%v title=%q", item.WindowID, item.Title),
+				"text": fmt.Sprintf("NEW_OWNED_WINDOW window_id=%d title=%q", int64(item.WindowID), item.Title),
 			})
 			notes = append(notes, note)
 			if platform == "darwin" && item.Layer == 0 && strings.TrimSpace(item.Title) != "" {
 				newLayer0Candidates = append(newLayer0Candidates, item)
-			} else if platform == "windows" && isListableWindowsOwnedDialog(item) {
+			} else if platform == "windows" && isListableWindowsOwnedDialog(item, candID) {
 				windowsDialogIDs = append(windowsDialogIDs, uint32(item.WindowID))
 			}
 		}
