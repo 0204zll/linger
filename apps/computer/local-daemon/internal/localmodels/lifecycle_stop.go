@@ -660,6 +660,9 @@ func toolMightSupportFullShutdown(tool *Tool) bool {
 	if tool == nil {
 		return false
 	}
+	if supported, known := tool.HasCapabilityFromDisk("library_unload_all"); known {
+		return supported
+	}
 	if modDir := strings.TrimSpace(tool.ModuleDirectory); modDir != "" {
 		unloadPy := filepath.Join(filepath.Clean(modDir), "localmodels", "library_unload.py")
 		if info, err := os.Lstat(unloadPy); err == nil && info.Mode().IsRegular() {

@@ -267,6 +267,12 @@ take precedence.
   sends it. TeamHub must accept the field before an Agent Service advertises
   the feature, because the snapshot relay records the row unchanged and an
   older TeamHub rejects unknown fields.
+- `local_models_forward_compat` and `local_speech_forward_compat` are advertised
+  to every Computer: the former lets a Daemon send `engine: "mlx"` and up to
+  1024 `LocalModelsSnapshot.models` rows without tripping older Agent Services'
+  enum or 256-item ceiling; the latter lets a Daemon send bounded ASCII Speech
+  engine identifiers outside `sherpa-onnx`/`whisper.cpp` and empty degraded
+  `quality_rating` values.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

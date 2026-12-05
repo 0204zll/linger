@@ -958,6 +958,7 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(engineBadgeCopy("polystrata")).toBe("PolyStrata");
     expect(engineBadgeCopy("llama.cpp")).toBe("llama.cpp");
     expect(engineBadgeCopy("strata")).toBe("Strata");
+    expect(engineBadgeCopy("mlx")).toBe("MLX");
     expect(engineBadgeCopy(undefined)).toBeUndefined();
 
     expect(engineHintCopy("polystrata", "gpu", translate)).toBe(

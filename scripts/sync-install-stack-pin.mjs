@@ -10,6 +10,11 @@ const MARKER_BEGIN = "# >>> stack release pin";
 const MARKER_END = "# <<< stack release pin";
 const BLOCK_PATTERN =
   /# >>> stack release pin\r?\n[\s\S]*?\r?\n# <<< stack release pin/g;
+const DISTRIBUTION_TARGETS = [
+  "apps/desktop/distribution/darwin-arm64.json",
+  "apps/desktop/distribution/linux-x64.json",
+  "apps/desktop/distribution/win32-x64.json",
+];
 
 function parseArgs(argv) {
   let mode = "check";
@@ -142,6 +147,39 @@ function syncTarget(root, relativePath, renderBlock) {
   };
 }
 
+function syncDistributionTarget(root, relativePath, pins) {
+  const fullPath = path.join(root, relativePath);
+  const current = readFileSync(fullPath, "utf8");
+  const eol = current.includes("\r\n") ? "\r\n" : "\n";
+  const parsed = JSON.parse(current);
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !parsed.localmodelsTool ||
+    typeof parsed.localmodelsTool !== "object" ||
+    Array.isArray(parsed.localmodelsTool)
+  ) {
+    throw new Error(`Missing localmodelsTool object in ${relativePath}`);
+  }
+  const restTool = Object.fromEntries(
+    Object.entries(parsed.localmodelsTool).filter(([key]) => key !== "version"),
+  );
+  const updatedDoc = {
+    ...parsed,
+    localmodelsTool: {
+      version: pins.version,
+      ...restTool,
+    },
+  };
+  const updated = JSON.stringify(updatedDoc, null, 2).replace(/\n/g, eol) + eol;
+  return {
+    relativePath,
+    fullPath,
+    changed: updated !== current,
+    updated,
+  };
+}
+
 function main() {
   const { mode, root } = parseArgs(process.argv.slice(2));
   const pins = readSourcePins(root);
@@ -151,6 +189,9 @@ function main() {
     ),
     syncTarget(root, "scripts/install/install.ps1", (eol) =>
       renderPowershellBlock(pins, eol),
+    ),
+    ...DISTRIBUTION_TARGETS.map((relativePath) =>
+      syncDistributionTarget(root, relativePath, pins),
     ),
   ];
 

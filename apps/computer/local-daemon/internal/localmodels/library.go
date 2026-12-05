@@ -34,7 +34,11 @@ const (
 	// maxRereadInterval bounds the backoff of status reads after failures.
 	maxRereadInterval = time.Minute
 	tailPollInterval  = 100 * time.Millisecond
-	maxEventLine      = 1 << 20
+	// maxEventLine bounds one streamed JSONL event line from a running job.
+	maxEventLine = 1 << 20
+	// maxStatusOutputBytes bounds a single buffered library status document
+	// (aligned with the 4 MiB Runner Gateway frame limit for up to 1024 models).
+	maxStatusOutputBytes = 4 << 20
 	// defaultEnsureLoadTimeout bounds how long a Run waits for its model to
 	// load before it starts.
 	defaultEnsureLoadTimeout = 10 * time.Minute
@@ -1542,7 +1546,11 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 // start or restart a long-lived server (the local model gateway) that
 // inherits its output and process group, and that server must survive.
 func (l *Library) runOnce(ctx context.Context, action Action) ([]byte, int, error) {
-	output, stderrBytes, exitCode, err := l.tool.runBuffered(ctx, l.environment, l.jobDirectory, "job", maxEventLine, l.tool.arguments(action), nil)
+	limit := int64(maxEventLine)
+	if action.Name == ActionRefresh {
+		limit = maxStatusOutputBytes
+	}
+	output, stderrBytes, exitCode, err := l.tool.runBuffered(ctx, l.environment, l.jobDirectory, "job", limit, l.tool.arguments(action), nil)
 	if exitCode != 0 && len(stderrBytes) > 0 {
 		// Local diagnostics only: tool prose can name local paths.
 		slog.Debug("local_models.tool_stderr", "action", action.Name, "stderr", string(stderrBytes))

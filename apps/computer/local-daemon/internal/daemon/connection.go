@@ -412,6 +412,8 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsCatalogV2.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsCatalogV2))
 	d.localModelsBestForTier.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsBestForTier))
 	d.localModelsDownloadSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDownloadSource))
+	d.localModelsForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsForwardCompat))
+	d.localSpeechForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalSpeechForwardCompat))
 	d.localModelLoadingStatus.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelLoadingStatus))
 	d.modelInvokeOutcomes.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeOutcomes))
 	d.localModelUnavailable.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelUnavailable))
@@ -626,10 +628,12 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsCatalogV2.Store(false)
 		d.localModelsBestForTier.Store(false)
 		d.localModelsDownloadSource.Store(false)
+		d.localModelsForwardCompat.Store(false)
 		d.localModelUnavailable.Store(false)
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil
+		d.localSpeechForwardCompat.Store(false)
 	}
 	if d.localTtsStream == stream {
 		d.localTtsStream = nil

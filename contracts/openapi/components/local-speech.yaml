@@ -23,17 +23,22 @@ components:
       pattern: "^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)$"
       maxLength: 32
     LocalSpeechEngine:
+      description: >-
+        Speech inference engine identifier (such as sherpa-onnx, whisper.cpp,
+        or a newer localmodels speech engine).
       type: string
-      enum: [sherpa-onnx, whisper.cpp]
-      x-enum-varnames:
-        - LocalSpeechEngineSherpaOnnx
-        - LocalSpeechEngineWhisperCpp
+      minLength: 1
+      maxLength: 64
     LocalSpeechQualityRating:
+      description: >-
+        Known speech quality tier, or empty string when a newer kit reports an
+        unrecognized tier.
       type: string
-      enum: [fast-cjk, high-multilingual]
+      enum: [fast-cjk, high-multilingual, ""]
       x-enum-varnames:
         - LocalSpeechQualityFastCjk
         - LocalSpeechQualityHighMultilingual
+        - LocalSpeechQualityUnknown
     LocalSpeechModelState:
       type: string
       enum: [absent, downloading, idle, loading, loaded, failed]

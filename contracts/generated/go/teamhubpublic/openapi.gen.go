@@ -2261,6 +2261,7 @@ func (e LocalModelDownloadProgressStep) Valid() bool {
 // Defines values for LocalModelEngine.
 const (
 	LocalModelEngineLlamaCpp   LocalModelEngine = "llama.cpp"
+	LocalModelEngineMlx        LocalModelEngine = "mlx"
 	LocalModelEnginePolystrata LocalModelEngine = "polystrata"
 	LocalModelEngineStrata     LocalModelEngine = "strata"
 )
@@ -2269,6 +2270,8 @@ const (
 func (e LocalModelEngine) Valid() bool {
 	switch e {
 	case LocalModelEngineLlamaCpp:
+		return true
+	case LocalModelEngineMlx:
 		return true
 	case LocalModelEnginePolystrata:
 		return true
@@ -3158,24 +3161,6 @@ func (e LocalSpeechEffectiveDevice) Valid() bool {
 	}
 }
 
-// Defines values for LocalSpeechEngine.
-const (
-	LocalSpeechEngineSherpaOnnx LocalSpeechEngine = "sherpa-onnx"
-	LocalSpeechEngineWhisperCpp LocalSpeechEngine = "whisper.cpp"
-)
-
-// Valid indicates whether the value is a known member of the LocalSpeechEngine enum.
-func (e LocalSpeechEngine) Valid() bool {
-	switch e {
-	case LocalSpeechEngineSherpaOnnx:
-		return true
-	case LocalSpeechEngineWhisperCpp:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for LocalSpeechErrorCode.
 const (
 	LOCALCOMPUTEROFFLINE           LocalSpeechErrorCode = "LOCAL_COMPUTER_OFFLINE"
@@ -3309,6 +3294,7 @@ func (e LocalSpeechModelState) Valid() bool {
 const (
 	LocalSpeechQualityFastCjk          LocalSpeechQualityRating = "fast-cjk"
 	LocalSpeechQualityHighMultilingual LocalSpeechQualityRating = "high-multilingual"
+	LocalSpeechQualityUnknown          LocalSpeechQualityRating = ""
 )
 
 // Valid indicates whether the value is a known member of the LocalSpeechQualityRating enum.
@@ -3317,6 +3303,8 @@ func (e LocalSpeechQualityRating) Valid() bool {
 	case LocalSpeechQualityFastCjk:
 		return true
 	case LocalSpeechQualityHighMultilingual:
+		return true
+	case LocalSpeechQualityUnknown:
 		return true
 	default:
 		return false
@@ -8849,8 +8837,8 @@ type LocalSpeechDownloadProgressStep string
 // LocalSpeechEffectiveDevice defines model for LocalSpeechEffectiveDevice.
 type LocalSpeechEffectiveDevice string
 
-// LocalSpeechEngine defines model for LocalSpeechEngine.
-type LocalSpeechEngine string
+// LocalSpeechEngine Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine).
+type LocalSpeechEngine = string
 
 // LocalSpeechError defines model for LocalSpeechError.
 type LocalSpeechError struct {
@@ -8881,17 +8869,21 @@ type LocalSpeechModel struct {
 	CommercialNotice *string                      `json:"commercial_notice,omitempty"`
 	DiskSizeBytes    int64                        `json:"disk_size_bytes"`
 	Download         *LocalSpeechDownloadProgress `json:"download,omitempty"`
-	Engine           LocalSpeechEngine            `json:"engine"`
-	Error            *LocalSpeechModelError       `json:"error,omitempty"`
-	GpuSupported     bool                         `json:"gpu_supported"`
+
+	// Engine Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine).
+	Engine       LocalSpeechEngine      `json:"engine"`
+	Error        *LocalSpeechModelError `json:"error,omitempty"`
+	GpuSupported bool                   `json:"gpu_supported"`
 
 	// Id Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
-	Id                LocalSpeechModelId       `json:"id"`
-	LanguageCount     int                      `json:"language_count"`
-	Languages         []string                 `json:"languages"`
-	License           string                   `json:"license"`
-	LicenseUrl        string                   `json:"license_url"`
-	Name              string                   `json:"name"`
+	Id            LocalSpeechModelId `json:"id"`
+	LanguageCount int                `json:"language_count"`
+	Languages     []string           `json:"languages"`
+	License       string             `json:"license"`
+	LicenseUrl    string             `json:"license_url"`
+	Name          string             `json:"name"`
+
+	// QualityRating Known speech quality tier, or empty string when a newer kit reports an unrecognized tier.
 	QualityRating     LocalSpeechQualityRating `json:"quality_rating"`
 	RamEstimateBytes  int64                    `json:"ram_estimate_bytes"`
 	State             LocalSpeechModelState    `json:"state"`
@@ -8910,7 +8902,7 @@ type LocalSpeechModelId = string
 // LocalSpeechModelState defines model for LocalSpeechModelState.
 type LocalSpeechModelState string
 
-// LocalSpeechQualityRating defines model for LocalSpeechQualityRating.
+// LocalSpeechQualityRating Known speech quality tier, or empty string when a newer kit reports an unrecognized tier.
 type LocalSpeechQualityRating string
 
 // LocalSpeechRefreshAccepted defines model for LocalSpeechRefreshAccepted.
@@ -8930,19 +8922,21 @@ type LocalSpeechRequestedDevice string
 // LocalSpeechRuntime defines model for LocalSpeechRuntime.
 type LocalSpeechRuntime struct {
 	// ActiveModel Stable localmodels speech catalog id, such as sensevoice-small or whisper-large-v3-turbo.
-	ActiveModel          *LocalSpeechModelId         `json:"active_model,omitempty"`
-	ActiveSessions       int                         `json:"active_sessions"`
-	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
-	Engine               *LocalSpeechEngine          `json:"engine,omitempty"`
-	FallbackDetail       *string                     `json:"fallback_detail,omitempty"`
-	FallbackReason       *LocalSpeechFallbackReason  `json:"fallback_reason,omitempty"`
-	IdleRemainingSeconds *int                        `json:"idle_remaining_seconds,omitempty"`
-	KeepLoadedSeconds    int                         `json:"keep_loaded_seconds"`
-	RamUsedBytes         int64                       `json:"ram_used_bytes"`
-	RequestedDevice      LocalSpeechRequestedDevice  `json:"requested_device"`
-	Running              bool                        `json:"running"`
-	State                LocalSpeechRuntimeState     `json:"state"`
-	VramUsedBytes        int64                       `json:"vram_used_bytes"`
+	ActiveModel     *LocalSpeechModelId         `json:"active_model,omitempty"`
+	ActiveSessions  int                         `json:"active_sessions"`
+	EffectiveDevice *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+
+	// Engine Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine).
+	Engine               *LocalSpeechEngine         `json:"engine,omitempty"`
+	FallbackDetail       *string                    `json:"fallback_detail,omitempty"`
+	FallbackReason       *LocalSpeechFallbackReason `json:"fallback_reason,omitempty"`
+	IdleRemainingSeconds *int                       `json:"idle_remaining_seconds,omitempty"`
+	KeepLoadedSeconds    int                        `json:"keep_loaded_seconds"`
+	RamUsedBytes         int64                      `json:"ram_used_bytes"`
+	RequestedDevice      LocalSpeechRequestedDevice `json:"requested_device"`
+	Running              bool                       `json:"running"`
+	State                LocalSpeechRuntimeState    `json:"state"`
+	VramUsedBytes        int64                      `json:"vram_used_bytes"`
 }
 
 // LocalSpeechRuntimeState defines model for LocalSpeechRuntimeState.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -358,8 +359,12 @@ func sanitizeLocalSpeechSnapshot(snapshot *teamhubinternal.LocalSpeechSnapshot) 
 		if !rt.RequestedDevice.Valid() {
 			rt.RequestedDevice = teamhubinternal.LocalSpeechRequestedDeviceCpu
 		}
-		if rt.Engine != nil && !rt.Engine.Valid() {
-			rt.Engine = nil
+		if rt.Engine != nil {
+			if cleaned := sanitizeLocalSpeechEngine(*rt.Engine); cleaned != "" {
+				rt.Engine = &cleaned
+			} else {
+				rt.Engine = nil
+			}
 		}
 		if rt.EffectiveDevice != nil && !rt.EffectiveDevice.Valid() {
 			rt.EffectiveDevice = nil
@@ -373,10 +378,27 @@ func sanitizeLocalSpeechSnapshot(snapshot *teamhubinternal.LocalSpeechSnapshot) 
 	}
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
+		model.Engine = strings.TrimSpace(model.Engine)
+		if !model.QualityRating.Valid() {
+			model.QualityRating = teamhubinternal.LocalSpeechQualityUnknown
+		}
 		if model.Download != nil && !model.Download.Step.Valid() {
 			model.Download.Step = teamhubinternal.LocalSpeechDownloadStepDownload
 		}
 	}
+}
+
+func sanitizeLocalSpeechEngine(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 64 {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] > 0x7e {
+			return ""
+		}
+	}
+	return trimmed
 }
 
 func validLocalSpeechSnapshot(snapshot teamhubinternal.LocalSpeechSnapshot) bool {
@@ -388,7 +410,7 @@ func validLocalSpeechSnapshot(snapshot teamhubinternal.LocalSpeechSnapshot) bool
 	seen := make(map[string]bool, len(snapshot.Models))
 	for _, model := range snapshot.Models {
 		if !localSpeechModelIDPattern.MatchString(model.Id) || seen[model.Id] ||
-			!model.Engine.Valid() || !model.QualityRating.Valid() || !model.State.Valid() {
+			sanitizeLocalSpeechEngine(model.Engine) == "" || !model.QualityRating.Valid() || !model.State.Valid() {
 			return false
 		}
 		seen[model.Id] = true

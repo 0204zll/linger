@@ -68,7 +68,6 @@ const (
 )
 
 var (
-	speechEngines          = []string{"sherpa-onnx", "whisper.cpp"}
 	speechQualityRatings   = []string{"fast-cjk", "high-multilingual"}
 	speechModelStates      = []string{"absent", "downloading", "idle", "loading", "loaded", "failed"}
 	speechRuntimeStates    = []string{"stopped", "standby", "loading", "loaded", "error"}
@@ -2053,6 +2052,37 @@ func (s *SpeechLibrary) runTool(ctx context.Context, args []string) (stdout, std
 	return string(outBytes), string(errBytes), nil
 }
 
+type speechStatusModel struct {
+	ID                string          `json:"id"`
+	Name              string          `json:"name"`
+	Engine            string          `json:"engine"`
+	Languages         []string        `json:"languages"`
+	LanguageCount     uint64          `json:"language_count"`
+	QualityRating     string          `json:"quality_rating"`
+	License           string          `json:"license"`
+	LicenseURL        string          `json:"license_url"`
+	CommercialNotice  *string         `json:"commercial_notice"`
+	DiskSizeBytes     uint64          `json:"disk_size_bytes"`
+	VRAMEstimateBytes uint64          `json:"vram_estimate_bytes"`
+	RAMEstimateBytes  uint64          `json:"ram_estimate_bytes"`
+	GPUSupported      bool            `json:"gpu_supported"`
+	State             string          `json:"state"`
+	CompatState       json.RawMessage `json:"compat_state"`
+	Active            bool            `json:"active"`
+	Download          *struct {
+		Step           string  `json:"step"`
+		DoneBytes      uint64  `json:"done_bytes"`
+		TotalBytes     uint64  `json:"total_bytes"`
+		BytesPerSecond uint64  `json:"bytes_per_second"`
+		Source         string  `json:"source"`
+		Connections    *uint64 `json:"connections"`
+	} `json:"download"`
+	Error *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 type speechStatusDoc struct {
 	Schema      string `json:"schema"`
 	ToolVersion string `json:"tool_version"`
@@ -2064,35 +2094,7 @@ type speechStatusDoc struct {
 		Language          string  `json:"language"`
 	} `json:"config"`
 	Runtime *sidecarRuntimePayload `json:"runtime"`
-	Models  []struct {
-		ID                string   `json:"id"`
-		Name              string   `json:"name"`
-		Engine            string   `json:"engine"`
-		Languages         []string `json:"languages"`
-		LanguageCount     uint64   `json:"language_count"`
-		QualityRating     string   `json:"quality_rating"`
-		License           string   `json:"license"`
-		LicenseURL        string   `json:"license_url"`
-		CommercialNotice  *string  `json:"commercial_notice"`
-		DiskSizeBytes     uint64   `json:"disk_size_bytes"`
-		VRAMEstimateBytes uint64   `json:"vram_estimate_bytes"`
-		RAMEstimateBytes  uint64   `json:"ram_estimate_bytes"`
-		GPUSupported      bool     `json:"gpu_supported"`
-		State             string   `json:"state"`
-		Active            bool     `json:"active"`
-		Download          *struct {
-			Step           string  `json:"step"`
-			DoneBytes      uint64  `json:"done_bytes"`
-			TotalBytes     uint64  `json:"total_bytes"`
-			BytesPerSecond uint64  `json:"bytes_per_second"`
-			Source         string  `json:"source"`
-			Connections    *uint64 `json:"connections"`
-		} `json:"download"`
-		Error *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	} `json:"models"`
+	Models  []json.RawMessage      `json:"models"`
 }
 
 func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, baseURL, keyFile string, err error) {
@@ -2138,11 +2140,26 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		baseURL = rtBaseURL
 		keyFile = rtKeyFile
 	}
-	for _, m := range doc.Models {
-		if !ValidModelID(m.ID) || !slices.Contains(speechEngines, m.Engine) ||
-			!slices.Contains(speechQualityRatings, m.QualityRating) || !slices.Contains(speechModelStates, m.State) {
+	for _, rawModel := range doc.Models {
+		var m speechStatusModel
+		if err := json.Unmarshal(rawModel, &m); err != nil {
+			slog.Warn("local_speech.model_skipped", "id", extractRawID(rawModel), "reason", err.Error())
+			continue
+		}
+		engine := sanitizeSafeASCIIEngine(m.Engine)
+		state := strings.TrimSpace(m.State)
+		if !slices.Contains(speechModelStates, state) {
+			if compat := rawString(m.CompatState); slices.Contains(speechModelStates, compat) {
+				state = compat
+			}
+		}
+		if !ValidModelID(m.ID) || engine == "" || !slices.Contains(speechModelStates, state) {
 			slog.Warn("local_speech.model_skipped", "id", m.ID, "engine", m.Engine, "state", m.State)
 			continue
+		}
+		qualityRating := strings.TrimSpace(m.QualityRating)
+		if !slices.Contains(speechQualityRatings, qualityRating) {
+			qualityRating = ""
 		}
 		langs := m.Languages
 		if langs == nil {
@@ -2151,17 +2168,17 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		wm := wire.LocalSpeechModel{
 			ID:                m.ID,
 			Name:              clip(strings.TrimSpace(m.Name), 200),
-			Engine:            m.Engine,
+			Engine:            engine,
 			Languages:         langs,
 			LanguageCount:     m.LanguageCount,
-			QualityRating:     m.QualityRating,
+			QualityRating:     qualityRating,
 			License:           clip(strings.TrimSpace(m.License), 128),
 			LicenseURL:        clip(strings.TrimSpace(m.LicenseURL), 2048),
 			DiskSizeBytes:     m.DiskSizeBytes,
 			VramEstimateBytes: m.VRAMEstimateBytes,
 			RamEstimateBytes:  m.RAMEstimateBytes,
 			GpuSupported:      m.GPUSupported,
-			State:             m.State,
+			State:             state,
 			Active:            m.Active,
 		}
 		if m.CommercialNotice != nil {
@@ -2294,6 +2311,14 @@ func (s *SpeechLibrary) checkSpeechUnsupportedFromDisk() (string, bool) {
 		return s.speechUnsupportedDetail(version), true
 	}
 	toolVersion := s.tool.CachedOrDiskVersion()
+	if supported, known := s.tool.HasCapabilityFromDisk("speech"); known {
+		if !supported {
+			s.setSpeechSupport(speechSupportNo, toolVersion)
+			return s.speechUnsupportedDetail(toolVersion), true
+		}
+		s.setSpeechSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
 	if toolVersion != "" {
 		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok {
 			if !atLeast {

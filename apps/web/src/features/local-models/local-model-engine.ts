@@ -13,6 +13,7 @@ const engineBadgeLabels: Record<Schemas["LocalModelEngine"], string> = {
   "llama.cpp": "llama.cpp",
   polystrata: "PolyStrata",
   strata: "Strata",
+  mlx: "MLX",
 };
 
 /** Compact engine pill label from the structured `engine` field. */

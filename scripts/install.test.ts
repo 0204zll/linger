@@ -1457,6 +1457,97 @@ describe("scripts/install/install.ps1 and release pin parity", () => {
     ]);
     expect(shBody).not.toContain("simplexai.com/stack");
     expect(ps1Body).not.toContain("simplexai.com/stack");
+
+    // Verify sync-install-stack-pin detects and repairs missing/drifted
+    // localmodelsTool.version in apps/desktop/distribution/*.json.
+    const tmpRoot = await createTempRoot();
+    await Promise.all([
+      mkdir(path.join(tmpRoot, "scripts", "installs"), { recursive: true }),
+      mkdir(path.join(tmpRoot, "scripts", "install"), { recursive: true }),
+      mkdir(path.join(tmpRoot, "apps", "desktop", "distribution"), {
+        recursive: true,
+      }),
+    ]);
+    await Promise.all([
+      copyFile(
+        path.join(repositoryRoot, "scripts", "installs", "stack.sh"),
+        path.join(tmpRoot, "scripts", "installs", "stack.sh"),
+      ),
+      copyFile(
+        path.join(repositoryRoot, "scripts", "installs", "stack.ps1"),
+        path.join(tmpRoot, "scripts", "installs", "stack.ps1"),
+      ),
+      copyFile(
+        installScriptPath,
+        path.join(tmpRoot, "scripts", "install", "install.sh"),
+      ),
+      copyFile(
+        path.join(repositoryRoot, "scripts", "install", "install.ps1"),
+        path.join(tmpRoot, "scripts", "install", "install.ps1"),
+      ),
+      ...["darwin-arm64.json", "linux-x64.json", "win32-x64.json"].map(
+        async (file) => {
+          const parsed = JSON.parse(
+            await readFile(
+              path.join(
+                repositoryRoot,
+                "apps",
+                "desktop",
+                "distribution",
+                file,
+              ),
+              "utf8",
+            ),
+          ) as { localmodelsTool: Record<string, unknown> };
+          delete parsed.localmodelsTool.version;
+          await writeFile(
+            path.join(tmpRoot, "apps", "desktop", "distribution", file),
+            `${JSON.stringify(parsed, null, 2)}\n`,
+            "utf8",
+          );
+        },
+      ),
+    ]);
+
+    await expect(
+      execFileAsync(
+        process.execPath,
+        [syncScript, "--check", "--root", tmpRoot],
+        {
+          cwd: repositoryRoot,
+          encoding: "utf8",
+        },
+      ),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining(
+        "apps/desktop/distribution/darwin-arm64.json",
+      ),
+    });
+
+    await execFileAsync(
+      process.execPath,
+      [syncScript, "--write", "--root", tmpRoot],
+      { cwd: repositoryRoot, encoding: "utf8" },
+    );
+    const { stdout: verifiedOut } = await execFileAsync(
+      process.execPath,
+      [syncScript, "--check", "--root", tmpRoot],
+      { cwd: repositoryRoot, encoding: "utf8" },
+    );
+    expect(verifiedOut).toContain("Verified install stack pins");
+    const syncedDarwin = JSON.parse(
+      await readFile(
+        path.join(
+          tmpRoot,
+          "apps",
+          "desktop",
+          "distribution",
+          "darwin-arm64.json",
+        ),
+        "utf8",
+      ),
+    ) as { localmodelsTool: { version?: string } };
+    expect(syncedDarwin.localmodelsTool.version).toBeTruthy();
   });
 
   it("downloads, SHA-256 verifies, and rejects tampered @simplexai/localmodels tarballs when run standalone", async () => {

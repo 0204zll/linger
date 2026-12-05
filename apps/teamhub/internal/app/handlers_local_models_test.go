@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -744,5 +745,106 @@ func TestLocalModelRefusalDetailsIncludesInvalidStateDetail(t *testing.T) {
 	})
 	if len(other) != 0 {
 		t.Fatalf("non-INVALID_STATE details = %+v, want empty", other)
+	}
+}
+
+func TestValidLocalModelsSnapshotAcceptsUpTo1024ModelsAndMlxEngine(t *testing.T) {
+	now := time.Now().UTC()
+	makeModels := func(count int) []teamhubinternal.LocalModel {
+		models := make([]teamhubinternal.LocalModel, count)
+		mlx := teamhubinternal.LocalModelEngineMlx
+		for i := range count {
+			models[i] = teamhubinternal.LocalModel{
+				Id:           "model-" + strconv.Itoa(i) + ":Q4",
+				Name:         "Model",
+				Description:  "Desc",
+				Quant:        "Q4",
+				Fit:          teamhubinternal.LocalModelFitUnified,
+				State:        teamhubinternal.LocalModelStateAbsent,
+				Availability: teamhubinternal.LocalModelAvailability{Downloadable: true},
+				Engine:       &mlx,
+			}
+		}
+		return models
+	}
+
+	for _, count := range []int{300, 1024} {
+		snap := teamhubinternal.LocalModelsSnapshot{
+			Available:  true,
+			ObservedAt: now,
+			Pools:      []teamhubinternal.LocalModelPool{},
+			Models:     makeModels(count),
+		}
+		sanitizeLocalModelsSnapshot(&snap)
+		if !validLocalModelsSnapshot(snap) {
+			t.Fatalf("expected snapshot with %d models to be valid", count)
+		}
+		if snap.Models[0].Engine == nil || *snap.Models[0].Engine != teamhubinternal.LocalModelEngineMlx {
+			t.Fatalf("expected mlx engine preserved, got %+v", snap.Models[0].Engine)
+		}
+	}
+
+	overLimit := teamhubinternal.LocalModelsSnapshot{
+		Available:  true,
+		ObservedAt: now,
+		Pools:      []teamhubinternal.LocalModelPool{},
+		Models:     makeModels(1025),
+	}
+	if validLocalModelsSnapshot(overLimit) {
+		t.Fatal("expected snapshot with 1025 models to be rejected")
+	}
+}
+
+func TestSanitizeLocalModelsSnapshotPreservesUnknownErrorRefusalMetadata(t *testing.T) {
+	var snapshot teamhubinternal.LocalModelsSnapshot
+	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	pool := "gpu:0"
+	need := int64(12_000_000_000)
+	free := int64(8_000_000_000)
+	shortfall := int64(4_000_000_000)
+	canForce := true
+	badCause := teamhubinternal.LocalModelErrorCause("FUTURE_CAUSE")
+	path := "/tmp/x"
+	snapshot.Models[0].State = teamhubinternal.LocalModelStateFailed
+	snapshot.Models[0].Error = &teamhubinternal.LocalModelError{
+		Code:           teamhubinternal.LocalModelErrorCode("FUTURE_MEMORY_CODE"),
+		Cause:          &badCause,
+		Path:           &path,
+		Pool:           &pool,
+		NeedBytes:      &need,
+		FreeBytes:      &free,
+		ShortfallBytes: &shortfall,
+		CanForce:       &canForce,
+	}
+
+	badPool := "npu:0"
+	snapshot.Models[1].State = teamhubinternal.LocalModelStateFailed
+	snapshot.Models[1].Error = &teamhubinternal.LocalModelError{
+		Code:      teamhubinternal.LocalModelErrorCode("FUTURE_NPU_CODE"),
+		Pool:      &badPool,
+		NeedBytes: &need,
+		CanForce:  &canForce,
+	}
+
+	sanitizeLocalModelsSnapshot(&snapshot)
+	if !validLocalModelsSnapshot(snapshot) {
+		t.Fatal("sanitized snapshot with unknown error refusal metadata was rejected")
+	}
+	err0 := snapshot.Models[0].Error
+	if err0 == nil || err0.Code != teamhubinternal.UNKNOWNERROR || err0.Cause != nil || err0.Path != nil ||
+		err0.Pool == nil || *err0.Pool != "gpu:0" ||
+		err0.NeedBytes == nil || *err0.NeedBytes != need ||
+		err0.FreeBytes == nil || *err0.FreeBytes != free ||
+		err0.ShortfallBytes == nil || *err0.ShortfallBytes != shortfall ||
+		err0.CanForce == nil || !*err0.CanForce {
+		t.Fatalf("unexpected sanitized error 0: %+v", err0)
+	}
+	err1 := snapshot.Models[1].Error
+	if err1 == nil || err1.Code != teamhubinternal.UNKNOWNERROR || err1.Pool != nil ||
+		err1.NeedBytes == nil || *err1.NeedBytes != need ||
+		err1.CanForce == nil || !*err1.CanForce {
+		t.Fatalf("unexpected sanitized error 1: %+v", err1)
 	}
 }

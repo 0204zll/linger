@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -31,10 +32,11 @@ type toolVersionCacheKey struct {
 }
 
 type toolManifestDoc struct {
-	Version     string            `json:"version"`
-	ToolVersion string            `json:"tool_version"`
-	Subcommands []string          `json:"subcommands"`
-	Assets      map[string]string `json:"assets"`
+	Version      string            `json:"version"`
+	ToolVersion  string            `json:"tool_version"`
+	Subcommands  []string          `json:"subcommands"`
+	Capabilities json.RawMessage   `json:"capabilities"`
+	Assets       map[string]string `json:"assets"`
 }
 
 func (t *Tool) versionCacheKey() toolVersionCacheKey {
@@ -233,7 +235,7 @@ func (t *Tool) Version(ctx context.Context, environment map[string]string, tempD
 		return "", false
 	}
 	args := t.arguments(Action{Name: ActionRefresh})
-	stdout, _, exitCode, err := t.runBuffered(ctx, environment, tempDir, "tool-version", maxEventLine, args, nil)
+	stdout, _, exitCode, err := t.runBuffered(ctx, environment, tempDir, "tool-version", maxStatusOutputBytes, args, nil)
 	if err != nil || exitCode != 0 {
 		return "", false
 	}
@@ -252,6 +254,150 @@ func (t *Tool) Version(ctx context.Context, environment map[string]string, tempD
 	return v, true
 }
 
+type parsedToolCapabilities struct {
+	isList bool
+	values map[string]bool
+}
+
+func parseToolCapabilities(raw json.RawMessage) (parsedToolCapabilities, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return parsedToolCapabilities{}, false
+	}
+	switch trimmed[0] {
+	case '[':
+		var items []json.RawMessage
+		if json.Unmarshal(trimmed, &items) != nil || len(items) == 0 {
+			return parsedToolCapabilities{}, false
+		}
+		values := make(map[string]bool, len(items))
+		for _, item := range items {
+			if name := rawString(item); name != "" {
+				values[name] = true
+			}
+		}
+		if len(values) == 0 {
+			return parsedToolCapabilities{}, false
+		}
+		return parsedToolCapabilities{isList: true, values: values}, true
+	case '{':
+		var entries map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &entries) != nil || len(entries) == 0 {
+			return parsedToolCapabilities{}, false
+		}
+		values := make(map[string]bool, len(entries))
+		for key, rawVal := range entries {
+			name := strings.TrimSpace(key)
+			if name == "" {
+				continue
+			}
+			if supported, ok := parseCapabilityValue(rawVal); ok {
+				values[name] = supported
+			}
+		}
+		if len(values) == 0 {
+			return parsedToolCapabilities{}, false
+		}
+		return parsedToolCapabilities{isList: false, values: values}, true
+	default:
+		return parsedToolCapabilities{}, false
+	}
+}
+
+func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false, true
+	}
+	var b bool
+	if json.Unmarshal(trimmed, &b) == nil {
+		return b, true
+	}
+	var n float64
+	if json.Unmarshal(trimmed, &n) == nil {
+		return n != 0, true
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		normalized := strings.TrimSpace(s)
+		return normalized != "" && !strings.EqualFold(normalized, "false") && normalized != "0", true
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, field := range []string{"supported", "enabled", "available"} {
+			if rawFlag, exists := obj[field]; exists {
+				if flag := rawBool(rawFlag); flag != nil {
+					return *flag, true
+				}
+			}
+		}
+		return len(obj) > 0, true
+	}
+	return false, false
+}
+
+func capabilityAliases(capability string) []string {
+	switch capability {
+	case "speech":
+		return []string{"speech", "speech_cli", "speech_status_v1", "speech_http_v1"}
+	case "tts":
+		return []string{"tts", "tts_cli", "tts_status_v1", "tts_http_v1"}
+	case "library_unload_all":
+		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown"}
+	default:
+		return []string{capability}
+	}
+}
+
+// HasCapabilityFromDisk reads optional structured capabilities (either a string
+// list or a capability map) from the installed kit's tool.json without spawning
+// Python or probing private Python filenames. known is false when tool.json has
+// no capabilities declaration covering capability.
+func (t *Tool) HasCapabilityFromDisk(capability string) (supported bool, known bool) {
+	if t == nil {
+		return false, false
+	}
+	normalized := strings.TrimSpace(capability)
+	if normalized == "" {
+		return false, false
+	}
+	aliases := capabilityAliases(normalized)
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok {
+			continue
+		}
+		parsed, hasCaps := parseToolCapabilities(doc.Capabilities)
+		if !hasCaps {
+			continue
+		}
+		if parsed.isList {
+			for _, candidate := range aliases {
+				if parsed.values[candidate] {
+					return true, true
+				}
+			}
+			return false, true
+		}
+		if val, exists := parsed.values[normalized]; exists {
+			return val, true
+		}
+		foundAlias := false
+		for _, candidate := range aliases[1:] {
+			if val, exists := parsed.values[candidate]; exists {
+				foundAlias = true
+				if val {
+					return true, true
+				}
+			}
+		}
+		if foundAlias {
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // HasSubcommandFromDisk checks whether the installed kit's tool.json manifest
 // or module tree includes the CLI module for subcommand ("speech" or "tts")
 // without spawning Python. known is false when neither manifest assets nor a
@@ -259,6 +405,9 @@ func (t *Tool) Version(ctx context.Context, environment map[string]string, tempD
 func (t *Tool) HasSubcommandFromDisk(subcommand string) (supported bool, known bool) {
 	if t == nil || subcommand == "" {
 		return false, false
+	}
+	if supported, known := t.HasCapabilityFromDisk(subcommand); known {
+		return supported, true
 	}
 	var cliModule string
 	switch subcommand {

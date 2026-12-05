@@ -34,6 +34,7 @@ const read = (target: string) =>
     platform: string;
     arch: string;
     localmodelsTool: {
+      version?: string;
       url: string;
       sha256: string;
       sourceCommit: string;
@@ -84,6 +85,7 @@ describe("desktop distributions", () => {
         voice.map((source) => [source.target, source.file !== undefined]),
       ).toEqual([[target, true]]);
       const tool = validateToolSource(value.localmodelsTool);
+      expect(tool.version).toBe(pin("STACK_VERSION"));
       expect(tool.url.endsWith(`/${pin("STACK_VERSION")}/${target}.tgz`)).toBe(
         true,
       );

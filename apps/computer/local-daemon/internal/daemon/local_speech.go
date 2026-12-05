@@ -18,6 +18,11 @@ import (
 // local_speech_action / local_asr_transcribe commands.
 const serviceFeatureLocalVoiceAsr = "local_voice_asr"
 
+// serviceFeatureLocalSpeechForwardCompat in runner.welcome's service_features
+// says the Agent Service accepts speech engines outside sherpa-onnx/whisper.cpp
+// and empty degraded quality_rating values on LocalSpeechModel rows.
+const serviceFeatureLocalSpeechForwardCompat = "local_speech_forward_compat"
+
 // LocalSpeechLibrary runs localmodels speech actions and local ASR
 // transcriptions on this Computer.
 type LocalSpeechLibrary interface {
@@ -36,6 +41,9 @@ func (d *Daemon) PublishLocalSpeech(snapshot wire.LocalSpeechSnapshot) {
 	d.connectionMu.Unlock()
 	if stream == nil {
 		return
+	}
+	if !d.localSpeechForwardCompat.Load() {
+		snapshot = downgradeLocalSpeechSnapshot(snapshot)
 	}
 	d.localSpeechRevision++
 	sentAt := time.Now().UTC()
@@ -61,6 +69,35 @@ func (d *Daemon) PublishLocalSpeech(snapshot wire.LocalSpeechSnapshot) {
 	if err != nil {
 		slog.Warn("local_speech.snapshot_not_sent", "revision", d.localSpeechRevision, "error", err)
 	}
+}
+
+func downgradeLocalSpeechSnapshot(snapshot wire.LocalSpeechSnapshot) wire.LocalSpeechSnapshot {
+	if snapshot.Runtime != nil {
+		rt := *snapshot.Runtime
+		if rt.Engine != "" && !isLegacySpeechEngine(rt.Engine) {
+			rt.Engine = ""
+		}
+		snapshot.Runtime = &rt
+	}
+	if len(snapshot.Models) > 0 {
+		models := make([]wire.LocalSpeechModel, 0, len(snapshot.Models))
+		for _, model := range snapshot.Models {
+			if !isLegacySpeechEngine(model.Engine) || !isLegacySpeechQualityRating(model.QualityRating) {
+				continue
+			}
+			models = append(models, model)
+		}
+		snapshot.Models = models
+	}
+	return snapshot
+}
+
+func isLegacySpeechEngine(engine string) bool {
+	return engine == "sherpa-onnx" || engine == "whisper.cpp"
+}
+
+func isLegacySpeechQualityRating(rating string) bool {
+	return rating == "fast-cjk" || rating == "high-multilingual"
 }
 
 func (d *Daemon) acceptsLocalSpeech(stream transport.Stream) bool {

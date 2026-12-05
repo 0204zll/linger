@@ -468,7 +468,18 @@ before a Run, the downloaded model that Run's Agent names.
   names `local_models_catalog_v2` (and stripped otherwise). The per-tier pick
   `best_for_tier` on `LocalModel` is sent only when `service_features` names
   `local_models_best_for_tier`: an Agent Service built before the field
-  otherwise closes the connection on the unknown model property. When
+  otherwise closes the connection on the unknown model property. Extended
+  `LocalModel.engine` values (`mlx`) and catalogs above 256 rows (up to 1024)
+  travel only when `service_features` names `local_models_forward_compat`
+  (otherwise `mlx` is cleared while keeping `engine_label`/`engine_display_name`
+  and rows are capped to 256 with installed and recommended rows kept first);
+  non-legacy Speech engines and empty degraded `quality_rating` values travel
+  only when `service_features` names `local_speech_forward_compat`. Per-row
+  decoding in `mapStatusWithSpecs` and `mapSpeechStatus` isolates incompatible
+  rows and unknown pools with structured warnings, honors optional
+  `compat_state` fallbacks (also in direct sidecar HTTP responses), preserves
+  structured refusal metadata on unknown `error.code` values, and reads
+  optional `tool.json` `capabilities` before probing private Python filenames. When
   `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
   `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
   concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)

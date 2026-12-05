@@ -1659,3 +1659,74 @@ func TestApplyRuntimePreservesNonRuntimeCatalogErrorsOnRecovery(t *testing.T) {
 		t.Fatalf("TTS non-runtime error was cleared on standby recovery: %+v", ttsSnap.Models[0])
 	}
 }
+
+func TestDecodeSidecarRuntimePayloadForwardCompatStates(t *testing.T) {
+	t.Run("compat_state_maps_unknown_state_without_fallback", func(t *testing.T) {
+		raw := []byte(`{
+			"running": true,
+			"state": "upgrading",
+			"compat_state": "loading",
+			"active_model": "sensevoice-small",
+			"engine": "mlx-audio",
+			"requested_device": "gpu",
+			"keep_loaded_seconds": 900
+		}`)
+		rt, outcome, err := decodeSidecarRuntimePayload(raw)
+		if err != nil || outcome != sidecarHTTPOK {
+			t.Fatalf("decodeSidecarRuntimePayload = (%+v, %v, %v), want sidecarHTTPOK", rt, outcome, err)
+		}
+		if rt.State != "loading" {
+			t.Fatalf("resolved state = %q, want loading", rt.State)
+		}
+		wireRT, _, _ := mapSpeechRuntimeFromPayload(&rt)
+		if wireRT == nil || wireRT.State != "loading" || wireRT.Engine != "mlx-audio" {
+			t.Fatalf("mapSpeechRuntimeFromPayload = %+v", wireRT)
+		}
+	})
+
+	t.Run("non_fatal_unknown_states_preserve_http_fast_path", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				name: "running_with_active_model_maps_to_loading",
+				body: `{"running":true,"state":"warming_up","active_model":"sensevoice-small","requested_device":"cpu","keep_loaded_seconds":900}`,
+				want: "loading",
+			},
+			{
+				name: "running_without_active_model_maps_to_standby",
+				body: `{"running":true,"state":"reconfiguring","active_model":null,"requested_device":"cpu","keep_loaded_seconds":900}`,
+				want: "standby",
+			},
+			{
+				name: "not_running_maps_to_stopped",
+				body: `{"running":false,"state":"draining","requested_device":"cpu","keep_loaded_seconds":900}`,
+				want: "stopped",
+			},
+			{
+				name: "with_error_maps_to_error",
+				body: `{"running":true,"state":"degraded","error":{"code":"GPU_RESET","message":"reset"},"requested_device":"gpu","keep_loaded_seconds":900}`,
+				want: "error",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				rt, outcome, err := decodeSidecarRuntimePayload([]byte(tc.body))
+				if err != nil || outcome != sidecarHTTPOK || rt.State != tc.want {
+					t.Fatalf("got (state=%q, outcome=%v, err=%v), want (state=%q, sidecarHTTPOK, nil)", rt.State, outcome, err, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("missing_or_empty_state_still_falls_back_to_cli", func(t *testing.T) {
+		for _, raw := range []string{`{}`, `{"running":true,"state":""}`, `{"running":true,"state":"bad\nstate"}`} {
+			_, outcome, err := decodeSidecarRuntimePayload([]byte(raw))
+			if outcome != sidecarHTTPFallback || err == nil {
+				t.Fatalf("raw=%s: got (outcome=%v, err=%v), want sidecarHTTPFallback", raw, outcome, err)
+			}
+		}
+	})
+}

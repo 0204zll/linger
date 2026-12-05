@@ -24,10 +24,11 @@ import (
 // an action; it matches the Agent Service's 30-second ack budget and stays
 // inside HTTPGateway's local-models client timeout.
 const (
-	localModelActionLifetime = 30 * time.Second
-	legacyLocalPiPrefix      = "localmodels-library/"
-	localPiProviderPrefix    = "localmodels-lib-"
-	legacyLocalAgentPiModel  = "localmodels/localmodels-agent"
+	localModelActionLifetime     = 30 * time.Second
+	maxLocalModelsSnapshotModels = 1024
+	legacyLocalPiPrefix          = "localmodels-library/"
+	localPiProviderPrefix        = "localmodels-lib-"
+	legacyLocalAgentPiModel      = "localmodels/localmodels-agent"
 )
 
 func normalizeLocalPiModel(piModel string) string {
@@ -82,6 +83,7 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 
 var (
 	localModelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	localModelPoolIDPattern    = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
 	localModelSourceURLPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
 	localModelGroupIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
 )
@@ -554,20 +556,20 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 			if !model.Error.Code.Valid() {
 				model.Error.Code = teamhubinternal.UNKNOWNERROR
 				model.Error.Cause, model.Error.Path = nil, nil
-				model.Error.Pool, model.Error.NeedBytes, model.Error.FreeBytes, model.Error.ShortfallBytes, model.Error.CanForce = nil, nil, nil, nil, nil
-			} else {
-				if model.Error.Cause != nil && !model.Error.Cause.Valid() {
-					model.Error.Cause, model.Error.Path = nil, nil
-				}
-				if model.Error.NeedBytes != nil && *model.Error.NeedBytes < 0 {
-					model.Error.NeedBytes = nil
-				}
-				if model.Error.FreeBytes != nil && *model.Error.FreeBytes < 0 {
-					model.Error.FreeBytes = nil
-				}
-				if model.Error.ShortfallBytes != nil && *model.Error.ShortfallBytes < 0 {
-					model.Error.ShortfallBytes = nil
-				}
+			} else if model.Error.Cause != nil && !model.Error.Cause.Valid() {
+				model.Error.Cause, model.Error.Path = nil, nil
+			}
+			if model.Error.Pool != nil && !localModelPoolIDPattern.MatchString(*model.Error.Pool) {
+				model.Error.Pool = nil
+			}
+			if model.Error.NeedBytes != nil && *model.Error.NeedBytes < 0 {
+				model.Error.NeedBytes = nil
+			}
+			if model.Error.FreeBytes != nil && *model.Error.FreeBytes < 0 {
+				model.Error.FreeBytes = nil
+			}
+			if model.Error.ShortfallBytes != nil && *model.Error.ShortfallBytes < 0 {
+				model.Error.ShortfallBytes = nil
 			}
 		}
 		if model.Note != nil && !model.Note.Code.Valid() {
@@ -686,7 +688,7 @@ func clipLocalModelString(text string, limit int) string {
 // unavailable reason travels only with an unavailable library, and every
 // enum the Web branches on is known.
 func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool {
-	if snapshot.ObservedAt.IsZero() || len(snapshot.Pools) > 65 || len(snapshot.Models) > 256 ||
+	if snapshot.ObservedAt.IsZero() || len(snapshot.Pools) > 65 || len(snapshot.Models) > maxLocalModelsSnapshotModels ||
 		snapshot.Available != (snapshot.Reason == nil) || (snapshot.Reason != nil && !snapshot.Reason.Code.Valid()) {
 		return false
 	}

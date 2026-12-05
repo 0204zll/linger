@@ -74,7 +74,7 @@ func TestSanitizeAndValidateLocalSpeechSnapshot(t *testing.T) {
 			{
 				Id:            "sensevoice-small",
 				Name:          "SenseVoice Small (INT8)",
-				Engine:        teamhubinternal.LocalSpeechEngineSherpaOnnx,
+				Engine:        "sherpa-onnx",
 				Languages:     []string{"zh", "en"},
 				LanguageCount: 2,
 				QualityRating: teamhubinternal.LocalSpeechQualityFastCjk,
@@ -342,5 +342,52 @@ func TestLocalSpeechViewRedactsHostStoragePathsForNonOwners(t *testing.T) {
 				t.Fatalf("non-owner serialized localSpeechView leaked host path: %s", encoded)
 			}
 		})
+	}
+}
+
+func TestLocalSpeechSnapshotForwardCompatEngineAndQualityRating(t *testing.T) {
+	now := time.Now().UTC()
+	futureEngine := "mlx-audio"
+	snap := teamhubinternal.LocalSpeechSnapshot{
+		Available:  true,
+		ObservedAt: now,
+		Runtime: &teamhubinternal.LocalSpeechRuntime{
+			Running:           true,
+			State:             teamhubinternal.LocalSpeechRuntimeStateLoaded,
+			Engine:            &futureEngine,
+			RequestedDevice:   teamhubinternal.LocalSpeechRequestedDeviceGpu,
+			KeepLoadedSeconds: 900,
+		},
+		Models: []teamhubinternal.LocalSpeechModel{
+			{
+				Id:            "qwen3-asr-mlx",
+				Name:          "Qwen3 ASR MLX",
+				Engine:        "mlx-audio",
+				Languages:     []string{"en", "ja"},
+				LanguageCount: 20,
+				QualityRating: teamhubinternal.LocalSpeechQualityRating("studio-multilingual"),
+				License:       "Apache-2.0",
+				LicenseUrl:    "https://example.com/license",
+				State:         teamhubinternal.LocalSpeechModelStateIdle,
+			},
+		},
+	}
+
+	sanitizeLocalSpeechSnapshot(&snap)
+	if !validLocalSpeechSnapshot(snap) {
+		t.Fatal("expected future speech engine and degraded quality_rating to be accepted")
+	}
+	if snap.Runtime.Engine == nil || *snap.Runtime.Engine != "mlx-audio" {
+		t.Fatalf("runtime engine = %v, want mlx-audio", snap.Runtime.Engine)
+	}
+	if snap.Models[0].Engine != "mlx-audio" || snap.Models[0].QualityRating != teamhubinternal.LocalSpeechQualityUnknown {
+		t.Fatalf("sanitized model = %+v", snap.Models[0])
+	}
+
+	badEngine := snap
+	badEngine.Models = []teamhubinternal.LocalSpeechModel{snap.Models[0]}
+	badEngine.Models[0].Engine = "bad\nengine"
+	if validLocalSpeechSnapshot(badEngine) {
+		t.Fatal("expected control-char speech engine to be rejected")
 	}
 }

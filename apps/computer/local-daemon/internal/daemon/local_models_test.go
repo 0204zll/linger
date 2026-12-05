@@ -818,3 +818,61 @@ func TestPublishLocalModelsGatesBestForTier(t *testing.T) {
 		t.Fatalf("service with the feature lost best_for_tier: %+v", current)
 	}
 }
+
+func TestPublishLocalModelsGatesForwardCompatEngineAndCatalogCap(t *testing.T) {
+	models := make([]wire.LocalModel, 0, 260)
+	for i := 0; i < 258; i++ {
+		models = append(models, wire.LocalModel{
+			ID:   "absent-model-" + time.Duration(i).String() + ":Q4",
+			Name: "Absent", Quant: "Q4_K_M", Fit: "gpu", Pool: "gpu:0", State: "absent",
+		})
+	}
+	models = append(models,
+		wire.LocalModel{
+			ID: "mlx-installed:Q4", Name: "MLX Model", Quant: "Q4", Fit: "unified", Pool: "unified", State: "idle",
+			Engine: "mlx", EngineLabel: "MLX 0.25 · Metal", EngineDisplayName: "MLX",
+		},
+		wire.LocalModel{
+			ID: "poly-loaded:Q4", Name: "Poly Model", Quant: "Q4", Fit: "gpu", Pool: "gpu:0", State: "loaded",
+			Engine: "polystrata", EngineLabel: "PolyStrata",
+		},
+	)
+	snapshot := wire.LocalModelsSnapshot{Available: true, ObservedAt: "2026-12-05T00:00:00Z", Models: models}
+
+	publish := func(feature bool) []wire.LocalModel {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsEngine.Store(true)
+		d.localModelsCatalogV2.Store(true)
+		d.localModelsForwardCompat.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame wire.RunnerLocalModels
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels.Models
+	}
+
+	legacy := publish(false)
+	if len(legacy) != 256 {
+		t.Fatalf("legacy model count = %d, want 256", len(legacy))
+	}
+	if legacy[0].ID != "mlx-installed:Q4" || legacy[0].Engine != "" || legacy[0].EngineLabel != "MLX 0.25 · Metal" || legacy[0].EngineDisplayName != "MLX" {
+		t.Fatalf("legacy prioritized mlx model = %+v", legacy[0])
+	}
+	if legacy[1].ID != "poly-loaded:Q4" || legacy[1].Engine != "polystrata" {
+		t.Fatalf("legacy prioritized polystrata model = %+v", legacy[1])
+	}
+	if snapshot.Models[258].Engine != "mlx" {
+		t.Fatalf("downgrade mutated caller snapshot: %+v", snapshot.Models[258])
+	}
+
+	current := publish(true)
+	if len(current) != 260 {
+		t.Fatalf("forward-compat model count = %d, want 260", len(current))
+	}
+	if current[258].Engine != "mlx" {
+		t.Fatalf("forward-compat service lost mlx engine: %+v", current[258])
+	}
+}

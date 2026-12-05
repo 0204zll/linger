@@ -67,7 +67,9 @@ export type ServiceFeature =
   | "direct_pi_model_source"
   | "local_models_catalog_v2"
   | "local_models_best_for_tier"
-  | "local_models_download_source";
+  | "local_models_download_source"
+  | "local_models_forward_compat"
+  | "local_speech_forward_compat";
 export type JsonValue =
   | null
   | boolean
@@ -560,7 +562,10 @@ export type LocalSpeechRuntimeState =
   | "loading"
   | "loaded"
   | "error";
-export type LocalSpeechEngine = "sherpa-onnx" | "whisper.cpp";
+/**
+ * Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine). Engines outside sherpa-onnx and whisper.cpp travel only when runner.welcome service_features names local_speech_forward_compat.
+ */
+export type LocalSpeechEngine = string;
 export type LocalSpeechRequestedDevice = "gpu" | "cpu";
 export type LocalSpeechEffectiveDevice =
   | "cuda"
@@ -582,7 +587,10 @@ export type LocalSpeechFallbackReason =
   | "runtime_oom_fallback"
   | "yielded_to_llm"
   | "no_supported_gpu";
-export type LocalSpeechQualityRating = "fast-cjk" | "high-multilingual";
+/**
+ * Known speech quality tier, or empty string when a newer kit reports an unrecognized tier (empty string travels only when runner.welcome service_features names local_speech_forward_compat).
+ */
+export type LocalSpeechQualityRating = "fast-cjk" | "high-multilingual" | "";
 export type LocalSpeechModelState =
   | "absent"
   | "downloading"
@@ -1806,7 +1814,7 @@ export interface LocalModelsSnapshot {
    */
   pools: LocalModelPool[];
   /**
-   * @maxItems 256
+   * @maxItems 1024
    */
   models: LocalModel[];
   debug?: LocalModelsDebugInfo;
@@ -1971,7 +1979,7 @@ export interface LocalModel {
   /**
    * Inference engine family for this model. Sent only when runner.welcome service_features names local_models_engine.
    */
-  engine?: "llama.cpp" | "polystrata" | "strata";
+  engine?: "llama.cpp" | "polystrata" | "strata" | "mlx";
   /**
    * Display-only engine version and backend for this model. Sent only when runner.welcome service_features names local_models_engine.
    */

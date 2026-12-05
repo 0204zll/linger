@@ -2,6 +2,7 @@
   "platform": "linux",
   "arch": "x64",
   "localmodelsTool": {
+    "version": "0.1.0.dev111",
     "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev111/linux-x64.tgz",
     "mirrors": [
       "https://registry.npmjs.org/@simplexai/localmodels-linux-x64/-/localmodels-linux-x64-0.1.0-dev.111.tgz",

@@ -199,6 +199,19 @@ func TestRefreshDerivesModelsDirFallbackPreservesSymlinkBaseDir(t *testing.T) {
 
 func TestRefreshRejectsStatusOutsideTheContract(t *testing.T) {
 	fake := newFakeTool(t)
+	badSchema := status(model(testModel, "idle"))
+	badSchema["schema"] = "localmodels.library-status/v99-warming"
+	badHost := status(model(testModel, "idle"))
+	badHost["host"] = map[string]any{"platform": "solaris-warming", "arch": "sparc64"}
+	for _, doc := range []map[string]any{badSchema, badHost} {
+		fake.write("status.json", doc)
+		snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+		if snapshot.Available || snapshot.Reason == nil || snapshot.Reason.Code != CodeToolFailed || strings.Contains(snapshot.Reason.Detail, "warming") {
+			t.Fatalf("top-level invalid snapshot = %+v", snapshot)
+		}
+	}
+
+	healthy := model("healthy-keep:Q4_K_M", "idle")
 	broken := model(testModel, "warming")
 	// An Agent stores pi_model whole, so one longer than the contract is not cut.
 	long := model("other:Q4_K_M", "idle")
@@ -208,10 +221,13 @@ func TestRefreshRejectsStatusOutsideTheContract(t *testing.T) {
 	badPromptSpeed := model("bad-speed:Q4_K_M", "loaded")
 	badPromptSpeed["prompt_tokens_per_second"] = -5.0
 	for _, entry := range []map[string]any{broken, long, badURL, badPromptSpeed} {
-		fake.write("status.json", status(entry))
+		fake.write("status.json", status(healthy, entry))
 		snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
-		if snapshot.Available || snapshot.Reason.Code != CodeToolFailed || strings.Contains(snapshot.Reason.Detail, "warming") {
-			t.Fatalf("snapshot = %+v", snapshot)
+		if !snapshot.Available {
+			t.Fatalf("expected healthy sibling to survive incompatible row, got %+v", snapshot)
+		}
+		if len(snapshot.Models) != 1 || snapshot.Models[0].ID != "healthy-keep:Q4_K_M" {
+			t.Fatalf("expected only healthy sibling row to survive, got %+v", snapshot.Models)
 		}
 	}
 }

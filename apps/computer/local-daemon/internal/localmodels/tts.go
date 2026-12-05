@@ -2808,6 +2808,14 @@ func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
 		return t.ttsUnsupportedDetail(version), true
 	}
 	toolVersion := t.tool.CachedOrDiskVersion()
+	if supported, known := t.tool.HasCapabilityFromDisk("tts"); known {
+		if !supported {
+			t.setTtsSupport(speechSupportNo, toolVersion)
+			return t.ttsUnsupportedDetail(toolVersion), true
+		}
+		t.setTtsSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
 	if toolVersion != "" {
 		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); ok && atLeast {
 			t.setTtsSupport(speechSupportYes, toolVersion)

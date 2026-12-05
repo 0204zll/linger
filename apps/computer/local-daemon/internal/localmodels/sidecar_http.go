@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -78,6 +79,7 @@ type sidecarErrorPayload struct {
 type sidecarRuntimePayload struct {
 	Running              bool                 `json:"running"`
 	State                string               `json:"state"`
+	CompatState          json.RawMessage      `json:"compat_state"`
 	BaseURL              *string              `json:"base_url"`
 	KeyFile              *string              `json:"key_file"`
 	ActiveModel          *string              `json:"active_model"`
@@ -510,13 +512,46 @@ func (c *sidecarHTTPClient) Shutdown(
 	return sidecarHTTPOK, sidecarErrorPayload{}, nil
 }
 
+func resolveSidecarRuntimeState(rt *sidecarRuntimePayload) (string, bool) {
+	if rt == nil {
+		return "", false
+	}
+	rawState := strings.TrimSpace(rt.State)
+	if slices.Contains(speechRuntimeStates, rawState) {
+		return rawState, true
+	}
+	if compat := rawString(rt.CompatState); slices.Contains(speechRuntimeStates, compat) {
+		return compat, true
+	}
+	if rawState == "" || sanitizeSafeASCIIEngine(rawState) == "" {
+		return "", false
+	}
+	if rt.Error != nil {
+		return "error", true
+	}
+	if !rt.Running {
+		return "stopped", true
+	}
+	if rt.ActiveModel != nil && strings.TrimSpace(*rt.ActiveModel) != "" {
+		return "loading", true
+	}
+	return "standby", true
+}
+
 func decodeSidecarRuntimePayload(raw []byte) (sidecarRuntimePayload, sidecarHTTPOutcome, error) {
 	var rt sidecarRuntimePayload
 	if err := json.Unmarshal(raw, &rt); err != nil {
 		return sidecarRuntimePayload{}, sidecarHTTPFallback, err
 	}
-	if !slices.Contains(speechRuntimeStates, strings.TrimSpace(rt.State)) {
+	resolved, ok := resolveSidecarRuntimeState(&rt)
+	if !ok {
 		return sidecarRuntimePayload{}, sidecarHTTPFallback, fmt.Errorf("unexpected sidecar runtime state %q", rt.State)
+	}
+	if resolved != strings.TrimSpace(rt.State) {
+		slog.Warn("local_sidecar.runtime_state_mapped", "state", clip(strings.TrimSpace(rt.State), 64), "mapped_state", resolved)
+		rt.State = resolved
+	} else {
+		rt.State = resolved
 	}
 	return rt, sidecarHTTPOK, nil
 }
@@ -566,8 +601,8 @@ func mapSpeechRuntimeFromPayload(rt *sidecarRuntimePayload) (*wire.LocalSpeechRu
 	if rt == nil {
 		return nil, "", ""
 	}
-	state := rt.State
-	if !slices.Contains(speechRuntimeStates, state) {
+	state, ok := resolveSidecarRuntimeState(rt)
+	if !ok {
 		state = "error"
 	}
 	reqDev := rt.RequestedDevice
@@ -590,8 +625,10 @@ func mapSpeechRuntimeFromPayload(rt *sidecarRuntimePayload) (*wire.LocalSpeechRu
 	if rt.ActiveModel != nil && ValidModelID(*rt.ActiveModel) {
 		wireRT.ActiveModel = *rt.ActiveModel
 	}
-	if rt.Engine != nil && slices.Contains(speechEngines, *rt.Engine) {
-		wireRT.Engine = *rt.Engine
+	if rt.Engine != nil {
+		if eng := sanitizeSafeASCIIEngine(*rt.Engine); eng != "" {
+			wireRT.Engine = eng
+		}
 	}
 	if rt.EffectiveDevice != nil && slices.Contains(speechEffectiveDevices, *rt.EffectiveDevice) {
 		wireRT.EffectiveDevice = *rt.EffectiveDevice
@@ -620,8 +657,8 @@ func mapTtsRuntimeFromPayload(rt *sidecarRuntimePayload) (*wire.LocalTtsRuntime,
 	if rt == nil {
 		return nil, "", ""
 	}
-	state := rt.State
-	if !slices.Contains(speechRuntimeStates, state) {
+	state, ok := resolveSidecarRuntimeState(rt)
+	if !ok {
 		state = "error"
 	}
 	reqDev := rt.RequestedDevice

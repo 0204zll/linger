@@ -107,6 +107,9 @@ info:
     per-tier presentation pick (best_for_tier on LocalModel) travels only after
     a runner.welcome whose service_features names local_models_best_for_tier,
     which an Agent Service advertises only after TeamHub accepts the field.
+    Extended local model engine values (mlx) and snapshots with 257 to 1024
+    catalog rows travel only after a runner.welcome whose service_features names
+    local_models_forward_compat.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status.
@@ -138,7 +141,9 @@ info:
     execute with kind local_speech_action and local_asr_transcribe plus
     runner.local_speech snapshots travel only after a runner.welcome whose
     service_features names local_voice_asr, advertised to Computer 0.68.0 and
-    later.
+    later. Local speech engines beyond sherpa-onnx/whisper.cpp and empty
+    degraded quality_rating values travel only after a runner.welcome whose
+    service_features names local_speech_forward_compat.
     execute with kind local_tts_action, local_tts_synthesize, and
     local_tts_stream, cancel with target local_tts_stream,
     local_tts.stream_chunk frames, plus runner.local_tts snapshots travel only

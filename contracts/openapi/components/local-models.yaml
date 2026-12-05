@@ -558,12 +558,13 @@ components:
         Inference engine family that runs this model entry. Never inferred from
         name or description.
       type: string
-      enum: [llama.cpp, polystrata, strata]
+      enum: [llama.cpp, polystrata, strata, mlx]
       x-enum-varnames:
         [
           LocalModelEngineLlamaCpp,
           LocalModelEnginePolystrata,
           LocalModelEngineStrata,
+          LocalModelEngineMlx,
         ]
     LocalModelEngineDisplayName:
       description: Display name of the inference engine serving this model row.
@@ -1078,7 +1079,7 @@ components:
             $ref: "#/components/schemas/LocalModelPool"
         models:
           type: array
-          maxItems: 256
+          maxItems: 1024
           items:
             $ref: "#/components/schemas/LocalModel"
         debug:
@@ -1408,7 +1409,7 @@ components:
             $ref: "#/components/schemas/LocalModelPool"
         models:
           type: array
-          maxItems: 256
+          maxItems: 1024
           items:
             $ref: "#/components/schemas/LocalModelView"
         debug:

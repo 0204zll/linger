@@ -155,3 +155,50 @@ func TestLocalSpeechFeatureGateAndHandlers(t *testing.T) {
 		t.Fatalf("expected succeeded event, got %+v", stream.events[len(stream.events)-1])
 	}
 }
+
+func TestPublishLocalSpeechGatesForwardCompatEnginesAndRatings(t *testing.T) {
+	snapshot := wire.LocalSpeechSnapshot{
+		Available:  true,
+		ObservedAt: "2026-12-05T00:00:00Z",
+		Runtime: &wire.LocalSpeechRuntime{
+			Running: true, State: "loaded", Engine: "mlx-audio", RequestedDevice: "gpu", KeepLoadedSeconds: 900,
+		},
+		Models: []wire.LocalSpeechModel{
+			{ID: "sensevoice-small", Name: "SenseVoice", Engine: "sherpa-onnx", QualityRating: "fast-cjk", State: "idle", Languages: []string{"en"}},
+			{ID: "qwen3-asr-mlx", Name: "Qwen3 ASR MLX", Engine: "mlx-audio", QualityRating: "fast-cjk", State: "loaded", Languages: []string{"en"}},
+			{ID: "whisper-future-tier", Name: "Whisper Future", Engine: "whisper.cpp", QualityRating: "", State: "idle", Languages: []string{"en"}},
+		},
+	}
+
+	publish := func(feature bool) wire.LocalSpeechSnapshot {
+		t.Helper()
+		stream := &captureEventStream{}
+		d := &Daemon{protocolVersion: protocol.Version, computerID: "comp_1", localSpeechStream: stream}
+		d.localSpeechForwardCompat.Store(feature)
+		d.PublishLocalSpeech(snapshot)
+		var frame wire.RunnerLocalSpeech
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalSpeech
+	}
+
+	legacy := publish(false)
+	if legacy.Runtime == nil || legacy.Runtime.Engine != "" {
+		t.Fatalf("legacy service received non-legacy speech runtime engine: %+v", legacy.Runtime)
+	}
+	if len(legacy.Models) != 1 || legacy.Models[0].ID != "sensevoice-small" {
+		t.Fatalf("legacy service speech models = %+v, want only sensevoice-small", legacy.Models)
+	}
+	if snapshot.Runtime.Engine != "mlx-audio" || len(snapshot.Models) != 3 {
+		t.Fatalf("downgrade mutated caller speech snapshot")
+	}
+
+	current := publish(true)
+	if current.Runtime == nil || current.Runtime.Engine != "mlx-audio" {
+		t.Fatalf("forward-compat speech runtime = %+v", current.Runtime)
+	}
+	if len(current.Models) != 3 || current.Models[1].Engine != "mlx-audio" || current.Models[2].QualityRating != "" {
+		t.Fatalf("forward-compat speech models = %+v", current.Models)
+	}
+}

@@ -43,7 +43,14 @@ import {
   windowsProcesses,
   type WindowsProcess,
 } from "./native-process-identity.js";
+const TOOL_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const TOOL_URL_VERSION_PATTERN =
+  /\/localmodels\/([A-Za-z0-9][A-Za-z0-9._+-]{0,63})\/[^/]+\.tgz$/;
+const TOOL_NPM_URL_VERSION_PATTERN =
+  /-([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)\.tgz$/;
+
 export type LocalmodelsToolSource = PublishedServiceSource & {
+  version?: string;
   sourceCommit: string;
   manifestSha256: string;
   runtimeBaselines?: Partial<Record<"codex" | "claude" | "pi", string>>;
@@ -67,9 +74,33 @@ type Options = ProcessOptions & {
   // kit locates its per-home Bifrost directory.
   legacyBifrostDir?: string;
 };
+export function localmodelsToolVersion(
+  source: Pick<LocalmodelsToolSource, "version" | "url">,
+): string | undefined {
+  if (
+    typeof source.version === "string" &&
+    TOOL_VERSION_PATTERN.test(source.version)
+  ) {
+    return source.version;
+  }
+  const direct = TOOL_URL_VERSION_PATTERN.exec(source.url)?.[1];
+  if (direct) return direct;
+  const npm = TOOL_NPM_URL_VERSION_PATTERN.exec(source.url)?.[1];
+  return npm && TOOL_VERSION_PATTERN.test(npm) ? npm : undefined;
+}
 export function validateToolSource(value: unknown): LocalmodelsToolSource {
   const source = validatePublishedServiceSource(value);
   const extra = value as LocalmodelsToolSource;
+  let version: string | undefined;
+  if (extra.version !== undefined) {
+    if (
+      typeof extra.version !== "string" ||
+      !TOOL_VERSION_PATTERN.test(extra.version)
+    ) {
+      throw new Error("Upstream tool distribution version is invalid.");
+    }
+    version = extra.version;
+  }
   if (
     !/^[a-f0-9]{40}$/.test(extra.sourceCommit ?? "") ||
     !/^[a-f0-9]{64}$/.test(extra.manifestSha256 ?? "")
@@ -97,6 +128,7 @@ export function validateToolSource(value: unknown): LocalmodelsToolSource {
   }
   return {
     ...source,
+    ...(version ? { version } : {}),
     sourceCommit: extra.sourceCommit,
     manifestSha256: extra.manifestSha256,
     ...(runtimeBaselines ? { runtimeBaselines } : {}),

@@ -299,6 +299,8 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_catalog_v2",
         "local_models_best_for_tier",
         "local_models_download_source",
+        "local_models_forward_compat",
+        "local_speech_forward_compat",
       ],
     },
     ReasoningEffort: {
@@ -2944,7 +2946,7 @@ export const runnerGatewayEnvelopeSchema = {
       description:
         "Inference engine family that runs this model entry. Never inferred from name or description.",
       type: "string",
-      enum: ["llama.cpp", "polystrata", "strata"],
+      enum: ["llama.cpp", "polystrata", "strata", "mlx"],
     },
     LocalModelEngineDisplayName: {
       description:
@@ -3536,7 +3538,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         models: {
           type: "array",
-          maxItems: 256,
+          maxItems: 1024,
           items: {
             $ref: "#/$defs/LocalModel",
           },
@@ -3798,12 +3800,17 @@ export const runnerGatewayEnvelopeSchema = {
       maxLength: 32,
     },
     LocalSpeechEngine: {
+      description:
+        "Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine). Engines outside sherpa-onnx and whisper.cpp travel only when runner.welcome service_features names local_speech_forward_compat.",
       type: "string",
-      enum: ["sherpa-onnx", "whisper.cpp"],
+      minLength: 1,
+      maxLength: 64,
     },
     LocalSpeechQualityRating: {
+      description:
+        "Known speech quality tier, or empty string when a newer kit reports an unrecognized tier (empty string travels only when runner.welcome service_features names local_speech_forward_compat).",
       type: "string",
-      enum: ["fast-cjk", "high-multilingual"],
+      enum: ["fast-cjk", "high-multilingual", ""],
     },
     LocalSpeechModelState: {
       type: "string",

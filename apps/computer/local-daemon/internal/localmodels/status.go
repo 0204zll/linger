@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -17,8 +18,10 @@ import (
 )
 
 const (
-	statusSchema = "localmodels.library-status/v1"
-	eventSchema  = "localmodels.library-event/v1"
+	statusSchema                 = "localmodels.library-status/v1"
+	eventSchema                  = "localmodels.library-event/v1"
+	maxLocalModelsPools          = 65
+	maxLocalModelsSnapshotModels = 1024
 )
 
 // Unavailable reason codes of a LocalModelsSnapshot, and the refusal codes
@@ -40,10 +43,11 @@ var errorCodes = []string{
 }
 
 var (
+	modelStates        = []string{"absent", "downloading", "idle", "loading", "loaded", "failed"}
 	families           = []string{"qwen", "gemma", "llama", "openai", "deepseek", "mistral", "phi", "glm", "kimi", "claude", "grok", "other"}
 	architectures      = []string{"dense", "moe"}
 	capabilities       = []string{"vision", "tool_use", "reasoning", "coding", "multilingual"}
-	engines            = []string{"llama.cpp", "polystrata", "strata"}
+	engines            = []string{"llama.cpp", "polystrata", "strata", "mlx"}
 	kvCacheQuants      = []string{"f16", "q8_0", "q4_0"}
 	degradationReasons = []string{"reduced_slots", "reduced_context", "above_soft_budget", "oom_retry", "forced_overcommit"}
 	pressureLevels     = []string{"soft", "high"}
@@ -83,6 +87,7 @@ func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
 // These fields sit at depth 0, so they shadow the embedded wire fields.
 type libraryModel struct {
 	wire.LocalModel
+	CompatState              json.RawMessage `json:"compat_state"`
 	Storage                  json.RawMessage `json:"storage"`
 	FitsNow                  json.RawMessage `json:"fits_now"`
 	GroupID                  json.RawMessage `json:"group_id"`
@@ -101,22 +106,24 @@ type libraryModel struct {
 	EstimatedTokensPerSecond json.RawMessage `json:"estimated_tokens_per_second"`
 }
 
+type libraryPool struct {
+	ID              string                      `json:"id"`
+	TotalBytes      uint64                      `json:"total_bytes"`
+	UsedBytes       uint64                      `json:"used_bytes"`
+	Holders         []wire.LocalModelPoolHolder `json:"holders"`
+	ExternalHolders []json.RawMessage           `json:"external_holders"`
+}
+
 // libraryStatus is localmodels.library-status/v1. Its host and model entries
 // already use the wire field names; pools gain kind and gpu_index here.
 type libraryStatus struct {
-	Schema      string               `json:"schema"`
-	ToolVersion string               `json:"tool_version"`
-	ObservedAt  string               `json:"observed_at"`
-	Host        *wire.LocalModelHost `json:"host"`
-	Pools       []struct {
-		ID              string                      `json:"id"`
-		TotalBytes      uint64                      `json:"total_bytes"`
-		UsedBytes       uint64                      `json:"used_bytes"`
-		Holders         []wire.LocalModelPoolHolder `json:"holders"`
-		ExternalHolders []json.RawMessage           `json:"external_holders"`
-	} `json:"pools"`
-	Models []json.RawMessage          `json:"models"`
-	Debug  *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
+	Schema      string                     `json:"schema"`
+	ToolVersion string                     `json:"tool_version"`
+	ObservedAt  string                     `json:"observed_at"`
+	Host        *wire.LocalModelHost       `json:"host"`
+	Pools       []json.RawMessage          `json:"pools"`
+	Models      []json.RawMessage          `json:"models"`
+	Debug       *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
 }
 
 // mapStatus turns one library-status/v1 document into the wire snapshot.
@@ -166,11 +173,27 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		Pools: make([]wire.LocalModelPool, 0, len(status.Pools)), Models: make([]wire.LocalModel, 0, len(status.Models)),
 		Debug: sanitizeDebugInfo(status.Debug),
 	}
-	for _, pool := range status.Pools {
+	seenPools := make(map[string]struct{}, len(status.Pools))
+	for _, rawPool := range status.Pools {
+		if len(snapshot.Pools) >= maxLocalModelsPools {
+			slog.Warn("local_models.pool_skipped_incompatible", "pool_id", extractRawID(rawPool), "reason", "pool count exceeds contract limit")
+			break
+		}
+		var pool libraryPool
+		if err := json.Unmarshal(rawPool, &pool); err != nil {
+			slog.Warn("local_models.pool_skipped_incompatible", "pool_id", extractRawID(rawPool), "reason", err.Error())
+			continue
+		}
 		kind, index, err := poolKind(pool.ID)
 		if err != nil {
-			return wire.LocalModelsSnapshot{}, nil, err
+			slog.Warn("local_models.pool_skipped_incompatible", "pool_id", clip(strings.TrimSpace(pool.ID), 160), "reason", err.Error())
+			continue
 		}
+		if _, dup := seenPools[pool.ID]; dup {
+			slog.Warn("local_models.pool_skipped_incompatible", "pool_id", pool.ID, "reason", "duplicate pool id")
+			continue
+		}
+		seenPools[pool.ID] = struct{}{}
 		holders := pool.Holders
 		if holders == nil {
 			holders = []wire.LocalModelPoolHolder{}
@@ -202,18 +225,36 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		})
 	}
 	var specs []DirectPiModelSpec
+	seenModels := make(map[string]struct{}, len(status.Models))
 	for _, rawModel := range status.Models {
+		if len(snapshot.Models) >= maxLocalModelsSnapshotModels {
+			slog.Warn("local_models.row_skipped_incompatible", "model_id", extractRawID(rawModel), "reason", "model count exceeds contract limit")
+			break
+		}
 		var entry libraryModel
 		if err := json.Unmarshal(rawModel, &entry); err != nil {
-			return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library model: %w", err)
+			slog.Warn("local_models.row_skipped_incompatible", "model_id", extractRawID(rawModel), "reason", err.Error())
+			continue
 		}
 		model := entry.LocalModel
+		model.State = strings.TrimSpace(model.State)
+		if !slices.Contains(modelStates, model.State) {
+			if compat := rawString(entry.CompatState); slices.Contains(modelStates, compat) {
+				model.State = compat
+			}
+		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		applyCatalogMeta(&model, entry)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
-			return wire.LocalModelsSnapshot{}, nil, err
+			slog.Warn("local_models.row_skipped_incompatible", "model_id", clip(strings.TrimSpace(model.ID), 160), "reason", err.Error())
+			continue
 		}
+		if _, dup := seenModels[model.ID]; dup {
+			slog.Warn("local_models.row_skipped_incompatible", "model_id", model.ID, "reason", "duplicate model id")
+			continue
+		}
+		seenModels[model.ID] = struct{}{}
 		model.Description = clip(model.Description, 2000)
 		// Only a loaded model answers at an endpoint; Agents reach it through
 		// Pi by pi_model.
@@ -363,11 +404,18 @@ func sanitizeModel(model *wire.LocalModel) {
 	model.ActiveParameters = clip(strings.TrimSpace(model.ActiveParameters), 32)
 	model.License = clip(strings.TrimSpace(model.License), 120)
 	model.SourceURL = strings.TrimSpace(model.SourceURL)
-	model.Engine = strings.TrimSpace(model.Engine)
-	if model.Engine != "" && !slices.Contains(engines, model.Engine) {
+	rawEngine := strings.TrimSpace(model.Engine)
+	model.EngineLabel = clip(strings.TrimSpace(model.EngineLabel), 120)
+	if rawEngine != "" && slices.Contains(engines, rawEngine) {
+		model.Engine = rawEngine
+	} else {
+		if model.EngineLabel == "" {
+			if safe := sanitizeSafeASCIIEngine(rawEngine); safe != "" {
+				model.EngineLabel = safe
+			}
+		}
 		model.Engine = ""
 	}
-	model.EngineLabel = clip(strings.TrimSpace(model.EngineLabel), 120)
 	if model.Concurrency != nil && (*model.Concurrency < 1 || *model.Concurrency > 64) {
 		model.Concurrency = nil
 	}
@@ -407,21 +455,17 @@ func sanitizeModel(model *wire.LocalModel) {
 		if !slices.Contains(errorCodes, model.Error.Code) {
 			model.Error.Code = "UNKNOWN_ERROR"
 			model.Error.Cause, model.Error.Path = "", ""
-			model.Error.Pool = ""
-			model.Error.NeedBytes, model.Error.FreeBytes, model.Error.ShortfallBytes, model.Error.CanForce = nil, nil, nil, nil
-		} else {
-			if model.Error.Cause != "" && !slices.Contains(errorCauses, model.Error.Cause) {
-				model.Error.Cause, model.Error.Path = "", ""
-			}
-			if model.Error.Pool != "" {
-				if _, _, err := poolKind(model.Error.Pool); err != nil {
-					model.Error.Pool = ""
-				}
-			}
-			model.Error.NeedBytes = clampCounter(model.Error.NeedBytes)
-			model.Error.FreeBytes = clampCounter(model.Error.FreeBytes)
-			model.Error.ShortfallBytes = clampCounter(model.Error.ShortfallBytes)
+		} else if model.Error.Cause != "" && !slices.Contains(errorCauses, model.Error.Cause) {
+			model.Error.Cause, model.Error.Path = "", ""
 		}
+		if model.Error.Pool != "" {
+			if _, _, err := poolKind(model.Error.Pool); err != nil {
+				model.Error.Pool = ""
+			}
+		}
+		model.Error.NeedBytes = clampCounter(model.Error.NeedBytes)
+		model.Error.FreeBytes = clampCounter(model.Error.FreeBytes)
+		model.Error.ShortfallBytes = clampCounter(model.Error.ShortfallBytes)
 	}
 	if model.Note != nil && model.Note.Code != "NO_ROOM_TO_LOAD" {
 		model.Note = nil
@@ -523,7 +567,7 @@ func checkModel(model wire.LocalModel) error {
 	if !slices.Contains([]string{"gpu", "unified", "system", "none"}, model.Fit) {
 		return invalid("fit", model.Fit)
 	}
-	if !slices.Contains([]string{"absent", "downloading", "idle", "loading", "loaded", "failed"}, model.State) {
+	if !slices.Contains(modelStates, model.State) {
 		return invalid("state", model.State)
 	}
 	// A model that fits nowhere has no pool.
@@ -664,12 +708,17 @@ var errorCauses = []string{"GATEWAY_HOME_NOT_PRIVATE"}
 // cause is the error line's structured fields as the wire carries them on a
 // model's error, or nil when the line carries none the contract knows.
 func (e libraryEvent) cause() *wire.LocalModelError {
-	if !slices.Contains(errorCodes, e.Code) {
+	code := strings.TrimSpace(e.Code)
+	if code == "" {
 		return nil
 	}
-	result := &wire.LocalModelError{Code: e.Code}
+	knownCode := slices.Contains(errorCodes, code)
+	if !knownCode {
+		code = "UNKNOWN_ERROR"
+	}
+	result := &wire.LocalModelError{Code: code}
 	hasFields := false
-	if slices.Contains(errorCauses, e.Cause) && e.Path != "" {
+	if knownCode && slices.Contains(errorCauses, e.Cause) && e.Path != "" {
 		result.Cause, result.Path = e.Cause, clip(e.Path, 4096)
 		hasFields = true
 	}
@@ -698,6 +747,30 @@ func (e libraryEvent) cause() *wire.LocalModelError {
 		return nil
 	}
 	return result
+}
+
+// sanitizeSafeASCIIEngine accepts a bounded printable ASCII engine token (1..64 bytes).
+func sanitizeSafeASCIIEngine(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 64 {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] > 0x7e {
+			return ""
+		}
+	}
+	return trimmed
+}
+
+func extractRawID(raw json.RawMessage) string {
+	var doc struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	return clip(strings.TrimSpace(doc.ID), 160)
 }
 
 // clip bounds display text to the schema's length in characters.

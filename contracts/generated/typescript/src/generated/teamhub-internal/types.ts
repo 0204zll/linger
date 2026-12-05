@@ -2948,7 +2948,7 @@ export interface components {
      * @description Inference engine family that runs this model entry. Never inferred from name or description.
      * @enum {string}
      */
-    LocalModelEngine: "llama.cpp" | "polystrata" | "strata";
+    LocalModelEngine: "llama.cpp" | "polystrata" | "strata" | "mlx";
     /** @description One local weight or companion file belonging to a model on disk. Omitted for non-owners in the public view. */
     LocalModelStorageFile: {
       /** @description Absolute native OS path to the file on the Computer. */
@@ -3236,8 +3236,8 @@ export interface components {
       | "loading"
       | "loaded"
       | "error";
-    /** @enum {string} */
-    LocalSpeechEngine: "sherpa-onnx" | "whisper.cpp";
+    /** @description Speech inference engine identifier (such as sherpa-onnx, whisper.cpp, or a newer localmodels speech engine). */
+    LocalSpeechEngine: string;
     /** @enum {string} */
     LocalSpeechRequestedDevice: "gpu" | "cpu";
     /** @enum {string} */
@@ -3279,8 +3279,11 @@ export interface components {
       idle_remaining_seconds?: number | null;
       active_sessions: number;
     };
-    /** @enum {string} */
-    LocalSpeechQualityRating: "fast-cjk" | "high-multilingual";
+    /**
+     * @description Known speech quality tier, or empty string when a newer kit reports an unrecognized tier.
+     * @enum {string}
+     */
+    LocalSpeechQualityRating: "fast-cjk" | "high-multilingual" | "";
     /** @enum {string} */
     LocalSpeechModelState:
       | "absent"

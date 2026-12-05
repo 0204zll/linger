@@ -569,6 +569,8 @@ export class RunnerConnections {
               "local_models_catalog_v2",
               "local_models_best_for_tier",
               "local_models_download_source",
+              "local_models_forward_compat",
+              "local_speech_forward_compat",
             ],
           }
         : {}),

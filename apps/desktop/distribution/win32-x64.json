@@ -2,6 +2,7 @@
   "platform": "win32",
   "arch": "x64",
   "localmodelsTool": {
+    "version": "0.1.0.dev111",
     "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev111/win32-x64.tgz",
     "mirrors": [
       "https://registry.npmjs.org/@simplexai/localmodels-win32-x64/-/localmodels-win32-x64-0.1.0-dev.111.tgz",
