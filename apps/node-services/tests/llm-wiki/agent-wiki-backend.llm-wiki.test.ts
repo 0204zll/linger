@@ -771,6 +771,7 @@ ${filler}
     names: Record<string, { name: string; slug: string }>,
     merges: ReadonlyArray<{ keep: string; merge: string[] }> = [],
     failedConsolidations = 0,
+    consolidationError: () => Error = () => new Error("Runtime is unavailable"),
   ) {
     const requests: ModelChainCallRequest[] = [];
     let consolidations = 0;
@@ -778,8 +779,7 @@ ${filler}
       requests.push(request);
       if (request.instructions!.includes("Settle the new entities")) {
         consolidations += 1;
-        if (consolidations <= failedConsolidations)
-          throw new Error("Runtime is unavailable");
+        if (consolidations <= failedConsolidations) throw consolidationError();
         const listed = new Map(
           [...request.input.matchAll(/^- \[(\d+)\] \w+ "([^"]+)"/gmu)].map(
             ([, index, name]) => [name!, Number(index)],
@@ -898,6 +898,7 @@ ${filler}
     names: Record<string, { name: string; slug: string }>,
     merges: ReadonlyArray<{ keep: string; merge: string[] }> = [],
     failedConsolidations = 0,
+    consolidationError?: () => Error,
   ) {
     const root = await temporary();
     const inputsDirectory = join(root, "inputs");
@@ -920,7 +921,12 @@ ${filler}
       mode: "initialize",
       outputDirectory: join(root, "output"),
     };
-    const model = namingModel(names, merges, failedConsolidations);
+    const model = namingModel(
+      names,
+      merges,
+      failedConsolidations,
+      consolidationError,
+    );
     await new AgentWikiBackend({ modelCall: () => model.modelCall }).generate(
       request,
     );
@@ -1188,6 +1194,32 @@ ${filler}
     ).toEqual(["consolidate:client:1/1", "consolidate:client:2/1"]);
     expect(files).toEqual(["clients/aws.md"]);
   });
+
+  it.each(["timed_out", "output_limited", "invalid_request"] as const)(
+    "does not ask again for a consolidation that ended as %s",
+    async (kind) => {
+      const { files, requests } = await generateNamed(
+        {
+          rooma: { name: "AWS", slug: "aws" },
+          roomb: {
+            name: "アマゾン ウェブ サービス",
+            slug: "amazon-web-services",
+          },
+        },
+        [{ keep: "AWS", merge: ["アマゾン ウェブ サービス"] }],
+        1,
+        () => new ModelCallError(kind, "would repeat"),
+      );
+      // The same registry and listing would end the same way again.
+      expect(
+        requests
+          .map((entry) => entry.step)
+          .filter((step) => step.startsWith("consolidate")),
+      ).toEqual(["consolidate:client:1/1"]);
+      // The refresh still completes; page correction settles the duplicate.
+      expect(files).toEqual(["clients/amazon-web-services.md"]);
+    },
+  );
 
   it("keeps one of two new pages that still share an identity after correction", async () => {
     const { files, requests } = await generateNamed({
