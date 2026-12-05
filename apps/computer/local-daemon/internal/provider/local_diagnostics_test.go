@@ -34,6 +34,17 @@ func TestLocalDiagnosticsPreserveTurnIngressCorrelationFields(t *testing.T) {
 		"session_resumes", 1,
 		"rebounds", 0,
 		"recycles", "incompatible:skills=1",
+		"turn_index", 1,
+		"provider", "localmodels-lib-inkling",
+		"model", "Inkling-2-Mini",
+		"engine", "llama.cpp",
+		"input_tokens", int64(500),
+		"cache_read_tokens", int64(1500),
+		"cache_write_tokens", int64(0),
+		"prompt_tokens", int64(2000),
+		"output_tokens", int64(42),
+		"kv_hit_ratio", 0.75,
+		"deferred_tools_loaded", true,
 	)
 
 	content, err := os.ReadFile(filepath.Join(directory, "runner-diagnostics.log"))
@@ -65,6 +76,17 @@ func TestLocalDiagnosticsPreserveTurnIngressCorrelationFields(t *testing.T) {
 		"session_resumes":         "1",
 		"rebounds":                "0",
 		"recycles":                "incompatible:skills=1",
+		"turn_index":              "1",
+		"provider":                "localmodels-lib-inkling",
+		"model":                   "Inkling-2-Mini",
+		"engine":                  "llama.cpp",
+		"input_tokens":            "500",
+		"cache_read_tokens":       "1500",
+		"cache_write_tokens":      "0",
+		"prompt_tokens":           "2000",
+		"output_tokens":           "42",
+		"kv_hit_ratio":            "0.75",
+		"deferred_tools_loaded":   "true",
 	} {
 		if got := entry[key]; got != want {
 			t.Fatalf("%s=%v, want %v; entry=%v", key, got, want, entry)

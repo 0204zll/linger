@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
@@ -92,6 +93,8 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 		residencyKey = dir
 	}
 	proc.sessionDir, proc.cancel, proc.releaseTemp = residencyKey, stop, releaseTemp
+	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
+	proc.strataPinActive = strings.TrimSpace(env[piStrataPinEnvKey]) != ""
 	proc.res.bind(residencyKey, profile)
 	proc.run()
 	defer func() {
@@ -123,6 +126,9 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
+	turn.operationID = profile.TaskID
+	turn.strataPinActive = proc.strataPinActive
+	turn.localEngine = normalizePiLocalEngine(profile.LocalEngine)
 	turn.oneShot = true
 	turn.contextWindow = piModelPositiveInt(catalog.Model.ContextWindow)
 	turn.maxTokens = piModelPositiveInt(catalog.Model.MaxTokens)

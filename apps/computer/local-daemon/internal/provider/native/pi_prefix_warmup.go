@@ -86,6 +86,8 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 		return err
 	}
 	proc.sessionDir, proc.cancel = dir, stop
+	proc.strataPinActive = true
+	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
 	proc.res.bind(dir, profile)
 	proc.run()
 	defer func() {
@@ -106,7 +108,10 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
+	turn.operationID = profile.TaskID
 	turn.oneShot = true
+	turn.strataPinActive = true
+	turn.localEngine = normalizePiLocalEngine(profile.LocalEngine)
 	// Prefill-only warm-up stops generation right after prefilling the static
 	// prefix, so backends may legitimately emit stopReason="length".
 	turn.prefillOnly = pin.PrefillOnly

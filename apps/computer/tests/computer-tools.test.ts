@@ -2726,6 +2726,53 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
     // Run 2 Turn 0 (reused process without sync): deferred ui_exec is unloaded again.
     expect(llmRequests[2]!.tools).toContain("tool_search");
     expect(llmRequests[2]!.tools).not.toContain("mcp__computer__ui_exec");
+
+    const kvStatuses = stdout
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .flatMap((line) => {
+        try {
+          const frame = JSON.parse(line) as Record<string, unknown>;
+          if (
+            frame.type === "extension_ui_request" &&
+            frame.method === "setStatus" &&
+            frame.statusKey === "linger.kv_cache" &&
+            typeof frame.statusText === "string"
+          ) {
+            return [JSON.parse(frame.statusText) as Record<string, unknown>];
+          }
+        } catch {
+          // ignore non-JSON line
+        }
+        return [];
+      });
+    expect(kvStatuses).toEqual([
+      expect.objectContaining({
+        turnIndex: 0,
+        provider: "localmodels",
+        model: "test-qwen",
+        strataPinActive: false,
+        promptTokens: 10,
+        kvHitRatio: 0,
+        deferredToolsLoaded: false,
+      }),
+      expect.objectContaining({
+        turnIndex: 1,
+        provider: "localmodels",
+        model: "test-qwen",
+        strataPinActive: false,
+        promptTokens: 20,
+        deferredToolsLoaded: true,
+      }),
+      expect.objectContaining({
+        turnIndex: 0,
+        provider: "localmodels",
+        model: "test-qwen",
+        strataPinActive: false,
+        promptTokens: 20,
+        deferredToolsLoaded: false,
+      }),
+    ]);
   } finally {
     if (mcpServer) {
       await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));
@@ -2832,6 +2879,376 @@ it("extracts request max tokens and emits non-mutating provider request telemetr
     ),
   ).toBeUndefined();
   expect(statuses).toEqual([]);
+});
+
+it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferred tool load, Turn 2+, and strata_pin", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const mod = (await import(entry)) as Record<string, unknown>;
+  expect("classifyProviderEngine" in mod).toBe(false);
+
+  const {
+    KV_CACHE_STATUS_KEY,
+    hasLoadedDeferredMcpTools,
+    summarizeTurnKvUsage,
+    registerKvCacheTelemetry,
+  } = mod as {
+    KV_CACHE_STATUS_KEY: string;
+    hasLoadedDeferredMcpTools: (pi: unknown) => boolean;
+    summarizeTurnKvUsage: (
+      usage: unknown,
+      streamTimings?: unknown,
+    ) =>
+      | {
+          inputTokens: number;
+          cacheReadTokens: number;
+          cacheWriteTokens: number;
+          promptTokens: number;
+          outputTokens: number;
+          kvHitRatio: number;
+        }
+      | undefined;
+    registerKvCacheTelemetry: (
+      pi: unknown,
+      options?: Record<string, unknown>,
+    ) => boolean;
+  };
+
+  expect(KV_CACHE_STATUS_KEY).toBe("linger.kv_cache");
+
+  // Pi subtracts cacheRead and cacheWrite from raw prompt_tokens when setting usage.input.
+  expect(
+    summarizeTurnKvUsage({
+      input: 400,
+      cacheRead: 1600,
+      cacheWrite: 0,
+      output: 32,
+    }),
+  ).toEqual({
+    inputTokens: 400,
+    cacheReadTokens: 1600,
+    cacheWriteTokens: 0,
+    promptTokens: 2000,
+    outputTokens: 32,
+    kvHitRatio: 0.8,
+  });
+  expect(
+    summarizeTurnKvUsage({
+      input: 0,
+      cacheRead: 1500,
+      cacheWrite: 500,
+      output: 18,
+    }),
+  ).toEqual({
+    inputTokens: 0,
+    cacheReadTokens: 1500,
+    cacheWriteTokens: 500,
+    promptTokens: 2000,
+    outputTokens: 18,
+    kvHitRatio: 0.75,
+  });
+  // llama.cpp SSE timings.cache_n / timings.prompt_n fallback when cached_tokens is omitted.
+  expect(
+    summarizeTurnKvUsage(
+      { input: 8000, output: 120, cacheRead: 0, cacheWrite: 0 },
+      { cache_n: 7200, prompt_n: 800 },
+    ),
+  ).toEqual({
+    inputTokens: 800,
+    cacheReadTokens: 7200,
+    cacheWriteTokens: 0,
+    promptTokens: 8000,
+    outputTokens: 120,
+    kvHitRatio: 0.9,
+  });
+  expect(summarizeTurnKvUsage(undefined)).toBeUndefined();
+  expect(
+    summarizeTurnKvUsage({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+    }),
+  ).toBeUndefined();
+  expect(
+    summarizeTurnKvUsage(
+      { input: 0, output: 15, cacheRead: 0, cacheWrite: 0 },
+      { cache_n: 0, prompt_n: 0 },
+    ),
+  ).toBeUndefined();
+
+  expect(registerKvCacheTelemetry({})).toBe(false);
+
+  let activeTools = ["bash", "read", "tool_search"];
+  const allTools = [
+    { name: "bash" },
+    { name: "read" },
+    { name: "tool_search", exposure: "model-only" },
+    { name: "mcp__teamhub__ping", exposure: "direct" },
+    // Sanitized/hyphenated server & tool names without reverse-lookup into mcp.json:
+    { name: "mcp__my_server__ui_exec", exposure: "deferred" },
+    {
+      definition: {
+        name: "mcp__my_server__code_eval",
+        exposure: "codemode",
+      },
+    },
+  ];
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const fakePi = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      handlers.set(event, handler);
+    },
+    getActiveTools: () => activeTools,
+    getAllTools: () => allTools,
+  };
+
+  expect(hasLoadedDeferredMcpTools(fakePi)).toBe(false);
+  activeTools = ["bash", "mcp__teamhub__ping", "read", "tool_search"];
+  expect(hasLoadedDeferredMcpTools(fakePi)).toBe(false);
+  activeTools = ["bash", "mcp__my_server__ui_exec", "read", "tool_search"];
+  expect(hasLoadedDeferredMcpTools(fakePi)).toBe(true);
+  activeTools = ["bash", "mcp__my_server__code_eval", "read", "tool_search"];
+  expect(hasLoadedDeferredMcpTools(fakePi)).toBe(true);
+
+  activeTools = ["bash", "read", "tool_search"];
+  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+
+  const statuses: Array<{ key: string; text: string }> = [];
+  const llamaCtx = {
+    model: {
+      provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+      id: "Inkling-2-Mini-UD-Q4_K_M",
+      baseUrl: "http://127.0.0.1:18100/v1",
+      api: "openai-completions",
+    },
+    ui: {
+      setStatus: (key: string, text: string) => {
+        statuses.push({ key, text });
+      },
+    },
+  };
+
+  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
+
+  // Pre-response error / aborted assistant messages carry zeroed usage from @earendil-works/pi-ai
+  // and must never emit bogus 0% KV telemetry.
+  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  handlers.get("before_provider_request")!(
+    { type: "before_provider_request", payload: {} },
+    llamaCtx,
+  );
+  handlers.get("message_end")!(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+        model: "Inkling-2-Mini-UD-Q4_K_M",
+        stopReason: "error",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+    llamaCtx,
+  );
+  handlers.get("message_end")!(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+        model: "Inkling-2-Mini-UD-Q4_K_M",
+        stopReason: "aborted",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+    llamaCtx,
+  );
+  expect(statuses).toEqual([]);
+
+  // Turn 0: deferred tools unloaded, cold KV cache.
+  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  const turn0Payload = {
+    messages: [{ role: "user", content: "Open browser" }],
+  };
+  const turn0Snapshot = structuredClone(turn0Payload);
+  expect(
+    handlers.get("before_provider_request")!(
+      { type: "before_provider_request", payload: turn0Payload },
+      llamaCtx,
+    ),
+  ).toBeUndefined();
+  expect(turn0Payload).toEqual(turn0Snapshot);
+
+  const turn0Message = {
+    role: "assistant",
+    provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+    model: "Inkling-2-Mini-UD-Q4_K_M",
+    usage: { input: 2048, cacheRead: 0, cacheWrite: 0, output: 28 },
+  };
+  const turn0MsgSnapshot = structuredClone(turn0Message);
+  expect(
+    handlers.get("message_end")!(
+      { type: "message_end", message: turn0Message },
+      llamaCtx,
+    ),
+  ).toBeUndefined();
+  expect(turn0Message).toEqual(turn0MsgSnapshot);
+
+  // Turn 1: tool_search loaded sanitized deferred tool mcp__my_server__ui_exec.
+  activeTools = ["bash", "mcp__my_server__ui_exec", "read", "tool_search"];
+  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 1 }, llamaCtx);
+  handlers.get("before_provider_request")!(
+    { type: "before_provider_request", payload: {} },
+    llamaCtx,
+  );
+  handlers.get("message_end")!(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+        model: "Inkling-2-Mini-UD-Q4_K_M",
+        usage: { input: 512, cacheRead: 2048, cacheWrite: 0, output: 44 },
+      },
+    },
+    llamaCtx,
+  );
+
+  // Turn 2: steady-state post-tool_search prefix reuse, including mid-stream
+  // CacheWarmer interleaving (ignored while assistantStreaming) and llama.cpp
+  // SSE timings.cache_n fallback when usage.cacheRead is 0.
+  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 2 }, llamaCtx);
+  handlers.get("before_provider_request")!(
+    { type: "before_provider_request", payload: {} },
+    llamaCtx,
+  );
+  handlers.get("message_start")!(
+    { type: "message_start", message: { role: "assistant" } },
+    llamaCtx,
+  );
+  // Mid-stream background CacheWarmer request must not overwrite pendingRequest.
+  activeTools = ["bash", "read", "tool_search"];
+  handlers.get("before_provider_request")!(
+    { type: "before_provider_request", payload: {} },
+    {
+      model: {
+        provider: "anthropic",
+        id: "claude-haiku-4-5",
+        baseUrl: "https://api.anthropic.com",
+        api: "anthropic-messages",
+      },
+      ui: llamaCtx.ui,
+    },
+  );
+  expect(
+    handlers.get("provider_stream_event")!(
+      {
+        type: "provider_stream_event",
+        provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+        api: "openai-completions",
+        model: "Inkling-2-Mini-UD-Q4_K_M",
+        data: { timings: { cache_n: 7200, prompt_n: 800 } },
+      },
+      llamaCtx,
+    ),
+  ).toBeUndefined();
+  handlers.get("message_end")!(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+        model: "Inkling-2-Mini-UD-Q4_K_M",
+        usage: { input: 8000, cacheRead: 0, cacheWrite: 0, output: 120 },
+      },
+    },
+    llamaCtx,
+  );
+
+  // New Run with strata_pin on payload marks strataPinActive: true and resets Turn 0.
+  activeTools = ["bash", "read", "tool_search"];
+  handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
+  handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
+  handlers.get("before_provider_request")!(
+    {
+      type: "before_provider_request",
+      payload: { strata_pin: { name: "linger-meta", prefill_only: false } },
+    },
+    llamaCtx,
+  );
+  handlers.get("message_end")!(
+    {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        provider: "localmodels",
+        model: "Inkling-2-Mini-GSQ",
+        usage: { input: 100, cacheRead: 1900, cacheWrite: 0, output: 20 },
+      },
+    },
+    llamaCtx,
+  );
+
+  expect(statuses.map((entry) => entry.key)).toEqual([
+    KV_CACHE_STATUS_KEY,
+    KV_CACHE_STATUS_KEY,
+    KV_CACHE_STATUS_KEY,
+    KV_CACHE_STATUS_KEY,
+  ]);
+  expect(statuses.map((entry) => JSON.parse(entry.text))).toEqual([
+    {
+      turnIndex: 0,
+      provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+      model: "Inkling-2-Mini-UD-Q4_K_M",
+      strataPinActive: false,
+      inputTokens: 2048,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      promptTokens: 2048,
+      outputTokens: 28,
+      kvHitRatio: 0,
+      deferredToolsLoaded: false,
+    },
+    {
+      turnIndex: 1,
+      provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+      model: "Inkling-2-Mini-UD-Q4_K_M",
+      strataPinActive: false,
+      inputTokens: 512,
+      cacheReadTokens: 2048,
+      cacheWriteTokens: 0,
+      promptTokens: 2560,
+      outputTokens: 44,
+      kvHitRatio: 0.8,
+      deferredToolsLoaded: true,
+    },
+    {
+      turnIndex: 2,
+      provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
+      model: "Inkling-2-Mini-UD-Q4_K_M",
+      strataPinActive: false,
+      inputTokens: 800,
+      cacheReadTokens: 7200,
+      cacheWriteTokens: 0,
+      promptTokens: 8000,
+      outputTokens: 120,
+      kvHitRatio: 0.9,
+      deferredToolsLoaded: true,
+    },
+    {
+      turnIndex: 0,
+      provider: "localmodels",
+      model: "Inkling-2-Mini-GSQ",
+      strataPinActive: true,
+      inputTokens: 100,
+      cacheReadTokens: 1900,
+      cacheWriteTokens: 0,
+      promptTokens: 2000,
+      outputTokens: 20,
+      kvHitRatio: 0.95,
+      deferredToolsLoaded: false,
+    },
+  ]);
 });
 
 it("evaluates 3-tier compaction admission and UTF-8 token estimates without mutating inputs", async () => {

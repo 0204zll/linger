@@ -29,6 +29,7 @@ type fakeLocalModels struct {
 	leaseReleases    int
 	managedPiDir     string
 	nativeJSONSchema map[string]bool
+	engines          map[string]string
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {

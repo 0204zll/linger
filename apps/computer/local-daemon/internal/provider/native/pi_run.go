@@ -19,13 +19,16 @@ const piEventBuffer = 256
 // steering belong to this turn only, never to a later turn of the same
 // reused process.
 type piTurn struct {
-	proc    *piProcess
-	id      string
-	reused  bool
-	oneShot bool
+	proc        *piProcess
+	id          string
+	operationID string
+	reused      bool
+	oneShot     bool
 	// prefillOnly marks a prefill-only prefix warm-up turn so stopReason=length
 	// is accepted when the backend stops immediately after prefix prefill.
 	prefillOnly       bool
+	strataPinActive   bool
+	localEngine       string
 	contextWindow     int
 	maxTokens         int
 	requestedThinking string
@@ -83,6 +86,10 @@ type piTurnState struct {
 	usage                    map[string]TokenCount
 	lastUsage                map[string]TokenCount
 	compactions              int64
+	turnIndex                int
+	sawTurnStart             bool
+	deferredToolsLoaded      bool
+	pendingKVCache           *piKVCacheMeta
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -166,6 +173,10 @@ func (t *piTurn) resetForContinuation() {
 	t.sawAssistant = false
 	t.lengthTruncated = false
 	t.requestMaxTokens = 0
+	t.turnIndex = 0
+	t.sawTurnStart = false
+	t.deferredToolsLoaded = false
+	t.pendingKVCache = nil
 	t.failure = ""
 	t.failureCode = ""
 	t.diagnostics = RuntimeFailureDiagnostics{}

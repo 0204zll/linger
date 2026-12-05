@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 )
@@ -13,6 +14,7 @@ import (
 // field never hides the rest of the frame.
 type piEventFrame struct {
 	Type                  string          `json:"type"`
+	TurnIndex             *int            `json:"turnIndex"`
 	Message               json.RawMessage `json:"message"`
 	AssistantMessageEvent *struct {
 		Type     string `json:"type"`
@@ -50,14 +52,24 @@ type piWireUsage struct {
 	Reasoning  float64 `json:"reasoning"`
 }
 
+func piBoundedTokenCount(v float64) int64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	if v >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
 func (u piWireUsage) count() TokenCount {
-	output := max(int64(u.Output), 0)
+	output := piBoundedTokenCount(u.Output)
 	return TokenCount{
-		Input:      max(int64(u.Input), 0),
+		Input:      piBoundedTokenCount(u.Input),
 		Output:     output,
-		CacheRead:  max(int64(u.CacheRead), 0),
-		CacheWrite: max(int64(u.CacheWrite), 0),
-		Reasoning:  min(max(int64(u.Reasoning), 0), output),
+		CacheRead:  piBoundedTokenCount(u.CacheRead),
+		CacheWrite: piBoundedTokenCount(u.CacheWrite),
+		Reasoning:  min(piBoundedTokenCount(u.Reasoning), output),
 	}
 }
 
@@ -128,6 +140,12 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		t.active = true
 		first := !t.running
 		t.running = true
+		t.turnIndex = 0
+		t.sawTurnStart = false
+		t.pendingKVCache = nil
+		if first {
+			t.deferredToolsLoaded = false
+		}
 		t.mu.Unlock()
 		if first {
 			now := time.Now()
@@ -135,6 +153,13 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 			reused := t.reused
 			t.timing("pi.agent_start", "process_reused", reused)
 			t.emit(Event{Kind: EventStatus, Status: "running", TurnID: t.id, SessionID: t.proc.sessionID, ProcessReused: &reused, SentAt: now})
+		}
+	case "turn_start":
+		if event.TurnIndex != nil && *event.TurnIndex >= 0 {
+			t.mu.Lock()
+			t.sawTurnStart = true
+			t.turnIndex = *event.TurnIndex
+			t.mu.Unlock()
 		}
 	case "agent_end":
 		t.mu.Lock()
@@ -173,6 +198,10 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		status := "completed"
 		if event.IsError {
 			status = "failed"
+		} else if event.ToolName == "tool_search" && piToolSearchLoadedAny(event.Result) {
+			t.mu.Lock()
+			t.deferredToolsLoaded = true
+			t.mu.Unlock()
 		}
 		t.emit(Event{Kind: EventToolOutput, ObservedAt: observed, Status: status, ToolName: event.ToolName, InvocationID: piInvocationID(event.ToolCallID), Output: piText(event.Result)})
 	case "auto_retry_end":
@@ -323,6 +352,12 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 			}
 		}
 	}
+	var fallbackModel string
+	var endpoints map[string]piProviderEndpointMeta
+	if t.proc != nil {
+		fallbackModel = t.proc.modelID()
+		endpoints = t.proc.providerEndpoints
+	}
 	t.mu.Lock()
 	requestMaxTokens := t.requestMaxTokens
 	t.requestMaxTokens = 0
@@ -389,7 +424,11 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		total.Reasoning += count.Reasoning
 		t.usage[model] = total
 	}
+	kvObs, hasKVObs := t.buildTurnKVCacheObservationLocked(message, fallbackModel, endpoints)
 	t.mu.Unlock()
+	if hasKVObs {
+		t.logTurnKVCache(kvObs)
+	}
 	if rest != "" && !failed {
 		t.emit(Event{Kind: EventText, ObservedAt: observed, ID: id, Body: rest})
 	}
@@ -478,6 +517,21 @@ func piQualifiedModel(provider, model string) string {
 }
 
 // piUserText is a user message's text, given as a string or as text parts.
+// piToolSearchLoadedAny reports whether a tool_search execution result loaded
+// at least one deferred tool. Legacy/test results without details.loaded are
+// treated as having loaded tools; an explicit empty details.loaded slice is not.
+func piToolSearchLoadedAny(result json.RawMessage) bool {
+	var parsed struct {
+		Details *struct {
+			Loaded *[]string `json:"loaded"`
+		} `json:"details"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.Details == nil || parsed.Details.Loaded == nil {
+		return true
+	}
+	return len(*parsed.Details.Loaded) > 0
+}
+
 func piUserText(content json.RawMessage) string {
 	var text string
 	if json.Unmarshal(content, &text) == nil {

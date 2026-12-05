@@ -147,6 +147,9 @@ type ModelInvokeRequest struct {
 	// PiNativeJSONSchema enables native response_format json_schema injection via
 	// a minimal Pi extension when targeting a managed local llama.cpp model.
 	PiNativeJSONSchema bool
+	// LocalEngine names the structured local serving engine ("polystrata" or
+	// "llama.cpp") resolved from the local model catalog for telemetry.
+	LocalEngine string
 	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
 	// injected after waking a standby local model).
 	Environment map[string]string

@@ -55,6 +55,7 @@ type OperationSpec struct {
 	WorkingDirectory     string
 	Model                string
 	DefaultModel         string
+	LocalEngine          string
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -550,6 +551,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		CodexConfigDigest:   codexConfigDigest,
 		PiConfigDigest:      piConfigDigest,
 		ResidentSkillDigest: residentSkillDigest,
+		LocalEngine:         spec.LocalEngine,
 	})
 	if err != nil {
 		if runtimeHome != nil {

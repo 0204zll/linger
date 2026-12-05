@@ -562,6 +562,12 @@ func (f *fakeLocalModels) ManagedPiDirFor(piModel string) string {
 	return f.managedPiDir
 }
 
+func (f *fakeLocalModels) EngineForModel(piModel string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.engines[piModel]
+}
+
 func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

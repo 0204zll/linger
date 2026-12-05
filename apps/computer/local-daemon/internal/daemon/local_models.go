@@ -263,6 +263,10 @@ type localModelNativeSchemaProvider interface {
 	SupportsNativeJSONSchema(piModel string) bool
 }
 
+type localModelEngineProvider interface {
+	EngineForModel(piModel string) string
+}
+
 type localModelPiSpecProvider interface {
 	PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool)
 }
@@ -300,6 +304,20 @@ func (d *Daemon) piSupportsNativeJSONSchema(runtimeType, model string) bool {
 		return schemaProvider.SupportsNativeJSONSchema(normalized)
 	}
 	return false
+}
+
+func (d *Daemon) resolveLocalPiEngine(runtimeType, model string) string {
+	if runtimeType != "pi" || model == "" {
+		return ""
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		return ""
+	}
+	if engineProvider, ok := d.localModels.(localModelEngineProvider); ok {
+		return engineProvider.EngineForModel(normalized)
+	}
+	return ""
 }
 
 // isByokRun reports whether a Run targets a Daemon-managed BYOK model, either
@@ -359,6 +377,7 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 		spec.Model = normalized
 	}
 	spec.ThinkingLevel = d.resolveLocalPiThinkingLevel(spec.Provider, spec.Model, spec.ThinkingLevel)
+	spec.LocalEngine = d.resolveLocalPiEngine(spec.Provider, spec.Model)
 	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
 		return
 	}

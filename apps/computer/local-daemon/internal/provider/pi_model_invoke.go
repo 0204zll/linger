@@ -67,6 +67,7 @@ func invokePiModel(
 			Program:             installed.ExecutablePath,
 			Env:                 environment,
 			ManagedMCPExtension: piMCPExtension,
+			LocalEngine:         request.LocalEngine,
 			RetainProcessTemp:   retainTemp,
 		},
 		work, scratch, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,

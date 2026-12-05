@@ -72,7 +72,9 @@ func (h *localDiagnosticHandler) Handle(_ context.Context, record slog.Record) e
 	add := func(attr slog.Attr) bool {
 		switch attr.Key {
 		case "outcome", "attempts", "latency_ms", "type", "tool", "call_id", "content_len", "output_len",
-			"spawns", "session_starts", "session_resumes", "rebounds", "recycles":
+			"spawns", "session_starts", "session_resumes", "rebounds", "recycles",
+			"turn_index", "provider", "model", "engine", "input_tokens", "cache_read_tokens",
+			"cache_write_tokens", "prompt_tokens", "output_tokens", "kv_hit_ratio", "deferred_tools_loaded":
 			row[attr.Key] = h.redact(attr.Value.String())
 		case "operation_id", "execution_run_ref", "computer_id", "agent_id", "registration_id", "runtime_type", "phase", "kind", "method", "thread_id", "session_id", "turn_id", "duration_ms", "latency", "sent_at_unix_ms", "acknowledged_at_unix_ms", "emitted_at_unix_ms", "received_at_unix_ms", "code", "pid", "signal", "id", "request_id", "error", "status", "cleanup_confirmed", "external_exit", "cause", "reason", "mismatch":
 			row[attr.Key] = h.redact(attr.Value.String())

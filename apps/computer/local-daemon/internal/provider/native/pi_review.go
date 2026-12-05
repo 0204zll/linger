@@ -81,6 +81,12 @@ func (p *piProcess) answerDialog(frame []byte) {
 		}
 		return
 	}
+	if request.Method == "setStatus" && request.StatusKey == piKVCacheStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observeKVCache(request.StatusText)
+		}
+		return
+	}
 	switch request.Method {
 	case "select", "confirm", "input", "editor":
 	default:

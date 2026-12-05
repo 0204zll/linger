@@ -1253,4 +1253,148 @@ func TestSupportsNativeJSONSchemaChecksLlamaCppEngine(t *testing.T) {
 	if library.SupportsNativeJSONSchema("") || library.SupportsNativeJSONSchema("localmodels-byok/vendor/model") {
 		t.Fatal("empty or BYOK model must not report SupportsNativeJSONSchema")
 	}
+
+	if got := library.EngineForModel(testPiModel); got != "llama.cpp" {
+		t.Fatalf("EngineForModel(%q) = %q, want llama.cpp", testPiModel, got)
+	}
+	if got := library.EngineForModel("localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M"); got != "polystrata" {
+		t.Fatalf("EngineForModel(gemma polystrata) = %q, want polystrata", got)
+	}
+	if got := library.EngineForModel("localmodels-lib-legacy-model-q4-k-m/Legacy-Q4_K_M"); got != "" {
+		t.Fatalf("EngineForModel(untyped) = %q, want empty", got)
+	}
+	if got := library.EngineForModel("localmodels-byok/vendor/model"); got != "" {
+		t.Fatalf("EngineForModel(byok) = %q, want empty", got)
+	}
+
+	strata := model("swift-1.5:IQ3_S", "loaded")
+	strata["pi_model"] = "localmodels-lib-swift-1-5-iq3-s/Swift-1.5-IQ3_S"
+	strata["engine"] = "strata"
+	mlxRow := model("qwen3-8b-mlx:4bit", "loaded")
+	mlxRow["pi_model"] = "localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"
+	mlxRow["engine"] = "mlx"
+	fake.write("status.json", status(strata, mlxRow))
+	library.Refresh(t.Context())
+	if got := library.EngineForModel("localmodels-lib-swift-1-5-iq3-s/Swift-1.5-IQ3_S"); got != "polystrata" {
+		t.Fatalf("EngineForModel(strata) = %q, want polystrata", got)
+	}
+	if got := library.EngineForModel("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"); got != "mlx" {
+		t.Fatalf("EngineForModel(mlx) = %q, want mlx", got)
+	}
+	if library.SupportsNativeJSONSchema("localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit") {
+		t.Fatal("mlx model must not report SupportsNativeJSONSchema")
+	}
+}
+
+func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
+	engine := startHealthServer(t)
+	fake := newFakeTool(t)
+	keyFile := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(keyFile, []byte("cold-start-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		gemmaID      = "gemma-4-26b:Q4_K_M"
+		gemmaPiModel = "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M"
+		mlxID        = "qwen3-8b-mlx:4bit"
+		mlxPiModel   = "localmodels-lib-qwen3-8b-mlx-4bit/Qwen3-8B-MLX-4bit"
+		strataID     = "swift-1.5:IQ3_S"
+		strataModel  = "localmodels-lib-swift-1-5-iq3-s/Swift-1.5-IQ3_S"
+	)
+
+	writeRuntimeIndex(t, fake.state, map[string]any{
+		"schema":       runtimeIndexSchemaV1,
+		"updated_at":   "2026-12-05T10:00:00Z",
+		"tool_version": "0.1.0.dev105",
+		"models": []any{
+			map[string]any{
+				"id":           gemmaID,
+				"state":        "loaded",
+				"pool":         "gpu:0",
+				"engine":       "polystrata",
+				"pi_model":     gemmaPiModel,
+				"base_url":     engine.URL + "/v1",
+				"health_url":   engine.URL + "/health",
+				"api_key_file": keyFile,
+				"pi_spec": map[string]any{
+					"provider":       "localmodels-lib-gemma-4-26b-q4-k-m",
+					"model":          "Gemma-4-26B-Q4_K_M",
+					"pi_model":       gemmaPiModel,
+					"name":           "Gemma 4 26B (Q4_K_M)",
+					"api":            "openai-completions",
+					"base_url":       engine.URL + "/v1",
+					"context_tokens": 32768,
+					"api_key_file":   keyFile,
+				},
+			},
+			map[string]any{
+				"id":           mlxID,
+				"state":        "loaded",
+				"pool":         "gpu:0",
+				"engine":       "mlx",
+				"pi_model":     mlxPiModel,
+				"base_url":     engine.URL + "/v1",
+				"health_url":   engine.URL + "/health",
+				"api_key_file": keyFile,
+				"pi_spec": map[string]any{
+					"provider":       "localmodels-lib-qwen3-8b-mlx-4bit",
+					"model":          "Qwen3-8B-MLX-4bit",
+					"pi_model":       mlxPiModel,
+					"name":           "Qwen3 8B MLX (4bit)",
+					"api":            "openai-completions",
+					"base_url":       engine.URL + "/v1",
+					"context_tokens": 32768,
+					"api_key_file":   keyFile,
+				},
+			},
+			map[string]any{
+				"id":           strataID,
+				"state":        "loaded",
+				"pool":         "gpu:0",
+				"engine":       "strata",
+				"pi_model":     strataModel,
+				"base_url":     engine.URL + "/v1",
+				"health_url":   engine.URL + "/health",
+				"api_key_file": keyFile,
+				"pi_spec": map[string]any{
+					"provider":       "localmodels-lib-swift-1-5-iq3-s",
+					"model":          "Swift-1.5-IQ3_S",
+					"pi_model":       strataModel,
+					"name":           "Swift 1.5 (IQ3_S)",
+					"api":            "openai-completions",
+					"base_url":       engine.URL + "/v1",
+					"context_tokens": 32768,
+					"api_key_file":   keyFile,
+				},
+			},
+		},
+	})
+
+	library := newEnsureLibrary(t, fake, 0)
+	library.healthCheck = gatewayAnswers
+	library.backgroundRefresh = func() {}
+
+	// Before EnsureLoaded or Refresh, l.current == nil and diskEngines is empty.
+	if got := library.EngineForModel(gemmaPiModel); got != "" {
+		t.Fatalf("pre-sync EngineForModel(%q) = %q, want empty", gemmaPiModel, got)
+	}
+
+	if err := library.EnsureLoaded(t.Context(), gemmaPiModel); err != nil {
+		t.Fatalf("EnsureLoaded(%q) failed: %v", gemmaPiModel, err)
+	}
+	if calls := recordedCalls(fake); len(calls) != 0 {
+		t.Fatalf("expected 0 Python executions on cold-start disk fast path, got %v", calls)
+	}
+
+	// l.current is still nil, yet EngineForModel resolves cached disk engines lock-only.
+	if got := library.EngineForModel(gemmaPiModel); got != "polystrata" {
+		t.Fatalf("cold-start EngineForModel(gemma) = %q, want polystrata", got)
+	}
+	if got := library.EngineForModel(mlxPiModel); got != "mlx" {
+		t.Fatalf("cold-start EngineForModel(mlx) = %q, want mlx", got)
+	}
+	if got := library.EngineForModel(strataModel); got != "polystrata" {
+		t.Fatalf("cold-start EngineForModel(strata) = %q, want polystrata", got)
+	}
 }

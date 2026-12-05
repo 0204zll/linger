@@ -198,6 +198,10 @@ type Library struct {
 	// runtime-index.json keyed by model ID so warm-cache health probes honor
 	// custom health paths without extra disk I/O.
 	healthURLs map[string]cachedHealthEndpoint
+	// diskEngines caches normalized serving engine names keyed by canonical
+	// local Pi model selector for disk-synced models before a Python status
+	// snapshot populates current.
+	diskEngines map[string]string
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
 	settleOnce sync.Once
@@ -289,6 +293,7 @@ func New(options Options) *Library {
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
 		healthURLs:     make(map[string]cachedHealthEndpoint),
+		diskEngines:    make(map[string]string),
 		bgRefreshDelay: 250 * time.Millisecond,
 		launchCtx:      launchCtx,
 		launchCancel:   launchCancel,
@@ -806,6 +811,7 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 	stateDir := l.tool.StateDirectory
 	loadedSpecs := collectLoadedDiskSpecs(records, targetSpec)
 	l.mu.Lock()
+	l.recordDiskEnginesLocked(records)
 	if len(l.specs) == 0 || !slices.ContainsFunc(l.specs, func(s DirectPiModelSpec) bool {
 		return sameLocalPiModel(s.PiModel, targetSpec.PiModel) && s.BaseURL == targetSpec.BaseURL
 	}) {
@@ -912,6 +918,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 		}
 		loadedSpecs := collectLoadedDiskSpecs(scan.records, targetSpec)
 		l.mu.Lock()
+		l.recordDiskEnginesLocked(scan.records)
 		l.specs = loadedSpecs
 		l.mu.Unlock()
 		if !read || !snapshotTrusted {
@@ -947,6 +954,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 		return nil, "", false
 	}
 	l.mu.Lock()
+	l.recordDiskEnginesLocked(scan.records)
 	l.specs = loadedSpecs
 	l.mu.Unlock()
 	if !read || !snapshotTrusted {
@@ -1320,6 +1328,17 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 		}
 		l.specs = remaining
 	}
+	for key := range l.diskEngines {
+		if _, dropModel := unloadedPiModels[key]; dropModel {
+			delete(l.diskEngines, key)
+			continue
+		}
+		if prefix, _, ok := strings.Cut(key, "/"); ok {
+			if _, dropProvider := unloadedProviders[prefix]; dropProvider {
+				delete(l.diskEngines, key)
+			}
+		}
+	}
 }
 
 // EnsureLoadedByID loads the downloaded library model identified by modelID
@@ -1489,6 +1508,20 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 		if postSettle {
 			l.postSettleSnapshot = true
 		}
+		nextEngines := make(map[string]string, len(snapshot.Models))
+		for _, row := range snapshot.Models {
+			if row.State != "loaded" {
+				continue
+			}
+			if engine := normalizeModelTelemetryEngine(row.Engine); engine != "" {
+				if norm := NormalizeLocalPiModel(row.PiModel); norm != "" {
+					nextEngines[norm] = engine
+				}
+			}
+		}
+		l.diskEngines = nextEngines
+	} else {
+		l.diskEngines = make(map[string]string)
 	}
 	l.signalLocked()
 	// Progress lines edit current in place; receivers get their own copy
@@ -3118,6 +3151,66 @@ func (l *Library) SupportsNativeJSONSchema(piModel string) bool {
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	return row != nil && row.Engine == "llama.cpp"
+}
+
+func normalizeModelTelemetryEngine(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	switch normalizeEngineName(raw) {
+	case "polystrata", "strata":
+		return "polystrata"
+	case "mlx":
+		return "mlx"
+	case "llama.cpp":
+		return "llama.cpp"
+	default:
+		return ""
+	}
+}
+
+func (l *Library) recordDiskEnginesLocked(records []diskModelRecord) {
+	if l.diskEngines == nil {
+		l.diskEngines = make(map[string]string, len(records))
+	}
+	for _, rec := range records {
+		if rec.State != "loaded" {
+			continue
+		}
+		engine := normalizeModelTelemetryEngine(rec.Engine)
+		if engine == "" {
+			continue
+		}
+		if norm := NormalizeLocalPiModel(rec.PiModel); norm != "" {
+			l.diskEngines[norm] = engine
+		}
+		if spec, ok := rec.toDirectPiSpec(); ok {
+			if norm := NormalizeLocalPiModel(spec.PiModel); norm != "" {
+				l.diskEngines[norm] = engine
+			}
+		}
+	}
+}
+
+// EngineForModel returns the normalized serving engine ("polystrata", "mlx",
+// or "llama.cpp") for a known local library model selector, or "" when unknown.
+// Both "polystrata" and CUDA-only "strata" rows normalize to "polystrata".
+func (l *Library) EngineForModel(piModel string) string {
+	if l == nil {
+		return ""
+	}
+	norm := NormalizeLocalPiModel(piModel)
+	if norm == "" {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current != nil && l.current.Available {
+		if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, norm) }); row != nil {
+			return normalizeModelTelemetryEngine(row.Engine)
+		}
+	}
+	return l.diskEngines[norm]
 }
 
 func (l *Library) touchActivity(id string) {

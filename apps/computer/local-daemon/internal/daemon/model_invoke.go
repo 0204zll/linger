@@ -212,6 +212,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Comm
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
 		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,
 		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model),
+		LocalEngine:        d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:        envOverrides,
 	})
 	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, result)

@@ -960,6 +960,240 @@ export function registerProviderRequestTelemetry(pi) {
   return true;
 }
 
+export const KV_CACHE_STATUS_KEY = "linger.kv_cache";
+
+/**
+ * Reports whether any tool whose exposure is `deferred` or `codemode` is
+ * currently declared in Pi's active tool list (after `tool_search`).
+ */
+export function hasLoadedDeferredMcpTools(pi) {
+  if (
+    typeof pi?.getActiveTools !== "function" ||
+    typeof pi?.getAllTools !== "function"
+  ) {
+    return false;
+  }
+  const activeTools = pi.getActiveTools();
+  const allTools = pi.getAllTools();
+  if (!Array.isArray(activeTools) || !Array.isArray(allTools)) {
+    return false;
+  }
+  const activeNames = new Set(
+    activeTools.filter((name) => typeof name === "string" && name.length > 0),
+  );
+  if (activeNames.size === 0) {
+    return false;
+  }
+  for (const tool of allTools) {
+    const name =
+      typeof tool?.name === "string"
+        ? tool.name
+        : typeof tool?.definition?.name === "string"
+          ? tool.definition.name
+          : "";
+    if (!name || !activeNames.has(name)) {
+      continue;
+    }
+    const exposure = tool?.exposure ?? tool?.definition?.exposure;
+    if (exposure === "deferred" || exposure === "codemode") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Summarizes normalized Pi `usage` (`input` excludes `cacheRead` and
+ * `cacheWrite`) into prompt token totals and `cacheRead / promptTokens` hit
+ * ratio, falling back to `llama.cpp` SSE `timings.cache_n` / `timings.prompt_n`
+ * when `prompt_tokens_details.cached_tokens` was omitted. Returns `undefined`
+ * when `promptTokens <= 0` so pre-response errors and aborted turns with
+ * zeroed `AssistantMessage.usage` never emit bogus 0% KV telemetry.
+ */
+export function summarizeTurnKvUsage(usage, streamTimings) {
+  if (!isPlainRecord(usage)) {
+    return undefined;
+  }
+  let inputTokens = Math.trunc(finiteNonNegative(usage.input));
+  let cacheReadTokens = Math.trunc(finiteNonNegative(usage.cacheRead));
+  const cacheWriteTokens = Math.trunc(finiteNonNegative(usage.cacheWrite));
+  const outputTokens = Math.trunc(finiteNonNegative(usage.output));
+  let promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+  if (
+    cacheReadTokens === 0 &&
+    cacheWriteTokens === 0 &&
+    isPlainRecord(streamTimings)
+  ) {
+    const timingsCacheN = Math.trunc(finiteNonNegative(streamTimings.cache_n));
+    if (timingsCacheN > 0) {
+      const timingsPromptN = Math.trunc(
+        finiteNonNegative(streamTimings.prompt_n),
+      );
+      cacheReadTokens = timingsCacheN;
+      promptTokens = Math.max(inputTokens, cacheReadTokens + timingsPromptN);
+      inputTokens = Math.max(0, promptTokens - cacheReadTokens);
+    }
+  }
+  if (promptTokens <= 0) {
+    return undefined;
+  }
+  const kvHitRatio = Math.round((cacheReadTokens / promptTokens) * 1e6) / 1e6;
+  return {
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    promptTokens,
+    outputTokens,
+    kvHitRatio,
+  };
+}
+
+function splitQualifiedModel(rawProvider, rawModel) {
+  let provider = typeof rawProvider === "string" ? rawProvider.trim() : "";
+  let model = typeof rawModel === "string" ? rawModel.trim() : "";
+  if (!provider && model) {
+    const slash = model.indexOf("/");
+    if (slash > 0 && slash < model.length - 1) {
+      provider = model.slice(0, slash);
+      model = model.slice(slash + 1);
+    }
+  } else if (provider && model.startsWith(`${provider}/`)) {
+    model = model.slice(provider.length + 1);
+  }
+  return { provider, model };
+}
+
+/**
+ * Emits fire-and-forget per-turn KV prefix telemetry via ctx.ui.setStatus
+ * without mutating prompts, tools, payloads, or messages.
+ */
+export function registerKvCacheTelemetry(pi, options = {}) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  const configuredStrataPin = Boolean(options?.strataPinActive);
+  let turnIndex = 0;
+  let sawTurnStart = false;
+  let assistantStreaming = false;
+  let pendingRequest;
+  let pendingStreamTimings;
+
+  pi.on("agent_start", () => {
+    turnIndex = 0;
+    sawTurnStart = false;
+    assistantStreaming = false;
+    pendingRequest = undefined;
+    pendingStreamTimings = undefined;
+    return undefined;
+  });
+
+  pi.on("agent_end", () => {
+    assistantStreaming = false;
+    pendingRequest = undefined;
+    pendingStreamTimings = undefined;
+    return undefined;
+  });
+
+  pi.on("turn_start", (event) => {
+    assistantStreaming = false;
+    pendingRequest = undefined;
+    pendingStreamTimings = undefined;
+    if (Number.isInteger(event?.turnIndex) && event.turnIndex >= 0) {
+      sawTurnStart = true;
+      turnIndex = event.turnIndex;
+    }
+    return undefined;
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    // Ignore mid-stream background requests (such as CacheWarmer refreshes) so
+    // they cannot overwrite the active assistant turn's snapshot.
+    if (assistantStreaming) {
+      return undefined;
+    }
+    pendingStreamTimings = undefined;
+    pendingRequest = {
+      deferredToolsLoaded: hasLoadedDeferredMcpTools(pi),
+      strataPinActive:
+        configuredStrataPin || isPlainRecord(event?.payload?.strata_pin),
+      provider:
+        typeof ctx?.model?.provider === "string"
+          ? ctx.model.provider
+          : undefined,
+      model: typeof ctx?.model?.id === "string" ? ctx.model.id : undefined,
+    };
+    return undefined;
+  });
+
+  pi.on("message_start", (event) => {
+    if (event?.message?.role === "assistant") {
+      assistantStreaming = true;
+    }
+    return undefined;
+  });
+
+  pi.on("provider_stream_event", (event) => {
+    if (!assistantStreaming && pendingRequest === undefined) {
+      return undefined;
+    }
+    const timings = isPlainRecord(event?.data?.timings)
+      ? event.data.timings
+      : undefined;
+    if (timings) {
+      pendingStreamTimings = {
+        cache_n: timings.cache_n,
+        prompt_n: timings.prompt_n,
+      };
+    }
+    return undefined;
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    const message = event?.message;
+    if (message?.role !== "assistant") {
+      return undefined;
+    }
+    assistantStreaming = false;
+    const requestSnapshot = pendingRequest;
+    const streamTimings = pendingStreamTimings;
+    pendingRequest = undefined;
+    pendingStreamTimings = undefined;
+    const currentTurnIndex = turnIndex;
+    if (!sawTurnStart) {
+      turnIndex += 1;
+    }
+    const summary = summarizeTurnKvUsage(message.usage, streamTimings);
+    if (!summary) {
+      return undefined;
+    }
+    const { provider, model } = splitQualifiedModel(
+      message.provider ?? requestSnapshot?.provider ?? ctx?.model?.provider,
+      message.model ?? requestSnapshot?.model ?? ctx?.model?.id,
+    );
+    const strataPinActive =
+      configuredStrataPin || Boolean(requestSnapshot?.strataPinActive);
+    ctx?.ui?.setStatus?.(
+      KV_CACHE_STATUS_KEY,
+      JSON.stringify({
+        turnIndex: currentTurnIndex,
+        provider,
+        model,
+        strataPinActive,
+        inputTokens: summary.inputTokens,
+        cacheReadTokens: summary.cacheReadTokens,
+        cacheWriteTokens: summary.cacheWriteTokens,
+        promptTokens: summary.promptTokens,
+        outputTokens: summary.outputTokens,
+        kvHitRatio: summary.kvHitRatio,
+        deferredToolsLoaded: Boolean(requestSnapshot?.deferredToolsLoaded),
+      }),
+    );
+    return undefined;
+  });
+
+  return true;
+}
+
 export const COMPACTION_FAILURE_STATUS_KEY = "linger.compaction_failure";
 
 const COMPACTION_SUMMARIZATION_OVERHEAD_CHARS = 3600;
@@ -2626,9 +2860,10 @@ export function registerIncompleteResponseGuard(pi) {
 // neither run nor rewritten.
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
-  registerProviderRequestTelemetry(pi);
-  registerCompactionGuard(pi);
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
+  registerProviderRequestTelemetry(pi);
+  registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
+  registerCompactionGuard(pi);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);
   } else {

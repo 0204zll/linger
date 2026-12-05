@@ -771,7 +771,13 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Pre-run and mid-run transient compaction failures and post-run `threshold` or
   clean-reply `overflow` checks cancel cleanly without emitting a failure status
   or aborting, whereas post-run `overflow` failures after an error/`length`
-  reply emit `linger.compaction_failure` with `abortRequested: false`. Outside
+  reply emit `linger.compaction_failure` with `abortRequested: false`. Across
+  all Pi runs, `pi-mcp.mjs` (`registerKvCacheTelemetry`) also emits non-mutating
+  per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
+  (guarded against mid-stream `CacheWarmer` requests and falling back to SSE
+  `timings.cache_n`/`timings.prompt_n` when `cached_tokens` is absent) so the
+  Daemon logs structured `pi.turn.kv_cache` records distinguishing `polystrata`,
+  `mlx`, `llama.cpp`, and BYOK/cloud providers. Outside
   prefix warm-up (`strataPinConfig`), `pi-mcp.mjs` also runs an
   incomplete-response guard (`registerIncompleteResponseGuard`) that tracks
   per-turn `before_provider_request` token limits (ignoring mid-stream

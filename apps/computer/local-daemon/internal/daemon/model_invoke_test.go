@@ -1059,6 +1059,10 @@ func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
 	library := &fakeLocalModels{
 		managedPiDir:     t.TempDir(),
 		nativeJSONSchema: map[string]bool{normalizedLlama: true},
+		engines: map[string]string{
+			normalizedLlama: "llama.cpp",
+			"localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M": "polystrata",
+		},
 	}
 	d, err := newTestDaemon(t, Options{
 		ComputerID:        "computer-1",
@@ -1075,15 +1079,16 @@ func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
 	t.Cleanup(d.WaitForOperations)
 
 	tests := []struct {
-		id      string
-		runtime string
-		model   string
-		want    bool
+		id         string
+		runtime    string
+		model      string
+		want       bool
+		wantEngine string
 	}{
-		{id: "pi-llama-legacy", runtime: "pi", model: localRunModel, want: true},
-		{id: "pi-polystrata", runtime: "pi", model: "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M", want: false},
-		{id: "pi-byok", runtime: "pi", model: "localmodels-byok/vendor/model", want: false},
-		{id: "codex-with-llama-name", runtime: "codex", model: localRunModel, want: false},
+		{id: "pi-llama-legacy", runtime: "pi", model: localRunModel, want: true, wantEngine: "llama.cpp"},
+		{id: "pi-polystrata", runtime: "pi", model: "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M", want: false, wantEngine: "polystrata"},
+		{id: "pi-byok", runtime: "pi", model: "localmodels-byok/vendor/model", want: false, wantEngine: ""},
+		{id: "codex-with-llama-name", runtime: "codex", model: localRunModel, want: false, wantEngine: ""},
 	}
 	for _, tc := range tests {
 		cmd := modelInvokeCommand(tc.id, map[string]any{"model": tc.model})
@@ -1096,5 +1101,17 @@ func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
 		if got.PiNativeJSONSchema != tc.want {
 			t.Fatalf("%s: PiNativeJSONSchema = %v, want %v (model=%q)", tc.id, got.PiNativeJSONSchema, tc.want, got.Model)
 		}
+		if got.LocalEngine != tc.wantEngine {
+			t.Fatalf("%s: LocalEngine = %q, want %q (model=%q)", tc.id, got.LocalEngine, tc.wantEngine, got.Model)
+		}
+	}
+
+	runSpec := provider.OperationSpec{
+		Provider: "pi",
+		Model:    "localmodels-lib-gemma-4-26b-q4-k-m/Gemma-4-26B-Q4_K_M",
+	}
+	d.applyLocalModelPiProfile(&runSpec)
+	if runSpec.LocalEngine != "polystrata" {
+		t.Fatalf("applyLocalModelPiProfile LocalEngine = %q, want polystrata", runSpec.LocalEngine)
 	}
 }

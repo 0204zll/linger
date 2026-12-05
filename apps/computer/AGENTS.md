@@ -229,6 +229,13 @@
   the Daemon classifies the abort as `failed` with `context_too_long` /
   `contextWindowExceeded`, while caller/scheduler cancellation still takes
   precedence).
+- For every completed Pi assistant turn with usage data, the managed extension
+  (`tools/pi-mcp.mjs`) emits fire-and-forget `linger.kv_cache` status telemetry
+  and the Daemon logs `pi.turn.kv_cache` (`operation_id`, 0-based `turn_index`,
+  `provider`, `model`, `engine` distinguishing `polystrata`, `mlx`, `llama.cpp`, and
+  cloud/provider IDs, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`,
+  `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, and `deferred_tools_loaded`)
+  without mutating prompts, tool declarations, or request routing.
 
 - Default tests use deterministic providers and real fixture child processes;
   they never call a live model.
