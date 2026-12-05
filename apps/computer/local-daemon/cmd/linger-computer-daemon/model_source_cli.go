@@ -127,18 +127,19 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		return 2
 	}
 
-	var tool *localmodels.Tool
+	var toolHandle *localmodels.ToolHandle
 	if pythonPath != "" && moduleDir != "" && baseDir != "" && stateDir != "" {
-		tool = &localmodels.Tool{
+		configured := &localmodels.Tool{
 			Python:          pythonPath,
 			ModuleDirectory: moduleDir,
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
+		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, false)
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,
-		Tool:           tool,
+		ToolHandle:     toolHandle,
 		Environment:    environment,
 		OneShot:        true,
 	})

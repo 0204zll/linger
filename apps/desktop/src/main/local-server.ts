@@ -56,6 +56,10 @@ import {
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
 import {
+  isValidSemver,
+  resolveEffectiveToolSource,
+} from "@linger/local-installation/localmodels-active";
+import {
   bundledToolArchivePath,
   ensureLocalmodelsTool,
   readPublishedTool,
@@ -1031,7 +1035,7 @@ export class LocalServerModule implements Module {
         return;
       }
     }
-    const [daemonExecutable, daemonEnv, toolSource] = await Promise.all([
+    const [daemonExecutable, daemonEnv, bundledToolSource] = await Promise.all([
       this.#resolveDaemonExecutable().catch(() => undefined),
       this.#daemonEnv().catch(() => ({ ...process.env })),
       readPublishedTool(
@@ -1047,15 +1051,34 @@ export class LocalServerModule implements Module {
       homes,
       has_daemon_state: Boolean(effectiveDaemonStateDir),
     });
+    const quitLingerVersion =
+      this.#options.version && isValidSemver(this.#options.version)
+        ? this.#options.version
+        : undefined;
     for (const targetHome of homes) {
       try {
+        const effectiveTool = await resolveEffectiveToolSource(
+          targetHome,
+          bundledToolSource,
+          {
+            ...(quitLingerVersion ? { lingerVersion: quitLingerVersion } : {}),
+            ...(this.#options.platform
+              ? { platform: this.#options.platform }
+              : {}),
+            ...(this.#options.arch ? { arch: this.#options.arch } : {}),
+            retireStale: false,
+          },
+        ).catch(() => ({
+          source: bundledToolSource,
+          origin: "bundled" as const,
+        }));
         const summary = await stopModels(targetHome, {
           signal: AbortSignal.timeout(timeoutMs + 5_000),
           daemonExecutable,
           ...(effectiveDaemonStateDir
             ? { daemonStateDirectory: effectiveDaemonStateDir }
             : {}),
-          ...(toolSource ? { toolSource } : {}),
+          ...(effectiveTool.source ? { toolSource: effectiveTool.source } : {}),
           timeoutMs,
           env: daemonEnv,
           platform: this.#options.platform,
@@ -1375,6 +1398,7 @@ export class LocalServerModule implements Module {
         { signal: effectiveSignal },
         {
           source,
+          origin: "bundled",
           bundledArchivePath: bundledToolArchivePath(distributionFile),
           fetcher: followHttps(this.#options.fetch ?? fetch),
         },
@@ -2171,12 +2195,18 @@ export class LocalServerModule implements Module {
 
   async #daemonEnv(): Promise<NodeJS.ProcessEnv> {
     const daemon = await this.#resolveDaemonExecutable();
-    return daemon
-      ? {
-          ...process.env,
-          LINGER_COMPUTER_DAEMON: daemon,
-        }
-      : { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (daemon) {
+      env.LINGER_COMPUTER_DAEMON = daemon;
+    }
+    if (
+      !env.LINGER_APP_VERSION &&
+      this.#options.version &&
+      isValidSemver(this.#options.version)
+    ) {
+      env.LINGER_APP_VERSION = this.#options.version;
+    }
+    return env;
   }
 
   async #inspectEnv(): Promise<NodeJS.ProcessEnv> {

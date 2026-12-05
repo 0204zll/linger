@@ -11,6 +11,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readLinkedRuntimes, readSetupChoice } from "./setup-selection.js";
 import { privateDirectory, readPrivate } from "./instance.js";
+import { resolveEffectiveToolSource } from "./localmodels-active.js";
 import {
   localmodelsStateDirectory,
   localmodelsToolsDirectory,
@@ -1140,7 +1141,11 @@ export async function prepareRuntime(
       const obs = observations?.find((item) => item.type === runtime);
       const baseline =
         dependencies.runtimeBaselines?.[runtime] ??
-        pinnedToolSource()?.runtimeBaselines?.[runtime];
+        (
+          await resolveEffectiveToolSource(options.home, pinnedToolSource(), {
+            retireStale: false,
+          })
+        ).source?.runtimeBaselines?.[runtime];
       const compatibleVersion =
         !baseline || semverAtLeast(obs?.version, baseline);
       const compatibleStatus =

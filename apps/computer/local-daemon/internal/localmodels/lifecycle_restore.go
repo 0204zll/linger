@@ -75,7 +75,8 @@ func (l *Library) registerRestoreContext(parent context.Context, replaceExisting
 // under Library's lifecycle tracking so Gateway startup is never blocked while
 // stopped models reload, and StopAll or Close preempts it cleanly.
 func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) {
-	if l == nil || l.tool == nil || !l.tool.installed() || strings.TrimSpace(l.tool.StateDirectory) == "" {
+	tool := l.currentTool()
+	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
 		return
 	}
 	if !l.track(1) {
@@ -118,7 +119,8 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 // resume-models.json is cleared atomically once settled, and snapshots and Pi
 // catalogs are republished in-place without restarting the Daemon.
 func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
-	if l == nil || l.tool == nil || !l.tool.installed() || strings.TrimSpace(l.tool.StateDirectory) == "" {
+	tool := l.currentTool()
+	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
 		return RestoreResult{}, nil
 	}
 	ctx, cleanupRestore, err := l.registerRestoreContext(ctx, false)
@@ -140,7 +142,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 		return RestoreResult{}, errLibraryClosed
 	}
 
-	stateDir := l.tool.StateDirectory
+	stateDir := tool.StateDirectory
 	unlockFile, lockErr := AcquireOfflineLifecycleLock(ctx, stateDir)
 	if lockErr != nil {
 		return RestoreResult{}, lockErr

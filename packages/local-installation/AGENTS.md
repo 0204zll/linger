@@ -722,11 +722,20 @@ stages. Setup's `applySource` (`prepareByokRuntime`, `applyNativeSource`) uses
 clock, while legacy BYOK migration keeps its 90 s wall clock.
 `prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
 profile and logs separate `runtime` and `profile` elapsed seconds when done.
-`prepareLocalmodelsTool` checks for an optional sibling
-`bundled-localmodels-kit.tgz` beside `distribution.json` (via
-`bundledToolArchivePath` / `LINGER_LOCALMODELS_TOOL_ARCHIVE`) before
-downloading; if present, it fails closed on symlinks, non-regular files, byte
-size mismatch, or SHA-256 mismatch and unpacks and verifies it through the same
+`localmodels-active.ts` verifies signed `localmodels` Schema v2 manifests
+against the pinned Ed25519 `keyId` registry and resolves
+`<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
+fail-closed against the Shell's bundled `LocalmodelsToolSource` (activating
+verified kits newer than bundled, retiring overtaken or incompatible records
+when `retireStale` is enabled, and enforcing channel gating and
+`LINGER_APP_VERSION` compatibility). `ensureLocalmodelsTool`,
+`installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
+reconcile through `resolveEffectiveToolSource`. `prepareLocalmodelsTool` checks
+for an optional sibling `bundled-localmodels-kit.tgz` beside `distribution.json`
+(via `bundledToolArchivePath` / `LINGER_LOCALMODELS_TOOL_ARCHIVE`) only when
+preparing `origin === "bundled"` (never for independently upgraded `active`
+kits); if present, it fails closed on symlinks, non-regular files, byte size
+mismatch, or SHA-256 mismatch and unpacks and verifies it through the same
 `tool.json` manifest path without deleting the bundled archive. It waits for
 and reuses an in-progress cross-process kit
 download when the publication lock reports `INSTANCE_BUSY` (bounded by

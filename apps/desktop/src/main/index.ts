@@ -17,6 +17,7 @@ import {
 } from "electron";
 
 import { lingerHome } from "@linger/local-installation/home";
+import { isValidSemver } from "@linger/local-installation/localmodels-active";
 
 import { matchLanguage, translator } from "../i18n/language.js";
 import { AppLifecycle, quitRequested } from "./app-window.js";
@@ -519,7 +520,11 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     // own Node, so runtimes reply with a matching version and the computer needs no Node.
     teamhubCliDirectory: initialDaemon.teamhubCliDirectory,
     defaultDisplayName,
-    env: daemonEnv(loginShell, initialDaemon.toolsNodePath),
+    env: daemonEnv(
+      loginShell,
+      initialDaemon.toolsNodePath,
+      initialDaemon.appVersion || shellVersion,
+    ),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     ...(devLocalmodels ? { devLocalmodels } : {}),
     ...(process.platform === "win32"
@@ -693,6 +698,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             extraEnv: {
               ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),
               LINGER_CLI_NODE_PATH: process.execPath,
+              ...(isValidSemver(release.appVersion)
+                ? { LINGER_APP_VERSION: release.appVersion }
+                : {}),
               ...(existsSync(toolsDir)
                 ? { LINGER_COMPUTER_TOOLS_DIR: toolsDir }
                 : {}),
@@ -728,6 +736,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
                 ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),
                 // Allow externalized teamhub-cli wrappers to locate the Electron shell binary.
                 LINGER_CLI_NODE_PATH: process.execPath,
+                ...(isValidSemver(release.appVersion)
+                  ? { LINGER_APP_VERSION: release.appVersion }
+                  : {}),
                 // Keep Shell-bundled computer-tools (Playwright, CuaDriver.app, QuickJS)
                 // reachable after daemon binary moves into `<home>/store/backend/<id>/`.
                 ...(existsSync(toolsDir)
@@ -776,6 +787,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           extraEnv: {
             ...(toolsNode ? { LINGER_TOOLS_NODE_PATH: toolsNode } : {}),
             LINGER_CLI_NODE_PATH: process.execPath,
+            ...(isValidSemver(shellVersion)
+              ? { LINGER_APP_VERSION: shellVersion }
+              : {}),
             ...(existsSync(toolsDir)
               ? { LINGER_COMPUTER_TOOLS_DIR: toolsDir }
               : {}),
@@ -1152,6 +1166,7 @@ async function inspectEnv(
 async function daemonEnv(
   loginShell: Promise<Record<string, string> | undefined>,
   toolsNodePath?: string,
+  appVersion?: string,
 ): Promise<Record<string, string>> {
   const login = await loginShell;
   const env: Record<string, string> = {};
@@ -1166,6 +1181,9 @@ async function daemonEnv(
     if (value) env[name] = value;
   }
   env.LINGER_CLI_NODE_PATH = process.execPath;
+  if (appVersion && isValidSemver(appVersion)) {
+    env.LINGER_APP_VERSION = appVersion;
+  }
   if (toolsNodePath) env.LINGER_TOOLS_NODE_PATH = toolsNodePath;
   const toolsDir = computerToolsDirectory();
   if (existsSync(toolsDir)) env.LINGER_COMPUTER_TOOLS_DIR = toolsDir;

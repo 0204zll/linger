@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -206,6 +207,7 @@ func run(args []string) (resultErr error) {
 			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
 	}
+	localModelsToolHandle, _ := resolveStartupLocalModelsTool(localModelsTool, environment, true)
 	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
 	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
 	var activeModelSource atomic.Pointer[localmodels.ModelSource]
@@ -214,7 +216,7 @@ func run(args []string) (resultErr error) {
 	}
 	var warmupPrefixFn func(context.Context, localmodels.PrefixWarmupTarget) (bool, error)
 	localModels := localmodels.New(localmodels.Options{
-		Tool: localModelsTool, Environment: baseProviderEnvironment,
+		ToolHandle: localModelsToolHandle, Environment: baseProviderEnvironment,
 		JobDirectory:        jobDir,
 		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
 		ManagedPiRoots:      managedPiRoots,
@@ -246,7 +248,7 @@ func run(args []string) (resultErr error) {
 	var onModelSourceApplied func(context.Context) map[string][]localmodels.RuntimeModelOption
 	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: localModelsStateDir,
-		Tool:           localModelsTool,
+		ToolHandle:     localModelsToolHandle,
 		Library:        localModels,
 		Environment:    baseProviderEnvironment,
 		JobDirectory:   jobDir,
@@ -484,14 +486,14 @@ func run(args []string) (resultErr error) {
 		WarmupMCPServers:     warmupMCPServers,
 	}).Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
-		Tool:         localModelsTool,
+		ToolHandle:   localModelsToolHandle,
 		Environment:  baseProviderEnvironment,
 		JobDirectory: filepath.Join(computer.StateDirectory, "local-speech", "jobs"),
 		Publish:      func(snapshot wire.LocalSpeechSnapshot) { localDaemon.PublishLocalSpeech(snapshot) },
 	})
 	defer localSpeech.Close()
 	localTts := localmodels.NewTts(localmodels.TtsOptions{
-		Tool:         localModelsTool,
+		ToolHandle:   localModelsToolHandle,
 		Environment:  baseProviderEnvironment,
 		JobDirectory: filepath.Join(computer.StateDirectory, "local-tts", "jobs"),
 		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },
@@ -1487,4 +1489,77 @@ func prefixWarmupPiInstallation(providerCatalog *lingercontext.ProviderCatalog, 
 		install.Environment = env
 	}
 	return install, true
+}
+
+// resolveStartupLocalModelsTool reconciles the configured/bundled localmodels
+// tool against any verified <toolsRoot>/active.json kit. Dev checkouts
+// (LINGER_LOCALMODELS_DEV_*) and non-content-addressed paths stay pinned to the
+// configured tool; verified active kits supersede older bundled baselines and
+// stale/incompatible active records are retired when retireStale is true.
+func resolveStartupLocalModelsTool(
+	cfgTool *localmodels.Tool,
+	environment map[string]string,
+	retireStale bool,
+) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
+	return resolveStartupLocalModelsToolWithKeys(cfgTool, environment, retireStale, nil)
+}
+
+func resolveStartupLocalModelsToolWithKeys(
+	cfgTool *localmodels.Tool,
+	environment map[string]string,
+	retireStale bool,
+	publicKeys map[string]ed25519.PublicKey,
+) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
+	if cfgTool == nil {
+		return localmodels.NewToolHandle(nil), localmodels.EffectiveKitResolution{
+			Origin: localmodels.KitOriginBundled,
+			Reason: "tool_unconfigured",
+		}
+	}
+	if localmodels.IsDevLocalModelsEnvironment(environment) {
+		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginDev), localmodels.EffectiveKitResolution{
+			Tool:   cfgTool,
+			Origin: localmodels.KitOriginDev,
+			Reason: "dev_override",
+		}
+	}
+	toolsRoot := localmodels.KitToolsRoot(cfgTool)
+	if toolsRoot == "" {
+		return localmodels.NewToolHandleWithOrigin(cfgTool, localmodels.KitOriginBundled), localmodels.EffectiveKitResolution{
+			Tool:   cfgTool,
+			Origin: localmodels.KitOriginBundled,
+			Reason: "non_hashed_tool_dir",
+		}
+	}
+	daemonVersion := ""
+	if localmodels.IsValidSemver(transport.ReleaseVersion) {
+		daemonVersion = transport.ReleaseVersion
+	}
+	lingerVersion := strings.TrimSpace(environment["LINGER_APP_VERSION"])
+	if lingerVersion != "" && !localmodels.IsValidSemver(lingerVersion) {
+		slog.Warn("localmodels.active_invalid_linger_version", "value", lingerVersion)
+		lingerVersion = ""
+	}
+	resolution := localmodels.ResolveEffectiveKit(toolsRoot, cfgTool, localmodels.ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{
+			PublicKeys:    publicKeys,
+			LingerVersion: lingerVersion,
+			DaemonVersion: daemonVersion,
+		},
+		RetireStale: retireStale,
+	})
+	switch {
+	case resolution.Origin == localmodels.KitOriginActive && resolution.Active != nil:
+		slog.Info("localmodels.active_kit_selected",
+			"version", resolution.Active.Manifest.Version,
+			"channel", resolution.Active.Manifest.Channel,
+			"sequence", resolution.Active.Manifest.Sequence,
+			"kit_dir", resolution.Active.KitDir,
+		)
+	case resolution.RetiredStale:
+		slog.Info("localmodels.active_kit_retired", "reason", resolution.Reason, "error", resolution.Err)
+	case resolution.Err != nil:
+		slog.Warn("localmodels.active_kit_ignored", "reason", resolution.Reason, "error", resolution.Err)
+	}
+	return localmodels.NewToolHandleWithOrigin(resolution.Tool, resolution.Origin), resolution
 }

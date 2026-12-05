@@ -758,6 +758,7 @@ type ModelSourceOptions struct {
 	// When empty, falls back to Tool.StateDirectory.
 	StateDirectory string
 	Tool           *Tool
+	ToolHandle     *ToolHandle
 	Library        *Library
 	Environment    map[string]string
 	JobDirectory   string
@@ -793,7 +794,7 @@ type RuntimeModelOption struct {
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
 	stateDir           string
-	tool               *Tool
+	toolHandle         *ToolHandle
 	library            *Library
 	librarySnapshot    func() *wire.LocalModelsSnapshot
 	environment        map[string]string
@@ -815,9 +816,21 @@ type ModelSource struct {
 
 // NewModelSource constructs a ModelSource controller.
 func NewModelSource(options ModelSourceOptions) *ModelSource {
+	handle := options.ToolHandle
+	if handle == nil {
+		if options.Tool != nil {
+			handle = NewToolHandle(options.Tool)
+		} else if options.Library != nil && options.Library.ToolHandle() != nil {
+			handle = options.Library.ToolHandle()
+		} else {
+			handle = NewToolHandle(nil)
+		}
+	}
 	stateDir := strings.TrimSpace(options.StateDirectory)
-	if stateDir == "" && options.Tool != nil {
-		stateDir = strings.TrimSpace(options.Tool.StateDirectory)
+	if stateDir == "" {
+		if cur := handle.Current(); cur != nil {
+			stateDir = strings.TrimSpace(cur.StateDirectory)
+		}
 	}
 	statusTimeout := options.StatusTimeout
 	if statusTimeout <= 0 {
@@ -837,7 +850,7 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 	}
 	return &ModelSource{
 		stateDir:        stateDir,
-		tool:            options.Tool,
+		toolHandle:      handle,
 		library:         options.Library,
 		librarySnapshot: librarySnapshot,
 		environment:     maps.Clone(options.Environment),
@@ -849,6 +862,13 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 		applyTimeout:    applyTimeout,
 		onApplied:       options.OnApplied,
 	}
+}
+
+func (m *ModelSource) currentTool() *Tool {
+	if m == nil {
+		return nil
+	}
+	return m.toolHandle.Current()
 }
 
 // Close shuts down any in-process custom-path BYOK proxy server.
@@ -1133,7 +1153,8 @@ func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
 		m.library.UnloadAllLoaded(ctx)
 		return
 	}
-	if m.tool == nil || !m.tool.installed() {
+	tool := m.currentTool()
+	if tool == nil || !tool.installed() {
 		return
 	}
 	stdout, exitCode, err := m.runToolOnce(ctx, Action{Name: ActionRefresh})
@@ -1273,7 +1294,8 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 }
 
 func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
-	if m.tool == nil || !m.tool.installed() {
+	tool := m.currentTool()
+	if tool == nil || !tool.installed() {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    CodeToolNotInstalled,
 			Message: "The localmodels tool is not installed on this Computer.",
@@ -1417,6 +1439,10 @@ func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID s
 }
 
 func (m *ModelSource) runToolOnce(ctx context.Context, action Action) ([]byte, int, error) {
+	tool := m.currentTool()
+	if tool == nil {
+		return nil, -1, errors.New("localmodels tool is not configured")
+	}
 	dir := m.jobDirectory
 	if dir == "" {
 		dir = os.TempDir()
@@ -1425,7 +1451,7 @@ func (m *ModelSource) runToolOnce(ctx context.Context, action Action) ([]byte, i
 	if action.Name == ActionRefresh {
 		limit = maxStatusOutputBytes
 	}
-	stdout, _, exitCode, err := m.tool.runBuffered(ctx, m.environment, dir, "model-source", limit, m.tool.arguments(action), nil)
+	stdout, _, exitCode, err := tool.runBuffered(ctx, m.environment, dir, "model-source", limit, tool.arguments(action), nil)
 	return stdout, exitCode, err
 }
 

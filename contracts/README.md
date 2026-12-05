@@ -23,7 +23,8 @@ runner-gateway/
   envelope.schema.json
   fixtures/
 fixtures/
-  service-credentials/      # shared TypeScript and Go derivation vectors
+  service-credentials/            # shared TypeScript and Go derivation vectors
+  localmodels-manifest-vectors.json # shared TypeScript and Go Schema v2 kit manifest vectors
 generated/
   typescript/
     package.json            # @linger/wire-contracts

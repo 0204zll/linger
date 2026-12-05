@@ -1,0 +1,1030 @@
+package localmodels
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+)
+
+const (
+	// ActiveKitRecordSchema identifies <toolsRoot>/active.json documents.
+	ActiveKitRecordSchema = "linger.localmodels-active/v1"
+	// ActiveKitFileName is the filename of the verified active override record.
+	ActiveKitFileName = "active.json"
+	// RejectedKitsRecordSchema identifies <toolsRoot>/rejected.json documents.
+	RejectedKitsRecordSchema = "linger.localmodels-rejected/v1"
+	// RejectedKitsFileName is the filename tracking rolled-back kit versions.
+	RejectedKitsFileName = "rejected.json"
+
+	// MaxActiveKitFileBytes bounds active.json reads (current + previous signed manifests).
+	MaxActiveKitFileBytes = 640 * 1024
+	// MaxRejectedKitsFileBytes bounds rejected.json reads.
+	MaxRejectedKitsFileBytes = 128 * 1024
+	// MaxRejectedKitEntries caps persisted rollback rejection records.
+	MaxRejectedKitEntries = 64
+	// DefaultMinRetainedKitDirs keeps at least two newest kit directories during GC.
+	DefaultMinRetainedKitDirs = 2
+
+	maxLauncherScanBytes = 512 * 1024
+)
+
+// ActiveKitSnapshot stores one signed manifest and its unpacked kit directory.
+type ActiveKitSnapshot struct {
+	ManifestRaw string `json:"manifestRaw"`
+	Signature   string `json:"signature"`
+	Target      string `json:"target"`
+	KitDir      string `json:"kitDir"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// ActiveKitRecord is the persisted <toolsRoot>/active.json pointer.
+type ActiveKitRecord struct {
+	Schema      string             `json:"schema"`
+	ManifestRaw string             `json:"manifestRaw"`
+	Signature   string             `json:"signature"`
+	Target      string             `json:"target"`
+	KitDir      string             `json:"kitDir"`
+	UpdatedAt   string             `json:"updatedAt"`
+	Previous    *ActiveKitSnapshot `json:"previous,omitempty"`
+}
+
+// VerifiedActiveKit holds a cryptographically verified active.json entry and its
+// verified on-disk Python and module paths.
+type VerifiedActiveKit struct {
+	Record          ActiveKitRecord
+	Manifest        KitManifestV2
+	Target          string
+	Kit             KitManifestTarget
+	KitDir          string
+	Python          string
+	ModuleDirectory string
+}
+
+// ResolveEffectiveKitOptions configures active-vs-bundled kit resolution.
+type ResolveEffectiveKitOptions struct {
+	VerifyKitManifestOptions
+	// BundledVersion optionally supplies the baseline bundled kit version.
+	// When empty, ResolveEffectiveKit reads bundled.VersionFromDisk() unless
+	// bundled already points at the verified active kit directory.
+	BundledVersion string
+	// RetireStale deletes active.json when it is overtaken by bundled, uses a
+	// disallowed channel, or fails compatibility for the current Linger/Daemon.
+	RetireStale bool
+}
+
+// EffectiveKitResolution describes which kit should be used and why.
+type EffectiveKitResolution struct {
+	Tool         *Tool
+	Origin       KitOrigin
+	Active       *VerifiedActiveKit
+	RetiredStale bool
+	Reason       string
+	Err          error
+}
+
+// RejectedKitEntry records a kit version+sha256 rejected after post-activation
+// rollback so future polls do not retry-loop on a broken kit.
+type RejectedKitEntry struct {
+	Key        string `json:"key"`
+	Version    string `json:"version"`
+	SHA256     string `json:"sha256"`
+	Reason     string `json:"reason,omitempty"`
+	RejectedAt string `json:"rejectedAt"`
+}
+
+// RejectedKitsRecord is the persisted <toolsRoot>/rejected.json document.
+type RejectedKitsRecord struct {
+	Schema  string             `json:"schema"`
+	Entries []RejectedKitEntry `json:"entries"`
+}
+
+// PruneKitDirsOptions configures safe garbage collection of unused kit dirs.
+type PruneKitDirsOptions struct {
+	// KeepDirs lists absolute kit directories (or paths inside them) that must
+	// never be deleted (for example bundled baseline, active, or rollback kits).
+	KeepDirs []string
+	// KeepSHA256s lists 64-hex kit directory names that must never be deleted.
+	KeepSHA256s []string
+	// StateDirectory is optional LOCALMODELS_STATE scanned for live model
+	// deployments and Speech/TTS sidecar launcher references.
+	StateDirectory string
+	// ToolsDataDir is optional LOCALMODELS_TOOLS_DIR scanned for owned.json and
+	// frontend pyvenv.cfg references. Defaults to resolveToolsDirectory(StateDirectory).
+	ToolsDataDir string
+	// AdditionalReferencedPaths names extra launcher or config files to scan for
+	// kit directory references before deleting anything.
+	AdditionalReferencedPaths []string
+	// MinRetained guarantees at least this many newest kit directories remain on
+	// disk (defaults to DefaultMinRetainedKitDirs when <= 0).
+	MinRetained int
+}
+
+// PruneKitDirsResult reports which kit directories were kept and removed.
+type PruneKitDirsResult struct {
+	Kept    []string
+	Removed []string
+}
+
+type kitToolManifest struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	Platform      string            `json:"platform"`
+	Arch          string            `json:"arch"`
+	SourceCommit  string            `json:"sourceCommit"`
+	Python        string            `json:"python"`
+	ModuleDir     string            `json:"moduleDir"`
+	Assets        map[string]string `json:"assets"`
+}
+
+// ActiveKitFilePath returns <toolsRoot>/active.json, or "" when toolsRoot is empty.
+func ActiveKitFilePath(toolsRoot string) string {
+	trimmed := strings.TrimSpace(toolsRoot)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmed), ActiveKitFileName)
+}
+
+// RejectedKitsFilePath returns <toolsRoot>/rejected.json, or "" when toolsRoot is empty.
+func RejectedKitsFilePath(toolsRoot string) string {
+	trimmed := strings.TrimSpace(toolsRoot)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmed), RejectedKitsFileName)
+}
+
+// KitDirFromTool extracts the <toolsRoot> and <toolsRoot>/<sha256> kit directory
+// when tool points into a content-addressed kit directory. Returns ok=false for
+// developer checkouts or non-hashed paths so dev overrides are never replaced.
+func KitDirFromTool(tool *Tool) (toolsRoot, kitDir string, ok bool) {
+	if tool == nil {
+		return "", "", false
+	}
+	modDir := strings.TrimSpace(tool.ModuleDirectory)
+	pythonPath := strings.TrimSpace(tool.Python)
+	if modDir == "" || pythonPath == "" {
+		return "", "", false
+	}
+	cleanMod := filepath.Clean(modDir)
+	cleanPython := filepath.Clean(pythonPath)
+	candidate := cleanMod
+	for range 4 {
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			break
+		}
+		candidate = parent
+		if kitHex64Pattern.MatchString(filepath.Base(candidate)) {
+			if isPathWithin(candidate, cleanPython) {
+				return filepath.Dir(candidate), candidate, true
+			}
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+// KitToolsRoot returns the <toolsRoot> directory containing content-addressed
+// localmodels kits and active.json for tool, or "" when tool is nil or not in
+// a content-addressed kit directory.
+func KitToolsRoot(tool *Tool) string {
+	root, _, ok := KitDirFromTool(tool)
+	if !ok {
+		return ""
+	}
+	return root
+}
+
+// IsDevLocalModelsEnvironment reports whether the environment explicitly points
+// at a developer localmodels source checkout override.
+func IsDevLocalModelsEnvironment(environment map[string]string) bool {
+	if len(environment) == 0 {
+		return false
+	}
+	return strings.TrimSpace(environment["LINGER_LOCALMODELS_DEV_PYTHON"]) != "" ||
+		strings.TrimSpace(environment["LINGER_LOCALMODELS_DEV_MODULE_DIR"]) != ""
+}
+
+// WriteActiveKitRecord atomically writes <toolsRoot>/active.json with 0600
+// owner-only permissions (and Windows retry rename semantics via privatefs).
+func WriteActiveKitRecord(toolsRoot string, record ActiveKitRecord) error {
+	trimmedRoot := strings.TrimSpace(toolsRoot)
+	if trimmedRoot == "" {
+		return errors.New("tools root is required")
+	}
+	cleanRoot := filepath.Clean(trimmedRoot)
+	if record.Schema == "" {
+		record.Schema = ActiveKitRecordSchema
+	}
+	if record.Schema != ActiveKitRecordSchema {
+		return fmt.Errorf("unsupported active kit record schema %q", record.Schema)
+	}
+	if err := validateActiveKitSnapshot(cleanRoot, ActiveKitSnapshot{
+		ManifestRaw: record.ManifestRaw,
+		Signature:   record.Signature,
+		Target:      record.Target,
+		KitDir:      record.KitDir,
+		UpdatedAt:   record.UpdatedAt,
+	}); err != nil {
+		return err
+	}
+	if record.Previous != nil {
+		if err := validateActiveKitSnapshot(cleanRoot, *record.Previous); err != nil {
+			return fmt.Errorf("previous active snapshot: %w", err)
+		}
+	}
+	encoded, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return privatefs.WriteFile(ActiveKitFilePath(cleanRoot), encoded, false)
+}
+
+func validateActiveKitSnapshot(cleanRoot string, snap ActiveKitSnapshot) error {
+	if snap.ManifestRaw == "" || len(snap.ManifestRaw) > MaxKitManifestBytes {
+		return errors.New("active kit manifestRaw is missing or oversized")
+	}
+	if strings.TrimSpace(snap.Signature) == "" {
+		return errors.New("active kit signature is required")
+	}
+	if !kitTargetKeyPattern.MatchString(snap.Target) {
+		return fmt.Errorf("active kit target %q is invalid", snap.Target)
+	}
+	if _, err := time.Parse(time.RFC3339, snap.UpdatedAt); err != nil {
+		return errors.New("active kit updatedAt must be RFC3339")
+	}
+	rawKitDir := strings.TrimSpace(snap.KitDir)
+	if !filepath.IsAbs(rawKitDir) || hasDotDotSegment(rawKitDir) {
+		return errors.New("active kitDir must be a clean absolute <toolsRoot>/<sha256> path")
+	}
+	cleanKitDir := filepath.Clean(rawKitDir)
+	if !kitHex64Pattern.MatchString(filepath.Base(cleanKitDir)) {
+		return errors.New("active kitDir must be an absolute <toolsRoot>/<sha256> path")
+	}
+	expectedDir := filepath.Join(cleanRoot, filepath.Base(cleanKitDir))
+	if !samePathOrResolvedParent(cleanKitDir, expectedDir) {
+		return errors.New("active kitDir escapes tools root")
+	}
+	return nil
+}
+
+// ClearActiveKitRecord removes <toolsRoot>/active.json if present.
+func ClearActiveKitRecord(toolsRoot string) error {
+	filePath := ActiveKitFilePath(toolsRoot)
+	if filePath == "" {
+		return nil
+	}
+	if err := os.Remove(filePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ReadVerifiedActiveKit reads <toolsRoot>/active.json, re-verifies the Ed25519
+// manifest signature and Schema v2 compatibility gates, and checks that kitDir
+// resides directly under <toolsRoot>/<sha256> with a verified tool.json, Python
+// binary, and modules directory.
+func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*VerifiedActiveKit, error) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return nil, os.ErrNotExist
+	}
+	raw, err := privatefs.ReadFile(ActiveKitFilePath(cleanRoot), MaxActiveKitFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	var record ActiveKitRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, fmt.Errorf("parse active.json: %w", err)
+	}
+	if record.Schema != ActiveKitRecordSchema {
+		return nil, fmt.Errorf("unsupported active.json schema %q", record.Schema)
+	}
+	if _, err := time.Parse(time.RFC3339, record.UpdatedAt); err != nil {
+		return nil, errors.New("active.json updatedAt is invalid")
+	}
+	target := strings.TrimSpace(opts.Target)
+	if target == "" {
+		target = CurrentKitTarget()
+	}
+	if record.Target != target {
+		return nil, &KitManifestError{
+			Code:    ErrCodeUnsupportedTarget,
+			Message: fmt.Sprintf("active.json target %q does not match host target %q", record.Target, target),
+		}
+	}
+	verifyOpts := opts
+	verifyOpts.Target = target
+	manifest, kit, err := VerifyAndValidateKitManifest([]byte(record.ManifestRaw), record.Signature, verifyOpts)
+	if err != nil {
+		return nil, err
+	}
+	pythonPath, moduleDir, verifiedDir, err := verifyActiveKitDirectory(cleanRoot, record.KitDir, target, kit)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedActiveKit{
+		Record:          record,
+		Manifest:        manifest,
+		Target:          target,
+		Kit:             kit,
+		KitDir:          verifiedDir,
+		Python:          pythonPath,
+		ModuleDirectory: moduleDir,
+	}, nil
+}
+
+func verifyActiveKitDirectory(cleanRoot, rawKitDir, target string, kit KitManifestTarget) (pythonPath, moduleDir, verifiedDir string, err error) {
+	trimmedKitDir := strings.TrimSpace(rawKitDir)
+	if trimmedKitDir == "" || !filepath.IsAbs(trimmedKitDir) || hasDotDotSegment(trimmedKitDir) {
+		return "", "", "", errors.New("active kitDir must be a clean absolute path")
+	}
+	cleanKitDir := filepath.Clean(trimmedKitDir)
+	if filepath.Base(cleanKitDir) != kit.SHA256 {
+		return "", "", "", errors.New("active kitDir basename does not match manifest sha256")
+	}
+	expectedDir := filepath.Join(cleanRoot, kit.SHA256)
+	if !samePathOrResolvedParent(cleanKitDir, expectedDir) {
+		return "", "", "", errors.New("active kitDir does not match <toolsRoot>/<sha256>")
+	}
+	// Verify no symlink escapes toolsRoot or redirects expectedDir.
+	if err := privatefs.CheckPath(expectedDir, "directory", false); err != nil {
+		return "", "", "", fmt.Errorf("verify active kit directory: %w", err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve tools root: %w", err)
+	}
+	resolvedKit, err := filepath.EvalSymlinks(expectedDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("resolve active kit directory: %w", err)
+	}
+	if !samePathString(resolvedKit, filepath.Join(resolvedRoot, kit.SHA256)) {
+		return "", "", "", errors.New("resolved active kit directory escapes tools root")
+	}
+
+	toolManifestPath := filepath.Join(expectedDir, "tool.json")
+	manifestBytes, err := privatefs.ReadFile(toolManifestPath, maxToolManifestBytes)
+	if err != nil {
+		return "", "", "", fmt.Errorf("read active kit tool.json: %w", err)
+	}
+	sum := sha256.Sum256(manifestBytes)
+	if hex.EncodeToString(sum[:]) != kit.ManifestSHA256 {
+		return "", "", "", errors.New("active kit tool.json checksum mismatch")
+	}
+	var doc kitToolManifest
+	if err := json.Unmarshal(manifestBytes, &doc); err != nil {
+		return "", "", "", fmt.Errorf("parse active kit tool.json: %w", err)
+	}
+	if doc.SchemaVersion != 1 ||
+		doc.Platform+"-"+doc.Arch != target ||
+		doc.SourceCommit != kit.SourceCommit ||
+		!safeRelativeKitPath(doc.Python) ||
+		!safeRelativeKitPath(doc.ModuleDir) ||
+		doc.Assets == nil ||
+		doc.Assets[doc.Python] == "" {
+		return "", "", "", errors.New("active kit tool.json metadata mismatch")
+	}
+	pythonPath, err = verifyRelativeKitEntry(expectedDir, doc.Python, false)
+	if err != nil {
+		return "", "", "", fmt.Errorf("active kit python: %w", err)
+	}
+	moduleDir, err = verifyRelativeKitEntry(expectedDir, doc.ModuleDir, true)
+	if err != nil {
+		return "", "", "", fmt.Errorf("active kit modules: %w", err)
+	}
+	return pythonPath, moduleDir, expectedDir, nil
+}
+
+func safeRelativeKitPath(raw string) bool {
+	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || strings.Contains(raw, ":") {
+		return false
+	}
+	for segment := range strings.SplitSeq(raw, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for i := range len(segment) {
+			if segment[i] < 32 {
+				return false
+			}
+		}
+		if strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyRelativeKitEntry(kitDir, rel string, expectDir bool) (string, error) {
+	if !safeRelativeKitPath(rel) {
+		return "", errors.New("unsafe relative path")
+	}
+	segments := strings.Split(rel, "/")
+	current := kitDir
+	for i, seg := range segments {
+		current = filepath.Join(current, seg)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("symlinked kit entry is forbidden")
+		}
+		isLast := i == len(segments)-1
+		if !isLast || expectDir {
+			if !info.IsDir() {
+				return "", errors.New("expected directory")
+			}
+		} else if !info.Mode().IsRegular() {
+			return "", errors.New("expected regular file")
+		}
+	}
+	return current, nil
+}
+
+// ResolveEffectiveKit decides between a verified <toolsRoot>/active.json kit
+// and the bundled/configured baseline kit. It activates active.json iff it
+// verifies cleanly, passes compatibility gates, and is strictly newer than the
+// bundled baseline (or matches an already-reconciled computer.json kitDir when
+// no separate BundledVersion was provided).
+func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveKitOptions) EffectiveKitResolution {
+	active, err := ReadVerifiedActiveKit(toolsRoot, opts.VerifyKitManifestOptions)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return EffectiveKitResolution{
+				Tool:   cloneTool(bundled),
+				Origin: KitOriginBundled,
+				Reason: "no_active_record",
+			}
+		}
+		if IsCompatibilityError(err) {
+			retired := false
+			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
+				retired = true
+			}
+			return EffectiveKitResolution{
+				Tool:         cloneTool(bundled),
+				Origin:       KitOriginBundled,
+				RetiredStale: retired,
+				Reason:       "active_incompatible",
+				Err:          err,
+			}
+		}
+		return EffectiveKitResolution{
+			Tool:   cloneTool(bundled),
+			Origin: KitOriginBundled,
+			Reason: "active_unverified",
+			Err:    err,
+		}
+	}
+
+	bundledVersion := strings.TrimSpace(opts.BundledVersion)
+	if bundledVersion == "" && bundled != nil {
+		if _, configuredKitDir, ok := KitDirFromTool(bundled); ok && samePathOrResolvedParent(configuredKitDir, active.KitDir) {
+			activeTool := buildActiveTool(active, bundled)
+			return EffectiveKitResolution{
+				Tool:   activeTool,
+				Origin: KitOriginActive,
+				Active: active,
+				Reason: "active_matches_configured",
+			}
+		}
+		bundledVersion = bundled.VersionFromDisk()
+	}
+
+	if bundledVersion != "" {
+		if !IsChannelAllowedForBaseline(active.Manifest.Channel, active.Manifest.Version, bundledVersion) {
+			retired := false
+			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
+				retired = true
+			}
+			return EffectiveKitResolution{
+				Tool:         cloneTool(bundled),
+				Origin:       KitOriginBundled,
+				RetiredStale: retired,
+				Reason:       "active_channel_disallowed",
+			}
+		}
+		cmp, cmpErr := CompareKitVersion(active.Manifest.Version, bundledVersion)
+		if cmpErr != nil || cmp <= 0 {
+			retired := false
+			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
+				retired = true
+			}
+			return EffectiveKitResolution{
+				Tool:         cloneTool(bundled),
+				Origin:       KitOriginBundled,
+				RetiredStale: retired,
+				Reason:       "bundled_overtook_active",
+			}
+		}
+	}
+
+	activeTool := buildActiveTool(active, bundled)
+	return EffectiveKitResolution{
+		Tool:   activeTool,
+		Origin: KitOriginActive,
+		Active: active,
+		Reason: "active_newer",
+	}
+}
+
+func buildActiveTool(active *VerifiedActiveKit, template *Tool) *Tool {
+	tool := &Tool{
+		Python:          active.Python,
+		ModuleDirectory: active.ModuleDirectory,
+	}
+	if template != nil {
+		tool.StateDirectory = template.StateDirectory
+		tool.BaseDirectory = template.BaseDirectory
+	}
+	return tool
+}
+
+// RejectedKitKey formats the canonical <version>:<sha256> key stored in rejected.json.
+func RejectedKitKey(version, sha256Hex string) string {
+	return strings.TrimSpace(version) + ":" + strings.ToLower(strings.TrimSpace(sha256Hex))
+}
+
+// ReadRejectedKits loads <toolsRoot>/rejected.json, returning an empty record
+// when the file does not exist.
+func ReadRejectedKits(toolsRoot string) (RejectedKitsRecord, error) {
+	empty := RejectedKitsRecord{Schema: RejectedKitsRecordSchema}
+	filePath := RejectedKitsFilePath(toolsRoot)
+	if filePath == "" {
+		return empty, nil
+	}
+	raw, err := privatefs.ReadFile(filePath, MaxRejectedKitsFileBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return empty, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	var doc RejectedKitsRecord
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return empty, fmt.Errorf("parse rejected.json: %w", err)
+	}
+	if doc.Schema != RejectedKitsRecordSchema {
+		return empty, fmt.Errorf("unsupported rejected.json schema %q", doc.Schema)
+	}
+	valid := make([]RejectedKitEntry, 0, len(doc.Entries))
+	for _, entry := range doc.Entries {
+		if entry.Version == "" || !kitHex64Pattern.MatchString(entry.SHA256) {
+			continue
+		}
+		if entry.Key == "" {
+			entry.Key = RejectedKitKey(entry.Version, entry.SHA256)
+		}
+		valid = append(valid, entry)
+	}
+	doc.Entries = valid
+	return doc, nil
+}
+
+// IsKitRejected reports whether <version>:<sha256> is recorded in rejected.json.
+func IsKitRejected(toolsRoot, version, sha256Hex string) bool {
+	doc, err := ReadRejectedKits(toolsRoot)
+	if err != nil {
+		return false
+	}
+	want := RejectedKitKey(version, sha256Hex)
+	for _, entry := range doc.Entries {
+		if entry.Key == want || (entry.Version == version && strings.EqualFold(entry.SHA256, sha256Hex)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordRejectedKit atomically appends or updates a <version>:<sha256> entry in
+// <toolsRoot>/rejected.json with 0600 permissions.
+func RecordRejectedKit(toolsRoot string, entry RejectedKitEntry) error {
+	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return errors.New("tools root is required")
+	}
+	entry.Version = strings.TrimSpace(entry.Version)
+	entry.SHA256 = strings.ToLower(strings.TrimSpace(entry.SHA256))
+	if entry.Version == "" || !kitHex64Pattern.MatchString(entry.SHA256) {
+		return errors.New("rejected kit requires valid version and 64-hex sha256")
+	}
+	entry.Key = RejectedKitKey(entry.Version, entry.SHA256)
+	if entry.RejectedAt == "" {
+		entry.RejectedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	doc, err := ReadRejectedKits(cleanRoot)
+	if err != nil {
+		// Start fresh if an earlier rejected.json was corrupted; do not block rollback recording.
+		doc = RejectedKitsRecord{Schema: RejectedKitsRecordSchema}
+	}
+	filtered := make([]RejectedKitEntry, 0, len(doc.Entries)+1)
+	for _, existing := range doc.Entries {
+		if existing.Key == entry.Key {
+			continue
+		}
+		filtered = append(filtered, existing)
+	}
+	filtered = append(filtered, entry)
+	if len(filtered) > MaxRejectedKitEntries {
+		filtered = filtered[len(filtered)-MaxRejectedKitEntries:]
+	}
+	doc.Schema = RejectedKitsRecordSchema
+	doc.Entries = filtered
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return privatefs.WriteFile(RejectedKitsFilePath(cleanRoot), encoded, false)
+}
+
+// ClearRejectedKit removes one <version>:<sha256> entry from rejected.json.
+func ClearRejectedKit(toolsRoot, version, sha256Hex string) error {
+	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return nil
+	}
+	doc, err := ReadRejectedKits(cleanRoot)
+	if err != nil {
+		return err
+	}
+	want := RejectedKitKey(version, sha256Hex)
+	filtered := make([]RejectedKitEntry, 0, len(doc.Entries))
+	removed := false
+	for _, entry := range doc.Entries {
+		if entry.Key == want {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	if !removed {
+		return nil
+	}
+	doc.Entries = filtered
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return privatefs.WriteFile(RejectedKitsFilePath(cleanRoot), encoded, false)
+}
+
+// PruneUnusedKitDirs removes unreferenced content-addressed kit directories
+// under toolsRoot while strictly preserving the active kit, previous rollback
+// kit, bundled baseline / caller-kept kits, any kit referenced in live model or
+// sidecar launchers, and at least MinRetained newest kit directories.
+func PruneUnusedKitDirs(toolsRoot string, opts PruneKitDirsOptions) (PruneKitDirsResult, error) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		return PruneKitDirsResult{}, nil
+	}
+	entries, err := os.ReadDir(cleanRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return PruneKitDirsResult{}, nil
+	}
+	if err != nil {
+		return PruneKitDirsResult{}, err
+	}
+
+	type kitEntry struct {
+		sha     string
+		dir     string
+		modTime time.Time
+	}
+	var candidates []kitEntry
+	knownSHAs := make(map[string]struct{})
+	for _, entry := range entries {
+		name := entry.Name()
+		if !kitHex64Pattern.MatchString(name) {
+			continue
+		}
+		fullPath := filepath.Join(cleanRoot, name)
+		info, statErr := os.Lstat(fullPath)
+		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		candidates = append(candidates, kitEntry{sha: name, dir: fullPath, modTime: info.ModTime()})
+		knownSHAs[name] = struct{}{}
+	}
+	if len(candidates) == 0 {
+		return PruneKitDirsResult{}, nil
+	}
+
+	protected := make(map[string]struct{})
+	protectDir := func(p string) {
+		for _, sha := range extractSHA256FromPath(p) {
+			protected[sha] = struct{}{}
+		}
+	}
+	for _, dir := range opts.KeepDirs {
+		protectDir(dir)
+	}
+	for _, sha := range opts.KeepSHA256s {
+		normalized := strings.ToLower(strings.TrimSpace(sha))
+		if kitHex64Pattern.MatchString(normalized) {
+			protected[normalized] = struct{}{}
+		}
+	}
+	// Always protect active and previous rollback kits recorded in active.json,
+	// even if the caller did not pass them explicitly.
+	collectActiveRecordRefs(cleanRoot, protectDir)
+	// Always protect any kit referenced by live model deployments, launchers,
+	// pyvenv.cfg files, or Speech/TTS sidecar runtime descriptors.
+	collectLiveLauncherRefs(cleanRoot, opts, knownSHAs, protected)
+
+	// Sort newest-first (deterministic tie-break by sha256) so MinRetained keeps
+	// the newest kits on disk.
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].modTime.Equal(candidates[j].modTime) {
+			return candidates[i].modTime.After(candidates[j].modTime)
+		}
+		return candidates[i].sha > candidates[j].sha
+	})
+
+	minRetained := opts.MinRetained
+	if minRetained <= 0 {
+		minRetained = DefaultMinRetainedKitDirs
+	}
+	// Count already-protected kits among existing candidates first, then retain
+	// newest unprotected kits until total kept >= minRetained.
+	keptCount := 0
+	for _, cand := range candidates {
+		if _, ok := protected[cand.sha]; ok {
+			keptCount++
+		}
+	}
+	for _, cand := range candidates {
+		if keptCount >= minRetained {
+			break
+		}
+		if _, ok := protected[cand.sha]; ok {
+			continue
+		}
+		protected[cand.sha] = struct{}{}
+		keptCount++
+	}
+
+	var result PruneKitDirsResult
+	for _, cand := range candidates {
+		if _, keep := protected[cand.sha]; keep {
+			result.Kept = append(result.Kept, cand.dir)
+			continue
+		}
+		if err := removeSealedKitDir(cand.dir); err != nil {
+			// Keep directories that cannot be removed cleanly (e.g. Windows in-use lock).
+			result.Kept = append(result.Kept, cand.dir)
+			continue
+		}
+		_ = os.Remove(cand.dir + ".verified.json")
+		result.Removed = append(result.Removed, cand.dir)
+	}
+	slices.Sort(result.Kept)
+	slices.Sort(result.Removed)
+	return result, nil
+}
+
+func collectActiveRecordRefs(cleanRoot string, protectDir func(string)) {
+	raw, err := privatefs.ReadFile(ActiveKitFilePath(cleanRoot), MaxActiveKitFileBytes)
+	if err != nil {
+		// Fall back to bounded non-private read only to avoid accidentally
+		// pruning an active kit whose permissions are temporarily relaxed.
+		raw, err = readBounded(ActiveKitFilePath(cleanRoot), MaxActiveKitFileBytes)
+		if err != nil {
+			return
+		}
+	}
+	var record ActiveKitRecord
+	if json.Unmarshal(raw, &record) != nil {
+		return
+	}
+	protectDir(record.KitDir)
+	protectManifestKitRefs(record.ManifestRaw, protectDir)
+	if record.Previous != nil {
+		protectDir(record.Previous.KitDir)
+		protectManifestKitRefs(record.Previous.ManifestRaw, protectDir)
+	}
+}
+
+func protectManifestKitRefs(manifestRaw string, protectDir func(string)) {
+	if manifestRaw == "" {
+		return
+	}
+	var partial struct {
+		Kits map[string]struct {
+			SHA256 string `json:"sha256"`
+		} `json:"kits"`
+	}
+	if json.Unmarshal([]byte(manifestRaw), &partial) != nil {
+		return
+	}
+	for _, kit := range partial.Kits {
+		if kitHex64Pattern.MatchString(kit.SHA256) {
+			protectDir(kit.SHA256)
+		}
+	}
+}
+
+func collectLiveLauncherRefs(cleanRoot string, opts PruneKitDirsOptions, knownSHAs, protected map[string]struct{}) {
+	filesToScan := make([]string, 0, 16)
+	addFile := func(p string) {
+		if p != "" {
+			filesToScan = append(filesToScan, p)
+		}
+	}
+	for _, extra := range opts.AdditionalReferencedPaths {
+		addFile(extra)
+	}
+	stateDir := strings.TrimSpace(opts.StateDirectory)
+	if stateDir != "" {
+		cleanState := filepath.Clean(stateDir)
+		addFile(filepath.Join(cleanState, "runtime-index.json"))
+		addFile(filepath.Join(cleanState, "speech", "runtime.json"))
+		addFile(filepath.Join(cleanState, "tts", "runtime.json"))
+
+		modelsDir := filepath.Join(cleanState, "library", "models")
+		if modelEntries, err := os.ReadDir(modelsDir); err == nil {
+			for _, entry := range modelEntries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+				modelFile := filepath.Join(modelsDir, entry.Name())
+				addFile(modelFile)
+				for _, deployDir := range extractDeployDirs(modelFile) {
+					addFile(filepath.Join(deployDir, "run.sh"))
+					addFile(filepath.Join(deployDir, "run.cmd"))
+					addFile(filepath.Join(deployDir, "pyvenv.cfg"))
+					addFile(filepath.Join(deployDir, "venv", "pyvenv.cfg"))
+				}
+			}
+		}
+	}
+	toolsDataDir := strings.TrimSpace(opts.ToolsDataDir)
+	if toolsDataDir == "" && stateDir != "" {
+		toolsDataDir, _ = resolveToolsDirectory(stateDir)
+	}
+	if toolsDataDir != "" {
+		cleanToolsData := filepath.Clean(toolsDataDir)
+		addFile(filepath.Join(cleanToolsData, "owned.json"))
+		if entries, err := os.ReadDir(cleanToolsData); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				child := filepath.Join(cleanToolsData, entry.Name())
+				addFile(filepath.Join(child, "pyvenv.cfg"))
+				addFile(filepath.Join(child, "venv", "pyvenv.cfg"))
+			}
+		}
+		frontendsDir := filepath.Join(cleanToolsData, "frontends")
+		if frontendEntries, err := os.ReadDir(frontendsDir); err == nil {
+			for _, entry := range frontendEntries {
+				if !entry.IsDir() {
+					continue
+				}
+				addFile(filepath.Join(frontendsDir, entry.Name(), "pyvenv.cfg"))
+				addFile(filepath.Join(frontendsDir, entry.Name(), "venv", "pyvenv.cfg"))
+			}
+		}
+	}
+
+	_ = cleanRoot
+	for _, filePath := range filesToScan {
+		content, err := readBounded(filePath, maxLauncherScanBytes)
+		if err != nil || len(content) == 0 {
+			continue
+		}
+		text := strings.ToLower(string(content))
+		for sha := range knownSHAs {
+			if strings.Contains(text, sha) {
+				protected[sha] = struct{}{}
+			}
+		}
+	}
+}
+
+func extractDeployDirs(modelJSONPath string) []string {
+	raw, err := readBounded(modelJSONPath, maxLauncherScanBytes)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		DeployDir string `json:"deploy_dir"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(doc.DeployDir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return nil
+	}
+	return []string{filepath.Clean(trimmed)}
+}
+
+func extractSHA256FromPath(p string) []string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return nil
+	}
+	lower := strings.ToLower(trimmed)
+	if kitHex64Pattern.MatchString(lower) {
+		return []string{lower}
+	}
+	var found []string
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Clean(trimmed)), "/") {
+		seg := strings.ToLower(part)
+		if kitHex64Pattern.MatchString(seg) {
+			found = append(found, seg)
+		}
+	}
+	return found
+}
+
+func removeSealedKitDir(dir string) error {
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(dir, 0o700) //nolint:gosec // G302: owner execute bit is required to traverse and remove sealed directories
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil //nolint:nilerr // best-effort chmod before RemoveAll; continue walking sibling entries
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				_ = os.Chmod(path, 0o700) //nolint:gosec // G302: owner execute bit is required to traverse and remove sealed directories
+			} else {
+				_ = os.Chmod(path, 0o600)
+			}
+			return nil
+		})
+	} else {
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil //nolint:nilerr // best-effort chmod before RemoveAll; continue walking sibling entries
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			_ = os.Chmod(path, 0o600)
+			return nil
+		})
+	}
+	return os.RemoveAll(dir)
+}
+
+func hasDotDotSegment(raw string) bool {
+	normalized := strings.ReplaceAll(raw, `\`, "/")
+	for seg := range strings.SplitSeq(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func samePathOrResolvedParent(left, right string) bool {
+	if samePathString(left, right) {
+		return true
+	}
+	if filepath.Base(left) != filepath.Base(right) {
+		return false
+	}
+	leftParent, errL := filepath.EvalSymlinks(filepath.Dir(left))
+	rightParent, errR := filepath.EvalSymlinks(filepath.Dir(right))
+	if errL != nil || errR != nil {
+		return false
+	}
+	return samePathString(leftParent, rightParent)
+}
+
+func samePathString(left, right string) bool {
+	cleanLeft := filepath.Clean(strings.TrimSpace(left))
+	cleanRight := filepath.Clean(strings.TrimSpace(right))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(cleanLeft, cleanRight)
+	}
+	return cleanLeft == cleanRight
+}
+
+func isPathWithin(root, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

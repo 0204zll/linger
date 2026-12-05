@@ -637,9 +637,9 @@ func TestLibraryWillLoad(t *testing.T) {
 				unloading = map[string]struct{}{}
 			}
 			l := &Library{
-				tool:      tc.tool,
-				current:   tc.snapshot,
-				unloading: unloading,
+				toolHandle: NewToolHandle(tc.tool),
+				current:    tc.snapshot,
+				unloading:  unloading,
 			}
 			if got := l.WillLoad(tc.piModel); got != tc.want {
 				t.Fatalf("WillLoad(%q) = %v, want %v", tc.piModel, got, tc.want)

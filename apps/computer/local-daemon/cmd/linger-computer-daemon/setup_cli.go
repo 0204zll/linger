@@ -217,7 +217,13 @@ func resolveSetupTool(stdout io.Writer, paths *setupCLIPaths, environment map[st
 		return 2, localmodels.Tool{}
 	}
 	paths.stateDir = stateDir
-	return 0, localmodels.Tool{Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: stateDir, BaseDirectory: baseDir}
+	configured := &localmodels.Tool{Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: stateDir, BaseDirectory: baseDir}
+	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+	resolved := handle.Current()
+	if resolved == nil {
+		return 0, *configured
+	}
+	return 0, *resolved
 }
 
 func daemonOwnsLocalModels(ctx context.Context, daemonStateDir, stateDir string) (bool, error) {

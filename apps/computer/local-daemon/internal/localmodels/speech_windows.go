@@ -96,7 +96,7 @@ func prepareOrtCommand(cmd *exec.Cmd, preloadDir string) {
 }
 
 func (s *SpeechLibrary) ensureSpeechPlatformPreload() string {
-	return ensureOrtPlatformPreload(s.tool, s.jobDirectory, windowsSpeechOrtFrontends)
+	return ensureOrtPlatformPreload(s.currentTool(), s.jobDirectory, windowsSpeechOrtFrontends)
 }
 
 func (s *SpeechLibrary) prepareSpeechCommand(cmd *exec.Cmd) {

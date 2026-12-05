@@ -43,6 +43,21 @@
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
+  - Signed `localmodels` kit resolution (`internal/localmodels/kit_manifest.go`,
+    `kit_active.go`, `tool_handle.go`): on startup (and in stateless
+    `localmodels`, `model-source`, and `setup-*` CLI paths), the Daemon verifies
+    any `<toolsRoot>/active.json` record (`linger.localmodels-active/v1`)
+    fail-closed against the pinned Ed25519 `keyId` registry, Schema v2
+    compatibility gates (`cliContract` major `3`, `archiveLayout`,
+    `LINGER_APP_VERSION` vs `min/maxLingerVersion`, `minDaemonVersion`,
+    `maxCatalogModels`, required disk/HTTP contracts, managed runtime
+    baselines), and non-symlink `<toolsRoot>/<sha256>/tool.json` integrity,
+    activating it when newer than the bundled baseline and retiring stale or
+    incompatible records on startup while leaving `LINGER_LOCALMODELS_DEV_*`
+    untouched. `Library`, `ModelSource`, `SpeechLibrary`, and `TtsLibrary`
+    share one lock-free atomic `ToolHandle` so in-process kit swaps bump the
+    tool generation and automatically invalidate cached Speech/TTS support
+    probes and TTS voice lists without restarting the Daemon.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to

@@ -89,5 +89,5 @@ it("follows the tool source its caller passes, not the process environment", asy
     stateDirectory: path.join(where, "runtime", "localmodels", "state"),
     baseDirectory: path.join(where, "runtime", "localmodels", "models"),
   });
-  expect(ensure).toHaveBeenCalledWith(where, {}, { source });
+  expect(ensure).toHaveBeenCalledWith(where, {}, { source, origin: "bundled" });
 });

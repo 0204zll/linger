@@ -533,8 +533,10 @@ Gateway and runs Agents. The daemon exits with the app.
   `UpdaterModule` announces an unpacked macOS bundle or Windows archive `ready`,
   `prepareUpdateTool` (resolving `resources/app/dist/installer` on Windows and
   `Contents/Resources/app/dist/installer` on macOS) best-effort pre-fetches
-  that bundle's pinned `localmodels` tool into the enrolled local
-  installation's tool cache, pre-stages the staged bundle's packed source
+  that bundle's pinned `localmodels` tool (explicitly with `origin: "bundled"`
+  so the incoming Shell's bundled archive stages cleanly without colliding with
+  or mutating the running Shell's `<home>/tools/localmodels/active.json`) into
+  the enrolled local installation's tool cache, pre-stages the staged bundle's packed source
   checkout, TeamHub binaries, and offline runtime directory or `.tar.zst`
   archive (when present) into the enrolled home's versioned source directory,
   and pre-stages its shared bundled Node.js binary (`runtime/bin/node.exe` to
@@ -1098,7 +1100,10 @@ Gateway and runs Agents. The daemon exits with the app.
   tray, or `Linger.exe --quit`) hides the window and closes any floating voice window right away
   (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
   stops local models via `LocalServer.stopLocalModelsOnQuit(computerDaemon.stateDirectory(), { requestedAt })`
-  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (first stopping
+  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (resolving each
+  target home's verified `<home>/tools/localmodels/active.json` read-only via
+  `resolveEffectiveToolSource(..., { retireStale: false })` and forwarding
+  `LINGER_APP_VERSION` in daemon/installer environments, first stopping
   any background local-model download and cancelling any active Setup install
   job so in-flight `localmodels prepare` releases `daemon-localmodels.lock`,
   then calling the live Daemon's owner-only `POST /localmodels/stop` under a

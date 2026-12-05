@@ -174,12 +174,14 @@ func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[s
 
 	var tool *localmodels.Tool
 	if pythonPath != "" && moduleDir != "" && stateDir != "" && baseDir != "" {
-		tool = &localmodels.Tool{
+		configured := &localmodels.Tool{
 			Python:          pythonPath,
 			ModuleDirectory: moduleDir,
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
+		handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
+		tool = handle.Current()
 	}
 	res, err := localmodels.StopAllOffline(runCtx, tool, environment, localmodels.StopOptions{
 		Timeout:         timeout,

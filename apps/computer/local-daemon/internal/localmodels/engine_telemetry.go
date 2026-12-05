@@ -124,10 +124,11 @@ func (l *Library) ScrapeEngineTelemetry(ctx context.Context) (EngineTelemetrySna
 	if err := ctx.Err(); err != nil {
 		return snapshot, err
 	}
-	if l == nil || l.tool == nil || strings.TrimSpace(l.tool.StateDirectory) == "" {
+	tool := l.currentTool()
+	if tool == nil || strings.TrimSpace(tool.StateDirectory) == "" {
 		return snapshot, nil
 	}
-	targets := resolveEngineTelemetryTargets(l.tool.StateDirectory)
+	targets := resolveEngineTelemetryTargets(tool.StateDirectory)
 	if len(targets) == 0 {
 		return snapshot, nil
 	}

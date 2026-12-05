@@ -44,7 +44,8 @@ func installerLockPath(tool *Tool) string {
 // StartSettling starts the one-time installer lock probe in the background
 // so it can complete before the first EnsureLoaded call.
 func (l *Library) StartSettling() {
-	if l == nil || l.tool == nil || !l.tool.installed() {
+	tool := l.currentTool()
+	if tool == nil || !tool.installed() {
 		return
 	}
 	l.startSettle()
@@ -105,7 +106,7 @@ func (l *Library) settled() bool {
 // never blocks on a file it cannot trust. It reports whether the lock was
 // busy at least once.
 func (l *Library) awaitInstallerIdle(ctx context.Context) bool {
-	path := installerLockPath(l.tool)
+	path := installerLockPath(l.currentTool())
 	if path == "" {
 		return false
 	}

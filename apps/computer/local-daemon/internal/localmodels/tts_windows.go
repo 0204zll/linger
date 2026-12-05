@@ -11,7 +11,7 @@ var windowsTtsOrtFrontends = []windowsOrtFrontend{
 }
 
 func (t *TtsLibrary) ensureTtsPlatformPreload() string {
-	return ensureOrtPlatformPreload(t.tool, t.jobDirectory, windowsTtsOrtFrontends)
+	return ensureOrtPlatformPreload(t.currentTool(), t.jobDirectory, windowsTtsOrtFrontends)
 }
 
 func (t *TtsLibrary) prepareTtsCommand(cmd *exec.Cmd) {
