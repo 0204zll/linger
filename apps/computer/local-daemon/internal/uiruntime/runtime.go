@@ -206,8 +206,12 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 	defer stopHard()
 	defer stopScheduling()
 	cleanScriptError := false
+	settledScriptError := false
 	defer func() {
 		if err != nil {
+			if settledScriptError && executionCause(hard, schedulingCtx) == nil {
+				return
+			}
 			if cleanScriptError && executionCause(hard, schedulingCtx) == nil && r.hotReset(hard, c, true) {
 				return
 			}
@@ -286,10 +290,12 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 			if msg.Error != "" {
 				// Console lines and emitted output explain the failure, so they
 				// survive it when they are well formed.
-				if outputWithin(msg.Output, r.opts.Limits.MaxOutputBytes) {
+				withinBudget := outputWithin(msg.Output, r.opts.Limits.MaxOutputBytes)
+				if withinBudget {
 					result.Output = msg.Output
 				}
 				cleanScriptError = true
+				settledScriptError = msg.Settled && withinBudget
 				return result, fmt.Errorf("UI script failed: %s", msg.Error)
 			}
 			if len(msg.Value) == 0 || !json.Valid(msg.Value) {
@@ -362,7 +368,7 @@ func (r *Runtime) Reset(ctx context.Context) error {
 
 // hotReset disposes and recreates the QuickJS guest VM inside the existing
 // Node process, reusing the pre-compiled WASM module and bumping generation.
-// When preserveSession is true (error-triggered resets), the active humanPage
+// When preserveSession is true (unsettled error resets), the active humanPage
 // session handle is restored into the fresh VM; explicit Reset passes false.
 // Returns false on any error or timeout so the caller falls back to killing
 // and reaping the child process.
@@ -483,6 +489,7 @@ type message struct {
 	Value     json.RawMessage   `json:"value"`
 	Output    []json.RawMessage `json:"output"`
 	Error     string            `json:"error"`
+	Settled   bool              `json:"settled"`
 }
 type child struct {
 	cmd       *exec.Cmd

@@ -456,8 +456,16 @@ func TestUnifiedUIImageHandleExpiresAfterScriptFailure(t *testing.T) {
 	if text := f.execute(t, `return 1`); !strings.Contains(string(text), `"structuredContent":{`) {
 		t.Fatalf("a result without images lost structuredContent: %s", text)
 	}
-	failure := f.execute(t, `throw new Error('discard this state');`)
-	if !strings.Contains(string(failure), `"state_reset":true`) {
+	preservedErr := f.execute(t, `throw new Error('keep this state');`)
+	if strings.Contains(string(preservedErr), `"state_reset":true`) || !strings.Contains(string(preservedErr), "state and window caches were preserved—do not call ui_reset unless you want to clear state") {
+		t.Fatalf("settled JS error unexpectedly reset state or omitted preservation hint: %s", preservedErr)
+	}
+	stillValid := f.execute(t, `ui.emit(`+string(reply.Structured.Value)+`); return "ok";`)
+	if strings.Contains(string(stillValid), `"isError":true`) || !strings.Contains(string(stillValid), `"data":"aW1hZ2U="`) {
+		t.Fatalf("same-generation image handle failed after settled error: %s", stillValid)
+	}
+	failure := f.execute(t, `ui.browser.take_screenshot({}); throw new Error('discard this state');`)
+	if !strings.Contains(string(failure), `"state_reset":true`) || !strings.Contains(string(failure), "and state was already reset") {
 		t.Fatal(string(failure))
 	}
 	reused := f.execute(t, `ui.emit(`+string(reply.Structured.Value)+`);`)
@@ -882,10 +890,10 @@ func TestUnifiedUIImplicitClickAtPreservesViewportOnJSThrowAndCompactsPNG(t *tes
 		t.Fatalf("expected JPEG-compressed browser capture smaller than %d bytes, got mime=%q len=%d", len(noisyPNG), capReply.Content[0].MimeType, len(capReply.Content[0].Data))
 	}
 
-	// 2. A pure JS throw before any browser dispatch resets state but keeps the delivered viewport observation valid.
+	// 2. A pure JS throw before any browser dispatch preserves both state and the delivered viewport observation.
 	thrown := f.execute(t, `null.property;`)
-	if !strings.Contains(string(thrown), `"state_reset":true`) {
-		t.Fatalf("expected state_reset on JS throw: %s", thrown)
+	if strings.Contains(string(thrown), `"state_reset":true`) || !strings.Contains(string(thrown), "state and window caches were preserved") {
+		t.Fatalf("expected preserved state on pure JS throw: %s", thrown)
 	}
 
 	// 3. Implicit ui.clickAt(x, y, {visual: 'always'}) works without manually shuttling viewportObservation.
@@ -911,6 +919,42 @@ func TestUnifiedUIImplicitClickAtPreservesViewportOnJSThrowAndCompactsPNG(t *tes
 	undelivered := f.execute(t, `return await ui.clickAt(1, 2);`)
 	if !strings.Contains(string(undelivered), "observation expired") || len(clickArgs) != 2 {
 		t.Fatalf("undelivered capture authorized click: reply=%s clickArgs=%v", undelivered, clickArgs)
+	}
+
+	// 7. Security invariant: stashing v.capture() in state before throwing and returning it in a later call
+	// must NEVER retroactively mark viewportDelivered = true or keep viewportObservation armed.
+	sneakyFail := f.execute(t, `const v = await ui.page(); state.sneaky = await v.capture(); throw new Error("fail after capture");`)
+	if !strings.Contains(string(sneakyFail), `"isError":true`) || strings.Contains(string(sneakyFail), `"state_reset":true`) {
+		t.Fatalf("expected settled error keeping state.sneaky: %s", sneakyFail)
+	}
+	sneakyReturn := f.execute(t, `return state.sneaky;`)
+	if strings.Contains(string(sneakyReturn), `"isError":true`) {
+		t.Fatalf("returning state.sneaky failed unexpectedly: %s", sneakyReturn)
+	}
+	for _, attempt := range []string{
+		`return await ui.clickAt(1, 2);`,
+		`return await ui.page({viewportObservation: state.sneaky._meta.viewportObservation}).clickAt(1, 2);`,
+	} {
+		blocked := f.execute(t, attempt)
+		if !strings.Contains(string(blocked), "observation expired") || len(clickArgs) != 2 {
+			t.Fatalf("sneaky capture retroactively authorized %s: reply=%s clickArgs=%v", attempt, blocked, clickArgs)
+		}
+	}
+
+	// 8. Security invariant: even emitting v.capture() before throwing in Call 1 + returning it in Call 2 cannot authorize clickAt.
+	_ = f.execute(t, `const v = await ui.page(); state.sneakyEmit = await v.capture(); ui.emit(state.sneakyEmit); throw new Error("fail after emit");`)
+	_ = f.execute(t, `return state.sneakyEmit;`)
+	blockedEmit := f.execute(t, `return await ui.clickAt(1, 2);`)
+	if !strings.Contains(string(blockedEmit), "observation expired") || len(clickArgs) != 2 {
+		t.Fatalf("emitted-then-failed capture authorized clickAt: reply=%s clickArgs=%v", blockedEmit, clickArgs)
+	}
+
+	// 9. Security invariant: an undelivered capture in a succeeding script returned on a later call cannot authorize clickAt.
+	_ = f.execute(t, `const v = await ui.page(); state.undeliveredOk = await v.capture(); return "text-only";`)
+	_ = f.execute(t, `return state.undeliveredOk;`)
+	blockedUndeliveredOk := f.execute(t, `return await ui.clickAt(1, 2);`)
+	if !strings.Contains(string(blockedUndeliveredOk), "observation expired") || len(clickArgs) != 2 {
+		t.Fatalf("undelivered capture from prior call retroactively authorized clickAt: reply=%s clickArgs=%v", blockedUndeliveredOk, clickArgs)
 	}
 }
 
@@ -1830,5 +1874,48 @@ func TestUnifiedUITimeout10sAndStructuredError(t *testing.T) {
 	}
 	if !parsed.IsError || parsed.Structured.Outcome != "failed" || !strings.Contains(parsed.Structured.Error, "outside the allowed range") {
 		t.Fatalf("expected structuredContent.error on out-of-range timeout_ms, got %s", badRes)
+	}
+}
+
+func TestUnifiedUISyntaxAndRuntimeErrorsPreserveStateUntilReset(t *testing.T) {
+	f := newUIRuntimeFixture(t, false, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	seed := cancellationSummary(t, f.execute(t, `await ui.browser.snapshot({}); state.items = ["alpha"]; return state.items.length;`))
+	if seed.IsError || string(seed.Structured.Value) != "1" {
+		t.Fatalf("seed failed: %+v", seed)
+	}
+
+	for _, script := range []string{
+		`state.items.push("beta"); throw new Error("boom");`,
+		`return missingVar.foo;`,
+		`null.bar();`,
+		`const broken = ;`,
+	} {
+		got := f.execute(t, script)
+		parsed := cancellationSummary(t, got)
+		if !parsed.IsError || parsed.Structured.StateReset || parsed.Structured.Generation != seed.Structured.Generation {
+			t.Fatalf("script %q reset state or changed generation: %s", script, got)
+		}
+		if !strings.Contains(string(got), "state and window caches were preserved—do not call ui_reset unless you want to clear state") {
+			t.Fatalf("script %q missing preservation hint: %s", script, got)
+		}
+	}
+
+	after := cancellationSummary(t, f.execute(t, `await ui.browser.snapshot({}); return state.items;`))
+	if after.IsError || after.Structured.Generation != seed.Structured.Generation || string(after.Structured.Value) != `["alpha","beta"]` {
+		t.Fatalf("state lost after settled errors: %+v", after)
+	}
+
+	_ = f.rpc(t, t.Context(), "tools/call", map[string]any{"name": "ui_reset", "arguments": map[string]any{}})
+	cleared := cancellationSummary(t, f.execute(t, `await ui.browser.snapshot({}); return typeof state.items;`))
+	if cleared.IsError || cleared.Structured.Generation <= seed.Structured.Generation || string(cleared.Structured.Value) != `"undefined"` {
+		t.Fatalf("ui_reset did not clear state or bump generation: %+v", cleared)
 	}
 }

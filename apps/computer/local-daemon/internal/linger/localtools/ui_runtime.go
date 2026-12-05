@@ -317,7 +317,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if len(u.unknown) > 0 {
 		summary["unknown_actions"] = u.unknown
 	}
+	stateReset := false
 	if current := u.engine.Generation(); current != result.Generation {
+		stateReset = true
 		summary["state_reset"] = true
 		summary["current_generation"] = current
 	}
@@ -365,7 +367,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
 		// its own guidance; only a JavaScript runtime throw gets the concise script-fix hint.
 		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
-			summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
+			if stateReset {
+				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
+			} else {
+				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block); state and window caches were preserved—do not call ui_reset unless you want to clear state. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
+			}
 		}
 		if !isTransient && (u.failPairStreak >= 2 || u.failErrStreak >= 3) {
 			summary["loop_warning"] = fmt.Sprintf("UI_LOOP_GUARD warning: repeated failure detected (%d identical script+error failures, %d identical error signatures). Do not retry the same code or call ui_reset; change your approach, call ui.help(), or report the blocker.", u.failPairStreak, u.failErrStreak)
@@ -451,6 +457,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 	} else {
 		if u.browserDispatched {
+			u.viewportObservation = ""
 			u.viewportDelivered = false
 		}
 		if hasImage {
@@ -458,6 +465,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			u.delivered = deliveredWindowFrame{}
 		}
 	}
+	u.viewportImageID = ""
 	return encodedReply, encodeErr
 }
 

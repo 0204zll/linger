@@ -211,12 +211,25 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		results["ui_exec_warm_ms"] = warmMs
 		results["ui_exec_warm_ok"] = !isErr
 
-		_, _, errMs := execTimed(fMicro, `throw new Error("intentional test error");`)
+		rawThrow, _, errMs := execTimed(fMicro, `state.microProbe = 42; throw new Error("intentional test error");`)
 		results["ui_exec_throw_ms"] = errMs
 
-		_, isErr, afterErrMs := execTimed(fMicro, `return await ui.help();`)
+		rawAfter, isErr, afterErrMs := execTimed(fMicro, `return { help: await ui.help(), kept: state.microProbe };`)
 		results["ui_exec_after_js_error_ms"] = afterErrMs
 		results["ui_exec_after_js_error_ok"] = !isErr
+		var afterWrap struct {
+			Structured struct {
+				StateReset bool `json:"state_reset"`
+				Value      struct {
+					Kept int `json:"kept"`
+				} `json:"value"`
+			} `json:"structuredContent"`
+		}
+		results["ui_exec_state_preserved_ok"] = !isErr &&
+			!strings.Contains(string(rawThrow), `"state_reset":true`) &&
+			json.Unmarshal(rawAfter, &afterWrap) == nil &&
+			!afterWrap.Structured.StateReset &&
+			afterWrap.Structured.Value.Kept == 42
 	}()
 
 	// =========================================================================
@@ -401,7 +414,7 @@ return next;
 
 func assertBenchStrict(t *testing.T, results map[string]any) {
 	t.Helper()
-	mustTrue := []string{"ui_exec_cold_ok", "ui_exec_warm_ok", "ui_exec_after_js_error_ok"}
+	mustTrue := []string{"ui_exec_cold_ok", "ui_exec_warm_ok", "ui_exec_after_js_error_ok", "ui_exec_state_preserved_ok"}
 	if os.Getenv("LINGER_BENCH_SKIP_BROWSER") != "1" {
 		mustTrue = append(mustTrue,
 			"browser_op1_first_page_ok",

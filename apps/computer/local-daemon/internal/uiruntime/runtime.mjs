@@ -93,7 +93,7 @@ const bridgeBytecode = compiler.compile(`(() => {
   const arrayPush = Array.prototype.push;
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
-  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', epoch = 0;
+  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', resourceFailure = false, epoch = 0;
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes}, maxReturnedText = ${limits.maxReturnedTextBytes || 8192};
   const utf8ByteLength = str => {
     let bytes = 0;
@@ -205,7 +205,10 @@ const bridgeBytecode = compiler.compile(`(() => {
   const clone = value => {
     const text = stringify(value);
     if (text === undefined) return null;
-    if (text.length > maxFrame) throw new Error('UI value exceeds byte limit');
+    if (text.length > maxFrame) {
+      resourceFailure = true;
+      throw new Error('UI value exceeds byte limit');
+    }
     return parse(text);
   };
   const errorText = error => {
@@ -274,6 +277,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     const clamped = Math.max(10, Math.min(2000, Math.round(Number(ms) || 200)));
     if (execSleepCount + 1 > maxExecSleeps || execSleepTotalMs + clamped > maxExecSleepMs) {
       failure = 'UI sleep budget exceeded';
+      resourceFailure = true;
       // Return a never-settling promise so a guest try/catch loop cannot spin
       // synchronously past failure; drain() immediately terminates the run.
       return new Promise(() => {});
@@ -292,6 +296,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     const argumentsValue = clone(args === undefined ? {} : args);
     if (++next > maxCalls) {
       failure = 'UI call limit exceeded';
+      resourceFailure = true;
       return Promise.reject(new Error(failure));
     }
     if (namespace !== 'help') lastHelpValue = undefined;
@@ -3623,7 +3628,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (owner !== epoch || !active || completed) throw new Error('UI execution is not active');
       const copy = clone(value), size = stringify(copy).length;
       if (outputSize + size > maxOutput) {
-        failure = 'UI output exceeds byte limit'; throw new Error(failure);
+        failure = 'UI output exceeds byte limit'; resourceFailure = true; throw new Error(failure);
       }
       outputSize += size; outputs.push(copy);
     }
@@ -3655,9 +3660,19 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (active || pending.size) throw new Error('UI runtime is busy');
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
       execSleepCount = 0; execSleepTotalMs = 0;
-      completed = false; failure = ''; finalValue = undefined; lastHelpValue = undefined; active = true;
+      completed = false; failure = ''; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
-        failure = errorText(error); completed = true;
+        const text = errorText(error);
+        if (
+          text === 'UI call limit exceeded' ||
+          text === 'UI sleep budget exceeded' ||
+          text === 'UI output exceeds byte limit' ||
+          text === 'UI value exceeds byte limit' ||
+          text.startsWith('InternalError: out of memory')
+        ) {
+          resourceFailure = true;
+        }
+        failure = text; completed = true;
       });
     },
     reply(text) {
@@ -3674,8 +3689,20 @@ const bridgeBytecode = compiler.compile(`(() => {
     },
     drain() {
       if (failure) {
+        const errText = failure;
+        const settled = !resourceFailure && !errText.startsWith('InternalError: out of memory') && pending.size === 0 && queue.length === 0;
+        const out = outputs;
         lastHelpValue = undefined;
-        return stringify({ type: 'done', error: failure, output: outputs, human_session: humanPageSession });
+        if (settled) {
+          active = false;
+          completed = false;
+          finalValue = undefined;
+          failure = '';
+          outputs = [];
+          outputSize = 0;
+          consoleBytes = 0;
+        }
+        return stringify({ type: 'done', error: errText, ...(settled ? { settled: true } : {}), output: out, human_session: humanPageSession });
       }
       if (completed) {
         if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
@@ -3881,16 +3908,49 @@ async function receive(message) {
       !Number.isSafeInteger(message.execution)
     )
       throw new Error("Invalid UI execution");
+    const wrappedSource =
+      '__uiBridge.start(async function(ui) {\n"use strict";\n' +
+      message.code +
+      "\n})";
+    let bytecode;
+    deadline = performance.now() + limits.pumpMs;
+    try {
+      bytecode =
+        typeof compiler.withScope === "function"
+          ? compiler.withScope(() => compiler.compile(wrappedSource))
+          : compiler.compile(wrappedSource);
+    } catch (compileErr) {
+      const rawMsg = String(compileErr?.message ?? compileErr);
+      if (
+        compileErr instanceof SyntaxError ||
+        rawMsg.startsWith("SyntaxError:") ||
+        rawMsg.startsWith("Compilation error: SyntaxError:")
+      ) {
+        const rawErr = rawMsg.startsWith("Compilation error: ")
+          ? rawMsg.slice("Compilation error: ".length)
+          : rawMsg;
+        currentCode = message.code;
+        const annotated = annotateGuestError(rawErr);
+        currentCode = "";
+        send({
+          type: "done",
+          execution: message.execution,
+          error: annotated,
+          settled: true,
+          output: [],
+        });
+        return;
+      }
+      throw compileErr;
+    } finally {
+      deadline = Infinity;
+    }
     execution = message.execution;
     currentCode = message.code;
     sleepCount = 0;
     sleepTotalMs = 0;
     active = true;
-    evaluate(
-      '__uiBridge.start(async function(ui) {\n"use strict";\n' +
-        message.code +
-        "\n})",
-    );
+    evaluate(bytecode);
   } else if (message.type === "reply") {
     if (
       !active ||

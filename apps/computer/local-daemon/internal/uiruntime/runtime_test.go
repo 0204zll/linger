@@ -235,7 +235,10 @@ func TestResourceFailuresInvalidateAndRecover(t *testing.T) {
 		{"calls", `await ui.browser.read({}); await ui.browser.read({});`, Limits{MaxCalls: 1}},
 		{"serialization-getter", `return { get value() { for (;;) {} } };`, Limits{PumpTimeout: 20 * time.Millisecond}},
 		{"protocol-frame", `await ui.browser.read({text:"x".repeat(2000)});`, Limits{MaxProtocolBytes: 1024, MaxOutputBytes: 128}},
-		{"cyclic-output", `const value = {}; value.self = value; ui.emit(value);`, Limits{}},
+		{"unicode-output-with-throw", `ui.emit("\u2603".repeat(60)); throw new Error("boom");`, Limits{MaxOutputBytes: 128}},
+		{"heap-oom", `state.huge = []; for (;;) state.huge.push("x".repeat(65536));`, Limits{HeapMiB: 16}},
+		{"unawaited-call", `ui.browser.read({}); return 1;`, Limits{}},
+		{"unawaited-call-with-throw", `ui.browser.read({}); throw new Error("unawaited");`, Limits{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -722,20 +725,43 @@ func TestHotGuestResetReusesChildProcessAndClearsState(t *testing.T) {
 		t.Fatal("expected running child after Exec")
 	}
 
-	// 1. Ordinary JS throw triggers in-process guest reset: same Node child, bumped generation, wiped state.
+	// 1. Settled JS throw preserves guest VM in-place: same Node child, identical generation, intact state.
 	if _, err := r.Exec(t.Context(), t.Context(), `throw new Error("boom");`); err == nil {
 		t.Fatal("expected script error")
 	}
 	r.mu.Lock()
-	childAfterErr := r.child
+	childAfterSettled := r.child
 	r.mu.Unlock()
-	if childAfterErr != childBefore {
-		t.Fatal("normal script error respawned Node child instead of hot-resetting guest VM")
+	if childAfterSettled != childBefore {
+		t.Fatal("settled script error replaced Node child")
 	}
-	second := execute(t, r, `return typeof state.secret;`)
-	if string(second.Value) != `"undefined"` || second.Generation <= first.Generation {
-		t.Fatalf("state survived hot reset or generation did not bump: first=%+v second=%+v", first, second)
+	kept := execute(t, r, `return state.secret;`)
+	if string(kept.Value) != `"v1"` || kept.Generation != first.Generation {
+		t.Fatalf("settled script error discarded state or bumped generation: first=%+v kept=%+v", first, kept)
 	}
+
+	// 1b. Unsettled JS throw (pending unawaited call) triggers in-process hot reset: same Node child, bumped generation, wiped state.
+	rUnsettled := nodeRuntime(t, func(context.Context, Call) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	}, Limits{})
+	uFirst := execute(t, rUnsettled, `state.secret = "v1"; return state.secret;`)
+	rUnsettled.mu.Lock()
+	uChildBefore := rUnsettled.child
+	rUnsettled.mu.Unlock()
+	if _, err := rUnsettled.Exec(t.Context(), t.Context(), `ui.browser.read({}); throw new Error("unawaited");`); err == nil {
+		t.Fatal("expected unsettled script error")
+	}
+	rUnsettled.mu.Lock()
+	uChildAfter := rUnsettled.child
+	rUnsettled.mu.Unlock()
+	if uChildAfter != uChildBefore {
+		t.Fatal("unsettled script error respawned Node child instead of hot-resetting guest VM")
+	}
+	uAfter := execute(t, rUnsettled, `return typeof state.secret;`)
+	if string(uAfter.Value) != `"undefined"` || uAfter.Generation <= uFirst.Generation {
+		t.Fatalf("state survived unsettled hot reset or generation did not bump: first=%+v after=%+v", uFirst, uAfter)
+	}
+	second := kept
 
 	// 2. Explicit Reset() also hot-resets in-process.
 	execute(t, r, `state.again = 42;`)
@@ -5336,6 +5362,7 @@ return { hasSave: matched.text.includes('button "Save"'), goneErr };
 	rSleepCap := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
 		return snapWith(`- status "Busy" [ref=e1]`, false), nil
 	}, Limits{MaxCalls: 100})
+	sleepGenBefore := rSleepCap.Generation()
 	if _, err := rSleepCap.Exec(t.Context(), t.Context(), `
 const v = await ui.page();
 // Numeric waitFor(ms) delay works cleanly within budget:
@@ -5348,9 +5375,10 @@ while (true) {
     break;
   } catch {}
 }
-`); err == nil || !strings.Contains(err.Error(), "UI sleep budget exceeded") {
-		t.Fatalf("expected try/catch waitFor loop to terminate cleanly with UI sleep budget exceeded, got %v", err)
+`); err == nil || !strings.Contains(err.Error(), "UI sleep budget exceeded") || rSleepCap.Generation() <= sleepGenBefore {
+		t.Fatalf("expected sleep budget overflow to reset generation (> %d), got gen=%d err=%v", sleepGenBefore, rSleepCap.Generation(), err)
 	}
+	execute(t, rSleepCap, `return 1;`)
 
 	// 2. ui.app + ui.window: polls until target appears (sending include_screenshot:false on intermediate polls),
 	//    attaches screenshot:true on final read, rejects stale view waitFor, handles diff-mode gone:true
@@ -6197,5 +6225,147 @@ return true;
 	res := execute(t, r, `const v = await ui.page("https://portal.example/spa"); return v.text.includes("Ready");`)
 	if string(res.Value) != "true" || strings.Join(calls, ",") != "navigate,wait_for,snapshot" {
 		t.Fatalf("sparse SPA calls=%v val=%s", calls, res.Value)
+	}
+}
+
+func TestOrdinaryScriptErrorsPreserveStateAndGuestCaches(t *testing.T) {
+	var (
+		listWindowsCalls int
+		navigateCalls    int
+		humanLaunches    int
+		sawSinceLatest   bool
+	)
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Namespace + "." + c.Method {
+		case "computer.list_windows":
+			listWindowsCalls++
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 visible window(s)."}],"structuredContent":{"windows":[{"pid":500,"window_id":10,"app_name":"Bambu Studio","title":"Main","is_on_screen":true,"z_index":80}]}}`), nil
+		case "computer.get_window_state":
+			wid := int(args["window_id"].(float64))
+			if wid == 77 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=600 snapshot_id=sh1\n- [1] AXTextField \"Search\""}]}`), nil
+			}
+			if args["since"] == "latest" {
+				sawSinceLatest = true
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s11 since=s10 since_status=no_change"}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s10\n- [1] AXButton \"Print plate\""}]}`), nil
+		case "computer.launch_app":
+			humanLaunches++
+			return json.RawMessage(`{"structuredContent":{"browser":"Google Chrome","pid":600,"windows":[{"window_id":77,"title":"Watched","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
+		case "browser.navigate":
+			navigateCalls++
+			return json.RawMessage(`{"_meta":{"pageURL":"https://portal.example/form"},"content":[{"type":"text","text":"### Page\n- Page URL: https://portal.example/form\n- Page Title: Portal\n### Snapshot\n` + "```yaml" + `\n- button \"Submit\" [ref=e1]\n` + "```" + `"}]}`), nil
+		case "browser.snapshot":
+			return json.RawMessage(`{"_meta":{"pageURL":"https://portal.example/form"},"content":[{"type":"text","text":"### Page\n- Page URL: https://portal.example/form\n- Page Title: Portal\n### Snapshot\n` + "```yaml" + `\n- button \"Submit\" [ref=e1]\n` + "```" + `"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected call: %s.%s", c.Namespace, c.Method)
+		}
+	}, Limits{})
+
+	seed := execute(t, r, `
+state.saved = { count: 41, tag: "warm" };
+const app = await ui.app("Bambu Studio");
+const winView = await app.observe();
+await ui.page("https://portal.example/form");
+await ui.humanPage("https://www.reddit.com/");
+return winView;
+`)
+	if listWindowsCalls != 1 || navigateCalls != 1 || humanLaunches != 1 {
+		t.Fatalf("unexpected initial counts: list=%d nav=%d human=%d", listWindowsCalls, navigateCalls, humanLaunches)
+	}
+	r.mu.Lock()
+	childBefore := r.child
+	r.mu.Unlock()
+
+	for _, tc := range []struct {
+		name string
+		code string
+		want string
+	}{
+		{"Error", `state.saved.count += 1; throw new Error("ordinary boom");`, "ordinary boom"},
+		{"ReferenceError", `return undeclaredIdentifier.prop;`, "ReferenceError"},
+		{"TypeError", `const x = null; return x.missing();`, "TypeError"},
+		{"CyclicEmitTypeError", `const c = {}; c.self = c; ui.emit(c);`, "TypeError"},
+		{"SyntaxError", `const = ;`, "SyntaxError"},
+	} {
+		res, err := r.Exec(t.Context(), t.Context(), tc.code)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: expected %q error, got res=%+v err=%v", tc.name, tc.want, res, err)
+		}
+		if res.Generation != seed.Generation || r.Generation() != seed.Generation {
+			t.Fatalf("%s bumped generation: seed=%d res=%d current=%d", tc.name, seed.Generation, res.Generation, r.Generation())
+		}
+		r.mu.Lock()
+		sameChild := r.child == childBefore
+		r.mu.Unlock()
+		if !sameChild {
+			t.Fatalf("%s replaced Node child", tc.name)
+		}
+	}
+
+	verify := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+const winView = await app.observe();
+const pageView = await ui.page("https://portal.example/form");
+const humanView = await ui.humanPage("https://www.reddit.com/");
+return {
+  saved: state.saved,
+  hasPrintPlate: winView.text.includes("Print plate"),
+  pageURL: pageView.url,
+  humanWid: humanView.window_id,
+};
+`)
+	if verify.Generation != seed.Generation {
+		t.Fatalf("verify generation=%d, want %d", verify.Generation, seed.Generation)
+	}
+	if listWindowsCalls != 1 {
+		t.Fatalf("appHandleCache lost across settled errors: listWindowsCalls=%d, want 1", listWindowsCalls)
+	}
+	if !sawSinceLatest {
+		t.Fatal("windowRowCaches deliveredToModel/since=latest lost across settled errors")
+	}
+	if navigateCalls != 1 {
+		t.Fatalf("lastPageURL lost across settled errors: navigateCalls=%d, want 1", navigateCalls)
+	}
+	if humanLaunches != 1 {
+		t.Fatalf("humanPageSession lost across settled errors: humanLaunches=%d, want 1", humanLaunches)
+	}
+	for _, want := range []string{`"count":42`, `"tag":"warm"`, `"hasPrintPlate":true`, `"pageURL":"https://portal.example/form"`, `"humanWid":77`} {
+		if !strings.Contains(string(verify.Value), want) {
+			t.Fatalf("verify missing %s: %s", want, verify.Value)
+		}
+	}
+
+	// Unawaited call still hot-resets the VM and bumps generation, clearing state/appHandleCache/lastPageURL while preserving humanPageSession.
+	if _, err := r.Exec(t.Context(), t.Context(), `ui.browser.snapshot({}); throw new Error("unawaited");`); err == nil {
+		t.Fatal("expected unawaited error")
+	}
+	if r.Generation() <= seed.Generation {
+		t.Fatalf("expected generation bump after unawaited call, got %d", r.Generation())
+	}
+	afterUnsettled := execute(t, r, `
+const app = await ui.app("Bambu Studio");
+await ui.page("https://portal.example/form");
+await ui.humanPage("https://www.reddit.com/");
+return { stateType: typeof state.saved, pid: app.pid };
+`)
+	if !strings.Contains(string(afterUnsettled.Value), `"stateType":"undefined"`) || listWindowsCalls != 2 || navigateCalls != 2 || humanLaunches != 1 {
+		t.Fatalf("unexpected post-unsettled state: val=%s list=%d nav=%d human=%d", afterUnsettled.Value, listWindowsCalls, navigateCalls, humanLaunches)
+	}
+
+	// Explicit Reset clears state AND humanPageSession and bumps generation again.
+	genBeforeReset := r.Generation()
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r.Generation() <= genBeforeReset {
+		t.Fatalf("expected generation bump on Reset, got %d", r.Generation())
+	}
+	execute(t, r, `await ui.humanPage("https://www.reddit.com/"); return true;`)
+	if humanLaunches != 2 {
+		t.Fatalf("expected Reset() to clear humanPageSession, humanLaunches=%d", humanLaunches)
 	}
 }

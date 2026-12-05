@@ -1048,10 +1048,14 @@ QuickJS compiled to WebAssembly. A separate engine compiles the script. The
 execution engine has no filesystem, network, process or module loader, and it
 rejects dynamic code evaluation. The Daemon limits memory, runtime, call count
 and output. Only the explicit `state` object is intended to persist between
-calls within one Operation. An uncaught script error resets `state` by
-disposing and recreating the QuickJS guest VM in-process (reusing the compiled
-WASM module and bumping `generation`); timeouts, cancellations, fatal errors,
-and RSS breaches terminate and replace the Node child. `ui_reset` discards
+calls within one Operation. Settled script errors (including `SyntaxError`s and
+ordinary runtime throws with no unawaited calls or resource-limit breaches)
+preserve the QuickJS guest VM, `state`, and window caches without bumping
+`generation`; unsettled script errors (unawaited calls or call, sleep, output,
+protocol-frame, or heap limits) reset `state` in-process by disposing and
+recreating the guest VM (reusing the compiled WASM module and bumping
+`generation`), while timeouts, cancellations, fatal errors, and RSS breaches
+terminate and replace the Node child. `ui_reset` discards
 `state` and image handles without clearing unknown action records, the
 `UI_LOOP_GUARD` identical-failure streak (which warns on a second identical
 failing script+error and blocks a third identical retry before dispatch), or the
