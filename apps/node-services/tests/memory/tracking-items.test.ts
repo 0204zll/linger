@@ -399,6 +399,28 @@ describe("daytime Pocket Note refresh", () => {
     expect(plan).toHaveBeenCalledWith(owner, ["ti_".padEnd(35, "f")]);
   });
 
+  it("asks to retract and to extract with the same text up to the phase", async () => {
+    const { store, apply } = setup([noteItem(1, "Send pricing")]);
+    apply.mockResolvedValue({ items: [], deleted: [] });
+    const users: string[] = [];
+    await refreshPocketNoteTrackingItems(
+      refresh("- Send pricing\n- Call Bob"),
+      store,
+      async ({ user }) => {
+        users.push(user);
+        return { retract: [], create: [], matched: [], update: [] };
+      },
+    );
+    const [retract, extract] = users;
+    expect(JSON.parse(retract!).phase).toBe("retract");
+    expect(JSON.parse(extract!).phase).toBe("extract");
+    // A local model keeps what it has read of a prompt while the next one
+    // starts with the same text; the note is the long part of both.
+    const shared = extract!.slice(0, extract!.indexOf('"phase"'));
+    expect(shared).toContain("- Call Bob");
+    expect(retract!.startsWith(shared)).toBe(true);
+  });
+
   it("deletes every open item from the note when the page is emptied, without asking the model", async () => {
     const done = { ...noteItem(2, "Ship it"), status: "done" as const };
     const { store, apply } = setup([

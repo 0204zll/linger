@@ -409,8 +409,10 @@ export async function refreshPocketNoteTrackingItems(
         human: input.humanName,
         date: input.date,
         timezone: localTimeZone(),
-        phase: "retract",
+        // In the order the extract call that follows sends them, so the
+        // model does not read the note a second time.
         sessions: [{ source_ref: "S1", content: session.content }],
+        phase: "retract",
         current_items: fromNote,
       }),
       schemaName: "tracking_retract",
