@@ -290,6 +290,13 @@ func (s *SpeechLibrary) currentTool() *Tool {
 	return s.toolHandle.Current()
 }
 
+func (s *SpeechLibrary) currentToolSnapshot() (*Tool, uint64) {
+	if s == nil {
+		return nil, 0
+	}
+	return s.toolHandle.Snapshot()
+}
+
 // ResetKitCaches clears cached kit capability probes so a newly swapped kit is
 // re-probed cleanly.
 func (s *SpeechLibrary) ResetKitCaches() {
@@ -461,7 +468,7 @@ func (s *SpeechLibrary) RefreshRuntime(ctx context.Context) wire.LocalSpeechSnap
 }
 
 func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnapshot {
-	tool := s.currentTool()
+	tool, toolGen := s.currentToolSnapshot()
 	if tool == nil {
 		snap := speechUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", s.now())
 		s.commitAndPublish(snap)
@@ -529,7 +536,7 @@ func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnaps
 		}
 		cancel()
 		tool.CacheVersion(snap.ToolVersion)
-		s.setSpeechSupport(speechSupportYes, snap.ToolVersion)
+		s.setSpeechSupport(toolGen, speechSupportYes, snap.ToolVersion)
 		s.ensureSpeechPlatformPreload()
 		committedSnap, committed := s.publisher.commitAndPublishIf(
 			&s.mu,
@@ -851,8 +858,12 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	args := s.speechActionArgs(action)
-	stdout, stderr, err := s.runTool(runCtx, args)
+	tool, toolGen := s.currentToolSnapshot()
+	if tool == nil {
+		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
+	}
+	args := speechActionArgsForBaseDir(tool.BaseDirectory, action)
+	stdout, stderr, err := s.runToolWith(runCtx, tool, args)
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !deadline.After(s.now()) {
 		return nil, false
 	}
@@ -869,7 +880,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		}
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
-	s.setSpeechSupport(speechSupportYes, "")
+	s.setSpeechSupport(toolGen, speechSupportYes, "")
 	if action.Name == SpeechActionUnload {
 		s.mu.Lock()
 		s.sidecarBaseURL = ""
@@ -1150,7 +1161,7 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		_ = os.Remove(outPath)
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
 	}
-	tool := s.currentTool()
+	tool, toolGen := s.currentToolSnapshot()
 	if tool == nil {
 		_ = outFile.Close()
 		_ = errFile.Close()
@@ -1246,7 +1257,7 @@ waitFirst:
 	if firstLine != "" {
 		var ev speechEventLine
 		if err := json.Unmarshal([]byte(firstLine), &ev); err == nil && ev.Schema == speechEventSchema {
-			s.setSpeechSupport(speechSupportYes, "")
+			s.setSpeechSupport(toolGen, speechSupportYes, "")
 			if ev.Event == "error" {
 				code := CodeToolFailed
 				if ev.Code != "" {
@@ -1537,7 +1548,7 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 
 	s.ensureSpeechPlatformPreload()
 
-	tool := s.currentTool()
+	tool, toolGen := s.currentToolSnapshot()
 	if !forceRestart {
 		s.mu.Lock()
 		cachedURL, cachedKey := s.sidecarBaseURL, s.sidecarKeyFile
@@ -1607,7 +1618,7 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 			Retryable: true,
 		}
 	}
-	s.setSpeechSupport(speechSupportYes, "")
+	s.setSpeechSupport(toolGen, speechSupportYes, "")
 	s.mu.Lock()
 	s.sidecarBaseURL = parsedURL
 	s.sidecarKeyFile = parsedKey
@@ -1627,7 +1638,7 @@ func (s *SpeechLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
 }
 
 func (s *SpeechLibrary) noteLiveSidecarRuntime(ep sidecarEndpoint, rt *sidecarRuntimePayload, isMutation bool) {
-	s.setSpeechSupport(speechSupportYes, "")
+	s.setSpeechSupport(s.toolHandle.Generation(), speechSupportYes, "")
 	wireRT, rtURL, rtKey := mapSpeechRuntimeFromPayload(rt)
 	baseURL := ep.BaseURL
 	keyFile := ep.APIKeyFile
@@ -1879,7 +1890,7 @@ func (s *SpeechLibrary) applyLiveRuntimeAndPublishGuarded(
 		},
 	)
 	if st == sidecarUpdateCommitted {
-		s.setSpeechSupport(speechSupportYes, "")
+		s.setSpeechSupport(s.toolHandle.Generation(), speechSupportYes, "")
 	}
 	return snap, st
 }
@@ -2340,13 +2351,17 @@ func validateLoopbackSpeechURL(raw string) (string, bool) {
 	return strings.TrimRight(parsed.String(), "/"), true
 }
 
-func (s *SpeechLibrary) setSpeechSupport(state speechSupportState, toolVersion string) {
-	gen := s.toolHandle.Generation()
+func (s *SpeechLibrary) setSpeechSupport(gen uint64, state speechSupportState, toolVersion string) {
+	if gen == 0 || gen != s.toolHandle.Generation() {
+		return
+	}
 	s.mu.Lock()
-	s.speechSupport = state
-	s.probedToolGen = gen
-	if toolVersion != "" {
-		s.probedToolVersion = toolVersion
+	if gen == s.toolHandle.Generation() {
+		s.speechSupport = state
+		s.probedToolGen = gen
+		if toolVersion != "" {
+			s.probedToolVersion = toolVersion
+		}
 	}
 	s.mu.Unlock()
 }
@@ -2381,7 +2396,7 @@ func (s *SpeechLibrary) cachedSpeechUnsupported() (string, bool) {
 // checkSpeechUnsupportedFromDisk checks cached in-memory or on-disk tool.json
 // metadata before spawning Python.
 func (s *SpeechLibrary) checkSpeechUnsupportedFromDisk() (string, bool) {
-	tool := s.currentTool()
+	tool, toolGen := s.currentToolSnapshot()
 	if tool == nil {
 		return "", false
 	}
@@ -2395,28 +2410,37 @@ func (s *SpeechLibrary) checkSpeechUnsupportedFromDisk() (string, bool) {
 	toolVersion := tool.CachedOrDiskVersion()
 	if supported, known := tool.HasCapabilityFromDisk("speech"); known {
 		if !supported {
-			s.setSpeechSupport(speechSupportNo, toolVersion)
+			s.setSpeechSupport(toolGen, speechSupportNo, toolVersion)
+			if toolGen != s.toolHandle.Generation() {
+				return "", false
+			}
 			return s.speechUnsupportedDetail(toolVersion), true
 		}
-		s.setSpeechSupport(speechSupportYes, toolVersion)
+		s.setSpeechSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
 	if toolVersion != "" {
 		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok {
 			if !atLeast {
-				s.setSpeechSupport(speechSupportNo, toolVersion)
+				s.setSpeechSupport(toolGen, speechSupportNo, toolVersion)
+				if toolGen != s.toolHandle.Generation() {
+					return "", false
+				}
 				return s.speechUnsupportedDetail(toolVersion), true
 			}
-			s.setSpeechSupport(speechSupportYes, toolVersion)
+			s.setSpeechSupport(toolGen, speechSupportYes, toolVersion)
 			return "", false
 		}
 	}
 	if supported, known := tool.HasSubcommandFromDisk("speech"); known {
 		if !supported {
-			s.setSpeechSupport(speechSupportNo, toolVersion)
+			s.setSpeechSupport(toolGen, speechSupportNo, toolVersion)
+			if toolGen != s.toolHandle.Generation() {
+				return "", false
+			}
 			return s.speechUnsupportedDetail(toolVersion), true
 		}
-		s.setSpeechSupport(speechSupportYes, toolVersion)
+		s.setSpeechSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
 	return "", false
@@ -2454,7 +2478,7 @@ func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, boo
 		return "", false
 	}
 
-	tool := s.currentTool()
+	tool, toolGen := s.currentToolSnapshot()
 	if tool == nil {
 		return "", false
 	}
@@ -2469,10 +2493,13 @@ func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, boo
 		return "", false
 	}
 	if !atLeast {
-		s.setSpeechSupport(speechSupportNo, toolVersion)
+		s.setSpeechSupport(toolGen, speechSupportNo, toolVersion)
+		if toolGen != s.toolHandle.Generation() {
+			return "", false
+		}
 		return s.speechUnsupportedDetail(toolVersion), true
 	}
-	s.setSpeechSupport(speechSupportYes, toolVersion)
+	s.setSpeechSupport(toolGen, speechSupportYes, toolVersion)
 	return "", false
 }
 

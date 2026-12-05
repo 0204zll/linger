@@ -1100,10 +1100,12 @@ Gateway and runs Agents. The daemon exits with the app.
   tray, or `Linger.exe --quit`) hides the window and closes any floating voice window right away
   (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
   stops local models via `LocalServer.stopLocalModelsOnQuit(computerDaemon.stateDirectory(), { requestedAt })`
-  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (resolving each
-  target home's verified `<home>/tools/localmodels/active.json` read-only via
-  `resolveEffectiveToolSource(..., { retireStale: false })` and forwarding
-  `LINGER_APP_VERSION` in daemon/installer environments, first stopping
+  before `ModuleHost.stop("quit")` terminates `ComputerDaemon` (forwarding the
+  effective V2 `appVersion` — falling back to Shell `VERSION` — as
+  `LINGER_APP_VERSION` across `#daemonEnv()`, `#inspectEnv()`, and quit so
+  `stopLocalmodelsWithDaemon` resolves each home's verified
+  `<home>/tools/localmodels/active.json` once under the same version/platform
+  gate with `retireStale: false`, first stopping
   any background local-model download and cancelling any active Setup install
   job so in-flight `localmodels prepare` releases `daemon-localmodels.lock`,
   then calling the live Daemon's owner-only `POST /localmodels/stop` under a

@@ -2120,7 +2120,12 @@ async function hasPinnedTool(home: string): Promise<boolean> {
 export async function installedPinnedTool(
   home: string,
   pinnedSource?: LocalmodelsToolSource,
-  options: { publicKeys?: Readonly<Record<string, KeyObject | string>> } = {},
+  options: {
+    lingerVersion?: string;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    publicKeys?: Readonly<Record<string, KeyObject | string>>;
+  } = {},
 ): Promise<LocalmodelsToolLocation | undefined> {
   const devTool = configuredDevTool();
   if (devTool) return devTool;
@@ -2129,6 +2134,11 @@ export async function installedPinnedTool(
     pinnedSource ?? pinnedToolSource(),
     {
       retireStale: false,
+      ...(options.lingerVersion !== undefined
+        ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.platform ? { platform: options.platform } : {}),
+      ...(options.arch ? { arch: options.arch } : {}),
       ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
     },
   );

@@ -3,9 +3,11 @@ import path from "node:path";
 import { privateDirectory } from "./instance.js";
 import { resolveEffectiveToolSource } from "./localmodels-active.js";
 import {
+  configuredDevTool,
   ensureLocalmodelsTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
+  type LocalmodelsToolLocation,
   type LocalmodelsToolSource,
 } from "./localmodels-tool.js";
 
@@ -39,16 +41,24 @@ export async function localmodelsComputerTool(
   } = {},
 ): Promise<LocalmodelsComputerTool | undefined> {
   if (!source) return undefined;
-  const effective = await resolveEffectiveToolSource(home, source, {
-    ...(options.lingerVersion ? { lingerVersion: options.lingerVersion } : {}),
-    ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
-    retireStale: true,
-  });
-  if (!effective.source) return undefined;
-  const tool = await ensureLocalmodelsTool(home, options, {
-    source: effective.source,
-    origin: effective.origin,
-  });
+  const devTool = configuredDevTool();
+  let tool: LocalmodelsToolLocation;
+  if (devTool && source.url?.startsWith("https://dev.invalid/")) {
+    tool = devTool;
+  } else {
+    const effective = await resolveEffectiveToolSource(home, source, {
+      ...(options.lingerVersion
+        ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+      retireStale: true,
+    });
+    if (!effective.source) return undefined;
+    tool = await ensureLocalmodelsTool(home, options, {
+      source: effective.source,
+      origin: effective.origin,
+    });
+  }
   const stateDirectory = localmodelsStateDirectory(home);
   const baseDirectory = localmodelsBaseDirectory(home);
   await privateDirectory(stateDirectory);

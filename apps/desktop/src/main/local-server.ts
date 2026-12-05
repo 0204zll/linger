@@ -55,10 +55,7 @@ import {
   foldersInUse,
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
-import {
-  isValidSemver,
-  resolveEffectiveToolSource,
-} from "@linger/local-installation/localmodels-active";
+import { isValidSemver } from "@linger/local-installation/localmodels-active";
 import {
   bundledToolArchivePath,
   ensureLocalmodelsTool,
@@ -479,6 +476,11 @@ export interface LocalServerOptions {
   readonly home: string;
   // This app's version, recorded with the source package it unpacks.
   readonly version: string;
+  // Effective Linger app version (active V2 release appVersion when present,
+  // else Shell version) forwarded as LINGER_APP_VERSION for active.json checks.
+  readonly effectiveAppVersion?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
   // The resolved user terminal environment passed ONLY to read-only setup
   // inspection (--inspect) so daemon runtime probing can read profile
   // variables (e.g. ANTHROPIC_BASE_URL, OPENAI_API_KEY, CODEX_HOME). Never
@@ -1037,7 +1039,15 @@ export class LocalServerModule implements Module {
     }
     const [daemonExecutable, daemonEnv, bundledToolSource] = await Promise.all([
       this.#resolveDaemonExecutable().catch(() => undefined),
-      this.#daemonEnv().catch(() => ({ ...process.env })),
+      this.#daemonEnv().catch(async () => {
+        const appVersion = await this.#resolveAppVersion();
+        return {
+          ...process.env,
+          ...(!process.env.LINGER_APP_VERSION && appVersion
+            ? { LINGER_APP_VERSION: appVersion }
+            : {}),
+        };
+      }),
       readPublishedTool(
         path.join(this.#options.installerDirectory, "distribution.json"),
       ).catch(() => undefined),
@@ -1051,37 +1061,19 @@ export class LocalServerModule implements Module {
       homes,
       has_daemon_state: Boolean(effectiveDaemonStateDir),
     });
-    const quitLingerVersion =
-      this.#options.version && isValidSemver(this.#options.version)
-        ? this.#options.version
-        : undefined;
     for (const targetHome of homes) {
       try {
-        const effectiveTool = await resolveEffectiveToolSource(
-          targetHome,
-          bundledToolSource,
-          {
-            ...(quitLingerVersion ? { lingerVersion: quitLingerVersion } : {}),
-            ...(this.#options.platform
-              ? { platform: this.#options.platform }
-              : {}),
-            ...(this.#options.arch ? { arch: this.#options.arch } : {}),
-            retireStale: false,
-          },
-        ).catch(() => ({
-          source: bundledToolSource,
-          origin: "bundled" as const,
-        }));
         const summary = await stopModels(targetHome, {
           signal: AbortSignal.timeout(timeoutMs + 5_000),
           daemonExecutable,
           ...(effectiveDaemonStateDir
             ? { daemonStateDirectory: effectiveDaemonStateDir }
             : {}),
-          ...(effectiveTool.source ? { toolSource: effectiveTool.source } : {}),
+          ...(bundledToolSource ? { toolSource: bundledToolSource } : {}),
           timeoutMs,
           env: daemonEnv,
           platform: this.#options.platform,
+          ...(this.#options.arch ? { arch: this.#options.arch } : {}),
           log: (message) => {
             this.#ctx?.log.info("local_server.quit_local_models_log", {
               home: targetHome,
@@ -2193,32 +2185,48 @@ export class LocalServerModule implements Module {
     });
   }
 
+  async #resolveAppVersion(): Promise<string | undefined> {
+    const configured = this.#options.effectiveAppVersion;
+    let candidate: string | undefined;
+    try {
+      candidate =
+        typeof configured === "function" ? await configured() : configured;
+    } catch {
+      candidate = undefined;
+    }
+    const effective = candidate?.trim() || this.#options.version?.trim();
+    return effective && isValidSemver(effective) ? effective : undefined;
+  }
+
   async #daemonEnv(): Promise<NodeJS.ProcessEnv> {
-    const daemon = await this.#resolveDaemonExecutable();
+    const [daemon, appVersion] = await Promise.all([
+      this.#resolveDaemonExecutable(),
+      this.#resolveAppVersion(),
+    ]);
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (daemon) {
       env.LINGER_COMPUTER_DAEMON = daemon;
     }
-    if (
-      !env.LINGER_APP_VERSION &&
-      this.#options.version &&
-      isValidSemver(this.#options.version)
-    ) {
-      env.LINGER_APP_VERSION = this.#options.version;
+    if (!env.LINGER_APP_VERSION && appVersion) {
+      env.LINGER_APP_VERSION = appVersion;
     }
     return env;
   }
 
   async #inspectEnv(): Promise<NodeJS.ProcessEnv> {
-    const [resolved, daemon] = await Promise.all([
+    const [resolved, daemon, appVersion] = await Promise.all([
       this.#options.inspectEnv,
       this.#resolveDaemonExecutable(),
+      this.#resolveAppVersion(),
     ]);
     const base: NodeJS.ProcessEnv = resolved
       ? { ...resolved }
       : { ...process.env };
     if (daemon) {
       base.LINGER_COMPUTER_DAEMON = daemon;
+    }
+    if (!base.LINGER_APP_VERSION && appVersion) {
+      base.LINGER_APP_VERSION = appVersion;
     }
     return base;
   }

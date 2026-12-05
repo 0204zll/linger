@@ -20,8 +20,8 @@ export const DEFAULT_KIT_PUBLIC_KEY_ID = "localmodels-ed25519-2026-01";
 export const DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64 =
   "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0=";
 export const MAX_KIT_MANIFEST_BYTES = 256 * 1024;
-export const MAX_ACTIVE_KIT_FILE_BYTES = 512 * 1024;
-export const MAX_TOOL_MANIFEST_BYTES = 16 * 1024 * 1024;
+export const MAX_ACTIVE_KIT_FILE_BYTES = 640 * 1024;
+export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;
 export const ACTIVE_KIT_RECORD_SCHEMA = "linger.localmodels-active/v1";
 export const ACTIVE_KIT_FILE_NAME = "active.json";
 export const SUPPORTED_CLI_CONTRACT_MAJOR = 3;
@@ -846,7 +846,12 @@ function validatePublicHttpsUrl(raw: string, label: string): void {
       `${label}: scheme "${parsed.protocol}" is not https`,
     );
   }
-  if (parsed.username || parsed.password) {
+  const schemeSep = raw.indexOf("://");
+  const afterScheme = schemeSep === -1 ? raw : raw.slice(schemeSep + 3);
+  const slashIdx = afterScheme.indexOf("/");
+  const authority =
+    slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  if (parsed.username || parsed.password || authority.includes("@")) {
     throw new KitManifestError(
       "invalid_kit",
       `${label}: embedded credentials are forbidden`,
@@ -1262,11 +1267,42 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
   return 0;
 }
 
+function pep440PrereleaseTagRank(tag: string): number | undefined {
+  switch (tag.toLowerCase()) {
+    case "dev":
+      return 0;
+    case "a":
+    case "alpha":
+      return 1;
+    case "b":
+    case "beta":
+      return 2;
+    case "rc":
+      return 3;
+    default:
+      return undefined;
+  }
+}
+
 export function compareKitVersion(a: string, b: string): -1 | 0 | 1 {
   const na = toNpmSemver(a);
   if (!na) throw new Error(`Invalid kit version "${a}"`);
   const nb = toNpmSemver(b);
   if (!nb) throw new Error(`Invalid kit version "${b}"`);
+  const pa = parseSemver(na);
+  const pb = parseSemver(nb);
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i]! < pb.core[i]!) return -1;
+    if (pa.core[i]! > pb.core[i]!) return 1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const rankA = pep440PrereleaseTagRank(pa.pre[0]!);
+  const rankB = pep440PrereleaseTagRank(pb.pre[0]!);
+  if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
+    return rankA < rankB ? -1 : 1;
+  }
   return compareSemver(na, nb);
 }
 
@@ -1573,8 +1609,9 @@ export async function readVerifiedActiveKit(
   ) as Partial<KitToolManifest>;
   if (
     toolManifest.schemaVersion !== 1 ||
-    toolManifest.platform !== platform ||
-    toolManifest.arch !== arch ||
+    typeof toolManifest.platform !== "string" ||
+    typeof toolManifest.arch !== "string" ||
+    `${toolManifest.platform}-${toolManifest.arch}` !== expectedTarget ||
     toolManifest.sourceCommit !== kit.sourceCommit ||
     !toolManifest.assets ||
     typeof toolManifest.python !== "string" ||

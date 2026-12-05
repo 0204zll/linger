@@ -47,6 +47,7 @@ it("names no tool unless all four paths are absolute", () => {
 
 const ensure = vi.hoisted(() => vi.fn());
 vi.mock("./localmodels-tool.js", () => ({
+  configuredDevTool: () => undefined,
   ensureLocalmodelsTool: ensure,
   localmodelsStateDirectory: (home: string) =>
     path.join(home, "runtime", "localmodels", "state"),

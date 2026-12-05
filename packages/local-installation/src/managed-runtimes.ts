@@ -13,6 +13,7 @@ import { readLinkedRuntimes, readSetupChoice } from "./setup-selection.js";
 import { privateDirectory, readPrivate } from "./instance.js";
 import { resolveEffectiveToolSource } from "./localmodels-active.js";
 import {
+  configuredDevTool,
   localmodelsStateDirectory,
   localmodelsToolsDirectory,
   pinnedToolSource,
@@ -1141,11 +1142,15 @@ export async function prepareRuntime(
       const obs = observations?.find((item) => item.type === runtime);
       const baseline =
         dependencies.runtimeBaselines?.[runtime] ??
-        (
-          await resolveEffectiveToolSource(options.home, pinnedToolSource(), {
-            retireStale: false,
-          })
-        ).source?.runtimeBaselines?.[runtime];
+        (configuredDevTool()
+          ? undefined
+          : (
+              await resolveEffectiveToolSource(
+                options.home,
+                pinnedToolSource(),
+                { retireStale: false },
+              )
+            ).source?.runtimeBaselines?.[runtime]);
       const compatibleVersion =
         !baseline || semverAtLeast(obs?.version, baseline);
       const compatibleStatus =

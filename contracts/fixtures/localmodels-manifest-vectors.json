@@ -357,6 +357,58 @@
       "expectOk": false,
       "expectErrorCode": "invalid_manifest",
       "expectCompatibilityError": false
+    },
+    {
+      "name": "short_ipv4_kit_url",
+      "manifestRaw": "{\n  \"schema\": 2,\n  \"keyId\": \"test-ed25519-2026-01\",\n  \"channel\": \"next\",\n  \"sequence\": 112,\n  \"publishedAt\": \"2026-12-06T00:00:00Z\",\n  \"version\": \"0.1.0.dev112\",\n  \"npmVersion\": \"0.1.0-dev.112\",\n  \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"compatibility\": {\n    \"cliContract\": \"3.1\",\n    \"archiveLayout\": \"npm-package-v1\",\n    \"minLingerVersion\": \"0.2.2\",\n    \"maxLingerVersion\": null,\n    \"minDaemonVersion\": \"0.2.2\",\n    \"kitPythonMinor\": \"3.12\",\n    \"maxCatalogModels\": 256,\n    \"diskSchemas\": {\n      \"runtimeIndex\": \"localmodels.runtime-index/v1\",\n      \"libraryStatus\": \"localmodels.library-status/v1\",\n      \"libraryJob\": \"localmodels.library-job/v1\",\n      \"speechStatus\": \"localmodels.speech-status/v1\",\n      \"ttsStatus\": \"localmodels.tts-status/v1\"\n    },\n    \"httpContracts\": {\n      \"speechSidecar\": 1,\n      \"ttsSidecar\": 1\n    }\n  },\n  \"capabilities\": {\n    \"library\": \"2.1\",\n    \"speech\": \"1.1\",\n    \"tts\": \"1.0\",\n    \"runtimeIndex\": \"1.0\",\n    \"fullShutdown\": \"1.0\",\n    \"kitMigrate\": \"1.0\"\n  },\n  \"rollout\": {\n    \"percent\": 100,\n    \"salt\": \"0.1.0.dev112\"\n  },\n  \"engines\": {\n    \"polystrata\": {\n      \"tag\": \"v0.3.0\",\n      \"version\": \"0.3.0\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    },\n    \"llama.cpp\": {\n      \"tag\": \"b5000\",\n      \"version\": \"b5000\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    }\n  },\n  \"releaseNotes\": {\n    \"en\": [\n      \"Added independent kit verification support.\"\n    ],\n    \"zh-CN\": []\n  },\n  \"runtimeVersions\": {\n    \"claude\": \"2.1.290\",\n    \"codex\": \"0.170.0\",\n    \"pi\": \"1.3.0\"\n  },\n  \"runtimeBaselines\": {\n    \"claude\": \"2.1.282\",\n    \"codex\": \"0.166.0\",\n    \"pi\": \"1.2.0\"\n  },\n  \"kits\": {\n    \"linux-x64\": {\n      \"url\": \"https://127.1/kit.tgz\",\n      \"mirrors\": [\n        \"https://mirror.example.com/kits/0.1.0.dev112/linux-x64.tgz\"\n      ],\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"bytes\": 12345678,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n    },\n    \"darwin-arm64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/darwin-arm64.tgz\",\n      \"sha256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n      \"bytes\": 12345679,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\n    },\n    \"win32-x64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/win32-x64.tgz\",\n      \"sha256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n      \"bytes\": 12345680,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"1111111111111111111111111111111111111111111111111111111111111111\"\n    }\n  }\n}\n",
+      "signature": "nk8KyPCNsNz5AhSsjkYnR6bR7CKFXSBdMhSMSN8ejBwW0WjwBrxxif3hwhN5Kl2TGZbQH0pZIu0/VstCd5MEAQ==",
+      "options": {
+        "target": "linux-x64",
+        "lingerVersion": "0.2.5",
+        "daemonVersion": "0.2.5"
+      },
+      "expectOk": false,
+      "expectErrorCode": "invalid_kit",
+      "expectCompatibilityError": false
+    },
+    {
+      "name": "octal_ipv4_kit_url",
+      "manifestRaw": "{\n  \"schema\": 2,\n  \"keyId\": \"test-ed25519-2026-01\",\n  \"channel\": \"next\",\n  \"sequence\": 112,\n  \"publishedAt\": \"2026-12-06T00:00:00Z\",\n  \"version\": \"0.1.0.dev112\",\n  \"npmVersion\": \"0.1.0-dev.112\",\n  \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"compatibility\": {\n    \"cliContract\": \"3.1\",\n    \"archiveLayout\": \"npm-package-v1\",\n    \"minLingerVersion\": \"0.2.2\",\n    \"maxLingerVersion\": null,\n    \"minDaemonVersion\": \"0.2.2\",\n    \"kitPythonMinor\": \"3.12\",\n    \"maxCatalogModels\": 256,\n    \"diskSchemas\": {\n      \"runtimeIndex\": \"localmodels.runtime-index/v1\",\n      \"libraryStatus\": \"localmodels.library-status/v1\",\n      \"libraryJob\": \"localmodels.library-job/v1\",\n      \"speechStatus\": \"localmodels.speech-status/v1\",\n      \"ttsStatus\": \"localmodels.tts-status/v1\"\n    },\n    \"httpContracts\": {\n      \"speechSidecar\": 1,\n      \"ttsSidecar\": 1\n    }\n  },\n  \"capabilities\": {\n    \"library\": \"2.1\",\n    \"speech\": \"1.1\",\n    \"tts\": \"1.0\",\n    \"runtimeIndex\": \"1.0\",\n    \"fullShutdown\": \"1.0\",\n    \"kitMigrate\": \"1.0\"\n  },\n  \"rollout\": {\n    \"percent\": 100,\n    \"salt\": \"0.1.0.dev112\"\n  },\n  \"engines\": {\n    \"polystrata\": {\n      \"tag\": \"v0.3.0\",\n      \"version\": \"0.3.0\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    },\n    \"llama.cpp\": {\n      \"tag\": \"b5000\",\n      \"version\": \"b5000\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    }\n  },\n  \"releaseNotes\": {\n    \"en\": [\n      \"Added independent kit verification support.\"\n    ],\n    \"zh-CN\": []\n  },\n  \"runtimeVersions\": {\n    \"claude\": \"2.1.290\",\n    \"codex\": \"0.170.0\",\n    \"pi\": \"1.3.0\"\n  },\n  \"runtimeBaselines\": {\n    \"claude\": \"2.1.282\",\n    \"codex\": \"0.166.0\",\n    \"pi\": \"1.2.0\"\n  },\n  \"kits\": {\n    \"linux-x64\": {\n      \"url\": \"https://0177.0.0.1/kit.tgz\",\n      \"mirrors\": [\n        \"https://mirror.example.com/kits/0.1.0.dev112/linux-x64.tgz\"\n      ],\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"bytes\": 12345678,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n    },\n    \"darwin-arm64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/darwin-arm64.tgz\",\n      \"sha256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n      \"bytes\": 12345679,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\n    },\n    \"win32-x64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/win32-x64.tgz\",\n      \"sha256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n      \"bytes\": 12345680,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"1111111111111111111111111111111111111111111111111111111111111111\"\n    }\n  }\n}\n",
+      "signature": "5PDRNQMcD4qbuM124A8jWulsKUUlYIdKq0ZzqwlbP2ip1Mw8GUherIdbPoeZwACT0zNj7PQMHarBpvZoQmFgBg==",
+      "options": {
+        "target": "linux-x64",
+        "lingerVersion": "0.2.5",
+        "daemonVersion": "0.2.5"
+      },
+      "expectOk": false,
+      "expectErrorCode": "invalid_kit",
+      "expectCompatibilityError": false
+    },
+    {
+      "name": "hex_ipv4_kit_url",
+      "manifestRaw": "{\n  \"schema\": 2,\n  \"keyId\": \"test-ed25519-2026-01\",\n  \"channel\": \"next\",\n  \"sequence\": 112,\n  \"publishedAt\": \"2026-12-06T00:00:00Z\",\n  \"version\": \"0.1.0.dev112\",\n  \"npmVersion\": \"0.1.0-dev.112\",\n  \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"compatibility\": {\n    \"cliContract\": \"3.1\",\n    \"archiveLayout\": \"npm-package-v1\",\n    \"minLingerVersion\": \"0.2.2\",\n    \"maxLingerVersion\": null,\n    \"minDaemonVersion\": \"0.2.2\",\n    \"kitPythonMinor\": \"3.12\",\n    \"maxCatalogModels\": 256,\n    \"diskSchemas\": {\n      \"runtimeIndex\": \"localmodels.runtime-index/v1\",\n      \"libraryStatus\": \"localmodels.library-status/v1\",\n      \"libraryJob\": \"localmodels.library-job/v1\",\n      \"speechStatus\": \"localmodels.speech-status/v1\",\n      \"ttsStatus\": \"localmodels.tts-status/v1\"\n    },\n    \"httpContracts\": {\n      \"speechSidecar\": 1,\n      \"ttsSidecar\": 1\n    }\n  },\n  \"capabilities\": {\n    \"library\": \"2.1\",\n    \"speech\": \"1.1\",\n    \"tts\": \"1.0\",\n    \"runtimeIndex\": \"1.0\",\n    \"fullShutdown\": \"1.0\",\n    \"kitMigrate\": \"1.0\"\n  },\n  \"rollout\": {\n    \"percent\": 100,\n    \"salt\": \"0.1.0.dev112\"\n  },\n  \"engines\": {\n    \"polystrata\": {\n      \"tag\": \"v0.3.0\",\n      \"version\": \"0.3.0\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    },\n    \"llama.cpp\": {\n      \"tag\": \"b5000\",\n      \"version\": \"b5000\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    }\n  },\n  \"releaseNotes\": {\n    \"en\": [\n      \"Added independent kit verification support.\"\n    ],\n    \"zh-CN\": []\n  },\n  \"runtimeVersions\": {\n    \"claude\": \"2.1.290\",\n    \"codex\": \"0.170.0\",\n    \"pi\": \"1.3.0\"\n  },\n  \"runtimeBaselines\": {\n    \"claude\": \"2.1.282\",\n    \"codex\": \"0.166.0\",\n    \"pi\": \"1.2.0\"\n  },\n  \"kits\": {\n    \"linux-x64\": {\n      \"url\": \"https://0x7f.0.0.1/kit.tgz\",\n      \"mirrors\": [\n        \"https://mirror.example.com/kits/0.1.0.dev112/linux-x64.tgz\"\n      ],\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"bytes\": 12345678,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n    },\n    \"darwin-arm64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/darwin-arm64.tgz\",\n      \"sha256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n      \"bytes\": 12345679,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\n    },\n    \"win32-x64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/win32-x64.tgz\",\n      \"sha256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n      \"bytes\": 12345680,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"1111111111111111111111111111111111111111111111111111111111111111\"\n    }\n  }\n}\n",
+      "signature": "V1Kqr5XaaaEuPvXxVURkytm/Y0cd0YTwWJ1I8byG4XXjY6Eg1S34c9PwIt01WhOWZlos570KHskuKdABJYZiDw==",
+      "options": {
+        "target": "linux-x64",
+        "lingerVersion": "0.2.5",
+        "daemonVersion": "0.2.5"
+      },
+      "expectOk": false,
+      "expectErrorCode": "invalid_kit",
+      "expectCompatibilityError": false
+    },
+    {
+      "name": "empty_userinfo_kit_url",
+      "manifestRaw": "{\n  \"schema\": 2,\n  \"keyId\": \"test-ed25519-2026-01\",\n  \"channel\": \"next\",\n  \"sequence\": 112,\n  \"publishedAt\": \"2026-12-06T00:00:00Z\",\n  \"version\": \"0.1.0.dev112\",\n  \"npmVersion\": \"0.1.0-dev.112\",\n  \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"compatibility\": {\n    \"cliContract\": \"3.1\",\n    \"archiveLayout\": \"npm-package-v1\",\n    \"minLingerVersion\": \"0.2.2\",\n    \"maxLingerVersion\": null,\n    \"minDaemonVersion\": \"0.2.2\",\n    \"kitPythonMinor\": \"3.12\",\n    \"maxCatalogModels\": 256,\n    \"diskSchemas\": {\n      \"runtimeIndex\": \"localmodels.runtime-index/v1\",\n      \"libraryStatus\": \"localmodels.library-status/v1\",\n      \"libraryJob\": \"localmodels.library-job/v1\",\n      \"speechStatus\": \"localmodels.speech-status/v1\",\n      \"ttsStatus\": \"localmodels.tts-status/v1\"\n    },\n    \"httpContracts\": {\n      \"speechSidecar\": 1,\n      \"ttsSidecar\": 1\n    }\n  },\n  \"capabilities\": {\n    \"library\": \"2.1\",\n    \"speech\": \"1.1\",\n    \"tts\": \"1.0\",\n    \"runtimeIndex\": \"1.0\",\n    \"fullShutdown\": \"1.0\",\n    \"kitMigrate\": \"1.0\"\n  },\n  \"rollout\": {\n    \"percent\": 100,\n    \"salt\": \"0.1.0.dev112\"\n  },\n  \"engines\": {\n    \"polystrata\": {\n      \"tag\": \"v0.3.0\",\n      \"version\": \"0.3.0\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    },\n    \"llama.cpp\": {\n      \"tag\": \"b5000\",\n      \"version\": \"b5000\",\n      \"platforms\": [\n        \"linux-x64\",\n        \"win32-x64\",\n        \"darwin-arm64\"\n      ]\n    }\n  },\n  \"releaseNotes\": {\n    \"en\": [\n      \"Added independent kit verification support.\"\n    ],\n    \"zh-CN\": []\n  },\n  \"runtimeVersions\": {\n    \"claude\": \"2.1.290\",\n    \"codex\": \"0.170.0\",\n    \"pi\": \"1.3.0\"\n  },\n  \"runtimeBaselines\": {\n    \"claude\": \"2.1.282\",\n    \"codex\": \"0.166.0\",\n    \"pi\": \"1.2.0\"\n  },\n  \"kits\": {\n    \"linux-x64\": {\n      \"url\": \"https://@downloads.example.com/kit.tgz\",\n      \"mirrors\": [\n        \"https://mirror.example.com/kits/0.1.0.dev112/linux-x64.tgz\"\n      ],\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"bytes\": 12345678,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n    },\n    \"darwin-arm64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/darwin-arm64.tgz\",\n      \"sha256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n      \"bytes\": 12345679,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"\n    },\n    \"win32-x64\": {\n      \"url\": \"https://downloads.example.com/kits/0.1.0.dev112/win32-x64.tgz\",\n      \"sha256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n      \"bytes\": 12345680,\n      \"sourceCommit\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifestSha256\": \"1111111111111111111111111111111111111111111111111111111111111111\"\n    }\n  }\n}\n",
+      "signature": "hUaN8cGHk9wOfAQGEHwrNPIXXBa/2zn7ehEKowN4N9GPgQ4vLQnhsOOL4jke29/5+qyEs6IYXI9XnKqMM3i0Bg==",
+      "options": {
+        "target": "linux-x64",
+        "lingerVersion": "0.2.5",
+        "daemonVersion": "0.2.5"
+      },
+      "expectOk": false,
+      "expectErrorCode": "invalid_kit",
+      "expectCompatibilityError": false
     }
   ],
   "versionCases": [
@@ -399,6 +451,36 @@
       "a": "0.1.0.dev12",
       "b": "0.1.0.dev2",
       "expectCompare": 1
+    },
+    {
+      "a": "0.1.0.dev112",
+      "b": "0.1.0a1",
+      "expectCompare": -1
+    },
+    {
+      "a": "0.1.0a1",
+      "b": "0.1.0.dev112",
+      "expectCompare": 1
+    },
+    {
+      "a": "0.1.0a1",
+      "b": "0.1.0b1",
+      "expectCompare": -1
+    },
+    {
+      "a": "0.1.0b1",
+      "b": "0.1.0rc1",
+      "expectCompare": -1
+    },
+    {
+      "a": "0.1.0a10",
+      "b": "0.1.0a2",
+      "expectCompare": 1
+    },
+    {
+      "a": "0.1.0-dev.112",
+      "b": "0.1.0-a.1",
+      "expectCompare": -1
     }
   ],
   "channelCases": [

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -528,8 +527,10 @@ func validatePublicHTTPSURL(raw string) error {
 		}
 		return nil
 	}
-	// Reject bare IPv4-like strings with non-canonical syntax (e.g. octal/hex).
-	if net.ParseIP(host) != nil {
+	// Reject dotted non-canonical IPv4 literals (such as 127.1, 0177.0.0.1,
+	// 0x7f.0.0.1, 169.254.43518): valid public DNS TLDs are never purely decimal
+	// digits or 0x-prefixed hex.
+	if isNumericOrHexIPv4LikeHost(host) {
 		return fmt.Errorf("unsupported IP literal host %q", host)
 	}
 	if _, forbidden := internalKitHosts[host]; forbidden || !strings.Contains(host, ".") {
@@ -541,6 +542,32 @@ func validatePublicHTTPSURL(raw string) error {
 		}
 	}
 	return nil
+}
+
+func isNumericOrHexIPv4LikeHost(host string) bool {
+	idx := strings.LastIndexByte(host, '.')
+	if idx < 0 || idx == len(host)-1 {
+		return false
+	}
+	lastLabel := host[idx+1:]
+	if len(lastLabel) == 0 {
+		return false
+	}
+	if strings.HasPrefix(lastLabel, "0x") && len(lastLabel) > 2 {
+		for i := 2; i < len(lastLabel); i++ {
+			c := lastLabel[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range len(lastLabel) {
+		if lastLabel[i] < '0' || lastLabel[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isPublicIP(addr netip.Addr) bool {
@@ -911,7 +938,8 @@ func parseUnsignedDigits(s string) (uint64, error) {
 }
 
 // CompareKitVersion compares two localmodels kit versions (PEP 440 or semver)
-// after mapping both with ToNpmSemver.
+// after mapping both with ToNpmSemver, ordering PEP 440 prerelease tags
+// (dev < a < b < rc < final release) to match Python packaging and speech.go.
 func CompareKitVersion(a, b string) (int, error) {
 	na, okA := ToNpmSemver(a)
 	if !okA {
@@ -921,7 +949,55 @@ func CompareKitVersion(a, b string) (int, error) {
 	if !okB {
 		return 0, fmt.Errorf("invalid kit version %q", b)
 	}
+	pa, err := parseSemver(na)
+	if err != nil {
+		return 0, err
+	}
+	pb, err := parseSemver(nb)
+	if err != nil {
+		return 0, err
+	}
+	for i := range 3 {
+		if pa.core[i] != pb.core[i] {
+			if pa.core[i] < pb.core[i] {
+				return -1, nil
+			}
+			return 1, nil
+		}
+	}
+	if len(pa.pre) == 0 && len(pb.pre) == 0 {
+		return 0, nil
+	}
+	if len(pa.pre) == 0 {
+		return 1, nil
+	}
+	if len(pb.pre) == 0 {
+		return -1, nil
+	}
+	rankA, okRankA := pep440PrereleaseTagRank(pa.pre[0])
+	rankB, okRankB := pep440PrereleaseTagRank(pb.pre[0])
+	if okRankA && okRankB && rankA != rankB {
+		if rankA < rankB {
+			return -1, nil
+		}
+		return 1, nil
+	}
 	return CompareSemver(na, nb)
+}
+
+func pep440PrereleaseTagRank(tag string) (int, bool) {
+	switch strings.ToLower(tag) {
+	case "dev":
+		return 0, true
+	case "a", "alpha":
+		return 1, true
+	case "b", "beta":
+		return 2, true
+	case "rc":
+		return 3, true
+	default:
+		return 0, false
+	}
 }
 
 // AllowedChannelsForBaseline returns the manifest channels allowed for a given

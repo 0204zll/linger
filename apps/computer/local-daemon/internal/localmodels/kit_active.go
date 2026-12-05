@@ -120,6 +120,10 @@ type PruneKitDirsOptions struct {
 	// StateDirectory is optional LOCALMODELS_STATE scanned for live model
 	// deployments and Speech/TTS sidecar launcher references.
 	StateDirectory string
+	// BaseDirectory is optional LOCALMODELS_BASE_DIR (--base-dir) scanned for
+	// live Speech/TTS frontend venv pyvenv.cfg references under <baseDir>/frontends/.
+	// Defaults to <dirname(StateDirectory)>/models when StateDirectory is provided.
+	BaseDirectory string
 	// ToolsDataDir is optional LOCALMODELS_TOOLS_DIR scanned for owned.json and
 	// frontend pyvenv.cfg references. Defaults to resolveToolsDirectory(StateDirectory).
 	ToolsDataDir string
@@ -874,6 +878,13 @@ func collectLiveLauncherRefs(cleanRoot string, opts PruneKitDirsOptions, knownSH
 			}
 		}
 	}
+	baseDir := strings.TrimSpace(opts.BaseDirectory)
+	if baseDir == "" && stateDir != "" {
+		baseDir = filepath.Join(filepath.Dir(filepath.Clean(stateDir)), "models")
+	}
+	if baseDir != "" {
+		scanFrontendVenvs(filepath.Join(filepath.Clean(baseDir), "frontends"), addFile)
+	}
 	toolsDataDir := strings.TrimSpace(opts.ToolsDataDir)
 	if toolsDataDir == "" && stateDir != "" {
 		toolsDataDir, _ = resolveToolsDirectory(stateDir)
@@ -881,26 +892,8 @@ func collectLiveLauncherRefs(cleanRoot string, opts PruneKitDirsOptions, knownSH
 	if toolsDataDir != "" {
 		cleanToolsData := filepath.Clean(toolsDataDir)
 		addFile(filepath.Join(cleanToolsData, "owned.json"))
-		if entries, err := os.ReadDir(cleanToolsData); err == nil {
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					continue
-				}
-				child := filepath.Join(cleanToolsData, entry.Name())
-				addFile(filepath.Join(child, "pyvenv.cfg"))
-				addFile(filepath.Join(child, "venv", "pyvenv.cfg"))
-			}
-		}
-		frontendsDir := filepath.Join(cleanToolsData, "frontends")
-		if frontendEntries, err := os.ReadDir(frontendsDir); err == nil {
-			for _, entry := range frontendEntries {
-				if !entry.IsDir() {
-					continue
-				}
-				addFile(filepath.Join(frontendsDir, entry.Name(), "pyvenv.cfg"))
-				addFile(filepath.Join(frontendsDir, entry.Name(), "venv", "pyvenv.cfg"))
-			}
-		}
+		scanFrontendVenvs(cleanToolsData, addFile)
+		scanFrontendVenvs(filepath.Join(cleanToolsData, "frontends"), addFile)
 	}
 
 	_ = cleanRoot
@@ -915,6 +908,21 @@ func collectLiveLauncherRefs(cleanRoot string, opts PruneKitDirsOptions, knownSH
 				protected[sha] = struct{}{}
 			}
 		}
+	}
+}
+
+func scanFrontendVenvs(root string, addFile func(string)) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		child := filepath.Join(root, entry.Name())
+		addFile(filepath.Join(child, "pyvenv.cfg"))
+		addFile(filepath.Join(child, "venv", "pyvenv.cfg"))
 	}
 }
 

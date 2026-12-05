@@ -206,6 +206,7 @@ if (args.includes("--check-byok")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_APP_VERSION: process.env.LINGER_APP_VERSION,
       LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
@@ -262,6 +263,7 @@ if (args.includes("--prefetch-bifrost")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_APP_VERSION: process.env.LINGER_APP_VERSION,
       LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
@@ -358,6 +360,7 @@ if (args.includes("--resume")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_APP_VERSION: process.env.LINGER_APP_VERSION,
       LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
@@ -5559,7 +5562,7 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
-  it("reconciles stopLocalModelsOnQuit with active.json fail-closed without mutating active.json and forwards LINGER_APP_VERSION", async () => {
+  it("forwards effectiveAppVersion as LINGER_APP_VERSION in stopLocalModelsOnQuit and inspect without mutating active.json", async () => {
     const calls: Array<{ home: string; options: Record<string, unknown> }> = [];
     const stopLocalModels = vi.fn(
       async (home: string, opts: Record<string, unknown>) => {
@@ -5575,9 +5578,11 @@ describe("LocalServerModule after a restart", () => {
       sourceCommit: "a".repeat(40),
       manifestSha256: "c".repeat(64),
     };
+    let currentV2Version = "0.17.0";
     const f = fixture(
       {
-        version: "0.2.5",
+        version: "0.16.20",
+        effectiveAppVersion: async () => currentV2Version,
         platform: process.platform,
         arch: process.arch,
         daemonDirectory: "/tmp/linger-daemon",
@@ -5624,14 +5629,43 @@ describe("LocalServerModule after a restart", () => {
       home: path.resolve(f.home),
       options: {
         toolSource: bundledTool,
-        env: expect.objectContaining({ LINGER_APP_VERSION: "0.2.5" }),
+        platform: process.platform,
+        arch: process.arch,
+        env: expect.objectContaining({ LINGER_APP_VERSION: "0.17.0" }),
       },
     });
-    // Quit runs with retireStale=false and never deletes active.json.
+    // Quit runs read-only and never deletes active.json.
     expect(
       existsSync(path.join(f.home, "tools", "localmodels", "active.json")),
     ).toBe(true);
     await f.host.stop("quit");
+
+    // Setup inspect also forwards effectiveAppVersion in #inspectEnv().
+    currentV2Version = "0.18.1";
+    const inspectFixture = fixture({
+      checkout: "/src",
+      version: "0.16.20",
+      effectiveAppVersion: async () => currentV2Version,
+      platform: process.platform,
+      arch: process.arch,
+      daemonExecutable: "/bin/linger-computer-daemon",
+    });
+    await inspectFixture.host.start();
+    inspectFixture.module.inspect();
+    await waitForInstaller(() =>
+      expect(inspectFixture.module.status().localModels).toMatchObject({
+        state: "checked",
+        eligible: true,
+      }),
+    );
+    const seenInspect = JSON.parse(
+      readFileSync(
+        path.join(inspectFixture.home, "runtime", "inspect-env.json"),
+        "utf8",
+      ),
+    ) as { LINGER_APP_VERSION?: string };
+    expect(seenInspect.LINGER_APP_VERSION).toBe("0.18.1");
+    await inspectFixture.host.stop("quit");
   });
 
   it("omits --skip-localmodels in stopLocalServicesOnQuit when stopLocalModelsOnQuit fails for any home", async () => {

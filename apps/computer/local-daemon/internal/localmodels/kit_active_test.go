@@ -393,11 +393,15 @@ func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
 	base := t.TempDir()
 	toolsRoot := filepath.Join(base, "tools", "localmodels")
 	stateDir := filepath.Join(base, "runtime", "localmodels", "state")
+	modelsBaseDir := filepath.Join(base, "runtime", "localmodels", "models")
 	toolsDataDir := filepath.Join(base, "runtime", "localmodels", "tools")
 	if err := os.MkdirAll(toolsRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(stateDir, "library", "models"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(modelsBaseDir, "frontends", "speech-sv"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(toolsDataDir, "frontends", "speech"), 0o700); err != nil {
@@ -438,32 +442,38 @@ func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
 		t.Fatal("expected kit rejection to be cleared")
 	}
 
-	// Kit GC: create 5 kit directories:
+	// Kit GC: create 6 kit directories:
 	// - activeSha: explicitly kept
 	// - liveRefSha: referenced by pyvenv.cfg under toolsDataDir
-	// - modelRefSha: referenced by a model deployment JSON under stateDir/models
-	// - staleOldSha: oldest unreferenced (MUST be deleted)
-	// - staleNewSha: newer unreferenced (kept by MinRetained or deleted when MinRetained=1)
+	// - frontendVenvSha: referenced by <baseDir>/frontends/speech-sv/pyvenv.cfg
+	// - modelRefSha: referenced by a model deployment JSON under stateDir/library/models
+	// - staleOldSha, staleMidSha: oldest unreferenced (MUST be deleted)
 	commit := strings.Repeat("9", 40)
 	activeSha := strings.Repeat("1", 64)
 	liveRefSha := strings.Repeat("2", 64)
 	modelRefSha := strings.Repeat("3", 64)
 	staleOldSha := strings.Repeat("4", 64)
 	staleMidSha := strings.Repeat("5", 64)
+	frontendVenvSha := strings.Repeat("6", 64)
 
 	activeDir, _, _, _ := createFakeKitDir(t, toolsRoot, activeSha, "0.1.0-dev.115", commit)
 	liveDir, _, _, _ := createFakeKitDir(t, toolsRoot, liveRefSha, "0.1.0-dev.114", commit)
 	modelDir, _, _, _ := createFakeKitDir(t, toolsRoot, modelRefSha, "0.1.0-dev.113", commit)
+	frontendDir, _, _, _ := createFakeKitDir(t, toolsRoot, frontendVenvSha, "0.1.0-dev.112", commit)
 	staleOldDir, _, _, _ := createFakeKitDir(t, toolsRoot, staleOldSha, "0.1.0-dev.110", commit)
 	staleMidDir, _, _, _ := createFakeKitDir(t, toolsRoot, staleMidSha, "0.1.0-dev.111", commit)
 
 	now := time.Now()
-	_ = os.Chtimes(staleOldDir, now.Add(-5*time.Hour), now.Add(-5*time.Hour))
-	_ = os.Chtimes(staleMidDir, now.Add(-4*time.Hour), now.Add(-4*time.Hour))
+	_ = os.Chtimes(staleOldDir, now.Add(-6*time.Hour), now.Add(-6*time.Hour))
+	_ = os.Chtimes(staleMidDir, now.Add(-5*time.Hour), now.Add(-5*time.Hour))
+	_ = os.Chtimes(frontendDir, now.Add(-4*time.Hour), now.Add(-4*time.Hour))
 	_ = os.Chtimes(modelDir, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
 	_ = os.Chtimes(liveDir, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
 	_ = os.Chtimes(activeDir, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
 
+	if err := os.WriteFile(filepath.Join(modelsBaseDir, "frontends", "speech-sv", "pyvenv.cfg"), []byte("home = "+frontendDir+"/python/bin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(toolsDataDir, "frontends", "speech", "pyvenv.cfg"), []byte("home = "+liveDir+"/python/bin\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +497,7 @@ func TestRejectedKitsStoreAndPruneUnusedKitDirs(t *testing.T) {
 	if len(pruneRes.Removed) != 2 {
 		t.Fatalf("expected 2 stale kits removed, got removed=%v kept=%v", pruneRes.Removed, pruneRes.Kept)
 	}
-	for _, protected := range []string{activeDir, liveDir, modelDir} {
+	for _, protected := range []string{activeDir, liveDir, modelDir, frontendDir} {
 		if _, err := os.Stat(protected); err != nil {
 			t.Fatalf("protected kit dir %s was deleted: %v", protected, err)
 		}

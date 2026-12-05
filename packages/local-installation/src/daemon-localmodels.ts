@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { resolveDaemonExecutable } from "./daemon-executable.js";
+import { effectiveLingerAppVersion } from "./localmodels-active.js";
 import {
   installedPinnedTool,
   LOCALMODELS_KIT_VERIFICATION_FAILED,
@@ -36,6 +37,7 @@ export interface DaemonLocalModelsStopOptions {
   readonly timeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
 }
 
 export interface DaemonLocalModelsStopDependencies {
@@ -116,11 +118,20 @@ export async function stopLocalmodelsWithDaemon(
   options: DaemonLocalModelsStopOptions,
   dependencies: DaemonLocalModelsStopDependencies = {},
 ): Promise<DaemonLocalModelsStopSummary | undefined> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const lingerVersion = effectiveLingerAppVersion(env);
+
   let tool: LocalmodelsToolLocation | undefined;
   try {
     tool = await (
       dependencies.resolveTool ??
-      ((targetHome) => installedPinnedTool(targetHome, options.toolSource))
+      ((targetHome) =>
+        installedPinnedTool(targetHome, options.toolSource, {
+          ...(lingerVersion ? { lingerVersion } : {}),
+          platform,
+          ...(options.arch ? { arch: options.arch } : {}),
+        }))
     )(home);
   } catch (error) {
     throw Object.assign(
@@ -133,8 +144,6 @@ export async function stopLocalmodelsWithDaemon(
     );
   }
 
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
   const daemon = dependencies.run
     ? (options.daemonExecutable ?? env.LINGER_COMPUTER_DAEMON ?? null)
     : resolveDaemonExecutable(env, options.daemonExecutable, platform);

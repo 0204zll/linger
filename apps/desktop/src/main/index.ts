@@ -294,6 +294,8 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const nodeBinaryName = process.platform === "win32" ? "node.exe" : "node";
   const bundleStoreRef: { current?: BundleStoreModule } = {};
   const releaseOrchestratorRef: { current?: ReleaseOrchestratorModule } = {};
+  const shellVersion =
+    (!app.isPackaged && process.env.LINGER_SHELL_VERSION) || VERSION;
   const activeDaemonExecutable = async (): Promise<string> => {
     if (process.env.LINGER_COMPUTER_DAEMON) {
       return path.resolve(process.env.LINGER_COMPUTER_DAEMON);
@@ -301,10 +303,17 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     const bundled = await bundleStoreRef.current?.currentDaemonExecutable();
     return bundled ?? shellDaemonPath;
   };
+  const activeAppVersion = async (): Promise<string> => {
+    const release = await bundleStoreRef.current
+      ?.currentRelease()
+      .catch(() => undefined);
+    return release?.appVersion ?? shellVersion;
+  };
   const localServer = new LocalServerModule({
     home,
     daemonDirectory,
     daemonExecutable: activeDaemonExecutable,
+    effectiveAppVersion: activeAppVersion,
     beforeResume: async () => {
       await releaseOrchestratorRef.current?.recoverInterruptedPending();
     },
@@ -486,8 +495,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           },
         }
       : undefined;
-  const shellVersion =
-    (!app.isPackaged && process.env.LINGER_SHELL_VERSION) || VERSION;
   const activeLocalHome = await localServer.activeHome();
   const initialDaemon = await resolveColdStartDaemonLaunch({
     home: activeLocalHome,

@@ -21,13 +21,15 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { tarCommand } from "./archive.js";
 import {
   ACTIVE_KIT_RECORD_SCHEMA,
   DEFAULT_KIT_PUBLIC_KEY_ID,
   DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64,
   KitManifestError,
+  MAX_ACTIVE_KIT_FILE_BYTES,
+  MAX_TOOL_MANIFEST_BYTES,
   MINIMUM_RUNTIME_BASELINES,
   activeKitFilePath,
   allowedChannelsForBaseline,
@@ -51,6 +53,7 @@ import { localmodelsComputerTool } from "./localmodels-computer.js";
 import {
   ensureLocalmodelsTool,
   installedPinnedTool,
+  pinnedToolSource,
   type LocalmodelsToolSource,
 } from "./localmodels-tool.js";
 import { REGION_SCHEMA, regionFile } from "./region.js";
@@ -72,6 +75,7 @@ async function reopenDirectories(dir: string): Promise<void> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     tempRoots.splice(0).map(async (dir) => {
       if (process.platform !== "win32" && existsSync(dir)) {
@@ -750,5 +754,155 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         },
       ),
     ).rejects.toThrow(/size mismatch|checksum mismatch/);
+  });
+
+  it("enforces lingerVersion in installedPinnedTool, preserves dev overrides in localmodelsComputerTool, and matches Go size caps", async () => {
+    expect(MAX_ACTIVE_KIT_FILE_BYTES).toBe(640 * 1024);
+    expect(MAX_TOOL_MANIFEST_BYTES).toBe(4 * 1024 * 1024);
+
+    const home = await makeTempHome();
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-quit-dev", "55".repeat(32));
+    const commitOld = "1".repeat(40);
+    const commitNew = "2".repeat(40);
+    const bundledSha = "3".repeat(64);
+    const activeSha = "4".repeat(64);
+
+    const bundled = await createInstalledKitDir(
+      toolsRoot,
+      bundledSha,
+      "0.1.0.dev112",
+      commitOld,
+    );
+    const active = await createInstalledKitDir(
+      toolsRoot,
+      activeSha,
+      "0.1.0.dev115",
+      commitNew,
+    );
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: activeSha,
+      sourceCommit: commitNew,
+      manifestSha256: active.manifestSha256,
+      minLingerVersion: "0.3.0",
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: active.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // installedPinnedTool honors lingerVersion and falls back to bundled without retiring active.json.
+    const pinnedIncompat = await installedPinnedTool(home, bundled.toolSource, {
+      lingerVersion: "0.2.5",
+      publicKeys: signer.publicKeys,
+    });
+    expect(pinnedIncompat?.python).toBe(bundled.python);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    const pinnedCompat = await installedPinnedTool(home, bundled.toolSource, {
+      lingerVersion: "0.3.0",
+      publicKeys: signer.publicKeys,
+    });
+    expect(pinnedCompat?.python).toBe(active.python);
+
+    // LINGER_LOCALMODELS_DEV_* short-circuits localmodelsComputerTool without replacing or retiring active.json.
+    const devPy = path.join(home, "dev-python");
+    const devMod = path.join(home, "dev-modules");
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_PYTHON", devPy);
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_MODULE_DIR", devMod);
+    const devSentinel = pinnedToolSource();
+    const devResult = await localmodelsComputerTool(home, devSentinel, {
+      lingerVersion: "0.2.0",
+      publicKeys: signer.publicKeys,
+    });
+    expect(devResult?.python).toBe(devPy);
+    expect(devResult?.moduleDirectory).toBe(devMod);
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // readVerifiedActiveKit accepts an explicit options.target without separate platform/arch.
+    const altTarget =
+      currentKitTarget() === "darwin-arm64" ? "linux-x64" : "darwin-arm64";
+    const [altPlat, altArch] = altTarget.split("-") as [string, string];
+    const altSha = "9".repeat(64);
+    const altKitDir = path.join(toolsRoot, altSha);
+    await mkdir(path.join(altKitDir, "python", "bin"), { recursive: true });
+    await mkdir(path.join(altKitDir, "modules"), { recursive: true });
+    await writeFile(
+      path.join(altKitDir, "python", "bin", "python3"),
+      "#!/bin/sh\n",
+    );
+    const altToolJson = JSON.stringify({
+      schemaVersion: 1,
+      platform: altPlat,
+      arch: altArch,
+      sourceCommit: commitNew,
+      python: "python/bin/python3",
+      moduleDir: "modules",
+      assets: { "python/bin/python3": "a".repeat(64) },
+    });
+    await writeFile(path.join(altKitDir, "tool.json"), altToolJson, {
+      mode: 0o600,
+    });
+    const altDoc = {
+      schema: 2,
+      keyId: signer.keyId,
+      channel: "stable",
+      sequence: 120,
+      publishedAt: "2026-12-06T00:00:00Z",
+      version: "0.2.0",
+      npmVersion: "0.2.0",
+      sourceCommit: commitNew,
+      compatibility: {
+        cliContract: "3.1",
+        archiveLayout: "npm-package-v1",
+        minLingerVersion: "0.2.2",
+        maxLingerVersion: null,
+        minDaemonVersion: "0.2.2",
+        kitPythonMinor: "3.12",
+        maxCatalogModels: 256,
+        diskSchemas: {
+          runtimeIndex: "localmodels.runtime-index/v1",
+          libraryStatus: "localmodels.library-status/v1",
+          libraryJob: "localmodels.library-job/v1",
+          speechStatus: "localmodels.speech-status/v1",
+          ttsStatus: "localmodels.tts-status/v1",
+        },
+        httpContracts: { speechSidecar: 1, ttsSidecar: 1 },
+      },
+      rollout: { percent: 100, salt: "0.2.0" },
+      runtimeVersions: { claude: "2.1.290", codex: "0.170.0", pi: "1.3.0" },
+      runtimeBaselines: { claude: "2.1.282", codex: "0.166.0", pi: "1.2.0" },
+      kits: {
+        [altTarget]: {
+          url: `https://downloads.example.com/kits/0.2.0/${altTarget}.tgz`,
+          sha256: altSha,
+          bytes: 102400,
+          sourceCommit: commitNew,
+          manifestSha256: sha256Hex(altToolJson),
+        },
+      },
+    };
+    const altRaw = `${JSON.stringify(altDoc, null, 2)}\n`;
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw: altRaw,
+      signature: signer.sign(altRaw),
+      target: altTarget,
+      kitDir: altKitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+    const verifiedAlt = await readVerifiedActiveKit(toolsRoot, {
+      target: altTarget,
+      publicKeys: signer.publicKeys,
+    });
+    expect(verifiedAlt?.target).toBe(altTarget);
+    expect(verifiedAlt?.kitDir).toBe(altKitDir);
   });
 });

@@ -52,14 +52,21 @@ func NewToolHandleWithOrigin(tool *Tool, origin KitOrigin) *ToolHandle {
 // Current returns an immutable snapshot of the currently active *Tool, or nil
 // when no tool is configured.
 func (h *ToolHandle) Current() *Tool {
+	tool, _ := h.Snapshot()
+	return tool
+}
+
+// Snapshot atomically reads both an immutable snapshot of the active *Tool and
+// its monotonically increasing generation in one pointer load.
+func (h *ToolHandle) Snapshot() (*Tool, uint64) {
 	if h == nil {
-		return nil
+		return nil, 0
 	}
 	cur := h.state.Load()
 	if cur == nil {
-		return nil
+		return nil, 0
 	}
-	return cloneTool(cur.tool)
+	return cloneTool(cur.tool), cur.generation
 }
 
 // ActiveOrigin returns the origin of the currently active kit.

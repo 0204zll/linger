@@ -291,6 +291,13 @@ func (t *TtsLibrary) currentTool() *Tool {
 	return t.toolHandle.Current()
 }
 
+func (t *TtsLibrary) currentToolSnapshot() (*Tool, uint64) {
+	if t == nil {
+		return nil, 0
+	}
+	return t.toolHandle.Snapshot()
+}
+
 // ResetKitCaches clears cached kit capability probes and per-kit voice catalogs
 // so a newly swapped kit is re-probed cleanly.
 func (t *TtsLibrary) ResetKitCaches() {
@@ -464,7 +471,7 @@ func (t *TtsLibrary) RefreshRuntime(ctx context.Context) wire.LocalTtsSnapshot {
 }
 
 func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
-	tool := t.currentTool()
+	tool, toolGen := t.currentToolSnapshot()
 	if tool == nil {
 		snap := ttsUnavailable(CodeToolNotInstalled, "localmodels tool is not installed", t.now())
 		t.commitAndPublish(snap)
@@ -530,8 +537,8 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		}
 		cancel()
 		tool.CacheVersion(snap.ToolVersion)
-		t.setTtsSupport(speechSupportYes, snap.ToolVersion)
-		t.populateCatalogVoices(ctx, &snap)
+		t.setTtsSupport(toolGen, speechSupportYes, snap.ToolVersion)
+		t.populateCatalogVoices(ctx, tool, toolGen, &snap)
 		t.ensureTtsPlatformPreload()
 		committedSnap, committed := t.publisher.commitAndPublishIf(
 			&t.mu,
@@ -850,8 +857,12 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	args := t.ttsActionArgs(action)
-	stdout, stderr, err := t.runTool(runCtx, args)
+	tool, toolGen := t.currentToolSnapshot()
+	if tool == nil {
+		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
+	}
+	args := ttsActionArgsForBaseDir(tool.BaseDirectory, action)
+	stdout, stderr, err := t.runToolWith(runCtx, tool, args)
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !deadline.After(t.now()) {
 		return nil, false
 	}
@@ -868,7 +879,7 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 		}
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
-	t.setTtsSupport(speechSupportYes, "")
+	t.setTtsSupport(toolGen, speechSupportYes, "")
 	if action.Name == TtsActionUnload {
 		t.mu.Lock()
 		t.sidecarBaseURL = ""
@@ -1152,7 +1163,7 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 		_ = os.Remove(outPath)
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
 	}
-	tool := t.currentTool()
+	tool, toolGen := t.currentToolSnapshot()
 	if tool == nil {
 		_ = outFile.Close()
 		_ = errFile.Close()
@@ -1244,7 +1255,7 @@ waitFirst:
 	if firstLine != "" {
 		var ev speechEventLine
 		if err := json.Unmarshal([]byte(firstLine), &ev); err == nil && ev.Schema == ttsEventSchema {
-			t.setTtsSupport(speechSupportYes, "")
+			t.setTtsSupport(toolGen, speechSupportYes, "")
 			if ev.Event == "error" {
 				code := CodeToolFailed
 				if ev.Code != "" {
@@ -1597,7 +1608,7 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 
 	t.ensureTtsPlatformPreload()
 
-	tool := t.currentTool()
+	tool, toolGen := t.currentToolSnapshot()
 	if !forceRestart {
 		t.mu.Lock()
 		cachedURL, cachedKey := t.sidecarBaseURL, t.sidecarKeyFile
@@ -1667,7 +1678,7 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 			Retryable: true,
 		}
 	}
-	t.setTtsSupport(speechSupportYes, "")
+	t.setTtsSupport(toolGen, speechSupportYes, "")
 	t.mu.Lock()
 	t.sidecarBaseURL = parsedURL
 	t.sidecarKeyFile = parsedKey
@@ -1687,7 +1698,7 @@ func (t *TtsLibrary) sidecarEndpoints() ([]sidecarEndpoint, error) {
 }
 
 func (t *TtsLibrary) noteLiveSidecarRuntime(ep sidecarEndpoint, rt *sidecarRuntimePayload, isMutation bool) {
-	t.setTtsSupport(speechSupportYes, "")
+	t.setTtsSupport(t.toolHandle.Generation(), speechSupportYes, "")
 	wireRT, rtURL, rtKey := mapTtsRuntimeFromPayload(rt)
 	baseURL := ep.BaseURL
 	keyFile := ep.APIKeyFile
@@ -1958,7 +1969,7 @@ func (t *TtsLibrary) applyLiveRuntimeAndPublishGuarded(
 		},
 	)
 	if st == sidecarUpdateCommitted {
-		t.setTtsSupport(speechSupportYes, "")
+		t.setTtsSupport(t.toolHandle.Generation(), speechSupportYes, "")
 	}
 	return snap, st
 }
@@ -2611,15 +2622,20 @@ func parseTtsVoices(raw string) ([]wire.LocalTtsVoice, error) {
 // `localmodels tts voices --model <id> --json` when `tts status` omits the
 // inline voices array, caching results per kit version so steady-state
 // refreshes incur zero extra subprocesses.
-func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, snap *wire.LocalTtsSnapshot) {
-	tool := t.currentTool()
+func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, toolGen uint64, snap *wire.LocalTtsSnapshot) {
 	if tool == nil || snap == nil || len(snap.Models) == 0 {
 		return
 	}
+	isCurrentGen := func() bool {
+		return toolGen == 0 || toolGen == t.toolHandle.Generation()
+	}
 	t.mu.Lock()
-	if snap.ToolVersion != t.voicesCacheVersion {
+	if isCurrentGen() && (t.probedToolGen != toolGen || snap.ToolVersion != t.voicesCacheVersion) {
 		t.voicesCache = make(map[string][]wire.LocalTtsVoice)
 		t.voicesCacheVersion = snap.ToolVersion
+		if toolGen != 0 {
+			t.probedToolGen = toolGen
+		}
 	}
 	t.mu.Unlock()
 
@@ -2628,12 +2644,18 @@ func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, snap *wire.Local
 		if len(snap.Models[i].Voices) > 0 {
 			copied := slices.Clone(snap.Models[i].Voices)
 			t.mu.Lock()
-			t.voicesCache[modelID] = copied
+			if isCurrentGen() {
+				t.voicesCache[modelID] = copied
+			}
 			t.mu.Unlock()
 			continue
 		}
+		var cached []wire.LocalTtsVoice
+		var ok bool
 		t.mu.Lock()
-		cached, ok := t.voicesCache[modelID]
+		if isCurrentGen() && t.probedToolGen == toolGen {
+			cached, ok = t.voicesCache[modelID]
+		}
 		t.mu.Unlock()
 		if ok {
 			snap.Models[i].Voices = slices.Clone(cached)
@@ -2654,7 +2676,9 @@ func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, snap *wire.Local
 			continue
 		}
 		t.mu.Lock()
-		t.voicesCache[modelID] = slices.Clone(voices)
+		if isCurrentGen() {
+			t.voicesCache[modelID] = slices.Clone(voices)
+		}
 		t.mu.Unlock()
 		snap.Models[i].Voices = voices
 	}
@@ -2829,13 +2853,21 @@ func parseTtsRuntimeStart(raw string) (baseURL, keyFile string, err error) {
 	return validURL, rawKey, nil
 }
 
-func (t *TtsLibrary) setTtsSupport(state speechSupportState, toolVersion string) {
-	gen := t.toolHandle.Generation()
+func (t *TtsLibrary) setTtsSupport(gen uint64, state speechSupportState, toolVersion string) {
+	if gen == 0 || gen != t.toolHandle.Generation() {
+		return
+	}
 	t.mu.Lock()
-	t.ttsSupport = state
-	t.probedToolGen = gen
-	if toolVersion != "" {
-		t.probedToolVersion = toolVersion
+	if gen == t.toolHandle.Generation() {
+		if t.probedToolGen != gen {
+			t.voicesCacheVersion = ""
+			t.voicesCache = make(map[string][]wire.LocalTtsVoice)
+		}
+		t.ttsSupport = state
+		t.probedToolGen = gen
+		if toolVersion != "" {
+			t.probedToolVersion = toolVersion
+		}
 	}
 	t.mu.Unlock()
 }
@@ -2872,7 +2904,7 @@ func (t *TtsLibrary) cachedTtsUnsupported() (string, bool) {
 // checkTtsUnsupportedFromDisk checks cached in-memory or on-disk tool.json
 // metadata and version floors before spawning Python.
 func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
-	tool := t.currentTool()
+	tool, toolGen := t.currentToolSnapshot()
 	if tool == nil {
 		return "", false
 	}
@@ -2886,28 +2918,37 @@ func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
 	toolVersion := tool.CachedOrDiskVersion()
 	if supported, known := tool.HasCapabilityFromDisk("tts"); known {
 		if !supported {
-			t.setTtsSupport(speechSupportNo, toolVersion)
+			t.setTtsSupport(toolGen, speechSupportNo, toolVersion)
+			if toolGen != t.toolHandle.Generation() {
+				return "", false
+			}
 			return t.ttsUnsupportedDetail(toolVersion), true
 		}
-		t.setTtsSupport(speechSupportYes, toolVersion)
+		t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
 	if toolVersion != "" {
 		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); ok && atLeast {
-			t.setTtsSupport(speechSupportYes, toolVersion)
+			t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 			return "", false
 		}
 		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok && !atLeast {
-			t.setTtsSupport(speechSupportNo, toolVersion)
+			t.setTtsSupport(toolGen, speechSupportNo, toolVersion)
+			if toolGen != t.toolHandle.Generation() {
+				return "", false
+			}
 			return t.ttsUnsupportedDetail(toolVersion), true
 		}
 	}
 	if supported, known := tool.HasSubcommandFromDisk("tts"); known {
 		if !supported {
-			t.setTtsSupport(speechSupportNo, toolVersion)
+			t.setTtsSupport(toolGen, speechSupportNo, toolVersion)
+			if toolGen != t.toolHandle.Generation() {
+				return "", false
+			}
 			return t.ttsUnsupportedDetail(toolVersion), true
 		}
-		t.setTtsSupport(speechSupportYes, toolVersion)
+		t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
 	return "", false
@@ -2945,7 +2986,7 @@ func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 		return "", false
 	}
 
-	tool := t.currentTool()
+	tool, toolGen := t.currentToolSnapshot()
 	if tool == nil {
 		return "", false
 	}
@@ -2956,15 +2997,18 @@ func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	if atLeast, parsed := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); parsed && atLeast {
-		t.setTtsSupport(speechSupportYes, toolVersion)
+		t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
 	_, _, helpErr := t.runToolWith(probeCtx, tool, []string{"-P", "-s", "-m", "localmodels", "tts", "--help"})
 	if helpErr != nil {
-		t.setTtsSupport(speechSupportNo, toolVersion)
+		t.setTtsSupport(toolGen, speechSupportNo, toolVersion)
+		if toolGen != t.toolHandle.Generation() {
+			return "", false
+		}
 		return t.ttsUnsupportedDetail(toolVersion), true
 	}
-	t.setTtsSupport(speechSupportYes, toolVersion)
+	t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 	return "", false
 }
 
