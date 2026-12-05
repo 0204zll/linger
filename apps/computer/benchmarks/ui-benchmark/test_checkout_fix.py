@@ -1,5 +1,7 @@
 """Deterministic unit tests for checkout-fix-reverify split CUA vs Coding grading."""
 
+from __future__ import annotations
+
 import http.server
 import json
 from pathlib import Path

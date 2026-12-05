@@ -15,8 +15,10 @@ import {
   DEFAULT_LLAMA_CTX,
   DEFAULT_LLAMA_PARALLEL,
   DEFAULT_LOCAL_MODEL,
+  inferLocalEngine,
   inferQuantizationFromModelId,
   isDirectEntry,
+  normalizeLocalEngine,
   resolveLocalModelConfig,
 } from "../lib/env.mjs";
 import {
@@ -53,6 +55,8 @@ Options:
   --rounds <k>             Rounds per scenario (default: 3)
   --chain <mode>           component | product (default: component)
   --model <id>             Local model ID (default: ${DEFAULT_LOCAL_MODEL})
+  --engine <name>          Serving engine: llama.cpp | polystrata | mlx (default: auto-detected)
+  --quantization <label>   Quantization label override (default: inferred from --model)
   --llama-base <url>       Local llama-server / PolyStrata URL (default: ${DEFAULT_LLAMA_BASE})
   --ctx-size <tokens>      Context window size (default: ${DEFAULT_LLAMA_CTX})
   --parallel-slots <n>     Server parallel slots (default: ${DEFAULT_LLAMA_PARALLEL})
@@ -104,7 +108,8 @@ export function parseSmallModelArgs(argv, env = process.env) {
     traceDir: "",
   };
 
-  const explicitQuant = Boolean(env.LINGER_LOCAL_QUANT?.trim());
+  let explicitEngine = normalizeLocalEngine(env.LINGER_LOCAL_ENGINE) !== "auto";
+  let explicitQuant = Boolean(env.LINGER_LOCAL_QUANT?.trim());
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") {
@@ -125,6 +130,25 @@ export function parseSmallModelArgs(argv, env = process.env) {
           cfg.quantization,
         );
       }
+    } else if (a === "--engine") {
+      const nextVal = i + 1 < argv.length ? String(argv[i + 1]).trim() : "";
+      if (!nextVal || nextVal.startsWith("-")) {
+        throw new Error(
+          "--engine requires a value (llama.cpp, polystrata, or mlx)",
+        );
+      }
+      i++;
+      const normalizedEngine = normalizeLocalEngine(nextVal);
+      cfg.engine = normalizedEngine;
+      explicitEngine = normalizedEngine !== "auto";
+    } else if (a === "--quantization" || a === "--quant") {
+      const nextVal = i + 1 < argv.length ? String(argv[i + 1]).trim() : "";
+      if (!nextVal || nextVal.startsWith("-")) {
+        throw new Error("--quantization requires a non-empty label");
+      }
+      i++;
+      cfg.quantization = nextVal;
+      explicitQuant = true;
     } else if (a === "--llama-base" && argv[i + 1]) cfg.llamaBase = argv[++i];
     else if (a === "--ctx-size" && argv[i + 1]) {
       cfg.ctxSize = Math.max(4096, Number(argv[++i]) || DEFAULT_LLAMA_CTX);
@@ -150,6 +174,9 @@ export function parseSmallModelArgs(argv, env = process.env) {
     else throw new Error(`Unknown flag: ${a}. Use --help.`);
   }
 
+  if (!explicitEngine) {
+    cfg.engine = inferLocalEngine(cfg.llamaBase, cfg.model, "");
+  }
   if (!["component", "product"].includes(cfg.chain)) {
     throw new Error(`--chain must be "component" or "product"`);
   }

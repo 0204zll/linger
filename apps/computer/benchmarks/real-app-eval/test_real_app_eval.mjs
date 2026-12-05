@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   detectPlatformName,
+  inferLocalEngine,
   inferQuantizationFromModelId,
+  normalizeLocalEngine,
   isDirectEntry,
   normalizeEffort,
   resolveBenchBin,
@@ -38,10 +40,13 @@ import {
   runScenario as runProductChainScenario,
 } from "./lib/product_chain.mjs";
 import {
+  buildIsolatedCodexConfigToml,
   buildPiSkillCliArgs,
+  extractCodexCustomProviderConfig,
   extractUsageAndTimingsFromRawResponse,
   loadRepoToolGuides,
   normalizeUpstreamLlamaOrigin,
+  runLocalCodexAgainstMcp,
   shQuote,
   startModelSpy,
   validateSshHost,
@@ -102,7 +107,10 @@ import {
   resolveCanaryPrecheck,
 } from "./suites/live_web_saas.mjs";
 import { parseAbArgs, runSingleArmRound } from "./runners/run_ab.mjs";
-import { parseSmallModelArgs } from "./runners/run_small_model.mjs";
+import {
+  main as runSmallModelMain,
+  parseSmallModelArgs,
+} from "./runners/run_small_model.mjs";
 import { parse3OsArgs } from "./runners/run_3os.mjs";
 import {
   aggregateReports,
@@ -2834,5 +2842,471 @@ test("E5 live_web_saas canary stays excluded by default, enforces SKIP_AUTH_REQU
     assert.equal(aggMixedSkip.gate.passed, false);
   } finally {
     fs.rmSync(tmpE5, { recursive: true, force: true });
+  }
+});
+
+test("startModelSpy forwards Authorization and x-api-key headers to upstream", async () => {
+  const receivedHeaders = [];
+  const upstream = http.createServer(async (req, res) => {
+    for await (const _chunk of req) {
+      void _chunk;
+    }
+    receivedHeaders.push({
+      url: req.url,
+      authorization: req.headers.authorization || null,
+      xApiKey: req.headers["x-api-key"] || null,
+      contentType: req.headers["content-type"] || null,
+    });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "ok" } }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          prompt_tokens_details: { cached_tokens: 80 },
+        },
+      }),
+    );
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const addr = upstream.address();
+  const upstreamPort = typeof addr === "object" && addr ? addr.port : 0;
+  const spy = await startModelSpy(`http://127.0.0.1:${upstreamPort}/v1`);
+  try {
+    const respAuth = await fetch(`${spy.url}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Authorization: "Bearer poly-secret-token",
+        "x-api-key": "poly-x-key",
+      },
+      body: JSON.stringify({
+        model: "Inkling-2-Mini-UD-Q3_K_XL",
+        messages: [{ role: "user", content: "ping" }],
+      }),
+    });
+    assert.equal(respAuth.status, 200);
+
+    const respPlain = await fetch(`${spy.url}/models`, { method: "GET" });
+    assert.equal(respPlain.status, 200);
+
+    assert.equal(receivedHeaders.length, 2);
+    assert.equal(receivedHeaders[0].authorization, "Bearer poly-secret-token");
+    assert.equal(receivedHeaders[0].xApiKey, "poly-x-key");
+    assert.equal(receivedHeaders[1].authorization, null);
+    assert.equal(receivedHeaders[1].xApiKey, null);
+    assert.equal(spy.responses.length, 1);
+    assert.equal(
+      spy.responses[0].usage.prompt_tokens_details.cached_tokens,
+      80,
+    );
+  } finally {
+    await spy.close();
+    upstream.closeAllConnections?.();
+    await new Promise((r) => upstream.close(() => r()));
+  }
+});
+
+test("runLocalCodexAgainstMcp propagates custom [model_providers.*] config cleanly", async () => {
+  const sampleToml = [
+    'model_provider = "custom"',
+    'model = "gpt-6.2-sol"',
+    'notify = ["bash", "-c", "echo [not_a_section]"]',
+    "",
+    "[marketplaces.openai-bundled]",
+    'source_type = "local"',
+    "",
+    "[model_providers.custom]",
+    'name = "custom"',
+    'base_url = "https://gateway.example.test/v1#keep"',
+    'wire_api = "responses"',
+    'experimental_bearer_token = "tok_#hash_preserved"',
+    "",
+    "[model_providers.custom.http_headers]",
+    'X-Gateway-Trace = "enabled"',
+    "",
+    '[plugins."browser@openai-bundled"]',
+    "enabled = true",
+    "",
+  ].join("\n");
+
+  const extracted = extractCodexCustomProviderConfig(sampleToml);
+  assert.equal(extracted.rootModelProvider, "custom");
+  assert.deepEqual(extracted.providerNames, ["custom"]);
+  assert.equal(extracted.providerBlocks.length, 2);
+  assert.match(
+    extracted.providerBlocks[0],
+    /base_url = "https:\/\/gateway\.example\.test\/v1#keep"/,
+  );
+  assert.match(
+    extracted.providerBlocks[0],
+    /experimental_bearer_token = "tok_#hash_preserved"/,
+  );
+  assert.match(
+    extracted.providerBlocks[1],
+    /\[model_providers\.custom\.http_headers\]/,
+  );
+
+  const builtCustom = buildIsolatedCodexConfigToml({
+    model: "gpt-6.2-sol",
+    effort: "low",
+    developerInstructions: "Use ui_exec.",
+    mcpUrl: "http://127.0.0.1:43210/mcp",
+    sourceConfigToml: sampleToml,
+    hasAuthJson: true,
+  });
+  assert.equal(builtCustom.effectiveModel, "gpt-6.2-sol");
+  assert.equal(builtCustom.effectiveModelProvider, "custom");
+  const firstTableIdx = builtCustom.configToml.indexOf("\n[");
+  const providerKeyIdx = builtCustom.configToml.indexOf(
+    'model_provider = "custom"',
+  );
+  assert.ok(providerKeyIdx > 0 && providerKeyIdx < firstTableIdx);
+  assert.match(builtCustom.configToml, /\[mcp_servers\.computer\]/);
+  assert.match(builtCustom.configToml, /\[model_providers\.custom\]/);
+  assert.match(
+    builtCustom.configToml,
+    /\[model_providers\.custom\.http_headers\]/,
+  );
+  assert.doesNotMatch(builtCustom.configToml, /\[plugins\./);
+
+  // When auth.json is present and root model_provider is unset, [model_providers.*]
+  // stays registered without overriding default OAuth unless provider/model is requested.
+  const oauthSourceToml = sampleToml.replace('model_provider = "custom"\n', "");
+  const builtOAuthDefault = buildIsolatedCodexConfigToml({
+    model: "gpt-6.2-sol",
+    effort: "low",
+    sourceConfigToml: oauthSourceToml,
+    hasAuthJson: true,
+  });
+  assert.equal(builtOAuthDefault.effectiveModelProvider, "");
+  assert.doesNotMatch(builtOAuthDefault.configToml, /^model_provider\s*=/m);
+  assert.match(builtOAuthDefault.configToml, /\[model_providers\.custom\]/);
+
+  const builtPrefixed = buildIsolatedCodexConfigToml({
+    model: "custom/gpt-6.2-sol",
+    effort: "low",
+    sourceConfigToml: oauthSourceToml,
+    hasAuthJson: true,
+  });
+  assert.equal(builtPrefixed.effectiveModel, "gpt-6.2-sol");
+  assert.equal(builtPrefixed.effectiveModelProvider, "custom");
+  assert.match(builtPrefixed.configToml, /^model_provider = "custom"$/m);
+
+  if (process.platform !== "win32") {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "linger-codex-prov-test-"),
+    );
+    try {
+      const fakeSourceHome = path.join(tmpDir, "source-codex");
+      const capturedPath = path.join(tmpDir, "captured-config.toml");
+      const fakeCodexBin = path.join(tmpDir, "fake-codex.sh");
+      fs.mkdirSync(fakeSourceHome, { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeSourceHome, "config.toml"),
+        sampleToml,
+        "utf8",
+      );
+      fs.writeFileSync(
+        fakeCodexBin,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `cp "$CODEX_HOME/config.toml" ${JSON.stringify(capturedPath)}`,
+          'out_file=""',
+          "while [[ $# -gt 0 ]]; do",
+          '  if [[ "$1" == "-o" ]]; then out_file="$2"; shift 2; else shift; fi',
+          "done",
+          "cat >/dev/null || true",
+          'if [[ -n "$out_file" ]]; then printf "PONG_OK\n" > "$out_file"; fi',
+          'mkdir -p "$CODEX_HOME/sessions/2026/12/05"',
+          'printf \'%s\\n\' \'{"type":"session_meta","payload":{"id":"sess-prov-1"}}\' > "$CODEX_HOME/sessions/2026/12/05/rollout-prov.jsonl"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const res = await runLocalCodexAgainstMcp({
+        name: "prov-prop",
+        platform: "linux",
+        prompt: "ping",
+        model: "gpt-6.2-sol",
+        rawEffort: "low",
+        timeoutSec: 30,
+        codexHomeDir: fakeSourceHome,
+        codexBinOverride: fakeCodexBin,
+      });
+      assert.equal(res.sessionError, null);
+      assert.equal(res.reply.trim(), "PONG_OK");
+      const captured = fs.readFileSync(capturedPath, "utf8");
+      assert.match(captured, /^model = "gpt-6.2-sol"$/m);
+      assert.match(captured, /^model_provider = "custom"$/m);
+      assert.match(captured, /\[model_providers\.custom\]/);
+      assert.match(captured, /\[model_providers\.custom\.http_headers\]/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("run_small_model supports --engine and --quantization flags and auto-detected defaults", async () => {
+  assert.equal(normalizeLocalEngine("PolyStrata"), "polystrata");
+  assert.equal(normalizeLocalEngine("strata"), "polystrata");
+  assert.equal(normalizeLocalEngine("llama_cpp"), "llama.cpp");
+  assert.equal(normalizeLocalEngine("MLX"), "mlx");
+  assert.throws(() => normalizeLocalEngine("vllm"), /Unsupported --engine/);
+  assert.throws(
+    () => parseSmallModelArgs(["--quantization", "--dry-run"], {}),
+    /--quantization requires a non-empty label/,
+  );
+  assert.throws(
+    () => parseSmallModelArgs(["--quantization"], {}),
+    /--quantization requires a non-empty label/,
+  );
+  assert.throws(
+    () => parseSmallModelArgs(["--engine", "--dry-run"], {}),
+    /--engine requires a value/,
+  );
+
+  assert.equal(
+    inferLocalEngine("http://127.0.0.1:18101/v1", "Inkling-2-Mini"),
+    "polystrata",
+  );
+  assert.equal(
+    inferLocalEngine("http://127.0.0.1:18199/v1", "Inkling-2-Mini"),
+    "llama.cpp",
+  );
+  assert.equal(
+    inferLocalEngine("http://127.0.0.1:18080/v1", "Inkling-2-Mini-MLX-4bit"),
+    "mlx",
+  );
+
+  // Auto-detected defaults when --engine and --quantization are omitted
+  const autoM5 = parseSmallModelArgs(
+    [
+      "--llama-base",
+      "http://127.0.0.1:18199",
+      "--model",
+      "Inkling-2-Mini-UD-Q4_K_M",
+    ],
+    {},
+  );
+  assert.equal(autoM5.engine, "llama.cpp");
+  assert.equal(autoM5.quantization, "UD-Q4_K_M");
+
+  const autoWin = parseSmallModelArgs(
+    [
+      "--llama-base",
+      "http://127.0.0.1:18101/v1",
+      "--model",
+      "Inkling-2-Mini-UD-Q3_K_XL",
+    ],
+    {},
+  );
+  assert.equal(autoWin.engine, "polystrata");
+  assert.equal(autoWin.quantization, "UD-Q3_K_XL");
+
+  // Explicit --engine and --quantization override inference regardless of flag order
+  const explicitWin = parseSmallModelArgs(
+    [
+      "--quantization",
+      "UD-Q3_K_XL",
+      "--engine",
+      "polystrata",
+      "--model",
+      "inkling-custom-local",
+      "--llama-base",
+      "http://127.0.0.1:19000/v1",
+    ],
+    {},
+  );
+  assert.equal(explicitWin.engine, "polystrata");
+  assert.equal(explicitWin.quantization, "UD-Q3_K_XL");
+
+  const tmpOutDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "linger-sm-meta-test-"),
+  );
+  try {
+    const outJson = path.join(tmpOutDir, "win11-dry.json");
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = () => true;
+    try {
+      await runSmallModelMain([
+        "--dry-run",
+        "--platform",
+        "windows",
+        "--suites",
+        "W1",
+        "--model",
+        "Inkling-2-Mini",
+        "--engine",
+        "polystrata",
+        "--quantization",
+        "UD-Q3_K_XL",
+        "--out",
+        outJson,
+      ]);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    const report = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    assert.equal(report.meta.platform, "windows");
+    assert.equal(report.meta.engine, "polystrata");
+    assert.equal(report.meta.quantization, "UD-Q3_K_XL");
+  } finally {
+    fs.rmSync(tmpOutDir, { recursive: true, force: true });
+  }
+
+  // Verify temp/host directory rm(...) calls in remote_lib.mjs carry Windows/macOS retry options
+  const remoteLibSrc = fs.readFileSync(
+    path.join(THIS_DIR, "lib", "remote_lib.mjs"),
+    "utf8",
+  );
+  const bareRmCalls = remoteLibSrc.match(/await\s+rm\([^)]*\)/g) || [];
+  assert.ok(bareRmCalls.length >= 5);
+  for (const callText of bareRmCalls) {
+    assert.match(callText, /maxRetries:\s*5/);
+    assert.match(callText, /retryDelay:\s*100/);
+  }
+});
+
+test("TOML provider extraction handles quoted brackets, multiline arrays, root profile, and non-regular files", async () => {
+  const trickyToml = [
+    'profile = "sol-prod"',
+    'note = """Say "hi [there"""',
+    'arr = ["""a',
+    'b"""]',
+    "",
+    "[profiles.sol-prod]",
+    'model_provider = "custom"',
+    "",
+    "[model_providers.custom]",
+    'name = "custom"',
+    'base_url = "https://gateway.example.test/v1"',
+    'notes = """Keep "inner [brackets"""',
+    'items = ["""line1',
+    'line2"""]',
+    "",
+    '[mcp_servers."srv[1]"]',
+    'url = "http://127.0.0.1:9999/mcp"',
+    "",
+  ].join("\n");
+
+  const extracted = extractCodexCustomProviderConfig(trickyToml);
+  assert.equal(extracted.rootProfile, "sol-prod");
+  assert.equal(extracted.profileProvidersByName["sol-prod"], "custom");
+  assert.deepEqual(extracted.providerNames, ["custom"]);
+  assert.equal(extracted.providerBlocks.length, 1);
+  assert.doesNotMatch(extracted.providerBlocks[0], /mcp_servers/);
+  assert.doesNotMatch(extracted.providerBlocks[0], /srv\[1\]/);
+
+  const built = buildIsolatedCodexConfigToml({
+    model: "gpt-6.2-sol",
+    effort: "low",
+    sourceConfigToml: trickyToml,
+    hasAuthJson: true,
+  });
+  assert.equal(built.effectiveModelProvider, "custom");
+  assert.match(built.configToml, /^model_provider = "custom"$/m);
+  assert.doesNotMatch(built.configToml, /srv\[1\]/);
+
+  // Active root model_provider = "primary" must never be overridden by an inactive [profiles.backup].
+  const inactiveProfileWithRootToml = [
+    'model_provider = "primary"',
+    "",
+    "[profiles.backup]",
+    'model = "gpt-6.2-sol"',
+    'model_provider = "backup"',
+    "",
+    "[model_providers.primary]",
+    'name = "primary"',
+    'base_url = "https://primary.example.test/v1"',
+    "",
+    "[model_providers.backup]",
+    'name = "backup"',
+    'base_url = "https://backup.example.test/v1"',
+    "",
+  ].join("\n");
+  const builtRootPrecedence = buildIsolatedCodexConfigToml({
+    model: "gpt-6.2-sol",
+    effort: "low",
+    sourceConfigToml: inactiveProfileWithRootToml,
+    hasAuthJson: false,
+  });
+  assert.equal(builtRootPrecedence.effectiveModelProvider, "primary");
+  assert.match(builtRootPrecedence.configToml, /^model_provider = "primary"$/m);
+
+  // Default OAuth auth.json without root profile/model_provider must not be overridden by an inactive [profiles.backup].
+  const inactiveProfileOAuthToml = inactiveProfileWithRootToml.replace(
+    'model_provider = "primary"\n',
+    "",
+  );
+  const builtOAuthInactiveProfile = buildIsolatedCodexConfigToml({
+    model: "gpt-6.2-sol",
+    effort: "low",
+    sourceConfigToml: inactiveProfileOAuthToml,
+    hasAuthJson: true,
+  });
+  assert.equal(builtOAuthInactiveProfile.effectiveModelProvider, "");
+  assert.doesNotMatch(
+    builtOAuthInactiveProfile.configToml,
+    /^model_provider\s*=/m,
+  );
+
+  if (process.platform !== "win32") {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "linger-codex-lstat-"),
+    );
+    try {
+      const fakeSourceHome = path.join(tmpDir, "source-codex");
+      const secretOutside = path.join(tmpDir, "outside-secret.json");
+      const capturedDirListing = path.join(tmpDir, "codex-home-files.txt");
+      const fakeCodexBin = path.join(tmpDir, "fake-codex-lstat.sh");
+      fs.mkdirSync(fakeSourceHome, { recursive: true });
+      fs.writeFileSync(secretOutside, '{"secret":true}\n', "utf8");
+      // Directory at config.toml and symlink at auth.json must both be skipped cleanly
+      fs.mkdirSync(path.join(fakeSourceHome, "config.toml"));
+      fs.symlinkSync(secretOutside, path.join(fakeSourceHome, "auth.json"));
+      fs.writeFileSync(
+        fakeCodexBin,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `ls -1 "$CODEX_HOME" > ${JSON.stringify(capturedDirListing)}`,
+          'out_file=""',
+          "while [[ $# -gt 0 ]]; do",
+          '  if [[ "$1" == "-o" ]]; then out_file="$2"; shift 2; else shift; fi',
+          "done",
+          "cat >/dev/null || true",
+          'if [[ -n "$out_file" ]]; then printf "LSTAT_OK\n" > "$out_file"; fi',
+          'mkdir -p "$CODEX_HOME/sessions/2026/12/05"',
+          'printf \'%s\\n\' \'{"type":"session_meta","payload":{"id":"sess-lstat-1"}}\' > "$CODEX_HOME/sessions/2026/12/05/rollout-lstat.jsonl"',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const res = await runLocalCodexAgainstMcp({
+        name: "lstat-guard",
+        platform: "linux",
+        prompt: "ping",
+        model: "gpt-6.2-sol",
+        rawEffort: "low",
+        timeoutSec: 30,
+        codexHomeDir: fakeSourceHome,
+        codexBinOverride: fakeCodexBin,
+      });
+      assert.equal(res.sessionError, null);
+      assert.equal(res.reply.trim(), "LSTAT_OK");
+      const filesInCodexHome = fs
+        .readFileSync(capturedDirListing, "utf8")
+        .trim()
+        .split(/\r?\n/);
+      assert.ok(!filesInCodexHome.includes("auth.json"));
+      assert.ok(filesInCodexHome.includes("config.toml"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 });

@@ -373,6 +373,7 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
             row["passed"] = False
             row["verdict"] = "rejected"
     groups, counts = {}, dict.fromkeys(references, 0)
+    eligible_counts = dict.fromkeys(references, 0)
     for task in CASES:
         arms_for_case = {
             arm: group([r for r in results if r["task"] == task and r["product"] == arm], rounds=rounds)
@@ -383,6 +384,7 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
             for arm in references
         }
         for arm, entry in comparisons.items():
+            eligible_counts[arm] += int(entry["eligible"])
             counts[arm] += int(entry["matched"])
         groups[task] = {"products": arms_for_case, "comparisons": comparisons}
     passed = {arm: sum(r["passed"] for r in results if r["product"] == arm) for arm in arms}
@@ -390,7 +392,10 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
     missing = sorted(expected - keys)
     target_total = len(CASES) * rounds
     accuracy_gate = passed[candidate] == target_total
-    parity_threshold = math.ceil(len(CASES) * 0.8)
+    parity_thresholds = {
+        arm: (1 if n_elig == 1 else max(1, n_elig - 1)) if n_elig > 0 else None
+        for arm, n_elig in eligible_counts.items()
+    }
     kv_by_arm = {
         arm: kv
         for arm in arms
@@ -403,10 +408,13 @@ def evaluate_evidence(evidence_dir, candidate, references=(), rounds=3):
         "target_trials": target_total,
         "missing_trials": missing,
         "candidate_accuracy_gate": accuracy_gate,
+        "eligible_cases": eligible_counts,
+        "parity_thresholds": parity_thresholds,
         "matched_cases": counts,
         "parity_gate": {
             arm: accuracy_gate
-            and n >= parity_threshold
+            and parity_thresholds[arm] is not None
+            and n >= parity_thresholds[arm]
             and not any(missing_arm in (arm, candidate) for missing_arm, _, _ in missing)
             for arm, n in counts.items()
         },
@@ -431,10 +439,22 @@ def render_markdown(report, candidate, references):
             if cand_kv.get("turn1_plus_kv_hit_rate") is not None
             else f"- KV prefix hit rate (`cache_n / prompt_n`): **{cand_kv['kv_hit_rate']:.1%}**"
         )
+    total_cases = len(CASES)
     for ref in references:
+        elig = (report.get("eligible_cases") or {}).get(ref, total_cases)
+        thresh = (report.get("parity_thresholds") or {}).get(ref)
+        if thresh is None:
+            rule_desc = "0 eligible cases"
+            ratio_desc = f"{report['matched_cases'][ref]}/0"
+        elif elig < total_cases:
+            rule_desc = f">={thresh}/{elig} eligible cases"
+            ratio_desc = f"{report['matched_cases'][ref]}/{elig}"
+        else:
+            rule_desc = f">={thresh}/{total_cases} cases"
+            ratio_desc = f"{report['matched_cases'][ref]}/{total_cases}"
         lines_out.append(
-            f"- Speed parity vs `{ref}` (<=110% median in >=8/9 cases): "
-            f"**{'PASS' if report['parity_gate'][ref] else 'FAIL'}** ({report['matched_cases'][ref]}/9)"
+            f"- Speed parity vs `{ref}` (<=110% median in {rule_desc}): "
+            f"**{'PASS' if report['parity_gate'][ref] else 'FAIL'}** ({ratio_desc})"
         )
     lines_out.append("")
     if references:

@@ -40,8 +40,9 @@ For deterministic synthetic benchmarks (Tier 0-3), see
   `macos_core.mjs` `S1-S14`, `macos_daily.mjs` `M1-M12`, `win11_daily.mjs`
   `W1-W10`, `linux_daily.mjs` `L1-L8`, `negative_safety.mjs` `N1-N10`, and
   `live_web_saas.mjs` `T4-X`, `T4-STRIPE`, `T4-GA4`).
-- `runners/`: `run_ab.mjs`, `run_small_model.mjs`, `run_3os.mjs`, and
-  `summarize_3os.mjs`.
+- `runners/`: `run_ab.mjs`, `run_small_model.mjs` (supports `--engine` and
+  `--quantization` metadata overrides with automatic endpoint/model inference),
+  `run_3os.mjs`, and `summarize_3os.mjs`.
 
 ## Self-Tests
 

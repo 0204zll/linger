@@ -429,6 +429,49 @@ export function resolveMacFixtureConfig(env = process.env) {
   };
 }
 
+export const VALID_LOCAL_ENGINES = ["llama.cpp", "polystrata", "mlx"];
+
+export function normalizeLocalEngine(raw = "") {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase();
+  if (!cleaned || cleaned === "auto") return "auto";
+  if (
+    cleaned === "llama.cpp" ||
+    cleaned === "llamacpp" ||
+    cleaned === "llama_cpp"
+  ) {
+    return "llama.cpp";
+  }
+  if (cleaned === "polystrata" || cleaned === "strata") {
+    return "polystrata";
+  }
+  if (cleaned === "mlx") {
+    return "mlx";
+  }
+  throw new Error(
+    `Unsupported --engine "${raw}". Accepted values: ${VALID_LOCAL_ENGINES.join(", ")}.`,
+  );
+}
+
+export function inferLocalEngine(
+  llamaBase = "",
+  modelId = "",
+  explicitEngine = "",
+) {
+  const normalized = normalizeLocalEngine(explicitEngine);
+  if (normalized !== "auto") return normalized;
+  const base = String(llamaBase || "");
+  const model = String(modelId || "");
+  if (base.includes(":18101") || /(?:poly)?strata/i.test(base)) {
+    return "polystrata";
+  }
+  if (/\bmlx\b/i.test(model) || /\bmlx\b/i.test(base)) {
+    return "mlx";
+  }
+  return "llama.cpp";
+}
+
 export function inferQuantizationFromModelId(modelId, fallback = "UD-Q4_K_M") {
   const m = /(UD-Q[0-9A-Z_]+|Q[0-9]_[A-Z0-9_]+|BF16|FP16|F16|INT8|INT4)/i.exec(
     String(modelId || ""),
@@ -443,14 +486,15 @@ export function resolveLocalModelConfig(env = process.env) {
     DEFAULT_LOCAL_MODEL
   ).trim();
   const explicitQuant = (env.LINGER_LOCAL_QUANT || "").trim();
+  const llamaBase = (
+    env.LLAMA_BASE || `http://127.0.0.1:${Number(env.LLAMA_PORT || 18199)}`
+  ).trim();
   return {
     modelId,
-    engine: (env.LINGER_LOCAL_ENGINE || "auto").trim().toLowerCase(),
+    engine: inferLocalEngine(llamaBase, modelId, env.LINGER_LOCAL_ENGINE),
     quantization:
       explicitQuant || inferQuantizationFromModelId(modelId, "UD-Q4_K_M"),
-    llamaBase: (
-      env.LLAMA_BASE || `http://127.0.0.1:${Number(env.LLAMA_PORT || 18199)}`
-    ).trim(),
+    llamaBase,
     llamaPort: Number(env.LLAMA_PORT || 18199),
     ctxSize: Number(env.LINGER_LLAMA_CTX || 24576),
     parallelSlots: Number(env.LINGER_LLAMA_PARALLEL || 1),

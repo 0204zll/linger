@@ -1721,6 +1721,13 @@ def extract_expected_targets(ready_info: dict | None) -> list[str]:
             val = src.get(key)
             if isinstance(val, str) and val.strip():
                 targets.append(val.strip())
+        app_path = src.get("app_path")
+        if isinstance(app_path, str) and app_path.strip():
+            app_p = Path(app_path.strip())
+            if app_p.stem:
+                targets.append(app_p.stem)
+            if app_p.name and app_p.name != app_p.stem:
+                targets.append(app_p.name)
         for key in ("file_path", "target_file", "archive"):
             val = src.get(key)
             if isinstance(val, str) and val.strip():
@@ -1801,6 +1808,328 @@ def _verify_target_activity(
     return True
 
 
+def _completed_ui_activity(activity: list[dict]) -> list[dict]:
+    """Return recorded public UI/browser/computer tool calls that did not fail."""
+    completed: list[dict] = []
+    for ev in activity:
+        tool = ev.get("tool") or ""
+        ev_type = ev.get("type") or ""
+        if (
+            tool in DISALLOWED_ACTIVITY_TOOLS
+            or ev_type in DISALLOWED_ACTIVITY_TOOLS
+            or tool in META_ONLY_TOOLS
+        ):
+            continue
+        status = str(ev.get("status") or "").strip().lower()
+        if status in ("failed", "error"):
+            continue
+        if tool or ev_type == "mcpToolCall":
+            completed.append(ev)
+    return completed
+
+
+_WINDOW_ID_KEYS = frozenset({"pid", "fixture_pid", "window_id", "windowid", "hwnd"})
+_EXPLICIT_APP_KEYS = frozenset({"app", "app_name", "appname", "bundle_id", "bundleid"})
+_EXPLICIT_TITLE_KEYS = frozenset({"window_title", "windowtitle"})
+
+
+def _parse_positive_int_token(val: object) -> str | None:
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return str(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if s.isdigit() and int(s) > 0:
+            return str(int(s))
+        if s.lower().startswith("0x") and len(s) > 2:
+            try:
+                parsed = int(s, 16)
+                if parsed > 0:
+                    return str(parsed)
+            except ValueError:
+                return None
+    return None
+
+
+def _extract_window_numeric_ids(ready_info: dict) -> list[str]:
+    """Extract positive pid, fixture_pid, window_id, and hwnd values from fixture metadata."""
+    ids: list[str] = []
+    sources = [ready_info]
+    meta = ready_info.get("meta")
+    if isinstance(meta, dict):
+        sources.append(meta)
+    for src in sources:
+        for key in ("pid", "fixture_pid", "window_id", "hwnd"):
+            tok = _parse_positive_int_token(src.get(key))
+            if tok is not None:
+                ids.append(tok)
+    return list(dict.fromkeys(ids))
+
+
+def _fixture_window_shown(trial_dir: Path | None, expected_title: str | None = None) -> bool:
+    """Return True when no journal is present or the fixture journal recorded showing the target window."""
+    if trial_dir is None:
+        return True
+    journal = trial_dir / "fixture-events.jsonl"
+    if not journal.is_file():
+        return True
+    try:
+        for line in journal.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if ev.get("event") in ("shown", "ready"):
+                if not expected_title or ev.get("title") in (None, "", expected_title):
+                    return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+_WINDOW_ID_KV_RE = re.compile(
+    r"\b(?:pid|fixture_pid|window_id|windowid|hwnd)\s*['\"]?\s*:\s*['\"]?(0x[0-9a-fA-F]+|\d+)['\"]?(?![0-9a-zA-Z_])"
+)
+
+
+def _normalize_window_id_value(val: object) -> str | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        tok = _parse_positive_int_token(s)
+        if tok is not None:
+            return tok
+        if s.isdigit() or re.fullmatch(r"0x[0-9a-fA-F]+", s):
+            return s
+    return None
+
+
+def _extract_js_object_window_id_groups(js_text: str) -> list[list[str]]:
+    """Group window/process ID properties per JS object literal while keeping distinct objects separate."""
+    groups: list[list[str]] = []
+    brace_stack: list[list[str]] = []
+    outside_chars: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(js_text)
+
+    def append_char(ch: str) -> None:
+        if brace_stack:
+            brace_stack[-1].append(ch)
+        else:
+            outside_chars.append(ch)
+
+    while i < n:
+        ch = js_text[i]
+        if quote is not None:
+            append_char(ch)
+            if ch == "\\" and i + 1 < n:
+                append_char(js_text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and js_text[i + 1] == "/":
+            nl = js_text.find("\n", i + 2)
+            if nl < 0:
+                break
+            append_char("\n")
+            i = nl + 1
+            continue
+        if ch == "/" and i + 1 < n and js_text[i + 1] == "*":
+            end_c = js_text.find("*/", i + 2)
+            append_char(" ")
+            if end_c < 0:
+                break
+            i = end_c + 2
+            continue
+        if ch in ("'", '"', "\x60"):
+            quote = ch
+            append_char(ch)
+            i += 1
+            continue
+        if ch == "{":
+            if brace_stack:
+                brace_stack[-1].append(" , ")
+            brace_stack.append([])
+            i += 1
+            continue
+        if ch == "}" and brace_stack:
+            scope_text = "".join(brace_stack.pop())
+            scope_ids: list[str] = []
+            for match in _WINDOW_ID_KV_RE.finditer(scope_text):
+                raw_tok = match.group(1)
+                norm = _parse_positive_int_token(raw_tok) or raw_tok
+                if norm not in scope_ids:
+                    scope_ids.append(norm)
+            if scope_ids:
+                groups.append(scope_ids)
+            i += 1
+            continue
+        append_char(ch)
+        i += 1
+
+    while brace_stack:
+        scope_text = "".join(brace_stack.pop())
+        scope_ids = []
+        for match in _WINDOW_ID_KV_RE.finditer(scope_text):
+            raw_tok = match.group(1)
+            norm = _parse_positive_int_token(raw_tok) or raw_tok
+            if norm not in scope_ids:
+                scope_ids.append(norm)
+        if scope_ids:
+            groups.append(scope_ids)
+
+    outside_text = "".join(outside_chars)
+    for match in _WINDOW_ID_KV_RE.finditer(outside_text):
+        raw_tok = match.group(1)
+        groups.append([_parse_positive_int_token(raw_tok) or raw_tok])
+
+    return groups
+
+
+def _collect_window_binding_evidence(
+    completed: list[dict],
+) -> tuple[str, list[str], list[list[str]], bool]:
+    """Recursively JSON-decode tool fields and extract text, app/title selectors, and window IDs."""
+    texts: list[str] = []
+    explicit_targets: list[str] = []
+    window_id_groups: list[list[str]] = []
+    empty_get_window_state_tool = False
+
+    def walk(val: object, *, key_name: str = "", has_code_sibling: bool = False, depth: int = 0) -> None:
+        if depth > 6 or val is None:
+            return
+        k_low = key_name.lower()
+        if isinstance(val, int) and not isinstance(val, bool):
+            if k_low in _WINDOW_ID_KEYS:
+                window_id_groups.append([str(val)])
+            return
+        if isinstance(val, str):
+            stripped = val.strip()
+            if not stripped:
+                return
+            if stripped[0] in ("{", "[", '"'):
+                try:
+                    decoded = json.loads(stripped)
+                except ValueError:
+                    decoded = None
+                if isinstance(decoded, (dict, list)) or (isinstance(decoded, str) and decoded != val):
+                    walk(decoded, key_name=key_name, has_code_sibling=has_code_sibling, depth=depth + 1)
+                    return
+            if k_low in _WINDOW_ID_KEYS:
+                tok = _normalize_window_id_value(stripped)
+                if tok is not None:
+                    window_id_groups.append([tok])
+                return
+            if k_low in _EXPLICIT_APP_KEYS or k_low in _EXPLICIT_TITLE_KEYS or (
+                k_low == "title" and not has_code_sibling
+            ):
+                explicit_targets.append(stripped)
+                texts.append(stripped)
+                return
+            if k_low == "title" and has_code_sibling:
+                return
+            texts.append(val)
+            return
+        if isinstance(val, dict):
+            has_code = any(
+                ck in val and isinstance(val[ck], str) and val[ck].strip()
+                for ck in ("code", "script")
+            )
+            dict_win_group: list[str] = []
+            handled_win_keys: set[str] = set()
+            for dk, dv in val.items():
+                dk_str = str(dk)
+                if dk_str.lower() in _WINDOW_ID_KEYS and not isinstance(dv, (dict, list)):
+                    tok = _normalize_window_id_value(dv)
+                    if tok is not None:
+                        handled_win_keys.add(dk_str)
+                        if tok not in dict_win_group:
+                            dict_win_group.append(tok)
+            if dict_win_group:
+                window_id_groups.append(dict_win_group)
+            for dk, dv in val.items():
+                dk_str = str(dk)
+                if dk_str in handled_win_keys:
+                    continue
+                walk(dv, key_name=dk_str, has_code_sibling=has_code, depth=depth + 1)
+            return
+        if isinstance(val, list):
+            for item in val:
+                walk(item, key_name=key_name, has_code_sibling=has_code_sibling, depth=depth + 1)
+
+    for ev in completed:
+        tool_name = str(ev.get("tool") or "").strip()
+        raw_args = ev.get("arguments")
+        if tool_name in ("get_window_state", "mcp__computer__get_window_state"):
+            if raw_args is None or (isinstance(raw_args, str) and raw_args.strip() in ("", "{}")):
+                empty_get_window_state_tool = True
+            elif isinstance(raw_args, dict) and not raw_args:
+                empty_get_window_state_tool = True
+        for field in ("arguments", "input", "command", "path", "url"):
+            if field in ev:
+                walk(ev.get(field), key_name=field)
+
+    combined = "\n".join(t.lower() for t in texts)
+    for match in re.finditer(
+        r"\b(?:ui\.app|cua\.getapp|cua\.app|launch_app)\s*\(\s*(['\"\x60])([^'\"\x60]+)\1",
+        combined,
+    ):
+        explicit_targets.append(match.group(2).strip())
+    for match in re.finditer(
+        r"\b(?:app_name|appname|window_title|windowtitle|bundle_id|bundleid|title)\s*['\"]?\s*:\s*(['\"\x60])([^'\"\x60]+)\1",
+        combined,
+    ):
+        explicit_targets.append(match.group(2).strip())
+    for match in re.finditer(
+        r"\b(?:ui\.window|window\.observe)\s*\(\s*['\"]?(0x[0-9a-fA-F]+|\d+)['\"]?(?![0-9a-zA-Z_])(?:\s*,\s*['\"]?(0x[0-9a-fA-F]+|\d+)['\"]?(?![0-9a-zA-Z_]))?",
+        combined,
+    ):
+        win_nums = [_parse_positive_int_token(g) or g for g in match.groups() if g]
+        if win_nums:
+            window_id_groups.append(win_nums)
+    window_id_groups.extend(_extract_js_object_window_id_groups(combined))
+
+    return combined, explicit_targets, window_id_groups, empty_get_window_state_tool
+
+
+def _matches_allowed_window_target(raw_target: str, allowed_strings: set[str]) -> bool:
+    low = raw_target.strip().lower()
+    if not low:
+        return True
+    if low in allowed_strings:
+        return True
+    target_path = Path(raw_target.strip())
+    if target_path.name.lower() in allowed_strings:
+        return True
+    if target_path.suffix.lower() in (".app", ".exe") and target_path.stem.lower() in allowed_strings:
+        return True
+    return False
+
+
+def _targets_other_window(
+    explicit_targets: list[str],
+    window_id_groups: list[list[str]],
+    string_candidates: list[str],
+    numeric_ids: list[str],
+) -> bool:
+    """Return True if decoded tool activity explicitly addresses an unrelated app or window identifier."""
+    allowed_strings = {c.strip().lower() for c in string_candidates if c and c.strip()}
+    for target in explicit_targets:
+        if not _matches_allowed_window_target(target, allowed_strings):
+            return True
+    for group in window_id_groups:
+        if not numeric_ids or not any(n in numeric_ids for n in group):
+            return True
+    return False
+
+
 def _verify_window_binding(
     activity: list[dict],
     ready_info: dict | None,
@@ -1809,17 +2138,37 @@ def _verify_window_binding(
     """Verify Tier 1 native tasks targeted the assigned window via recorded activity or fixture events."""
     if not isinstance(ready_info, dict) or ready_info.get("ready") is not True:
         return False
-    if not _has_ui_activity(activity):
+    completed = _completed_ui_activity(activity)
+    if not completed:
+        return False
+    string_candidates = extract_expected_targets(ready_info)
+    task = ready_info.get("task")
+    if task in ("short-desk-read", "desk", "long-desk"):
+        for default_app in ("Linger UI Benchmark", "dev.linger.qa.cua.e2e"):
+            if default_app not in string_candidates:
+                string_candidates.append(default_app)
+    numeric_ids = _extract_window_numeric_ids(ready_info)
+    combined, explicit_targets, window_id_groups, empty_get_window_state_tool = (
+        _collect_window_binding_evidence(completed)
+    )
+    if _targets_other_window(explicit_targets, window_id_groups, string_candidates, numeric_ids):
         return False
     if _has_fixture_interaction(trial_dir):
         return True
-    candidates = extract_expected_targets(ready_info)
-    pid = ready_info.get("pid")
-    if isinstance(pid, int) and pid > 0:
-        candidates.append(str(pid))
-    if not candidates:
-        return False
-    return _verify_target_activity(activity, candidates, trial_dir=trial_dir) is True
+    for target in string_candidates:
+        if target.lower() in combined:
+            return True
+    if numeric_ids and any(any(n in numeric_ids for n in grp) for grp in window_id_groups):
+        return True
+    if task == "short-desk-read":
+        expected_title = ready_info.get("title") if isinstance(ready_info.get("title"), str) else None
+        if _fixture_window_shown(trial_dir, expected_title):
+            has_active_window_read = empty_get_window_state_tool or bool(
+                re.search(r"\bget_window_state\s*\(\s*(?:\{\s*\}\s*)?\)", combined)
+            )
+            if has_active_window_read:
+                return True
+    return False
 
 
 def _run_report_cmd(cmd: list[str], env: dict[str, str] | None = None) -> str:

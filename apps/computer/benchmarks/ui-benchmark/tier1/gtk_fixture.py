@@ -89,13 +89,33 @@ def run(task, out, stop, code_override=None, on_ready=None):
 
     render()
     fn(gtk, "gtk_widget_show_all", None, p)(window)
-    log("shown", title=title)
-    announce(out, dict(ready=True, pid=os.getpid(), title=title, app="Linger UI Benchmark"), task)
+    main_iteration = fn(gtk, "gtk_main_iteration_do", i, i)
+    events_pending = fn(gtk, "gtk_events_pending", i)
+    while events_pending():
+        main_iteration(0)
+
+    window_id = None
+    try:
+        gdk = ct.CDLL(ctypes.util.find_library("gdk-3") or "libgdk-3.so.0")
+        gdk_win = fn(gtk, "gtk_widget_get_window", p, p)(window)
+        if gdk_win:
+            xid = int(fn(gdk, "gdk_x11_window_get_xid", ct.c_ulong, p)(gdk_win))
+            if xid > 0:
+                window_id = xid
+    except Exception:
+        window_id = None
+
+    shown_fields = dict(title=title)
+    ready_fields = dict(ready=True, pid=os.getpid(), title=title, app="Linger UI Benchmark")
+    if window_id is not None:
+        shown_fields["window_id"] = window_id
+        ready_fields["window_id"] = window_id
+    log("shown", **shown_fields)
+    announce(out, ready_fields, task)
     if on_ready is not None:
         on_ready()
 
-    main_iteration = fn(gtk, "gtk_main_iteration_do", i, i)
     while not stop.is_set():
-        while fn(gtk, "gtk_events_pending", i)():
+        while events_pending():
             main_iteration(0)
         stop.wait(0.01)

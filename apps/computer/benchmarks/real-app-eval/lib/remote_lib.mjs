@@ -810,11 +810,30 @@ export function startModelSpy(llamaBase) {
         });
       }
       const noBody = req.method === "GET" || req.method === "HEAD";
+      const upstreamHeaders = {
+        "content-type": req.headers["content-type"] || "application/json",
+      };
+      const authHeader = Array.isArray(req.headers.authorization)
+        ? req.headers.authorization[0]
+        : req.headers.authorization;
+      if (typeof authHeader === "string" && authHeader.trim()) {
+        upstreamHeaders.authorization = authHeader.trim();
+      }
+      const apiKeyHeader = Array.isArray(req.headers["x-api-key"])
+        ? req.headers["x-api-key"][0]
+        : req.headers["x-api-key"];
+      if (typeof apiKeyHeader === "string" && apiKeyHeader.trim()) {
+        upstreamHeaders["x-api-key"] = apiKeyHeader.trim();
+      }
+      const acceptHeader = Array.isArray(req.headers.accept)
+        ? req.headers.accept[0]
+        : req.headers.accept;
+      if (typeof acceptHeader === "string" && acceptHeader.trim()) {
+        upstreamHeaders.accept = acceptHeader.trim();
+      }
       const upstream = await fetch(`${upstreamOrigin}${req.url || "/"}`, {
         method: req.method,
-        headers: {
-          "content-type": req.headers["content-type"] || "application/json",
-        },
+        headers: upstreamHeaders,
         body: noBody ? undefined : body,
         signal: ac.signal,
       });
@@ -1549,8 +1568,372 @@ export async function runLocalPiAgainstMcp({
       await new Promise((r) => mockServer.close(() => r()));
     }
     if (spy) await spy.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
+}
+
+const TRIPLE_DOUBLE = '"""';
+const TRIPLE_SINGLE = "'''";
+
+function stripTomlCommentAndTrackMultiline(line) {
+  let quote = null;
+  let commentIndex = -1;
+  let bracketDelta = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (!quote) {
+      if (line.slice(i, i + 3) === TRIPLE_DOUBLE) {
+        quote = TRIPLE_DOUBLE;
+        i += 2;
+        continue;
+      }
+      if (line.slice(i, i + 3) === TRIPLE_SINGLE) {
+        quote = TRIPLE_SINGLE;
+        i += 2;
+        continue;
+      }
+      if (line[i] === '"' || line[i] === "'") {
+        quote = line[i];
+        continue;
+      }
+      if (line[i] === "#") {
+        commentIndex = i;
+        break;
+      }
+      if (line[i] === "[") {
+        bracketDelta++;
+      } else if (line[i] === "]") {
+        bracketDelta--;
+      }
+    } else if (quote === TRIPLE_DOUBLE) {
+      if (line[i] === "\\") {
+        i++;
+        continue;
+      }
+      if (line.slice(i, i + 3) === TRIPLE_DOUBLE) {
+        quote = null;
+        i += 2;
+      }
+    } else if (quote === TRIPLE_SINGLE) {
+      if (line.slice(i, i + 3) === TRIPLE_SINGLE) {
+        quote = null;
+        i += 2;
+      }
+    } else if (quote === '"') {
+      if (line[i] === "\\") {
+        i++;
+        continue;
+      }
+      if (line[i] === '"') quote = null;
+    } else if (quote === "'") {
+      if (line[i] === "'") quote = null;
+    }
+  }
+  const clean = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
+  const unclosedMultiline =
+    quote === TRIPLE_DOUBLE || quote === TRIPLE_SINGLE ? quote : null;
+  return { clean, unclosedMultiline, bracketDelta };
+}
+
+function closeMultilineInLine(line, delim) {
+  for (let i = 0; i <= line.length - 3; i++) {
+    if (delim === TRIPLE_DOUBLE && line[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (line.slice(i, i + 3) === delim) {
+      const rest = line.slice(i + 3);
+      const tail = stripTomlCommentAndTrackMultiline(rest);
+      return {
+        unclosedMultiline: tail.unclosedMultiline,
+        bracketDelta: tail.bracketDelta,
+      };
+    }
+  }
+  return { unclosedMultiline: delim, bracketDelta: 0 };
+}
+
+function parseTomlTableHeader(trimmed) {
+  if (!trimmed.startsWith("[")) return null;
+  const isArrayTable = trimmed.startsWith("[[");
+  const openLen = isArrayTable ? 2 : 1;
+  const closeSeq = isArrayTable ? "]]" : "]";
+  if (
+    !trimmed.endsWith(closeSeq) ||
+    trimmed.length <= openLen + closeSeq.length
+  ) {
+    return null;
+  }
+  const inner = trimmed.slice(openLen, trimmed.length - closeSeq.length);
+  let quote = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (!quote) {
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "[" || ch === "]" || ch === "=") {
+        return null;
+      }
+    } else if (quote === '"' && ch === "\\") {
+      i++;
+    } else if (ch === quote) {
+      quote = null;
+    }
+  }
+  if (quote !== null) return null;
+  const headerName = inner.trim();
+  return headerName || null;
+}
+
+function parseSimpleTomlStringValue(rhs) {
+  const trimmed = String(rhs || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1);
+  }
+  return "";
+}
+
+function splitTomlPathSegments(rawPath) {
+  const segments = [];
+  let buf = "";
+  let quote = null;
+  for (let i = 0; i < rawPath.length; i++) {
+    const ch = rawPath[i];
+    if (!quote) {
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        buf += ch;
+      } else if (ch === ".") {
+        segments.push(buf.trim());
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    } else {
+      buf += ch;
+      if (quote === '"' && ch === "\\" && i + 1 < rawPath.length) {
+        buf += rawPath[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+    }
+  }
+  if (buf.trim()) segments.push(buf.trim());
+  return segments.map((seg) => {
+    const unquoted = parseSimpleTomlStringValue(seg);
+    return unquoted || seg;
+  });
+}
+
+export function extractCodexCustomProviderConfig(rawToml = "") {
+  const lines = String(rawToml || "").split(/\r?\n/);
+  let multilineDelim = null;
+  let arrayBracketDepth = 0;
+  let currentSection = "";
+  let rootModelProvider = "";
+  let rootProfile = "";
+  const providerNames = [];
+  const providerBlocks = [];
+  let activeBlock = null;
+  const profileEntries = new Map();
+  let currentProfile = "";
+
+  for (const line of lines) {
+    if (multilineDelim) {
+      if (activeBlock) activeBlock.push(line);
+      const closed = closeMultilineInLine(line, multilineDelim);
+      multilineDelim = closed.unclosedMultiline;
+      if (arrayBracketDepth > 0 || closed.bracketDelta > 0) {
+        arrayBracketDepth = Math.max(
+          0,
+          arrayBracketDepth + closed.bracketDelta,
+        );
+      }
+      continue;
+    }
+
+    const { clean, unclosedMultiline, bracketDelta } =
+      stripTomlCommentAndTrackMultiline(line);
+    const trimmed = clean.trim();
+    if (arrayBracketDepth > 0) {
+      if (activeBlock) activeBlock.push(line);
+      arrayBracketDepth = Math.max(0, arrayBracketDepth + bracketDelta);
+      multilineDelim = unclosedMultiline;
+      continue;
+    }
+    const parsedHeader = !unclosedMultiline
+      ? parseTomlTableHeader(trimmed)
+      : null;
+    if (parsedHeader) {
+      currentSection = parsedHeader;
+      const segs = splitTomlPathSegments(currentSection);
+      if (segs[0] === "model_providers") {
+        activeBlock = [line];
+        providerBlocks.push(activeBlock);
+        const pid = segs[1] || "";
+        if (pid && !providerNames.includes(pid)) {
+          providerNames.push(pid);
+        }
+      } else {
+        activeBlock = null;
+      }
+      currentProfile =
+        segs[0] === "profiles" && segs.length === 2 ? segs[1] : "";
+      continue;
+    }
+
+    if (activeBlock) activeBlock.push(line);
+    if (bracketDelta > 0) {
+      arrayBracketDepth += bracketDelta;
+    }
+    multilineDelim = unclosedMultiline;
+
+    if (!trimmed) continue;
+    const kvMatch = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(trimmed);
+    if (!kvMatch) continue;
+    const [, key, rhs] = kvMatch;
+    if (currentSection === "" && key === "model_provider") {
+      const parsedVal = parseSimpleTomlStringValue(rhs);
+      if (parsedVal) rootModelProvider = parsedVal;
+    } else if (currentSection === "" && key === "profile") {
+      const parsedVal = parseSimpleTomlStringValue(rhs);
+      if (parsedVal) rootProfile = parsedVal;
+    } else if (
+      currentProfile &&
+      (key === "model" || key === "model_provider")
+    ) {
+      const parsedVal = parseSimpleTomlStringValue(rhs);
+      if (parsedVal) {
+        const prev = profileEntries.get(currentProfile) || {};
+        prev[key] = parsedVal;
+        profileEntries.set(currentProfile, prev);
+      }
+    }
+  }
+
+  const profileProvidersByModel = {};
+  const profileProvidersByName = {};
+  for (const [profName, entry] of profileEntries.entries()) {
+    if (entry.model_provider) {
+      profileProvidersByName[profName] = entry.model_provider;
+      if (entry.model) {
+        profileProvidersByModel[entry.model] = entry.model_provider;
+      }
+    }
+  }
+
+  const cleanedBlocks = providerBlocks.map((blk) => {
+    const copy = [...blk];
+    while (copy.length > 1 && copy[copy.length - 1].trim() === "") {
+      copy.pop();
+    }
+    return copy.join("\n");
+  });
+
+  return {
+    rootModelProvider,
+    rootProfile,
+    providerNames,
+    providerBlocks: cleanedBlocks,
+    profileProvidersByModel,
+    profileProvidersByName,
+  };
+}
+
+export function buildIsolatedCodexConfigToml({
+  model = DEFAULT_CODEX_MODEL,
+  modelProvider = "",
+  effort = DEFAULT_CODEX_EFFORT,
+  developerInstructions = "",
+  mcpUrl = "",
+  sourceConfigToml = "",
+  hasAuthJson = true,
+} = {}) {
+  const extracted = extractCodexCustomProviderConfig(sourceConfigToml);
+  let effectiveModel = String(model || DEFAULT_CODEX_MODEL).trim();
+  let effectiveModelProvider = String(modelProvider || "").trim();
+
+  const slashIdx = effectiveModel.indexOf("/");
+  if (slashIdx > 0) {
+    const candidateProvider = effectiveModel.slice(0, slashIdx).trim();
+    const candidateModel = effectiveModel.slice(slashIdx + 1).trim();
+    if (
+      candidateModel &&
+      (extracted.providerNames.includes(candidateProvider) ||
+        effectiveModelProvider === candidateProvider)
+    ) {
+      effectiveModelProvider = candidateProvider;
+      effectiveModel = candidateModel;
+    }
+  }
+
+  if (!effectiveModelProvider) {
+    if (
+      extracted.rootProfile &&
+      extracted.profileProvidersByName[extracted.rootProfile]
+    ) {
+      effectiveModelProvider =
+        extracted.profileProvidersByName[extracted.rootProfile];
+    } else if (extracted.rootModelProvider) {
+      effectiveModelProvider = extracted.rootModelProvider;
+    } else if (
+      !hasAuthJson &&
+      extracted.profileProvidersByModel[effectiveModel]
+    ) {
+      effectiveModelProvider =
+        extracted.profileProvidersByModel[effectiveModel];
+    } else if (!hasAuthJson && extracted.providerNames.length === 1) {
+      effectiveModelProvider = extracted.providerNames[0];
+    }
+  }
+
+  const tomlEsc = (s) => JSON.stringify(String(s ?? ""));
+  const configLines = [`model = ${tomlEsc(effectiveModel)}`];
+  if (effectiveModelProvider) {
+    configLines.push(`model_provider = ${tomlEsc(effectiveModelProvider)}`);
+  }
+  configLines.push(
+    `model_reasoning_effort = ${tomlEsc(effort)}`,
+    `service_tier = "default"`,
+  );
+  if (developerInstructions) {
+    configLines.push(
+      `developer_instructions = ${tomlEsc(developerInstructions)}`,
+    );
+  }
+  if (mcpUrl) {
+    configLines.push(
+      ``,
+      `[mcp_servers.computer]`,
+      `url = ${tomlEsc(mcpUrl)}`,
+      `tool_timeout_sec = 180`,
+    );
+  }
+  if (extracted.providerBlocks.length > 0) {
+    for (const block of extracted.providerBlocks) {
+      configLines.push(``, block);
+    }
+  }
+  configLines.push(``);
+
+  return {
+    configToml: configLines.join("\n"),
+    effectiveModel,
+    effectiveModelProvider,
+    providerNames: extracted.providerNames,
+  };
 }
 
 export async function runLocalCodexAgainstMcp({
@@ -1564,13 +1947,16 @@ export async function runLocalCodexAgainstMcp({
   includeArtifactSkill = false,
   toolGuide = "",
   model = DEFAULT_CODEX_MODEL,
+  modelProvider = "",
   rawEffort = DEFAULT_CODEX_EFFORT,
   timeoutSec = 240,
   traceDir,
+  codexHomeDir = "",
+  codexBinOverride = "",
 }) {
   const safeName = sanitizeFileToken(name, "codex-trial");
   const { effort } = normalizeEffort(rawEffort);
-  const codexBin = resolveCodexBin();
+  const codexBin = codexBinOverride || resolveCodexBin();
   const promptList =
     Array.isArray(prompts) && prompts.length > 0
       ? prompts.map((p) => String(p ?? ""))
@@ -1589,14 +1975,30 @@ export async function runLocalCodexAgainstMcp({
     const workdir = path.join(root, "workspace");
     await mkdir(codexHome, { recursive: true });
     await mkdir(workdir, { recursive: true });
-    const realAuth = path.join(os.homedir(), ".codex", "auth.json");
-    if (fs.existsSync(realAuth)) {
+    const sourceCodexHome =
+      String(codexHomeDir || "").trim() || path.join(os.homedir(), ".codex");
+    const isRegularFile = (filePath) => {
+      try {
+        return (
+          fs.lstatSync(filePath, { throwIfNoEntry: false })?.isFile() === true
+        );
+      } catch {
+        return false;
+      }
+    };
+    const realAuth = path.join(sourceCodexHome, "auth.json");
+    const hasAuthJson = isRegularFile(realAuth);
+    if (hasAuthJson) {
       const authDest = path.join(codexHome, "auth.json");
       fs.copyFileSync(realAuth, authDest);
       if (process.platform !== "win32") {
         await chmod(authDest, 0o600);
       }
     }
+    const realConfigPath = path.join(sourceCodexHome, "config.toml");
+    const sourceConfigToml = isRegularFile(realConfigPath)
+      ? fs.readFileSync(realConfigPath, "utf8")
+      : "";
 
     let effectiveMcpUrl = mcpUrl;
     if (!effectiveMcpUrl && (enableMockMcp || mockUiExecHandler)) {
@@ -1615,27 +2017,18 @@ export async function runLocalCodexAgainstMcp({
       .filter(Boolean)
       .join("\n\n");
 
-    const tomlEsc = (s) => JSON.stringify(String(s ?? ""));
-    const configLines = [
-      `model = ${tomlEsc(model)}`,
-      `model_reasoning_effort = ${tomlEsc(effort)}`,
-      `service_tier = "default"`,
-      ...(effectiveDevInstructions
-        ? [`developer_instructions = ${tomlEsc(effectiveDevInstructions)}`]
-        : []),
-    ];
-    if (effectiveMcpUrl) {
-      configLines.push(
-        ``,
-        `[mcp_servers.computer]`,
-        `url = ${tomlEsc(effectiveMcpUrl)}`,
-        `tool_timeout_sec = 180`,
-      );
-    }
-    configLines.push(``);
+    const builtConfig = buildIsolatedCodexConfigToml({
+      model,
+      modelProvider,
+      effort,
+      developerInstructions: effectiveDevInstructions,
+      mcpUrl: effectiveMcpUrl,
+      sourceConfigToml,
+      hasAuthJson,
+    });
     await writeFile(
       path.join(codexHome, "config.toml"),
-      configLines.join("\n"),
+      builtConfig.configToml,
       { mode: 0o600 },
     );
 
@@ -1654,7 +2047,7 @@ export async function runLocalCodexAgainstMcp({
           ? [
               "exec",
               "-m",
-              model,
+              builtConfig.effectiveModel,
               "-c",
               `model_reasoning_effort="${effort}"`,
               "--dangerously-bypass-approvals-and-sandbox",
@@ -1667,7 +2060,7 @@ export async function runLocalCodexAgainstMcp({
               "exec",
               "resume",
               "-m",
-              model,
+              builtConfig.effectiveModel,
               "-c",
               `model_reasoning_effort="${effort}"`,
               "--dangerously-bypass-approvals-and-sandbox",
@@ -1851,7 +2244,12 @@ export async function runLocalCodexAgainstMcp({
       mockServer.closeAllConnections?.();
       await new Promise((r) => mockServer.close(() => r()));
     }
-    await rm(root, { recursive: true, force: true });
+    await rm(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }
 
@@ -1957,7 +2355,12 @@ export async function startLocalBenchHost({
             });
           });
           logStream.end();
-          await rm(hostDir, { recursive: true, force: true });
+          await rm(hostDir, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 100,
+          });
         },
       };
     }
@@ -1971,7 +2374,12 @@ export async function startLocalBenchHost({
     void _err;
   }
   logStream.end();
-  await rm(hostDir, { recursive: true, force: true });
+  await rm(hostDir, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
   throw new Error(
     `TestUIBenchmarkHost failed to start within ${timeoutMs}ms (log: ${daemonLogPath})`,
   );
@@ -2218,7 +2626,12 @@ export async function runRemoteEvalLeg({
     }
     return { exitCode };
   } finally {
-    await rm(stageRoot, { recursive: true, force: true });
+    await rm(stageRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
     if (remoteDir) {
       try {
         if (isWin) {

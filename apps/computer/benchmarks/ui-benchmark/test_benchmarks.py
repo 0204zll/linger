@@ -1,4 +1,5 @@
 """Deterministic self-tests for Tier 1, Tier 2, and Tier 3 benchmark harnesses."""
+from __future__ import annotations
 
 import hashlib
 import json
@@ -1212,6 +1213,761 @@ rl.on("line", async (line) => {
         self.assertNotIn("192.168.", src)
         self.assertNotIn("192.168.", wf_json)
         self.assertNotIn("192.168.", skill_md)
+
+
+    def test_verify_window_binding_fixture_pid_and_short_desk_read(self):
+        sys.path.insert(0, str(ROOT))
+        import run_ab
+
+        with tempfile.TemporaryDirectory() as tmp:
+            trial_dir = Path(tmp) / "short-desk-read-r1"
+            trial_dir.mkdir(parents=True)
+            (trial_dir / "fixture-events.jsonl").write_text(
+                json.dumps({"ns": 1, "event": "shown", "title": "Linger test panel", "window_id": 8640}) + "\n",
+                encoding="utf-8",
+            )
+
+            mac_ready = {
+                "ready": True,
+                "task": "short-desk-read",
+                "pid": 41855,
+                "fixture_pid": 41814,
+                "window_id": 8640,
+                "app_path": "/tmp/linger-ui-benchmark-app/Linger UI Benchmark.app",
+                "title": "Linger test panel",
+            }
+            # Zero-click macOS ui.app binding succeeds via app_path stem and default Tier 1 app identity.
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {"code": "const app = await ui.app('Linger UI Benchmark'); return await app.observe();"}
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+
+            # fixture_pid alone (without pid or app_path) binds when matched on token boundary,
+            # and rejects longer numbers that merely contain fixture_pid as a prefix.
+            minimal_ready = {
+                "ready": True,
+                "task": "short-desk-read",
+                "fixture_pid": 418,
+                "window_id": 8640,
+                "title": "Linger test panel",
+            }
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "return await ui.window(418, 999).observe();",
+                            "status": "completed",
+                        }
+                    ],
+                    minimal_ready,
+                    trial_dir,
+                )
+            )
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "return await ui.window(999, 8640).observe();",
+                            "status": "completed",
+                        }
+                    ],
+                    minimal_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "return await ui.window(41855, 99999).observe();",
+                            "status": "completed",
+                        }
+                    ],
+                    minimal_ready,
+                    trial_dir,
+                )
+            )
+
+            # Zero-click Linux active-window get_window_state({}) succeeds on short-desk-read
+            # when the fixture window is shown, while failing on interactive desk or wrong-window runs.
+            linux_ready = {
+                "ready": True,
+                "task": "short-desk-read",
+                "fixture_pid": 11223,
+                "title": "Linger test panel",
+            }
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "mcp__computer__ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "return await ui.computer.get_window_state({});"}),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "mcp__computer__ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "return await ui.computer.get_window_state({});"}),
+                            "status": "completed",
+                        }
+                    ],
+                    dict(linux_ready, task="desk"),
+                    trial_dir,
+                )
+            )
+
+            # Failed tool calls, unbound calls, and wrong-window calls all fail closed.
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "js",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "await cua.getApp('Linger UI Benchmark')"}),
+                            "status": "failed",
+                        },
+                        {
+                            "tool": "js",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "await cua.listApps()"}),
+                            "status": "completed",
+                        },
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "const app = await ui.app('Calculator'); return await app.observe();",
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": (
+                                "await ui.app('Calculator'); "
+                                "return await ui.computer.get_window_state({});"
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "return await ui.computer.get_window_state({ pid: 99999 });",
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "arguments": "ui.emit(await ui.computer.screenshot({}));",
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+
+            # JSON-encoded double-quoted arguments must decode inner code/fields before wrong-window checks.
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {"code": 'const app = await ui.app("Linger UI Benchmark"); return await app.observe();'}
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": 'await ui.app("Calculator"); return await ui.computer.get_window_state({});'
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "get_window_state",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"pid": 99999}),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "get_window_state",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"hwnd": 99999}),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "js",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": 'await cua.getApp("Calculator")'}),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"app_name": "Calculator", "window_title": "Calculator"}),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            # Coordinate x: 418 colliding numerically with fixture_pid: 418 must not bypass wrong-window or bind alone.
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {"code": 'await ui.app("Calculator"); await ui.computer.click({ x: 418, y: 200 });'}
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    minimal_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "await ui.computer.click({ x: 418, y: 200 });"}),
+                            "status": "completed",
+                        }
+                    ],
+                    minimal_ready,
+                    trial_dir,
+                )
+            )
+            # Failed-only activity must fail closed even if fixture-events.jsonl recorded an interaction.
+            interactive_dir = Path(tmp) / "failed-only-interactive"
+            interactive_dir.mkdir(parents=True)
+            (interactive_dir / "fixture-events.jsonl").write_text(
+                json.dumps({"ns": 1, "event": "shown", "title": "Linger test panel"}) + "\n"
+                + json.dumps({"ns": 2, "event": "confirm"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": 'await ui.app("Linger UI Benchmark")'}),
+                            "status": "failed",
+                        }
+                    ],
+                    dict(mac_ready, task="desk"),
+                    interactive_dir,
+                )
+            )
+            # Completed wrong-window activity must fail closed even when fixture-events.jsonl has an interactive event.
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": 'await ui.app("Calculator")'}),
+                            "status": "completed",
+                        }
+                    ],
+                    dict(mac_ready, task="desk"),
+                    interactive_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"code": "return await ui.computer.get_window_state({ pid: 99999 });"}),
+                            "status": "completed",
+                        }
+                    ],
+                    dict(mac_ready, task="desk"),
+                    interactive_dir,
+                )
+            )
+            # Hex and quoted numeric window/process IDs in JS code normalize and validate accurately (0x21c0 == 8640).
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {"code": 'return await ui.computer.get_window_state({ hwnd: "0x21c0" });'}
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    mac_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "await ui.computer.get_window_state({ hwnd: 0x9999 }); "
+                                    "return await ui.computer.get_window_state({});"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": 'await ui.computer.get_window_state({ pid: "99999" }); '
+                                    "return await ui.computer.get_window_state({});"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            # Linux { pid, window_id } calls (direct JSON and JS object literals) group together per object
+            # so matching fixture_pid passes even if ready_info omits window_id, on both short-desk-read and desk.
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "get_window_state",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"pid": 11223, "window_id": 52428803}),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "await ui.computer.focus_window({ pid: 11223, window_id: 52428803 }); "
+                                    "return await ui.computer.get_window_state({ pid: 11223, window_id: 52428803 });"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_ready,
+                    trial_dir,
+                )
+            )
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "await ui.computer.bring_to_front({ pid: 11223, window_id: 52428803 }); "
+                                    "return await ui.computer.click_element({ element: 1 });"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    dict(linux_ready, task="desk"),
+                    interactive_dir,
+                )
+            )
+            # Linux { window_id } alone succeeds when gtk_fixture ready_info carries the X11 window_id.
+            linux_x11_ready = dict(linux_ready, window_id=52428803)
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "get_window_state",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"window_id": 52428803}),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_x11_ready,
+                    trial_dir,
+                )
+            )
+            self.assertTrue(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "await ui.computer.focus_window({ window_id: 52428803 }); "
+                                    "return await ui.computer.click_element({ element: 1 });"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    dict(linux_x11_ready, task="desk"),
+                    interactive_dir,
+                )
+            )
+            # Mismatched { pid, window_id } and separate wrong-window object literals still fail closed.
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "get_window_state",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps({"pid": 99999, "window_id": 88888}),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_x11_ready,
+                    interactive_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "await ui.computer.focus_window({ pid: 11223, window_id: 52428803 }); "
+                                    "return await ui.computer.get_window_state({ pid: 99999 });"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_x11_ready,
+                    interactive_dir,
+                )
+            )
+            self.assertFalse(
+                run_ab._verify_window_binding(
+                    [
+                        {
+                            "tool": "ui_exec",
+                            "type": "mcpToolCall",
+                            "arguments": json.dumps(
+                                {
+                                    "code": "const cfg = { ok: { pid: 11223, window_id: 52428803 }, bad: { pid: 99999 } }; "
+                                    "return await ui.computer.get_window_state(cfg.ok);"
+                                }
+                            ),
+                            "status": "completed",
+                        }
+                    ],
+                    linux_x11_ready,
+                    trial_dir,
+                )
+            )
+
+    def test_tier1_parity_gate_scales_with_eligible_cases(self):
+        def write_evidence_suite(
+            root: Path,
+            *,
+            ref_native_pass: bool,
+            slower_tasks: set[str],
+            ref_web_pass: bool = True,
+        ) -> None:
+            for idx, (task, case) in enumerate(tier1_fixture.CASES.items()):
+                code, refs, routes = tier1_fixture.dataset(task)
+                is_native = case["port"] is None
+                for arm in ("linger", "codex"):
+                    trial_dir = root / arm / task / "r1"
+                    trial_dir.mkdir(parents=True)
+                    arm_passes = True
+                    if arm == "codex":
+                        arm_passes = ref_native_pass if is_native else ref_web_pass
+
+                    events = []
+                    if not is_native:
+                        events.append({"ns": 1, "event": "GET", "path": f"/{case['target']}"})
+                        if task in ("form", "long-chain", "long-review"):
+                            events.append({"ns": 2, "event": "GET", "path": "/step"})
+                            for s_idx, ref_val in enumerate(refs):
+                                vals = {"ref": [ref_val]}
+                                if task == "long-review":
+                                    vals["route"] = [routes[s_idx]]
+                                events.append({"ns": 3 + s_idx, "event": "submit", "stage": s_idx + 1, "values": vals})
+                        elif task == "search":
+                            events.append({"ns": 2, "event": "GET", "path": f"/results?q={refs[0]}"})
+                            events.append({"ns": 3, "event": "GET", "path": "/active"})
+                        elif task == "delayed":
+                            events.append({"ns": 2, "event": "save"})
+                            events.append({"ns": 3, "event": "GET", "path": "/status"})
+                        ready = {"ready": True, "task": task, "port": case["port"], "title": None}
+                    else:
+                        events.append({"ns": 1, "event": "shown", "title": case["target"]})
+                        if arm_passes:
+                            if task == "desk":
+                                events.append({"ns": 2, "event": "confirm"})
+                            elif task == "long-desk":
+                                choices = ["Amber", "Blue", "Green"]
+                                for s_idx in range(5):
+                                    ch = choices[(sum(ord(c) for c in code) + s_idx * 2) % 3]
+                                    events.append({"ns": 2 + s_idx, "event": "click", "stage": s_idx + 1, "choice": ch})
+                        ready = {"ready": True, "task": task, "title": case["target"]}
+
+                    (trial_dir / "fixture-events.jsonl").write_text(
+                        "\n".join(json.dumps(e) for e in events) + "\n",
+                        encoding="utf-8",
+                    )
+                    (trial_dir / "fixture-ready.json").write_text(json.dumps(ready) + "\n", encoding="utf-8")
+                    (trial_dir / "prompt.txt").write_text(case["prompt"], encoding="utf-8")
+                    (trial_dir / "answer.txt").write_text((code if arm_passes else "NONE") + "\n", encoding="utf-8")
+                    cand_sec = 20.0 if (arm == "linger" and task in slower_tasks) else 10.0
+                    sec = cand_sec if arm == "linger" else 10.0
+                    (trial_dir / "trial.json").write_text(
+                        json.dumps(
+                            {
+                                "product": arm,
+                                "task": task,
+                                "rep": 1,
+                                "session_id": f"{arm}-{task}-{idx}",
+                                "status": "answered",
+                                "seconds": sec,
+                                "prompt_sha256": case["sha256"],
+                                "scope_ok": True,
+                                "window_binding_ok": None if not is_native else arm_passes,
+                            }
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+
+        # 9 eligible cases: 8/9 matched passes, 7/9 matched fails.
+        with tempfile.TemporaryDirectory() as tmp9_pass:
+            write_evidence_suite(Path(tmp9_pass), ref_native_pass=True, slower_tasks={"short-lookup"})
+            rep9_pass = tier1_score.evaluate_evidence(tmp9_pass, candidate="linger", references=["codex"], rounds=1)
+            self.assertEqual(rep9_pass["eligible_cases"]["codex"], 9)
+            self.assertEqual(rep9_pass["parity_thresholds"]["codex"], 8)
+            self.assertEqual(rep9_pass["matched_cases"]["codex"], 8)
+            self.assertTrue(rep9_pass["parity_gate"]["codex"])
+
+        with tempfile.TemporaryDirectory() as tmp9_fail:
+            write_evidence_suite(Path(tmp9_fail), ref_native_pass=True, slower_tasks={"short-lookup", "form"})
+            rep9_fail = tier1_score.evaluate_evidence(tmp9_fail, candidate="linger", references=["codex"], rounds=1)
+            self.assertEqual(rep9_fail["eligible_cases"]["codex"], 9)
+            self.assertEqual(rep9_fail["matched_cases"]["codex"], 7)
+            self.assertFalse(rep9_fail["parity_gate"]["codex"])
+
+        # 6 eligible web-only cases (native 0/3 on reference): 6/6 and 5/6 pass, 4/6 fails.
+        with tempfile.TemporaryDirectory() as tmp6_all:
+            write_evidence_suite(Path(tmp6_all), ref_native_pass=False, slower_tasks=set())
+            rep6_all = tier1_score.evaluate_evidence(tmp6_all, candidate="linger", references=["codex"], rounds=1)
+            self.assertTrue(rep6_all["candidate_accuracy_gate"])
+            self.assertEqual(rep6_all["eligible_cases"]["codex"], 6)
+            self.assertEqual(rep6_all["parity_thresholds"]["codex"], 5)
+            self.assertEqual(rep6_all["matched_cases"]["codex"], 6)
+            self.assertTrue(rep6_all["parity_gate"]["codex"])
+            md6 = tier1_score.render_markdown(rep6_all, "linger", ["codex"])
+            self.assertIn(">=5/6 eligible cases", md6)
+            self.assertIn("**PASS** (6/6)", md6)
+
+        with tempfile.TemporaryDirectory() as tmp6_five:
+            write_evidence_suite(Path(tmp6_five), ref_native_pass=False, slower_tasks={"short-lookup"})
+            rep6_five = tier1_score.evaluate_evidence(tmp6_five, candidate="linger", references=["codex"], rounds=1)
+            self.assertEqual(rep6_five["eligible_cases"]["codex"], 6)
+            self.assertEqual(rep6_five["matched_cases"]["codex"], 5)
+            self.assertTrue(rep6_five["parity_gate"]["codex"])
+
+        with tempfile.TemporaryDirectory() as tmp6_four:
+            write_evidence_suite(Path(tmp6_four), ref_native_pass=False, slower_tasks={"short-lookup", "form"})
+            rep6_four = tier1_score.evaluate_evidence(tmp6_four, candidate="linger", references=["codex"], rounds=1)
+            self.assertEqual(rep6_four["eligible_cases"]["codex"], 6)
+            self.assertEqual(rep6_four["matched_cases"]["codex"], 4)
+            self.assertFalse(rep6_four["parity_gate"]["codex"])
+
+        # 0 eligible cases (reference fails all 9 cases): parity_gate fails closed.
+        with tempfile.TemporaryDirectory() as tmp0:
+            write_evidence_suite(Path(tmp0), ref_native_pass=False, ref_web_pass=False, slower_tasks=set())
+            rep0 = tier1_score.evaluate_evidence(tmp0, candidate="linger", references=["codex"], rounds=1)
+            self.assertTrue(rep0["candidate_accuracy_gate"])
+            self.assertEqual(rep0["eligible_cases"]["codex"], 0)
+            self.assertIsNone(rep0["parity_thresholds"]["codex"])
+            self.assertFalse(rep0["parity_gate"]["codex"])
+
+
+    def test_gtk_fixture_emits_x11_window_id_and_degrades_gracefully(self):
+        from unittest import mock
+        import threading
+
+        sys.path.insert(0, str(TIER1_DIR))
+        import gtk_fixture
+
+        class FakeLib:
+            def __init__(self, xid: int | None):
+                self._xid = xid
+
+            def __getattr__(self, name: str):
+                if name == "gdk_x11_window_get_xid" and self._xid is None:
+                    raise AttributeError("Wayland session without X11 symbol")
+
+                def _fn(*_args):
+                    if name == "gtk_init_check":
+                        return 1
+                    if name in ("gtk_window_new", "gtk_box_new", "gtk_label_new", "gtk_button_new_with_label"):
+                        return 101
+                    if name == "gtk_widget_get_window":
+                        return 202
+                    if name == "gdk_x11_window_get_xid":
+                        return self._xid
+                    if name == "gtk_events_pending":
+                        return 0
+                    if name == "g_signal_connect_data":
+                        return 1
+                    return None
+
+                return _fn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_x11 = Path(tmp) / "x11"
+            out_x11.mkdir()
+            (out_x11 / "fixture-events.jsonl").touch()
+            stop_ev = threading.Event()
+            with mock.patch("gtk_fixture.ct.CDLL", return_value=FakeLib(52428803)):
+                gtk_fixture.run("short-desk-read", out_x11, stop_ev, on_ready=stop_ev.set)
+            ready_x11 = json.loads((out_x11 / "fixture-ready.json").read_text(encoding="utf-8"))
+            shown_x11 = json.loads((out_x11 / "fixture-events.jsonl").read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(ready_x11["window_id"], 52428803)
+            self.assertEqual(shown_x11["window_id"], 52428803)
+
+            out_wayland = Path(tmp) / "wayland"
+            out_wayland.mkdir()
+            (out_wayland / "fixture-events.jsonl").touch()
+            stop_wl = threading.Event()
+            with mock.patch("gtk_fixture.ct.CDLL", return_value=FakeLib(None)):
+                gtk_fixture.run("short-desk-read", out_wayland, stop_wl, on_ready=stop_wl.set)
+            ready_wl = json.loads((out_wayland / "fixture-ready.json").read_text(encoding="utf-8"))
+            self.assertTrue(ready_wl["ready"])
+            self.assertNotIn("window_id", ready_wl)
 
 
 if __name__ == "__main__":
