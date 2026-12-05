@@ -13,19 +13,18 @@ func uiExecDescription(targetOS string) string {
 	var desktopLine string
 	switch targetOS {
 	case "linux":
-		desktopLine = "Linux desktop: call await ui.computer.get_window_state({}) to read the active window as numbered controls, then act with click_element(n), set_value(n, value), or run_actions; use ui.emit(await ui.computer.screenshot({})) for screenshot pixels."
+		desktopLine = "Linux desktop: call await ui.computer.get_window_state({}) for numbered controls, then act with click_element(n), set_value(n,value), or run_actions; ui.emit(await ui.computer.screenshot({})) for pixels."
 	case "windows":
-		desktopLine = "Windows desktop: open/attach with const app=await ui.app(name); let v=await app.observe(); return v; (or ui.computer.list_windows({}) + ui.window(w.pid,w.window_id).observe()); act with v=await v.click(role,name), v.click({x,y}), v.clickMany([targets...]), or v.type(role,name,text). All input stays in the background."
+		desktopLine = "Windows desktop: open/attach with const app=await ui.app(name); let v=await app.observe(); return v; act via v.click/clickMany/type. All input stays in the background."
 	default:
-		desktopLine = "macOS desktop: open/attach with const app=await ui.app(nameOrBundle); let v=await app.observe(); return v; (text-first, auto-attaches screenshots on custom/canvas windows and auto-tracks popped modals; pass {screenshot:true} when you specifically need pixels); act with v=await v.click(role,name), v.click({x,y}), v.clickMany([targets...]), v.type(role,name,text), or await app.openSheet(path) / app.saveSheet(path)."
+		desktopLine = "macOS desktop: open/attach with const app=await ui.app(nameOrBundle); let v=await app.observe(); return v; ({screenshot:true} for pixels); act via v.click/clickMany/type or app.openSheet/saveSheet(path)."
 	}
-	return "Execute one async JavaScript body for live browser or desktop GUI automation only (never for chat replies, ask-user cards, web search, shell/teamhub commands, or delivering generated HTML files), then return the verified outcome. " +
-		"Sandbox rule: write top-level await statements directly (already async—do NOT wrap in an IIFE); v is NOT a Playwright Page and has no evaluate/url/title/waitForSelector/$$eval/fs/.save—v.text already holds the full snapshot/AX tree, and `return v;` or `return await v.screenshot();` delivers text and screenshot pixels directly to you. " +
-		"Only plain data on global state persists across calls (never view objects); state survives ordinary script errors (use ui_reset only to clear it; unawaited calls, timeouts, or memory/output limits still reset the sandbox). " +
-		"Browser: use this tool whenever the user explicitly asks to browse or search in a browser or their local browser (do not bypass it with web search); let v=await ui.page(url) opens url (reusing the open page if already at url; call ui.page() with no args to read the current page without navigating); act with v.click(refOrRole,name?), v.type(refOrRole,nameOrText,text?), v.select(refOrRole,nameOrValues,values?), v.hover(refOrRole,name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef,toRef), or v.fill([{type,name,value},...]) using either a direct ref like 'e4' from v.text or exact (role, name). " +
-		"For visual grids/canvases, capture a viewport frame (return await v.capture()) then click in the next call via await ui.clickAt(x,y,{visual:'always'}). " +
+	return "Execute one async JavaScript body ONLY for live browser or desktop GUI automation (including signed-in or bot-watched sites)—NEVER for chat replies, math/coding/writing tasks, ask-user cards, web search, shell/teamhub commands, or generating local files. " +
+		"Write top-level await directly (no IIFE); v is NOT a Playwright Page—v.text holds the snapshot/AX tree, and `return v;` or `return await v.screenshot();` delivers text/pixels. " +
+		"Only plain data on global state persists across calls (never view objects) and survives settled script errors (call ui_reset only to clear state). " +
+		"Browser: let v=await ui.page(url) (or ui.page() for current page; use ui.humanPage(homeURL) per humanlike-browse on signed-in/watched sites); act via v.click/type/select/hover/press/scroll/fill using ref 'e4' or (role,name), or return await v.capture() then await ui.clickAt(x,y,{visual:'always'}). " +
 		desktopLine + " " +
-		"The first ui_exec call returns the full OS-specific playbook in ui_guide; call ui.help('guide') after context compaction, or ui.help('computer'), ui.help('browser'), or ui.help() for method schemas. Never replay an unknown write."
+		"First call returns the full OS playbook in ui_guide (ui.help('guide') reloads it; ui.help('computer'), ui.help('browser'), or ui.help() lists schemas). Never replay an unknown write."
 }
 
 // buildUIPlaybook builds the lazy, OS-scoped and surface-scoped playbook

@@ -1340,6 +1340,7 @@ export async function runLocalPiAgainstMcp({
         tools: [],
         failedTools: 0,
         reply: "",
+        turn0DeclaredTools: [],
         turn0Tools: [],
         llmTurns: 0,
         maxImagesInTurn: 0,
@@ -1386,7 +1387,10 @@ export async function runLocalPiAgainstMcp({
       const runReqs = spy.requests.slice(reqStartIdx);
       const runResps = spy.responses.slice(respStartIdx);
       currentRun.llmTurns = runReqs.length;
-      currentRun.turn0Tools = runReqs[0]?.toolNames || [];
+      currentRun.turn0DeclaredTools = runReqs[0]?.toolNames || [];
+      currentRun.turn0Tools = currentRun.tools
+        .slice(0, 1)
+        .map((t) => t.toolName || t.name || "");
       currentRun.maxImagesInTurn = runReqs.reduce(
         (m, r) => Math.max(m, r.imageCount || 0),
         0,
@@ -1501,11 +1505,11 @@ export async function runLocalPiAgainstMcp({
       ).length,
       failedTools: totalFailedTools,
       maxImagesInTurn: maxImages,
-      turn0Clean: firstRun
-        ? !firstRun.turn0Tools.some((t) => String(t).includes("ui_exec"))
-        : true,
+      turn0Clean: null,
       run2UiZero: secondRun
-        ? !secondRun.turn0Tools.some((t) => String(t).includes("ui_exec"))
+        ? !secondRun.tools.some((t) =>
+            String(t.toolName || t.name || "").includes("ui_exec"),
+          )
         : true,
       kvHitRatio: combinedKv.kvHitRatio,
       kvUsage: combinedKv,

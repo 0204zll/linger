@@ -1053,12 +1053,14 @@ through the standard-input protocol.
 
 Each Operation with installed drivers exposes two Model Context Protocol (MCP)
 tools, `computer.ui_exec` and `computer.ui_reset`. The Daemon keeps the native
-desktop service and the Playwright browser service private. On Pi, the
-`computer` MCP server registers with `exposure: "deferred"` behind Pi's native
-`tool_search` tool (and is unloaded automatically at the start of each Run so
-non-UI chats never see `ui_exec` in Turn-0 tool schemas unless loaded on demand).
-Each nested action keeps its original permission check, arguments, evidence
-collector, operation lease and receipt.
+desktop service and the Playwright browser service private. On Pi, `computer`
+registers with `exposure: "direct"` alongside any other managed loopback MCP
+servers and sorts lexicographically at the tail of `tools[]`, keeping tool
+declarations identical across `WarmupPiPrefix` and every turn of a Run while
+`ui_exec` carries a compact OS-scoped negative-routing stub and injects the full
+`ui_guide` playbook lazily on the first call. Each nested action keeps its
+original permission check, arguments, evidence collector, operation lease and
+receipt.
 
 `ui_exec` runs an async JavaScript function body. The bundled Node child hosts
 QuickJS compiled to WebAssembly. A separate engine compiles the script. The
@@ -1947,11 +1949,11 @@ startup, so the extension then restores the value Pi inherited, and the
 commands Pi starts never resolve a package from the bundle.
 
 The same extension carries Pi's bash `pipefail` wrapper, permission review,
-dynamic MCP attachment, per-Run deferred-tool unloading (via both
-`/linger-sync-mcp` and `before_agent_start`), and the Windows PowerShell UTF-8
+dynamic MCP attachment (via `/linger-sync-mcp` and `before_agent_start`),
+lexicographic MCP tool-tail sorting, and the Windows PowerShell UTF-8
 override, so every Pi Run loads it with `NODE_PATH` pointing at the tools'
-`node_modules` (and `mcp__*` plus `tool_search` in `--tools` when MCP is wired
-or syncable; Windows Pi passes `powershell` in `--tools` instead of `bash`). On Room-presence
+`node_modules` (and `tool_search,mcp__*` in `--tools` when MCP is wired or syncable, stripping `tool_search` from active tools whenever no deferred MCP server is configured;
+Windows Pi passes `powershell` in `--tools` instead of `bash`). On Room-presence
 `provider.prepare`, Pi starts with a 40-second timeout, verifies `get_state`
 and applies any clamped thinking level, then parks without submitting a prompt.
 When a Run adopts a parked Pi process whose MCP server set changed, the Daemon

@@ -426,7 +426,7 @@ var macKeyDescriptions = map[string]string{
 }
 
 // MacToolGuide describes macOS targeting, permissions, and Chrome entry points.
-const MacToolGuide = `UI automation (computer.ui_exec): load via tool_search('ui_exec'); ui.page for live web pages (use ui.page when asked to search in a browser), ui.app/ui.window/ui.computer for macOS apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach the file).
+const MacToolGuide = `UI automation (computer.ui_exec): ui.page for live web pages (use ui.page when asked to search in a browser), ui.app/ui.window/ui.computer for macOS apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, math/coding/writing, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach the file).
 macOS permissions: ui.page/Chrome need no macOS permissions—never request proactively. Only run ` + "`teamhub computer permissions status`" + `/` + "`teamhub computer permissions request`" + ` on COMPUTER_PERMISSION_REQUIRED or blank shell screenshots (` + "`--for shell --permissions screen_recording`" + `), then end turn.
 Everyday Chrome: only on BROWSER_CONNECTION_REQUIRED/BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` and end turn (never pair with permissions or ask for tokens/--remote-debugging-port).`
 

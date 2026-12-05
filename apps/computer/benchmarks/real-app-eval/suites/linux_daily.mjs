@@ -571,11 +571,7 @@ export function createScenarios() {
             String(t.toolName || t.name || "").includes("ui_exec"),
           ).length === 0 &&
           verifyCtx.run2UiZero !== false;
-        const unloaded =
-          verifyCtx.runtime === "small-model" && verifyCtx.chain !== "product"
-            ? !(r2?.turn0Tools || []).some((t) => t.includes("ui_exec")) &&
-              (r2?.turn0Tools || []).includes("tool_search")
-            : verifyCtx.run2UiZero !== false;
+        const unloaded = verifyCtx.run2UiZero !== false;
         const passed =
           uiUsed &&
           visitedShow &&

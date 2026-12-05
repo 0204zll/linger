@@ -2920,17 +2920,23 @@ processTest(
     const toolNames = (index: number) =>
       (llmRequests[index]?.tools ?? []).map((t) => t.function?.name);
     const first = await harness.runPrompt("run-pi-presence", "call ping");
-    expect(toolNames(0)).toEqual(
-      expect.arrayContaining(["mcp__echo__ping", "tool_search"]),
-    );
-    expect(toolNames(0)).not.toContain("mcp__computer__ui_exec");
+    expect(toolNames(0).filter((name) => name?.startsWith("mcp__"))).toEqual([
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+      "mcp__echo__ping",
+    ]);
+    expect(toolNames(0)).not.toContain("tool_search");
     expect(first.finalResponse).toContain("final:pong:warm-pi");
 
     // A second Run with a different MCP set swaps servers in place without restarting Pi.
     phase = "second";
     const second = await harness.runPrompt("run-pi-presence-2", "call greet");
-    expect(toolNames(2)).toContain("mcp__second__greet");
-    expect(toolNames(2)).not.toContain("mcp__echo__ping");
+    expect(toolNames(2).filter((name) => name?.startsWith("mcp__"))).toEqual([
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+      "mcp__second__greet",
+    ]);
+    expect(toolNames(2)).not.toContain("tool_search");
     expect(second.finalResponse).toContain("final:hello:second-turn");
     expect(mcpCalls).toEqual([
       { server: "echo", name: "ping", arguments: { note: "warm-pi" } },

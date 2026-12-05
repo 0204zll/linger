@@ -958,7 +958,6 @@ func TestToolGuidesStayLeanWithoutPlaybookDuplication(t *testing.T) {
 		"teamhub computer permissions status",
 		"teamhub computer permissions request",
 		"teamhub browser connect",
-		"tool_search",
 		"ui.page/Chrome need no macOS permissions",
 		"never pair with permissions",
 	} {
@@ -971,12 +970,18 @@ func TestToolGuidesStayLeanWithoutPlaybookDuplication(t *testing.T) {
 		"WindowsToolGuide":     WindowsToolGuide,
 		"NativeLinuxToolGuide": NativeLinuxToolGuide,
 	} {
+		for _, required := range []string{"math/coding/writing", "ask-user"} {
+			if !strings.Contains(guide, required) {
+				t.Fatalf("%s missing negative routing boundary %q", name, required)
+			}
+		}
 		for _, duplicated := range []string{
 			"max_depth: 3",
 			"accepts no synthetic keys",
 			"report_blocker",
 			"COMPUTER_INPUT_NOT_SENT",
 			"PowerShell HTTP server",
+			"tool_search",
 		} {
 			if strings.Contains(guide, duplicated) {
 				t.Fatalf("%s still duplicates lazy playbook text %q", name, duplicated)

@@ -33,13 +33,21 @@ it("keeps Pi's public MCP extension bound to private Operation proxies", async (
       import { loadManagedMcpConfig } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
       const file = ${JSON.stringify(path.join(root, "mcp.json"))};
       const write = (server, extra = {}) => writeFileSync(file, JSON.stringify({mcpServers:{computer:server,...extra}}),{mode:0o600});
-      write({type:"http",url:"http://127.0.0.1:1234/mcp/fixture"}, {docs:{type:"http",url:"http://127.0.0.1:1234/mcp/docs"}});
+      write(
+        {type:"http",url:"http://127.0.0.1:1234/mcp/fixture"},
+        {
+          docs:{type:"http",url:"http://127.0.0.1:1234/mcp/docs"},
+          vault:{type:"http",url:"http://127.0.0.1:1234/mcp/vault",exposure:"deferred",description:"Deferred vault"},
+        },
+      );
       const config=loadManagedMcpConfig(file);
       assert.equal(config.autoEnableCodemode,false);
       const byName=Object.fromEntries(config.servers.map((s)=>[s.name,s.config]));
-      assert.equal(byName.computer.exposure,"deferred");
-      assert.ok(typeof byName.computer.description==="string" && byName.computer.description.length > 0 && byName.computer.description.length <= 250);
+      assert.equal(byName.computer.exposure,"direct");
+      assert.equal(byName.computer.description,undefined);
       assert.equal(byName.docs.exposure,"direct");
+      assert.equal(byName.vault.exposure,"deferred");
+      assert.equal(byName.vault.description,"Deferred vault");
       for(const server of [
         {type:"http",url:"https://example.com"},
         {type:"http",url:"http://localhost:1234"},
@@ -307,7 +315,17 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
       }
     };
 
-    let activeTools = ["read", "bash", "tool_search", "mcp__computer__ui_exec"];
+    const serverToolMap: Record<string, string[]> = {
+      computer: ["mcp__computer__ui_exec"],
+      docs: ["mcp__docs__lookup"],
+    };
+    let activeTools = [
+      "read",
+      "bash",
+      "tool_search",
+      "mcp__docs__lookup",
+      "mcp__computer__ui_exec",
+    ];
     const fakePi = {
       on: (event: string, handler: EventHandler) => {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
@@ -316,11 +334,17 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
         { name: "read" },
         { name: "bash" },
         { name: "tool_search" },
-        { name: "mcp__computer__ui_exec" },
+        ...[...registered.keys()].flatMap((name) =>
+          (serverToolMap[name] ?? []).map((toolName) => ({ name: toolName })),
+        ),
       ],
       getActiveTools: () => [...activeTools],
+      // Emulate Pi AgentSession._applyToolLoadout: already-active tools keep
+      // their prior order unless cleared first via setActiveTools([]).
       setActiveTools: (next: string[]) => {
-        activeTools = [...next];
+        const requested = new Set(next);
+        const kept = activeTools.filter((name) => requested.has(name));
+        activeTools = [...new Set([...kept, ...next])];
       },
       getMcpServers: () =>
         [...registered.entries()].map(([name, config]) => ({
@@ -350,6 +374,18 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
             ui: { notify: (message: string, type: string) => void };
           };
           await new Promise((resolve) => setTimeout(resolve, 10));
+          const allowedMcp = new Set(
+            [...registered.entries()].flatMap(([name, cfg]) =>
+              cfg.exposure === "deferred" ? [] : (serverToolMap[name] ?? []),
+            ),
+          );
+          const retained = activeTools.filter(
+            (name) => !name.startsWith("mcp__") || allowedMcp.has(name),
+          );
+          for (const toolName of allowedMcp) {
+            if (!retained.includes(toolName)) retained.push(toolName);
+          }
+          activeTools = retained;
           if (nextNotice) {
             const notice = nextNotice;
             nextNotice = undefined;
@@ -380,25 +416,40 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
     });
     expect(await runSync()).toEqual(ok);
     expect([...registered.keys()].sort()).toEqual(["computer", "docs"]);
-    // Syncing into a new Run resets previously loaded deferred computer tools
-    // while keeping tool_search active.
-    expect(activeTools).toEqual(["read", "bash", "tool_search"]);
+    // Syncing direct managed MCP servers strips tool_search and reorders
+    // already-active MCP tools lexicographically via applyOrderedActiveTools.
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
 
     // Replace one server and drop the other.
     await writeConfig({ computer: proxy(4102, "computer") });
     expect(await runSync()).toEqual(ok);
     expect([...registered.keys()]).toEqual(["computer"]);
     expect(registered.get("computer")?.url).toBe(proxy(4102, "computer").url);
+    expect(activeTools).toEqual(["read", "bash", "mcp__computer__ui_exec"]);
 
-    // Dropping all deferred servers removes tool_search as well.
+    // Switching to docs removes computer tools and keeps tool_search absent.
     await writeConfig({ docs: proxy(4102, "docs") });
     expect(await runSync()).toEqual(ok);
-    expect(activeTools).toEqual(["read", "bash"]);
+    expect(activeTools).toEqual(["read", "bash", "mcp__docs__lookup"]);
 
-    // Re-attaching computer restores tool_search without leaking ui_exec.
-    await writeConfig({ computer: proxy(4102, "computer") });
+    // Re-attaching computer alongside already-active docs reorders computer
+    // ahead of docs despite AgentSession._applyToolLoadout keeping kept order.
+    await writeConfig({
+      computer: proxy(4102, "computer"),
+      docs: proxy(4102, "docs"),
+    });
     expect(await runSync()).toEqual(ok);
-    expect(activeTools).toEqual(["read", "bash", "tool_search"]);
+    expect(activeTools).toEqual([
+      "read",
+      "bash",
+      "mcp__computer__ui_exec",
+      "mcp__docs__lookup",
+    ]);
 
     // Per-server connection warnings pass through without failing warm attach.
     nextNotice = {
@@ -490,27 +541,105 @@ it("sorts managed MCP servers and active tool names deterministically", async ()
       getActiveTools: () => currentTools,
       setActiveTools: (next: string[]) => {
         setCalls.push(next);
-        currentTools = next;
+        const requested = new Set(next);
+        const kept = currentTools.filter((name) => requested.has(name));
+        currentTools = [...new Set([...kept, ...next])];
       },
+      getMcpServers: () => [
+        { name: "computer", config: { exposure: "direct" } },
+      ],
     };
     const prevConfig = process.env.LINGER_PI_MANAGED_MCP_CONFIG;
     delete process.env.LINGER_PI_MANAGED_MCP_CONFIG;
     try {
       await mod.default(fakePi);
+      const beforeStart = handlers.get("before_agent_start");
+      expect(beforeStart).toBeTypeOf("function");
+      await beforeStart!();
+      expect(setCalls).toEqual([
+        [],
+        ["read", "bash", "mcp__alpha__a", "mcp__zeta__b"],
+      ]);
+      // Running again when already sorted does not trigger an extra rebuild.
+      await beforeStart!();
+      expect(setCalls).toHaveLength(2);
+
+      // Late (>10s) direct-server connect calling mcpPi.registerTool triggers
+      // Pi's _refreshToolRegistry (re-activating tool_search and appending the
+      // new direct tool unsorted); mountManagedMcp reconciles synchronously
+      // inside registerTool before prepareNextTurn snapshots agent.state.tools.
+      const { mountManagedMcp } = (await import(entry)) as {
+        mountManagedMcp: (
+          pi: Record<string, unknown>,
+          configPath: string,
+          mountExtension: (pi: Record<string, unknown>) => Promise<void>,
+        ) => Promise<void>;
+      };
+      let configuredServers: Array<{
+        name: string;
+        config: Record<string, unknown>;
+      }> = [{ name: "computer", config: { exposure: "direct" } }];
+      let lateActive = ["read", "bash", "mcp__computer__ui_exec"];
+      let capturedMcpPi:
+        | { registerTool?: (tool: { name: string }) => void }
+        | undefined;
+      const latePi = {
+        on: () => {},
+        registerCommand: () => {},
+        registerMcpServer: () => {},
+        unregisterMcpServer: () => {},
+        getMcpServers: () => configuredServers,
+        getActiveTools: () => [...lateActive],
+        setActiveTools: (next: string[]) => {
+          const requested = new Set(next);
+          const kept = lateActive.filter((name) => requested.has(name));
+          lateActive = [...new Set([...kept, ...next])];
+        },
+        registerTool: (tool: { name: string }) => {
+          // Simulate AgentSession._refreshToolRegistry re-activating tool_search
+          // from --tools and appending the newly registered direct MCP tool.
+          if (!lateActive.includes("tool_search")) {
+            lateActive.push("tool_search");
+          }
+          if (!lateActive.includes(tool.name)) {
+            lateActive.push(tool.name);
+          }
+        },
+      };
+      await mountManagedMcp(latePi, file, async (mcpPi) => {
+        capturedMcpPi = mcpPi;
+      });
+      expect(capturedMcpPi?.registerTool).toBeTypeOf("function");
+      capturedMcpPi!.registerTool!({ name: "mcp__alpha__ping" });
+      expect(lateActive).toEqual([
+        "read",
+        "bash",
+        "mcp__alpha__ping",
+        "mcp__computer__ui_exec",
+      ]);
+
+      // When a deferred server IS configured, registerTool keeps tool_search
+      // active while still sorting MCP tools lexicographically.
+      configuredServers = [
+        { name: "computer", config: { exposure: "direct" } },
+        { name: "vault", config: { exposure: "deferred" } },
+      ];
+      lateActive = ["read", "bash", "tool_search", "mcp__zeta__z"];
+      capturedMcpPi!.registerTool!({ name: "mcp__beta__b" });
+      expect(lateActive).toEqual([
+        "read",
+        "bash",
+        "tool_search",
+        "mcp__beta__b",
+        "mcp__zeta__z",
+      ]);
     } finally {
       if (prevConfig !== undefined) {
         process.env.LINGER_PI_MANAGED_MCP_CONFIG = prevConfig;
+      } else {
+        delete process.env.LINGER_PI_MANAGED_MCP_CONFIG;
       }
     }
-    const beforeStart = handlers.get("before_agent_start");
-    expect(beforeStart).toBeTypeOf("function");
-    await beforeStart!();
-    expect(setCalls).toEqual([
-      ["read", "bash", "mcp__alpha__a", "mcp__zeta__b"],
-    ]);
-    // Running again when already sorted does not trigger an extra rebuild.
-    await beforeStart!();
-    expect(setCalls).toHaveLength(1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -796,18 +925,9 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
       for (const before of handlers.get("before_agent_start") ?? []) {
         await before({ systemPromptOptions: promptOpts }, ctx);
       }
-      assert.ok(activeTools.includes("tool_search"), "tool_search is active for deferred computer server");
-      assert.ok(!activeTools.includes("mcp__computer__echo_ping"), "deferred computer tool is not active before tool_search");
-      assert.match(promptOpts.sections.mcp_servers ?? "", /computer \\(tool_search\\)/);
-
-      // Calling tool_search triggers createMcpExtension's tool_call hook to
-      // wait for the deferred server's initialize + tools/list, then loads it.
-      for (const onCall of handlers.get("tool_call") ?? []) {
-        await onCall({ toolName: "tool_search", input: { query: "echo_ping" } }, ctx);
-      }
-      const searchResult = await tools.get("tool_search").execute("call_search", { query: "echo_ping" });
-      assert.match(searchResult.content?.[0]?.text ?? "", /mcp__computer__echo_ping/);
-      assert.ok(activeTools.includes("mcp__computer__echo_ping"), "tool_search activates deferred computer tool");
+      assert.ok(!activeTools.includes("tool_search"), "tool_search is inactive when all managed MCP servers are direct");
+      assert.ok(activeTools.includes("mcp__computer__echo_ping"), "direct computer tool is active from turn 0");
+      assert.equal(promptOpts.sections.mcp_servers, undefined);
 
       const tool = tools.get("mcp__computer__echo_ping");
       assert.ok(tool, "registered MCP tool from loopback server");
@@ -2080,8 +2200,9 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
   expect(result.stdout).toContain("strata pin hooks passed");
 }, 30_000);
 
-it("waits for direct MCP servers during prefix warm-up while keeping computer deferred behind tool_search", async () => {
+it("waits for direct MCP servers including computer during prefix warm-up and sorts MCP tools lexicographically", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "linger-pi-warmup-mcp-"));
+  const computerMethods: string[] = [];
   const docsMethods: string[] = [];
   const llmRequests: Array<{
     headers: Record<string, string | string[] | undefined>;
@@ -2108,7 +2229,10 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
           id?: number | string;
           method?: string;
         };
-        if (isDocs && message.method) docsMethods.push(message.method);
+        if (message.method) {
+          if (isDocs) docsMethods.push(message.method);
+          else computerMethods.push(message.method);
+        }
         if (message.method === "notifications/initialized") {
           response.writeHead(202);
           response.end();
@@ -2132,9 +2256,10 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
           return;
         }
         if (message.method === "tools/list") {
-          // Delay tools/list briefly so cold-start session_start has returned
-          // before MCP registration finishes, proving prompt waits for direct servers.
-          await new Promise((resolve) => setTimeout(resolve, 60));
+          // Let /docs finish tools/list faster (10 ms) than /computer (60 ms) so
+          // docs registers before computer, proving applyOrderedActiveTools
+          // genuinely reorders mcp__computer__* ahead of mcp__docs__*.
+          await new Promise((resolve) => setTimeout(resolve, isDocs ? 10 : 60));
           reply({
             tools: isDocs
               ? [
@@ -2361,6 +2486,11 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
     child.stdin.end();
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
 
+    expect(computerMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ]);
     expect(docsMethods).toEqual([
       "initialize",
       "notifications/initialized",
@@ -2385,7 +2515,7 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
       typeof systemContent === "string"
         ? systemContent
         : JSON.stringify(systemContent ?? "");
-    expect(systemMsg).toContain("computer (tool_search):");
+    expect(systemMsg).not.toContain("computer (tool_search):");
     const toolNames = (llmRequest.body.tools ?? []).map(
       (tool) => tool.function?.name,
     );
@@ -2397,7 +2527,8 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
       "grep",
       "find",
       "ls",
-      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
       "mcp__docs__lookup",
     ]);
   } finally {
@@ -2411,7 +2542,7 @@ it("waits for direct MCP servers during prefix warm-up while keeping computer de
   }
 }, 30_000);
 
-it("loads deferred computer tools on demand via tool_search in real Pi RPC without exposing ui_exec on turn 0", async () => {
+it("exposes direct computer tools from turn 0 in real Pi RPC with identical tool declarations across turns and runs", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "linger-pi-deferred-ui-"));
   const llmRequests: Array<{
     tools: string[];
@@ -2473,6 +2604,12 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
           });
           return;
         }
+        if (message.method === "tools/call") {
+          reply({
+            content: [{ type: "text", text: "calculator-ready" }],
+          });
+          return;
+        }
         reply({
           isError: true,
           content: [{ type: "text", text: "unexpected call" }],
@@ -2523,11 +2660,11 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
                     tool_calls: [
                       {
                         index: 0,
-                        id: "call_ts_1",
+                        id: "call_ui_1",
                         type: "function",
                         function: {
-                          name: "tool_search",
-                          arguments: JSON.stringify({ query: "ui_exec" }),
+                          name: "mcp__computer__ui_exec",
+                          arguments: JSON.stringify({ code: "return 'ok';" }),
                         },
                       },
                     ],
@@ -2554,7 +2691,7 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
             choices: [
               {
                 index: 0,
-                delta: { role: "assistant", content: "Loaded ui_exec." },
+                delta: { role: "assistant", content: "Calculator ready." },
               },
             ],
           })}\n\ndata: ${JSON.stringify({
@@ -2563,6 +2700,7 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
             usage: {
               prompt_tokens: 20,
+              prompt_tokens_details: { cached_tokens: 19 },
               completion_tokens: 5,
               total_tokens: 25,
             },
@@ -2651,8 +2789,33 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
 
     let stdout = "";
     let stderr = "";
+    const answeredReviews = new Set<string>();
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
+      for (const raw of stdout.split("\n")) {
+        if (!raw.trim()) continue;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (
+            parsed.type === "extension_ui_request" &&
+            parsed.method === "input" &&
+            parsed.title === "linger.permission_review" &&
+            typeof parsed.id === "string" &&
+            !answeredReviews.has(parsed.id)
+          ) {
+            answeredReviews.add(parsed.id);
+            child.stdin.write(
+              JSON.stringify({
+                type: "extension_ui_response",
+                id: parsed.id,
+                value: JSON.stringify({ allow: true }),
+              }) + "\n",
+            );
+          }
+        } catch {
+          // ignore partial line
+        }
+      }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
@@ -2705,7 +2868,7 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
     expect(settled1.aborted).toBe(false);
 
     // A second prompt on the same resident Pi process (without calling
-    // /linger-sync-mcp) must unload deferred computer tools on Turn 0.
+    // /linger-sync-mcp) must keep sorted direct computer tools byte-identical.
     child.stdin.write(
       JSON.stringify({ id: "2", type: "prompt", message: "Summarize text" }) +
         "\n",
@@ -2717,15 +2880,23 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
 
     expect(llmRequests).toHaveLength(3);
-    // Run 1 Turn 0: tool_search is present, ui_exec is NOT declared.
-    expect(llmRequests[0]!.tools).toContain("tool_search");
-    expect(llmRequests[0]!.tools).not.toContain("mcp__computer__ui_exec");
-    expect(llmRequests[0]!.systemPrompt).toContain("computer (tool_search):");
-    // Run 1 Turn 1 (after tool_search): mcp__computer__ui_exec is declared.
-    expect(llmRequests[1]!.tools).toContain("mcp__computer__ui_exec");
-    // Run 2 Turn 0 (reused process without sync): deferred ui_exec is unloaded again.
-    expect(llmRequests[2]!.tools).toContain("tool_search");
-    expect(llmRequests[2]!.tools).not.toContain("mcp__computer__ui_exec");
+    const expectedTools = [
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+    ];
+    expect(llmRequests[0]!.tools).toEqual(expectedTools);
+    expect(llmRequests[0]!.systemPrompt).not.toContain(
+      "computer (tool_search):",
+    );
+    expect(llmRequests[1]!.tools).toEqual(expectedTools);
+    expect(llmRequests[2]!.tools).toEqual(expectedTools);
 
     const kvStatuses = stdout
       .split("\n")
@@ -2762,7 +2933,9 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
         model: "test-qwen",
         strataPinActive: false,
         promptTokens: 20,
-        deferredToolsLoaded: true,
+        cacheReadTokens: 19,
+        kvHitRatio: 0.95,
+        deferredToolsLoaded: false,
       }),
       expect.objectContaining({
         turnIndex: 0,
@@ -2770,6 +2943,8 @@ it("loads deferred computer tools on demand via tool_search in real Pi RPC witho
         model: "test-qwen",
         strataPinActive: false,
         promptTokens: 20,
+        cacheReadTokens: 19,
+        kvHitRatio: 0.95,
         deferredToolsLoaded: false,
       }),
     ]);
@@ -5696,3 +5871,791 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("preserves tool_search for custom deferred MCP servers alongside direct computer tools in real Pi RPC", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-mixed-mcp-"));
+  const { createServer } = await import("node:http");
+  let mcpServer: ReturnType<typeof createServer> | undefined;
+  let llmServer: ReturnType<typeof createServer> | undefined;
+  try {
+    mcpServer = createServer((request, response) => {
+      void (async () => {
+        if (request.method === "GET" || request.method === "DELETE") {
+          response.writeHead(405).end();
+          return;
+        }
+        const isVault = request.url?.includes("/vault") ?? false;
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const message = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number | string;
+          method?: string;
+        };
+        if (message.method === "notifications/initialized") {
+          response.writeHead(202).end();
+          return;
+        }
+        const reply = (result: Record<string, unknown>) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+          );
+        };
+        if (message.method === "initialize") {
+          reply({
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: {
+              name: isVault ? "fixture-vault" : "linger-local-tools",
+              version: "0.0.0-test",
+            },
+          });
+          return;
+        }
+        if (message.method === "tools/list") {
+          reply({
+            tools: isVault
+              ? [
+                  {
+                    name: "secret_lookup",
+                    description: "Look up vault secret metadata",
+                    inputSchema: {
+                      type: "object",
+                      properties: { key: { type: "string" } },
+                      required: ["key"],
+                    },
+                  },
+                ]
+              : [
+                  {
+                    name: "ui_exec",
+                    description: "Execute UI script",
+                    inputSchema: {
+                      type: "object",
+                      properties: { code: { type: "string" } },
+                      required: ["code"],
+                    },
+                  },
+                  {
+                    name: "ui_reset",
+                    description: "Reset UI state",
+                    inputSchema: { type: "object", properties: {} },
+                  },
+                ],
+          });
+          return;
+        }
+        reply({
+          isError: true,
+          content: [{ type: "text", text: "unexpected call" }],
+        });
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      mcpServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const mcpAddr = mcpServer.address();
+    if (!mcpAddr || typeof mcpAddr === "string")
+      throw new Error("MCP server did not bind TCP port");
+
+    const llmRequests: Array<{ tools: string[]; systemPrompt: string }> = [];
+    llmServer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role?: string; content?: unknown }>;
+          tools?: Array<{ function?: { name?: string } }>;
+        };
+        const sys = body.messages?.find((m) => m.role === "system")?.content;
+        llmRequests.push({
+          tools: (body.tools ?? []).map((t) => t.function?.name ?? ""),
+          systemPrompt:
+            typeof sys === "string" ? sys : JSON.stringify(sys ?? ""),
+        });
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        if (llmRequests.length === 1) {
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-mixed-1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_ts_1",
+                        type: "function",
+                        function: {
+                          name: "tool_search",
+                          arguments: JSON.stringify({ query: "secret_lookup" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\ndata: ${JSON.stringify({
+              id: "chatcmpl-mixed-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 4,
+                total_tokens: 14,
+              },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        response.end(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-mixed-2",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "Vault tool loaded." },
+              },
+            ],
+          })}\n\ndata: ${JSON.stringify({
+            id: "chatcmpl-mixed-2",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 4,
+              total_tokens: 24,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      llmServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const llmAddr = llmServer.address();
+    if (!llmAddr || typeof llmAddr === "string")
+      throw new Error("LLM server did not bind TCP port");
+
+    const agentDir = path.join(root, "agent");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [{ id: "test-qwen" }],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const mcpConfigPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/computer`,
+          },
+          vault: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/vault`,
+            exposure: "deferred",
+            description: "Deferred vault lookup tools",
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const systemPromptPath = path.join(root, "prompt.md");
+    await writeFile(systemPromptPath, "Base prompt", { mode: 0o600 });
+
+    const piCliPath = fileURLToPath(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+        import.meta.url,
+      ),
+    );
+    const piMcpPath = fileURLToPath(
+      new URL("../tools/pi-mcp.mjs", import.meta.url),
+    );
+    const shellTool = process.platform === "win32" ? "powershell" : "bash";
+
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      process.execPath,
+      [
+        piCliPath,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--system-prompt",
+        systemPromptPath,
+        "--model",
+        "localmodels/test-qwen",
+        "--extension",
+        piMcpPath,
+        "--tools",
+        `read,${shellTool},edit,write,grep,find,ls,tool_search,mcp__*`,
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PI_CODING_AGENT_DIR: agentDir,
+          LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    const waitForSettled = () =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out waiting for agent_settled. stdout=${stdout} stderr=${stderr}`,
+              ),
+            ),
+          15_000,
+        );
+        const check = () => {
+          for (const raw of stdout.split("\n")) {
+            if (!raw.trim()) continue;
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (parsed.type === "agent_settled") {
+                clearTimeout(timer);
+                child.stdout.off("data", check);
+                resolve(parsed);
+                return;
+              }
+            } catch {
+              // ignore partial line
+            }
+          }
+        };
+        child.stdout.on("data", check);
+        check();
+      });
+
+    child.stdin.write(
+      JSON.stringify({ id: "1", type: "prompt", message: "Check vault" }) +
+        "\n",
+    );
+    const settled = await waitForSettled();
+    expect(settled.aborted).toBe(false);
+    child.stdin.end();
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+    expect(llmRequests).toHaveLength(2);
+    expect(llmRequests[0]!.tools).toEqual([
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+    ]);
+    expect(llmRequests[0]!.systemPrompt).toContain("vault (tool_search):");
+    expect(llmRequests[0]!.systemPrompt).not.toContain(
+      "computer (tool_search):",
+    );
+    expect(llmRequests[1]!.tools).toEqual([
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "tool_search",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+      "mcp__vault__secret_lookup",
+    ]);
+
+    const kvStatuses = stdout
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .flatMap((line) => {
+        try {
+          const frame = JSON.parse(line) as Record<string, unknown>;
+          if (
+            frame.type === "extension_ui_request" &&
+            frame.method === "setStatus" &&
+            frame.statusKey === "linger.kv_cache" &&
+            typeof frame.statusText === "string"
+          ) {
+            return [JSON.parse(frame.statusText) as Record<string, unknown>];
+          }
+        } catch {
+          // ignore non-JSON line
+        }
+        return [];
+      });
+    expect(kvStatuses).toEqual([
+      expect.objectContaining({
+        turnIndex: 0,
+        deferredToolsLoaded: false,
+      }),
+      expect.objectContaining({
+        turnIndex: 1,
+        deferredToolsLoaded: true,
+      }),
+    ]);
+  } finally {
+    if (mcpServer) {
+      await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));
+    }
+    if (llmServer) {
+      await new Promise<void>((resolve) => llmServer!.close(() => resolve()));
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("strips tool_search and sorts late-connecting direct MCP servers before Turn 1 and Turn 2 in real Pi RPC", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-late-direct-"));
+  const { createServer } = await import("node:http");
+  let mcpServer: ReturnType<typeof createServer> | undefined;
+  let llmServer: ReturnType<typeof createServer> | undefined;
+  try {
+    let turn0StartedResolve: (() => void) | undefined;
+    const turn0Started = new Promise<void>((resolve) => {
+      turn0StartedResolve = resolve;
+    });
+    let alphaToolsListedResolve: (() => void) | undefined;
+    const alphaToolsListed = new Promise<void>((resolve) => {
+      alphaToolsListedResolve = resolve;
+    });
+
+    mcpServer = createServer((request, response) => {
+      void (async () => {
+        if (request.method === "GET" || request.method === "DELETE") {
+          response.writeHead(405).end();
+          return;
+        }
+        const isAlpha = request.url?.includes("/alpha") ?? false;
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const message = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number | string;
+          method?: string;
+        };
+        if (message.method === "notifications/initialized") {
+          response.writeHead(202).end();
+          return;
+        }
+        const reply = (result: Record<string, unknown>) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+          );
+        };
+        if (message.method === "initialize") {
+          reply({
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: {
+              name: isAlpha ? "fixture-alpha" : "linger-local-tools",
+              version: "0.0.0-test",
+            },
+          });
+          return;
+        }
+        if (message.method === "tools/list") {
+          if (isAlpha) {
+            // Hold tools/list until Turn 0's LLM request arrives (guaranteeing
+            // waitForDirectServers has already timed out regardless of CI load)
+            // so /alpha registers via mcpPi.registerTool strictly mid-Turn-0.
+            await turn0Started;
+            reply({
+              tools: [
+                {
+                  name: "ping",
+                  description: "Ping alpha server",
+                  inputSchema: { type: "object", properties: {} },
+                },
+              ],
+            });
+            setTimeout(() => alphaToolsListedResolve?.(), 50);
+            return;
+          }
+          reply({
+            tools: [
+              {
+                name: "ui_exec",
+                description: "Execute UI script",
+                inputSchema: {
+                  type: "object",
+                  properties: { code: { type: "string" } },
+                  required: ["code"],
+                },
+              },
+              {
+                name: "ui_reset",
+                description: "Reset UI state",
+                inputSchema: { type: "object", properties: {} },
+              },
+            ],
+          });
+          return;
+        }
+        if (message.method === "tools/call") {
+          reply({
+            content: [{ type: "text", text: isAlpha ? "pong" : "ui-ok" }],
+          });
+          return;
+        }
+        reply({
+          isError: true,
+          content: [{ type: "text", text: "unexpected call" }],
+        });
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      mcpServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const mcpAddr = mcpServer.address();
+    if (!mcpAddr || typeof mcpAddr === "string")
+      throw new Error("MCP server did not bind TCP port");
+
+    const llmRequests: string[][] = [];
+    llmServer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          tools?: Array<{ function?: { name?: string } }>;
+        };
+        llmRequests.push((body.tools ?? []).map((t) => t.function?.name ?? ""));
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        if (llmRequests.length === 1) {
+          // Release /alpha's tools/list now that Turn 0 is in flight, then
+          // hold Turn 0's SSE response until /alpha finishes registerTool.
+          turn0StartedResolve?.();
+          await alphaToolsListed;
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-late-0",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_ui_0",
+                        type: "function",
+                        function: {
+                          name: "mcp__computer__ui_exec",
+                          arguments: JSON.stringify({ code: "return 1;" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\ndata: ${JSON.stringify({
+              id: "chatcmpl-late-0",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 4,
+                total_tokens: 14,
+              },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        if (llmRequests.length === 2) {
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-late-1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_alpha_1",
+                        type: "function",
+                        function: {
+                          name: "mcp__alpha__ping",
+                          arguments: JSON.stringify({}),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\ndata: ${JSON.stringify({
+              id: "chatcmpl-late-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: {
+                prompt_tokens: 15,
+                completion_tokens: 4,
+                total_tokens: 19,
+              },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        response.end(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-late-2",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "All done." },
+              },
+            ],
+          })}\n\ndata: ${JSON.stringify({
+            id: "chatcmpl-late-2",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 3,
+              total_tokens: 23,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      llmServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const llmAddr = llmServer.address();
+    if (!llmAddr || typeof llmAddr === "string")
+      throw new Error("LLM server did not bind TCP port");
+
+    const agentDir = path.join(root, "agent");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [{ id: "test-qwen" }],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const mcpConfigPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          alpha: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/alpha`,
+          },
+          computer: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/computer`,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const systemPromptPath = path.join(root, "prompt.md");
+    await writeFile(systemPromptPath, "Base prompt", { mode: 0o600 });
+
+    const piCliPath = fileURLToPath(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+        import.meta.url,
+      ),
+    );
+    const piMcpPath = fileURLToPath(
+      new URL("../tools/pi-mcp.mjs", import.meta.url),
+    );
+    const shellTool = process.platform === "win32" ? "powershell" : "bash";
+
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      process.execPath,
+      [
+        piCliPath,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--system-prompt",
+        systemPromptPath,
+        "--model",
+        "localmodels/test-qwen",
+        "--extension",
+        piMcpPath,
+        "--tools",
+        `read,${shellTool},edit,write,grep,find,ls,tool_search,mcp__*`,
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PI_CODING_AGENT_DIR: agentDir,
+          LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    const answeredReviews = new Set<string>();
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      for (const raw of stdout.split("\n")) {
+        if (!raw.trim()) continue;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (
+            parsed.type === "extension_ui_request" &&
+            parsed.method === "input" &&
+            parsed.title === "linger.permission_review" &&
+            typeof parsed.id === "string" &&
+            !answeredReviews.has(parsed.id)
+          ) {
+            answeredReviews.add(parsed.id);
+            child.stdin.write(
+              JSON.stringify({
+                type: "extension_ui_response",
+                id: parsed.id,
+                value: JSON.stringify({ allow: true }),
+              }) + "\n",
+            );
+          }
+        } catch {
+          // ignore partial line
+        }
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    const waitForSettled = () =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out waiting for agent_settled. stdout=${stdout} stderr=${stderr}`,
+              ),
+            ),
+          25_000,
+        );
+        const check = () => {
+          for (const raw of stdout.split("\n")) {
+            if (!raw.trim()) continue;
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (parsed.type === "agent_settled") {
+                clearTimeout(timer);
+                child.stdout.off("data", check);
+                resolve(parsed);
+                return;
+              }
+            } catch {
+              // ignore partial line
+            }
+          }
+        };
+        child.stdout.on("data", check);
+        check();
+      });
+
+    child.stdin.write(
+      JSON.stringify({ id: "1", type: "prompt", message: "Run late test" }) +
+        "\n",
+    );
+    const settled = await waitForSettled();
+    expect(settled.aborted).toBe(false);
+    child.stdin.end();
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+    expect(llmRequests).toHaveLength(3);
+    expect(llmRequests[0]).toEqual([
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+    ]);
+    // Both Turn 1 (immediately after late >10s registerTool, before turn_start)
+    // and Turn 2 omit tool_search completely while Pi's transcript toolsAdded
+    // delta appends mcp__alpha__ping after Turn 0's prefix.
+    const expectedAfterAlpha = [
+      "read",
+      shellTool,
+      "edit",
+      "write",
+      "grep",
+      "find",
+      "ls",
+      "mcp__computer__ui_exec",
+      "mcp__computer__ui_reset",
+      "mcp__alpha__ping",
+    ];
+    expect(llmRequests[1]).not.toContain("tool_search");
+    expect(llmRequests[1]).toEqual(expectedAfterAlpha);
+    expect(llmRequests[2]).toEqual(expectedAfterAlpha);
+  } finally {
+    if (mcpServer) {
+      await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));
+    }
+    if (llmServer) {
+      await new Promise<void>((resolve) => llmServer!.close(() => resolve()));
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 35_000);

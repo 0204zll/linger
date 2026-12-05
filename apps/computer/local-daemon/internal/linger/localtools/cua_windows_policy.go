@@ -462,5 +462,5 @@ func (c *cuaSession) openWindowsURL(args json.RawMessage) (json.RawMessage, erro
 }
 
 // WindowsToolGuide describes Windows targeting and Chrome entry points.
-const WindowsToolGuide = `UI automation (computer.ui_exec): load via tool_search('ui_exec'); ui.page for live web pages (use ui.page when asked to search in a browser), ui.app/ui.window/ui.computer (list_windows, open_url) for Windows apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach file).
+const WindowsToolGuide = `UI automation (computer.ui_exec): ui.page for live web pages (use ui.page when asked to search in a browser), ui.app/ui.window/ui.computer (list_windows, open_url) for Windows apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, math/coding/writing, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach file).
 Everyday Chrome: only on BROWSER_CONNECTION_REQUIRED or BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` and end turn (never ask for tokens/--remote-debugging-port).`

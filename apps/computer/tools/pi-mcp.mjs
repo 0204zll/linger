@@ -70,17 +70,11 @@ export function registerWindowsPowerShellTool(
   return true;
 }
 
-export const DEFERRED_COMPUTER_SERVER_DESCRIPTION =
-  "Desktop window and live browser automation (ui_exec, ui_reset). Load via tool_search ONLY when automating a live webpage or desktop app; never for chat, ask-user, web search, shell commands, or generated HTML.";
-
-// Defer the managed `computer` MCP server (ui_exec, ui_reset) behind Pi's
-// native tool_search so non-UI turns never declare ui_exec to the model.
-function managedServerExposure(name) {
-  return name === "computer" ? "deferred" : "direct";
-}
-
 // This explicit extension uses Pi's public MCP implementation. It does not
 // discover ambient configuration or create another Agent execution loop.
+// Managed loopback MCP servers (including `computer`) default to direct
+// exposure so tool declarations stay identical across prefix warm-up and every
+// turn of a Run, while honoring explicit `exposure: "deferred"` entries.
 export function loadManagedMcpConfig(configPath) {
   if (!configPath || !isAbsolute(configPath)) {
     throw new Error("Managed Pi MCP configuration is missing");
@@ -110,16 +104,18 @@ export function loadManagedMcpConfig(configPath) {
       ) {
         throw new Error("Managed Pi MCP requires a bound local proxy");
       }
-      const exposure = managedServerExposure(name);
+      const exposure = config.exposure === "deferred" ? "deferred" : "direct";
+      const description =
+        typeof config.description === "string" && config.description.trim()
+          ? config.description.trim()
+          : undefined;
       return {
         name,
         config: {
           type: "http",
           url: url.href,
           exposure,
-          ...(name === "computer"
-            ? { description: DEFERRED_COMPUTER_SERVER_DESCRIPTION }
-            : {}),
+          ...(description ? { description } : {}),
           timeout: config.tool_timeout_sec ?? 180,
         },
         source: configPath,
@@ -151,6 +147,33 @@ export function sortActiveToolNames(toolNames) {
   }
   mcp.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return [...nonMcp, ...mcp];
+}
+
+/**
+ * Applies `next` as Pi's active tool list in exact index order. Pi's
+ * `AgentSession._applyToolLoadout` keeps already-active tools in their prior
+ * order (`[...kept, ...requested]`), so when membership or index order differs
+ * we clear the active loadout first and immediately apply `next`.
+ */
+export function applyOrderedActiveTools(pi, next) {
+  if (
+    typeof pi?.getActiveTools !== "function" ||
+    typeof pi?.setActiveTools !== "function" ||
+    !Array.isArray(next)
+  ) {
+    return false;
+  }
+  const current = pi.getActiveTools();
+  if (
+    Array.isArray(current) &&
+    current.length === next.length &&
+    current.every((name, idx) => name === next[idx])
+  ) {
+    return false;
+  }
+  pi.setActiveTools([]);
+  pi.setActiveTools(next);
+  return true;
 }
 
 const TEAMHUB_PROGRAM_PATTERN = /\bteamhub(?:\.(?:exe|cmd))?\b/iu;
@@ -658,6 +681,13 @@ export async function reviewToolCall(event, ui, signal) {
   };
 }
 
+function hasConfiguredDeferredMcpServer(servers) {
+  return (
+    Array.isArray(servers) &&
+    servers.some((server) => server?.config?.exposure === "deferred")
+  );
+}
+
 function computeDeferredActiveTools(pi, servers, current) {
   const deferredPrefixes = servers
     .filter((server) => server?.config?.exposure === "deferred")
@@ -665,7 +695,7 @@ function computeDeferredActiveTools(pi, servers, current) {
   const hasDirect = servers.some(
     (server) => server?.config?.exposure === "direct",
   );
-  const hasDeferred = deferredPrefixes.length > 0;
+  const hasDeferred = hasConfiguredDeferredMcpServer(servers);
   let next = hasDeferred
     ? current.filter(
         (name) => !deferredPrefixes.some((prefix) => name.startsWith(prefix)),
@@ -706,7 +736,31 @@ export async function mountManagedMcp(
         ]),
       ),
     );
+  const reconcileRegisteredActiveTools = () => {
+    if (
+      typeof pi.getActiveTools !== "function" ||
+      typeof pi.setActiveTools !== "function"
+    ) {
+      return;
+    }
+    const servers =
+      typeof pi.getMcpServers === "function" ? pi.getMcpServers() : [];
+    const current = pi.getActiveTools();
+    const next = hasConfiguredDeferredMcpServer(servers)
+      ? current
+      : current.filter((name) => name !== "tool_search");
+    applyOrderedActiveTools(pi, sortActiveToolNames(next));
+  };
   const mcpPi = shadow(pi, {
+    ...(typeof pi.registerTool === "function"
+      ? {
+          registerTool: (tool) => {
+            const registered = pi.registerTool(tool);
+            reconcileRegisteredActiveTools();
+            return registered;
+          },
+        }
+      : {}),
     on: (event, handler) => {
       if (event !== "mcp_servers_change") return pi.on(event, handler);
       return pi.on(event, (ev, ctx) => {
@@ -797,12 +851,7 @@ export async function mountManagedMcp(
         config,
       }));
       const { next } = computeDeferredActiveTools(pi, servers, current);
-      if (
-        next.length !== current.length ||
-        next.some((name, idx) => name !== current[idx])
-      ) {
-        pi.setActiveTools(next);
-      }
+      applyOrderedActiveTools(pi, sortActiveToolNames(next));
     }
     return syncError ? { ok: false, error: syncError } : { ok: true };
   };
@@ -2941,14 +2990,7 @@ export default async function managedExtension(pi) {
         }
       }
     }
-    const sorted = sortActiveToolNames(current);
-    const activeBefore = pi.getActiveTools();
-    if (
-      sorted.length !== activeBefore.length ||
-      sorted.some((name, index) => name !== activeBefore[index])
-    ) {
-      pi.setActiveTools(sorted);
-    }
+    applyOrderedActiveTools(pi, sortActiveToolNames(current));
     return undefined;
   });
 }
