@@ -25,6 +25,8 @@ export interface AgentEffectiveResources {
   readonly connectedAppKeys: readonly string[];
   /** Sorted keys of every catalog app the Human can connect. */
   readonly connectableAppKeys: readonly string[];
+  /** Sorted IDs of web search backends with a usable saved API key. */
+  readonly webSearchKeyBackends?: readonly string[];
 }
 
 export interface AgentResourcesResolver {
@@ -96,12 +98,20 @@ export const parseAgentEffectiveResources = (
       };
     }),
   });
+  const webSearchKeyBackends = Array.isArray(value.web_search_key_backends)
+    ? value.web_search_key_backends.filter(
+        (item): item is string => typeof item === "string" && item.length > 0,
+      )
+    : [];
   return Object.freeze({
     effectiveSha256: resources.effectiveSha256,
     skills: resources.skills,
     connectedApps: value.connected_apps,
     connectedAppKeys: Object.freeze([...value.connected_app_keys]),
     connectableAppKeys: Object.freeze([...value.connectable_app_keys]),
+    ...(webSearchKeyBackends.length > 0
+      ? { webSearchKeyBackends: Object.freeze(webSearchKeyBackends) }
+      : {}),
   });
 };
 

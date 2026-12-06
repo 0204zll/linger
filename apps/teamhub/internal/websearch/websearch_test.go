@@ -23,10 +23,11 @@ import (
 )
 
 type memoryStore struct {
-	mu      sync.Mutex
-	rows    map[string]store.ListWebSearchKeysRow
-	chosen  pgtype.Text
-	setting bool
+	mu                sync.Mutex
+	rows              map[string]store.ListWebSearchKeysRow
+	chosen            pgtype.Text
+	allowProviderOpen bool
+	setting           bool
 }
 
 func newMemoryStore() *memoryStore {
@@ -83,19 +84,29 @@ func (m *memoryStore) RecordWebSearchKeyAnswer(_ context.Context, arg store.Reco
 	return nil
 }
 
-func (m *memoryStore) GetWebSearchDefaultBackend(context.Context) (string, error) {
+func (m *memoryStore) GetWebSearchSettings(context.Context) (store.GetWebSearchSettingsRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.setting {
-		return "", pgx.ErrNoRows
+		return store.GetWebSearchSettingsRow{}, pgx.ErrNoRows
 	}
-	return m.chosen.String, nil
+	return store.GetWebSearchSettingsRow{
+		DefaultBackend:    m.chosen.String,
+		AllowProviderOpen: m.allowProviderOpen,
+	}, nil
 }
 
 func (m *memoryStore) SetWebSearchDefaultBackend(_ context.Context, value pgtype.Text) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.chosen, m.setting = value, true
+	return nil
+}
+
+func (m *memoryStore) SetWebSearchAllowProviderOpen(_ context.Context, allow bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.allowProviderOpen, m.setting = allow, true
 	return nil
 }
 
@@ -155,8 +166,7 @@ func newFakeProviders(t *testing.T, handle func(w http.ResponseWriter, r seen)) 
 
 func (f *fakeProviders) endpoints() Endpoints {
 	return Endpoints{Tavily: f.server.URL + "/tavily", Brave: f.server.URL + "/brave", Firecrawl: f.server.URL + "/firecrawl",
-		YouAPI: f.server.URL + "/youapi", YouIndex: f.server.URL + "/youindex", YouMCP: f.server.URL + "/mcp/free",
-		DuckDuckGo: f.server.URL + "/ddg", Exa: f.server.URL + "/exa", Client: f.server.Client()}
+		Exa: f.server.URL + "/exa", Client: f.server.Client()}
 }
 
 func (f *fakeProviders) seen() []seen {
@@ -206,15 +216,13 @@ func TestRunSendsEachProviderItsRequestAndNormalizesResults(t *testing.T) {
 			writeJSON(w, 200, `{"web":{"results":[{"title":"B &amp; co","url":"https://b.example","description":"a <strong>bold</strong> hit","age":"2 days ago"}]}}`)
 		case "/firecrawl/v2/search":
 			writeJSON(w, 200, `{"success":true,"data":{"web":[{"title":"F","url":"https://f.example","description":"firecrawl"}]}}`)
-		case "/youindex/v1/search":
-			writeJSON(w, 200, `{"results":{"web":[{"title":"Y","url":"https://y.example","snippets":["you snippet"],"page_age":"2026-10-01T00:00:00"}]}}`)
 		default:
 			t.Errorf("unexpected %s %s", r.method, r.path)
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
 	s, keys := newTestService(t, fake)
-	for _, b := range []Backend{Tavily, Brave, Firecrawl, You} {
+	for _, b := range []Backend{Tavily, Brave, Firecrawl} {
 		saveRaw(t, s, keys, b, string(b)+"-secret", "verified")
 	}
 	cases := []struct {
@@ -228,8 +236,6 @@ func TestRunSendsEachProviderItsRequestAndNormalizesResults(t *testing.T) {
 			Result{Title: "B & co", URL: "https://b.example", Snippet: "a bold hit", PublishedAt: "2 days ago"}},
 		{Firecrawl, Request{Command: CommandSearch, Query: "q three", Recency: "month"},
 			Result{Title: "F", URL: "https://f.example", Snippet: "firecrawl"}},
-		{You, Request{Command: CommandSearch, Query: "q four", Recency: "year"},
-			Result{Title: "Y", URL: "https://y.example", Snippet: "you snippet", PublishedAt: "2026-10-01T00:00:00"}},
 	}
 	for _, tc := range cases {
 		tc.request.Backend = tc.backend
@@ -259,9 +265,6 @@ func TestRunSendsEachProviderItsRequestAndNormalizesResults(t *testing.T) {
 	if firecrawl := requests[2]; firecrawl.auth != "Bearer firecrawl-secret" || firecrawl.body["tbs"] != "qdr:m" {
 		t.Fatalf("firecrawl request = %+v", firecrawl)
 	}
-	if you := requests[3]; you.apiKey != "you-secret" || you.body["freshness"] != "year" || you.body["count"] != float64(10) {
-		t.Fatalf("you request = %+v", you)
-	}
 	// Brave's monthly window is kept from its headers.
 	row := keys.rows[string(Brave)]
 	if !row.QuotaRemaining.Valid || row.QuotaRemaining.Float64 != 1500 || row.QuotaLimit.Float64 != 2000 || !row.QuotaResetsAt.Valid {
@@ -285,7 +288,7 @@ func TestRunClassifiesProviderRefusals(t *testing.T) {
 		{"tavily 401", Tavily, reply{401, `{}`, nil}, CodeKeyRejected, 0},
 		{"tavily 432", Tavily, reply{432, `{}`, nil}, CodeQuotaExhausted, 0},
 		{"firecrawl 402", Firecrawl, reply{402, `{}`, nil}, CodeQuotaExhausted, 0},
-		{"you 429", You, reply{429, `{}`, map[string]string{"Retry-After": "7"}}, CodeRateLimited, 7 * time.Second},
+		{"exa 429", Exa, reply{429, `{}`, map[string]string{"Retry-After": "7"}}, CodeRateLimited, 7 * time.Second},
 		{"brave token", Brave, reply{422, `{"error":{"code":"SUBSCRIPTION_TOKEN_INVALID"}}`, nil}, CodeKeyRejected, 0},
 		{"brave quota", Brave, reply{429, `{"error":{"code":"QUOTA_LIMITED"}}`, nil}, CodeQuotaExhausted, 0},
 		{"brave rate", Brave, reply{429, `{"error":{"code":"RATE_LIMITED"}}`, map[string]string{"X-RateLimit-Reset": "1, 999"}}, CodeRateLimited, time.Second},
@@ -317,12 +320,9 @@ func TestRunClassifiesProviderRefusals(t *testing.T) {
 				t.Fatalf("state = %q", keys.rows[string(tc.backend)].State)
 			}
 			if tc.code == CodeQuotaExhausted || tc.code == CodeRateLimited {
-				wantReady := []Backend{Firecrawl, You, DuckDuckGo}
-				switch tc.backend {
-				case Firecrawl:
-					wantReady = []Backend{You, DuckDuckGo}
-				case You:
-					wantReady = []Backend{Firecrawl, DuckDuckGo}
+				wantReady := []Backend{Firecrawl}
+				if tc.backend == Firecrawl {
+					wantReady = []Backend{}
 				}
 				if !slices.Equal(failure.Ready, wantReady) {
 					t.Fatalf("ready = %v, want %v", failure.Ready, wantReady)
@@ -362,58 +362,69 @@ func TestRunRefusesAFilterTheBackendCannotHonorBeforeAnyCall(t *testing.T) {
 	}
 }
 
-// keylessMCP answers You.com's MCP handshake and then tools/call.
-func keylessMCP(t *testing.T, call func(w http.ResponseWriter, r seen)) func(w http.ResponseWriter, r seen) {
-	return func(w http.ResponseWriter, r seen) {
-		if r.path != "/mcp/free" {
-			t.Errorf("unexpected %s %s", r.method, r.path)
-			w.WriteHeader(http.StatusNotFound)
-			return
+func TestDeprecatedBackendsReturnErrDeprecatedBackend(t *testing.T) {
+	for _, b := range []Backend{You, DuckDuckGo} {
+		if _, err := Normalize(Request{Command: CommandSearch, Backend: b, Query: "q"}); !errors.Is(err, ErrDeprecatedBackend) {
+			t.Fatalf("Normalize(search %s) = %v, want ErrDeprecatedBackend", b, err)
 		}
-		switch r.body["method"] {
-		case "initialize":
-			w.Header().Set("Mcp-Session-Id", "session-1")
-			writeJSON(w, 200, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`)
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-		default:
-			call(w, r)
+		if _, err := Normalize(Request{Command: CommandOpen, Backend: b, URL: "https://a.example"}); !errors.Is(err, ErrDeprecatedBackend) {
+			t.Fatalf("Normalize(open %s) = %v, want ErrDeprecatedBackend", b, err)
 		}
 	}
 }
 
-func TestYouWithoutAKeyUsesTheFreeMCP(t *testing.T) {
-	fake := newFakeProviders(t, keylessMCP(t, func(w http.ResponseWriter, r seen) {
-		params := r.body["params"].(map[string]any)
-		if params["name"] != "you-search" || params["arguments"].(map[string]any)["query"] != "q" {
-			t.Errorf("tools/call = %+v", params)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n\n" +
-			"data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"structuredContent\":{\"results\":{\"web\":[{\"title\":\"K\",\"url\":\"https://k.example\",\"description\":\"keyless\"}]}}}}\n\n"))
-	}))
-	s, _ := newTestService(t, fake)
-	request := search("q")
-	request.Backend = You
-	outcome, err := s.Run(t.Context(), request)
-	if err != nil || outcome.Backend != You || len(outcome.Results) != 1 || outcome.Results[0].Snippet != "keyless" {
-		t.Fatalf("Run = %+v, %v", outcome, err)
-	}
-	requests := fake.seen()
-	if len(requests) != 3 || requests[2].apiKey != "" {
-		t.Fatalf("requests = %+v", requests)
-	}
-}
-
-func TestKeylessFreeLimitAsksForAKey(t *testing.T) {
-	fake := newFakeProviders(t, keylessMCP(t, func(w http.ResponseWriter, _ seen) { writeJSON(w, 429, `{}`) }))
-	s, _ := newTestService(t, fake)
-	request := search("q")
-	request.Backend = You
-	_, err := s.Run(t.Context(), request)
+func TestDefaultSearchWithoutKeysMakesNoExternalCall(t *testing.T) {
+	fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) { t.Error("no call expected") })
+	s, keys := newTestService(t, fake)
+	// Legacy retired defaults persisted in settings are treated as unset.
+	_ = keys.SetWebSearchDefaultBackend(t.Context(), pgtype.Text{String: string(DuckDuckGo), Valid: true})
+	_, err := s.Run(t.Context(), search("q"))
 	var failure *Failure
-	if !errors.As(err, &failure) || failure.Code != CodeFreeLimit || failure.Backend != You || failure.Suggested || !failure.KeyFailure() {
-		t.Fatalf("Run = %#v", err)
+	if !errors.As(err, &failure) || failure.Code != CodeKeyRequired || !failure.Suggested || failure.Backend != "" {
+		t.Fatalf("Run without keys = %#v", err)
+	}
+	list, err := s.List(t.Context(), false)
+	if err != nil || list.DefaultSearch != "" || list.ChosenDefault != "" || list.AllowProviderOpen {
+		t.Fatalf("List without keys = %+v, %v", list, err)
+	}
+	settings, err := s.SetAllowProviderOpen(t.Context(), true)
+	if err != nil || !settings.AllowProviderOpen {
+		t.Fatalf("SetAllowProviderOpen = %+v, %v", settings, err)
+	}
+	list, err = s.List(t.Context(), false)
+	if err != nil || !list.AllowProviderOpen {
+		t.Fatalf("List after SetAllowProviderOpen = %+v, %v", list, err)
+	}
+}
+
+func TestReadyOthersFiltersByFullRequest(t *testing.T) {
+	fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) { writeJSON(w, 429, `{}`) })
+	s, keys := newTestService(t, fake)
+	saveRaw(t, s, keys, Tavily, "t", "verified")
+	saveRaw(t, s, keys, Brave, "b", "verified")
+	saveRaw(t, s, keys, Firecrawl, "f", "verified")
+	saveRaw(t, s, keys, Exa, "e", "verified")
+	req, err := Normalize(Request{Command: CommandSearch, Backend: Tavily, Query: "q", Sites: []string{"a.example", "b.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Run(t.Context(), req)
+	var failure *Failure
+	if !errors.As(err, &failure) || !slices.Equal(failure.Ready, []Backend{Exa}) {
+		t.Fatalf("2-site ready = %#v, want [exa]", failure)
+	}
+}
+
+func TestUsableKeyBackendsListsNonRejectedActiveKeys(t *testing.T) {
+	fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) { t.Error("no call expected") })
+	s, keys := newTestService(t, fake)
+	saveRaw(t, s, keys, Exa, "e", "unverified")
+	saveRaw(t, s, keys, Tavily, "t", "verified")
+	saveRaw(t, s, keys, Brave, "b", "rejected")
+	saveRaw(t, s, keys, You, "y", "verified")
+	got, err := s.UsableKeyBackends(t.Context())
+	if err != nil || !slices.Equal(got, []Backend{Exa, Tavily}) {
+		t.Fatalf("UsableKeyBackends = %v, %v", got, err)
 	}
 }
 
@@ -465,12 +476,10 @@ func TestDefaultSearchUsesTheChosenDefaultWithoutFallingBack(t *testing.T) {
 		t.Fatalf("default Run = %+v, %v", outcome, err)
 	}
 	saveRaw(t, s, keys, Firecrawl, "provider-secret", "rejected")
-	var failure *Failure
-	if _, err = s.Run(t.Context(), search("q")); !errors.As(err, &failure) || failure.Code != CodeKeyRejected ||
-		failure.Backend != Firecrawl || failure.Suggested {
-		t.Fatalf("Run with a rejected chosen default = %#v", err)
+	if outcome, err = s.Run(t.Context(), search("q")); err != nil || outcome.Backend != Brave {
+		t.Fatalf("Run after chosen default rejected falls through to next usable key = %+v, %v", outcome, err)
 	}
-	if list, err := s.List(t.Context(), false); err != nil || list.DefaultSearch != Firecrawl || list.ChosenDefault != Firecrawl {
+	if list, err := s.List(t.Context(), false); err != nil || list.DefaultSearch != Brave || list.ChosenDefault != Firecrawl {
 		t.Fatalf("List with a rejected chosen default = %+v, %v", list, err)
 	}
 	if err := s.RemoveKey(t.Context(), Firecrawl); err != nil {
@@ -576,15 +585,10 @@ func TestOpenReadsThePageThroughEachBackend(t *testing.T) {
 			writeJSON(w, 200, `{"results":[{"url":"https://t.example/final","raw_content":"`+long+`"}],"failed_results":[]}`)
 		case "/firecrawl/v2/scrape":
 			writeJSON(w, 200, `{"success":true,"data":{"markdown":"","metadata":{"statusCode":404}}}`)
-		case "/youindex/v1/extract":
-			if r.body["url"] != "https://y.example" {
-				t.Errorf("extract body = %+v", r.body)
-			}
-			writeJSON(w, 200, `{"url":"https://y.example","title":"Y page","contents":{"full_page":{"markdown":"# Y"}}}`)
 		}
 	})
 	s, keys := newTestService(t, fake)
-	for _, b := range []Backend{Tavily, Firecrawl, You} {
+	for _, b := range []Backend{Tavily, Firecrawl} {
 		saveRaw(t, s, keys, b, "provider-secret", "verified")
 	}
 	open := func(b Backend, link string) (Outcome, error) {
@@ -604,28 +608,6 @@ func TestOpenReadsThePageThroughEachBackend(t *testing.T) {
 	if !errors.As(err, &failure) || failure.Code != CodePageUnreadable || failure.Backend != Firecrawl {
 		t.Fatalf("firecrawl open = %#v", err)
 	}
-	outcome, err = open(You, "https://y.example")
-	if err != nil || outcome.Page.Title != "Y page" || outcome.Page.Markdown != "# Y" || outcome.Page.Truncated {
-		t.Fatalf("you open = %+v, %v", outcome.Page, err)
-	}
-}
-
-func TestKeylessOpenReadsTheExtractOutput(t *testing.T) {
-	fake := newFakeProviders(t, keylessMCP(t, func(w http.ResponseWriter, r seen) {
-		if r.body["params"].(map[string]any)["name"] != "you-extract" {
-			t.Errorf("tools/call = %+v", r.body)
-		}
-		writeJSON(w, 200, `{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"output":[{"url":"https://k.example","title":"K","markdown":"body"}]}}}`)
-	}))
-	s, _ := newTestService(t, fake)
-	request, err := Normalize(Request{Command: CommandOpen, Backend: You, URL: "https://k.example"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := s.Run(t.Context(), request)
-	if err != nil || outcome.Page.Title != "K" || outcome.Page.Markdown != "body" {
-		t.Fatalf("Run = %+v, %v", outcome, err)
-	}
 }
 
 func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
@@ -633,7 +615,7 @@ func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 		switch r.path {
 		case "/firecrawl/v2/team/credit-usage":
 			writeJSON(w, 200, `{"success":true,"data":{"remainingCredits":420,"planCredits":500,"billingPeriodEnd":"2026-12-01T00:00:00Z"}}`)
-		case "/youapi/v1/billing/account_balance":
+		case "/tavily/usage":
 			select {
 			case <-r.ctx.Done():
 				return
@@ -649,7 +631,7 @@ func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 	saveRaw(t, s, keys, Tavily, "provider-secret", "rejected")
 	saveRaw(t, s, keys, Brave, "provider-secret", "unverified")
 	list, err := s.List(t.Context(), true)
-	if err != nil || list.DefaultSearch != Brave || list.DefaultOpen != Direct || !list.CanSaveKeys || len(list.Backends) != 7 {
+	if err != nil || list.DefaultSearch != Brave || list.DefaultOpen != Direct || !list.CanSaveKeys || len(list.Backends) != 5 {
 		t.Fatalf("List = %+v, %v", list, err)
 	}
 	byID := map[Backend]BackendView{}
@@ -663,25 +645,18 @@ func TestListReportsTiersStatesAndLiveQuota(t *testing.T) {
 		v.Quota.ResetsAt == nil || len(v.Filters) != 1 || v.MaxSites != 0 {
 		t.Fatalf("firecrawl = %+v", v)
 	}
-	if v := byID[You]; v.Status != "ready" || v.Tier != TierFree || v.TierText == "" || v.Quota.From != "unavailable" || v.Quota.Reason != "not_reported" {
-		t.Fatalf("you = %+v", v)
-	}
-	if v := byID[DuckDuckGo]; v.Status != "ready" || v.Tier != TierFree || v.TierText == "" || v.KeyState != "none" ||
-		v.MaxLimit != 10 || v.MaxSites != 1 || len(v.Commands) != 1 || v.Commands[0] != CommandSearch {
-		t.Fatalf("duckduckgo = %+v", v)
-	}
 	if v := byID[Direct]; v.Tier != TierNone || v.Status != "ready" || len(v.Commands) != 1 || v.Commands[0] != CommandOpen {
 		t.Fatalf("direct = %+v", v)
 	}
-	saveRaw(t, s, keys, You, "provider-secret", "verified")
+	saveRaw(t, s, keys, Tavily, "provider-secret", "verified")
 	start := time.Now()
 	list, err = s.List(t.Context(), true)
 	if err != nil || time.Since(start) > quotaTimeout+2*time.Second {
 		t.Fatalf("List took %s, %v", time.Since(start), err)
 	}
 	for _, view := range list.Backends {
-		if view.ID == You && (view.Tier != TierKey || view.Quota.Reason != "provider_unavailable") {
-			t.Fatalf("you with a slow usage endpoint = %+v", view)
+		if view.ID == Tavily && (view.Tier != TierKey || view.Quota.Reason != "provider_unavailable") {
+			t.Fatalf("tavily with a slow usage endpoint = %+v", view)
 		}
 	}
 }
@@ -692,10 +667,10 @@ func TestListWithoutQuotaCallsNoProvider(t *testing.T) {
 	})
 	s, keys := newTestService(t, fake)
 	saveRaw(t, s, keys, Firecrawl, "provider-secret", "verified")
-	saveRaw(t, s, keys, You, "provider-secret", "verified")
+	saveRaw(t, s, keys, Exa, "provider-secret", "verified")
 	saveRaw(t, s, keys, Tavily, "provider-secret", "verified")
 	list, err := s.List(t.Context(), false)
-	if err != nil || len(list.Backends) != 7 || len(fake.seen()) != 0 {
+	if err != nil || len(list.Backends) != 5 || len(fake.seen()) != 0 {
 		t.Fatalf("List = %+v, %v, calls %d", list, err, len(fake.seen()))
 	}
 	for _, view := range list.Backends {
@@ -715,5 +690,123 @@ func TestBackendReadsItsStatusWithoutCallingAProvider(t *testing.T) {
 	view, err := s.Backend(t.Context(), Tavily)
 	if err != nil || view.ID != Tavily || view.Status != "ready" || len(fake.seen()) != 0 {
 		t.Fatalf("Backend = %+v, %v, calls %d", view, err, len(fake.seen()))
+	}
+}
+
+func TestDefaultSearchFailsOverAcrossUsableProviders(t *testing.T) {
+	tavilyStatus := 432
+	braveStatus := 200
+	fake := newFakeProviders(t, func(w http.ResponseWriter, r seen) {
+		switch r.path {
+		case "/tavily/search":
+			if tavilyStatus == 200 {
+				writeJSON(w, 200, `{"results":[{"title":"T","url":"https://t.example","content":"hit"}]}`)
+			} else {
+				writeJSON(w, tavilyStatus, `{"detail":{"error":"quota"}}`)
+			}
+		case "/brave/res/v1/web/search":
+			if braveStatus == 200 {
+				writeJSON(w, 200, `{"web":{"results":[{"title":"B","url":"https://b.example","description":"hit"}]}}`)
+			} else {
+				writeJSON(w, braveStatus, `{}`)
+			}
+		case "/exa/search":
+			writeJSON(w, 200, `{"results":[{"title":"E","url":"https://e.example","highlights":["hit"]}]}`)
+		default:
+			t.Errorf("unexpected %s", r.path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	s, keys := newTestService(t, fake)
+	saveRaw(t, s, keys, Tavily, "tvly-secret", "verified")
+	saveRaw(t, s, keys, Brave, "brave-secret", "verified")
+
+	// Tavily quota exhausted -> automatically fails over to Brave.
+	outcome, err := s.Run(t.Context(), search("q"))
+	if err != nil || outcome.Backend != Brave || len(outcome.Results) != 1 {
+		t.Fatalf("failover from quota = %+v, %v", outcome, err)
+	}
+
+	// Both Tavily (quota) and Brave (rate-limited) fail -> preserves CodeQuotaExhausted so quota_tip fires.
+	braveStatus = 429
+	_, err = s.Run(t.Context(), search("q"))
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Code != CodeQuotaExhausted || failure.Backend != Tavily {
+		t.Fatalf("all providers failed = %#v", err)
+	}
+
+	// Chosen default Firecrawl lacks --site support, so --site skips it and succeeds via Exa.
+	saveRaw(t, s, keys, Firecrawl, "fc-secret", "verified")
+	saveRaw(t, s, keys, Exa, "exa-secret", "verified")
+	if _, err := s.SetDefault(t.Context(), Firecrawl); err != nil {
+		t.Fatal(err)
+	}
+	tavilyStatus = 401
+	braveStatus = 401
+	req := search("q")
+	req.Sites = []string{"a.example", "b.example"} // Firecrawl doesn't support sites; Brave supports max 1 site.
+	outcome, err = s.Run(t.Context(), req)
+	if err != nil || outcome.Backend != Exa {
+		t.Fatalf("filter-aware failover = %+v, %v", outcome, err)
+	}
+	if keys.rows[string(Tavily)].State != "rejected" {
+		t.Fatalf("rejected Tavily key state = %q, want rejected", keys.rows[string(Tavily)].State)
+	}
+}
+
+func TestDefaultSearchPreservesRateLimitOrUnavailableOverSecondaryRejectedKey(t *testing.T) {
+	cases := []struct {
+		name      string
+		firstCode int
+		wantCode  Code
+		wantRetry time.Duration
+	}{
+		{"rate limited then rejected", 429, CodeRateLimited, 15 * time.Second},
+		{"unavailable then rejected", 503, CodeProviderUnavailable, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeProviders(t, func(w http.ResponseWriter, r seen) {
+				switch r.path {
+				case "/tavily/search":
+					if tc.wantRetry > 0 {
+						w.Header().Set("Retry-After", "15")
+					}
+					writeJSON(w, tc.firstCode, `{}`)
+				case "/brave/res/v1/web/search":
+					writeJSON(w, 422, `{"error":{"code":"SUBSCRIPTION_TOKEN_INVALID"}}`)
+				default:
+					t.Errorf("unexpected %s", r.path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			s, keys := newTestService(t, fake)
+			saveRaw(t, s, keys, Tavily, "tvly-secret", "verified")
+			saveRaw(t, s, keys, Brave, "brave-revoked", "verified")
+			_, err := s.Run(t.Context(), search("q"))
+			var failure *Failure
+			if !errors.As(err, &failure) || failure.Code != tc.wantCode || failure.Backend != Tavily || failure.RetryAfter != tc.wantRetry {
+				t.Fatalf("Run = %#v, want code=%s backend=tavily retry=%s", err, tc.wantCode, tc.wantRetry)
+			}
+			if keys.rows[string(Brave)].State != "rejected" {
+				t.Fatalf("brave state = %q, want rejected", keys.rows[string(Brave)].State)
+			}
+		})
+	}
+}
+
+func TestUsableKeyBackendsIgnoresUnreadableKeys(t *testing.T) {
+	fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) { t.Error("no call expected") })
+	s, keys := newTestService(t, fake)
+	saveRaw(t, s, keys, Tavily, "tvly-secret", "verified")
+	// Simulate TEAMHUB_SECRET_ENCRYPTION_KEY rotation with a different box.
+	otherBox, err := secretbox.New(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated := New(keys, otherBox, fake.endpoints(), nil)
+	got, err := rotated.UsableKeyBackends(t.Context())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("UsableKeyBackends with rotated key = %v, %v", got, err)
 	}
 }

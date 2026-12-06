@@ -236,6 +236,8 @@ export function formatCommandError(
       "ready_backends",
       "unknown_skills",
       "available_skills",
+      "next",
+      "tip_posted",
       "retry_after_seconds",
       "group",
       "commands",
@@ -313,6 +315,10 @@ export function renderCommandError(error: CommandError): string {
     error.details.ready_backends.length
       ? `Ready backends: ${error.details.ready_backends.map((item) => singleLine(displayText(item))).join(", ")}`
       : "",
+    Array.isArray(error.details?.next) && error.details.next.length
+      ? `Next: ${error.details.next.map((item) => singleLine(displayText(item))).join(", ")}`
+      : "",
+    error.details?.tip_posted === true ? "Tip posted: yes" : "",
     Array.isArray(error.details?.unknown_skills)
       ? `Unknown or unavailable Skills: ${error.details.unknown_skills.map((item) => singleLine(displayText(item))).join(", ")}`
       : "",

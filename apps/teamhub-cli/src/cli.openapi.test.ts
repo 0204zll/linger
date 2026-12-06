@@ -518,24 +518,24 @@ async function respond(request: Request): Promise<Response> {
     });
   if (endpoint.endsWith("/web/backends/query"))
     return Response.json({
-      default_search: "you",
+      default_search: "tavily",
       default_open: "direct",
       can_save_keys: true,
+      allow_provider_open: false,
       backends: [
         {
-          id: "you",
-          name: "You.com",
+          id: "tavily",
+          name: "Tavily",
           description: "Web search API for AI agents and LLMs.",
-          tier: "free",
-          tier_text: "Free without a key: limited, lower quality.",
+          tier: "key",
           commands: ["search", "open"],
-          filters: ["recency"],
+          filters: ["recency", "site"],
           max_limit: 20,
-          max_sites: 0,
-          keyless: true,
+          max_sites: 10,
+          keyless: false,
           official_key_check: true,
           status: "ready",
-          key_state: "none",
+          key_state: "verified",
           quota: { from: "unavailable", reason: "not_reported" },
         },
       ],

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -156,15 +157,22 @@ func (s *Service) skipBrowserConnectionBeforeDecision(
 }
 
 // lockDecisionRoom takes the membership locks before card rows, matching Room
-// mutations.
-func lockDecisionRoom(ctx context.Context, tx pgx.Tx, roomID string) error {
+// mutations. When tipHumanActorID is non-empty, it takes the wider Human-level
+// search-key-tip lock before the Room membership lock to keep lock order
+// strictly Human -> Room -> rows.
+func lockDecisionRoom(ctx context.Context, tx pgx.Tx, roomID, tipHumanActorID string) error {
 	queries := store.New(tx)
-	_, err := queries.GetRoomTenantID(ctx, roomID)
+	tenantID, err := queries.GetRoomTenantID(ctx, roomID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if tipHumanActorID != "" {
+		if err := queries.AcquireAdvisoryTransactionLock(ctx, "search-key-tip|"+tenantID+"|"+tipHumanActorID); err != nil {
+			return err
+		}
 	}
 	return queries.AcquireAdvisoryTransactionLock(ctx, "room-membership|"+roomID)
 }
@@ -631,14 +639,24 @@ func (s *Service) answerConnectionCard(ctx context.Context, id string, answer de
 		return err
 	}
 	var alterEgo bool
+	var kind, tenantID, deciderActorID, messageID string
+	var view []byte
 	err = tx.QueryRow(ctx, `UPDATE decisions SET status='answered', answer=$2::jsonb, result=coalesce($3::jsonb,result),
  decided_at=clock_timestamp(), decided_by_actor_id=decider_actor_id, finished_at=clock_timestamp()
- WHERE id=$1 AND status='pending' RETURNING alter_ego_task_id IS NOT NULL`, id, encoded, result).Scan(&alterEgo)
+ WHERE id=$1 AND status='pending'
+ RETURNING alter_ego_task_id IS NOT NULL, kind, view, tenant_id, decider_actor_id, message_id`, id, encoded, result).
+		Scan(&alterEgo, &kind, &view, &tenantID, &deciderActorID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if isNonBlockingSearchKeyTip(kind, view) {
+		if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, deciderActorID, []string{messageID}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if err := endSettledDecision(ctx, tx, id, alterEgo); err != nil {
 		return err

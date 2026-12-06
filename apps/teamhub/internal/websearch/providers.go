@@ -24,10 +24,6 @@ const (
 	DefaultTavilyURL    = "https://api.tavily.com"
 	DefaultBraveURL     = "https://api.search.brave.com"
 	DefaultFirecrawlURL = "https://api.firecrawl.dev"
-	DefaultYouAPIURL    = "https://api.you.com"
-	DefaultYouIndexURL  = "https://ydc-index.io"
-	DefaultYouMCPURL    = "https://api.you.com/mcp/free"
-	DefaultDuckDuckGo   = "https://html.duckduckgo.com"
 	DefaultExaURL       = "https://api.exa.ai"
 )
 
@@ -44,8 +40,8 @@ const (
 // API. Client replaces the default client, which never follows a redirect so
 // a key never reaches another host.
 type Endpoints struct {
-	Tavily, Brave, Firecrawl, Exa, YouAPI, YouIndex, YouMCP, DuckDuckGo string
-	Client                                                              *http.Client
+	Tavily, Brave, Firecrawl, Exa string
+	Client                        *http.Client
 }
 
 type providers struct {
@@ -59,9 +55,7 @@ func newProviders(endpoints Endpoints) *providers {
 		fallback string
 	}{
 		{&endpoints.Tavily, DefaultTavilyURL}, {&endpoints.Brave, DefaultBraveURL},
-		{&endpoints.Firecrawl, DefaultFirecrawlURL}, {&endpoints.YouAPI, DefaultYouAPIURL},
-		{&endpoints.YouIndex, DefaultYouIndexURL}, {&endpoints.YouMCP, DefaultYouMCPURL},
-		{&endpoints.DuckDuckGo, DefaultDuckDuckGo}, {&endpoints.Exa, DefaultExaURL},
+		{&endpoints.Firecrawl, DefaultFirecrawlURL}, {&endpoints.Exa, DefaultExaURL},
 	} {
 		if *field.value == "" {
 			*field.value = field.fallback
@@ -200,10 +194,6 @@ func (p *providers) run(ctx context.Context, b Backend, key string, request Requ
 		outcome, err = p.exaSearch(ctx, key, request)
 	case b == Exa:
 		outcome, err = p.exaContents(ctx, key, request.URL)
-	case b == You && request.Command == CommandSearch:
-		outcome, err = p.youSearch(ctx, key, request)
-	case b == You:
-		outcome, err = p.youExtract(ctx, key, request.URL)
 	default:
 		return Outcome{}, nil, &Failure{Code: CodeUnsupported, Backend: b}
 	}
@@ -399,93 +389,6 @@ func (p *providers) firecrawlScrape(ctx context.Context, key, pageURL string) (O
 	return pageOutcome(pageURL, decoded.Data.Metadata.URL, decoded.Data.Metadata.Title, decoded.Data.Markdown)
 }
 
-func youHeader(key string) map[string]string { return map[string]string{"X-API-Key": key} }
-
-// youWebResults is the web results of You.com's search, from the API and from
-// the keyless MCP tool alike.
-type youWebResults struct {
-	Results struct {
-		Web []struct {
-			Title       string   `json:"title"`
-			URL         string   `json:"url"`
-			Description string   `json:"description"`
-			Snippets    []string `json:"snippets"`
-			PageAge     string   `json:"page_age"`
-		} `json:"web"`
-	} `json:"results"`
-}
-
-func (r youWebResults) outcome(limit int) Outcome {
-	results := make([]Result, 0, len(r.Results.Web))
-	for _, item := range r.Results.Web {
-		snippet := item.Description
-		if snippet == "" && len(item.Snippets) > 0 {
-			snippet = item.Snippets[0]
-		}
-		results = appendResult(results, item.Title, item.URL, snippet, item.PageAge)
-	}
-	return Outcome{Results: limitResults(results, limit)}
-}
-
-func youSearchBody(request Request) map[string]any {
-	body := map[string]any{"query": request.Query, "count": request.Limit}
-	if request.Recency != "" {
-		body["freshness"] = request.Recency
-	}
-	return body
-}
-
-func (p *providers) youSearch(ctx context.Context, key string, request Request) (Outcome, error) {
-	a, err := p.call(ctx, http.MethodPost, p.endpoints.YouIndex+"/v1/search", youHeader(key), youSearchBody(request))
-	if err != nil {
-		return Outcome{}, err
-	}
-	if err := classify(You, CommandSearch, a); err != nil {
-		return Outcome{}, err
-	}
-	var decoded youWebResults
-	if json.Unmarshal(a.body, &decoded) != nil {
-		return Outcome{}, &Failure{Code: CodeProviderUnavailable}
-	}
-	return decoded.outcome(request.Limit), nil
-}
-
-// youPage is one page of You.com's Extract API, which nests the Markdown
-// under contents.full_page.
-type youPage struct {
-	URL      string `json:"url"`
-	Title    string `json:"title"`
-	Markdown string `json:"markdown"`
-	Contents struct {
-		FullPage struct {
-			Markdown string `json:"markdown"`
-		} `json:"full_page"`
-	} `json:"contents"`
-}
-
-func (page youPage) markdown() string {
-	if page.Contents.FullPage.Markdown != "" {
-		return page.Contents.FullPage.Markdown
-	}
-	return page.Markdown
-}
-
-func (p *providers) youExtract(ctx context.Context, key, pageURL string) (Outcome, error) {
-	a, err := p.call(ctx, http.MethodPost, p.endpoints.YouIndex+"/v1/extract", youHeader(key),
-		map[string]any{"url": pageURL, "full_page": map[string]any{"extraction_formats": []string{"markdown"}}})
-	if err != nil {
-		return Outcome{}, err
-	}
-	if err := classify(You, CommandOpen, a); err != nil {
-		return Outcome{}, err
-	}
-	var page youPage
-	if json.Unmarshal(a.body, &page) != nil {
-		return Outcome{}, &Failure{Code: CodeProviderUnavailable}
-	}
-	return pageOutcome(pageURL, page.URL, page.Title, page.markdown())
-}
-
 // check asks the provider's official usage endpoint whether it accepts key,
 // and returns the quota it reports.
 func (p *providers) check(ctx context.Context, b Backend, key string) (Quota, error) {
@@ -500,8 +403,6 @@ func (p *providers) check(ctx context.Context, b Backend, key string) (Quota, er
 		endpoint, header = p.endpoints.Tavily+"/usage", bearer(key)
 	case Firecrawl:
 		endpoint, header = p.endpoints.Firecrawl+"/v2/team/credit-usage", bearer(key)
-	case You:
-		endpoint, header = p.endpoints.YouAPI+"/v1/billing/account_balance", youHeader(key)
 	default:
 		return Quota{}, ErrInvalid
 	}
@@ -578,20 +479,6 @@ func parseQuota(b Backend, body []byte, now time.Time) Quota {
 		if resets, err := time.Parse(time.RFC3339, decoded.Data.BillingPeriodEnd); err == nil {
 			quota.ResetsAt = &resets
 		}
-	case You:
-		var decoded struct {
-			Data struct {
-				Attributes struct {
-					Balance *float64 `json:"balance"`
-				} `json:"attributes"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(body, &decoded) != nil || decoded.Data.Attributes.Balance == nil {
-			return unreported
-		}
-		// You.com reports the balance in cents.
-		remaining := math.Max(0, *decoded.Data.Attributes.Balance/100)
-		quota.Remaining, quota.Unit = &remaining, "usd"
 	default:
 		return unreported
 	}

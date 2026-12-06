@@ -18,7 +18,7 @@ const maxReplayResultBytes = 24000
 
 // registerWebSearch builds web search over the keys saved in the product,
 // sealed with TEAMHUB_SECRET_ENCRYPTION_KEY. Without that key nothing can be
-// saved and only DuckDuckGo, You.com without a key and direct work.
+// saved and searches fall back to the Agent computer's anonymous browser.
 func (a *App) registerWebSearch(cfg config.Config, deps Deps) error {
 	box, err := secretBox(cfg.ExternalApps.SecretEncryptionKey)
 	if err != nil {
@@ -176,4 +176,18 @@ func (a *App) clearWebSearchDefault(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, chosen)
+}
+
+func (a *App) updateWebSearchSettings(c *gin.Context) {
+	var request httpapi.UpdateWebSearchSettingsRequest
+	if decodeJSON(c, &request) != nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Web search settings request is invalid")
+		return
+	}
+	settings, err := a.webSearch.SetAllowProviderOpen(c.Request.Context(), request.AllowProviderOpen)
+	if err != nil {
+		a.internalError(c, "update web search settings", err)
+		return
+	}
+	c.JSON(http.StatusOK, settings)
 }

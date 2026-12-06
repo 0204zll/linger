@@ -3017,6 +3017,33 @@ func (e VoiceRecordingReportState) Valid() bool {
 	}
 }
 
+// Defines values for WebSearchKeyBackend.
+const (
+	WebSearchKeyBackendBrave     WebSearchKeyBackend = "brave"
+	WebSearchKeyBackendExa       WebSearchKeyBackend = "exa"
+	WebSearchKeyBackendFirecrawl WebSearchKeyBackend = "firecrawl"
+	WebSearchKeyBackendTavily    WebSearchKeyBackend = "tavily"
+	WebSearchKeyBackendYou       WebSearchKeyBackend = "you"
+)
+
+// Valid indicates whether the value is a known member of the WebSearchKeyBackend enum.
+func (e WebSearchKeyBackend) Valid() bool {
+	switch e {
+	case WebSearchKeyBackendBrave:
+		return true
+	case WebSearchKeyBackendExa:
+		return true
+	case WebSearchKeyBackendFirecrawl:
+		return true
+	case WebSearchKeyBackendTavily:
+		return true
+	case WebSearchKeyBackendYou:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WorkItemKind.
 const (
 	WorkItemKindIssue WorkItemKind = "issue"
@@ -3158,6 +3185,9 @@ type AgentEffectiveResources struct {
 	// EffectiveSha256 Deterministic digest of the effective Skill set, connected_apps and connected_app_keys; Agent Service compares it at Run boundaries.
 	EffectiveSha256 string                `json:"effective_sha256"`
 	Skills          []AgentEffectiveSkill `json:"skills"`
+
+	// WebSearchKeyBackends Sorted IDs of web search backends that currently have a usable saved API key (non-rejected). Folded into effective_sha256 so warm sessions rebuild dynamic instructions when keys are added or removed.
+	WebSearchKeyBackends *[]WebSearchKeyBackend `json:"web_search_key_backends,omitempty"`
 }
 
 // AgentEffectiveSkill defines model for AgentEffectiveSkill.
@@ -6377,6 +6407,9 @@ type VoiceRuntimeProviderKeys struct {
 	SonioxApiKey *string `json:"soniox_api_key,omitempty"`
 	XaiApiKey    *string `json:"xai_api_key,omitempty"`
 }
+
+// WebSearchKeyBackend A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
+type WebSearchKeyBackend string
 
 // WorkItemCommentCreateRequest Concatenating segment content in order must equal body.
 type WorkItemCommentCreateRequest struct {

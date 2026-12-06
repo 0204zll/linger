@@ -131,7 +131,7 @@ export const commandExamples: Record<string, string[]> = {
   request_browser_connection: [],
   web_search: ["rust edition", "--limit", "3", "--recency", "month"],
   web_open: ["https://example.com/page", "--backend", "tavily"],
-  list_web_backends: ["--backend", "you"],
+  list_web_backends: ["--backend", "tavily"],
   connect_web_backend: ["tavily"],
   read_computer_permissions: [],
   request_computer_permission: ["--permissions", "screen_recording"],

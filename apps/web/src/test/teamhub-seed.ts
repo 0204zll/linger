@@ -1711,21 +1711,8 @@ export function createWebSearchSeed(): TeamHubWebSearchBackendList {
     tier: "key",
   };
   return {
+    allow_provider_open: false,
     backends: [
-      {
-        ...keyed,
-        commands: ["search"],
-        free_tier: "100 searches a day without a key",
-        description: "Web search API for AI agents and LLMs.",
-        id: "you",
-        key_url: "https://you.com/platform",
-        keyless: true,
-        name: "You.com",
-        quota: { from: "unavailable", reason: "not_reported" },
-        status: "ready",
-        tier: "free",
-        tier_text: "Limited and lower quality results",
-      },
       {
         ...keyed,
         description: "The real-time search engine for AI agents.",
@@ -1763,21 +1750,6 @@ export function createWebSearchSeed(): TeamHubWebSearchBackendList {
       },
       {
         ...keyed,
-        commands: ["search"],
-        description: "Private search from the Internet privacy company.",
-        id: "duckduckgo",
-        keyless: true,
-        max_limit: 10,
-        max_sites: 1,
-        name: "DuckDuckGo",
-        official_key_check: false,
-        quota: { from: "unavailable", reason: "not_reported" },
-        status: "ready",
-        tier: "free",
-        tier_text: "Free, no key: blocks searches that come too often",
-      },
-      {
-        ...keyed,
         commands: ["open"],
         description: "Reads pages from the Agent's own computer.",
         filters: [],
@@ -1794,6 +1766,5 @@ export function createWebSearchSeed(): TeamHubWebSearchBackendList {
     ],
     can_save_keys: true,
     default_open: "direct",
-    default_search: "duckduckgo",
   };
 }

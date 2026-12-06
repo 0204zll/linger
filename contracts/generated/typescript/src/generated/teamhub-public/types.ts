@@ -3090,7 +3090,7 @@ export interface paths {
     get?: never;
     /**
      * Save the deployment's API key for one web search backend.
-     * @description From a search_key card (decision_id, its decision owner only), TeamHub first runs the search or page open the card was posted for against this backend with the new key. A provider refusing the key leaves it unsaved and the card open (400 WEB_SEARCH_KEY_REJECTED). Any other outcome saves the key, verified once the provider proved it, and answers the card configured with this backend and that call's results or error code, so the Agent need not run it again. Otherwise TeamHub checks the key with the provider's official endpoint when it has one (Tavily usage, You.com account balance, Firecrawl credit usage); a Brave key is saved unverified and its first call proves it. Keys are stored encrypted with TEAMHUB_SECRET_ENCRYPTION_KEY and never returned; any signed-in Human may save one. Saving answers every other open search_key card configured with this backend and wakes the waiting Agents. 400 carries INVALID_REQUEST or WEB_SEARCH_KEY_REJECTED, 403 FORBIDDEN, 404 NOT_FOUND for a card the caller cannot see, 503 WEB_SEARCH_KEY_STORAGE_UNAVAILABLE or WEB_SEARCH_PROVIDER_UNAVAILABLE.
+     * @description From a search_key card (decision_id, its decision owner only), TeamHub first runs the search or page open the card was posted for against this backend with the new key. A provider refusing the key leaves it unsaved and the card open (400 WEB_SEARCH_KEY_REJECTED). Any other outcome saves the key, verified once the provider proved it, and answers the card configured with this backend and that call's results or error code, so the Agent need not run it again. Otherwise TeamHub checks the key with the provider's official endpoint when it has one (Tavily usage, Firecrawl credit usage); Brave and Exa keys are saved unverified and their first call proves them. Keys are stored encrypted with TEAMHUB_SECRET_ENCRYPTION_KEY and never returned; any signed-in Human may save one. Saving answers every other open search_key card configured with this backend and wakes the waiting Agents. 400 carries INVALID_REQUEST or WEB_SEARCH_KEY_REJECTED, 403 FORBIDDEN, 404 NOT_FOUND for a card the caller cannot see, 503 WEB_SEARCH_KEY_STORAGE_UNAVAILABLE or WEB_SEARCH_PROVIDER_UNAVAILABLE.
      */
     put: operations["saveWebSearchKey"];
     post?: never;
@@ -3120,6 +3120,26 @@ export interface paths {
     post?: never;
     /** Return searches without a backend to TeamHub's order. */
     delete: operations["clearWebSearchDefault"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/web-search/settings": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Update deployment-wide web search reading settings.
+     * @description Controls whether public web pages that cannot be read locally may be sent to a connected provider (Firecrawl, Tavily, or Exa). Private and intranet addresses are never sent. Any signed-in Human may update this setting.
+     */
+    put: operations["updateWebSearchSettings"];
+    post?: never;
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -7157,7 +7177,7 @@ export interface components {
       display_name: string;
     };
     /**
-     * @description profile_setup_apps and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
+     * @description profile_setup_apps, profile_setup_web_search, and profile_setup_sources are the AnotherMe setup cards; only TeamHub opens them, never an Agent.
      * @enum {string}
      */
     DecisionKind:
@@ -7166,6 +7186,7 @@ export interface components {
       | "question"
       | "runtime_permission"
       | "profile_setup_apps"
+      | "profile_setup_web_search"
       | "profile_setup_sources"
       | "connection_auth"
       | "provider_key"
@@ -7195,7 +7216,7 @@ export interface components {
      */
     DecisionApprovalScope: "once" | "task" | "always";
     /**
-     * @description A backend that takes an API key saved in the product.
+     * @description A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchKeyBackend: "tavily" | "brave" | "firecrawl" | "exa" | "you";
@@ -7205,7 +7226,7 @@ export interface components {
     AttachmentUploadToken: string;
     DecisionAnswer: {
       /**
-       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
        * @enum {string}
        */
       decision:
@@ -7354,12 +7375,14 @@ export interface components {
       screenshot?: components["schemas"]["RuntimePermissionScreenshot"];
       computer_app?: components["schemas"]["RuntimePermissionComputerApp"];
     };
-    /** @description The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_sources card has no fields. */
+    /** @description The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields. */
     ProfileSetupDecisionView: {
       /** @description Connected App keys a profile_setup_apps card offers first. */
       apps?: string[];
       /** @description Connected App keys a profile_setup_apps card offers behind "more". */
       more_apps?: string[];
+      /** @description Recommended web search providers a profile_setup_web_search card offers. */
+      web_search_backends?: components["schemas"]["WebSearchKeyBackend"][];
     };
     /** @description The view of a connection_auth decision: the Connected App the Agent needs. account is the identity the Agent asked for, when it named one. connection_id is the Connection the Human chose, once they approved. */
     ConnectionAuthDecisionView: {
@@ -7393,15 +7416,18 @@ export interface components {
       permissions: components["schemas"]["ComputerPermissionId"][];
       reason?: string;
     };
-    /** @description The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing), the provider refused the saved one (rejected), or the keyless You.com searches are used up (free_limit). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend. */
+    /** @description The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing) or the provider refused the saved one (rejected) for blocking key requests; setup_tip or quota_tip for non-blocking tip cards (free_limit is deprecated and kept for historical cards). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend. */
     SearchKeyDecisionView: {
       backend: components["schemas"]["WebSearchKeyBackend"];
       /** @enum {string} */
       origin: "requested" | "suggested";
-      /** @enum {string} */
-      reason: "missing" | "rejected" | "free_limit";
+      /**
+       * @description missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
+       * @enum {string}
+       */
+      reason: "missing" | "rejected" | "free_limit" | "setup_tip" | "quota_tip";
     };
-    /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; both AnotherMe setup kinds use profile_setup. */
+    /** @description A request waiting on one Human's decision. TeamHub runs what the decision approves and reports the result to the requesting Agent. Exactly the view property named by kind is present; all AnotherMe setup kinds use profile_setup. */
     DecisionRequestedMessageCard: {
       /** @constant */
       card_type: "personal_notice";
@@ -7429,7 +7455,7 @@ export interface components {
       agent_change?: components["schemas"]["AgentChangeDecisionView"];
       question?: components["schemas"]["QuestionDecisionView"];
       runtime_permission?: components["schemas"]["RuntimePermissionDecisionView"];
-      /** @description The view of both profile_setup_apps and profile_setup_sources. */
+      /** @description The view of profile_setup_apps, profile_setup_web_search, and profile_setup_sources. */
       profile_setup?: components["schemas"]["ProfileSetupDecisionView"];
       connection_auth?: components["schemas"]["ConnectionAuthDecisionView"];
       provider_key?: components["schemas"]["ProviderKeyDecisionView"];
@@ -9365,7 +9391,7 @@ export interface components {
       framing: "allowed" | "refused" | "unknown";
     };
     /**
-     * @description A backend that runs searches.
+     * @description A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchSearchBackend:
@@ -9376,7 +9402,7 @@ export interface components {
       | "you"
       | "duckduckgo";
     /**
-     * @description A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+     * @description A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchBackendId:
@@ -9404,7 +9430,7 @@ export interface components {
       resets_at?: components["schemas"]["Timestamp"];
       observed_at?: components["schemas"]["Timestamp"];
       /**
-       * @description no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
+       * @description no_key: no key is saved; not_reported: there is no usage endpoint to read (Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
        * @enum {string}
        */
       reason?:
@@ -9414,14 +9440,14 @@ export interface components {
         | "key_rejected"
         | "provider_unavailable";
     };
-    /** @description One backend with the static text a client shows for it and its live state. status is ready when a call would run now: DuckDuckGo and direct always, You.com also without a key, the others with a key that is not rejected. */
+    /** @description One backend with the static text a client shows for it and its live state. status is ready when a call would run now: direct always, and the keyed search backends (tavily, brave, firecrawl, exa) with a saved key that is not rejected. */
     WebSearchBackend: {
       id: components["schemas"]["WebSearchBackendId"];
       name: string;
       /** @description The provider's own one-line description of its product. */
       description: string;
       /**
-       * @description How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: without a key, on a free service with limits that TeamHub does not count (DuckDuckGo, and You.com without a key); none: direct, which needs no account.
+       * @description How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: retained in the enum for backward compatibility with older clients; none: direct, which needs no account.
        * @enum {string}
        */
       tier: "key" | "free" | "none";
@@ -9452,14 +9478,16 @@ export interface components {
       /** @description Left out when the caller asked for the list without quota. */
       quota?: components["schemas"]["WebSearchQuota"];
     };
-    /** @description Every backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) even when its key stopped working, else the first backend with a usable key in that order, else duckduckgo. */
+    /** @description Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved. */
     WebSearchBackendList: {
-      default_search: components["schemas"]["WebSearchSearchBackend"];
+      default_search?: components["schemas"]["WebSearchSearchBackend"];
       chosen_default_search?: components["schemas"]["WebSearchSearchBackend"];
       /** @constant */
       default_open: "direct";
       /** @description False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with. */
       can_save_keys: boolean;
+      /** @description When true, automatic fallback during default web open may send public web pages that cannot be read locally to a connected provider extractor (Firecrawl, Tavily, or Exa). Explicit provider calls to POST /api/agent/v1/web/open specify a backend directly. Private and intranet addresses are never sent. Defaults to false. */
+      allow_provider_open?: boolean;
       backends: components["schemas"]["WebSearchBackend"][];
     };
     SaveWebSearchKeyRequest: {
@@ -9471,8 +9499,15 @@ export interface components {
       backend: components["schemas"]["WebSearchSearchBackend"];
     };
     WebSearchDefault: {
-      default_search: components["schemas"]["WebSearchSearchBackend"];
+      default_search?: components["schemas"]["WebSearchSearchBackend"];
       chosen_default_search?: components["schemas"]["WebSearchSearchBackend"];
+    };
+    UpdateWebSearchSettingsRequest: {
+      /** @description Whether automatic fallback during default web open may hand public web pages that cannot be read locally to a connected search provider (Firecrawl, Tavily, or Exa). Explicit provider web/open calls name a backend directly. */
+      allow_provider_open: boolean;
+    };
+    WebSearchSettings: {
+      allow_provider_open: boolean;
     };
     DocumentMetadataUpdateRequest: {
       title: string;
@@ -15813,6 +15848,32 @@ export interface operations {
           "application/json": components["schemas"]["WebSearchDefault"];
         };
       };
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  updateWebSearchSettings: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateWebSearchSettingsRequest"];
+      };
+    };
+    responses: {
+      /** @description The updated settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebSearchSettings"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
     };
   };

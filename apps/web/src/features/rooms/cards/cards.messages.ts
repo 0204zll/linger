@@ -217,13 +217,18 @@ export const cardsMessages = defineMessages("cards", {
     "{backend} no longer accepts the saved key. Paste a new one.",
   freeSearchesUsedUp:
     "The free {backend} searches are used up. Add a key to keep searching.",
+  searchKeySetupTipDetail:
+    "Add a web search API key for faster, cleaner results; this won't block your task.",
+  searchKeyQuotaTipDetail:
+    "{backend} ran out of quota. Add another provider's key below or top up to keep searching; this won't block your task.",
   otherProviders: "Other providers",
   otherProvidersCount: "Other providers ({count})",
   hideOtherProviders: "Hide other providers",
-  freeLimited: "Free, limited",
   searchKeyAdded: "{backend} key added. Your Agent is continuing.",
   searchKeyAddedInstead:
     "{backend} key added instead of {requested}. Your Agent continues with {backend}.",
+  searchKeyTipAdded: "{backend} key added. Later searches will use it.",
+  connectWebSearch: "Web search boost",
 
   // A browser connection.
   labelBrowserConnection: "Browser connection requested",

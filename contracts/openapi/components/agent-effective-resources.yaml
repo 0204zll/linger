@@ -88,6 +88,17 @@ components:
             minLength: 1
             maxLength: 64
             pattern: "^[a-z0-9_]+$"
+        web_search_key_backends:
+          type: array
+          description: >-
+            Sorted IDs of web search backends that currently have a usable
+            saved API key (non-rejected). Folded into effective_sha256 so warm
+            sessions rebuild dynamic instructions when keys are added or
+            removed.
+          maxItems: 10
+          uniqueItems: true
+          items:
+            $ref: "./web-search.yaml#/components/schemas/WebSearchKeyBackend"
         skills:
           type: array
           maxItems: 100

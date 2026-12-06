@@ -13,7 +13,20 @@ import (
 )
 
 func (a *App) getAgentEffectiveResources(c *gin.Context) {
-	result, err := a.agents.EffectiveResources(c.Request.Context(), c.Param("agentId"), a.connectionProvidersConfigured(), a.agentConnectedAppKeys)
+	ctx := c.Request.Context()
+	var webSearchKeys []string
+	if a.webSearch != nil {
+		backends, err := a.webSearch.UsableKeyBackends(ctx)
+		if err != nil {
+			a.internalError(c, "list usable web search backends", err)
+			return
+		}
+		webSearchKeys = make([]string, len(backends))
+		for i, b := range backends {
+			webSearchKeys[i] = string(b)
+		}
+	}
+	result, err := a.agents.EffectiveResources(ctx, c.Param("agentId"), a.connectionProvidersConfigured(), a.agentConnectedAppKeys, webSearchKeys...)
 	switch {
 	case errors.Is(err, skill.ErrConflict), errors.Is(err, skill.ErrDependency):
 		a.writeError(c, http.StatusConflict, "SKILL_SET_CONFLICT", "the Agent Skill configuration could not be loaded")

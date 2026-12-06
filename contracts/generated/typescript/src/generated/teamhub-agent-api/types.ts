@@ -860,7 +860,7 @@ export interface paths {
     put?: never;
     /**
      * Search the web through one backend with the deployment's saved key.
-     * @description Without backend, TeamHub uses the default a Human chose exactly as if the request named it, even when its key stopped working; without a chosen default it uses the first ready backend in the order tavily, brave, firecrawl, exa, you (with a key), then DuckDuckGo, which needs no key, and details.origin is suggested. You.com without a key runs only when named or chosen. A filter the backend cannot honor is refused before any call. There is no automatic fallback to another backend. When the backend needs a key the deployment lacks, or the provider refused the saved one, or the keyless You.com searches are used up, TeamHub posts (or reuses) a search_key card in the chat and answers 409 search_key_requested; details names the card and the backend it shows. Saving any web search key answers the card and wakes the Agent with the backend to use.
+     * @description Without backend, TeamHub tries usable keyed backends in priority order: the Human's chosen default first (when usable), then tavily, brave, firecrawl, and exa, skipping backends that cannot honor the request's filters and failing over to the next usable backend when one fails. When no usable key is saved or every tried key is rejected, TeamHub posts at most one non-blocking setup_tip card per Human every 24 hours and answers 503 dependency_unavailable with details.next=["browser_search"]. When quota is exhausted across all tried backends, it posts a non-blocking quota_tip card and answers 402 search_quota_exhausted with details.next=["browser_search"]. Rate limits and transient provider errors return their regular codes with details.next=["browser_search"] and no card. With an explicit backend, there is no automatic fallback: unsupported filters are refused before any call, and missing or rejected keys post (or reuse) a blocking search_key card and answer 409 search_key_requested. Saving any web search key answers a blocking card and wakes the Agent with the replayed results or backend to use. Deprecated backends (you, duckduckgo) fail with 400 invalid_input.
      */
     post: operations["searchAgentWeb"];
     delete?: never;
@@ -880,7 +880,7 @@ export interface paths {
     put?: never;
     /**
      * Read one web page as Markdown through a provider backend.
-     * @description Only provider backends open pages here; the CLI fetches direct itself, so TeamHub never requests the page URL. The Markdown is cut at 20,000 characters. Key failures post a search_key card as search does.
+     * @description Only provider backends open pages here; the CLI fetches direct itself, so TeamHub never requests the page URL. The Markdown is cut at 20,000 characters. Explicit provider calls specify a backend directly and are not gated by allow_provider_open, which governs automatic fallback during default web open. Key failures post a search_key card as search does.
      */
     post: operations["openAgentWebPage"];
     delete?: never;
@@ -1757,6 +1757,10 @@ export interface components {
       unknown_skills?: string[];
       /** @description Effective Skill names the calling Agent can delegate. */
       available_skills?: string[];
+      /** @description Ordered next actions the Agent or CLI may take after this failure. */
+      next?: ("browser_search" | "provider_open" | "browser_open")[];
+      /** @description True when TeamHub posted a non-blocking search_key tip card for this failure so the Agent does not ask for a key in prose. */
+      tip_posted?: boolean;
       retry_after_seconds?: number;
     };
     /** @description Safe error detail returned by the TeamHub Agent API. */
@@ -2720,7 +2724,7 @@ export interface components {
       message_id: components["schemas"]["Id"];
     };
     /**
-     * @description A backend that runs searches.
+     * @description A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchSearchBackend:
@@ -2750,6 +2754,8 @@ export interface components {
       published_at?: string;
     };
     WebSearchResponse: {
+      /** @description The backend that ran this search. */
+      backend?: components["schemas"]["WebSearchSearchBackend"];
       results: components["schemas"]["WebSearchResult"][];
     };
     WebOpenRequest: {
@@ -2773,7 +2779,7 @@ export interface components {
       truncated: boolean;
     };
     /**
-     * @description A web search backend. duckduckgo searches without a key. direct opens pages only and is fetched by the Agent CLI on the Agent's computer; TeamHub never fetches a page itself.
+     * @description A web search backend. tavily, brave, firecrawl and exa take an API key saved in the product; direct opens pages on the Agent's computer. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchBackendId:
@@ -2786,6 +2792,11 @@ export interface components {
       | "direct";
     WebBackendsQuery: {
       backend?: components["schemas"]["WebSearchBackendId"];
+      /**
+       * @description When false, TeamHub lists backends and settings without calling any provider usage endpoint.
+       * @default true
+       */
+      include_quota: boolean;
     };
     /** @enum {string} */
     WebSearchCommand: "search" | "open";
@@ -2804,7 +2815,7 @@ export interface components {
       resets_at?: components["schemas"]["Timestamp"];
       observed_at?: components["schemas"]["Timestamp"];
       /**
-       * @description no_key: no key is saved; not_reported: there is no usage endpoint to read (keyless You.com, DuckDuckGo, Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
+       * @description no_key: no key is saved; not_reported: there is no usage endpoint to read (Exa, direct); not_observed: Brave has answered no call yet; key_rejected: the provider refused the saved key; provider_unavailable: the usage endpoint did not answer in time.
        * @enum {string}
        */
       reason?:
@@ -2814,14 +2825,14 @@ export interface components {
         | "key_rejected"
         | "provider_unavailable";
     };
-    /** @description One backend with the static text a client shows for it and its live state. status is ready when a call would run now: DuckDuckGo and direct always, You.com also without a key, the others with a key that is not rejected. */
+    /** @description One backend with the static text a client shows for it and its live state. status is ready when a call would run now: direct always, and the keyed search backends (tavily, brave, firecrawl, exa) with a saved key that is not rejected. */
     WebSearchBackend: {
       id: components["schemas"]["WebSearchBackendId"];
       name: string;
       /** @description The provider's own one-line description of its product. */
       description: string;
       /**
-       * @description How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: without a key, on a free service with limits that TeamHub does not count (DuckDuckGo, and You.com without a key); none: direct, which needs no account.
+       * @description How a call to the backend runs now. key: with an API key saved in the product (or one it still needs); free: retained in the enum for backward compatibility with older clients; none: direct, which needs no account.
        * @enum {string}
        */
       tier: "key" | "free" | "none";
@@ -2852,18 +2863,20 @@ export interface components {
       /** @description Left out when the caller asked for the list without quota. */
       quota?: components["schemas"]["WebSearchQuota"];
     };
-    /** @description Every backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) even when its key stopped working, else the first backend with a usable key in that order, else duckduckgo. */
+    /** @description Every active backend in TeamHub's default order. default_search is the backend a search without one uses now: the default a Human saved (chosen_default_search) when usable, else the first backend with a usable key in order (tavily, brave, firecrawl, exa). Absent when no usable key is saved. */
     WebSearchBackendList: {
-      default_search: components["schemas"]["WebSearchSearchBackend"];
+      default_search?: components["schemas"]["WebSearchSearchBackend"];
       chosen_default_search?: components["schemas"]["WebSearchSearchBackend"];
       /** @constant */
       default_open: "direct";
       /** @description False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with. */
       can_save_keys: boolean;
+      /** @description When true, automatic fallback during default web open may send public web pages that cannot be read locally to a connected provider extractor (Firecrawl, Tavily, or Exa). Explicit provider calls to POST /api/agent/v1/web/open specify a backend directly. Private and intranet addresses are never sent. Defaults to false. */
+      allow_provider_open?: boolean;
       backends: components["schemas"]["WebSearchBackend"][];
     };
     /**
-     * @description A backend that takes an API key saved in the product.
+     * @description A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
      * @enum {string}
      */
     WebSearchKeyBackend: "tavily" | "brave" | "firecrawl" | "exa" | "you";

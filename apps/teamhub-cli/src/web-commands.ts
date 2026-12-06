@@ -9,9 +9,9 @@ import { CliError } from "./errors.js";
 import { teamHubData } from "./http-client.js";
 
 type Json = Record<string, unknown>;
-const keyBackends = ["tavily", "brave", "firecrawl", "exa", "you"] as const;
-const searchBackends = [...keyBackends, "duckduckgo"] as const;
-const openBackends = ["tavily", "firecrawl", "exa", "you", "direct"] as const;
+const keyBackends = ["tavily", "brave", "firecrawl", "exa"] as const;
+const searchBackends = [...keyBackends] as const;
+const openBackends = ["tavily", "firecrawl", "exa", "direct"] as const;
 const recencies = ["day", "week", "month", "year"] as const;
 const names: Record<string, string> = {
   tavily: "Tavily",
@@ -96,8 +96,28 @@ function webFailure(error: unknown): never {
         throw authored(
           `${name} could not be reached. Try again later or use another backend; teamhub web list shows the ready ones.`,
         );
+      if (
+        Array.isArray(details.next) &&
+        details.next.includes("browser_search")
+      )
+        throw authored(
+          `No web search API key is configured. Run teamhub web connect <backend> to ask the user for one, or have them add a key in Connectors -> Web search.${
+            details.tip_posted === true
+              ? " A setup tip card was posted in chat."
+              : ""
+          }`,
+        );
       throw error;
     case "invalid_input":
+      if (
+        (details.backend === "you" || details.backend === "duckduckgo") &&
+        Array.isArray(details.next) &&
+        (details.next.includes("browser_search") ||
+          details.next.includes("browser_open"))
+      )
+        throw authored(
+          `${name} web search backend has been removed. Omit --backend to use a connected provider or run teamhub web list.`,
+        );
       if (details.backend !== undefined)
         throw authored(
           `${name} cannot run this command with these filters. Run teamhub web list to see what each backend supports.`,
@@ -157,12 +177,12 @@ const webSearch: CommandDefinition = {
     "Search the web through a provider with the deployment's saved API key.",
   readOnly: true,
   usage: [
-    "teamhub web search <query> [--backend tavily|brave|firecrawl|exa|you|duckduckgo] [--limit 1-20] [--recency day|week|month|year] [--site <domain>]...",
+    "teamhub web search <query> [--backend tavily|brave|firecrawl|exa] [--limit 1-20] [--recency day|week|month|year] [--site <domain>]...",
   ],
   arguments: ["<query>  What to search for; 1-400 characters."],
   options: {
     "--backend": flag(
-      "tavily, brave, firecrawl, exa, you or duckduckgo. Without it the user's default runs, else the first backend with a key, else duckduckgo, which needs none.",
+      "tavily, brave, firecrawl or exa. Without it TeamHub tries the user's chosen default first, then other connected providers in priority order.",
     ),
     "--limit": flag(
       "Results to return; 1-20 up to the backend's max_limit, default 10.",
@@ -174,7 +194,7 @@ const webSearch: CommandDefinition = {
     ),
   },
   notes: [
-    "A backend never falls back to another one. When it needs an API key, TeamHub posts a card asking the user for it; end your turn and the card's result wakes you with the results.",
+    "Without --backend, TeamHub fails over across connected providers that support the requested filters. With an explicit --backend, there is no automatic fallback: if it needs a key, TeamHub posts a card asking the user for it.",
   ],
   examples: [
     'teamhub web search "rust 2026 edition release date"',
@@ -272,12 +292,12 @@ const webOpen: CommandDefinition = {
     "Read one web page as Markdown, from this computer or through a provider.",
   readOnly: true,
   usage: [
-    "teamhub web open <url> [--backend direct|tavily|firecrawl|exa|you] [--output <file>]",
+    "teamhub web open <url> [--backend direct|tavily|firecrawl|exa] [--output <file>]",
   ],
   arguments: ["<url>  An absolute http or https URL."],
   options: {
     "--backend": flag(
-      "direct (default) fetches the page from this computer; tavily, firecrawl, exa or you read it through the provider, which helps with pages that need JavaScript or block plain requests.",
+      "direct (default) fetches the page from this computer; tavily, firecrawl or exa read it through the provider, which helps with pages that need JavaScript or block plain requests.",
     ),
     "--output": flag(
       "Save the Markdown to this new file instead of printing it; never overwrites.",
@@ -396,7 +416,7 @@ const webList: CommandDefinition = {
   usage: ["teamhub web list [--backend <backend>]"],
   options: {
     "--backend": flag(
-      "Show only this backend: tavily, brave, firecrawl, exa, you, duckduckgo or direct.",
+      "Show only this backend: tavily, brave, firecrawl, exa or direct.",
     ),
   },
   inputSchema: {
@@ -413,9 +433,10 @@ const webList: CommandDefinition = {
       chosen_default_search: { type: "string" },
       default_open: { type: "string" },
       can_save_keys: { type: "boolean" },
+      allow_provider_open: { type: "boolean" },
       backends: { type: "array", items: { type: "object" } },
     },
-    required: ["default_search", "default_open", "backends"],
+    required: ["default_open", "backends"],
   },
   normalize: async (args) => {
     assertPositionals(args, 0);
@@ -451,9 +472,16 @@ const webList: CommandDefinition = {
       ];
       return parts.filter(Boolean).join("  |  ");
     });
-    const chosen = result.chosen_default_search ? " (chosen by the user)" : "";
+    const chosen =
+      result.chosen_default_search &&
+      result.chosen_default_search === result.default_search
+        ? " (chosen by the user)"
+        : "";
+    const defaultSearch = result.default_search
+      ? `${line(result.default_search)}${chosen}`
+      : "none";
     return [
-      `Default search: ${line(result.default_search)}${chosen}. Default open: ${line(result.default_open)}.`,
+      `Default search: ${defaultSearch}. Default open: ${line(result.default_open)}.`,
       ...rows,
       ...(backends.some((item) => item.status !== "ready")
         ? [
@@ -473,8 +501,8 @@ const webConnect: CommandDefinition = {
   // Like apps connect it only requests a card; TeamHub reuses a pending one,
   // so a repeated call needs no receipt.
   readOnly: true,
-  usage: ["teamhub web connect <tavily|brave|firecrawl|exa|you>"],
-  arguments: ["<backend>  tavily, brave, firecrawl, exa or you."],
+  usage: ["teamhub web connect <tavily|brave|firecrawl|exa>"],
+  arguments: ["<backend>  tavily, brave, firecrawl or exa."],
   options: {},
   notes: [
     "When it posts the card, end your turn. The card's result wakes you when the user adds a key or declines. Never ask for an API key in a message.",

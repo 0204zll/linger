@@ -149,7 +149,7 @@ func (q *Queries) GetHumanRoomMemberActor(ctx context.Context, arg GetHumanRoomM
 const getPendingProfileSetupCard = `-- name: GetPendingProfileSetupCard :one
 SELECT message_id FROM decisions
 WHERE requested_by_actor_id=$1::text AND status='pending'
-  AND room_id=$2::text AND kind IN ('profile_setup_apps','profile_setup_sources')
+  AND room_id=$2::text AND kind IN ('profile_setup_apps','profile_setup_web_search','profile_setup_sources')
 ORDER BY created_at DESC,id DESC
 LIMIT 1
 `
@@ -412,7 +412,7 @@ JOIN external_connections connection
 JOIN decisions decision
   ON decision.requested_by_actor_id=grant_row.agent_actor_id AND decision.tenant_id=grant_row.tenant_id
  AND decision.decider_actor_id=grant_row.represented_human_actor_id
- AND decision.kind IN ('profile_setup_apps','profile_setup_sources') AND decision.status='pending'
+ AND decision.kind IN ('profile_setup_apps','profile_setup_web_search','profile_setup_sources') AND decision.status='pending'
 WHERE grant_row.connection_id=$1::text AND grant_row.status='active'
 ORDER BY decision.id
 `
@@ -535,7 +535,7 @@ const lockPendingProfileSetupCard = `-- name: LockPendingProfileSetupCard :one
 SELECT decision.message_id,decision.tenant_id,decision.decider_actor_id,decision.requested_by_actor_id
 FROM decisions decision
 WHERE decision.id=$1::text AND decision.status='pending'
-  AND decision.kind IN ('profile_setup_apps','profile_setup_sources')
+  AND decision.kind IN ('profile_setup_apps','profile_setup_web_search','profile_setup_sources')
 FOR UPDATE
 `
 
@@ -591,7 +591,7 @@ SELECT EXISTS(
   SELECT 1 FROM messages message
   JOIN decisions decision
     ON decision.message_id=message.card_context_message_id AND decision.room_id=message.room_id
-   AND decision.kind IN ('profile_setup_apps','profile_setup_sources')
+   AND decision.kind IN ('profile_setup_apps','profile_setup_web_search','profile_setup_sources')
   WHERE message.room_id=$1::text AND message.author_actor_id=$2::text
     AND message.message_kind='agent_runtime'
     AND EXISTS(SELECT 1 FROM external_connection_agent_grants grant_row

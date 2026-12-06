@@ -530,25 +530,32 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
   `local_speech_enabled: false` so clients hide every local speech entry.
 - Web search: `internal/websearch` runs Agent searches and page reads through
-  Tavily, Brave, Firecrawl and You.com with deployment-wide keys in
+  Tavily, Brave, Firecrawl and Exa with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each
-  call) and the chosen default in `web_search_settings`. TeamHub calls only the
-  providers' fixed API hosts; the CLI reads `direct` pages itself. A search
-  without a backend runs the chosen default as if it were named, even when its
-  key stopped working; without one it uses the first backend with a usable key,
-  else You.com's keyless MCP trial, which TeamHub does not count. A failed call
-  never falls back to another backend. MCP calls send the protocol version
-  even when the server creates no session, and complete when their matching
-  response arrives instead of waiting for the event stream to close.
-  `include_quota=false` lists the
-  backends without calling any provider. A missing or refused key,
-  or the end of the trial, posts a `search_key` card that stores the request.
-  A key added from that card replays the request first: a provider 401/403
-  leaves the key unsaved and the card open; any other outcome saves it and
-  answers the card `configured` with the backend and the call's results or
-  error code. Any save answers every other pending card `configured` with the
-  saved backend, which the Agent reruns with; saves outside a card use the
-  official check (Brave has none and stays unverified until its first call).
+  call) and settings (`default_backend`, `allow_provider_open` default false) in
+  `web_search_settings`. Retired backends (`duckduckgo`, `you`) are removed from
+  active lists and answer `400 invalid_input` with `details.next`; persisted
+  retired defaults are treated as unset and cleaned up by migration `00927`.
+  TeamHub calls only the providers' fixed API hosts; the CLI reads `direct`
+  pages itself. Without a named backend, search picks the chosen default when
+  usable else the first usable key (`tavily` → `brave` → `firecrawl` → `exa`).
+  Default searches never return `409 search_key_requested`: no usable key makes
+  no external call, posts at most one non-waking `setup_tip` card per Human
+  every 24 hours, and returns `503 dependency_unavailable` with
+  `details.next: ["browser_search"]`; quota exhaustion posts a non-waking
+  `quota_tip` card and returns `402 search_quota_exhausted` with
+  `details.next: ["browser_search"]`; rate limits and unavailability post no
+  card and return their failure code with `details.next: ["browser_search"]`.
+  Non-waking tip cards never overwrite pending blocking cards and never wake
+  any Agent when dismissed, expired, or settled by a key save. Named
+  `--backend` and `web connect` keep blocking `search_key` cards (`409
+search_key_requested`) with request replay on key save. `include_quota=false`
+  lists active backends and `allow_provider_open` without calling providers.
+  AnotherMe onboarding inserts a skippable `profile_setup_web_search` card
+  (Exa, Tavily) between apps and sources when keys can be saved and none is
+  saved yet. Effective Agent resources (`GET /v0/agents/{agentId}/effective-resources`)
+  expose usable saved key backend IDs in `web_search_key_backends` and fold
+  them into `effective_sha256`.
   Provider titles and snippets strip HTML with a tokenizer, preserving literal
   comparisons and quoted attribute boundaries. The formatter decodes entities
   once after tokenization and then applies the character limit.

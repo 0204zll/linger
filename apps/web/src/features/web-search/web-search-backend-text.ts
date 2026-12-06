@@ -12,8 +12,6 @@ const descriptions: Partial<Record<BackendId, Message<string>>> = {
   brave: m.descriptionBrave,
   firecrawl: m.descriptionFirecrawl,
   exa: m.descriptionExa,
-  you: m.descriptionYou,
-  duckduckgo: m.descriptionDuckDuckGo,
   direct: m.descriptionDirect,
 };
 
@@ -22,12 +20,6 @@ const freeTiers: Partial<Record<BackendId, Message<string>>> = {
   brave: m.freeTierBrave,
   firecrawl: m.freeTierFirecrawl,
   exa: m.freeTierExa,
-  you: m.freeTierYou,
-};
-
-const freeUses: Partial<Record<BackendId, Message<string>>> = {
-  you: m.freeUseYou,
-  duckduckgo: m.freeUseDuckDuckGo,
 };
 
 function worded(
@@ -44,7 +36,7 @@ function worded(
 
 type Backend = Pick<
   TeamHubWebSearchBackend,
-  "description" | "free_tier" | "id" | "tier_text"
+  "description" | "free_tier" | "id"
 >;
 
 /** The provider's one-line description; an unknown backend keeps TeamHub's. */
@@ -55,9 +47,4 @@ export function webSearchBackendDescription(backend: Backend, t: Translate) {
 /** What a key's free plan gives, when TeamHub says. */
 export function webSearchBackendFreeTier(backend: Backend, t: Translate) {
   return worded(freeTiers, backend.id, backend.free_tier, t);
-}
-
-/** What the keyless free use allows, when TeamHub says. */
-export function webSearchBackendFreeUse(backend: Backend, t: Translate) {
-  return worded(freeUses, backend.id, backend.tier_text, t);
 }

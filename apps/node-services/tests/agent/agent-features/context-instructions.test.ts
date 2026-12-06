@@ -61,6 +61,7 @@ interface Deployment {
   readonly connectedApps: boolean;
   readonly connectedAppKeys: readonly string[];
   readonly connectableAppKeys: readonly string[];
+  readonly webSearchKeyBackends?: readonly string[];
   /** Selected 3-tier prompt sizing for the placed model. */
   readonly instructionTier?: "full" | "compact" | "minimal";
   /** Shell syntax dialect matching the connected Local Computer OS. */
@@ -121,6 +122,9 @@ const renderComposed = (
     connectedApps: deployment.connectedApps,
     connectedAppKeys: deployment.connectedAppKeys,
     connectableAppKeys: deployment.connectableAppKeys,
+    ...(deployment.webSearchKeyBackends
+      ? { webSearchKeyBackends: deployment.webSearchKeyBackends }
+      : {}),
     instructionTier: deployment.instructionTier ?? "full",
     ...(deployment.shellDialect
       ? { shellDialect: deployment.shellDialect }
@@ -283,6 +287,25 @@ describe("execution Context instructions", () => {
       const prompt = render(scene);
       expect(prompt).not.toContain("Prefers evidence");
       expect(prompt).not.toContain("profile-data");
+    },
+  );
+
+  it.each(scenes.filter(([, scene]) => scene.contextKind !== "document"))(
+    "lists saved web search key providers in dynamic context only when present (%s)",
+    (_, scene) => {
+      const withoutKeys = renderComposed(scene, defaultDeployment)!;
+      expect(withoutKeys).not.toContain("Web search providers:");
+
+      const withKeys = renderComposed(scene, {
+        ...defaultDeployment,
+        webSearchKeyBackends: ["tavily", "exa"],
+      })!;
+      expect(withKeys).toContain(
+        "- Web search providers: the user connected tavily, exa. Prefer `teamhub web search` first for web searches (your built-in web search remains available as fallback if it fails).",
+      );
+      expect(staticPrefixBeforeMarker(withKeys)).toBe(
+        staticPrefixBeforeMarker(withoutKeys),
+      );
     },
   );
 });

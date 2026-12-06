@@ -6,7 +6,6 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   webSearchBackendDescription,
   webSearchBackendFreeTier,
-  webSearchBackendFreeUse,
 } from "./web-search-backend-text";
 
 afterEach(() => resetLanguageForTest());
@@ -30,7 +29,9 @@ describe("web search backend text", () => {
 
   it("shows nothing TeamHub did not send", async () => {
     await setLanguage("zh-CN");
-    expect(webSearchBackendFreeUse(tavily, translate)).toBeUndefined();
+    expect(
+      webSearchBackendFreeTier({ ...tavily, free_tier: undefined }, translate),
+    ).toBeUndefined();
   });
 
   it("keeps TeamHub's English for a backend this client does not know", async () => {

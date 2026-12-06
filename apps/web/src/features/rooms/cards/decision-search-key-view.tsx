@@ -133,7 +133,11 @@ export function SearchKeyDecision({
               {t(
                 view.reason === "rejected"
                   ? m.searchKeyNoLongerAccepted
-                  : m.freeSearchesUsedUp,
+                  : view.reason === "setup_tip"
+                    ? m.searchKeySetupTipDetail
+                    : view.reason === "quota_tip"
+                      ? m.searchKeyQuotaTipDetail
+                      : m.freeSearchesUsedUp,
                 { backend: target.name },
               )}
             </p>
@@ -226,9 +230,6 @@ function OtherProviders({
                 <div className="min-w-0 flex-1">
                   <p className="flex min-w-0 items-center gap-1.5 text-sm text-app-ink">
                     <span className="truncate">{backend.name}</span>
-                    {backend.tier === "free" ? (
-                      <StatusPill tone="success">{t(m.freeLimited)}</StatusPill>
-                    ) : null}
                   </p>
                   <p className="truncate text-xs text-app-muted">
                     {webSearchBackendDescription(backend, t)}
@@ -260,6 +261,16 @@ function keyResult(
   if (card.answer?.decision === "configured") {
     const saved = card.answer.backend ?? shown;
     const backend = webSearchBackendName(saved);
+    if (
+      card.search_key?.reason === "setup_tip" ||
+      card.search_key?.reason === "quota_tip"
+    ) {
+      return {
+        icon: Tick02Icon,
+        text: t(m.searchKeyTipAdded, { backend }),
+        tone: "success",
+      };
+    }
     return {
       icon: Tick02Icon,
       text:

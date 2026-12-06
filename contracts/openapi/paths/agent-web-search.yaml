@@ -5,19 +5,23 @@ search:
     security: [{ agentBearer: [] }]
     summary: Search the web through one backend with the deployment's saved key.
     description: >-
-      Without backend, TeamHub uses the default a Human chose exactly as if
-      the request named it, even when its key stopped working; without a
-      chosen default it uses the first ready backend in the order tavily,
-      brave, firecrawl, exa, you (with a key), then DuckDuckGo, which needs no key,
-      and details.origin is suggested. You.com without a key runs only when
-      named or chosen. A filter the backend cannot honor is
-      refused before any call. There is no automatic fallback to another
-      backend. When the backend needs a key the deployment lacks, or the
-      provider refused the saved one, or the keyless You.com searches are used
-      up, TeamHub posts (or reuses) a search_key card in the chat and answers
-      409 search_key_requested; details names the card and the backend it
-      shows. Saving any web search key answers the card and wakes the Agent
-      with the backend to use.
+      Without backend, TeamHub tries usable keyed backends in priority order:
+      the Human's chosen default first (when usable), then tavily, brave,
+      firecrawl, and exa, skipping backends that cannot honor the request's
+      filters and failing over to the next usable backend when one fails. When
+      no usable key is saved or every tried key is rejected, TeamHub posts at
+      most one non-blocking setup_tip card per Human every 24 hours and answers
+      503 dependency_unavailable with details.next=["browser_search"]. When
+      quota is exhausted across all tried backends, it posts a non-blocking
+      quota_tip card and answers 402 search_quota_exhausted with
+      details.next=["browser_search"]. Rate limits and transient provider
+      errors return their regular codes with details.next=["browser_search"]
+      and no card. With an explicit backend, there is no automatic fallback:
+      unsupported filters are refused before any call, and missing or rejected
+      keys post (or reuse) a blocking search_key card and answer 409
+      search_key_requested. Saving any web search key answers a blocking card
+      and wakes the Agent with the replayed results or backend to use.
+      Deprecated backends (you, duckduckgo) fail with 400 invalid_input.
     requestBody:
       required: true
       content:
@@ -68,7 +72,9 @@ open:
     description: >-
       Only provider backends open pages here; the CLI fetches direct itself,
       so TeamHub never requests the page URL. The Markdown is cut at 20,000
-      characters. Key failures post a search_key card as search does.
+      characters. Explicit provider calls specify a backend directly and are
+      not gated by allow_provider_open, which governs automatic fallback during
+      default web open. Key failures post a search_key card as search does.
     requestBody:
       required: true
       content:

@@ -171,15 +171,56 @@ describe("teamhub web search", () => {
     const f = await fixture(() =>
       teamHubError(402, "SEARCH_QUOTA_EXHAUSTED", {
         backend: "tavily",
-        ready_backends: ["brave", "you"],
+        ready_backends: ["brave", "exa"],
       }),
     );
     expect(await f.run(["web", "search", "q"])).toBe(1);
     const text = f.errors.join("");
     expect(text).toContain(
-      "The Tavily account has no credit or quota left. Run again with --backend set to a ready backend (brave, you), or tell the user.",
+      "The Tavily account has no credit or quota left. Run again with --backend set to a ready backend (brave, exa), or tell the user.",
     );
-    expect(text).toContain("Ready backends: brave, you");
+    expect(text).toContain("Ready backends: brave, exa");
+  });
+  it("reports missing default search keys and deprecated backend errors clearly", async () => {
+    const noKey = await fixture(() =>
+      teamHubError(503, "DEPENDENCY_UNAVAILABLE", {
+        next: ["browser_search"],
+        tip_posted: true,
+      }),
+    );
+    expect(await noKey.run(["web", "search", "q"])).toBe(1);
+    const noKeyText = noKey.errors.join("");
+    expect(noKeyText).toContain(
+      "No web search API key is configured. Run teamhub web connect <backend> to ask the user for one, or have them add a key in Connectors -> Web search. A setup tip card was posted in chat.",
+    );
+    expect(noKeyText).toContain("Next: browser_search");
+    expect(noKeyText).toContain("Tip posted: yes");
+
+    const deprecated = await fixture(() =>
+      teamHubError(400, "INVALID_INPUT", {
+        backend: "duckduckgo",
+        next: ["browser_search"],
+      }),
+    );
+    expect(await deprecated.run(["web", "search", "q"])).toBe(2);
+    const depText = deprecated.errors.join("");
+    expect(depText).toContain(
+      "DuckDuckGo web search backend has been removed. Omit --backend to use a connected provider or run teamhub web list.",
+    );
+    expect(depText).toContain("Next: browser_search");
+
+    const unsupported = await fixture(() =>
+      teamHubError(400, "INVALID_INPUT", {
+        backend: "firecrawl",
+        next: ["browser_search"],
+      }),
+    );
+    expect(await unsupported.run(["web", "search", "q"])).toBe(2);
+    const unsupText = unsupported.errors.join("");
+    expect(unsupText).toContain(
+      "Firecrawl cannot run this command with these filters. Run teamhub web list to see what each backend supports.",
+    );
+    expect(unsupText).not.toContain("has been removed");
   });
 });
 
@@ -250,12 +291,12 @@ describe("teamhub web open", () => {
       }),
     );
     expect(
-      await f.run(["web", "open", "https://spa.example/", "--backend", "you"]),
+      await f.run(["web", "open", "https://spa.example/", "--backend", "exa"]),
     ).toBe(0);
     expect(f.calls).toEqual([
       {
         url: "https://teamhub.example/api/agent/v1/web/open",
-        body: { url: "https://spa.example/", backend: "you" },
+        body: { url: "https://spa.example/", backend: "exa" },
       },
     ]);
     expect(f.output.join("")).toBe(
@@ -371,6 +412,36 @@ describe("teamhub web list and connect", () => {
     expect(text).toContain("free: Free without a key: limited, lower quality.");
     expect(text).toContain("free tier: Free monthly credits.");
     expect(text).toContain("run teamhub web connect <backend>");
+  });
+  it("renders Default search: none when no default_search is configured", async () => {
+    const f = await fixture(() =>
+      Response.json({
+        default_open: "direct",
+        can_save_keys: true,
+        allow_provider_open: false,
+        backends: [],
+      }),
+    );
+    expect(await f.run(["web", "list"])).toBe(0);
+    expect(f.output.join("")).toContain(
+      "Default search: none. Default open: direct.",
+    );
+
+    const fallback = await fixture(() =>
+      Response.json({
+        default_search: "brave",
+        chosen_default_search: "firecrawl",
+        default_open: "direct",
+        can_save_keys: true,
+        allow_provider_open: false,
+        backends: [],
+      }),
+    );
+    expect(await fallback.run(["web", "list"])).toBe(0);
+    expect(fallback.output.join("")).toContain(
+      "Default search: brave. Default open: direct.",
+    );
+    expect(fallback.output.join("")).not.toContain("(chosen by the user)");
   });
   it("posts the key card and tells the Agent to end its turn", async () => {
     const f = await fixture(() =>

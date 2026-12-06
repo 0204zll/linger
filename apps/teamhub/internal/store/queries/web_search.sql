@@ -31,13 +31,19 @@ UPDATE web_search_keys SET state='verified',
   updated_at=now()
 WHERE backend=sqlc.arg(backend)::text AND api_key_ciphertext=sqlc.arg(api_key_ciphertext)::bytea;
 
--- name: GetWebSearchDefaultBackend :one
-SELECT COALESCE(default_backend,'')::text AS default_backend FROM web_search_settings WHERE singleton;
+-- name: GetWebSearchSettings :one
+SELECT COALESCE(default_backend,'')::text AS default_backend, allow_provider_open
+FROM web_search_settings WHERE singleton;
 
 -- name: SetWebSearchDefaultBackend :exec
 INSERT INTO web_search_settings (singleton,default_backend)
 VALUES (true,sqlc.narg(default_backend)::text)
 ON CONFLICT (singleton) DO UPDATE SET default_backend=excluded.default_backend,updated_at=now();
+
+-- name: SetWebSearchAllowProviderOpen :exec
+INSERT INTO web_search_settings (singleton,allow_provider_open)
+VALUES (true,sqlc.arg(allow_provider_open)::boolean)
+ON CONFLICT (singleton) DO UPDATE SET allow_provider_open=excluded.allow_provider_open,updated_at=now();
 
 -- name: ClearWebSearchDefaultBackend :exec
 -- Removing a key also drops it as the default, so searches fall back to

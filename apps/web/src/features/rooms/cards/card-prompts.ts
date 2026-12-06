@@ -24,6 +24,8 @@ export function decisionCardHeading(
       break;
     case "profile_setup_apps":
       return t(m.profileSetupApps);
+    case "profile_setup_web_search":
+      return t(m.profileSetupWebSearch);
     case "profile_setup_sources":
       return t(m.profileSetupSources);
     case "connection_auth": {
@@ -56,6 +58,10 @@ export function decisionCardHeading(
           return view.origin === "suggested"
             ? t(m.searchKeyFreeLimitSuggested, { backend })
             : t(m.searchKeyFreeLimit, { backend });
+        case "setup_tip":
+          return t(m.searchKeySetupTip, { backend });
+        case "quota_tip":
+          return t(m.searchKeyQuotaTip, { backend });
       }
       break;
     }

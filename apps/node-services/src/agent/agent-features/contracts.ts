@@ -97,6 +97,8 @@ export interface ContextInstructionFacts {
   readonly connectedAppKeys: readonly string[];
   /** Keys of every catalog app the Human can connect, such as linear. */
   readonly connectableAppKeys: readonly string[];
+  /** IDs of web search backends with a usable saved API key, such as exa. */
+  readonly webSearchKeyBackends?: readonly string[];
   /**
    * 3-tier prompt sizing selected from the placed Runtime model's context
    * window: "minimal" (<= 16K), "compact" (<= 128K), or "full" (> 128K / unknown).

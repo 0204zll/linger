@@ -3892,6 +3892,8 @@ paths:
     $ref: '../paths/teamhub-public-web-search.yaml#/backendKey'
   /v0/web-search/default:
     $ref: '../paths/teamhub-public-web-search.yaml#/default'
+  /v0/web-search/settings:
+    $ref: '../paths/teamhub-public-web-search.yaml#/settings'
   /v0/work-items/{workItemId}/documents/uploads:
     parameters:
       - $ref: '#/components/parameters/WorkItemId'

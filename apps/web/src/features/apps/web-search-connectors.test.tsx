@@ -20,35 +20,21 @@ describe("Web search connectors", () => {
     renderPage(runtime);
 
     const section = await screen.findByRole("region", { name: "Web search" });
-    // Direct only opens pages and has nothing to set up.
+    // Only API-key search providers appear; keyless scrapers are removed.
     expect(cardNames(section)).toEqual([
-      "You.com",
       "Tavily",
       "Brave Search",
       "Firecrawl",
       "Exa",
-      "DuckDuckGo",
     ]);
-    // Like an app card: the free tiers show a status line, a backend that
-    // needs a key shows the provider's description and Connect.
-    expect(card(section, "DuckDuckGo")).toHaveTextContent(
-      "DuckDuckGoDefaultFree, limited",
-    );
-    expect(
-      within(card(section, "DuckDuckGo")).queryByRole("button", {
-        name: "Connect DuckDuckGo",
-      }),
-    ).toBeNull();
-    // You.com works without a key and still takes one.
-    expect(card(section, "You.com")).toHaveTextContent("Free, limited");
-    expect(
-      within(card(section, "You.com")).getByRole("button", {
-        name: "Connect You.com",
-      }),
-    ).toBeVisible();
     expect(card(section, "Tavily")).toHaveTextContent(
       "The real-time search engine for AI agents.",
     );
+    expect(
+      within(card(section, "Tavily")).getByRole("button", {
+        name: "Connect Tavily",
+      }),
+    ).toBeVisible();
 
     fireEvent.click(
       within(
@@ -60,7 +46,7 @@ describe("Web search connectors", () => {
     ).toBeNull();
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
     const searchOnly = screen.getByRole("region", { name: "Web search" });
-    expect(cardNames(searchOnly)).toHaveLength(6);
+    expect(cardNames(searchOnly)).toHaveLength(4);
     fireEvent.click(
       within(card(searchOnly, "Exa")).getByRole("button", {
         name: "Connect Exa",
@@ -93,7 +79,7 @@ describe("Web search connectors", () => {
           unit: "credits",
         },
       }),
-      you: saved({
+      exa: saved({
         key_state: "rejected",
         quota: { from: "unavailable", reason: "key_rejected" },
         status: "key_rejected",
@@ -111,7 +97,7 @@ describe("Web search connectors", () => {
     expect(card(section, "Firecrawl")).toHaveTextContent(
       "Usage unavailable right now",
     );
-    expect(card(section, "You.com")).toHaveTextContent("Key rejected");
+    expect(card(section, "Exa")).toHaveTextContent("Key rejected");
   });
 
   it("saves a key from the dialog without the Composio key flow", async () => {
@@ -195,8 +181,8 @@ describe("Web search connectors", () => {
         requests.push("clear default");
         const { chosen_default_search: _chosen, ...rest } =
           runtime.seed.webSearch;
-        runtime.seed.webSearch = { ...rest, default_search: "you" };
-        return { default_search: "you" };
+        runtime.seed.webSearch = { ...rest, default_search: "tavily" };
+        return { default_search: "tavily" };
       })
       .on("DELETE", "/v0/web-search/backends/{backend}/key", ({ params }) => {
         requests.push(`remove ${params.backend}`);
@@ -240,7 +226,7 @@ describe("Web search connectors", () => {
     ).toBeVisible();
   });
 
-  it("keeps backends with a saved key or a free tier under Connected only", async () => {
+  it("keeps only backends with a saved key under Connected only", async () => {
     const runtime = createTestTeamHubRuntime();
     setBackends(runtime, {
       firecrawl: saved({ key_state: "rejected", status: "key_rejected" }),
@@ -257,7 +243,24 @@ describe("Web search connectors", () => {
     ).toEqual(["Gmail"]);
     expect(
       cardNames(screen.getByRole("region", { name: "Web search" })),
-    ).toEqual(["You.com", "Tavily", "Firecrawl", "DuckDuckGo"]);
+    ).toEqual(["Tavily", "Firecrawl"]);
+  });
+
+  it("hides Web search under Connected only when no search key is saved and shows empty state under Web search tab", async () => {
+    const runtime = createTestTeamHubRuntime();
+    renderPage(runtime);
+
+    await screen.findByRole("region", { name: "Web search" });
+    fireEvent.click(screen.getByRole("switch", { name: "Connected only" }));
+    expect(screen.queryByRole("region", { name: "Web search" })).toBeNull();
+
+    fireEvent.click(
+      within(
+        screen.getByRole("group", { name: "Connector categories" }),
+      ).getByRole("button", { name: "Web search" }),
+    );
+    const section = screen.getByRole("region", { name: "Web search" });
+    expect(within(section).getByText("No connected apps yet.")).toBeVisible();
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {

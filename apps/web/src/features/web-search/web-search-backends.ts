@@ -42,8 +42,16 @@ export function webSearchBackendInfoQueryOptions(client: TeamHubClient) {
   });
 }
 
-const names: Record<TeamHubWebSearchKeyBackend, string> = {
+const activeKeyBackends = new Set<string>([
+  "brave",
+  "exa",
+  "firecrawl",
+  "tavily",
+]);
+
+const names: Record<string, string> = {
   brave: "Brave Search",
+  duckduckgo: "DuckDuckGo",
   exa: "Exa",
   firecrawl: "Firecrawl",
   tavily: "Tavily",
@@ -53,16 +61,17 @@ const names: Record<TeamHubWebSearchKeyBackend, string> = {
 /**
  * A key backend's display name, for text written before the backend list
  * is read (a card's settled line, its notice). Rows use the list's `name`.
+ * Retired backend IDs remain mapped so historical cards still render cleanly.
  */
 export function webSearchBackendName(id: TeamHubWebSearchKeyBackend): string {
-  return names[id];
+  return names[id] ?? id;
 }
 
-/** Whether the backend takes an API key saved in the product. */
+/** Whether the backend is an active provider that takes a saved API key. */
 export function isWebSearchKeyBackend<T extends { id: string }>(
   backend: T,
 ): backend is T & { id: TeamHubWebSearchKeyBackend } {
-  return backend.id in names;
+  return activeKeyBackends.has(backend.id);
 }
 
 /** The key page as a short label: host and path without `www.`. */
@@ -78,25 +87,25 @@ export type ShownWebSearchBackend = TeamHubWebSearchBackend & {
 };
 
 /**
- * The backends Connectors shows: the ones that search. Direct only opens
- * pages and has nothing to set up.
+ * The backends Connectors shows: the active keyed search providers. Direct
+ * only opens pages, and retired backends (You.com, DuckDuckGo) stay hidden.
  */
 export function shownWebSearchBackends(
   backends: readonly TeamHubWebSearchBackend[],
 ) {
-  return backends.filter(
-    (backend): backend is ShownWebSearchBackend => backend.id !== "direct",
+  return backends.filter((backend): backend is ShownWebSearchBackend =>
+    activeKeyBackends.has(backend.id),
   );
 }
 
 /**
- * The backends Connected only keeps: a saved key, or a free tier that works
- * without one.
+ * The backends Connected only keeps: only backends with a saved API key
+ * (including rejected keys so the user can replace them).
  */
 export function connectedWebSearchBackends(
   backends: readonly TeamHubWebSearchBackend[],
 ) {
   return shownWebSearchBackends(backends).filter(
-    (backend) => backend.key_state !== "none" || backend.tier === "free",
+    (backend) => backend.key_state !== "none",
   );
 }

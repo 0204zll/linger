@@ -181,6 +181,7 @@ export function cardNoticeLines(
     case "computer_permission":
       return [line(cardsMessages.noticeGranted, { title, who })];
     case "profile_setup_apps":
+    case "profile_setup_web_search":
     case "profile_setup_sources":
       return [
         card.answer?.decision === "skipped"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,25 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/websearch"
 )
+
+// Non-blocking search_key tip reasons: posted at most once per Human every
+// 24 hours without waking or notifying any Agent.
+const (
+	SearchKeyReasonSetupTip = "setup_tip"
+	SearchKeyReasonQuotaTip = "quota_tip"
+)
+
+func isNonBlockingSearchKeyReason(reason string) bool {
+	return reason == SearchKeyReasonSetupTip || reason == SearchKeyReasonQuotaTip
+}
+
+func isNonBlockingSearchKeyTip(kind string, rawView []byte) bool {
+	if kind != DecisionKindSearchKey || len(rawView) == 0 {
+		return false
+	}
+	var view searchKeyView
+	return json.Unmarshal(rawView, &view) == nil && isNonBlockingSearchKeyReason(view.Reason)
+}
 
 // searchKeyBackend reports whether a key card may show the backend: one that
 // takes an API key.
@@ -57,7 +77,7 @@ type searchKeyView struct {
 func (command SearchKeyDecision) draft() (decisionDraft, error) {
 	prompt, err := normalizeConnectionPrompt(command.Prompt)
 	if err != nil || !searchKeyBackend(command.Backend) ||
-		!slices.Contains([]string{"missing", "rejected", "free_limit"}, command.Reason) {
+		!slices.Contains([]string{"missing", "rejected", "free_limit", SearchKeyReasonSetupTip, SearchKeyReasonQuotaTip}, command.Reason) {
 		return decisionDraft{}, ErrInvalid
 	}
 	var request any = struct{}{}
@@ -75,10 +95,43 @@ func (command SearchKeyDecision) draft() (decisionDraft, error) {
 		view: searchKeyView{Prompt: prompt, Backend: command.Backend, Origin: origin, Reason: command.Reason}, connection: true}, nil
 }
 
-// reusePendingSearchKey returns the key card still waiting for the same Human
-// and Agent in this Room, whichever backend it shows: any saved key answers
-// it. The card then shows the latest backend, and keeps the latest request
-// for the replay; a connect request, which has none, leaves the stored one.
+// skipNonBlockingSearchKeyTip enforces the per-Human 24-hour cooldown for
+// non-blocking search_key tip cards (setup_tip and quota_tip) and ensures they
+// never post alongside or overwrite a pending blocking search_key card.
+// Callers hold the Human-level search-key-tip advisory lock before the Room lock.
+func skipNonBlockingSearchKeyTip(
+	ctx context.Context, tx pgx.Tx, tenantID, roomID, agentID, humanID string,
+) (CreateResult, bool, error) {
+	eligible, err := connectionAuthParticipants(ctx, tx, tenantID, roomID, humanID, agentID)
+	if err != nil {
+		return CreateResult{}, false, err
+	}
+	if !eligible {
+		return CreateResult{}, false, ErrForbidden
+	}
+	var skip bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(
+ SELECT 1 FROM decisions
+ WHERE tenant_id=$1 AND decider_actor_id=$2 AND kind='search_key'
+   AND (
+     created_at >= clock_timestamp() - interval '24 hours'
+     OR (room_id=$3 AND status='pending' AND coalesce(view->>'reason','') NOT IN ('setup_tip','quota_tip'))
+   )
+)`, tenantID, humanID, roomID).Scan(&skip)
+	if err != nil {
+		return CreateResult{}, false, err
+	}
+	if !skip {
+		return CreateResult{}, false, nil
+	}
+	return CreateResult{Status: http.StatusOK, Replay: true}, true, nil
+}
+
+// reusePendingSearchKey returns the blocking key card still waiting for the
+// same Human and Agent in this Room, whichever backend it shows: any saved key
+// answers it. The card then shows the latest backend, and keeps the latest
+// request for the replay; a connect request, which has none, leaves the stored
+// one. Non-blocking tip cards are never reused or overwritten as blocking cards.
 func reusePendingSearchKey(
 	ctx context.Context, tx pgx.Tx, queries *store.Queries, tenantID, roomID, agentID, humanID, alterEgoTaskID string,
 	requestJSON, viewJSON []byte,
@@ -92,7 +145,9 @@ func reusePendingSearchKey(
 	}
 	pending, found, err := pendingConnectionCard(ctx, tx, `SELECT message_id,id FROM decisions
  WHERE tenant_id=$1 AND room_id=$2 AND requested_by_actor_id=$3 AND decider_actor_id=$4
- AND kind='search_key' AND status='pending' AND alter_ego_task_id IS NOT DISTINCT FROM $5
+ AND kind='search_key' AND status='pending'
+ AND coalesce(view->>'reason','') NOT IN ('setup_tip','quota_tip')
+ AND alter_ego_task_id IS NOT DISTINCT FROM $5
  ORDER BY created_at DESC LIMIT 1`, tenantID, roomID, agentID, humanID, optionalText(alterEgoTaskID))
 	if err != nil || !found {
 		return CreateResult{}, false, err
@@ -241,6 +296,9 @@ func searchKeyNoticeText(decisionID string, decision decisionRecord, answer deci
 	var view searchKeyView
 	if err := json.Unmarshal(decision.View, &view); err != nil {
 		return "", err
+	}
+	if isNonBlockingSearchKeyReason(view.Reason) {
+		return "", nil
 	}
 	var request SearchKeyRequest
 	if len(decision.Request) > 0 {

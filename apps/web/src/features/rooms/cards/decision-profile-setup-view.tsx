@@ -11,7 +11,16 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { AppLogo } from "@/features/apps/app-logo";
+import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
+import { webSearchBackendFreeTier } from "@/features/web-search/web-search-backend-text";
+import {
+  isWebSearchKeyBackend,
+  webSearchBackendInfoQueryOptions,
+  webSearchBackendName,
+} from "@/features/web-search/web-search-backends";
+import { WebSearchKeyForm } from "@/features/web-search/web-search-key-form";
+import { WebSearchKeysUnavailable } from "@/features/web-search/web-search-keys-unavailable";
+import { webSearchBackendLogo } from "@/features/web-search/web-search-logos";
 import {
   ConnectAppStatus,
   useConnectAppFlow,
@@ -69,15 +78,17 @@ const MAX_FILES = 5;
 const listClassName = "flex w-full flex-col";
 const rowClassName = "flex min-h-12 min-w-0 items-center gap-2.5 p-2";
 
-/** The AnotherMe setup decisions: connect an app, then share links or files
- * through the link and upload slot. An answered card keeps its box with how
- * it ended in place of the replies. */
+/** The AnotherMe setup decisions: connect an app, optionally add a web search
+ * API key, then share links or files through the link and upload slot. An
+ * answered card keeps its box with how it ended in place of the replies. */
 export function ProfileSetupDecision(props: Props) {
-  return props.card.kind === "profile_setup_apps" ? (
-    <ProfileSetupApps {...props} />
-  ) : (
-    <ProfileSetupSources {...props} />
-  );
+  if (props.card.kind === "profile_setup_apps") {
+    return <ProfileSetupApps {...props} />;
+  }
+  if (props.card.kind === "profile_setup_web_search") {
+    return <ProfileSetupWebSearch {...props} />;
+  }
+  return <ProfileSetupSources {...props} />;
 }
 
 /** The Agent's ask, then the rows and the replies, or how it ended. */
@@ -211,6 +222,98 @@ function useSetupDecision({ card, messageId, onDecision }: Props) {
     }
   }
   return { decide, error, submitting };
+}
+
+function ProfileSetupWebSearch(props: Props) {
+  const t = useT();
+  const { card, currentActorId } = props;
+  const { client } = useTeamHubRuntime();
+  const list = useQuery(webSearchBackendInfoQueryOptions(client));
+  const canDecide =
+    currentActorId === card.decision_owner.id && card.status === "pending";
+  const decision = useSetupDecision(props);
+  const keyBackends = (list.data?.backends ?? []).filter(isWebSearchKeyBackend);
+  const recommended = card.profile_setup?.web_search_backends ?? [
+    "exa",
+    "tavily",
+  ];
+  const canSave = list.data?.can_save_keys !== false;
+
+  return (
+    <SetupCard
+      actions={
+        canDecide ? (
+          <SetupReplies
+            decision={decision}
+            replies={[
+              {
+                decision: "connected",
+                label: t(cardsMessages.replyConnected),
+              },
+              { decision: "skipped", label: t(cardsMessages.skipForNow) },
+            ]}
+          />
+        ) : undefined
+      }
+      card={card}
+      error={decision.error}
+    >
+      <section
+        aria-label={t(cardsMessages.connectWebSearch)}
+        className={listClassName}
+      >
+        {recommended.map((id) => {
+          const backend = keyBackends.find((item) => item.id === id);
+          const name = backend?.name ?? webSearchBackendName(id);
+          const saved =
+            backend !== undefined &&
+            backend.key_state !== "none" &&
+            backend.key_state !== "rejected";
+          const freeTier = backend && webSearchBackendFreeTier(backend, t);
+          return (
+            <div className="flex flex-col gap-1.5 p-2" key={id}>
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AppLogoTile name={name} small url={webSearchBackendLogo(id)} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {name}
+                  </p>
+                  {freeTier ? (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {freeTier}
+                    </p>
+                  ) : null}
+                </div>
+                {saved ? (
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    <span
+                      aria-hidden
+                      className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-success-text)]"
+                    />
+                    <span>{t(cardsMessages.connected)}</span>
+                  </span>
+                ) : null}
+              </div>
+              {canDecide && !saved && canSave ? (
+                <div className="sm:pl-9.5">
+                  <WebSearchKeyForm
+                    backend={backend ?? { id, name }}
+                    compact
+                    tone="secondary"
+                  />
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+        {canDecide && !canSave ? (
+          <div className="px-2 pt-1 text-xs">
+            <WebSearchKeysUnavailable />
+          </div>
+        ) : null}
+      </section>
+    </SetupCard>
+  );
 }
 
 function ProfileSetupApps(props: Props) {

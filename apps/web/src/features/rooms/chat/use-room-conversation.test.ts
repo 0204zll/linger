@@ -13,6 +13,8 @@ function cardMessage(
     owner?: string;
     requester?: string;
     expires_at?: string;
+    kind?: string;
+    search_key?: { backend: string; origin: string; reason: string };
   } = {},
 ): TeamHubMessage {
   return {
@@ -22,7 +24,7 @@ function cardMessage(
       intent: "decision_requested",
       version: 1,
       decision_id: `d-${created_at}`,
-      kind: "computer_permission",
+      kind: card.kind ?? "computer_permission",
       status: card.status ?? "pending",
       title: "Permission",
       decision_owner: {
@@ -36,6 +38,7 @@ function cardMessage(
         kind: "agent",
       },
       ...(card.expires_at ? { expires_at: card.expires_at } : {}),
+      ...(card.search_key ? { search_key: card.search_key } : {}),
     },
   } as unknown as TeamHubMessage;
 }
@@ -45,6 +48,28 @@ describe("pendingDecisionsByRequester", () => {
     ["an answered card", { status: "answered" }],
     ["a card another Human decides", { owner: "bob" }],
     ["an expired card", { expires_at: "2026-11-26T07:59:59Z" }],
+    [
+      "a non-blocking setup_tip search_key card",
+      {
+        kind: "search_key",
+        search_key: {
+          backend: "exa",
+          origin: "suggested",
+          reason: "setup_tip",
+        },
+      },
+    ],
+    [
+      "a non-blocking quota_tip search_key card",
+      {
+        kind: "search_key",
+        search_key: {
+          backend: "tavily",
+          origin: "requested",
+          reason: "quota_tip",
+        },
+      },
+    ],
   ])("leaves out %s", (_, card) => {
     const result = pendingDecisionsByRequester(
       [cardMessage("2026-11-26T07:00:00Z", card)],
@@ -82,5 +107,25 @@ describe("pendingDecisionsByRequester", () => {
       "agent-2": "2026-11-26T06:00:00Z",
     });
     expect(result.nextExpiry).toBe(Date.parse("2026-11-26T08:30:00Z"));
+  });
+
+  it("keeps blocking search_key cards as pending decisions", () => {
+    const result = pendingDecisionsByRequester(
+      [
+        cardMessage("2026-11-26T07:10:00Z", {
+          kind: "search_key",
+          search_key: {
+            backend: "tavily",
+            origin: "requested",
+            reason: "missing",
+          },
+        }),
+      ],
+      "alice",
+      NOW,
+    );
+    expect(Object.fromEntries(result.since)).toEqual({
+      "agent-1": "2026-11-26T07:10:00Z",
+    });
   });
 });

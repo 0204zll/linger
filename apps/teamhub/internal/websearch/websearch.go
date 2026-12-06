@@ -1,10 +1,10 @@
 // Package websearch runs the Agents' web searches and page reads through
-// provider APIs, with API keys saved in the product and sealed with the
-// secret box. A key serves the whole deployment and is read from the
-// database at each call, so a save applies on every replica at once. TeamHub
-// calls only the providers' fixed API hosts: it never requests a page URL
-// itself, and the direct backend is fetched by the Agent CLI. DuckDuckGo's
-// HTML results page needs no key.
+// provider APIs (Tavily, Brave, Firecrawl, Exa), with API keys saved in the
+// product and sealed with the secret box. A key serves the whole deployment
+// and is read from the database at each call, so a save applies on every
+// replica at once. TeamHub calls only the providers' fixed API hosts: it never
+// requests a page URL itself, and direct or local anonymous browser access
+// runs on the Agent's computer.
 package websearch
 
 import (
@@ -28,7 +28,8 @@ import (
 type Backend string
 
 // The backends. Direct opens pages on the Agent's computer and never reaches
-// TeamHub's calls.
+// TeamHub's calls. You and DuckDuckGo are deprecated and removed; they remain
+// defined only so handlers can recognize legacy requests and return 400.
 const (
 	Tavily     Backend = "tavily"
 	Brave      Backend = "brave"
@@ -40,20 +41,35 @@ const (
 )
 
 // keyOrder is TeamHub's default order: a search without a backend uses the
-// first one with a usable key, then DuckDuckGo.
-var keyOrder = []Backend{Tavily, Brave, Firecrawl, Exa, You}
+// chosen default when usable, else the first backend with a usable key in this
+// order.
+var keyOrder = []Backend{Tavily, Brave, Firecrawl, Exa}
 
-// searchOrder is every backend that searches, in the order lists show them.
-var searchOrder = append(slices.Clone(keyOrder), DuckDuckGo)
+// searchOrder is every active backend that searches, in the order lists show them.
+var searchOrder = slices.Clone(keyOrder)
 
-// KeyBackend reports whether b takes an API key saved in the product.
+// DeprecatedBackend reports whether b is a retired backend kept in the
+// contract enum only for backward compatibility.
+func DeprecatedBackend(b Backend) bool { return b == You || b == DuckDuckGo }
+
+// KeyBackend reports whether b is an active backend that takes an API key saved
+// in the product.
 func KeyBackend(b Backend) bool { return slices.Contains(keyOrder, b) }
 
-// SearchBackend reports whether b runs searches.
+// SearchBackend reports whether b is an active backend that runs searches.
 func SearchBackend(b Backend) bool { return slices.Contains(searchOrder, b) }
 
 // DisplayName is the provider's name as people know it.
-func DisplayName(b Backend) string { return definitions[b].name }
+func DisplayName(b Backend) string {
+	switch b {
+	case You:
+		return "You.com"
+	case DuckDuckGo:
+		return "DuckDuckGo"
+	default:
+		return definitions[b].name
+	}
+}
 
 // The commands and filters a backend may support.
 const (
@@ -66,7 +82,6 @@ const (
 // The tiers a backend runs at now.
 const (
 	TierKey  = "key"
-	TierFree = "free"
 	TierNone = "none"
 )
 
@@ -120,27 +135,14 @@ var definitions = map[Backend]definition{
 		commands: []string{CommandSearch, CommandOpen}, filters: []string{FilterRecency, FilterSite},
 		maxLimit: 20, maxSites: 10,
 		freeTier: "$10 of free credit every month; no card needed.", keyURL: "https://dashboard.exa.ai/api-keys"},
-	You: {name: "You.com", description: "Web search API for AI agents and LLMs.",
-		commands: []string{CommandSearch, CommandOpen}, filters: []string{FilterRecency},
-		maxLimit: 20, keyless: true, officialCheck: true,
-		freeTier: "Works without a key, limited; a key gives full quality and higher limits.", keyURL: "https://you.com/platform"},
-	// DuckDuckGo's results page holds about ten results and takes one site.
-	DuckDuckGo: {name: "DuckDuckGo", description: "Private search from the Internet privacy company.",
-		commands: []string{CommandSearch}, filters: []string{FilterRecency, FilterSite},
-		maxLimit: 10, maxSites: 1, keyless: true},
 	Direct: {name: "Direct", description: "Reads pages from the Agent's own computer.",
 		commands: []string{CommandOpen}, keyless: true},
 }
 
-// The free tier lines; TeamHub counts nothing for either.
-const (
-	youFreeText        = "Free without a key: limited searches with lower quality results."
-	duckDuckGoFreeText = "Free, no key: DuckDuckGo blocks searches for a while when they come too often."
-)
-
 // Save and settings refusals; the handlers map each to an error code.
 var (
 	ErrInvalid             = errors.New("the web search request is invalid")
+	ErrDeprecatedBackend   = errors.New("the web search backend has been removed")
 	ErrStorageMissing      = errors.New("the deployment has no secret encryption key")
 	ErrKeyRejected         = errors.New("the provider rejected the API key")
 	ErrProviderUnavailable = errors.New("the provider could not be reached")
@@ -155,7 +157,6 @@ type Code string
 const (
 	CodeKeyRequired         Code = "key_required"
 	CodeKeyRejected         Code = "key_rejected"
-	CodeFreeLimit           Code = "free_limit"
 	CodeQuotaExhausted      Code = "quota_exhausted"
 	CodeRateLimited         Code = "rate_limited"
 	CodeUnsupported         Code = "unsupported"
@@ -188,7 +189,7 @@ func (f *Failure) Error() string {
 
 // KeyFailure reports whether the failure asks the Human for a key.
 func (f *Failure) KeyFailure() bool {
-	return f.Code == CodeKeyRequired || f.Code == CodeKeyRejected || f.Code == CodeFreeLimit
+	return f.Code == CodeKeyRequired || f.Code == CodeKeyRejected
 }
 
 // Request is one search or page open.
@@ -257,19 +258,25 @@ type BackendView struct {
 	Quota            Quota    `json:"quota,omitzero"`
 }
 
-// List is every backend as the contract's WebSearchBackendList.
+// List is every active backend as the contract's WebSearchBackendList.
 type List struct {
-	DefaultSearch Backend       `json:"default_search"`
-	ChosenDefault Backend       `json:"chosen_default_search,omitempty"`
-	DefaultOpen   Backend       `json:"default_open"`
-	CanSaveKeys   bool          `json:"can_save_keys"`
-	Backends      []BackendView `json:"backends"`
+	DefaultSearch     Backend       `json:"default_search,omitempty"`
+	ChosenDefault     Backend       `json:"chosen_default_search,omitempty"`
+	DefaultOpen       Backend       `json:"default_open"`
+	CanSaveKeys       bool          `json:"can_save_keys"`
+	AllowProviderOpen bool          `json:"allow_provider_open"`
+	Backends          []BackendView `json:"backends"`
 }
 
 // Default is the contract's WebSearchDefault.
 type Default struct {
-	DefaultSearch Backend `json:"default_search"`
+	DefaultSearch Backend `json:"default_search,omitempty"`
 	ChosenDefault Backend `json:"chosen_default_search,omitempty"`
+}
+
+// Settings is the contract's WebSearchSettings.
+type Settings struct {
+	AllowProviderOpen bool `json:"allow_provider_open"`
 }
 
 // Store is the key and settings tables; *store.Queries implements it.
@@ -279,8 +286,9 @@ type Store interface {
 	DeleteWebSearchKey(ctx context.Context, backend string) error
 	MarkWebSearchKeyRejected(ctx context.Context, arg store.MarkWebSearchKeyRejectedParams) error
 	RecordWebSearchKeyAnswer(ctx context.Context, arg store.RecordWebSearchKeyAnswerParams) error
-	GetWebSearchDefaultBackend(ctx context.Context) (string, error)
+	GetWebSearchSettings(ctx context.Context) (store.GetWebSearchSettingsRow, error)
 	SetWebSearchDefaultBackend(ctx context.Context, defaultBackend pgtype.Text) error
+	SetWebSearchAllowProviderOpen(ctx context.Context, allowProviderOpen bool) error
 	ClearWebSearchDefaultBackend(ctx context.Context, backend string) error
 }
 
@@ -307,6 +315,31 @@ func New(keys Store, box *secretbox.Box, endpoints Endpoints, logger *slog.Logge
 	return &Service{store: keys, box: box, providers: newProviders(endpoints), logger: logger, unreadable: map[Backend]string{}}
 }
 
+// CanSaveKeys reports whether the deployment has an encryption key to seal
+// saved API keys.
+func (s *Service) CanSaveKeys() bool { return s != nil && s.box != nil }
+
+// UsableKeyBackends returns the sorted IDs of active backends that currently
+// have a usable saved API key (readable under the current encryption key and
+// not rejected). It never calls external providers.
+func (s *Service) UsableKeyBackends(ctx context.Context) ([]Backend, error) {
+	if s == nil || s.box == nil {
+		return []Backend{}, nil
+	}
+	ring, err := s.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	usable := make([]Backend, 0, len(keyOrder))
+	for _, b := range keyOrder {
+		if ring.usable(b) {
+			usable = append(usable, b)
+		}
+	}
+	slices.Sort(usable)
+	return usable, nil
+}
+
 // savedKey is one stored key, opened.
 type savedKey struct {
 	key      string
@@ -328,12 +361,10 @@ func (k keyring) usable(b Backend) bool {
 func (k keyring) status(b Backend) string {
 	saved, ok := k[b]
 	switch {
-	case b == Direct, b == DuckDuckGo, k.usable(b):
+	case b == Direct, k.usable(b):
 		return "ready"
 	case ok && !saved.unusable && saved.state == "rejected":
 		return "key_rejected"
-	case b == You:
-		return "ready"
 	default:
 		return "key_required"
 	}
@@ -379,20 +410,27 @@ func (s *Service) warnUnreadable(b Backend, sealed []byte) {
 	}
 }
 
-func (s *Service) chosenDefault(ctx context.Context) (Backend, error) {
-	chosen, err := s.store.GetWebSearchDefaultBackend(ctx)
+func (s *Service) settings(ctx context.Context) (chosen Backend, allowProviderOpen bool, err error) {
+	row, err := s.store.GetWebSearchSettings(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return "", false, nil
 	}
-	return Backend(chosen), err
+	if err != nil {
+		return "", false, err
+	}
+	b := Backend(row.DefaultBackend)
+	// Legacy persisted defaults for retired backends are treated as unset.
+	if !SearchBackend(b) {
+		b = ""
+	}
+	return b, row.AllowProviderOpen, nil
 }
 
 // defaultSearch is the backend a search without one uses now: the chosen
-// default even when its key stopped working, so its failure asks for that
-// key instead of silently moving on; else the first backend with a usable
-// key, else DuckDuckGo. You.com runs without a key only when named or chosen.
+// default when it has a usable key, else the first active backend with a
+// usable key in keyOrder, else empty (triggering local anonymous fallback).
 func defaultSearch(ring keyring, chosen Backend) Backend {
-	if chosen != "" {
+	if chosen != "" && ring.usable(chosen) {
 		return chosen
 	}
 	for _, b := range keyOrder {
@@ -400,17 +438,17 @@ func defaultSearch(ring keyring, chosen Backend) Backend {
 			return b
 		}
 	}
-	return DuckDuckGo
+	return ""
 }
 
-// List returns every backend, with its live quota when withQuota is set;
-// without it no provider is called and every quota is left out.
+// List returns every active backend, with its live quota when withQuota is
+// set; without it no provider is called and every quota is left out.
 func (s *Service) List(ctx context.Context, withQuota bool) (List, error) {
 	ring, err := s.keys(ctx)
 	if err != nil {
 		return List{}, err
 	}
-	chosen, err := s.chosenDefault(ctx)
+	chosen, allowProviderOpen, err := s.settings(ctx)
 	if err != nil {
 		return List{}, err
 	}
@@ -435,11 +473,26 @@ func (s *Service) List(ctx context.Context, withQuota bool) (List, error) {
 		}()
 	}
 	wg.Wait()
-	list := List{DefaultSearch: defaultSearch(ring, chosen), DefaultOpen: Direct, CanSaveKeys: s.box != nil, Backends: views}
+	list := List{
+		DefaultSearch:     defaultSearch(ring, chosen),
+		DefaultOpen:       Direct,
+		CanSaveKeys:       s.box != nil,
+		AllowProviderOpen: allowProviderOpen,
+		Backends:          views,
+	}
 	if chosen != "" {
 		list.ChosenDefault = chosen
 	}
 	return list, nil
+}
+
+// SetAllowProviderOpen updates whether public web pages that cannot be read
+// locally may be sent to a connected provider extractor.
+func (s *Service) SetAllowProviderOpen(ctx context.Context, allow bool) (Settings, error) {
+	if err := s.store.SetWebSearchAllowProviderOpen(ctx, allow); err != nil {
+		return Settings{}, err
+	}
+	return Settings{AllowProviderOpen: allow}, nil
 }
 
 // view is a backend's static text and state; quota is what needs no call.
@@ -460,10 +513,6 @@ func (s *Service) view(ring keyring, b Backend) BackendView {
 	switch {
 	case b == Direct:
 		view.Tier, view.Quota.Reason = TierNone, "not_reported"
-	case b == DuckDuckGo:
-		view.Tier, view.TierText, view.Quota.Reason = TierFree, duckDuckGoFreeText, "not_reported"
-	case b == You && !ring.usable(You) && view.Status == "ready":
-		view.Tier, view.TierText, view.Quota.Reason = TierFree, youFreeText, "not_reported"
 	case view.KeyState == "rejected":
 		view.Quota.Reason = "key_rejected"
 	case b == Brave && ring.usable(Brave):
@@ -656,10 +705,14 @@ func (s *Service) ClearDefault(ctx context.Context) (Default, error) {
 
 // Normalize checks a request's shape and applies the default limit. It does
 // not check the backend's capabilities, which depend on the backend that
-// finally runs it.
+// finally runs it. Retired backends return ErrDeprecatedBackend so callers can
+// answer with 400 invalid_input and a browser fallback hint.
 func Normalize(request Request) (Request, error) {
 	request.Query = strings.TrimSpace(request.Query)
 	request.URL = strings.TrimSpace(request.URL)
+	if DeprecatedBackend(request.Backend) {
+		return Request{}, ErrDeprecatedBackend
+	}
 	switch request.Command {
 	case CommandSearch:
 		if request.Query == "" || len([]rune(request.Query)) > MaxQueryRunes || request.URL != "" ||
@@ -708,76 +761,132 @@ func supports(b Backend, request Request) bool {
 }
 
 // Run runs a normalized request with the saved keys. Without a backend a
-// search uses the default a Human chose as if the command had named it, else
-// TeamHub's order; there is no fallback to another backend after a failure.
-// A key failure names the backend the card should show.
+// search tries the chosen default (when usable) followed by each remaining
+// usable backend in keyOrder that supports the request, failing over across
+// providers before returning an error for local anonymous fallback; with no
+// usable key it makes no external call and returns CodeKeyRequired with
+// Suggested set. Named backends keep strict key errors without fallback.
 func (s *Service) Run(ctx context.Context, request Request) (Outcome, error) {
 	ring, err := s.keys(ctx)
 	if err != nil {
 		return Outcome{}, err
 	}
-	b, suggested := request.Backend, false
-	if b == "" {
-		chosen, err := s.chosenDefault(ctx)
-		if err != nil {
-			return Outcome{}, err
-		}
-		b, suggested = defaultSearch(ring, chosen), chosen == ""
+	if request.Backend == "" {
+		return s.runDefaultSearch(ctx, ring, request)
 	}
+	b := request.Backend
 	if !supports(b, request) {
-		return Outcome{}, &Failure{Code: CodeUnsupported, Backend: b}
+		return Outcome{}, &Failure{Code: CodeUnsupported, Backend: b, Ready: readyOthers(ring, b, request)}
 	}
-	keyless := b == DuckDuckGo || b == You && !ring.usable(You) && ring.status(You) == "ready"
-	if !keyless && !ring.usable(b) {
+	if !ring.usable(b) {
 		code := CodeKeyRequired
 		if ring.status(b) == "key_rejected" {
 			code = CodeKeyRejected
 		}
-		return Outcome{}, &Failure{Code: code, Backend: b, Suggested: suggested}
+		return Outcome{}, &Failure{Code: code, Backend: b}
 	}
-	var outcome Outcome
-	var observed *Quota
-	switch {
-	case b == DuckDuckGo:
-		outcome, err = s.providers.duckDuckGoSearch(ctx, request)
-	case keyless:
-		outcome, err = s.providers.runKeyless(ctx, request)
-	default:
-		outcome, observed, err = s.providers.run(ctx, b, ring[b].key, request)
+	return s.runSingleBackend(ctx, ring, b, false, request)
+}
+
+func (s *Service) runDefaultSearch(ctx context.Context, ring keyring, request Request) (Outcome, error) {
+	chosen, _, err := s.settings(ctx)
+	if err != nil {
+		return Outcome{}, err
 	}
+	usableOrder := make([]Backend, 0, len(keyOrder))
+	if chosen != "" && ring.usable(chosen) {
+		usableOrder = append(usableOrder, chosen)
+	}
+	for _, b := range keyOrder {
+		if b != chosen && ring.usable(b) {
+			usableOrder = append(usableOrder, b)
+		}
+	}
+	if len(usableOrder) == 0 {
+		return Outcome{}, &Failure{Code: CodeKeyRequired, Suggested: true}
+	}
+	candidates := make([]Backend, 0, len(usableOrder))
+	for _, b := range usableOrder {
+		if supports(b, request) {
+			candidates = append(candidates, b)
+		}
+	}
+	if len(candidates) == 0 {
+		return Outcome{}, &Failure{Code: CodeUnsupported, Backend: usableOrder[0], Suggested: true}
+	}
+	var quotaFailure *Failure
+	var nonRejectedFailure *Failure
+	var lastFailure *Failure
+	for _, b := range candidates {
+		outcome, runErr := s.runSingleBackend(ctx, ring, b, true, request)
+		if runErr == nil {
+			return outcome, nil
+		}
+		var failure *Failure
+		if !errors.As(runErr, &failure) {
+			return Outcome{}, runErr
+		}
+		if failure.Code == CodeKeyRejected {
+			saved := ring[b]
+			saved.state = "rejected"
+			ring[b] = saved
+		} else if nonRejectedFailure == nil {
+			nonRejectedFailure = failure
+		}
+		if failure.Code == CodeQuotaExhausted && quotaFailure == nil {
+			quotaFailure = failure
+		}
+		lastFailure = failure
+	}
+	if quotaFailure != nil {
+		quotaFailure.Ready = nil
+		return Outcome{}, quotaFailure
+	}
+	if nonRejectedFailure != nil {
+		nonRejectedFailure.Ready = nil
+		return Outcome{}, nonRejectedFailure
+	}
+	if lastFailure != nil {
+		lastFailure.Ready = nil
+		return Outcome{}, lastFailure
+	}
+	return Outcome{}, &Failure{Code: CodeKeyRequired, Suggested: true}
+}
+
+func (s *Service) runSingleBackend(ctx context.Context, ring keyring, b Backend, suggested bool, request Request) (Outcome, error) {
+	outcome, observed, err := s.providers.run(ctx, b, ring[b].key, request)
 	var failure *Failure
 	switch {
 	case err == nil:
-		if !keyless {
-			s.recordAnswer(ctx, ring[b], b, observed)
-		}
+		s.recordAnswer(ctx, ring[b], b, observed)
 		outcome.Backend = b
 		return outcome, nil
 	case !errors.As(err, &failure):
 		return Outcome{}, err
-	case failure.Code == CodeKeyRejected && !keyless:
+	case failure.Code == CodeKeyRejected:
 		failure.Suggested = suggested
 		if markErr := s.store.MarkWebSearchKeyRejected(ctx, store.MarkWebSearchKeyRejectedParams{
 			Backend: string(b), ApiKeyCiphertext: ring[b].sealed,
 		}); markErr != nil {
 			return Outcome{}, markErr
 		}
-	case failure.Code == CodeQuotaExhausted || failure.Code == CodeRateLimited:
-		if !keyless {
+		failure.Ready = readyOthers(ring, b, request)
+	case failure.Code == CodeQuotaExhausted || failure.Code == CodeRateLimited || failure.Code == CodeProviderUnavailable:
+		if observed != nil {
 			s.recordAnswer(ctx, ring[b], b, observed)
 		}
-		failure.Ready = readyOthers(ring, b, request.Command)
+		failure.Ready = readyOthers(ring, b, request)
 	}
 	failure.Backend = b
 	return Outcome{}, failure
 }
 
-// readyOthers lists the backends other than failed that could run command
-// now, in TeamHub's order.
-func readyOthers(ring keyring, failed Backend, command string) []Backend {
+// readyOthers lists the active backends other than failed that can honor the
+// full request now, in TeamHub's order.
+func readyOthers(ring keyring, failed Backend, request Request) []Backend {
 	ready := []Backend{}
-	for _, b := range searchOrder {
-		if b != failed && ring.status(b) == "ready" && slices.Contains(definitions[b].commands, command) {
+	for _, b := range keyOrder {
+		if b != failed && ring.status(b) == "ready" && supports(b, request) {
 			ready = append(ready, b)
 		}
 	}

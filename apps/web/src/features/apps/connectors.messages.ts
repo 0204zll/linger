@@ -181,12 +181,10 @@ export const connectorMessages = defineMessages("connectors", {
   searchKeyRejected: "Key rejected",
   // {usage} is what is left on the account, such as "1,000 credits left".
   connectedWithUsage: "Connected · {usage}",
-  freeLimited: "Free, limited",
   factDoes: "Does",
   searchesAndReads: "Searches the web and reads pages",
   searches: "Searches the web",
   factFreeTier: "Free tier",
-  factFreeUse: "Free use",
   factUsage: "Usage",
   apiKey: "API key",
   replaceKey: "Replace key",

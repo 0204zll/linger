@@ -3,9 +3,10 @@ components:
     WebSearchBackendId:
       type: string
       description: >-
-        A web search backend. duckduckgo searches without a key. direct opens
-        pages only and is fetched by the Agent CLI on the Agent's computer;
-        TeamHub never fetches a page itself.
+        A web search backend. tavily, brave, firecrawl and exa take an API key
+        saved in the product; direct opens pages on the Agent's computer.
+        you and duckduckgo are deprecated and removed; naming them fails with
+        400 invalid_input.
       enum: [tavily, brave, firecrawl, exa, you, duckduckgo, direct]
       x-enum-varnames:
         [
@@ -19,7 +20,9 @@ components:
         ]
     WebSearchKeyBackend:
       type: string
-      description: A backend that takes an API key saved in the product.
+      description: >-
+        A backend that takes an API key saved in the product. you is deprecated
+        and removed; naming it fails with 400 invalid_input.
       enum: [tavily, brave, firecrawl, exa, you]
       x-enum-varnames:
         [
@@ -31,7 +34,9 @@ components:
         ]
     WebSearchSearchBackend:
       type: string
-      description: A backend that runs searches.
+      description: >-
+        A backend that runs searches. you and duckduckgo are deprecated and
+        removed; naming them fails with 400 invalid_input.
       enum: [tavily, brave, firecrawl, exa, you, duckduckgo]
       x-enum-varnames:
         [
@@ -123,7 +128,7 @@ components:
             ]
           description: >-
             no_key: no key is saved; not_reported: there is no usage
-            endpoint to read (keyless You.com, DuckDuckGo, Exa, direct);
+            endpoint to read (Exa, direct);
             not_observed: Brave has answered no call yet;
             key_rejected: the provider refused the saved key;
             provider_unavailable: the usage endpoint did not answer in time.
@@ -132,9 +137,9 @@ components:
       additionalProperties: false
       description: >-
         One backend with the static text a client shows for it and its live
-        state. status is ready when a call would run now: DuckDuckGo and direct
-        always, You.com also without a key, the others with a key that is not
-        rejected.
+        state. status is ready when a call would run now: direct always, and
+        the keyed search backends (tavily, brave, firecrawl, exa) with a saved
+        key that is not rejected.
       required:
         [
           id,
@@ -173,9 +178,9 @@ components:
             ]
           description: >-
             How a call to the backend runs now. key: with an API key saved in
-            the product (or one it still needs); free: without a key, on a free
-            service with limits that TeamHub does not count (DuckDuckGo, and
-            You.com without a key); none: direct, which needs no account.
+            the product (or one it still needs); free: retained in the enum for
+            backward compatibility with older clients; none: direct, which needs
+            no account.
         tier_text:
           type: string
           maxLength: 300
@@ -247,11 +252,12 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Every backend in TeamHub's default order. default_search is the
+        Every active backend in TeamHub's default order. default_search is the
         backend a search without one uses now: the default a Human saved
-        (chosen_default_search) even when its key stopped working, else the
-        first backend with a usable key in that order, else duckduckgo.
-      required: [default_search, default_open, can_save_keys, backends]
+        (chosen_default_search) when usable, else the first backend with a
+        usable key in order (tavily, brave, firecrawl, exa). Absent when no
+        usable key is saved.
+      required: [default_open, can_save_keys, backends]
       properties:
         default_search:
           $ref: "#/components/schemas/WebSearchSearchBackend"
@@ -263,10 +269,37 @@ components:
         can_save_keys:
           type: boolean
           description: False when the deployment has no TEAMHUB_SECRET_ENCRYPTION_KEY to seal keys with.
+        allow_provider_open:
+          type: boolean
+          description: >-
+            When true, automatic fallback during default web open may send
+            public web pages that cannot be read locally to a connected
+            provider extractor (Firecrawl, Tavily, or Exa). Explicit provider
+            calls to POST /api/agent/v1/web/open specify a backend directly.
+            Private and intranet addresses are never sent. Defaults to false.
         backends:
           type: array
           items:
             $ref: "#/components/schemas/WebSearchBackend"
+    UpdateWebSearchSettingsRequest:
+      type: object
+      additionalProperties: false
+      required: [allow_provider_open]
+      properties:
+        allow_provider_open:
+          type: boolean
+          description: >-
+            Whether automatic fallback during default web open may hand public
+            web pages that cannot be read locally to a connected search
+            provider (Firecrawl, Tavily, or Exa). Explicit provider web/open
+            calls name a backend directly.
+    WebSearchSettings:
+      type: object
+      additionalProperties: false
+      required: [allow_provider_open]
+      properties:
+        allow_provider_open:
+          type: boolean
     SaveWebSearchKeyRequest:
       type: object
       additionalProperties: false
@@ -296,7 +329,6 @@ components:
     WebSearchDefault:
       type: object
       additionalProperties: false
-      required: [default_search]
       properties:
         default_search:
           $ref: "#/components/schemas/WebSearchSearchBackend"
@@ -352,6 +384,9 @@ components:
       additionalProperties: false
       required: [results]
       properties:
+        backend:
+          $ref: "#/components/schemas/WebSearchSearchBackend"
+          description: The backend that ran this search.
         results:
           type: array
           maxItems: 20
@@ -402,6 +437,12 @@ components:
       properties:
         backend:
           $ref: "#/components/schemas/WebSearchBackendId"
+        include_quota:
+          type: boolean
+          default: true
+          description: >-
+            When false, TeamHub lists backends and settings without calling any
+            provider usage endpoint.
     WebConnectRequest:
       type: object
       additionalProperties: false

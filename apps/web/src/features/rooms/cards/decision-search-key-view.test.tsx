@@ -114,7 +114,7 @@ describe("Web search key card", () => {
     const box = await findBox();
     expect(within(box).getByText("Suggested")).toBeVisible();
     const toggle = await within(box).findByRole("button", {
-      name: "Other providers (4)",
+      name: "Other providers (3)",
     });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(within(box).queryByLabelText("Brave Search API key")).toBeNull();
@@ -129,9 +129,8 @@ describe("Web search key card", () => {
       within(others)
         .getAllByRole("listitem")
         .map((item) => within(item).getByRole("button", { name: "Save key" })),
-    ).toHaveLength(4);
-    const you = within(others).getByText("You.com").closest("li")!;
-    expect(you).toHaveTextContent("Free, limited");
+    ).toHaveLength(3);
+    expect(within(others).queryByText("You.com")).toBeNull();
     expect(within(others).queryByText("DuckDuckGo")).toBeNull();
     expect(within(others).queryByText("Tavily")).toBeNull();
 
@@ -157,7 +156,7 @@ describe("Web search key card", () => {
     );
     const box = await findBox();
     fireEvent.click(
-      await within(box).findByRole("button", { name: "Other providers (4)" }),
+      await within(box).findByRole("button", { name: "Other providers (3)" }),
     );
     const brave = within(box).getByText("Brave Search").closest("li")!;
     fireEvent.change(within(brave).getByLabelText("Brave Search API key"), {
@@ -177,12 +176,39 @@ describe("Web search key card", () => {
       "free_limit",
       "The free Tavily searches are used up. Add a key to keep searching.",
     ],
+    [
+      "setup_tip",
+      "Add a web search API key for faster, cleaner results; this won't block your task.",
+    ],
+    [
+      "quota_tip",
+      "Tavily ran out of quota. Add another provider's key below or top up to keep searching; this won't block your task.",
+    ],
   ] as const)("explains a %s key request", async (reason, text) => {
     setup({
       ...card,
       search_key: { backend: "tavily", origin: "requested", reason },
     });
     expect(await findBox()).toHaveTextContent(text);
+  });
+
+  it("shows a non-waking receipt when a setup_tip or quota_tip card is configured", async () => {
+    setup({
+      ...card,
+      answer: { backend: "exa", decision: "configured" },
+      decided_at: "2026-11-20T10:00:00Z",
+      decided_by: card.decision_owner,
+      search_key: {
+        backend: "tavily",
+        origin: "suggested",
+        reason: "setup_tip",
+      },
+      status: "answered",
+    });
+    const box = await findBox();
+    expect(
+      within(box).getByText("Exa key added. Later searches will use it."),
+    ).toBeVisible();
   });
 
   it("declines with a deny decision", async () => {

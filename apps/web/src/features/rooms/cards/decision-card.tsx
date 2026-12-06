@@ -130,6 +130,7 @@ export function DecisionCard(props: DecisionCardProps) {
         </Suspense>
       );
     case "profile_setup_apps":
+    case "profile_setup_web_search":
     case "profile_setup_sources":
       return (
         <Suspense fallback={null}>

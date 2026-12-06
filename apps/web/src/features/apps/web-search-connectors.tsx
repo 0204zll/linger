@@ -32,7 +32,6 @@ import { cn } from "@/lib/cn";
 import {
   webSearchBackendDescription,
   webSearchBackendFreeTier,
-  webSearchBackendFreeUse,
 } from "@/features/web-search/web-search-backend-text";
 
 import { WEB_SEARCH_FILTER } from "./app-groups";
@@ -86,16 +85,27 @@ export function WebSearchSection({
           </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {backends.map((backend) => (
-            <WebSearchBackendCard
-              backend={backend}
-              isDefault={list.data.default_search === backend.id}
-              key={backend.id}
-              onOpen={() => setOpenID(backend.id)}
-            />
-          ))}
-        </div>
+        <>
+          {backends.length > 0 ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {backends.map((backend) => (
+                <WebSearchBackendCard
+                  backend={backend}
+                  isDefault={list.data.default_search === backend.id}
+                  key={backend.id}
+                  onOpen={() => setOpenID(backend.id)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p
+              className="py-8 text-center text-sm text-muted-foreground"
+              role="status"
+            >
+              {t(m.noConnectedApps)}
+            </p>
+          )}
+        </>
       )}
       {opened && list.data ? (
         <WebSearchBackendDialog
@@ -211,11 +221,6 @@ function WebSearchBackendDialog({
           {backend.free_tier ? (
             <Fact label={t(m.factFreeTier)}>
               {webSearchBackendFreeTier(backend, t) ?? ""}
-            </Fact>
-          ) : null}
-          {backend.tier_text ? (
-            <Fact label={t(m.factFreeUse)}>
-              {webSearchBackendFreeUse(backend, t) ?? ""}
             </Fact>
           ) : null}
           {usage ? <Fact label={t(m.factUsage)}>{usage}</Fact> : null}
@@ -373,8 +378,8 @@ function BackendLogoTile({ backend }: { backend: TeamHubWebSearchBackend }) {
 }
 
 /**
- * The status line of a backend that has a key or a free tier; null for one
- * that still needs a key, whose card shows its description.
+ * The status line of a backend that has a saved key; null for one that still
+ * needs a key, whose card shows its description.
  */
 function connectionState(
   backend: TeamHubWebSearchBackend,
@@ -390,8 +395,6 @@ function connectionState(
       tone: "success",
     };
   }
-  if (backend.tier === "free")
-    return { label: t(m.freeLimited), tone: "success" };
   return null;
 }
 

@@ -109,13 +109,19 @@ export function ConnectedAppsPage() {
   const searchBackends = connectedOnly
     ? connectedWebSearchBackends(allSearchBackends)
     : shownWebSearchBackends(allSearchBackends);
-  // DuckDuckGo needs no key, so Connected only always keeps the section.
-  const showSearch = effectiveFilter === "all" || searchFilter;
+  const showSearch =
+    searchFilter ||
+    (effectiveFilter === "all" &&
+      (!connectedOnly ||
+        searchBackends.length > 0 ||
+        webSearch.isPending ||
+        Boolean(webSearch.error)));
   const showApps =
     !searchFilter &&
     (selectedGroupApps !== undefined ||
       !filteredApps ||
-      filteredApps.length > 0);
+      filteredApps.length > 0 ||
+      !showSearch);
 
   function renderApp(app: TeamHubExternalApp) {
     return (

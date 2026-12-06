@@ -210,7 +210,7 @@ type ConnectedAppKeysFunc func(ctx context.Context, tx pgx.Tx, agentActorID, ten
 // EffectiveResources resolves the Skills and Connected Apps an active Agent
 // runs with, including the keys of the apps it holds an account for. Skill set
 // conflicts report skill.ErrConflict or skill.ErrDependency.
-func (s *Service) EffectiveResources(ctx context.Context, agentID string, connectedApps bool, appKeys ConnectedAppKeysFunc) (teamhubinternal.AgentEffectiveResources, error) {
+func (s *Service) EffectiveResources(ctx context.Context, agentID string, connectedApps bool, appKeys ConnectedAppKeysFunc, webSearchBackends ...string) (teamhubinternal.AgentEffectiveResources, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return teamhubinternal.AgentEffectiveResources{}, internal("begin Agent resource read", err)
@@ -238,10 +238,20 @@ func (s *Service) EffectiveResources(ctx context.Context, agentID string, connec
 		slices.Sort(listed)
 		keys = slices.Compact(listed)
 	}
+	searchBackends := append([]string(nil), webSearchBackends...)
+	slices.Sort(searchBackends)
+	searchBackends = slices.Compact(searchBackends)
 	result := teamhubinternal.AgentEffectiveResources{
-		EffectiveSha256: EffectiveResourcesDigest(digest, connectedApps, keys), ConnectedApps: connectedApps,
+		EffectiveSha256: EffectiveResourcesDigest(digest, connectedApps, keys, searchBackends...), ConnectedApps: connectedApps,
 		ConnectedAppKeys: keys,
 		Skills:           make([]teamhubinternal.AgentEffectiveSkill, 0, len(items)),
+	}
+	if len(searchBackends) > 0 {
+		typed := make([]teamhubinternal.WebSearchKeyBackend, len(searchBackends))
+		for i, backend := range searchBackends {
+			typed[i] = teamhubinternal.WebSearchKeyBackend(backend)
+		}
+		result.WebSearchKeyBackends = &typed
 	}
 	for _, item := range items {
 		result.Skills = append(result.Skills, teamhubinternal.AgentEffectiveSkill{SkillId: item.SkillID, ManifestId: item.ManifestID, ManifestVersion: item.ManifestVersion, Name: item.Name, PackageSha256: item.PackageSHA256, Source: teamhubinternal.AgentEffectiveSkillSource(item.Source), Config: item.Config})

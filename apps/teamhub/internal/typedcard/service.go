@@ -40,8 +40,9 @@ type Service struct {
 	browserSkipper BrowserConnectionSkipper
 	// onboardingHandoff and onboardingConnections tell AnotherMe what its
 	// setup cards collected; the app installs them.
-	onboardingHandoff     OnboardingHandoffWriter
-	onboardingConnections OnboardingConnections
+	onboardingHandoff         OnboardingHandoffWriter
+	onboardingConnections     OnboardingConnections
+	onboardingWebSearchNeeded OnboardingWebSearchNeeded
 	// executors run approved decisions by kind; the app registers them.
 	executors map[string]DecisionExecutor
 }

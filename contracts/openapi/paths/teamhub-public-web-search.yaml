@@ -39,9 +39,9 @@ backendKey:
       the key, verified once the provider proved it, and answers the card
       configured with this backend and that call's results or error code, so
       the Agent need not run it again. Otherwise TeamHub checks the key with
-      the provider's official endpoint when it has one (Tavily usage, You.com
-      account balance, Firecrawl credit usage); a Brave key is saved
-      unverified and its first call proves it. Keys are stored encrypted with
+      the provider's official endpoint when it has one (Tavily usage,
+      Firecrawl credit usage); Brave and Exa keys are saved
+      unverified and their first call proves them. Keys are stored encrypted with
       TEAMHUB_SECRET_ENCRYPTION_KEY and never returned; any signed-in Human
       may save one. Saving answers every other open search_key card
       configured with this backend and wakes the waiting Agents. 400 carries
@@ -124,5 +124,31 @@ default:
           application/json:
             schema:
               $ref: "../components/web-search.yaml#/components/schemas/WebSearchDefault"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+settings:
+  put:
+    tags: [External Sources]
+    operationId: updateWebSearchSettings
+    summary: Update deployment-wide web search reading settings.
+    description: >-
+      Controls whether public web pages that cannot be read locally may be sent
+      to a connected provider (Firecrawl, Tavily, or Exa). Private and intranet
+      addresses are never sent. Any signed-in Human may update this setting.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/web-search.yaml#/components/schemas/UpdateWebSearchSettingsRequest"
+    responses:
+      "200":
+        description: The updated settings.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/web-search.yaml#/components/schemas/WebSearchSettings"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
       "401":
         $ref: "../components/common.yaml#/components/responses/Unauthenticated"

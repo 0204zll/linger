@@ -2159,9 +2159,10 @@ type WebSearchKey struct {
 }
 
 type WebSearchSetting struct {
-	Singleton      bool               `json:"singleton"`
-	DefaultBackend pgtype.Text        `json:"default_backend"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Singleton         bool               `json:"singleton"`
+	DefaultBackend    pgtype.Text        `json:"default_backend"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	AllowProviderOpen bool               `json:"allow_provider_open"`
 }
 
 type WikiCurrentSource struct {

@@ -44,6 +44,9 @@ export const createContextInstructionsFeature = (): FeatureDeclaration =>
             connectedApps: facts.connectedApps,
             connectedAppKeys: facts.connectedAppKeys,
             connectableAppKeys: facts.connectableAppKeys,
+            ...(facts.webSearchKeyBackends?.length
+              ? { webSearchKeyBackends: facts.webSearchKeyBackends }
+              : {}),
             instructionTier: facts.instructionTier,
             shellDialect: facts.shellDialect,
             ...contextPromptInput,

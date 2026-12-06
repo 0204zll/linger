@@ -800,6 +800,13 @@ SELECT (
         WHERE message.local_run_id=target_run.run_id
           AND message.message_kind='conversation'
           AND NOT message.continues
+          AND NOT EXISTS (
+              SELECT 1
+              FROM decisions decision
+              WHERE decision.message_id=message.id
+                AND decision.kind='search_key'
+                AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+          )
     )
     OR EXISTS (
         SELECT 1
@@ -820,6 +827,13 @@ SELECT (
               AND message.created_at>=target_run.started_at
               AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
               AND message.room_id IN (SELECT id FROM room_scope)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM decisions decision
+                  WHERE decision.message_id=message.id
+                    AND decision.kind='search_key'
+                    AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+              )
         )
     )
     OR (
@@ -2384,6 +2398,13 @@ direct_reply_room AS (
     JOIN messages message ON message.local_run_id=target_run.run_id
     WHERE message.message_kind='conversation'
       AND NOT message.continues
+      AND NOT EXISTS (
+          SELECT 1
+          FROM decisions decision
+          WHERE decision.message_id=message.id
+            AND decision.kind='search_key'
+            AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+      )
     UNION
     SELECT sequence.room_id
     FROM target_run
@@ -2401,6 +2422,13 @@ direct_reply_room AS (
       AND message.created_at>=target_run.started_at
       AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
       AND message.room_id IN (SELECT id FROM room_scope)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM decisions decision
+          WHERE decision.message_id=message.id
+            AND decision.kind='search_key'
+            AND coalesce(decision.view->>'reason','') IN ('setup_tip','quota_tip')
+      )
     UNION
     SELECT sequence.room_id
     FROM target_run

@@ -8,6 +8,7 @@ import {
   isWindowsShellDialect,
   type ShellDialect,
 } from "./environment-knowledge.js";
+import { webSearchProvidersLine } from "./connected-apps.js";
 import { renderConnectedAppContextSources } from "./personal-context-method.js";
 import { PERSONAL_KNOWLEDGE_AND_CONTEXT_MINIMAL } from "./personal-knowledge-policy.js";
 import type { SplitInstructions } from "./prefix-boundary.js";
@@ -132,7 +133,8 @@ Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Hu
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, channelNote, apps, sources]
+  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
+  return [where, register, channelNote, apps, sources, webSearch]
     .filter(Boolean)
     .join("\n\n");
 };

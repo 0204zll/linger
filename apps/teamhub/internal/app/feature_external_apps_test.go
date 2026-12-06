@@ -28,6 +28,13 @@ func TestEffectiveResourcesDigestFollowsConnectedApps(t *testing.T) {
 	if calendar := agentregistry.EffectiveResourcesDigest(skills, true, []string{"gmail", "google_calendar"}); calendar == gmail {
 		t.Fatal("connecting another app keeps the digest")
 	}
+	withWebKey := agentregistry.EffectiveResourcesDigest(skills, true, nil, "tavily")
+	if withWebKey == skills || withWebKey == without || len(withWebKey) != 64 {
+		t.Fatalf("digest with a saved web search key = %s", withWebKey)
+	}
+	if withTwoWebKeys := agentregistry.EffectiveResourcesDigest(skills, true, nil, "tavily", "exa"); withTwoWebKeys == withWebKey {
+		t.Fatal("adding another web search key keeps the digest")
+	}
 	if (&App{}).connectionProvidersConfigured() {
 		t.Fatal("an App without external sources has no connected apps")
 	}

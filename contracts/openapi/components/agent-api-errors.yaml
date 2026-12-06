@@ -160,6 +160,25 @@ components:
           items:
             type: string
             maxLength: 64
+        next:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            enum: [browser_search, provider_open, browser_open]
+            x-enum-varnames:
+              [
+                AgentApiErrorDetailsNextBrowserSearch,
+                AgentApiErrorDetailsNextProviderOpen,
+                AgentApiErrorDetailsNextBrowserOpen,
+              ]
+          description: >-
+            Ordered next actions the Agent or CLI may take after this failure.
+        tip_posted:
+          type: boolean
+          description: >-
+            True when TeamHub posted a non-blocking search_key tip card for
+            this failure so the Agent does not ask for a key in prose.
         retry_after_seconds:
           type: integer
           minimum: 0

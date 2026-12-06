@@ -17,10 +17,12 @@ import (
 )
 
 // The AnotherMe setup prompts. Only TeamHub opens these cards: the apps card
-// with the template opening, the sources card once the apps card is answered.
+// with the template opening, optionally the web search boost card when keys
+// can be saved and none is saved yet, then the sources card.
 const (
-	ProfileSetupAppsPrompt    = "Before I help with replies and follow-ups, I'd like to get to know you. The quickest way is to let me see where you talk about work — one account is enough."
-	profileSetupSourcesPrompt = "Do you have a personal website or portfolio? Paste a link, or upload your resume and work samples."
+	ProfileSetupAppsPrompt      = "Before I help with replies and follow-ups, I'd like to get to know you. The quickest way is to let me see where you talk about work — one account is enough."
+	profileSetupWebSearchPrompt = "Want faster, cleaner web search? Add a free API key from Exa or Tavily, or skip for now." //nolint:gosec // user-facing prompt copy, not a credential
+	profileSetupSourcesPrompt   = "Do you have a personal website or portfolio? Paste a link, or upload your resume and work samples."
 
 	maxProfileSourceLinks       = 5
 	maxProfileSourceLinkLength  = 2048
@@ -35,6 +37,8 @@ type OpeningDecision struct {
 	Questions []DecisionQuestion
 	// Apps and MoreApps are the Connected App keys a profile_setup_apps card offers.
 	Apps, MoreApps []string
+	// WebSearchBackends are the recommended providers a profile_setup_web_search card offers.
+	WebSearchBackends []string
 }
 
 // ProfileSetupAppsOpening is the apps card the template opening carries.
@@ -46,12 +50,13 @@ func ProfileSetupAppsOpening() OpeningDecision {
 }
 
 // openingView is what an opening card stores: its prompt and, by kind, its
-// questions or the apps it offers.
+// questions, apps, or recommended web search providers.
 type openingView struct {
-	Prompt    string             `json:"prompt"`
-	Questions []DecisionQuestion `json:"questions,omitempty"`
-	Apps      []string           `json:"apps,omitempty"`
-	MoreApps  []string           `json:"more_apps,omitempty"`
+	Prompt            string             `json:"prompt"`
+	Questions         []DecisionQuestion `json:"questions,omitempty"`
+	Apps              []string           `json:"apps,omitempty"`
+	MoreApps          []string           `json:"more_apps,omitempty"`
+	WebSearchBackends []string           `json:"web_search_backends,omitempty"`
 }
 
 // OnboardingHandoff is the hidden Message that tells AnotherMe what its setup
@@ -86,9 +91,19 @@ type OnboardingConnection struct {
 // an Agent, in the caller's transaction.
 type OnboardingConnections func(ctx context.Context, tx pgx.Tx, agentActorID, tenantID string) ([]OnboardingConnection, error)
 
+// OnboardingWebSearchNeeded reports whether AnotherMe onboarding should show
+// the skippable web search boost card (keys can be saved and none is saved yet).
+type OnboardingWebSearchNeeded func(ctx context.Context) bool
+
 // SetOnboarding installs the handoff writer and the grant reader the app owns.
 func (s *Service) SetOnboarding(writer OnboardingHandoffWriter, connections OnboardingConnections) {
 	s.onboardingHandoff, s.onboardingConnections = writer, connections
+}
+
+// SetOnboardingWebSearchNeeded installs the check for showing the skippable
+// web search boost onboarding card.
+func (s *Service) SetOnboardingWebSearchNeeded(check OnboardingWebSearchNeeded) {
+	s.onboardingWebSearchNeeded = check
 }
 
 // OnboardingProgressTx writes the hidden status that goes ahead of the
@@ -304,13 +319,19 @@ func normalizeOpening(opening OpeningDecision) (openingView, error) {
 		view.Questions, err = normalizeQuestions(opening.Questions)
 		return view, err
 	case DecisionKindProfileSetupApps:
-		if len(opening.Questions) > 0 || len(opening.Apps) == 0 {
+		if len(opening.Questions) > 0 || len(opening.Apps) == 0 || len(opening.WebSearchBackends) > 0 {
 			return openingView{}, ErrInvalid
 		}
 		view.Apps, view.MoreApps = opening.Apps, opening.MoreApps
 		return view, nil
+	case DecisionKindProfileSetupWebSearch:
+		if len(opening.Questions) > 0 || len(opening.Apps) > 0 || len(opening.MoreApps) > 0 || len(opening.WebSearchBackends) == 0 {
+			return openingView{}, ErrInvalid
+		}
+		view.WebSearchBackends = opening.WebSearchBackends
+		return view, nil
 	case DecisionKindProfileSetupSources:
-		if len(opening.Questions) > 0 || len(opening.Apps) > 0 || len(opening.MoreApps) > 0 {
+		if len(opening.Questions) > 0 || len(opening.Apps) > 0 || len(opening.MoreApps) > 0 || len(opening.WebSearchBackends) > 0 {
 			return openingView{}, ErrInvalid
 		}
 		return view, nil
@@ -369,8 +390,15 @@ func (s *Service) profileSetupOutcome(
 	if err != nil {
 		return nil, err
 	}
-	card, err := persistOpeningDecision(ctx, queries, authority.TenantID, authority.RoomID, agent, human,
-		OpeningDecision{Kind: DecisionKindProfileSetupSources, Prompt: profileSetupSourcesPrompt})
+	nextOpening := OpeningDecision{Kind: DecisionKindProfileSetupSources, Prompt: profileSetupSourcesPrompt}
+	if authority.Kind == DecisionKindProfileSetupApps && s.onboardingWebSearchNeeded != nil && s.onboardingWebSearchNeeded(ctx) {
+		nextOpening = OpeningDecision{
+			Kind:              DecisionKindProfileSetupWebSearch,
+			Prompt:            profileSetupWebSearchPrompt,
+			WebSearchBackends: []string{"exa", "tavily"},
+		}
+	}
+	card, err := persistOpeningDecision(ctx, queries, authority.TenantID, authority.RoomID, agent, human, nextOpening)
 	if err != nil {
 		return nil, err
 	}

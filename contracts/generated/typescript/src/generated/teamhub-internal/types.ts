@@ -3803,6 +3803,11 @@ export interface components {
       sponsor: components["schemas"]["AgentSponsorRef"];
       represented_human?: components["schemas"]["AgentRepresentedHumanRef"];
     };
+    /**
+     * @description A backend that takes an API key saved in the product. you is deprecated and removed; naming it fails with 400 invalid_input.
+     * @enum {string}
+     */
+    WebSearchKeyBackend: "tavily" | "brave" | "firecrawl" | "exa" | "you";
     /** @description Immutable, case-sensitive Skill Manifest identifier. */
     SkillManifestIdentifier: string;
     /**
@@ -3831,6 +3836,8 @@ export interface components {
       connected_app_keys: string[];
       /** @description Sorted keys of every catalog app a Human can connect for Agents, such as linear, with or without a Composio key, so the Agent asks for authorization with teamhub apps connect instead of reaching the app another way. A fixed catalog, so the digest leaves it out; Agent Service renders it again on every Run. */
       connectable_app_keys: string[];
+      /** @description Sorted IDs of web search backends that currently have a usable saved API key (non-rejected). Folded into effective_sha256 so warm sessions rebuild dynamic instructions when keys are added or removed. */
+      web_search_key_backends?: components["schemas"]["WebSearchKeyBackend"][];
       skills: components["schemas"]["AgentEffectiveSkill"][];
     };
     ProactiveWindowMessage: {

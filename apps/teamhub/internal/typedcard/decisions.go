@@ -34,18 +34,19 @@ import (
 // any web search key; a Room creation runs in its decision; a Document access
 // card follows the Document access request it shows.
 const (
-	DecisionKindConnectorWrite      = "connector_write"
-	DecisionKindAgentChange         = "agent_change"
-	DecisionKindQuestion            = "question"
-	DecisionKindRuntimePermission   = "runtime_permission"
-	DecisionKindProfileSetupApps    = "profile_setup_apps"
-	DecisionKindProfileSetupSources = "profile_setup_sources"
-	DecisionKindConnectionAuth      = "connection_auth"
-	DecisionKindProviderKey         = "provider_key"
-	DecisionKindBrowserConnection   = "browser_connection"
-	DecisionKindRoomCreation        = "room_creation"
-	DecisionKindComputerPermission  = "computer_permission"
-	DecisionKindSearchKey           = "search_key"
+	DecisionKindConnectorWrite        = "connector_write"
+	DecisionKindAgentChange           = "agent_change"
+	DecisionKindQuestion              = "question"
+	DecisionKindRuntimePermission     = "runtime_permission"
+	DecisionKindProfileSetupApps      = "profile_setup_apps"
+	DecisionKindProfileSetupWebSearch = "profile_setup_web_search"
+	DecisionKindProfileSetupSources   = "profile_setup_sources"
+	DecisionKindConnectionAuth        = "connection_auth"
+	DecisionKindProviderKey           = "provider_key"
+	DecisionKindBrowserConnection     = "browser_connection"
+	DecisionKindRoomCreation          = "room_creation"
+	DecisionKindComputerPermission    = "computer_permission"
+	DecisionKindSearchKey             = "search_key"
 )
 
 // decisionTTL bounds how long a Connector write or Agent change waits for its
@@ -244,9 +245,14 @@ func (s *Service) CreateDecision(
 	}
 	defer tx.Rollback(ctx)
 	// A pending connection card is reused, so its lookup and insert run under
-	// the Room membership lock.
+	// the Room membership lock. Non-blocking search_key tips take their wider
+	// Human-level cooldown lock first so lock order stays Human -> Room -> rows.
 	if draft.connection {
-		if err := lockDecisionRoom(ctx, tx, roomID); err != nil {
+		var humanTipLockKey string
+		if command.SearchKey != nil && isNonBlockingSearchKeyReason(command.SearchKey.Reason) {
+			humanTipLockKey = command.DeciderActorID
+		}
+		if err := lockDecisionRoom(ctx, tx, roomID, humanTipLockKey); err != nil {
 			return CreateResult{}, err
 		}
 	}
@@ -305,6 +311,12 @@ func (s *Service) CreateDecision(
 		pending, found, err = reusePendingBrowserConnection(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.BrowserConnection.ComputerID, command.AlterEgoTaskID)
 	case command.ComputerPermission != nil:
 		pending, found, err = reusePendingComputerPermission(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID, *command.ComputerPermission, command.AlterEgoTaskID)
+	case command.SearchKey != nil && isNonBlockingSearchKeyReason(command.SearchKey.Reason):
+		command.RunID, command.AlterEgoTaskID = "", ""
+		// Non-blocking tip cards are informational and must not inherit the
+		// caller's X-TeamHub-Run-Id claim or stamp messages.local_run_id.
+		ctx = messagecreation.WithRunClaim(ctx, "")
+		pending, found, err = skipNonBlockingSearchKeyTip(ctx, tx, authority.TenantID, authority.RoomID, author.ID, decider.ID)
 	case command.SearchKey != nil:
 		pending, found, err = reusePendingSearchKey(ctx, tx, queries, authority.TenantID, authority.RoomID, author.ID, decider.ID, command.AlterEgoTaskID, requestJSON, viewJSON)
 	}
@@ -441,7 +453,7 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 			return decisionAnswer{}, "", err
 		}
 		return decisionAnswer{Decision: "submit", Comment: command.Comment, Answers: answers}, "answered", nil
-	case DecisionKindProfileSetupApps:
+	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch:
 		if command.Decision != "connected" && command.Decision != "skipped" || command.Comment != "" {
 			return decisionAnswer{}, "", ErrInvalid
 		}
@@ -700,10 +712,14 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 		return decisionOutcome{}, jobs.InsertTx(ctx, tx, DecisionExpireArgs{DecisionID: d.id}, &river.InsertOpts{ScheduledAt: expiresAt.Time})
 	case authority.Kind == DecisionKindRoomCreation:
 		return d.roomCreationOutcome(ctx, tx, queries, answer)
-	case authority.Kind == DecisionKindProfileSetupApps || authority.Kind == DecisionKindProfileSetupSources:
+	case authority.Kind == DecisionKindProfileSetupApps || authority.Kind == DecisionKindProfileSetupWebSearch || authority.Kind == DecisionKindProfileSetupSources:
 		// An AnotherMe setup card answers with visible Messages, never a handoff.
 		messages, err := d.service.profileSetupOutcome(ctx, tx, queries, authority, answer, d.accountID, d.id)
 		return decisionOutcome{messages: messages}, err
+	case isNonBlockingSearchKeyTip(authority.Kind, authority.View):
+		// Non-blocking search_key tip cards update card state only and never
+		// wake or notify any Agent.
+		return decisionOutcome{}, nil
 	case decisionRuns(authority.Kind) || authority.AlterEgoTaskID != "":
 		// The run job runs the approved request, or hands the answer off to a
 		// delegated Task's AlterEgo.
@@ -910,6 +926,13 @@ func handOffDecisionInTx(ctx context.Context, tx pgx.Tx, decisionID string) (Dec
 	if !decisionEnded(decision.Status) && (decision.Kind != DecisionKindRuntimePermission || decision.Status != "approved") {
 		return DecisionNotice{}, nil
 	}
+	if isNonBlockingSearchKeyTip(decision.Kind, decision.View) {
+		queries := store.New(tx)
+		if err := messagecreation.AdvanceCards(ctx, queries, decision.TenantID, decision.DeciderActorID, []string{decision.MessageID}); err != nil {
+			return DecisionNotice{}, err
+		}
+		return DecisionNotice{}, nil
+	}
 	notice.Text, err = decisionNoticeText(decisionID, decision)
 	if err != nil {
 		return DecisionNotice{}, err
@@ -1008,7 +1031,7 @@ func decisionNoticeText(decisionID string, decision decisionRecord) (string, err
 		return computerPermissionNoticeText(decisionID, view, decision.Status), nil
 	case DecisionKindSearchKey:
 		return searchKeyNoticeText(decisionID, decision, answer, result)
-	case DecisionKindProfileSetupApps, DecisionKindProfileSetupSources, DecisionKindRoomCreation:
+	case DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources, DecisionKindRoomCreation:
 		return "", nil
 	default:
 		return "", fmt.Errorf("unsupported decision kind %q", decision.Kind)
@@ -1092,7 +1115,7 @@ func encodeDecisionCard(
 		if card.RuntimePermission, err = runtimePermissionCardView(decision.ID, decision.View); err != nil {
 			return nil, err
 		}
-	case DecisionKindQuestion, DecisionKindProfileSetupApps, DecisionKindProfileSetupSources:
+	case DecisionKindQuestion, DecisionKindProfileSetupApps, DecisionKindProfileSetupWebSearch, DecisionKindProfileSetupSources:
 		var view openingView
 		if err := json.Unmarshal(decision.View, &view); err != nil {
 			return nil, err
@@ -1104,9 +1127,10 @@ func encodeDecisionCard(
 			}{view.Questions})
 		} else {
 			card.ProfileSetup, err = json.Marshal(struct {
-				Apps     []string `json:"apps,omitempty"`
-				MoreApps []string `json:"more_apps,omitempty"`
-			}{view.Apps, view.MoreApps})
+				Apps              []string `json:"apps,omitempty"`
+				MoreApps          []string `json:"more_apps,omitempty"`
+				WebSearchBackends []string `json:"web_search_backends,omitempty"`
+			}{view.Apps, view.MoreApps, view.WebSearchBackends})
 		}
 		if err != nil {
 			return nil, err

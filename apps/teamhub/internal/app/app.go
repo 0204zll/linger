@@ -682,6 +682,13 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{app: a})
 	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
+	a.typedCards.SetOnboardingWebSearchNeeded(func(ctx context.Context) bool {
+		if a.webSearch == nil || !a.webSearch.CanSaveKeys() {
+			return false
+		}
+		keys, err := a.webSearch.UsableKeyBackends(ctx)
+		return err == nil && len(keys) == 0
+	})
 	a.registerDecisionExecutors()
 }
 

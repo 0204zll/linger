@@ -2,7 +2,6 @@ package websearch
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -31,35 +30,6 @@ func TestProviderTextPreservesLiteralComparisons(t *testing.T) {
 	}
 }
 
-func TestDuckDuckGoTextNormalizationAfterHTMLParsing(t *testing.T) {
-	for _, test := range []struct {
-		name, source, want string
-	}{
-		{"escaped comparison", "Bounds: 1 &lt; 2 and 3 &gt; 2", "Bounds: 1 < 2 and 3 > 2"},
-		{"nested entity control", "Ready <b>now</b> &amp;lt;tag&amp;gt;", "Ready now <tag>"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fake := newFakeProviders(t, func(w http.ResponseWriter, _ seen) {
-				w.Header().Set("Content-Type", "text/html")
-				_, _ = fmt.Fprintf(w, `<div class="result"><a class="result__a" href="https://result.example">%s</a><a class="result__snippet">%s</a></div>`, test.source, test.source)
-			})
-			service, _ := newTestService(t, fake)
-			request := search("comparison syntax")
-			request.Backend = DuckDuckGo
-			outcome, err := service.Run(t.Context(), request)
-			if err != nil || len(outcome.Results) != 1 {
-				t.Fatalf("Run = %+v, %v", outcome, err)
-			}
-			if result := outcome.Results[0]; result.Title != test.want || result.Snippet != test.want {
-				t.Fatalf("result = %+v, want title and snippet %q", result, test.want)
-			}
-			if requests := fake.seen(); len(requests) != 1 {
-				t.Fatalf("provider calls = %d, want 1", len(requests))
-			}
-		})
-	}
-}
-
 func TestProviderTextKeepsDecodedCharacterLimit(t *testing.T) {
 	input := "<b>" + strings.Repeat("&#128578;", 5) + "</b>"
 	if got := plainText(input, 3); got != strings.Repeat("\U0001f642", 3) {
@@ -70,7 +40,7 @@ func TestProviderTextKeepsDecodedCharacterLimit(t *testing.T) {
 func TestSearchResultsKeepLiteralTextThroughProviderHTTP(t *testing.T) {
 	input := `<a title="n > 0">n</a> < 5 and 6 > 3`
 	want := "n < 5 and 6 > 3"
-	for _, backend := range []Backend{Tavily, Brave, Firecrawl, You, Exa} {
+	for _, backend := range []Backend{Tavily, Brave, Firecrawl, Exa} {
 		t.Run(string(backend), func(t *testing.T) {
 			result := map[string]any{
 				"title": input, "url": "https://result.example", "description": input,
@@ -84,8 +54,6 @@ func TestSearchResultsKeepLiteralTextThroughProviderHTTP(t *testing.T) {
 				response = map[string]any{"web": map[string]any{"results": []any{result}}}
 			case Firecrawl:
 				response = map[string]any{"data": map[string]any{"web": []any{result}}}
-			case You:
-				response = map[string]any{"results": map[string]any{"web": []any{result}}}
 			}
 			body, err := json.Marshal(response)
 			if err != nil {

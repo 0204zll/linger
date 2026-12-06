@@ -9,6 +9,7 @@ import {
   connectableAppsRule,
   connectedAppsAtRunStart,
   mailCanvasRule,
+  webSearchProvidersLine,
 } from "./connected-apps.js";
 import {
   isWindowsShellDialect,
@@ -255,7 +256,8 @@ This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat wit
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, channelNote, apps, sources]
+  const webSearch = webSearchProvidersLine(input.webSearchKeyBackends);
+  return [where, register, channelNote, apps, sources, webSearch]
     .filter(Boolean)
     .join("\n\n");
 };

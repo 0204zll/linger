@@ -32,15 +32,21 @@ func (q *Queries) DeleteWebSearchKey(ctx context.Context, backend string) error 
 	return err
 }
 
-const getWebSearchDefaultBackend = `-- name: GetWebSearchDefaultBackend :one
-SELECT COALESCE(default_backend,'')::text AS default_backend FROM web_search_settings WHERE singleton
+const getWebSearchSettings = `-- name: GetWebSearchSettings :one
+SELECT COALESCE(default_backend,'')::text AS default_backend, allow_provider_open
+FROM web_search_settings WHERE singleton
 `
 
-func (q *Queries) GetWebSearchDefaultBackend(ctx context.Context) (string, error) {
-	row := q.db.QueryRow(ctx, getWebSearchDefaultBackend)
-	var default_backend string
-	err := row.Scan(&default_backend)
-	return default_backend, err
+type GetWebSearchSettingsRow struct {
+	DefaultBackend    string `json:"default_backend"`
+	AllowProviderOpen bool   `json:"allow_provider_open"`
+}
+
+func (q *Queries) GetWebSearchSettings(ctx context.Context) (GetWebSearchSettingsRow, error) {
+	row := q.db.QueryRow(ctx, getWebSearchSettings)
+	var i GetWebSearchSettingsRow
+	err := row.Scan(&i.DefaultBackend, &i.AllowProviderOpen)
+	return i, err
 }
 
 const listWebSearchKeys = `-- name: ListWebSearchKeys :many
@@ -134,6 +140,17 @@ func (q *Queries) RecordWebSearchKeyAnswer(ctx context.Context, arg RecordWebSea
 		arg.Backend,
 		arg.ApiKeyCiphertext,
 	)
+	return err
+}
+
+const setWebSearchAllowProviderOpen = `-- name: SetWebSearchAllowProviderOpen :exec
+INSERT INTO web_search_settings (singleton,allow_provider_open)
+VALUES (true,$1::boolean)
+ON CONFLICT (singleton) DO UPDATE SET allow_provider_open=excluded.allow_provider_open,updated_at=now()
+`
+
+func (q *Queries) SetWebSearchAllowProviderOpen(ctx context.Context, allowProviderOpen bool) error {
+	_, err := q.db.Exec(ctx, setWebSearchAllowProviderOpen, allowProviderOpen)
 	return err
 }
 

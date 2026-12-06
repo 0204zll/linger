@@ -24,6 +24,16 @@ func TestSearchKeyDecisionDraftsItsCard(t *testing.T) {
 	if err != nil || draft.view.(searchKeyView).Origin != "requested" {
 		t.Fatalf("connect draft=%+v err=%v", draft, err)
 	}
+	for _, reason := range []string{SearchKeyReasonSetupTip, SearchKeyReasonQuotaTip} {
+		tipDraft, tipErr := DecisionCommand{SearchKey: &SearchKeyDecision{Prompt: "Tip", Backend: "exa", Suggested: true, Reason: reason}}.draft()
+		if tipErr != nil {
+			t.Fatalf("%s draft err=%v", reason, tipErr)
+		}
+		encodedTip, _ := json.Marshal(tipDraft.view)
+		if !isNonBlockingSearchKeyTip(DecisionKindSearchKey, encodedTip) {
+			t.Fatalf("%s not recognized as non-blocking tip", reason)
+		}
+	}
 	if encoded, _ := json.Marshal(draft.request); string(encoded) != "{}" {
 		t.Fatalf("connect request=%s", encoded)
 	}

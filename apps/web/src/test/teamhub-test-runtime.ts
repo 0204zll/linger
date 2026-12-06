@@ -1319,6 +1319,13 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
           }
         : seed.webSearch,
     )
+    .on("PUT", "/v0/web-search/settings", ({ body }) => {
+      const next = Boolean(
+        (body as { allow_provider_open?: boolean })?.allow_provider_open,
+      );
+      seed.webSearch = { ...seed.webSearch, allow_provider_open: next };
+      return { allow_provider_open: next };
+    })
     .on(
       "GET",
       "/v0/external-connections/{externalConnectionId}",

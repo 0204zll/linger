@@ -49,3 +49,15 @@ export function connectedAppsAtRunStart(keys: readonly string[]): string {
     ? "no app had an account you can use"
     : `these apps had an account you can use: ${keys.join(", ")}`;
 }
+
+/**
+ * Dynamic context line announcing connected web search providers (API keys
+ * saved in TeamHub). Present only when at least one usable key exists so
+ * subscription runtimes without keys keep using vendor built-in search.
+ */
+export function webSearchProvidersLine(
+  backends: readonly string[] | undefined,
+): string {
+  if (!backends || backends.length === 0) return "";
+  return `- Web search providers: the user connected ${backends.join(", ")}. Prefer \`teamhub web search\` first for web searches (your built-in web search remains available as fallback if it fails).`;
+}
