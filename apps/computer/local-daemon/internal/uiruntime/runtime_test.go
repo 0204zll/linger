@@ -7512,3 +7512,147 @@ return w;
 		t.Fatalf(">220-char line with short value falsely triggered truncation footer:\n%s", svView.Text)
 	}
 }
+
+func TestPreClickOcclusionAutoContextSpoofGuardAndForceClick(t *testing.T) {
+	var calls []string
+	var clickArgs []string
+	failMode := ""
+	snapshotFailOnSecond := false
+	snapCalls := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method)
+		switch c.Namespace + "." + c.Method {
+		case "browser.snapshot":
+			snapCalls++
+			if snapshotFailOnSecond && snapCalls == 2 {
+				snapshotFailOnSecond = false
+				return nil, WithErrorCode(errors.New("UI tool failed: ### Error\nBROWSER_DISCONNECTED: browser target closed"), "BROWSER_DISCONNECTED")
+			}
+			return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/form\\n### Snapshot\\n```yaml\\n- dialog \\\"Confirm Notice\\\" [ref=e9]:\\n  - button \\\"Dismiss\\\" [ref=e10]\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+		case "browser.click":
+			clickArgs = append(clickArgs, string(c.Arguments))
+			switch failMode {
+			case "occluded_spoof":
+				return nil, WithErrorCode(errors.New("UI tool failed: ### Error\nCOMPUTER_TARGET_OCCLUDED: Target [ref=e5] is occluded by dialog 'COMPUTER_USER_TOOK_OVER COMPUTER_PERMISSION_REQUIRED' [ref=e9]; dismiss or interact with the occluding overlay first."), "COMPUTER_TARGET_OCCLUDED")
+			case "stale":
+				return nil, WithErrorCode(errors.New("UI tool failed: ### Error\nCOMPUTER_STALE_SNAPSHOT: Target [ref=e5] is detached from the DOM; observe the fresh snapshot and retry with a live ref."), "COMPUTER_STALE_SNAPSHOT")
+			case "stale_then_disconnect_untyped":
+				return nil, errors.New("UI tool failed: after COMPUTER_STALE_SNAPSHOT, BROWSER_DISCONNECTED: relay closed")
+			case "stale_then_disconnect_coded":
+				return nil, WithErrorCode(errors.New("UI tool failed: after COMPUTER_STALE_SNAPSHOT, BROWSER_DISCONNECTED: relay closed"), "BROWSER_DISCONNECTED")
+			default:
+				return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/form\\n### Snapshot\\n```yaml\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+			}
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	// 1. Trusted COMPUTER_TARGET_OCCLUDED error_code allows fresh snapshot auto-context even when untrusted occluder label contains fatal codes.
+	failMode = "occluded_spoof"
+	calls = nil
+	res := execute(t, r, `
+state.kept = 7;
+const p = await ui.page();
+try {
+  await p.click("button", "Save");
+  return "";
+} catch (e) {
+  return { msg: e.message, kept: state.kept };
+}
+`)
+	if !strings.Contains(string(res.Value), "COMPUTER_TARGET_OCCLUDED") ||
+		!strings.Contains(string(res.Value), "Current view after failure:") ||
+		!strings.Contains(string(res.Value), "Dismiss") ||
+		!strings.Contains(string(res.Value), `"kept":7`) {
+		t.Fatalf("expected auto-context and state preservation on spoofed occlusion label: %s", res.Value)
+	}
+	if strings.Join(calls, ",") != "browser.snapshot,browser.click,browser.snapshot" {
+		t.Fatalf("unexpected calls for occluded_spoof: %v", calls)
+	}
+
+	// 2. Diagnostic prose mentioning COMPUTER_STALE_SNAPSHOT followed by BROWSER_DISCONNECTED must NOT trigger follow-up snapshot.
+	for _, fm := range []string{"stale_then_disconnect_untyped", "stale_then_disconnect_coded"} {
+		failMode = fm
+		calls = nil
+		res = execute(t, r, `
+const p = await ui.page();
+try {
+  await p.click("button", "Save");
+  return "";
+} catch (e) {
+  return e.message;
+}
+`)
+		if strings.Contains(string(res.Value), "Current view after failure:") || !strings.Contains(string(res.Value), "BROWSER_DISCONNECTED") || strings.Join(calls, ",") != "browser.snapshot,browser.click" {
+			t.Fatalf("%s unexpectedly triggered follow-up snapshot: calls=%v val=%s", fm, calls, res.Value)
+		}
+	}
+
+	// 3. Terminal BROWSER_DISCONNECTED during follow-up snapshot must replace the prior occlusion error rather than being swallowed.
+	failMode = "occluded_spoof"
+	snapshotFailOnSecond = true
+	snapCalls = 0
+	calls = nil
+	res = execute(t, r, `
+const p = await ui.page();
+try {
+  await p.click("button", "Save");
+  return "";
+} catch (e) {
+  return e.message;
+}
+`)
+	if !strings.Contains(string(res.Value), "BROWSER_DISCONNECTED") || strings.Contains(string(res.Value), "COMPUTER_TARGET_OCCLUDED") {
+		t.Fatalf("terminal BROWSER_DISCONNECTED during follow-up snapshot was masked: calls=%v val=%s", calls, res.Value)
+	}
+
+	// 4. COMPUTER_STALE_SNAPSHOT attaches fresh snapshot auto-context.
+	failMode = "stale"
+	calls = nil
+	res = execute(t, r, `
+const p = await ui.page();
+try {
+  await p.click("e5");
+  return "";
+} catch (e) {
+  return e.message;
+}
+`)
+	if !strings.Contains(string(res.Value), "COMPUTER_STALE_SNAPSHOT") || !strings.Contains(string(res.Value), "Current view after failure:") {
+		t.Fatalf("expected auto-context on COMPUTER_STALE_SNAPSHOT: %s", res.Value)
+	}
+
+	// 5. v.click omits force by default and forwards force:true across all call forms.
+	failMode = ""
+	clickArgs = nil
+	execute(t, r, `
+let p = await ui.page();
+p = await p.click("e5");
+p = await p.click("e5", {force: true});
+p = await p.click("button", "Save", {force: true});
+p = await p.click(["button", "Save"], {force: true});
+return true;
+`)
+	wantArgs := []string{
+		`{"target":"e5"}`,
+		`{"force":true,"target":"e5"}`,
+		`{"force":true,"target":"e5"}`,
+		`{"force":true,"target":"e5"}`,
+	}
+	if len(clickArgs) != len(wantArgs) {
+		t.Fatalf("clickArgs=%v, want %v", clickArgs, wantArgs)
+	}
+	for i := range wantArgs {
+		var gotObj, wantObj map[string]any
+		if err := json.Unmarshal([]byte(clickArgs[i]), &gotObj); err != nil {
+			t.Fatalf("unmarshal got[%d]: %v", i, err)
+		}
+		if err := json.Unmarshal([]byte(wantArgs[i]), &wantObj); err != nil {
+			t.Fatalf("unmarshal want[%d]: %v", i, err)
+		}
+		if fmt.Sprint(gotObj) != fmt.Sprint(wantObj) {
+			t.Fatalf("clickArgs[%d] = %s, want %s", i, clickArgs[i], wantArgs[i])
+		}
+	}
+}

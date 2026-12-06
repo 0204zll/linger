@@ -1001,23 +1001,28 @@ const bridgeBytecode =
     'BROWSER_DISCONNECTED',
     'BROWSER_TOKEN_REJECTED',
     'BROWSER_FILE_ACCESS_DISABLED',
+    'COMPUTER_INPUT_PARTIAL',
     'UI_LOOP_GUARD',
   ]);
   const structuredErrorCodePattern = /\\b(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+\\b/g;
+  const isFatalAutoContextCode = code => (
+    fatalAutoContextCodes.has(code) ||
+    code.startsWith('COMPUTER_PERMISSION_') ||
+    code.startsWith('BROWSER_CONNECTION_') ||
+    code.startsWith('FILE_URL_')
+  );
   const shouldAttachAutoContext = err => {
     if (!active || completed || failure) return false;
     if (err && typeof err === 'object' && err.__noAutoContext === true) return false;
+    if (err && typeof err === 'object' && typeof err.__errorCode === 'string' && err.__errorCode) {
+      return !isFatalAutoContextCode(err.__errorCode);
+    }
     const msg = typeof err === 'string' ? err : errorText(err);
     if (!msg) return false;
     const codes = msg.match(structuredErrorCodePattern);
     if (!codes) return true;
     for (const code of codes) {
-      if (
-        fatalAutoContextCodes.has(code) ||
-        code.startsWith('COMPUTER_PERMISSION_') ||
-        code.startsWith('BROWSER_CONNECTION_') ||
-        code.startsWith('FILE_URL_')
-      ) {
+      if (isFatalAutoContextCode(code)) {
         return false;
       }
     }
@@ -1027,10 +1032,15 @@ const bridgeBytecode =
     if (!shouldAttachAutoContext(error)) throw error;
     const baseMsg = errorText(error);
     let freshText = '';
-    try {
-      freshText = String((await readFreshText()) || '').trim();
-    } catch {
-      throw error;
+    if (error && typeof error === 'object' && typeof error.__errorSnapshot === 'string' && error.__errorSnapshot.trim()) {
+      freshText = error.__errorSnapshot.trim();
+    } else {
+      try {
+        freshText = String((await readFreshText()) || '').trim();
+      } catch (followUpErr) {
+        if (!shouldAttachAutoContext(followUpErr)) throw followUpErr;
+        throw error;
+      }
     }
     if (!freshText) throw error;
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
@@ -1938,7 +1948,15 @@ const bridgeBytecode =
         capture,
         clickAt,
         screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
-        click: (roleOrRef, name) => act('click', () => ({target: resolveTarget(roleOrRef, name)})),
+        click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', () => {
+          const opts = (maybeOpts && typeof maybeOpts === 'object')
+            ? maybeOpts
+            : (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts) ? nameOrOpts : null);
+          const name = opts === nameOrOpts ? undefined : nameOrOpts;
+          const args = {target: resolveTarget(roleOrRef, name)};
+          if (opts?.force === true) args.force = true;
+          return args;
+        }),
         hover: (roleOrRef, name) => act('hover', () => ({target: resolveTarget(roleOrRef, name)})),
         type: (roleOrRef, nameOrText, maybeText) => act('type', () => {
           if (maybeText === undefined && isDirectPageRef(roleOrRef)) {
@@ -4322,6 +4340,8 @@ const bridgeBytecode =
       if (typeof message.error === 'string') {
         const err = new Error(message.error);
         if (message.no_auto_context === true) err.__noAutoContext = true;
+        if (typeof message.error_code === 'string' && message.error_code) err.__errorCode = message.error_code;
+        if (typeof message.error_snapshot === 'string' && message.error_snapshot) err.__errorSnapshot = message.error_snapshot;
         item.reject(err);
       } else {
         if (message.compact_info && message.value && typeof message.value === 'object') {

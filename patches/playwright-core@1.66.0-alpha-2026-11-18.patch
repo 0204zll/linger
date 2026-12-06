@@ -1,8 +1,8 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b08fe119da 100644
+index 038572b..d4e2f50 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -39489,7 +39489,11 @@ var init_crPage = __esm({
+@@ -39489,7 +39489,11 @@
            const skipDefaultOverrides = browserOptions.noDefaults && this._crPage._browserContext === this._crPage._browserContext._browser._defaultContext;
            if (this._crPage._browserContext.needsPlaywrightBinding())
              promises2.push(this.exposePlaywrightBinding());
@@ -15,7 +15,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
              promises2.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
            const options = this._crPage._browserContext._options;
            if (options.bypassCSP)
-@@ -66439,6 +66443,11 @@ function defineTabTool(tool) {
+@@ -66439,6 +66443,11 @@
      ...tool,
      handle: async (context, params2, response2, signal) => {
        const tab2 = await context.ensureTab();
@@ -27,7 +27,146 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
        const modalStates = tab2.modalStates();
        if (tool.clearsModalState && !modalStates.some((state) => state.type === tool.clearsModalState)) {
          response2.addError(context.config.skillMode ? `${response2.commandName ?? "This command"} requires an open ${tool.clearsModalState === "dialog" ? "dialog" : "file chooser"}.` : `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`);
-@@ -67102,6 +67111,12 @@ var init_tab = __esm({
+@@ -66536,7 +66545,8 @@
+     clickSchema = elementSchema.extend({
+       doubleClick: z2.boolean().optional().describe("Whether to perform a double click instead of a single click"),
+       button: z2.enum(["left", "right", "middle"]).optional().describe("Button to click, defaults to left"),
+-      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press")
++      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press"),
++      force: z2.boolean().optional().describe("Whether to bypass pre-click occlusion and actionability checks")
+     });
+     click = defineTabTool({
+       capability: "core",
+@@ -66549,12 +66559,54 @@
+       },
+       handle: async (tab2, params2, response2) => {
+         response2.setIncludeSnapshot();
+-        const { locator: locator3, selector } = await tab2.targetLocator(params2);
++        const preClickBudgetMs = 1500;
++        const preClickStart = Date.now();
++        const targetLabel = tab2.formatPreClickTarget(params2.target);
++        let locator3, selector;
++        try {
++          let targetResult;
++          const targetPromise = tab2.targetLocator(params2);
++          targetPromise.catch(() => {
++          });
++          let targetTimer;
++          const timeoutPromise = new Promise((_, reject) => {
++            targetTimer = setTimeout(() => reject(new TimeoutError(`Timeout ${preClickBudgetMs}ms exceeded.`)), preClickBudgetMs);
++          });
++          let targetModals;
++          try {
++            targetModals = await tab2._raceAgainstModalStates(async () => {
++              targetResult = await Promise.race([targetPromise, timeoutPromise]);
++            });
++          } finally {
++            clearTimeout(targetTimer);
++          }
++          if (targetModals.length || !targetResult)
++            throw tab2.makeModalPreemptedError(targetLabel, targetModals[0] || tab2.modalStates()[0]);
++          ({ locator: locator3, selector } = targetResult);
++        } catch (error) {
++          if (error && typeof error === "object" && error.structuredContent)
++            throw error;
++          if (tab2.page.isClosed() || isTargetClosedError(error) || error?.name === "TargetClosedError")
++            throw tab2.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++          if (error instanceof TimeoutError || error?.name === "TimeoutError")
++            throw tab2.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} could not be resolved within ${preClickBudgetMs}ms; observe the fresh snapshot and retry.`);
++          if (params2.target && /^(f\d+)?e\d+$/.test(params2.target))
++            throw tab2.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target [ref=${params2.target}] is detached or not found in the current page snapshot; observe the fresh snapshot and retry with a live ref.`);
++          throw error;
++        }
+         const options = {
+           button: params2.button,
+           modifiers: params2.modifiers,
++          ...(params2.force ? { force: true } : {}),
+           ...tab2.actionTimeoutOptions
+         };
++        let preCheck = null;
++        if (!params2.force) {
++          const remainingBudgetMs = preClickBudgetMs - (Date.now() - preClickStart);
++          if (remainingBudgetMs <= 0)
++            throw tab2.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} exceeded the ${preClickBudgetMs}ms pre-click verification budget; observe the fresh snapshot and retry.`);
++          preCheck = await tab2.checkClickTargetActionable(locator3, params2.target, remainingBudgetMs);
++        }
+         response2.addAction({
+           name: "click",
+           selector,
+@@ -66562,12 +66614,70 @@
+           modifiers: fromKeyboardModifiers(params2.modifiers),
+           clickCount: params2.doubleClick ? 2 : 1
+         });
+-        await tab2.waitForCompletion(async () => {
++        let pointerDispatched = false;
++        let clickCompleted = false;
++        let clickController = null;
++        let clickControllerDone = true;
++        const clickModals = await tab2._raceAgainstModalStates(() => waitForCompletion(tab2, async () => {
++          if (tab2.modalStates().length)
++            return;
++          if (preCheck?.associatedLabelClick) {
++            clickController = new ProgressController();
++            clickControllerDone = false;
++            try {
++              await tab2.clickThroughAssociatedLabel(locator3, options, params2.doubleClick, params2.target, () => {
++                pointerDispatched = true;
++              }, clickController);
++            } finally {
++              clickControllerDone = true;
++            }
++            clickCompleted = true;
++            return;
++          }
++          const toImpl = tab2.page?._connection?.toImpl;
++          const pageImpl = typeof toImpl === "function" ? toImpl.call(tab2.page._connection, tab2.page) : null;
++          if (pageImpl) {
++            clickController = new ProgressController();
++            clickControllerDone = false;
++            const clickOpts = {
++              ...options,
++              strict: true,
++              __testHookBeforePointerAction: async () => {
++                if (tab2.modalStates().length)
++                  throw tab2.makeModalPreemptedError(targetLabel, tab2.modalStates()[0]);
++                pointerDispatched = true;
++              }
++            };
++            const clickTarget = { selector: locator3.selectorForQuery(), strict: true };
++            const timeout = options.timeout ?? tab2.actionTimeoutOptions?.timeout ?? 5e3;
++            try {
++              await clickController.run(async (progress) => {
++                if (params2.doubleClick)
++                  await pageImpl.mainFrame().dblclick(progress, clickTarget, clickOpts);
++                else
++                  await pageImpl.mainFrame().click(progress, clickTarget, clickOpts);
++              }, timeout);
++            } finally {
++              clickControllerDone = true;
++            }
++            clickCompleted = true;
++            return;
++          }
+           if (params2.doubleClick)
+             await locator3.dblclick(options);
+           else
+             await locator3.click(options);
+-        });
++          pointerDispatched = true;
++          clickCompleted = true;
++        }));
++        if (clickModals.length && !pointerDispatched) {
++          if (clickController && !clickControllerDone)
++            await clickController.abort(new Error("Click preempted by modal dialog")).catch(() => {
++            });
++          throw tab2.makeModalPreemptedError(targetLabel, clickModals[0] || tab2.modalStates()[0]);
++        }
++        if (!clickCompleted && !pointerDispatched)
++          throw tab2.makeModalPreemptedError(targetLabel, tab2.modalStates()[0]);
+       }
+     });
+     drag = defineTabTool({
+@@ -67102,6 +67212,12 @@
          const p = page;
          this._disposables = [
            eventsHelper.addEventListener(p, "console", (event) => this._handleConsoleMessage(messageToConsoleMessage(event))),
@@ -40,10 +179,12 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
            eventsHelper.addEventListener(p, "pageerror", (error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error))),
            eventsHelper.addEventListener(p, "error", (error) => this.logError(error)),
            eventsHelper.addEventListener(p, "request", (request2) => this._handleRequest(request2)),
-@@ -67483,6 +67498,64 @@ var init_tab = __esm({
+@@ -67481,8 +67597,1133 @@
+           return await Promise.race([action().then(() => []), promise]);
+         } finally {
            this.off(TabEvents.modalState, listener);
-         }
-       }
++        }
++      }
 +      viewportSession() {
 +        // The extension routes commands on the existing page session only.
 +        const page = this.page._connection.toImpl(this.page);
@@ -66,9 +207,9 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
 +          const [left, top, width, height] = boxes.bounds[i];
 +          regions.push({ x: left - doc.scrollOffsetX, y: top - doc.scrollOffsetY, width, height,
 +            frame, id: doc.nodes.backendNodeId[node], left: scroll[0], top: scroll[1] });
-+        }
+         }
 +        return regions;
-+      }
+       }
 +      async viewportMatches(captured, x, y) {
 +        const left = Math.max(0, x - 8), top = Math.max(0, y - 8);
 +        const clip = { x: left, y: top, width: Math.min(captured.width, x + 9) - left, height: Math.min(captured.height, y + 9) - top };
@@ -102,10 +243,1077 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
 +        }
 +        return captured.metrics === await this.viewportMetrics();
 +      }
++      redactText(text) {
++        const raw = String(text ?? "");
++        return sanitizeUnicode(this.context ? this.context.redactSecrets(raw) : raw);
++      }
++      redactDisplayText(text, maxLen = 80) {
++        const normalized = String(text ?? "").replace(/[\r\n\t\x00-\x1f]+/g, " ").replace(/"/g, "'").trim();
++        const redacted = this.redactText(normalized);
++        return redacted.length > maxLen ? redacted.slice(0, maxLen) : redacted;
++      }
++      formatPreClickTarget(rawTarget) {
++        return /^(f\d+)?e\d+$/.test(String(rawTarget || ""))
++          ? `[ref=${rawTarget}]`
++          : `"${this.redactDisplayText(rawTarget)}"`;
++      }
++      redactOccluder(occluder) {
++        if (!occluder || typeof occluder !== "object")
++          return occluder;
++        const out = {};
++        if (typeof occluder.role === "string" && occluder.role)
++          out.role = occluder.role;
++        if (typeof occluder.name === "string" && occluder.name)
++          out.name = this.redactDisplayText(occluder.name);
++        if (typeof occluder.ref === "string" && occluder.ref)
++          out.ref = occluder.ref;
++        if (typeof occluder.tag === "string" && occluder.tag)
++          out.tag = occluder.tag;
++        if (typeof occluder.dialog_role === "string" && occluder.dialog_role)
++          out.dialog_role = occluder.dialog_role;
++        if (typeof occluder.dialog_name === "string" && occluder.dialog_name)
++          out.dialog_name = this.redactDisplayText(occluder.dialog_name);
++        if (typeof occluder.dialog_ref === "string" && occluder.dialog_ref)
++          out.dialog_ref = occluder.dialog_ref;
++        if (Array.isArray(occluder.actions) && occluder.actions.length) {
++          out.actions = occluder.actions.map((item) => {
++            const act = {};
++            if (typeof item?.role === "string" && item.role)
++              act.role = item.role;
++            if (typeof item?.name === "string" && item.name)
++              act.name = this.redactDisplayText(item.name);
++            if (typeof item?.ref === "string" && item.ref)
++              act.ref = item.ref;
++            return act;
++          });
++        }
++        return out;
++      }
++      makePreClickError(code, message, occluder, snapshot) {
++        const safeOccluder = occluder ? this.redactOccluder(occluder) : void 0;
++        const safeSnapshot = typeof snapshot === "string" && snapshot ? this.redactText(snapshot) : void 0;
++        const err = new Error(this.redactText(`${code}: ${message}`));
++        err.structuredContent = {
++          outcome: "not_dispatched",
++          code,
++          ...(safeOccluder ? { occluder: safeOccluder } : {}),
++          ...(safeSnapshot ? { snapshot: safeSnapshot } : {})
++        };
++        return err;
++      }
++      makeUnknownClickError(message) {
++        const err = new Error(this.redactText(`COMPUTER_ACTION_UNKNOWN: ${message}`));
++        err.structuredContent = {
++          outcome: "unknown",
++          code: "COMPUTER_ACTION_UNKNOWN"
++        };
++        return err;
++      }
++      makeModalPreemptedError(targetLabel, modalState) {
++        const desc = this.redactDisplayText(modalState?.description || "browser dialog");
++        const occluder = { role: "alertdialog", name: desc };
++        return this.makePreClickError(
++          "COMPUTER_TARGET_OCCLUDED",
++          `Target ${targetLabel} was not clicked because an open ${desc} preempted input; handle the dialog first.`,
++          occluder
++        );
++      }
++      formatOcclusionMessage(targetLabel, occluder, reason) {
++        const formatNode = (item) => {
++          if (!item)
++            return "overlay";
++          const role = item.role && item.role !== "generic" ? item.role : item.tag ? `generic <${item.tag}>` : "overlay";
++          const namePart = item.name ? ` "${item.name}"` : "";
++          const refPart = item.ref ? ` [ref=${item.ref}]` : "";
++          return `${role}${namePart}${refPart}`;
++        };
++        const verb = reason === "inert" ? "is inert behind" : "is occluded by";
++        let desc = formatNode(occluder);
++        if (occluder?.dialog_role) {
++          const dlg = formatNode({ role: occluder.dialog_role, name: occluder.dialog_name, ref: occluder.dialog_ref });
++          desc += ` inside ${dlg}`;
++        }
++        if (Array.isArray(occluder?.actions) && occluder.actions.length) {
++          const controls = occluder.actions.map((item) => formatNode(item)).join(", ");
++          desc += ` (controls in overlay: ${controls})`;
++        }
++        return `Target ${targetLabel} ${verb} ${desc}; dismiss or interact with the occluding overlay first.`;
++      }
++      async ensureLabelRecipientHelper(elementHandle) {
++        return await elementHandle.evaluateInUtility(([injected]) => {
++          if (typeof injected.__lingerMatchLabelHit === "function")
++            return true;
++          const interactiveRoles = /* @__PURE__ */ new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "checkbox", "radio", "switch", "textbox", "searchbox", "combobox", "slider", "spinbutton"]);
++          const parentOrHost = (el) => {
++            if (!el)
++              return null;
++            if (el.assignedSlot)
++              return el.assignedSlot;
++            if (el.parentElement)
++              return el.parentElement;
++            const root = el.getRootNode && el.getRootNode();
++            return root && root.nodeType === 11 ? root.host : null;
++          };
++          const isSameOrDescendant = (el, ancestor) => {
++            let cur = el;
++            let steps = 0;
++            while (cur && steps++ < 128) {
++              if (cur === ancestor)
++                return true;
++              cur = parentOrHost(cur);
++            }
++            return false;
++          };
++          const isIndependentInteractive = (el, node, target) => {
++            if (!el || el === node || el === target)
++              return false;
++            const tag = (el.tagName || "").toUpperCase();
++            if (tag === "A" && el.hasAttribute("href"))
++              return true;
++            if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || tag === "SUMMARY" || tag === "IFRAME" || tag === "FRAME" || tag === "AREA" || tag === "AUDIO" || tag === "VIDEO" || tag === "OBJECT" || tag === "EMBED")
++              return true;
++            const explicitRole = (el.getAttribute?.("role") || "").trim().split(/\s+/)[0];
++            if (interactiveRoles.has(explicitRole))
++              return true;
++            if (el.isContentEditable)
++              return true;
++            if (el.hasAttribute?.("tabindex")) {
++              const rawIdx = (el.getAttribute("tabindex") || "").trim();
++              if (rawIdx !== "" && !Number.isNaN(Number(rawIdx)))
++                return true;
++            }
++            return false;
++          };
++          const findComposedAssociatedLabel = (startEl, node, target) => {
++            let cur = startEl;
++            let steps = 0;
++            while (cur && steps++ < 128) {
++              if ((cur.tagName || "").toUpperCase() === "LABEL") {
++                if (cur.control === node || cur.control === target)
++                  return cur;
++                if (node.labels) {
++                  for (const l of node.labels) {
++                    if (l === cur)
++                      return cur;
++                  }
++                }
++                return null;
++              }
++              if (isIndependentInteractive(cur, node, target))
++                return null;
++              cur = parentOrHost(cur);
++            }
++            return null;
++          };
++          injected.__lingerMatchLabelHit = (hitEl, node, target, allowLabel) => {
++            if (!hitEl)
++              return "";
++            if (isSameOrDescendant(hitEl, target) || isSameOrDescendant(hitEl, node))
++              return "direct";
++            if (!allowLabel)
++              return "";
++            if (findComposedAssociatedLabel(hitEl, node, target))
++              return "label";
++            const targetLabel = (node.tagName || "").toUpperCase() === "LABEL"
++              ? node
++              : (target.tagName || "").toUpperCase() === "LABEL"
++                ? target
++                : null;
++            if (targetLabel?.control && isSameOrDescendant(hitEl, targetLabel.control))
++              return "label";
++            return "";
++          };
++          return true;
++        }, {});
++      }
++      async inspectHandleOcclusion(elementHandle, hitPoint, allowLabelAssociation) {
++        const helperRes = await this.ensureLabelRecipientHelper(elementHandle);
++        if (helperRes === "error:notconnected")
++          return "error:notconnected";
++        return await elementHandle.evaluateInUtility(([injected, node, { hitPoint: point, allowLabelAssociation: allowLabel }]) => {
++          if (!node || !node.isConnected || node.nodeType !== 1)
++            return { status: "detached" };
++          const target = allowLabel ? injected.retarget(node, "button-link") || node : node;
++          if (!target || !target.isConnected)
++            return { status: "detached" };
++          const sanitize = (text) => String(text || "").replace(/[\r\n\t\x00-\x1f]+/g, " ").replace(/"/g, "'").trim().slice(0, 4096);
++          const parentOrHost = (el) => {
++            if (!el)
++              return null;
++            if (el.assignedSlot)
++              return el.assignedSlot;
++            if (el.parentElement)
++              return el.parentElement;
++            const root = el.getRootNode && el.getRootNode();
++            return root && root.nodeType === 11 ? root.host : null;
++          };
++          const isSameOrDescendant = (el, ancestor) => {
++            let cur = el;
++            let steps = 0;
++            while (cur && steps++ < 128) {
++              if (cur === ancestor)
++                return true;
++              cur = parentOrHost(cur);
++            }
++            return false;
++          };
++          const interactiveRoles = /* @__PURE__ */ new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "checkbox", "radio", "switch", "textbox", "searchbox", "combobox", "slider", "spinbutton"]);
++          const overlayRoles = /* @__PURE__ */ new Set(["dialog", "alertdialog", "menu", "listbox", "tooltip", "alert", "status", "banner", "navigation", "complementary", "region", "iframe"]);
++          // Shared composed-tree label matcher installed by ensureLabelRecipientHelper.
++          const liveInfo = injected._lastAriaSnapshotForQuery?.info;
++          const liveRef = (el) => {
++            const ref = el?._ariaRef?.ref;
++            if (!ref)
++              return "";
++            if (liveInfo)
++              return liveInfo.get(ref)?.element === el ? ref : "";
++            return ref;
++          };
++          const inferRole = (el) => {
++            if (el?._ariaRef?.role)
++              return String(el._ariaRef.role);
++            const explicit = (el?.getAttribute?.("role") || "").trim().split(/\s+/)[0];
++            if (explicit && explicit !== "none" && explicit !== "presentation")
++              return explicit;
++            const tag = (el?.tagName || "").toUpperCase();
++            if (tag === "DIALOG")
++              return "dialog";
++            if (tag === "BUTTON")
++              return "button";
++            if (tag === "A" && el.hasAttribute("href"))
++              return "link";
++            if (tag === "IFRAME" || tag === "FRAME")
++              return "iframe";
++            if (tag === "HEADER")
++              return "banner";
++            if (tag === "NAV")
++              return "navigation";
++            if (tag === "ASIDE")
++              return "complementary";
++            if (tag === "FOOTER")
++              return "contentinfo";
++            return "generic";
++          };
++          const inferName = (el) => {
++            if (el?._ariaRef?.name)
++              return sanitize(el._ariaRef.name);
++            const ariaLabel = el?.getAttribute?.("aria-label");
++            if (ariaLabel)
++              return sanitize(ariaLabel);
++            const labelledBy = el?.getAttribute?.("aria-labelledby");
++            if (labelledBy) {
++              const root = el.getRootNode && el.getRootNode();
++              const parts = [];
++              for (const id of labelledBy.trim().split(/\s+/)) {
++                const refEl = root?.getElementById ? root.getElementById(id) : el.ownerDocument?.getElementById?.(id);
++                if (refEl?.textContent)
++                  parts.push(refEl.textContent);
++              }
++              if (parts.length)
++                return sanitize(parts.join(" "));
++            }
++            const title = el?.getAttribute?.("title");
++            if (title)
++              return sanitize(title);
++            const tag = (el?.tagName || "").toUpperCase();
++            if (tag === "BUTTON" || tag === "A")
++              return sanitize(el.textContent);
++            return "";
++          };
++          const isVisibleEl = (el) => {
++            if (!el || !el.isConnected)
++              return false;
++            const st = injected.elementState(el, "visible", true);
++            return Boolean(st && st.matches);
++          };
++          const describeNode = (el) => {
++            const role = inferRole(el);
++            const name = inferName(el);
++            const ref = liveRef(el);
++            const out = { role };
++            if (name)
++              out.name = name;
++            if (ref)
++              out.ref = ref;
++            if (role === "generic" && !name && !ref && el?.tagName)
++              out.tag = String(el.tagName).toLowerCase();
++            return out;
++          };
++          const findOverlayActions = (container) => {
++            if (!container)
++              return [];
++            const out = [];
++            const seen = /* @__PURE__ */ new Set();
++            const queue = [container];
++            let visited = 0;
++            while (queue.length && out.length < 3 && visited < 200) {
++              const cur = queue.shift();
++              if (!cur || seen.has(cur))
++                continue;
++              seen.add(cur);
++              visited++;
++              if (cur !== container && cur.nodeType === 1) {
++                const role = inferRole(cur);
++                if ((role === "button" || role === "link" || role === "menuitem") && isVisibleEl(cur)) {
++                  const disabled = injected.elementState(cur, "disabled", true);
++                  if (!disabled?.matches) {
++                    const ref = liveRef(cur);
++                    const name = inferName(cur);
++                    if (ref || name) {
++                      const entry = { role };
++                      if (name)
++                        entry.name = name;
++                      if (ref)
++                        entry.ref = ref;
++                      out.push(entry);
++                      continue;
++                    }
++                  }
++                }
++              }
++              if (cur.shadowRoot) {
++                for (let ch = cur.shadowRoot.firstElementChild; ch; ch = ch.nextElementSibling)
++                  queue.push(ch);
++              }
++              for (let ch = cur.firstElementChild; ch; ch = ch.nextElementSibling)
++                queue.push(ch);
++            }
++            return out;
++          };
++          const rectsOverlap = (a, b) => Boolean(a && b && a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
++          const effectiveZIndex = (el) => {
++            let cur = el;
++            let steps = 0;
++            while (cur && steps++ < 32) {
++              const st = injected.window.getComputedStyle(cur);
++              if (st && st.zIndex && st.zIndex !== "auto") {
++                const z = Number(st.zIndex);
++                if (Number.isFinite(z))
++                  return z;
++              }
++              cur = cur.parentElement;
++            }
++            return 0;
++          };
++          const findActiveDialogInRoot = (root, excludeTarget, overlapRect, minZ) => {
++            if (!root || !root.querySelectorAll)
++              return null;
++            const candidates = root.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]');
++            let chosen = null;
++            for (const cand of candidates) {
++              if (isSameOrDescendant(excludeTarget, cand))
++                continue;
++              if (!isVisibleEl(cand))
++                continue;
++              if (overlapRect) {
++                const candRect = cand.getBoundingClientRect ? cand.getBoundingClientRect() : null;
++                if (!rectsOverlap(overlapRect, candRect))
++                  continue;
++                const isModal = cand.matches?.("dialog[open]") || cand.getAttribute?.("aria-modal") === "true";
++                if (!isModal && minZ !== void 0 && effectiveZIndex(cand) < minZ)
++                  continue;
++              }
++              chosen = cand;
++            }
++            return chosen;
++          };
++          const buildModalResult = (modalEl, reason) => {
++            const occluder = describeNode(modalEl);
++            const actions = findOverlayActions(modalEl);
++            if (actions.length)
++              occluder.actions = actions;
++            return { status: "occluded", occluder, reason };
++          };
++          const nonInert = allowLabel ? injected.elementState(node, "non-inert", true) : { matches: true };
++          const roots = [];
++          let curRootEl = target;
++          while (curRootEl) {
++            const root = curRootEl.getRootNode ? curRootEl.getRootNode() : null;
++            if (!root || root.nodeType !== 9 && root.nodeType !== 11)
++              break;
++            roots.push(root);
++            if (root.nodeType === 9)
++              break;
++            curRootEl = root.host;
++          }
++          let hitElement = null;
++          for (let index = roots.length - 1; index >= 0; index--) {
++            const root = roots[index];
++            const elements = root.elementsFromPoint(point.x, point.y).slice();
++            const singleElement = root.elementFromPoint(point.x, point.y);
++            if (singleElement && elements[0] && parentOrHost(singleElement) === elements[0]) {
++              const style = injected.window.getComputedStyle(singleElement);
++              if (style?.display === "contents")
++                elements.unshift(singleElement);
++            }
++            if (elements[0] && elements[1] === singleElement && roots.slice(index).some((r) => r.host === elements[0]))
++              elements.shift();
++            const innerElement = elements[0];
++            if (!innerElement)
++              break;
++            hitElement = innerElement;
++            if (index && innerElement !== roots[index - 1].host)
++              break;
++          }
++          if (hitElement && !isSameOrDescendant(hitElement, target) && !isSameOrDescendant(hitElement, node)) {
++            let pierceSteps = 0;
++            while (hitElement && hitElement.shadowRoot && pierceSteps++ < 16) {
++              const shadowHits = hitElement.shadowRoot.elementsFromPoint(point.x, point.y);
++              if (!shadowHits.length || shadowHits[0] === hitElement)
++                break;
++              hitElement = shadowHits[0];
++            }
++          }
++          const hitKind = injected.__lingerMatchLabelHit(hitElement, node, target, allowLabel);
++          if (hitKind) {
++            if (nonInert && nonInert.matches === false) {
++              const activeModal = findActiveDialogInRoot(target.ownerDocument, target, null, void 0);
++              if (activeModal)
++                return buildModalResult(activeModal, "inert");
++            }
++            const enabled = hitKind === "label" ? injected.elementState(node, "enabled", true) : null;
++            return { status: "ok", associatedLabelCovered: hitKind === "label" && Boolean(enabled?.matches) && nonInert?.matches !== false };
++          }
++          if (!hitElement || hitElement === node.ownerDocument?.documentElement || hitElement === node.ownerDocument?.body)
++            return { status: "ok" };
++          const targetAncestors = /* @__PURE__ */ new Set();
++          for (let a = target, s = 0; a && s++ < 128; a = parentOrHost(a))
++            targetAncestors.add(a);
++          const branch = [];
++          for (let a = hitElement, s = 0; a && s++ < 128; a = parentOrHost(a)) {
++            if (targetAncestors.has(a))
++              break;
++            if (a === a.ownerDocument?.body || a === a.ownerDocument?.documentElement)
++              break;
++            branch.push(a);
++          }
++          let interactiveEl = null;
++          let overlayEl = null;
++          let namedRefEl = null;
++          for (const el of branch) {
++            const role = inferRole(el);
++            const name = inferName(el);
++            const ref = liveRef(el);
++            if (!interactiveEl && interactiveRoles.has(role))
++              interactiveEl = el;
++            if (!overlayEl && (overlayRoles.has(role) || el.tagName === "DIALOG" || el.getAttribute?.("aria-modal") === "true"))
++              overlayEl = el;
++            if (!namedRefEl && (role !== "generic" || name) && (ref || name))
++              namedRefEl = el;
++          }
++          if (!overlayEl && !interactiveEl && !namedRefEl) {
++            const hitRect = hitElement.getBoundingClientRect ? hitElement.getBoundingClientRect() : null;
++            const isLargeBackdrop = Boolean(
++              hitRect &&
++              hitRect.width >= injected.window.innerWidth * 0.5 &&
++              hitRect.height >= injected.window.innerHeight * 0.5
++            );
++            let siblingDialog = null;
++            if (isLargeBackdrop) {
++              const backdropEl = branch.find((el) => {
++                const p = injected.window.getComputedStyle(el)?.position || "";
++                return p === "fixed" || p === "absolute" || p === "sticky";
++              }) || hitElement;
++              const pos = injected.window.getComputedStyle(backdropEl)?.position || "";
++              if (pos === "fixed" || pos === "absolute" || pos === "sticky") {
++                const minZ = effectiveZIndex(backdropEl);
++                const rootOverlay = branch.length ? branch[branch.length - 1] : hitElement;
++                if (rootOverlay && rootOverlay !== hitElement)
++                  siblingDialog = findActiveDialogInRoot(rootOverlay, target, hitRect, minZ);
++                if (!siblingDialog) {
++                  siblingDialog = findActiveDialogInRoot(hitElement.getRootNode?.() || node.ownerDocument, target, hitRect, minZ) ||
++                    findActiveDialogInRoot(node.ownerDocument, target, hitRect, minZ);
++                }
++              }
++            }
++            if (siblingDialog)
++              overlayEl = siblingDialog;
++          }
++          let occluder;
++          if (interactiveEl) {
++            occluder = describeNode(interactiveEl);
++            if (overlayEl && overlayEl !== interactiveEl) {
++              const dlg = describeNode(overlayEl);
++              occluder.dialog_role = dlg.role;
++              if (dlg.name)
++                occluder.dialog_name = dlg.name;
++              if (dlg.ref)
++                occluder.dialog_ref = dlg.ref;
++            }
++          } else if (overlayEl) {
++            occluder = describeNode(overlayEl);
++            const actions = findOverlayActions(overlayEl);
++            if (actions.length)
++              occluder.actions = actions;
++          } else if (namedRefEl) {
++            occluder = describeNode(namedRefEl);
++            const actions = findOverlayActions(namedRefEl);
++            if (actions.length)
++              occluder.actions = actions;
++          } else {
++            occluder = describeNode(branch[0] || hitElement);
++            const actions = findOverlayActions(hitElement);
++            if (actions.length)
++              occluder.actions = actions;
++          }
++          return { status: "occluded", occluder, reason: "occluded" };
++        }, { hitPoint, allowLabelAssociation });
++      }
++      async inspectFrameChainOcclusion(progress, handle, point) {
++        const tempFrames = [];
++        try {
++          const frameElements = [];
++          let curFrame = handle._frame;
++          while (curFrame.parentFrame()) {
++            const frameEl = await curFrame.frameElement(progress);
++            tempFrames.push(frameEl);
++            frameElements.push(frameEl);
++            curFrame = curFrame.parentFrame();
++          }
++          const localVisibleCenter = async (el) => {
++            const center = await progress.race(el.evaluateInUtility(([, node]) => {
++              if (!node || !node.isConnected)
++                return "error:notconnected";
++              const rect = node.getBoundingClientRect();
++              const left = Math.max(0, rect.left);
++              const top = Math.max(0, rect.top);
++              const right = Math.min(window.innerWidth, rect.right);
++              const bottom = Math.min(window.innerHeight, rect.bottom);
++              if (right <= left || bottom <= top)
++                return "error:notinviewport";
++              return { x: (left + right) / 2, y: (top + bottom) / 2 };
++            }, {}));
++            return typeof center === "string" ? center : roundPoint(center);
++          };
++          const normalizeUtilityResult = (res) => {
++            if (res === "error:notconnected")
++              return { status: "detached" };
++            if (res === "error:notvisible")
++              return { status: "hidden" };
++            if (!res || typeof res !== "object")
++              return { status: "unknown" };
++            return res;
++          };
++          const k = frameElements.length;
++          // Top-down from mainFrame using exact CDP viewport point until the first transformed iframe.
++          const topPoints = new Array(k + 1);
++          topPoints[k] = point;
++          let transformedIndex = -1;
++          for (let i = k - 1; i >= 0; i--) {
++            const outerEl = frameElements[i];
++            const outerRes = normalizeUtilityResult(await progress.race(this.inspectHandleOcclusion(outerEl, topPoints[i + 1], false)));
++            if (outerRes.status === "detached")
++              return { status: "error:notconnected" };
++            if (outerRes.status === "occluded")
++              return outerRes;
++            const frameMetrics = await progress.race(outerEl.evaluateInUtility(([injected, iframe]) => {
++              if (!iframe || !iframe.isConnected)
++                return "error:notconnected";
++              const style = injected.describeIFrameStyle(iframe);
++              if (style === "error:notconnected" || style === "transformed")
++                return style;
++              const rect = iframe.getBoundingClientRect();
++              return { left: rect.left + style.left, top: rect.top + style.top };
++            }, {}).catch(() => "error:notconnected"));
++            if (!frameMetrics || frameMetrics === "error:notconnected")
++              return { status: "error:notconnected" };
++            if (frameMetrics === "transformed") {
++              transformedIndex = i;
++              break;
++            }
++            topPoints[i] = { x: topPoints[i + 1].x - frameMetrics.left, y: topPoints[i + 1].y - frameMetrics.top };
++          }
++          if (transformedIndex === -1) {
++            const innerRes = normalizeUtilityResult(await progress.race(this.inspectHandleOcclusion(handle, topPoints[0], true)));
++            if (innerRes.status === "detached")
++              return { status: "error:notconnected" };
++            return innerRes;
++          }
++          // Bottom-up from handle through untransformed child iframes inside the transformed ancestor.
++          const targetLocal = await localVisibleCenter(handle);
++          if (typeof targetLocal === "string")
++            return { status: targetLocal };
++          const bottomPoints = new Array(transformedIndex + 1);
++          bottomPoints[0] = targetLocal;
++          for (let j = 0; j < transformedIndex; j++) {
++            const childIframeEl = frameElements[j];
++            const mapped = await progress.race(childIframeEl.evaluateInUtility(([injected, iframe, pt]) => {
++              if (!iframe || !iframe.isConnected)
++                return { status: "error:notconnected" };
++              const style = injected.describeIFrameStyle(iframe);
++              if (style === "error:notconnected")
++                return { status: "error:notconnected" };
++              if (style === "transformed")
++                return { status: "unverifiable" };
++              const rect = iframe.getBoundingClientRect();
++              return { status: "ok", point: { x: rect.left + style.left + pt.x, y: rect.top + style.top + pt.y } };
++            }, bottomPoints[j]));
++            if (!mapped || typeof mapped === "string" || mapped.status === "error:notconnected")
++              return { status: "error:notconnected" };
++            if (mapped.status === "unverifiable")
++              return { status: "unverifiable_frame_geometry" };
++            bottomPoints[j + 1] = roundPoint(mapped.point);
++          }
++          for (let i = transformedIndex - 1; i >= 0; i--) {
++            const midEl = frameElements[i];
++            const midRes = normalizeUtilityResult(await progress.race(this.inspectHandleOcclusion(midEl, bottomPoints[i + 1], false)));
++            if (midRes.status === "detached")
++              return { status: "error:notconnected" };
++            if (midRes.status === "occluded")
++              return midRes;
++          }
++          const innerRes = normalizeUtilityResult(await progress.race(this.inspectHandleOcclusion(handle, bottomPoints[0], true)));
++          if (innerRes.status === "detached")
++            return { status: "error:notconnected" };
++          return innerRes;
++        } finally {
++          for (const frameEl of tempFrames)
++            frameEl.dispose();
++        }
++      }
++      async clickThroughAssociatedLabel(locator3, options, doubleClick, rawTarget, onBeforeDispatch, sharedController) {
++        const toImpl = this.page?._connection?.toImpl;
++        if (typeof toImpl !== "function") {
++          if (this.modalStates().length)
++            throw this.makeModalPreemptedError(this.formatPreClickTarget(rawTarget), this.modalStates()[0]);
++          onBeforeDispatch?.();
++          if (doubleClick)
++            await locator3.dblclick(options);
++          else
++            await locator3.click(options);
++          return;
++        }
++        const page = toImpl.call(this.page._connection, this.page);
++        if (!page) {
++          if (this.modalStates().length)
++            throw this.makeModalPreemptedError(this.formatPreClickTarget(rawTarget), this.modalStates()[0]);
++          onBeforeDispatch?.();
++          if (doubleClick)
++            await locator3.dblclick(options);
++          else
++            await locator3.click(options);
++          return;
++        }
++        const mainFrame = page.mainFrame();
++        const selector = locator3.selectorForQuery();
++        const targetLabel = this.formatPreClickTarget(rawTarget);
++        const controller = sharedController || new ProgressController();
++        let handle = null;
++        let queryAborted = false;
++        let guardHandle = null;
++        const pressedModifiers = [];
++        await controller.run(async (progress) => {
++          try {
++            if (this.modalStates().length || progress.signal?.aborted)
++              throw this.makeModalPreemptedError(targetLabel, this.modalStates()[0]);
++            const queryPromise = mainFrame.selectors.query({ selector, strict: true });
++            queryPromise.then((lateHandle) => {
++              if (queryAborted && lateHandle)
++                lateHandle.dispose();
++            }).catch(() => {
++            });
++            try {
++              handle = await progress.race(queryPromise);
++            } catch (err) {
++              queryAborted = true;
++              throw err;
++            }
++            if (!handle)
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached or not found in the current page snapshot; observe the fresh snapshot and retry with a live ref.`);
++            const maybePoint = await handle._clickablePoint(progress);
++            if (typeof maybePoint === "string") {
++              if (maybePoint === "error:notconnected")
++                throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is no longer visible; observe the fresh snapshot and retry with a live ref.`);
++            }
++            const point = roundPoint(maybePoint.point);
++            const verify = await this.inspectFrameChainOcclusion(progress, handle, point);
++            if (verify.status === "error:notconnected" || verify.status === "error:notvisible")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached or no longer visible; observe the fresh snapshot and retry with a live ref.`);
++            if (verify.status === "occluded") {
++              const safeOccluder = this.redactOccluder(verify.occluder);
++              throw this.makePreClickError("COMPUTER_TARGET_OCCLUDED", this.formatOcclusionMessage(targetLabel, safeOccluder, verify.reason), safeOccluder);
++            }
++            if (verify.status === "unverifiable_frame_geometry")
++              throw this.makePreClickError("COMPUTER_TARGET_OCCLUDED", `Target ${targetLabel} is inside nested transformed frames whose click coordinates cannot be verified reliably; observe the page or pass force: true if intentional.`);
++            const helperRes = await progress.race(this.ensureLabelRecipientHelper(handle));
++            if (helperRes === "error:notconnected")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++            const guardPromise = handle._evaluateHandleInUtility(([injected, node, { isDoubleClick }]) => {
++              if (typeof injected.__lingerAssociatedLabelCleanup === "function")
++                injected.__lingerAssociatedLabelCleanup();
++              const target = injected.retarget(node, "button-link") || node;
++              const events = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"];
++              const state = { blocked: false, received: 0, cleaned: false };
++              let timer = null;
++              const cleanup = () => {
++                if (state.cleaned)
++                  return;
++                state.cleaned = true;
++                if (timer !== null) {
++                  injected.window.clearTimeout(timer);
++                  timer = null;
++                }
++                for (const ev of events)
++                  injected.window.removeEventListener(ev, listener, true);
++                if (injected.__lingerAssociatedLabelCleanup === cleanup)
++                  injected.__lingerAssociatedLabelCleanup = null;
++              };
++              const listener = (event) => {
++                if (!event.isTrusted)
++                  return;
++                let hit = injected.document.elementsFromPoint(event.clientX, event.clientY)[0] || null;
++                let pierce = 0;
++                while (hit && hit.shadowRoot && pierce++ < 16) {
++                  const inner = hit.shadowRoot.elementsFromPoint(event.clientX, event.clientY);
++                  if (!inner.length || inner[0] === hit)
++                    break;
++                  hit = inner[0];
++                }
++                if (!injected.__lingerMatchLabelHit(hit, node, target, true)) {
++                  state.blocked = true;
++                  event.preventDefault();
++                  event.stopPropagation();
++                  event.stopImmediatePropagation();
++                  if ((!isDoubleClick && event.type === "click") || (isDoubleClick && event.type === "dblclick"))
++                    cleanup();
++                  return;
++                }
++                state.received++;
++                // Disarm synchronously in capture phase before target/bubble handlers
++                // can open a modal dialog or navigate and stall post-click cleanup.
++                if ((!isDoubleClick && event.type === "click") || (isDoubleClick && event.type === "dblclick"))
++                  cleanup();
++              };
++              for (const ev of events)
++                injected.window.addEventListener(ev, listener, true);
++              timer = injected.window.setTimeout(cleanup, 2000);
++              injected.__lingerAssociatedLabelCleanup = cleanup;
++              return {
++                stop: () => {
++                  cleanup();
++                  return { blocked: state.blocked, received: state.received };
++                }
++              };
++            }, { isDoubleClick: Boolean(doubleClick) });
++            guardPromise.catch(() => {
++            });
++            let rawGuard;
++            try {
++              rawGuard = await progress.race(guardPromise);
++            } catch (err) {
++              void guardPromise.then((lateGuard) => {
++                if (lateGuard && lateGuard !== "error:notconnected" && lateGuard._objectId) {
++                  return lateGuard.evaluate((g) => g.stop()).catch(() => {
++                  }).finally(() => lateGuard.dispose());
++                }
++              }).catch(() => {
++              });
++              throw err;
++            }
++            if (rawGuard === "error:notconnected" || !rawGuard?._objectId)
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++            guardHandle = rawGuard;
++            if (this.modalStates().length || progress.signal?.aborted)
++              throw this.makeModalPreemptedError(targetLabel, this.modalStates()[0]);
++            const modList = Array.isArray(options?.modifiers) ? options.modifiers : [];
++            for (const mod of modList) {
++              pressedModifiers.push(mod);
++              await page.keyboard.down(progress, mod);
++            }
++            if (this.modalStates().length || progress.signal?.aborted)
++              throw this.makeModalPreemptedError(targetLabel, this.modalStates()[0]);
++            const clickOpts = {
++              ...(options?.button ? { button: options.button } : {}),
++              clickCount: doubleClick ? 2 : 1
++            };
++            onBeforeDispatch?.();
++            await page.mouse.click(progress, point.x, point.y, clickOpts);
++            const activeGuard = guardHandle;
++            guardHandle = null;
++            let guardOutcome = null;
++            let cleanupFailed = false;
++            try {
++              guardOutcome = await handle._frame.raceAgainstEvaluationStallingEvents(() => activeGuard.evaluate((g) => g.stop()));
++            } catch {
++              cleanupFailed = true;
++            }
++            if (cleanupFailed) {
++              // Queue background cleanup so listeners are still cleared once any
++              // blocking modal dialog closes.
++              activeGuard.evaluate((g) => g.stop()).catch(() => {
++              }).finally(() => activeGuard.dispose());
++            } else {
++              activeGuard.dispose();
++            }
++            if (guardOutcome) {
++              if (guardOutcome.blocked && guardOutcome.received === 0) {
++                throw this.makePreClickError("COMPUTER_TARGET_OCCLUDED", `Target ${targetLabel} could not be clicked through its associated label because another control or overlay intercepted pointer dispatch; observe the fresh snapshot and retry.`);
++              }
++              if (guardOutcome.blocked || guardOutcome.received === 0) {
++                throw this.makeUnknownClickError(`Target ${targetLabel} pointer input was dispatched but not confirmed by its associated label (received=${guardOutcome.received}, blocked=${guardOutcome.blocked}); inspect the current page state before retrying.`);
++              }
++            }
++          } finally {
++            if (guardHandle) {
++              const leftoverGuard = guardHandle;
++              guardHandle = null;
++              let leftoverFailed = false;
++              try {
++                await handle._frame.raceAgainstEvaluationStallingEvents(() => leftoverGuard.evaluate((g) => g.stop()));
++              } catch {
++                leftoverFailed = true;
++              }
++              if (leftoverFailed) {
++                leftoverGuard.evaluate((g) => g.stop()).catch(() => {
++                }).finally(() => leftoverGuard.dispose());
++              } else {
++                leftoverGuard.dispose();
++              }
++            }
++            if (handle) {
++              handle.dispose();
++              handle = null;
++            }
++            if (pressedModifiers.length) {
++              const modsToRelease = pressedModifiers.splice(0, pressedModifiers.length).reverse();
++              const releasePromise = Promise.all(modsToRelease.map((mod) => {
++                const upController = new ProgressController();
++                return upController.run((upProgress) => page.keyboard.up(upProgress, mod)).catch(() => {
++                });
++              }));
++              if (this.modalStates().length) {
++                void releasePromise;
++              } else {
++                await this._raceAgainstModalStates(() => releasePromise);
++              }
++            }
++          }
++        }, this.actionTimeoutOptions?.timeout || 5e3);
++      }
++      // Linger: fail fast on detached/hidden/occluded click targets with structured
++      // occluder role, name, ref, and overlay controls before waiting out click timeouts.
++      async checkClickTargetActionable(locator3, rawTarget, budgetMs = 1500) {
++        await this._initializedPromise;
++        const targetLabel = this.formatPreClickTarget(rawTarget);
++        if (this.page.isClosed())
++          throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++        if (this.modalStates().length)
++          throw this.makeModalPreemptedError(targetLabel, this.modalStates()[0]);
++        const toImpl = this.page?._connection?.toImpl;
++        if (typeof toImpl !== "function")
++          return { associatedLabelClick: false };
++        const page = toImpl.call(this.page._connection, this.page);
++        if (!page)
++          return { associatedLabelClick: false };
++        const mainFrame = page.mainFrame();
++        const selector = locator3.selectorForQuery();
++        const normalizeUtilityResult = (res) => {
++          if (res === "error:notconnected")
++            return { status: "detached" };
++          if (res === "error:notvisible")
++            return { status: "hidden" };
++          if (!res || typeof res !== "object")
++            return { status: "unknown" };
++          return res;
++        };
++        const isClosedErr = (err) => {
++          if (this.page.isClosed())
++            return true;
++          if (!err || typeof err !== "object")
++            return false;
++          return Boolean(isTargetClosedError(err) || err.type === "closed" || err.name === "TargetClosedError");
++        };
++        const isDetachedErr = (err) => {
++          if (!err)
++            return false;
++          const msg = String(err.message || err);
++          if (msg.includes("strict mode violation"))
++            return false;
++          return /Execution context was destroyed|Frame was detached|Element is not attached|Cannot find context/i.test(msg);
++        };
++        const controller = new ProgressController();
++        let runSettled = false;
++        let aborted = false;
++        let associatedLabelClick = false;
++        const runPromise = controller.run(async (progress) => {
++          const queryPromise = mainFrame.selectors.query({ selector, strict: true });
++          queryPromise.then((lateHandle) => {
++            if (aborted && lateHandle)
++              lateHandle.dispose();
++          }).catch(() => {
++          });
++          let handle;
++          try {
++            handle = await progress.race(queryPromise);
++          } catch (err) {
++            aborted = true;
++            throw err;
++          }
++          if (!handle)
++            throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached or not found in the current page snapshot; observe the fresh snapshot and retry with a live ref.`);
++          try {
++            const checkFreshness = async () => normalizeUtilityResult(await progress.race(handle.evaluateInUtility(([injected, node]) => {
++              if (!node || !node.isConnected || node.nodeType !== 1)
++                return { status: "detached" };
++              const target = injected.retarget(node, "button-link") || node;
++              if (!target || !target.isConnected)
++                return { status: "detached" };
++              const vis = injected.elementState(node, "visible", true);
++              if (vis.received === "error:notconnected")
++                return { status: "detached" };
++              if (!vis.matches) {
++                const rect = target.getBoundingClientRect ? target.getBoundingClientRect() : { width: 0, height: 0 };
++                return { status: "hidden", zeroSize: rect.width <= 0 || rect.height <= 0 };
++              }
++              return { status: "ok" };
++            }, {})));
++            let freshness = await checkFreshness();
++            if (freshness.status === "hidden") {
++              await progress.wait(50);
++              if (this.page.isClosed())
++                throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++              freshness = await checkFreshness();
++            }
++            if (freshness.status === "detached")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++            if (freshness.status === "hidden")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is ${freshness.zeroSize ? "zero-size or hidden" : "no longer visible"}; observe the fresh snapshot and retry with a live ref.`);
++            const scrolled = await handle._scrollRectIntoViewIfNeeded(progress);
++            if (scrolled === "error:notconnected")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++            if (scrolled === "error:notvisible")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is no longer visible; observe the fresh snapshot and retry with a live ref.`);
++            const inspectAtCurrentPoint = async () => {
++              const maybePoint = await handle._clickablePoint(progress);
++              if (typeof maybePoint === "string")
++                return { status: maybePoint };
++              const point = roundPoint(maybePoint.point);
++              return await this.inspectFrameChainOcclusion(progress, handle, point);
++            };
++            const scrollCenter = async () => {
++              await progress.race(handle.evaluateInUtility(([, node]) => {
++                if (node && node.nodeType === 1 && node.isConnected)
++                  node.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
++              }, {}));
++              let scrollFrame = handle._frame;
++              while (scrollFrame.parentFrame()) {
++                const frameEl = await scrollFrame.frameElement(progress).catch(() => null);
++                if (frameEl) {
++                  try {
++                    await progress.race(frameEl.evaluateInUtility(([, el]) => {
++                      if (el && el.nodeType === 1 && el.isConnected)
++                        el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
++                    }, {}));
++                  } finally {
++                    frameEl.dispose();
++                  }
++                }
++                scrollFrame = scrollFrame.parentFrame();
++              }
++            };
++            let check = await inspectAtCurrentPoint();
++            if (check.status === "occluded" || check.status === "error:notinviewport") {
++              await scrollCenter();
++              check = await inspectAtCurrentPoint();
++            }
++            if (check.status === "occluded") {
++              await progress.wait(80);
++              if (this.page.isClosed())
++                throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++              check = await inspectAtCurrentPoint();
++            }
++            if (check.status === "error:notconnected")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached from the DOM; observe the fresh snapshot and retry with a live ref.`);
++            if (check.status === "error:notvisible")
++              throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is no longer visible; observe the fresh snapshot and retry with a live ref.`);
++            if (check.status === "unverifiable_frame_geometry")
++              throw this.makePreClickError("COMPUTER_TARGET_OCCLUDED", `Target ${targetLabel} is inside nested transformed frames whose click coordinates cannot be verified reliably; observe the page or pass force: true if intentional.`);
++            if (check.status !== "occluded") {
++              if (check.status === "ok" && check.associatedLabelCovered)
++                associatedLabelClick = true;
++              return;
++            }
++            // Refresh the ARIA snapshot once and deliver both occluder refs and the
++            // attached failure snapshot from that exact snapshot generation.
++            let refreshedSnapshot = false;
++            let attachedSnapshot = "";
++            try {
++              const freshYaml = await progress.race(this.page.ariaSnapshot({ mode: "ai" }));
++              const refreshed = await inspectAtCurrentPoint();
++              refreshedSnapshot = true;
++              if (refreshed.status === "occluded") {
++                check = refreshed;
++              } else if (refreshed.status === "ok") {
++                if (refreshed.associatedLabelCovered)
++                  associatedLabelClick = true;
++                return;
++              } else if (refreshed.status === "error:notconnected" || refreshed.status === "error:notvisible") {
++                throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached or no longer visible; observe the fresh snapshot and retry with a live ref.`);
++              } else if (refreshed.status === "unverifiable_frame_geometry") {
++                throw this.makePreClickError("COMPUTER_TARGET_OCCLUDED", `Target ${targetLabel} is inside nested transformed frames whose click coordinates cannot be verified reliably; observe the page or pass force: true if intentional.`);
++              }
++              if (typeof freshYaml === "string" && freshYaml.trim()) {
++                const pageURL = this.redactText(this.page.url() || "");
++                const pageTitle = this.redactText(await progress.race(this.page.title()).catch(() => "") || "");
++                const yamlText = this.redactText(freshYaml.trim());
++                attachedSnapshot = `### Page\n- Page URL: ${pageURL}\n- Page Title: ${pageTitle}\n### Snapshot\n\`\`\`yaml\n${yamlText}\n\`\`\``;
++              }
++            } catch (err) {
++              if (err && typeof err === "object" && err.structuredContent)
++                throw err;
++              if (isClosedErr(err))
++                throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++            }
++            if (!refreshedSnapshot && check.occluder) {
++              delete check.occluder.ref;
++              delete check.occluder.dialog_ref;
++              delete check.occluder.actions;
++            }
++            const safeOccluder = this.redactOccluder(check.occluder);
++            throw this.makePreClickError(
++              "COMPUTER_TARGET_OCCLUDED",
++              this.formatOcclusionMessage(targetLabel, safeOccluder, check.reason),
++              safeOccluder,
++              attachedSnapshot || void 0
++            );
++          } finally {
++            handle.dispose();
++          }
++        }, Math.max(1, budgetMs)).finally(() => {
++          runSettled = true;
++        });
++        runPromise.catch(() => {
++        });
++        let modals = [];
++        try {
++          modals = await this._raceAgainstModalStates(() => runPromise);
++        } catch (error) {
++          if (error && typeof error === "object" && error.structuredContent)
++            throw error;
++          if (isClosedErr(error))
++            throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++          if (error instanceof TimeoutError || error?.name === "TimeoutError")
++            throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} could not be verified within the pre-click check budget; observe the fresh snapshot and retry.`);
++          if (isDetachedErr(error))
++            throw this.makePreClickError("COMPUTER_STALE_SNAPSHOT", `Target ${targetLabel} is detached or navigated away; observe the fresh snapshot and retry with a live ref.`);
++        } finally {
++          if (!runSettled) {
++            aborted = true;
++            await controller.abort(new Error("Pre-click check aborted")).catch(() => {
++            });
++          }
++        }
++        if (modals.length)
++          throw this.makeModalPreemptedError(targetLabel, modals[0]);
++        if (this.page.isClosed())
++          throw this.makePreClickError("BROWSER_DISCONNECTED", "Target page, context or browser has been closed.");
++        return { associatedLabelClick };
++      }
        async waitForCompletion(callback) {
          await this._initializedPromise;
          await this._raceAgainstModalStates(() => waitForCompletion(this, callback));
-@@ -68229,8 +68302,16 @@ var init_response = __esm({
+@@ -68229,8 +69470,16 @@
            { type: "text", text: sanitizeUnicode(this._context.redactSecrets(serializedText)) },
            ...images
          ];
@@ -122,7 +1330,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
            ...this._isClose ? { isClose: true } : {},
            ...isError4 ? { isError: true } : {}
          };
-@@ -68285,8 +68366,30 @@ var init_response = __esm({
+@@ -68285,8 +69534,30 @@
          const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
          const updateWebMCP = this._includeSnapshot !== "none";
          const logRelativeTo = this._context.config.filePaths === "absolute" ? void 0 : this._clientWorkspace;
@@ -154,15 +1362,52 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
          if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
            if (tabHeaders.length !== 1)
              addSection("Open tabs", renderTabsMarkdown(tabHeaders));
-@@ -68454,6 +68557,7 @@ var init_browserBackend = __esm({
+@@ -68453,11 +69724,39 @@
+       async callTool(name, rawArguments = {}, signal) {
          this._idleTimer?.poke();
          const json = !!rawArguments._meta?.json;
-         const formatError = (message) => ({
-+          ...(name === "browser_mouse_click_xy" && { structuredContent: { outcome: "not_dispatched" } }),
-           content: [{ type: "text", text: json ? JSON.stringify({ isError: true, error: message }, null, 2) : `### Error
- ${message}` }],
-           isError: true
-@@ -68495,13 +68599,23 @@ ${z5.prettifyError(error)}`);
+-        const formatError = (message) => ({
+-          content: [{ type: "text", text: json ? JSON.stringify({ isError: true, error: message }, null, 2) : `### Error
+-${message}` }],
+-          isError: true
+-        });
++        const redactText = (val) => sanitizeUnicode(this._context ? this._context.redactSecrets(String(val ?? "")) : String(val ?? ""));
++        const redactStructuredErrorContent = (sc) => {
++          if (!sc || typeof sc !== "object")
++            return sc;
++          const out = { ...sc };
++          if (typeof out.snapshot === "string")
++            out.snapshot = redactText(out.snapshot);
++          if (out.occluder && typeof out.occluder === "object") {
++            const occ = { ...out.occluder };
++            if (typeof occ.name === "string")
++              occ.name = redactText(occ.name);
++            if (typeof occ.dialog_name === "string")
++              occ.dialog_name = redactText(occ.dialog_name);
++            if (Array.isArray(occ.actions)) {
++              occ.actions = occ.actions.map((act) => (
++                act && typeof act === "object"
++                  ? { ...act, ...(typeof act.name === "string" ? { name: redactText(act.name) } : {}) }
++                  : act
++              ));
++            }
++            out.occluder = occ;
++          }
++          return out;
++        };
++        const formatError = (message) => {
++          const safeMessage = redactText(message);
++          return {
++            ...(name === "browser_mouse_click_xy" && { structuredContent: { outcome: "not_dispatched" } }),
++            content: [{ type: "text", text: json ? JSON.stringify({ isError: true, error: safeMessage }, null, 2) : `### Error
++${safeMessage}` }],
++            isError: true
++          };
++        };
+         const context = this._context;
+         const commandName = context.config.skillMode ? rawArguments._meta?.commandName : void 0;
+         let parsedArguments;
+@@ -68495,12 +69794,25 @@
            await handle(parsedArguments, response2);
            for (const reason of context.drainPendingUnhandledRejections())
              response2.addError(formatRejectionReason(reason));
@@ -175,19 +1420,22 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
 +            responseObject = await response2.serialize();
            this._sessionLog?.logResponse(name, parsedArguments, responseObject);
          } catch (error) {
-           const message = context.config.skillMode && error instanceof Error ? error.message : String(error);
+-          const message = context.config.skillMode && error instanceof Error ? error.message : String(error);
++          const hasStructured = Boolean(error && typeof error === "object" && error.structuredContent);
++          const message = (context.config.skillMode || hasStructured) && error instanceof Error ? error.message : String(error);
            const messages = [message, ...context.drainPendingUnhandledRejections().filter((reason) => reason !== error).map(formatRejectionReason)];
            responseObject = formatError(messages.join("\n\n"));
-         }
++          if (hasStructured)
++            responseObject.structuredContent = redactStructuredErrorContent(error.structuredContent);
++        }
 +        if (name === "browser_mouse_click_xy") {
 +          // Independent of serialize()/addError: record only what the input callback proved.
 +          const outcome = response2.viewportClicked ? "confirmed" : response2.viewportClickStarted ? "unknown" : "not_dispatched";
 +          responseObject.structuredContent = { outcome };
-+        }
+         }
          if (this._disconnected || responseObject.isClose) {
            delete responseObject.isClose;
-           await this.dispose();
-@@ -69492,28 +69606,37 @@ var init_mouse = __esm({
+@@ -69492,28 +70804,37 @@
          title: "Click",
          description: "Click mouse button at a given position",
          inputSchema: z16.object({
@@ -242,7 +1490,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
        }
      });
      mouseDrag = defineTabTool({
-@@ -70227,6 +70350,7 @@ var init_screenshot = __esm({
+@@ -70227,6 +71548,7 @@
      init_snapshot();
      z23 = require("./utilsBundle").z;
      screenshotSchema = optionalElementSchema.extend({
@@ -250,7 +1498,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
        type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
        filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
        fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
-@@ -70254,7 +70378,17 @@ var init_screenshot = __esm({
+@@ -70254,7 +71576,17 @@
          };
          const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
          const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
@@ -268,7 +1516,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -76100,7 +76234,30 @@ var init_cdpRelay = __esm({
+@@ -76100,7 +77432,30 @@
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -300,7 +1548,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +76269,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +77467,8 @@
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -310,7 +1558,7 @@ index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..cc8d7426b51a1586fd96f259c392b8b0
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +76333,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +77531,15 @@
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

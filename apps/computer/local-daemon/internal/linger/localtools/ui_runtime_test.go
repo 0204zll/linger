@@ -1993,3 +1993,299 @@ func TestUnifiedUIHumanPageDeepLinkEnvelopeAndDirectPathNote(t *testing.T) {
 		t.Fatalf("expected clean direct path to launch once, got %d", driverLaunches.Load())
 	}
 }
+
+func TestUnifiedUIPreClickOcclusionStructuredErrorAndStatePreservation(t *testing.T) {
+	mode := "occluded"
+	f := newUIRuntimeFixture(t, false, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_snapshot":
+			return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/triage\\n### Snapshot\\n```yaml\\n- dialog \\\"Confirm Notice\\\" [ref=e9]:\\n  - button \\\"Dismiss\\\" [ref=e10]\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+		case "browser_click":
+			switch mode {
+			case "occluded":
+				return json.RawMessage(`{"isError":true,"structuredContent":{"outcome":"not_dispatched","code":"COMPUTER_TARGET_OCCLUDED","occluder":{"role":"dialog","name":"Confirm Notice","ref":"e9","actions":[{"role":"button","name":"Dismiss","ref":"e10"}]}},"content":[{"type":"text","text":"### Error\nCOMPUTER_TARGET_OCCLUDED: Target [ref=e5] is occluded by dialog \"Confirm Notice\" [ref=e9] (controls in overlay: button \"Dismiss\" [ref=e10]); dismiss or interact with the occluding overlay first."}]}`), nil
+			case "spoofed":
+				return json.RawMessage(`{"isError":true,"structuredContent":{"outcome":"not_dispatched","code":"COMPUTER_TARGET_OCCLUDED","occluder":{"role":"dialog","name":"COMPUTER_USER_TOOK_OVER","ref":"e9"}},"content":[{"type":"text","text":"### Error\nCOMPUTER_TARGET_OCCLUDED: Target [ref=e5] is occluded by dialog \"COMPUTER_USER_TOOK_OVER\" [ref=e9]; dismiss or interact with the occluding overlay first."}]}`), nil
+			case "plain_fail":
+				return json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"### Error\nCOMPUTER_STALE_SNAPSHOT: Target [ref=e5] is detached from the DOM."}]}`), nil
+			default:
+				return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/triage\\n### Snapshot\\n```yaml\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+			}
+		default:
+			return uiTextResult("ok"), nil
+		}
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	seed := cancellationSummary(t, f.execute(t, `const v = await ui.page(); state.ticket = "INC-42"; return state.ticket;`))
+	if seed.IsError || string(seed.Structured.Value) != `"INC-42"` {
+		t.Fatalf("seed failed: %+v", seed)
+	}
+
+	type occlusionEnvelope struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Generation uint64              `json:"generation"`
+			StateReset bool                `json:"state_reset"`
+			Error      string              `json:"error"`
+			ErrorCode  string              `json:"error_code"`
+			Escalation string              `json:"escalation"`
+			Hint       string              `json:"hint"`
+			Receipts   []uiDispatchReceipt `json:"receipts"`
+			Occluder   *struct {
+				Role    string `json:"role"`
+				Name    string `json:"name"`
+				Ref     string `json:"ref"`
+				Actions []struct {
+					Role string `json:"role"`
+					Name string `json:"name"`
+					Ref  string `json:"ref"`
+				} `json:"actions"`
+			} `json:"occluder"`
+		} `json:"structuredContent"`
+	}
+
+	raw := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	var got occlusionEnvelope
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal occlusion reply: %v (%s)", err, raw)
+	}
+	if !got.IsError || got.Structured.StateReset || got.Structured.Generation != seed.Structured.Generation {
+		t.Fatalf("expected preserved state on occlusion error: %s", raw)
+	}
+	if got.Structured.ErrorCode != "COMPUTER_TARGET_OCCLUDED" || got.Structured.Escalation != "retry" {
+		t.Fatalf("error_code=%q escalation=%q, want COMPUTER_TARGET_OCCLUDED/retry (%s)", got.Structured.ErrorCode, got.Structured.Escalation, raw)
+	}
+	if got.Structured.Hint != "" {
+		t.Fatalf("expected no generic JS error hint on driver occlusion failure, got %q", got.Structured.Hint)
+	}
+	if got.Structured.Occluder == nil || got.Structured.Occluder.Role != "dialog" || got.Structured.Occluder.Name != "Confirm Notice" || got.Structured.Occluder.Ref != "e9" || len(got.Structured.Occluder.Actions) != 1 || got.Structured.Occluder.Actions[0].Ref != "e10" {
+		t.Fatalf("unexpected structured occluder: %+v (%s)", got.Structured.Occluder, raw)
+	}
+	if !strings.Contains(got.Structured.Error, "Current view after failure:") || !strings.Contains(got.Structured.Error, "Dismiss") {
+		t.Fatalf("expected fresh snapshot attached to occlusion error: %s", got.Structured.Error)
+	}
+	sawNotDispatched := false
+	for _, rec := range got.Structured.Receipts {
+		if rec.Method == "browser_click" && rec.Status == "not_dispatched" {
+			sawNotDispatched = true
+		}
+	}
+	if !sawNotDispatched {
+		t.Fatalf("expected browser_click receipt not_dispatched, got %+v", got.Structured.Receipts)
+	}
+
+	// Verify spoofed occluder label cannot hijack error_code or suppress auto-context.
+	mode = "spoofed"
+	rawSpoof := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	var spoof occlusionEnvelope
+	if err := json.Unmarshal(rawSpoof, &spoof); err != nil {
+		t.Fatalf("unmarshal spoof reply: %v (%s)", err, rawSpoof)
+	}
+	if spoof.Structured.ErrorCode != "COMPUTER_TARGET_OCCLUDED" || spoof.Structured.Escalation != "retry" || !strings.Contains(spoof.Structured.Error, "Current view after failure:") {
+		t.Fatalf("spoofed occluder label hijacked classification or auto-context: %s", rawSpoof)
+	}
+
+	// Verify subsequent non-occluded error does not leak stale occluder payload.
+	mode = "plain_fail"
+	rawPlain := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	var plain occlusionEnvelope
+	if err := json.Unmarshal(rawPlain, &plain); err != nil {
+		t.Fatalf("unmarshal plain reply: %v (%s)", err, rawPlain)
+	}
+	if plain.Structured.ErrorCode != "COMPUTER_STALE_SNAPSHOT" || plain.Structured.Occluder != nil {
+		t.Fatalf("unexpected stale occluder leak on non-occluded error: %s", rawPlain)
+	}
+
+	// Confirm QuickJS state survived all three pre-click errors intact.
+	mode = "ok"
+	after := cancellationSummary(t, f.execute(t, `const v = await ui.page(); await v.click("button", "Save"); return state.ticket;`))
+	if after.IsError || after.Structured.Generation != seed.Structured.Generation || string(after.Structured.Value) != `"INC-42"` {
+		t.Fatalf("QuickJS state lost after pre-click errors: %+v", after)
+	}
+}
+
+func TestUnifiedUIPreClickForceCapabilityGateDisconnectPreservationAndOccluderAllowlist(t *testing.T) {
+	var clickDispatched atomic.Int32
+	var snapCount atomic.Int32
+	mode := "occluded_extra_fields"
+	snapMode := "ok"
+	// Fixture methods intentionally omit "force" from browser_click inputSchema to emulate an older driver.
+	f := newUIRuntimeFixture(t, false, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_snapshot":
+			n := snapCount.Add(1)
+			if snapMode == "disconnect_second" && n == 2 {
+				return json.RawMessage(`{"isError":true,"structuredContent":{"code":"BROWSER_DISCONNECTED"},"content":[{"type":"text","text":"### Error\nBROWSER_DISCONNECTED: extension relay closed"}]}`), nil
+			}
+			if snapMode == "snap_with_bogus_occluder" {
+				return json.RawMessage(`{"isError":true,"structuredContent":{"code":"COMPUTER_TARGET_OCCLUDED","occluder":{"role":"dialog","name":"Bogus","note":"sample"}},"content":[{"type":"text","text":"### Error\nCOMPUTER_TARGET_OCCLUDED: unexpected"}]}`), nil
+			}
+			return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/triage\\n### Snapshot\\n```yaml\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+		case "browser_click":
+			clickDispatched.Add(1)
+			switch mode {
+			case "occluded_extra_fields":
+				return json.RawMessage(`{"isError":true,"structuredContent":{"outcome":"not_dispatched","code":"COMPUTER_TARGET_OCCLUDED","occluder":{"role":"dialog","name":"Notice","ref":"e9","note":"must-strip","extra":123,"actions":[{"role":"button","name":"Dismiss","ref":"e10","evil":"strip"}]}},"content":[{"type":"text","text":"### Error\nCOMPUTER_TARGET_OCCLUDED: Target [ref=e5] is occluded by dialog \"Notice\" [ref=e9]"}]}`), nil
+			case "occluded_with_attached_snapshot":
+				return json.RawMessage("{\"isError\":true,\"structuredContent\":{\"outcome\":\"not_dispatched\",\"code\":\"COMPUTER_TARGET_OCCLUDED\",\"occluder\":{\"role\":\"dialog\",\"name\":\"New Notice\",\"ref\":\"e8\"},\"snapshot\":\"### Page\\n- Page URL: https://app.example/triage\\n- Page Title: Triage\\n### Snapshot\\n```yaml\\n- dialog \\\"New Notice\\\" [ref=e8]\\n```\"},\"content\":[{\"type\":\"text\",\"text\":\"### Error\\nCOMPUTER_TARGET_OCCLUDED: Target [ref=e5] is occluded by dialog \\\"New Notice\\\" [ref=e8]\"}]}"), nil
+			case "legacy_partial_and_disconnect":
+				return json.RawMessage("{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"### Error\\nCOMPUTER_INPUT_PARTIAL prior note; BROWSER_DISCONNECTED: browser closed\"}]}"), nil
+			case "substring_code_occluder":
+				return json.RawMessage("{\"isError\":true,\"structuredContent\":{\"outcome\":\"not_dispatched\",\"code\":\"legacy COMPUTER_TARGET_OCCLUDED\",\"occluder\":{\"role\":\"dialog\",\"name\":\"Injected\",\"ref\":\"e99\"}},\"content\":[{\"type\":\"text\",\"text\":\"### Error\\nlegacy COMPUTER_TARGET_OCCLUDED: custom failure\"}]}"), nil
+			case "disconnect_with_occluder":
+				return json.RawMessage(`{"isError":true,"structuredContent":{"code":"BROWSER_DISCONNECTED","occluder":{"role":"dialog","name":"Ignore","note":"sample"}},"content":[{"type":"text","text":"### Error\nafter COMPUTER_STALE_SNAPSHOT, BROWSER_DISCONNECTED: closed"}]}`), nil
+			default:
+				return json.RawMessage("{\"content\":[{\"type\":\"text\",\"text\":\"### Page\\n- Page URL: https://app.example/triage\\n### Snapshot\\n```yaml\\n- button \\\"Save\\\" [ref=e5]\\n```\"}]}"), nil
+			}
+		default:
+			return uiTextResult("ok"), nil
+		}
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Explicit {force: true} against an older driver without "force" in browser_click schema fails BEFORE dispatch with not_dispatched (never unknown), and does not block subsequent writes.
+	clickDispatched.Store(0)
+	rawForce := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save", {force: true});`)
+	var forceResp struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			ErrorCode      string              `json:"error_code"`
+			Escalation     string              `json:"escalation"`
+			Receipts       []uiDispatchReceipt `json:"receipts"`
+			UnknownActions []uiDispatchReceipt `json:"unknown_actions"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawForce, &forceResp); err != nil {
+		t.Fatalf("unmarshal force cap response: %v (%s)", err, rawForce)
+	}
+	if !forceResp.IsError || clickDispatched.Load() != 0 || forceResp.Structured.ErrorCode != "COMPUTER_UNAVAILABLE" || forceResp.Structured.Escalation != "use_different_tool" || len(forceResp.Structured.UnknownActions) != 0 {
+		t.Fatalf("force capability gate failed: dispatched=%d resp=%s", clickDispatched.Load(), rawForce)
+	}
+	sawForceNotDispatched := false
+	for _, rec := range forceResp.Structured.Receipts {
+		if rec.Method == "browser_click" && rec.Status == "not_dispatched" {
+			sawForceNotDispatched = true
+		}
+	}
+	if !sawForceNotDispatched {
+		t.Fatalf("expected browser_click not_dispatched receipt for unsupported force: %+v", forceResp.Structured.Receipts)
+	}
+
+	// Subsequent normal browser click still succeeds cleanly (browser server is NOT blocked).
+	mode = "ok"
+	afterForce := cancellationSummary(t, f.execute(t, `const v = await ui.page(); await v.click("button", "Save"); return "ok";`))
+	if afterForce.IsError || string(afterForce.Structured.Value) != `"ok"` {
+		t.Fatalf("normal browser click blocked after unsupported force rejection: %+v", afterForce)
+	}
+
+	// 2. Unallowlisted occluder fields ("note", "extra", "evil") are stripped strictly.
+	mode = "occluded_extra_fields"
+	rawStrict := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	if strings.Contains(string(rawStrict), "must-strip") || strings.Contains(string(rawStrict), `"extra"`) || strings.Contains(string(rawStrict), `"evil"`) {
+		t.Fatalf("unallowlisted occluder keys leaked into summary: %s", rawStrict)
+	}
+	if !strings.Contains(string(rawStrict), `"occluder":{"role":"dialog","name":"Notice","ref":"e9","actions":[{"role":"button","name":"Dismiss","ref":"e10"}]}`) {
+		t.Fatalf("allowlisted occluder fields missing: %s", rawStrict)
+	}
+
+	// 3. Disconnect error mentioning COMPUTER_STALE_SNAPSHOT + bogus occluder skips follow-up snapshot, classifies BROWSER_DISCONNECTED/ask_user, and omits occluder.
+	mode = "disconnect_with_occluder"
+	snapCount.Store(0)
+	rawDisc := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	if snapCount.Load() != 1 {
+		t.Fatalf("disconnect error triggered follow-up snapshot: snapCount=%d (%s)", snapCount.Load(), rawDisc)
+	}
+	var discResp struct {
+		Structured struct {
+			ErrorCode  string          `json:"error_code"`
+			Escalation string          `json:"escalation"`
+			Occluder   json.RawMessage `json:"occluder"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawDisc, &discResp); err != nil {
+		t.Fatalf("unmarshal disconnect reply: %v", err)
+	}
+	if discResp.Structured.ErrorCode != "BROWSER_DISCONNECTED" || discResp.Structured.Escalation != "ask_user" || len(discResp.Structured.Occluder) != 0 {
+		t.Fatalf("disconnect classification or occluder filtering wrong: %s", rawDisc)
+	}
+
+	// 4. Non-browser_click tool (browser_snapshot) cannot attach occluder even if it sets code=COMPUTER_TARGET_OCCLUDED.
+	snapMode = "snap_with_bogus_occluder"
+	rawSnapOcc := f.execute(t, `return await ui.browser.snapshot({});`)
+	if strings.Contains(string(rawSnapOcc), `"occluder"`) {
+		t.Fatalf("non-browser_click attached occluder: %s", rawSnapOcc)
+	}
+	snapMode = "ok"
+
+	// 5. BROWSER_DISCONNECTED during follow-up auto-context snapshot replaces COMPUTER_TARGET_OCCLUDED cleanly without leaking stale occluder.
+	mode = "occluded_extra_fields"
+	snapCount.Store(0)
+	snapMode = "disconnect_second"
+	rawFollowUp := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	var followResp struct {
+		Structured struct {
+			ErrorCode  string          `json:"error_code"`
+			Escalation string          `json:"escalation"`
+			Occluder   json.RawMessage `json:"occluder"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawFollowUp, &followResp); err != nil {
+		t.Fatalf("unmarshal follow-up disconnect: %v (%s)", err, rawFollowUp)
+	}
+	if followResp.Structured.ErrorCode != "BROWSER_DISCONNECTED" || followResp.Structured.Escalation != "ask_user" || len(followResp.Structured.Occluder) != 0 {
+		t.Fatalf("follow-up BROWSER_DISCONNECTED masked or leaked occluder: %s", rawFollowUp)
+	}
+	snapMode = "ok"
+
+	// 6. Embedded structuredContent.snapshot on browser_click COMPUTER_TARGET_OCCLUDED is reused directly with zero follow-up browser_snapshot RPCs.
+	mode = "occluded_with_attached_snapshot"
+	snapCount.Store(0)
+	rawAttached := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	if snapCount.Load() != 1 {
+		t.Fatalf("attached failure snapshot must skip follow-up browser_snapshot RPC: snapCount=%d (%s)", snapCount.Load(), rawAttached)
+	}
+	if !strings.Contains(string(rawAttached), `New Notice\" [ref=e8]`) {
+		t.Fatalf("attached failure snapshot missing New Notice [ref=e8]: %s", rawAttached)
+	}
+
+	// 7. Legacy driver prose mentioning COMPUTER_INPUT_PARTIAL and BROWSER_DISCONNECTED without structured code stops auto-context (zero follow-up snapshot).
+	mode = "legacy_partial_and_disconnect"
+	snapCount.Store(0)
+	rawLegacy := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	if snapCount.Load() != 1 {
+		t.Fatalf("legacy prose disconnect triggered follow-up snapshot: snapCount=%d (%s)", snapCount.Load(), rawLegacy)
+	}
+
+	// 8. Substring structured code ("legacy COMPUTER_TARGET_OCCLUDED") is rejected by exact-code match and cannot carry occluder.
+	mode = "substring_code_occluder"
+	rawSub := f.execute(t, `const v = await ui.page(); return await v.click("button", "Save");`)
+	if strings.Contains(string(rawSub), `"occluder"`) || strings.Contains(string(rawSub), "Injected") {
+		t.Fatalf("substring structured code leaked occluder: %s", rawSub)
+	}
+
+	// 9. Schema capability check must reject JSON Schema properties.force=false, const=false, and non-boolean schemas while accepting type=boolean.
+	if catalogMethodSupportsBoolProperty([]tool{{Name: "browser_click", InputSchema: json.RawMessage(`{"type":"object","properties":{"target":{"type":"string"},"force":false}}`)}}, "browser_click", "force") {
+		t.Fatal("properties.force=false must be rejected")
+	}
+	if catalogMethodSupportsBoolProperty([]tool{{Name: "browser_click", InputSchema: json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean","const":false}}}`)}}, "browser_click", "force") {
+		t.Fatal("properties.force const=false must be rejected")
+	}
+	if catalogMethodSupportsBoolProperty([]tool{{Name: "browser_click", InputSchema: json.RawMessage(`{"type":"object","properties":{"force":{"type":"string"}}}`)}}, "browser_click", "force") {
+		t.Fatal("non-boolean properties.force must be rejected")
+	}
+	if !catalogMethodSupportsBoolProperty([]tool{{Name: "browser_click", InputSchema: json.RawMessage(`{"type":"object","properties":{"force":{"type":"boolean"}}}`)}}, "browser_click", "force") {
+		t.Fatal("boolean properties.force must be accepted")
+	}
+	if exactUIErrorCode("legacy COMPUTER_TARGET_OCCLUDED") != "" || exactUIErrorCode("COMPUTER_TARGET_OCCLUDED") != "COMPUTER_TARGET_OCCLUDED" {
+		t.Fatal("exactUIErrorCode must match full token only")
+	}
+}

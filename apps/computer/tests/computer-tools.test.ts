@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import {
+  access,
+  constants as fsConstants,
   mkdir,
   mkdtemp,
   readFile,
@@ -6852,3 +6854,810 @@ it("strips tool_search and sorts late-connecting direct MCP servers before Turn 
     await rm(root, { recursive: true, force: true });
   }
 }, 35_000);
+
+it("redacts secrets in occlusion errors and enforces label-guard, dialog-preemption, deadline, detach, and page-close checks in patched Playwright MCP", async (ctx) => {
+  const secretRoot = await mkdtemp(path.join(tmpdir(), "linger-pw-preclick-"));
+  let srv: Server | null = null;
+  const sseClients = new Set<{
+    write: (chunk: string) => void;
+    end: () => void;
+  }>();
+  const broadcast = (event: string) => {
+    for (const client of sseClients) {
+      client.write(`data: ${event}\n\n`);
+    }
+  };
+  const longSecret = "LONG_SECRET_" + "X".repeat(69);
+  expect(longSecret.length).toBe(81);
+  try {
+    const profileDir = path.join(secretRoot, "profile");
+    await mkdir(profileDir, { recursive: true });
+    const secretsFile = path.join(secretRoot, "secrets.env");
+    await writeFile(
+      secretsFile,
+      `demo=SAMPLE_MARKER\nlong=${longSecret}\nnotdisp=not_dispatched\n`,
+      { mode: 0o600 },
+    );
+    const configFile = path.join(secretRoot, "mcp-config.json");
+    await writeFile(
+      configFile,
+      JSON.stringify({ snapshot: { mode: "full" } }),
+      { mode: 0o600 },
+    );
+
+    const port = await new Promise<number>((resolve, reject) => {
+      srv = createServer((req, res) => {
+        if (req.url === "/events") {
+          res.writeHead(200, {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          });
+          res.write(": connected\n\n");
+          sseClients.add(res);
+          req.on("close", () => sseClients.delete(res));
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        if (req.url === "/secret-modal") {
+          res.end(
+            `<!doctype html><title>Secret Modal</title><style>.m{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10}#d{position:fixed;left:12px;top:12px}#save{position:fixed;left:160px;top:160px;width:120px;height:40px}</style><div class="m" role="dialog" aria-label="SAMPLE_MARKER"><button id="d">Dismiss SAMPLE_MARKER</button></div><button id="save">Save</button>`,
+          );
+          return;
+        }
+        if (req.url === "/long-secret-modal") {
+          res.end(
+            `<!doctype html><title>Long Secret</title><style>.m{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10}#d{position:fixed;left:12px;top:12px}#save{position:fixed;left:160px;top:160px;width:120px;height:40px}</style><div class="m" role="dialog" aria-label="${longSecret}"><button id="d">Close ${longSecret}</button></div><button id="save">Save</button>`,
+          );
+          return;
+        }
+        if (req.url === "/label-alert") {
+          res.end(
+            `<!doctype html><title>Label Alert</title><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%}.box label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#eef}</style><span class="box"><input id="c" type="checkbox"><label for="c" onclick="alert('LabelAlert')"><span>Alert Label</span></label></span><button id="sib" type="button" onclick="window.__sibClicks=(window.__sibClicks||0)+1">Sibling After Alert</button>`,
+          );
+          return;
+        }
+        if (req.url === "/label-iframe-parent") {
+          res.end(
+            `<!doctype html><title>Parent Frame</title><style>#ov{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.35)}iframe{position:fixed;left:20px;top:20px;width:220px;height:80px;border:0}</style><iframe src="/label-iframe-child"></iframe><div id="ov" role="dialog" aria-label="Parent Cover" onclick="window.__pClicks=(window.__pClicks||0)+1"></div>`,
+          );
+          return;
+        }
+        if (req.url === "/label-iframe-child") {
+          res.end(
+            `<!doctype html><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%}.box label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#eef}</style><span class="box"><input id="c" type="checkbox"><label for="c"><span>Frame Check</span></label></span>`,
+          );
+          return;
+        }
+        if (req.url === "/label-overlapped-by-control") {
+          res.end(
+            `<!doctype html><title>Label Overlapped By Control</title><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box label{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;background:#eef}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%;z-index:2;opacity:0.5}</style><span class="box"><label id="lbl" for="c">Control Over Label</label><input id="c" type="checkbox"></span>`,
+          );
+          return;
+        }
+        if (req.url === "/label-preempt") {
+          res.end(
+            `<!doctype html><title>Label Preempt</title><script>window.__armed=true;window.__inAssociatedLabelClick=false;window.addEventListener("keydown",(e)=>{if(e.key==="Shift"&&window.__armed){window.__armed=false;window.__inAssociatedLabelClick=true;alert("LabelPreempt");}});</script><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%}.box label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#eef}</style><span class="box"><input id="c" type="checkbox"><label for="c"><span>Preempt Label</span></label></span><button id="sib" type="button" onclick="window.__sibClicks=(window.__sibClicks||0)+1;window.__sibAlt=Boolean(event.altKey);window.__sibShift=Boolean(event.shiftKey)">Sibling Ok</button>`,
+          );
+          return;
+        }
+        if (req.url === "/label-race-blocked") {
+          res.end(
+            `<!doctype html><title>Label Race Blocked</title><script>window.__lateOvClicks=0;window.addEventListener("keydown",(e)=>{if(e.key==="Shift"){document.getElementById("late-ov").style.display="block";}});</script><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%}.box label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#eef}#late-ov{display:none;position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.35)}</style><span class="box"><input id="c" type="checkbox"><label for="c"><span>Race Blocked Label</span></label></span><div id="late-ov" onclick="window.__lateOvClicks++"></div>`,
+          );
+          return;
+        }
+        if (req.url === "/label-race-parent") {
+          res.end(
+            `<!doctype html><title>Label Race Parent</title><script>window.__latePClicks=0;window.showLateOverlay=()=>{document.getElementById("late-p-ov").style.display="block";};window.addEventListener("keydown",(e)=>{if(e.key==="Shift")window.showLateOverlay();});</script><style>iframe{position:fixed;left:20px;top:20px;width:220px;height:80px;border:0}#late-p-ov{display:none;position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.35)}</style><iframe src="/label-race-child"></iframe><div id="late-p-ov" onclick="window.__latePClicks++"></div>`,
+          );
+          return;
+        }
+        if (req.url === "/label-race-child") {
+          res.end(
+            `<!doctype html><script>window.addEventListener("keydown",(e)=>{if(e.key==="Shift"&&window.parent&&window.parent.showLateOverlay)window.parent.showLateOverlay();});</script><style>.box{position:relative;display:inline-block;width:140px;height:32px}.box input{position:absolute;inset:0;margin:0;width:100%;height:100%}.box label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#eef}</style><span class="box"><input id="c" type="checkbox"><label for="c"><span>Race Frame Label</span></label></span>`,
+          );
+          return;
+        }
+        if (req.url === "/dup-page-closed") {
+          res.end(
+            `<!doctype html><title>Dup</title><button id="a">Page closed</button><button id="b">Page closed</button>`,
+          );
+          return;
+        }
+        if (req.url === "/preempt") {
+          res.end(
+            `<!doctype html><title>Dialog Preempt</title><button id="target">Hidden Target</button><div id="clicks">0</div><script>let n=0;document.getElementById("target").onclick=()=>{n++;document.getElementById("clicks").textContent=String(n);};const es=new EventSource("/events");es.onmessage=(e)=>{if(e.data==="hide")document.getElementById("target").style.display="none";if(e.data==="alert")alert("Preempt");};</script>`,
+          );
+          return;
+        }
+        if (req.url === "/detach-wait") {
+          res.end(
+            `<!doctype html><title>Detach Wait</title><style>#save{position:fixed;left:40px;top:120px;width:120px;height:40px}#cover{position:fixed;left:20px;top:100px;width:180px;height:80px;z-index:20;background:rgba(0,0,0,.4)}</style><button id="save">Save</button><div id="cover" role="dialog" aria-label="Cover"><button id="close">Close Cover</button></div><script>const es=new EventSource("/events");es.onmessage=(e)=>{if(e.data==="detach"){const el=document.getElementById("save");if(el)el.remove();}};</script>`,
+          );
+          return;
+        }
+        if (req.url === "/slow-query") {
+          res.end(
+            `<!doctype html><title>Slow Query</title><button id="target">Slow Target</button><div id="clicks">0</div><script>let n=0;document.getElementById("target").onclick=()=>{n++;document.getElementById("clicks").textContent=String(n);};const es=new EventSource("/events");es.onmessage=(e)=>{if(e.data==="stall-alert"){const end=Date.now()+220;while(Date.now()<end){}alert("QueryPreempt");}if(e.data==="stall-only"){const end=Date.now()+1850;while(Date.now()<end){}}};</script>`,
+          );
+          return;
+        }
+        if (req.url === "/close-parent") {
+          res.end(
+            `<!doctype html><title>Close Parent</title><button id="open" onclick="window.open('/close-child','_blank')">Open Child</button>`,
+          );
+          return;
+        }
+        res.end(
+          `<!doctype html><title>Close Child</title><style>#save{position:fixed;left:40px;top:120px;width:120px;height:40px}#cover{position:fixed;left:20px;top:100px;width:180px;height:80px;z-index:20;background:rgba(0,0,0,.4)}</style><button id="save">Save</button><div id="cover" role="dialog" aria-label="Cover"><button id="close">Close Cover</button></div><script>const es=new EventSource("/events");es.onmessage=(e)=>{if(e.data==="close")window.close();};</script>`,
+        );
+      });
+      srv.on("error", reject);
+      srv.listen(0, "127.0.0.1", () => {
+        const addr = srv!.address();
+        resolve(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    const chromeCandidates = [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/usr/bin/google-chrome",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+    ];
+    let chromeExe = "";
+    for (const c of chromeCandidates) {
+      const ok = await access(c, fsConstants.X_OK).then(
+        () => true,
+        () => false,
+      );
+      if (ok) {
+        chromeExe = c;
+        break;
+      }
+    }
+    if (!chromeExe) {
+      ctx.skip();
+      return;
+    }
+
+    const mcpCli = fileURLToPath(
+      new URL("../node_modules/@playwright/mcp/cli.js", import.meta.url),
+    );
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      process.execPath,
+      [
+        mcpCli,
+        "--headless",
+        "--user-data-dir",
+        profileDir,
+        "--executable-path",
+        chromeExe,
+        "--config",
+        configFile,
+        "--output-dir",
+        secretRoot,
+        "--secrets",
+        secretsFile,
+      ],
+      { cwd: secretRoot, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let buf = "";
+    let stderrBuf = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+    const responses = new Map<number, Record<string, unknown>>();
+    let notify: (() => void) | null = null;
+    child.stdout.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      let idxLine: number;
+      while ((idxLine = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idxLine).trim();
+        buf = buf.slice(idxLine + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line) as Record<string, unknown>;
+          if (typeof msg.id === "number") {
+            responses.set(msg.id, msg);
+            notify?.();
+          }
+        } catch {
+          // ignore non-json
+        }
+      }
+    });
+    let reqId = 0;
+    const rpc = async (method: string, params: Record<string, unknown>) => {
+      const id = ++reqId;
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+      );
+      const deadline = Date.now() + 12_000;
+      while (!responses.has(id)) {
+        if (child.exitCode !== null) {
+          throw new Error(
+            `MCP exited (${child.exitCode}) during ${method}: ${stderrBuf}`,
+          );
+        }
+        if (Date.now() > deadline) {
+          throw new Error(`MCP RPC timeout: ${method}`);
+        }
+        await new Promise<void>((r) => {
+          notify = r;
+          setTimeout(r, 20);
+        });
+      }
+      return responses.get(id)! as {
+        result?: Record<string, unknown>;
+        error?: unknown;
+      };
+    };
+
+    const readSnapText = async (res: { result?: Record<string, unknown> }) => {
+      const raw = String(
+        ((res.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ??
+          "",
+      );
+      const link = raw.match(/\[Snapshot\]\(([^)]+)\)/);
+      if (link?.[1]) {
+        return await readFile(path.resolve(secretRoot, link[1]), "utf8");
+      }
+      return raw;
+    };
+
+    const waitSseClient = async () => {
+      const deadline = Date.now() + 5_000;
+      while (sseClients.size === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(sseClients.size).toBeGreaterThan(0);
+    };
+
+    try {
+      await rpc("initialize", {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1.0" },
+      });
+
+      // Verify browser_click advertises boolean force property in schema.
+      const listed = await rpc("tools/list", {});
+      const tools =
+        (listed.result?.tools as Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, unknown> };
+        }>) ?? [];
+      const clickTool = tools.find((t) => t.name === "browser_click");
+      expect(clickTool?.inputSchema?.properties?.force).toMatchObject({
+        type: "boolean",
+      });
+
+      // Short secret SAMPLE_MARKER must be redacted in error text, occluder, and snapshot,
+      // while protocol enum outcome="not_dispatched" stays intact even when a secret matches it.
+      const nav = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/secret-modal` },
+      });
+      const navText = await readSnapText(nav);
+      const saveMatch = navText.match(/button "Save" \[ref=((?:f\d+)?e\d+)\]/);
+      expect(saveMatch).not.toBeNull();
+      const occ = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: saveMatch![1] },
+      });
+      expect(occ.result?.isError).toBe(true);
+      const occText = String(
+        ((occ.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ??
+          "",
+      );
+      const occStruct = occ.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+        snapshot?: string;
+        occluder?: { name?: string; actions?: Array<{ name?: string }> };
+      };
+      expect(occStruct?.outcome).toBe("not_dispatched");
+      expect(occStruct?.code).toBe("COMPUTER_TARGET_OCCLUDED");
+      expect(occText).toContain("<secret>demo</secret>");
+      expect(occText).not.toContain("SAMPLE_MARKER");
+      expect(occStruct?.occluder?.name).toBe("<secret>demo</secret>");
+      expect(occStruct?.occluder?.actions?.[0]?.name).toBe(
+        "Dismiss <secret>demo</secret>",
+      );
+      expect(occStruct?.snapshot).toContain("<secret>demo</secret>");
+      expect(JSON.stringify(occStruct)).not.toContain("SAMPLE_MARKER");
+
+      // 81-char secret marker must be redacted BEFORE truncation to 80 chars.
+      const navLong = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/long-secret-modal` },
+      });
+      const navLongText = await readSnapText(navLong);
+      const saveLong = navLongText.match(
+        /button "Save" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(saveLong).not.toBeNull();
+      const occLong = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: saveLong![1] },
+      });
+      expect(occLong.result?.isError).toBe(true);
+      const occLongText = String(
+        ((occLong.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      const occLongStruct = occLong.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+        snapshot?: string;
+        occluder?: { name?: string; actions?: Array<{ name?: string }> };
+      };
+      expect(occLongStruct?.outcome).toBe("not_dispatched");
+      expect(occLongStruct?.code).toBe("COMPUTER_TARGET_OCCLUDED");
+      expect(occLongText).toContain("<secret>long</secret>");
+      expect(occLongText).not.toContain("LONG_SECRET_");
+      expect(occLongStruct?.occluder?.name).toBe("<secret>long</secret>");
+      expect(occLongStruct?.occluder?.actions?.[0]?.name).toBe(
+        "Close <secret>long</secret>",
+      );
+      expect(JSON.stringify(occLongStruct)).not.toContain("LONG_SECRET_");
+
+      // Associated label whose onclick opens alert() must synchronously disarm its
+      // capture listeners before onclick runs so sibling clicks are never blocked.
+      const navLblAlert = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/label-alert` },
+      });
+      const navLblAlertText = await readSnapText(navLblAlert);
+      const chkAlert = navLblAlertText.match(
+        /checkbox "Alert Label" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      const sibAlert = navLblAlertText.match(
+        /button "Sibling After Alert" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(chkAlert).not.toBeNull();
+      expect(sibAlert).not.toBeNull();
+      await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: chkAlert![1] },
+      });
+      await rpc("tools/call", {
+        name: "browser_handle_dialog",
+        arguments: { accept: true },
+      });
+      const sibAlertRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: sibAlert![1] },
+      });
+      expect(sibAlertRes.result?.isError).not.toBe(true);
+      const capCheck = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function:
+            '() => ({ sibClicks: window.__sibClicks || 0, checked: Boolean(document.getElementById("c")?.checked) })',
+        },
+      });
+      const capText = String(
+        ((capCheck.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(capText).toContain('"sibClicks": 1');
+      expect(capText).toContain('"checked": true');
+
+      // Associated label inside an iframe covered by a parent-page overlay must
+      // fail with COMPUTER_TARGET_OCCLUDED and zero parent overlay clicks.
+      const navLblFrame = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/label-iframe-parent` },
+      });
+      const navLblFrameText = await readSnapText(navLblFrame);
+      const chkFrame = navLblFrameText.match(
+        /checkbox "Frame Check" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(chkFrame).not.toBeNull();
+      const frameOcc = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: chkFrame![1] },
+      });
+      expect(frameOcc.result?.isError).toBe(true);
+      const frameOccStruct = frameOcc.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+      };
+      expect(frameOccStruct?.outcome).toBe("not_dispatched");
+      expect(frameOccStruct?.code).toBe("COMPUTER_TARGET_OCCLUDED");
+      const pClicksRes = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: { function: "() => window.__pClicks || 0" },
+      });
+      const pClicksText = String(
+        ((pClicksRes.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(pClicksText).toContain("0");
+
+      // Clicking a <label for="c"> overlapped by its own <input id="c"> must
+      // match via targetLabel.control without self-blocking in clickThroughAssociatedLabel.
+      await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: {
+          url: `http://127.0.0.1:${port}/label-overlapped-by-control`,
+        },
+      });
+      const lblClick = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: 'label[for="c"]' },
+      });
+      expect(lblClick.result?.isError).not.toBe(true);
+      const lblChecked = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function: '() => Boolean(document.getElementById("c")?.checked)',
+        },
+      });
+      expect(
+        String(
+          ((lblChecked.result?.content as Array<{ text?: string }>) ?? [])[0]
+            ?.text ?? "",
+        ),
+      ).toContain("true");
+
+      // Modal dialog opening strictly inside clickThroughAssociatedLabel (on Shift keydown
+      // after checkClickTargetActionable completes and the capture guard is installed, right
+      // before page.mouse.click) must abort the shared ProgressController with
+      // outcome=not_dispatched, zero phantom clicks after dialog dismissal, and an
+      // immediately clickable sibling button (proving zero leaked capture listeners).
+      const navLblPreempt = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/label-preempt` },
+      });
+      const navLblPreemptText = await readSnapText(navLblPreempt);
+      const chkPreempt = navLblPreemptText.match(
+        /checkbox "Preempt Label" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      const sibMatch = navLblPreemptText.match(
+        /button "Sibling Ok" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(chkPreempt).not.toBeNull();
+      expect(sibMatch).not.toBeNull();
+      const lblPreemptRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: chkPreempt![1], modifiers: ["Alt", "Shift"] },
+      });
+      expect(lblPreemptRes.result?.isError).toBe(true);
+      const lblPreemptStruct = lblPreemptRes.result?.structuredContent as {
+        outcome?: string;
+      };
+      expect(lblPreemptStruct?.outcome).toBe("not_dispatched");
+      await rpc("tools/call", {
+        name: "browser_handle_dialog",
+        arguments: { accept: true },
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const sibClick = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: sibMatch![1] },
+      });
+      expect(sibClick.result?.isError).not.toBe(true);
+      const lblPreemptAfter = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function:
+            '() => ({ entered: window.__inAssociatedLabelClick, checked: Boolean(document.getElementById("c")?.checked), sibClicks: window.__sibClicks || 0, sibAlt: window.__sibAlt, sibShift: window.__sibShift })',
+        },
+      });
+      const lblPreemptAfterText = String(
+        ((lblPreemptAfter.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(lblPreemptAfterText).toContain('"entered": true');
+      expect(lblPreemptAfterText).toContain('"checked": false');
+      expect(lblPreemptAfterText).toContain('"sibClicks": 1');
+      expect(lblPreemptAfterText).toContain('"sibAlt": false');
+      expect(lblPreemptAfterText).toContain('"sibShift": false');
+
+      // Same-frame overlay appearing after pre-check and before mouse.click is
+      // intercepted and cancelled by the capture guard (blocked=true, received=0),
+      // so it reports COMPUTER_TARGET_OCCLUDED with outcome=not_dispatched.
+      const navRaceBlocked = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/label-race-blocked` },
+      });
+      const navRaceBlockedText = await readSnapText(navRaceBlocked);
+      const chkRaceBlocked = navRaceBlockedText.match(
+        /checkbox "Race Blocked Label" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(chkRaceBlocked).not.toBeNull();
+      const raceBlockedRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: chkRaceBlocked![1], modifiers: ["Shift"] },
+      });
+      expect(raceBlockedRes.result?.isError).toBe(true);
+      const raceBlockedStruct = raceBlockedRes.result?.structuredContent as {
+        code?: string;
+        outcome?: string;
+      };
+      expect(raceBlockedStruct?.code).toBe("COMPUTER_TARGET_OCCLUDED");
+      expect(raceBlockedStruct?.outcome).toBe("not_dispatched");
+      const raceBlockedAfter = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function:
+            '() => ({ ovClicks: window.__lateOvClicks || 0, checked: Boolean(document.getElementById("c")?.checked) })',
+        },
+      });
+      const raceBlockedAfterText = String(
+        ((raceBlockedAfter.result?.content as Array<{ text?: string }>) ??
+          [])[0]?.text ?? "",
+      );
+      expect(raceBlockedAfterText).toContain('"ovClicks": 0');
+      expect(raceBlockedAfterText).toContain('"checked": false');
+
+      // Parent-frame overlay appearing after pre-check and before mouse.click absorbs
+      // real dispatched pointer input outside the guarded child frame (received=0,
+      // blocked=false), so it must report COMPUTER_ACTION_UNKNOWN with outcome=unknown.
+      const navRaceParent = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/label-race-parent` },
+      });
+      const navRaceParentText = await readSnapText(navRaceParent);
+      const chkRaceParent = navRaceParentText.match(
+        /checkbox "Race Frame Label" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(chkRaceParent).not.toBeNull();
+      const raceParentRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: chkRaceParent![1], modifiers: ["Shift"] },
+      });
+      expect(raceParentRes.result?.isError).toBe(true);
+      const raceParentStruct = raceParentRes.result?.structuredContent as {
+        code?: string;
+        outcome?: string;
+      };
+      expect(raceParentStruct?.code).toBe("COMPUTER_ACTION_UNKNOWN");
+      expect(raceParentStruct?.outcome).toBe("unknown");
+      const raceParentAfter = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function:
+            '() => ({ pClicks: window.__latePClicks || 0, childChecked: Boolean(document.querySelector("iframe")?.contentDocument?.getElementById("c")?.checked) })',
+        },
+      });
+      const raceParentAfterText = String(
+        ((raceParentAfter.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(raceParentAfterText).toContain('"pClicks": 1');
+      expect(raceParentAfterText).toContain('"childChecked": false');
+
+      // Strict-mode duplicate locator containing text "Page closed" on an open
+      // page must NOT be misclassified as BROWSER_DISCONNECTED.
+      await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/dup-page-closed` },
+      });
+      const dupRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: "button" },
+      });
+      expect(dupRes.result?.isError).toBe(true);
+      const dupText = String(
+        ((dupRes.result?.content as Array<{ text?: string }>) ?? [])[0]?.text ??
+          "",
+      );
+      const dupStruct = dupRes.result?.structuredContent as
+        | { code?: string }
+        | undefined;
+      expect(dupStruct?.code).not.toBe("BROWSER_DISCONNECTED");
+      expect(dupText).not.toContain("BROWSER_DISCONNECTED");
+
+      // JS alert opening during the 50ms hidden visibility wait must return
+      // isError=true, outcome=not_dispatched, and zero dispatched clicks.
+      const nav2 = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/preempt` },
+      });
+      await waitSseClient();
+      const nav2Text = await readSnapText(nav2);
+      const tgtMatch = nav2Text.match(
+        /button "Hidden Target" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(tgtMatch).not.toBeNull();
+      broadcast("hide");
+      await new Promise((r) => setTimeout(r, 30));
+      setTimeout(() => broadcast("alert"), 20);
+      const preempt = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: tgtMatch![1] },
+      });
+      expect(preempt.result?.isError).toBe(true);
+      const preemptStruct = preempt.result?.structuredContent as {
+        outcome?: string;
+      };
+      expect(preemptStruct?.outcome).toBe("not_dispatched");
+      await rpc("tools/call", {
+        name: "browser_handle_dialog",
+        arguments: { accept: true },
+      });
+      const clicksCheck = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function: '() => document.getElementById("clicks")?.textContent',
+        },
+      });
+      const clicksText = String(
+        ((clicksCheck.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(clicksText).toContain('"0"');
+
+      // Target detached during the 80ms occlusion settle wait must stop dispatch
+      // with COMPUTER_STALE_SNAPSHOT and outcome=not_dispatched.
+      const nav3 = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/detach-wait` },
+      });
+      await waitSseClient();
+      const nav3Text = await readSnapText(nav3);
+      const saveDetach = nav3Text.match(
+        /button "Save" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(saveDetach).not.toBeNull();
+      setTimeout(() => broadcast("detach"), 25);
+      const detachedRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: saveDetach![1] },
+      });
+      expect(detachedRes.result?.isError).toBe(true);
+      const detachedStruct = detachedRes.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+      };
+      expect(detachedStruct?.outcome).toBe("not_dispatched");
+      expect(detachedStruct?.code).toBe("COMPUTER_STALE_SNAPSHOT");
+
+      // JS alert opening while element-handle lookup is stalled must abort the
+      // pre-check immediately with outcome=not_dispatched and zero clicks.
+      const navSlow = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/slow-query` },
+      });
+      await waitSseClient();
+      const navSlowText = await readSnapText(navSlow);
+      const slowTarget = navSlowText.match(
+        /button "Slow Target" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(slowTarget).not.toBeNull();
+      broadcast("stall-alert");
+      await new Promise((r) => setTimeout(r, 15));
+      const slowStart = Date.now();
+      const slowRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: slowTarget![1] },
+      });
+      expect(Date.now() - slowStart).toBeLessThan(1_500);
+      expect(slowRes.result?.isError).toBe(true);
+      const slowStruct = slowRes.result?.structuredContent as {
+        outcome?: string;
+      };
+      expect(slowStruct?.outcome).toBe("not_dispatched");
+      await rpc("tools/call", {
+        name: "browser_handle_dialog",
+        arguments: { accept: true },
+      });
+      const slowClicks = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function: '() => document.getElementById("clicks")?.textContent',
+        },
+      });
+      const slowClicksText = String(
+        ((slowClicks.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(slowClicksText).toContain('"0"');
+
+      // Without any modal dialog, a >1.5s lookup stall must stop at the 1.5s
+      // pre-check budget with COMPUTER_STALE_SNAPSHOT, outcome=not_dispatched, and 0 clicks.
+      broadcast("stall-only");
+      await new Promise((r) => setTimeout(r, 15));
+      const timeoutStart = Date.now();
+      const timeoutRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: slowTarget![1] },
+      });
+      expect(Date.now() - timeoutStart).toBeLessThan(1_850);
+      expect(timeoutRes.result?.isError).toBe(true);
+      const timeoutStruct = timeoutRes.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+      };
+      expect(timeoutStruct?.outcome).toBe("not_dispatched");
+      expect(timeoutStruct?.code).toBe("COMPUTER_STALE_SNAPSHOT");
+      await new Promise((r) => setTimeout(r, 500));
+      const timeoutClicks = await rpc("tools/call", {
+        name: "browser_evaluate",
+        arguments: {
+          function: '() => document.getElementById("clicks")?.textContent',
+        },
+      });
+      const timeoutClicksText = String(
+        ((timeoutClicks.result?.content as Array<{ text?: string }>) ?? [])[0]
+          ?.text ?? "",
+      );
+      expect(timeoutClicksText).toContain('"0"');
+
+      // Page closed during the 80ms occlusion settle wait must preserve
+      // BROWSER_DISCONNECTED and outcome=not_dispatched.
+      const nav4 = await rpc("tools/call", {
+        name: "browser_navigate",
+        arguments: { url: `http://127.0.0.1:${port}/close-parent` },
+      });
+      const nav4Text = await readSnapText(nav4);
+      const openChild = nav4Text.match(
+        /button "Open Child" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(openChild).not.toBeNull();
+      await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: openChild![1] },
+      });
+      await waitSseClient();
+      await rpc("tools/call", {
+        name: "browser_tabs",
+        arguments: { action: "select", index: 1 },
+      });
+      const childSnap = await rpc("tools/call", {
+        name: "browser_snapshot",
+        arguments: {},
+      });
+      const childText = await readSnapText(childSnap);
+      const saveClose = childText.match(
+        /button "Save" \[ref=((?:f\d+)?e\d+)\]/,
+      );
+      expect(saveClose).not.toBeNull();
+      setTimeout(() => broadcast("close"), 25);
+      const closedRes = await rpc("tools/call", {
+        name: "browser_click",
+        arguments: { target: saveClose![1] },
+      });
+      expect(closedRes.result?.isError).toBe(true);
+      const closedStruct = closedRes.result?.structuredContent as {
+        outcome?: string;
+        code?: string;
+      };
+      expect(closedStruct?.outcome).toBe("not_dispatched");
+      expect(closedStruct?.code).toBe("BROWSER_DISCONNECTED");
+    } finally {
+      for (const client of sseClients) client.end();
+      await rpc("tools/call", { name: "browser_close", arguments: {} }).catch(
+        () => {},
+      );
+      if (child.exitCode === null) {
+        child.stdin.end();
+        child.kill("SIGTERM");
+        await Promise.race([
+          new Promise<void>((r) => child.once("exit", () => r())),
+          new Promise<void>((r) => setTimeout(r, 2_000)),
+        ]);
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+          await new Promise<void>((r) => child.once("exit", () => r()));
+        }
+      }
+    }
+  } finally {
+    if (srv) {
+      await new Promise<void>((r) => srv!.close(() => r()));
+    }
+    await rm(secretRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  }
+}, 60_000);

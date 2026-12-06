@@ -483,6 +483,10 @@ async function assertPlaywrightPatched(root, packages) {
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the structured page metadata patch`,
       );
+    if (!bundle.includes("checkClickTargetActionable"))
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the pre-click occlusion check patch`,
+      );
   }
 }
 

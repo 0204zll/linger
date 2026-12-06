@@ -39,6 +39,64 @@ var (
 	errFrameTooLarge = errors.New("UI protocol frame exceeds byte limit")
 )
 
+type codedError struct {
+	err  error
+	code string
+}
+
+func (e codedError) Error() string     { return e.err.Error() }
+func (e codedError) Unwrap() error     { return e.err }
+func (e codedError) ErrorCode() string { return e.code }
+
+// WithErrorCode attaches a trusted structured UPPER_SNAKE error code to a
+// dispatched tool failure so the guest runtime classifies recovery from
+// structured metadata rather than untrusted prose.
+func WithErrorCode(err error, code string) error {
+	if err == nil || code == "" {
+		return err
+	}
+	return codedError{err: err, code: code}
+}
+
+// ErrorCode returns the trusted structured error code attached via
+// WithErrorCode, or an empty string if none is present.
+func ErrorCode(err error) string {
+	var ce interface{ ErrorCode() string }
+	if errors.As(err, &ce) {
+		return ce.ErrorCode()
+	}
+	return ""
+}
+
+type snapshotError struct {
+	err      error
+	snapshot string
+}
+
+func (e snapshotError) Error() string         { return e.err.Error() }
+func (e snapshotError) Unwrap() error         { return e.err }
+func (e snapshotError) ErrorSnapshot() string { return e.snapshot }
+
+// WithErrorSnapshot attaches a pre-captured view snapshot from the failing
+// driver call so the guest runtime attaches that exact snapshot generation
+// without issuing a second observation RPC.
+func WithErrorSnapshot(err error, snapshot string) error {
+	if err == nil || snapshot == "" {
+		return err
+	}
+	return snapshotError{err: err, snapshot: snapshot}
+}
+
+// ErrorSnapshot returns the pre-captured failure snapshot attached via
+// WithErrorSnapshot, or an empty string if none is present.
+func ErrorSnapshot(err error) string {
+	var se interface{ ErrorSnapshot() string }
+	if errors.As(err, &se) {
+		return se.ErrorSnapshot()
+	}
+	return ""
+}
+
 // Limits bound execution and protocol resources. RSSMiB is a supervised
 // threshold, not an operating-system hard memory limit.
 type Limits struct {
@@ -267,6 +325,12 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 				reply := map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "error": callErr.Error()}
 				if errors.Is(callErr, ErrNoAutoContext) {
 					reply["no_auto_context"] = true
+				}
+				if code := ErrorCode(callErr); code != "" {
+					reply["error_code"] = code
+				}
+				if snap := ErrorSnapshot(callErr); snap != "" {
+					reply["error_snapshot"] = snap
 				}
 				err = c.send(hard, reply, r.opts.Limits.MaxProtocolBytes)
 			} else {

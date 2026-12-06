@@ -1105,7 +1105,19 @@ permissions, screen locks, user takeover, or browser connection prompts, and
 `"stop"` when a write must not be replayed—including `UI_LOOP_GUARD`,
 `COMPUTER_ACTION_UNKNOWN`, `COMPUTER_INPUT_PARTIAL`, `COMPUTER_POLICY_DENIED`,
 `COMPUTER_INPUT_BUDGET`, and `COMPUTER_SITE_COOLDOWN`) alongside an optional
-UPPER_SNAKE `error_code` when a driver or guard produced one. Retained images share
+UPPER_SNAKE `error_code` when a driver or guard produced one. Before dispatching a
+browser click, the patched Playwright driver verifies target freshness and runs a
+hit-test occlusion check (piercing open Shadow DOM, honoring non-interactive
+`<label>` associations with dispatch-time recipient verification, skipping
+`pointer-events: none` layers, verifying parent-frame occlusion on transformed
+iframes, and attempting a center scroll to escape sticky headers): detached or
+hidden targets fail fast with `COMPUTER_STALE_SNAPSHOT`, while covered targets
+refresh the ARIA snapshot before reporting `COMPUTER_TARGET_OCCLUDED`
+(`escalation: "retry"`, `not_dispatched` receipt, redacted and allowlisted
+structured `occluder` role/name/ref and overlay controls matching the attached
+fresh snapshot while preserving QuickJS `state`; pass `{force: true}` when the
+connected browser driver advertises `force` in `browser_click` to bypass).
+Retained images share
 a 12 MiB budget; once it is spent, an action returns a text note in place of
 its image until `ui_reset`, so a completed action never reports an error.
 

@@ -100,6 +100,8 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		case "/grid-hit":
 			gridClicks.Add(1)
 			_, _ = fmt.Fprint(w, "ok")
+		case "/occluded":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Occluded Bench</title><style>.mask{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:10}.box{background:#fff;padding:16px}.hidden{display:none}</style><div id="m" class="mask" role="dialog" aria-label="Confirm Notice"><div class="box"><button id="d" type="button">Dismiss</button></div></div><button id="s" type="button">Save</button><output id="o">idle</output><script>d.onclick=()=>{m.classList.add("hidden");o.textContent="dismissed";};s.onclick=()=>{o.textContent="saved";};</script>`)
 		default:
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Start Page</title><h1>First page</h1><a href="/next">Next</a>`)
 		}
@@ -326,6 +328,39 @@ return next;
 					results["browser_viewport_click_at_err"] = truncateBench(string(rawGrid), 280)
 				}
 			}
+
+			// Pre-click hit-test occlusion fast-fail (< 2s) + dismiss & save recovery.
+			_, navOccErr, _ := execTimed(f1, fmt.Sprintf(`const v = await ui.page(%q); return v.text;`, fixture.URL+"/occluded"))
+			if navOccErr {
+				results["browser_preclick_occlusion_ok"] = false
+			} else {
+				rawOcc, occErr, occMs := execTimed(f1, `const v = await ui.page(); return await v.click("button", "Save");`)
+				results["browser_preclick_occlusion_ms"] = occMs
+				var occWrap struct {
+					Structured struct {
+						ErrorCode  string `json:"error_code"`
+						Escalation string `json:"escalation"`
+						Occluder   *struct {
+							Role string `json:"role"`
+							Name string `json:"name"`
+							Ref  string `json:"ref"`
+						} `json:"occluder"`
+					} `json:"structuredContent"`
+				}
+				occParsed := occErr && json.Unmarshal(rawOcc, &occWrap) == nil &&
+					occMs < 2000 &&
+					occWrap.Structured.ErrorCode == "COMPUTER_TARGET_OCCLUDED" &&
+					occWrap.Structured.Escalation == "retry" &&
+					occWrap.Structured.Occluder != nil &&
+					occWrap.Structured.Occluder.Role == "dialog" &&
+					occWrap.Structured.Occluder.Name == "Confirm Notice" &&
+					occWrap.Structured.Occluder.Ref != ""
+				rawRec, recErr, _ := execTimed(f1, `let v = await ui.page(); v = await v.click("button", "Dismiss"); v = await v.click("button", "Save"); return v.text;`)
+				results["browser_preclick_occlusion_ok"] = occParsed && !recErr && strings.Contains(string(rawRec), "saved")
+				if results["browser_preclick_occlusion_ok"] != true {
+					results["browser_preclick_occlusion_err"] = truncateBench(string(rawOcc)+" | "+string(rawRec), 300)
+				}
+			}
 		}
 	}
 
@@ -435,6 +470,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 			"browser_local_file_ok",
 			"browser_generic_pointer_ok",
 			"browser_viewport_click_at_ok",
+			"browser_preclick_occlusion_ok",
 			"browser_op2_reuse_ok",
 		)
 	}

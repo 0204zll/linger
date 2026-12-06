@@ -82,9 +82,10 @@ type uiExecution struct {
 	blocked   map[string]bool
 	receipts  []uiDispatchReceipt
 	// driverFailed records that a driver call of this execution failed.
-	driverFailed   bool
-	lastDriverErr  error
-	lastDriverCode string
+	driverFailed       bool
+	lastDriverErr      error
+	lastDriverCode     string
+	lastDriverOccluder json.RawMessage
 	// browserDispatched records whether this execution dispatched a browser call
 	// past token validation; pure pre-dispatch JS throws keep an already
 	// delivered viewportObservation valid for the next retry.
@@ -275,6 +276,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.driverFailed = false
 	u.lastDriverErr = nil
 	u.lastDriverCode = ""
+	u.lastDriverOccluder = nil
 	u.browserDispatched = false
 	u.lastResults = map[string]json.RawMessage{}
 	u.syncImageGeneration(u.engine.Generation(), false)
@@ -345,12 +347,14 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["error"] = err.Error()
 		strippedErrMsg := stripAutoViewContext(err.Error())
 		errCode := ""
+		var errOccluder json.RawMessage
 		classErr := err
 		if u.driverFailed && u.lastDriverErr != nil {
 			driverMsg := strings.TrimSpace(u.lastDriverErr.Error())
 			if driverMsg != "" && strings.Contains(strippedErrMsg, driverMsg) {
 				classErr = u.lastDriverErr
 				errCode = u.lastDriverCode
+				errOccluder = u.lastDriverOccluder
 			}
 		}
 		if errCode == "" {
@@ -362,6 +366,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["escalation"] = classifyUIEscalation(classErr, errCode)
 		if errCode != "" {
 			summary["error_code"] = errCode
+		}
+		if errCode == "COMPUTER_TARGET_OCCLUDED" && len(errOccluder) > 0 {
+			summary["occluder"] = json.RawMessage(errOccluder)
 		}
 		summary["last_results"] = compactLastResults(u.lastResults)
 		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
@@ -762,9 +769,102 @@ func stripAutoViewContext(message string) string {
 }
 
 var uiErrorCodePattern = regexp.MustCompile(`\b(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+\b`)
+var exactUIErrorCodePattern = regexp.MustCompile(`^(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+$`)
+
+func exactUIErrorCode(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if exactUIErrorCodePattern.MatchString(trimmed) {
+		return trimmed
+	}
+	return ""
+}
+
+func escalationSeverity(escalation string) int {
+	switch escalation {
+	case "stop":
+		return 4
+	case "ask_user":
+		return 3
+	case "use_different_tool":
+		return 2
+	default:
+		return 1
+	}
+}
 
 func extractUIErrorCode(message string) string {
-	return uiErrorCodePattern.FindString(stripAutoViewContext(message))
+	matches := uiErrorCodePattern.FindAllString(stripAutoViewContext(message), -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	best := matches[0]
+	bestRank := escalationSeverity(classifyUIEscalation(nil, best))
+	for _, cand := range matches[1:] {
+		if rank := escalationSeverity(classifyUIEscalation(nil, cand)); rank > bestRank {
+			best = cand
+			bestRank = rank
+		}
+	}
+	return best
+}
+
+type uiOccluderAction struct {
+	Role string `json:"role,omitempty"`
+	Name string `json:"name,omitempty"`
+	Ref  string `json:"ref,omitempty"`
+}
+
+type uiOccluder struct {
+	Role       string             `json:"role,omitempty"`
+	Name       string             `json:"name,omitempty"`
+	Ref        string             `json:"ref,omitempty"`
+	Tag        string             `json:"tag,omitempty"`
+	DialogRole string             `json:"dialog_role,omitempty"`
+	DialogName string             `json:"dialog_name,omitempty"`
+	DialogRef  string             `json:"dialog_ref,omitempty"`
+	Actions    []uiOccluderAction `json:"actions,omitempty"`
+}
+
+func parseValidatedOccluder(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || len(trimmed) > 4096 || trimmed[0] != '{' {
+		return nil
+	}
+	var parsed uiOccluder
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return nil
+	}
+	parsed.Role = strings.TrimSpace(parsed.Role)
+	parsed.Name = strings.TrimSpace(parsed.Name)
+	parsed.Ref = strings.TrimSpace(parsed.Ref)
+	parsed.Tag = strings.TrimSpace(parsed.Tag)
+	parsed.DialogRole = strings.TrimSpace(parsed.DialogRole)
+	parsed.DialogName = strings.TrimSpace(parsed.DialogName)
+	parsed.DialogRef = strings.TrimSpace(parsed.DialogRef)
+	if parsed.Role == "" {
+		return nil
+	}
+	if len(parsed.Actions) > 0 {
+		validActions := make([]uiOccluderAction, 0, min(len(parsed.Actions), 3))
+		for _, act := range parsed.Actions {
+			act.Role = strings.TrimSpace(act.Role)
+			act.Name = strings.TrimSpace(act.Name)
+			act.Ref = strings.TrimSpace(act.Ref)
+			if act.Role == "" {
+				continue
+			}
+			validActions = append(validActions, act)
+			if len(validActions) == 3 {
+				break
+			}
+		}
+		parsed.Actions = validActions
+	}
+	encoded, err := json.Marshal(parsed)
+	if err != nil || len(encoded) > 4096 {
+		return nil
+	}
+	return encoded
 }
 
 func isUnknownActionError(err error) bool {
@@ -829,6 +929,7 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_TARGET_REQUIRED",
 			code == "COMPUTER_TARGET_NOT_FOUND",
 			code == "COMPUTER_TARGET_AMBIGUOUS",
+			code == "COMPUTER_TARGET_OCCLUDED",
 			code == "COMPUTER_TARGET_UNREADABLE",
 			code == "COMPUTER_WINDOW_NOT_FOUND",
 			code == "COMPUTER_WINDOW_AMBIGUOUS",
@@ -871,11 +972,13 @@ func normalizeUIErrorSignature(message string) string {
 
 func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output json.RawMessage, err error) {
 	structuredCode := ""
+	var structuredOccluder json.RawMessage
 	skipDriverFailed := false
 	defer func() {
 		if err != nil && !skipDriverFailed {
 			u.driverFailed = true
 			u.lastDriverErr = err
+			u.lastDriverOccluder = structuredOccluder
 			if structuredCode != "" {
 				u.lastDriverCode = structuredCode
 			} else if code := extractUIErrorCode(err.Error()); code != "" {
@@ -929,6 +1032,16 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	// Consume the previous observation on any browser call that proceeds to
 	// dispatch. A bound call rejected before dispatch with a mismatched token
 	// never reaches the browser and must not consume a different valid token.
+	if call.Namespace == "browser" && name == "browser_click" && validObject && hasTrueBoolArg(object, "force") {
+		if !catalogMethodSupportsBoolProperty(methods, "browser_click", "force") {
+			u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
+			structuredCode = "COMPUTER_UNAVAILABLE"
+			return nil, classifiedUIError{
+				err:       uiruntime.WithErrorCode(errors.New("COMPUTER_UNAVAILABLE: connected browser driver does not advertise browser_click force capability; dismiss the occluding overlay or update the browser driver"), "COMPUTER_UNAVAILABLE"),
+				sentinels: []error{uiruntime.ErrNoAutoContext},
+			}
+		}
+	}
 	if call.Namespace == "browser" {
 		token, bound := object["expectedObservation"]
 		if call.Method == "mouse_click_xy" && !bound {
@@ -1011,8 +1124,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
-		Outcome string `json:"outcome"`
-		Code    string `json:"code"`
+		Outcome  string          `json:"outcome"`
+		Code     string          `json:"code"`
+		Occluder json.RawMessage `json:"occluder"`
+		Snapshot string          `json:"snapshot"`
 	}
 	_ = json.Unmarshal(envelope.Structured, &structured)
 	coordinate := name == "browser_mouse_click_xy"
@@ -1025,7 +1140,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		u.receipts[index].Status = "confirmed"
 		return json.RawMessage(`{"content":[{"type":"text","text":"Click delivered; viewport observation unavailable."}],"visual_status":"unavailable"}`), nil
 	}
-	if envelope.IsError || (coordinate && structured.Outcome == "not_dispatched") {
+	if envelope.IsError || structured.Outcome == "not_dispatched" {
 		u.receipts[index].Status = "failed"
 		if structured.Outcome == "not_dispatched" {
 			u.receipts[index].Status = "not_dispatched"
@@ -1039,10 +1154,24 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		if len(text) > 4000 {
 			text = text[:4000]
 		}
-		if code := extractUIErrorCode(structured.Code); code != "" {
+		if code := exactUIErrorCode(structured.Code); code != "" {
 			structuredCode = code
 		}
-		return nil, fmt.Errorf("UI tool failed: %s", text)
+		if call.Namespace == "browser" && name == "browser_click" && structuredCode == "COMPUTER_TARGET_OCCLUDED" {
+			structuredOccluder = parseValidatedOccluder(structured.Occluder)
+		}
+		var callErr error = fmt.Errorf("UI tool failed: %s", text)
+		if structuredCode != "" {
+			callErr = uiruntime.WithErrorCode(callErr, structuredCode)
+		}
+		if call.Namespace == "browser" && name == "browser_click" && structuredCode == "COMPUTER_TARGET_OCCLUDED" && strings.TrimSpace(structured.Snapshot) != "" {
+			snap := strings.TrimSpace(structured.Snapshot)
+			if len(snap) > 16384 {
+				snap = snap[:16384]
+			}
+			callErr = uiruntime.WithErrorSnapshot(callErr, snap)
+		}
+		return nil, callErr
 	}
 	u.receipts[index].Status = "confirmed"
 	delete(u.lastResults, endpoint.Name)
@@ -1074,10 +1203,70 @@ func hasRawArrayValue(object map[string]json.RawMessage, key string) bool {
 	return len(trimmed) > 0 && trimmed[0] == '['
 }
 
+func hasTrueBoolArg(object map[string]json.RawMessage, key string) bool {
+	raw, ok := object[key]
+	if !ok {
+		return false
+	}
+	var flag bool
+	return json.Unmarshal(raw, &flag) == nil && flag
+}
+
 func catalogHasMethod(methods []tool, name string) bool {
 	for _, method := range methods {
 		if method.Name == name {
 			return true
+		}
+	}
+	return false
+}
+
+func catalogMethodSupportsBoolProperty(methods []tool, methodName, propName string) bool {
+	for _, method := range methods {
+		if method.Name != methodName || len(method.InputSchema) == 0 {
+			continue
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if json.Unmarshal(method.InputSchema, &schema) != nil {
+			return false
+		}
+		raw, ok := schema.Properties[propName]
+		if !ok {
+			return false
+		}
+		var propSchema struct {
+			Type  any   `json:"type"`
+			Const *bool `json:"const"`
+			Enum  []any `json:"enum"`
+		}
+		if json.Unmarshal(raw, &propSchema) != nil {
+			return false
+		}
+		if propSchema.Const != nil {
+			return *propSchema.Const
+		}
+		if len(propSchema.Enum) > 0 {
+			for _, item := range propSchema.Enum {
+				if b, isBool := item.(bool); isBool && b {
+					return true
+				}
+			}
+			return false
+		}
+		switch t := propSchema.Type.(type) {
+		case string:
+			return t == "boolean"
+		case []any:
+			for _, item := range t {
+				if s, isStr := item.(string); isStr && s == "boolean" {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
 		}
 	}
 	return false
