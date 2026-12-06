@@ -573,6 +573,19 @@
   and is deterministically regenerated via
   `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
 
+- `internal/linger/webaccess` owns the local anonymous web-access engine and
+  authenticated loopback bridge (`127.0.0.1:0`, bearer token persisted in
+  `0600` `<StateDirectory>/runtime/web-access.json` and forwarded to Agent
+  Runtime environments as `LINGER_WEB_ACCESS_CONFIG`, with
+  `LINGER_WEB_ACCESS_CONFIG/p` in `WSLENV` on Windows):
+  - **CH2 (`anonymous_headless`)**: lazily starts one system Chrome/Edge/Chromium
+    in `--headless=new --incognito` on a throwaway Snap-safe profile deleted on
+    idle exit or shutdown, serves per-request isolated CDP BrowserContexts
+    (capped at 3 concurrent), routes all browser traffic through a shared
+    loopback HTTP/CONNECT proxy (`publicProxy`) backed by `publicOnlyDialContext`
+    (`--proxy-bypass-list=<-loopback>`, `--disable-quic`, non-proxied WebRTC UDP
+    disabled), and searches Google (5 s reachability timeout) with Bing fallback.
+
 ## Unified Runtime Setup
 
 - Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)

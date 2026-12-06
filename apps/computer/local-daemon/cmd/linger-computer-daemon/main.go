@@ -32,6 +32,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/webaccess"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -413,10 +414,19 @@ func run(args []string) (resultErr error) {
 	windowsGitBashEnabled := func() bool {
 		return localDaemon != nil && localDaemon.WindowsGitBashActive()
 	}
+	webAccessBridge, err := webaccess.StartBridge(webaccess.BridgeOptions{
+		StateDirectory: computer.StateDirectory,
+		Environment:    providerEnvironment,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { resultErr = errors.Join(resultErr, webAccessBridge.Close()) }()
 	resolver := lingercontext.ExecutionResolver{
 		ServiceCommand:        serviceCommand,
 		TeamHubCLIBin:         teamhubBin,
 		TeamHubCLINodePath:    teamhubCLINodePath,
+		WebAccessConfigPath:   webAccessBridge.ConfigPath(),
 		HostEnvironmentGuide:  hostEnvironmentGuide(runtime.GOOS),
 		WindowsGitBashEnabled: windowsGitBashEnabled,
 		ProviderLookup:        providerCatalog.Lookup, WorkspaceGrants: workspaceGrants, Views: views,

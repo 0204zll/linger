@@ -396,3 +396,45 @@ func TestResolverSetsWSLENVForWindowsCLI(t *testing.T) {
 		}
 	})
 }
+
+func TestResolverForwardsTrustedWebAccessConfig(t *testing.T) {
+	root := t.TempDir()
+	trustedCfg := filepath.Join(t.TempDir(), "runtime", "web-access.json")
+	store := cliTestCredentialStore(t, true)
+	resolver := cliTestResolver(root, store)
+	resolver.WebAccessConfigPath = "  " + trustedCfg + "  "
+	resolver.goos = "windows"
+	resolver.Providers["codex"] = ProviderInstallation{
+		Type:           "codex",
+		ExecutablePath: "/trusted/codex",
+		Environment: map[string]string{
+			"PATH":                     "/bin",
+			"LINGER_WEB_ACCESS_CONFIG": "/untrusted/config.json",
+			"linger_web_access_config": "/untrusted/lower.json",
+		},
+	}
+
+	spec, err := resolver.Resolve(context.Background(), cliTestCommand("ctx-web"), json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"session":{"threadId":""},"input":{"type":"text","text":"hi"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Environment["LINGER_WEB_ACCESS_CONFIG"] != trustedCfg {
+		t.Fatalf("LINGER_WEB_ACCESS_CONFIG = %q, want %q", spec.Environment["LINGER_WEB_ACCESS_CONFIG"], trustedCfg)
+	}
+	if _, leaked := spec.Environment["linger_web_access_config"]; leaked {
+		t.Fatalf("untrusted lowercase linger_web_access_config leaked: %+v", spec.Environment)
+	}
+	if !strings.Contains(spec.Environment["WSLENV"], "LINGER_WEB_ACCESS_CONFIG/p") {
+		t.Fatalf("WSLENV missing LINGER_WEB_ACCESS_CONFIG/p: %q", spec.Environment["WSLENV"])
+	}
+
+	// Relative path must not be forwarded, and untrusted values remain stripped.
+	resolver.WebAccessConfigPath = "relative/web-access.json"
+	spec, err = resolver.Resolve(context.Background(), cliTestCommand("ctx-web-rel"), json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"session":{"threadId":""},"input":{"type":"text","text":"hi"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spec.Environment["LINGER_WEB_ACCESS_CONFIG"]; ok {
+		t.Fatalf("relative WebAccessConfigPath should not be forwarded: %+v", spec.Environment)
+	}
+}

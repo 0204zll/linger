@@ -101,3 +101,21 @@ func TestCodexContextCLIArgsForwardWSLENVWhenSet(t *testing.T) {
 		t.Fatalf("empty WSLENV was emitted: %q", withoutWSLENV)
 	}
 }
+
+func TestCodexContextCLIArgsForwardWebAccessConfigWhenSet(t *testing.T) {
+	withConfig := CodexContextCLIArgs(map[string]string{
+		"TEAMHUB_CONFIG":           "/private/runtime/teamhub/config.json",
+		"TEAMHUB_PROFILE":          "runtime",
+		"LINGER_WEB_ACCESS_CONFIG": "/private/runtime/web-access.json",
+		"PATH":                     "/trusted/cli:/bin",
+	})
+	want := []string{
+		"-c", `shell_environment_policy.set.TEAMHUB_CONFIG="/private/runtime/teamhub/config.json"`,
+		"-c", `shell_environment_policy.set.TEAMHUB_PROFILE="runtime"`,
+		"-c", `shell_environment_policy.set.LINGER_WEB_ACCESS_CONFIG="/private/runtime/web-access.json"`,
+		"-c", `shell_environment_policy.set.PATH="/trusted/cli:/bin"`,
+	}
+	if !slices.Equal(withConfig, want) {
+		t.Fatalf("with LINGER_WEB_ACCESS_CONFIG = %q, want %q", withConfig, want)
+	}
+}

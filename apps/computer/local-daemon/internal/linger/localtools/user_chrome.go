@@ -18,6 +18,12 @@ var childEnvironmentKeys = []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "T
 	"USERPROFILE", "USERNAME", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
 	"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "HOMEDRIVE", "HOMEPATH"}
 
+// ChildEnvironment filters source to the OS and display variables browser and
+// desktop child processes need, omitting ambient secrets and proxy overrides.
+func ChildEnvironment(source map[string]string) []string {
+	return childEnvironment(source)
+}
+
 func childEnvironment(source map[string]string) []string {
 	var result []string
 	for _, key := range childEnvironmentKeys {
@@ -47,6 +53,21 @@ func environmentValue(env []string, key string) string {
 func chromeExecutable(env []string) string {
 	chrome, _ := BrowserCandidates(runtime.GOOS, env)
 	return firstFile(chrome)
+}
+
+// ManagedBrowserExecutable returns the installed Google Chrome, or Microsoft
+// Edge on macOS/Windows when Chrome is absent.
+func ManagedBrowserExecutable(env []string) string {
+	return managedBrowserExecutable(env)
+}
+
+// DesktopSessionReady reports whether an interactive, unlocked desktop session
+// is available on the current host.
+func DesktopSessionReady() error {
+	if err := interactiveSession(); err != nil {
+		return err
+	}
+	return desktopReady()
 }
 
 // managedBrowserExecutable returns the browser the Agent profile runs in:
