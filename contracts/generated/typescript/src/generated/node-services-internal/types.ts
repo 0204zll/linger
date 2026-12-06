@@ -1716,7 +1716,7 @@ export interface components {
       items: components["schemas"]["LocalSkillCandidate"][];
     };
     /**
-     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model.
+     * @description refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
      * @enum {string}
      */
     LocalModelActionKind:
@@ -1725,10 +1725,11 @@ export interface components {
       | "load"
       | "unload"
       | "remove"
-      | "refresh";
+      | "refresh"
+      | "upgrade_engine";
     /** @description Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M. */
     LocalModelId: string;
-    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load. */
+    /** @description TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine. */
     LocalModelActionCommand: {
       request_id: components["schemas"]["Id"];
       action: components["schemas"]["LocalModelActionKind"];
@@ -1736,6 +1737,10 @@ export interface components {
       unload_first?: components["schemas"]["LocalModelId"][];
       /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
       force?: boolean;
+      /** @description Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY. */
+      defer_until_idle?: boolean;
+      /** @description Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs). */
+      force_terminate?: boolean;
       expires_at: components["schemas"]["Timestamp"];
     };
     /**
@@ -1764,7 +1769,9 @@ export interface components {
       | "CANCELLED"
       | "UNKNOWN_ERROR"
       | "TOOL_NOT_INSTALLED"
-      | "TOOL_FAILED";
+      | "TOOL_FAILED"
+      | "ENGINE_UPGRADE_UNSUPPORTED"
+      | "MODEL_BUSY";
     /** @description A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs). */
     LocalModelPoolId: string;
     LocalModelActionRefusal: {

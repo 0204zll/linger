@@ -284,6 +284,8 @@ export const createLocalComputerRouteHandlers = (options: {
           ? {}
           : { unloadFirst: body.unload_first }),
         ...(body.force ? { force: true } : {}),
+        ...(body.defer_until_idle ? { deferUntilIdle: true } : {}),
+        ...(body.force_terminate ? { forceTerminate: true } : {}),
         expiresAt: body.expires_at,
         signal: context.req.raw.signal,
       });
@@ -1247,11 +1249,14 @@ const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "unload",
   "remove",
   "refresh",
+  "upgrade_engine",
 ]);
 
 const parseLocalModelActionCommand = (value: unknown) => {
   const unloadFirst = isRecord(value) ? value.unload_first : undefined;
   const force = isRecord(value) ? value.force : undefined;
+  const deferUntilIdle = isRecord(value) ? value.defer_until_idle : undefined;
+  const forceTerminate = isRecord(value) ? value.force_terminate : undefined;
   if (
     !isRecord(value) ||
     Object.keys(value).some(
@@ -1262,6 +1267,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
           "model_id",
           "unload_first",
           "force",
+          "defer_until_idle",
+          "force_terminate",
           "expires_at",
         ].includes(key),
     ) ||
@@ -1278,7 +1285,14 @@ const parseLocalModelActionCommand = (value: unknown) => {
         !unloadFirst.every(isLocalModelId) ||
         new Set(unloadFirst).size !== unloadFirst.length)) ||
     (force !== undefined &&
-      (value.action !== "load" || typeof force !== "boolean"))
+      (value.action !== "load" || typeof force !== "boolean")) ||
+    (deferUntilIdle !== undefined &&
+      (value.action !== "upgrade_engine" ||
+        typeof deferUntilIdle !== "boolean")) ||
+    (forceTerminate !== undefined &&
+      (value.action !== "upgrade_engine" ||
+        typeof forceTerminate !== "boolean")) ||
+    (deferUntilIdle === true && forceTerminate === true)
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -1292,6 +1306,8 @@ const parseLocalModelActionCommand = (value: unknown) => {
     readonly model_id?: string;
     readonly unload_first?: readonly string[];
     readonly force?: boolean;
+    readonly defer_until_idle?: boolean;
+    readonly force_terminate?: boolean;
     readonly expires_at: string;
   };
 };

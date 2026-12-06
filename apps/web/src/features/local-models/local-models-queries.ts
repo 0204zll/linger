@@ -15,6 +15,7 @@ export type LocalModelPool = Schemas["LocalModelPool"];
 export type LocalModelHost = Schemas["LocalModelHost"];
 export type LocalModelStorage = Schemas["LocalModelStorage"];
 export type LocalModelStorageFile = Schemas["LocalModelStorageFile"];
+export type LocalModelEngineUpdate = Schemas["LocalModelEngineUpdate"];
 export type LocalModelActionRequest = Schemas["LocalModelActionRequest"];
 export type LocalModelAction = LocalModelActionRequest["action"];
 export type LocalModelsRefreshAccepted = Schemas["LocalModelsRefreshAccepted"];
@@ -107,7 +108,9 @@ export function localModelActionMutationKey(
 
 export interface LocalModelActionInput {
   action: LocalModelAction;
+  deferUntilIdle?: boolean;
   force?: boolean;
+  forceTerminate?: boolean;
   modelId: string;
   unloadFirst?: string[];
 }
@@ -117,12 +120,21 @@ export function actOnLocalComputerModel(
   client: TeamHubClient,
   tenantId: string,
   computerId: string,
-  { action, force, modelId, unloadFirst }: LocalModelActionInput,
+  {
+    action,
+    deferUntilIdle,
+    force,
+    forceTerminate,
+    modelId,
+    unloadFirst,
+  }: LocalModelActionInput,
 ) {
   const body: LocalModelActionRequest = {
     action,
     ...(unloadFirst?.length ? { unload_first: unloadFirst } : {}),
     ...(force ? { force: true } : {}),
+    ...(deferUntilIdle ? { defer_until_idle: true } : {}),
+    ...(forceTerminate ? { force_terminate: true } : {}),
   };
   return teamHubData(
     client.api.POST(localModelActionPath, {

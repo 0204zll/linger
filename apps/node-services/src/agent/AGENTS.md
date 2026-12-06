@@ -288,6 +288,14 @@ take precedence.
   `409 LOCAL_MODELS_KIT_UNSUPPORTED`. TeamHub must accept
   `/v0/agent-runtime/local-computers/local-models-kit` before an Agent Service
   advertises this feature.
+- `local_models_engine_upgrade` is advertised in `runner.welcome`'s
+  `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
+  per-model `engine_update` drift/upgrade metadata and `ENGINE_UPGRADE_UNSUPPORTED`
+  / `MODEL_BUSY` refusal codes. `execute` `local_models` with action
+  `upgrade_engine` (and optional `defer_until_idle` / `force_terminate`) goes
+  only to Computer 0.76.0 or later
+  (`FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION`); older Computers return
+  a structured `ENGINE_UPGRADE_UNSUPPORTED` refusal before any frame is sent.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

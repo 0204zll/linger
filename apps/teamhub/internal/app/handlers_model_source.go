@@ -436,9 +436,9 @@ var (
 	computerMessageHomeRelPathPattern  = regexp.MustCompile(`(^|[\s"'(\[=,:])~[/\\][^\s"'<>)\]}]+`)
 )
 
-// safeComputerMessage removes secrets, URL query strings/userinfo, and
+// scrubComputerMessage removes secrets, URL query strings/userinfo, and
 // user-home paths while preserving benign system binary paths such as /bin/ps.
-func safeComputerMessage(message string) string {
+func scrubComputerMessage(message string) string {
 	scrubbed := computerMessageURLQueryPattern.ReplaceAllString(message, "${1}?[REDACTED]")
 	scrubbed = computerMessageURLUserinfoPattern.ReplaceAllString(scrubbed, "${1}[REDACTED]@")
 	scrubbed = computerMessageBearerPattern.ReplaceAllString(scrubbed, "${1} [REDACTED]")
@@ -453,7 +453,12 @@ func safeComputerMessage(message string) string {
 	scrubbed = computerMessageHomeRelSingleQuoted.ReplaceAllString(scrubbed, "'[REDACTED PATH]'")
 	scrubbed = computerMessageHomeRelDoubleQuoted.ReplaceAllString(scrubbed, `"[REDACTED PATH]"`)
 	scrubbed = computerMessageHomeRelPathPattern.ReplaceAllString(scrubbed, "${1}[REDACTED PATH]")
-	cleaned := strings.Join(strings.Fields(scrubbed), " ")
+	return strings.Join(strings.Fields(scrubbed), " ")
+}
+
+// safeComputerMessage scrubs secrets/paths and drops overlong text.
+func safeComputerMessage(message string) string {
+	cleaned := scrubComputerMessage(message)
 	if cleaned == "" || len(cleaned) > maxComputerMessageLength {
 		return ""
 	}

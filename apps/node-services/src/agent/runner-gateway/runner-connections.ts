@@ -594,6 +594,7 @@ export class RunnerConnections {
               "local_speech_forward_compat",
               "windows_git_bash",
               "local_models_kit_update",
+              "local_models_engine_upgrade",
             ],
           }
         : {}),

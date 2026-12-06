@@ -30,6 +30,40 @@ func isLegacyByokSentinelModel(model string) bool {
 	return trimmed == "localmodels-byok" || strings.HasSuffix(trimmed, "/localmodels-byok")
 }
 
+// LegacyLocalAgentPiModel is the pre-direct-Pi sentinel model ID stored on
+// Agents that route to whichever local library model is currently loaded.
+const LegacyLocalAgentPiModel = "localmodels/localmodels-agent"
+
+// LocalPiProviderPrefix is the provider prefix used by direct local library Pi
+// model selectors.
+const LocalPiProviderPrefix = "localmodels-lib-"
+
+// NormalizeLocalPiModel strips the legacy localmodels-library/ prefix from a
+// localmodels-lib-* Pi model selector so runtime_model comparisons stay
+// consistent across display and active-run guards.
+func NormalizeLocalPiModel(piModel string) string {
+	trimmed := strings.TrimSpace(piModel)
+	if rest, ok := strings.CutPrefix(trimmed, "localmodels-library/"); ok && strings.HasPrefix(rest, LocalPiProviderPrefix) {
+		return rest
+	}
+	return trimmed
+}
+
+func matchesLocalModelTarget(runtimeType, runtimeModel, targetPiModel string, includeLegacySentinel bool) bool {
+	if runtimeType != "pi" {
+		return false
+	}
+	target := NormalizeLocalPiModel(targetPiModel)
+	if target == "" {
+		return false
+	}
+	normalized := NormalizeLocalPiModel(runtimeModel)
+	if normalized == target {
+		return true
+	}
+	return includeLegacySentinel && normalized == LegacyLocalAgentPiModel
+}
+
 // BusyComputerAgent is an Agent on a Computer with running work that a
 // model-source switch would end.
 type BusyComputerAgent struct {
@@ -89,6 +123,95 @@ func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID
 		busy = append(busy, agent)
 	}
 	return busy, nil
+}
+
+// BusyComputerModelAgents lists the owner's Pi Agents on computerID whose
+// runtime model matches targetPiModel (and optionally the legacy
+// localmodels/localmodels-agent sentinel) and that currently hold running work.
+func (s *Service) BusyComputerModelAgents(ctx context.Context, tenantID, ownerActorID, computerID, targetPiModel string, includeLegacySentinel bool) ([]BusyComputerAgent, error) {
+	if NormalizeLocalPiModel(targetPiModel) == "" {
+		return nil, nil
+	}
+	placements, err := s.queries.ListAgentRunnerPlacementsOnComputer(ctx, computerID)
+	if err != nil {
+		return nil, err
+	}
+	var busy []BusyComputerAgent
+	for _, placement := range placements {
+		if placement.TenantID != tenantID || placement.CreatedByActorID != ownerActorID {
+			continue
+		}
+		if !matchesLocalModelTarget(placement.LocalRuntimeType, placement.RuntimeModel, targetPiModel, includeLegacySentinel) {
+			continue
+		}
+		pending, err := s.queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: tenantID, AgentActorID: placement.ActorID})
+		if err != nil {
+			return nil, err
+		}
+		if !pending {
+			continue
+		}
+		agent, err := busyComputerAgent(ctx, s.queries, tenantID, placement.ActorID, placement.AgentManagementID)
+		if err != nil {
+			return nil, err
+		}
+		busy = append(busy, agent)
+	}
+	return busy, nil
+}
+
+// TerminateComputerModelWork stops active local work for the owner's Pi Agents
+// on computerID targeting targetPiModel (and optionally the legacy sentinel),
+// so an owner-confirmed immediate inference engine upgrade can proceed safely.
+func (s *Service) TerminateComputerModelWork(ctx context.Context, tenantID, ownerActorID, computerID, targetPiModel string, includeLegacySentinel bool) ([]agentruntimestate.TerminatedLocalRun, error) {
+	if NormalizeLocalPiModel(targetPiModel) == "" {
+		return nil, nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	placements, err := queries.ListAgentRunnerPlacementsOnComputer(ctx, computerID)
+	if err != nil {
+		return nil, err
+	}
+	sortPlacementsForUpdateLocks(placements)
+	var terminated []agentruntimestate.TerminatedLocalRun
+	for _, placement := range placements {
+		if placement.TenantID != tenantID || placement.CreatedByActorID != ownerActorID {
+			continue
+		}
+		if !matchesLocalModelTarget(placement.LocalRuntimeType, placement.RuntimeModel, targetPiModel, includeLegacySentinel) {
+			continue
+		}
+		if err := queries.AcquireAdvisoryTransactionLock(ctx, tenantID+"|agent-update|"+placement.ActorID); err != nil {
+			return nil, err
+		}
+		if err := queries.AcquireAdvisoryTransactionLock(ctx, "agent-skill-bindings|"+placement.ActorID); err != nil {
+			return nil, err
+		}
+		row, err := queries.GetAgentRegistrationForUpdate(ctx, store.GetAgentRegistrationForUpdateParams{ActorID: placement.ActorID, TenantID: tenantID})
+		if err != nil {
+			return nil, err
+		}
+		if row.Status != "active" || row.ComputerID.String != computerID {
+			continue
+		}
+		if !matchesLocalModelTarget(row.LocalRuntimeType.String, row.RuntimeModel, targetPiModel, includeLegacySentinel) {
+			continue
+		}
+		ended, err := agentruntimestate.TerminateLocalWorkForModelSourceSwitch(ctx, queries, tenantID, placement.ActorID)
+		if err != nil {
+			return nil, err
+		}
+		terminated = append(terminated, ended...)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return terminated, nil
 }
 
 // SwitchComputerRuntime applies a model-source switch to the targeted Agents on

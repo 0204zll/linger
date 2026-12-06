@@ -20,6 +20,7 @@ import (
 const (
 	statusSchema                 = "localmodels.library-status/v1"
 	eventSchema                  = "localmodels.library-event/v1"
+	upgradeEventSchema           = "localmodels.library-upgrade-event/v1"
 	maxLocalModelsPools          = 65
 	maxLocalModelsSnapshotModels = 1024
 )
@@ -27,9 +28,11 @@ const (
 // Unavailable reason codes of a LocalModelsSnapshot, and the refusal codes
 // the Daemon adds to the tool's own.
 const (
-	CodeToolNotInstalled       = "TOOL_NOT_INSTALLED"
-	CodeToolFailed             = "TOOL_FAILED"
-	CodeModelSourceUnsupported = "MODEL_SOURCE_UNSUPPORTED"
+	CodeToolNotInstalled         = "TOOL_NOT_INSTALLED"
+	CodeToolFailed               = "TOOL_FAILED"
+	CodeModelSourceUnsupported   = "MODEL_SOURCE_UNSUPPORTED"
+	CodeEngineUpgradeUnsupported = "ENGINE_UPGRADE_UNSUPPORTED"
+	CodeModelBusy                = "MODEL_BUSY"
 )
 
 // errorCodes is the tool's closed error set (LocalModelErrorCode), plus
@@ -63,8 +66,9 @@ var (
 )
 
 var (
-	modelIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	sourceURLPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	modelIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	sourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	blockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // ValidModelID reports whether id is a LocalModelId the tool may be given as
@@ -104,6 +108,9 @@ type libraryModel struct {
 	BaselineComparison       json.RawMessage `json:"baseline_comparison"`
 	QualityScore             json.RawMessage `json:"quality_score"`
 	EstimatedTokensPerSecond json.RawMessage `json:"estimated_tokens_per_second"`
+	InstalledEngine          json.RawMessage `json:"installed_engine"`
+	TargetEngine             json.RawMessage `json:"target_engine"`
+	EngineUpdate             json.RawMessage `json:"engine_update"`
 }
 
 type libraryPool struct {
@@ -244,6 +251,7 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 			}
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
+		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
 		applyCatalogMeta(&model, entry)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
@@ -701,6 +709,237 @@ func bytesValue(value float64) uint64 {
 		return maxWireInteger
 	}
 	return uint64(value)
+}
+
+func signedCounter(value *float64) *int64 {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) {
+		return nil
+	}
+	v := *value
+	switch {
+	case v > maxWireInteger:
+		v = maxWireInteger
+	case v < -maxWireInteger:
+		v = -maxWireInteger
+	}
+	result := int64(v)
+	return &result
+}
+
+func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, state string) *wire.LocalModelEngineUpdate {
+	if state == "absent" || len(updateRaw) == 0 {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(updateRaw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return nil
+	}
+	type engineDescriptor struct {
+		Version string `json:"version"`
+		Tag     string `json:"tag"`
+		Label   string `json:"label"`
+	}
+	var installed, target engineDescriptor
+	if len(installedRaw) > 0 {
+		_ = json.Unmarshal(installedRaw, &installed)
+	}
+	if len(targetRaw) > 0 {
+		_ = json.Unmarshal(targetRaw, &target)
+	}
+	var parsed struct {
+		Available        bool     `json:"available"`
+		Upgradeable      bool     `json:"upgradeable"`
+		InstalledVersion string   `json:"installed_version"`
+		TargetVersion    string   `json:"target_version"`
+		InstalledLabel   string   `json:"installed_label"`
+		TargetLabel      string   `json:"target_label"`
+		BlockedReason    string   `json:"blocked_reason"`
+		DownloadBytes    *float64 `json:"download_bytes"`
+		DiskDeltaBytes   *float64 `json:"disk_delta_bytes"`
+		ReusesWeights    *bool    `json:"reuses_weights"`
+		RequiresRestart  *bool    `json:"requires_restart"`
+		ReleaseNotes     string   `json:"release_notes"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return nil
+	}
+	firstNonEmpty := func(values ...string) string {
+		for _, v := range values {
+			if s := strings.TrimSpace(v); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	update := &wire.LocalModelEngineUpdate{
+		Available:        parsed.Available,
+		Upgradeable:      parsed.Upgradeable && parsed.Available,
+		InstalledVersion: clip(firstNonEmpty(parsed.InstalledVersion, installed.Version, installed.Tag), 120),
+		TargetVersion:    clip(firstNonEmpty(parsed.TargetVersion, target.Version, target.Tag), 120),
+		InstalledLabel:   clip(firstNonEmpty(parsed.InstalledLabel, installed.Label), 160),
+		TargetLabel:      clip(firstNonEmpty(parsed.TargetLabel, target.Label), 160),
+		DownloadBytes:    counter(parsed.DownloadBytes),
+		DiskDeltaBytes:   signedCounter(parsed.DiskDeltaBytes),
+		ReusesWeights:    parsed.ReusesWeights,
+		RequiresRestart:  parsed.RequiresRestart,
+		ReleaseNotes:     clip(strings.TrimSpace(parsed.ReleaseNotes), 500),
+	}
+	if reason := strings.ToLower(strings.TrimSpace(parsed.BlockedReason)); reason != "" && blockedReasonPattern.MatchString(reason) {
+		update.BlockedReason = reason
+	}
+	return update
+}
+
+// upgradeEvent is one localmodels.library-upgrade-event/v1 NDJSON line emitted
+// by `localmodels library upgrade --jsonl`, or a fallback library-event/v1 error.
+type upgradeEvent struct {
+	Schema         string   `json:"schema"`
+	Event          string   `json:"event"`
+	ModelID        string   `json:"model_id"`
+	EngineTag      string   `json:"engine_tag"`
+	Step           string   `json:"step"`
+	Done           *float64 `json:"done"`
+	Total          *float64 `json:"total"`
+	BytesPerSecond *float64 `json:"bytes_per_second"`
+	DoneBytes      *float64 `json:"done_bytes"`
+	TotalBytes     *float64 `json:"total_bytes"`
+	DownloadBytes  *float64 `json:"download_bytes"`
+	SpeedBps       *float64 `json:"speed_bps"`
+	Source         string   `json:"source"`
+	OK             *bool    `json:"ok"`
+	WasLoaded      *bool    `json:"was_loaded"`
+	RolledBack     bool     `json:"rolled_back"`
+	RollbackOK     *bool    `json:"rollback_ok"`
+	Code           string   `json:"code"`
+	ErrorCode      string   `json:"error_code"`
+	Error          string   `json:"error"`
+	Detail         string   `json:"detail"`
+	Reason         string   `json:"reason"`
+	RollbackError  string   `json:"rollback_error"`
+	Upgraded       []string `json:"upgraded"`
+	Failed         []string `json:"failed"`
+	Skipped        []string `json:"skipped"`
+	RolledBackIDs  []string `json:"-"`
+}
+
+func parseUpgradeEvent(line []byte) (upgradeEvent, bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return upgradeEvent{}, false
+	}
+	var raw struct {
+		upgradeEvent
+		RawRolledBack json.RawMessage `json:"rolled_back"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return upgradeEvent{}, false
+	}
+	event := raw.upgradeEvent
+	if len(raw.RawRolledBack) > 0 {
+		var flag bool
+		if json.Unmarshal(raw.RawRolledBack, &flag) == nil {
+			event.RolledBack = flag
+		} else {
+			var ids []string
+			if json.Unmarshal(raw.RawRolledBack, &ids) == nil {
+				event.RolledBackIDs = ids
+				event.RolledBack = len(ids) > 0
+			}
+		}
+	}
+	if event.Schema == eventSchema {
+		if event.Event == "error" {
+			return event, true
+		}
+		return upgradeEvent{}, false
+	}
+	if event.Schema != upgradeEventSchema {
+		return upgradeEvent{}, false
+	}
+	switch event.Event {
+	case "plan", "stage_start", "stage_progress", "stage_done",
+		"model_swap_start", "model_step", "model_rollback_start",
+		"model_done", "result", "error":
+		return event, true
+	}
+	return upgradeEvent{}, false
+}
+
+func (e upgradeEvent) doneValue() uint64 {
+	if e.Done != nil {
+		return bytesValue(*e.Done)
+	}
+	if e.DoneBytes != nil {
+		return bytesValue(*e.DoneBytes)
+	}
+	return 0
+}
+
+func (e upgradeEvent) totalValue() uint64 {
+	if e.Total != nil {
+		return bytesValue(*e.Total)
+	}
+	if e.TotalBytes != nil {
+		return bytesValue(*e.TotalBytes)
+	}
+	if e.DownloadBytes != nil {
+		return bytesValue(*e.DownloadBytes)
+	}
+	return 0
+}
+
+func (e upgradeEvent) speedValue() *uint64 {
+	if e.BytesPerSecond != nil {
+		v := bytesValue(*e.BytesPerSecond)
+		return &v
+	}
+	if e.SpeedBps != nil {
+		v := bytesValue(*e.SpeedBps)
+		return &v
+	}
+	return nil
+}
+
+func (e upgradeEvent) effectiveCode() string {
+	if code := strings.TrimSpace(e.ErrorCode); code != "" {
+		return code
+	}
+	return strings.TrimSpace(e.Code)
+}
+
+func (e upgradeEvent) effectiveDetail() string {
+	for _, candidate := range []string{e.Detail, e.Error, e.Reason, e.RollbackError} {
+		if text := strings.TrimSpace(candidate); text != "" {
+			return clip(text, 4000)
+		}
+	}
+	return ""
+}
+
+func (e upgradeEvent) refusal() *wire.LocalModelActionRefusal {
+	code := e.effectiveCode()
+	switch code {
+	case "BUSY", CodeModelBusy:
+		return &wire.LocalModelActionRefusal{Code: CodeModelBusy, Detail: e.effectiveDetail()}
+	case CodeEngineUpgradeUnsupported:
+		return &wire.LocalModelActionRefusal{Code: CodeEngineUpgradeUnsupported, Detail: e.effectiveDetail()}
+	default:
+		if !slices.Contains(errorCodes, code) {
+			code = "UNKNOWN_ERROR"
+		}
+		return &wire.LocalModelActionRefusal{Code: code, Detail: e.effectiveDetail()}
+	}
+}
+
+func (e upgradeEvent) modelError() *wire.LocalModelError {
+	code := e.effectiveCode()
+	if !slices.Contains(errorCodes, code) {
+		code = "UNKNOWN_ERROR"
+	}
+	return &wire.LocalModelError{
+		Code:   code,
+		Detail: e.effectiveDetail(),
+	}
 }
 
 // errorCauses is the tool's closed set of error causes; a GATEWAY_REGISTRATION_FAILED

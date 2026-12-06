@@ -29,6 +29,8 @@ const actionRefusals: Record<
   Schemas["LocalModelsErrorCode"],
   Message<string>
 > = {
+  AGENT_HAS_ACTIVE_RUNS: m.refusalAgentHasActiveRuns,
+  ENGINE_UPGRADE_UNSUPPORTED: m.refusalEngineUpgradeUnsupported,
   LOCAL_COMPUTER_OFFLINE: m.refusalOffline,
   LOCAL_MODEL_ACTION_FAILED: m.refusalActionFailed,
   LOCAL_MODEL_ACTION_UNCONFIRMED: m.refusalUnconfirmed,
@@ -45,6 +47,7 @@ const actionRefusals: Record<
   LOCAL_MODEL_UNKNOWN: m.refusalModelUnknown,
   LOCAL_MODELS_SERVICE_UNAVAILABLE: m.refusalServiceUnavailable,
   LOCAL_MODELS_UNAVAILABLE: m.refusalToolsUnavailable,
+  MODEL_BUSY: m.refusalModelBusy,
 };
 
 /** Why an action or a read failed: a TeamHub error code, or anything else. */

@@ -25,7 +25,7 @@ var (
 
 // LocalModelActionCommand asks the owner's connected Computer to act on its
 // model library. ModelID is empty only for refresh; UnloadFirst and Force are
-// only for load.
+// only for load; DeferUntilIdle and ForceTerminate are only for upgrade_engine.
 type LocalModelActionCommand struct {
 	TenantID, OwnerActorID, ComputerID string
 	RequestID                          string
@@ -33,6 +33,8 @@ type LocalModelActionCommand struct {
 	ModelID                            string
 	UnloadFirst                        []string
 	Force                              bool
+	DeferUntilIdle                     bool
+	ForceTerminate                     bool
 	ExpiresAt                          time.Time
 }
 
@@ -66,6 +68,14 @@ func (g *HTTPGateway) ActOnLocalModels(ctx context.Context, command LocalModelAc
 	if command.Force {
 		force := true
 		request.Force = &force
+	}
+	if command.DeferUntilIdle {
+		deferUntilIdle := true
+		request.DeferUntilIdle = &deferUntilIdle
+	}
+	if command.ForceTerminate {
+		forceTerminate := true
+		request.ForceTerminate = &forceTerminate
 	}
 	response, err := g.localModelsClient.ActOnLocalComputerModelsWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID, request)
 	if err != nil {

@@ -198,6 +198,15 @@ type Library struct {
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
 	unloading map[string]struct{}
+	// pendingEngineUpgrades queues owner-requested in-place engine upgrades
+	// deferred until the last active inference lease for that model releases.
+	pendingEngineUpgrades map[string]pendingEngineUpgrade
+	// engineUpgrades tracks live staging/restarting overlays by model ID.
+	engineUpgrades map[string]*engineUpgradeOverlay
+	// engineUpgradeNotices holds terminal rollback/failure notices overlaid onto
+	// engine_update without altering model.State.
+	engineUpgradeNotices map[string]*engineUpgradeNotice
+	engineUpgradeSeq     uint64
 	// healthURLs caches validated explicit loopback health_url endpoints from
 	// runtime-index.json keyed by model ID so warm-cache health probes honor
 	// custom health paths without extra disk I/O.
@@ -301,11 +310,14 @@ func New(options Options) *Library {
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
-		healthURLs:     make(map[string]cachedHealthEndpoint),
-		diskEngines:    make(map[string]string),
-		bgRefreshDelay: 250 * time.Millisecond,
-		launchCtx:      launchCtx,
-		launchCancel:   launchCancel,
+		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
+		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
+		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
+		healthURLs:            make(map[string]cachedHealthEndpoint),
+		diskEngines:           make(map[string]string),
+		bgRefreshDelay:        250 * time.Millisecond,
+		launchCtx:             launchCtx,
+		launchCancel:          launchCancel,
 	}
 	probeCacheDir := options.ProbeCacheDirectory
 	if probeCacheDir == "" && options.JobDirectory != "" {
@@ -371,6 +383,11 @@ func (l *Library) ActiveJobCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	count := len(l.jobs) + l.activePreLaunch + len(l.unloading)
+	for id := range l.engineUpgrades {
+		if _, counted := l.jobs[id]; !counted {
+			count++
+		}
+	}
 	if l.current != nil {
 		for _, model := range l.current.Models {
 			if model.State != "downloading" && model.State != "loading" {
@@ -421,6 +438,7 @@ func (l *Library) Close() {
 	}
 	l.cancelAllPrefixWarmupsLocked()
 	l.cancelStartupRestoreLocked()
+	clear(l.pendingEngineUpgrades)
 	if l.launchCancel != nil {
 		l.launchCancel()
 		l.launchCancel = nil
@@ -514,6 +532,7 @@ func (l *Library) reserveLaunch(gen uint64) *wire.LocalModelActionRefusal {
 func (l *Library) beginStopAll() func() {
 	l.mu.Lock()
 	l.cancelStartupRestoreLocked()
+	clear(l.pendingEngineUpgrades)
 	l.stoppingCount++
 	l.stopGen++
 	if l.launchCancel != nil {
@@ -802,7 +821,7 @@ func (l *Library) PublishCachedIfFresh(ctx context.Context) bool {
 		l.mu.Unlock()
 		return false
 	}
-	if len(l.jobs) > 0 || len(l.unloading) > 0 || l.hasAdoptedJobLocked(*l.current) {
+	if len(l.jobs) > 0 || len(l.unloading) > 0 || len(l.engineUpgrades) > 0 || len(l.pendingEngineUpgrades) > 0 || l.hasAdoptedJobLocked(*l.current) {
 		l.mu.Unlock()
 		return false
 	}
@@ -920,7 +939,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 		cachedSnapshot = cloneSnapshot(*l.current)
 	}
 	cachedSpecs := slices.Clone(l.specs)
-	unloadingTarget := localModelID != "" && l.isUnloadingLocked(localModelID)
+	unloadingTarget := localModelID != "" && (l.isUnloadingLocked(localModelID) || l.isEngineRestartingLocked(localModelID))
 	l.mu.Unlock()
 	if unloadingTarget {
 		return nil, "", false
@@ -1004,7 +1023,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 			continue
 		}
 		l.mu.Lock()
-		recUnloading := l.isUnloadingLocked(rec.ID)
+		recUnloading := l.isUnloadingLocked(rec.ID) || l.isEngineRestartingLocked(rec.ID)
 		l.mu.Unlock()
 		if recUnloading {
 			return nil, "", false
@@ -1432,7 +1451,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	read := l.current != nil
 	known := read && l.current.Available
 	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == modelID })
-	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
 	cachedLoadedUnhealthy := false
@@ -1482,7 +1501,7 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	}
 	row := snapshot.Models[index]
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -1578,6 +1597,7 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
+	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	l.current = &snapshot
 	if snapshot.Available {
 		l.lastRefreshAt = l.now()
@@ -1645,7 +1665,18 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
 		return l.startLoad(ctx, action, deadline, false)
-	case ActionUnload, ActionRemove, ActionCancel:
+	case ActionUpgradeEngine:
+		return l.startEngineUpgrade(ctx, action, deadline)
+	case ActionCancel:
+		if l.cancelDeferredEngineUpgrade(action.Model) {
+			return nil, true
+		}
+		return l.runAction(ctx, action, deadline)
+	case ActionUnload, ActionRemove:
+		l.mu.Lock()
+		delete(l.pendingEngineUpgrades, action.Model)
+		delete(l.engineUpgradeNotices, action.Model)
+		l.mu.Unlock()
 		return l.runAction(ctx, action, deadline)
 	}
 	return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "unknown local model action"}, true
@@ -2203,6 +2234,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	l.reconcileProbes(&snapshot)
 	l.publishMu.Lock()
 	l.mu.Lock()
+	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
@@ -2638,7 +2670,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	read = l.current != nil
 	known = read && l.current.Available
 	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
+	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
 	if known && cached == nil {
@@ -2718,7 +2750,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	}
 	row := snapshot.Models[index]
 	l.mu.Lock()
-	unloading = l.isUnloadingLocked(row.ID)
+	unloading = l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID)
 	l.mu.Unlock()
 	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
@@ -2781,10 +2813,11 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 		cachedRow = &copied
 	}
 	_, running := l.jobs[id]
+	restarting := l.isEngineRestartingLocked(id)
 	l.mu.Unlock()
 	if cachedRow != nil {
 		rowState := loadState(*cachedRow)
-		if rowState == "loaded" {
+		if rowState == "loaded" && !restarting {
 			// Only trust a cached loaded row when post-settle state is trusted
 			// and either a newer commit arrived while queued or live loopback
 			// /health confirms the server is still answering.
@@ -2795,8 +2828,8 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 			state = rowState
 		}
 	}
-	if running && state != "loaded" {
-		// A load the Models page just started: wait for it, not a second one.
+	if restarting || (running && state != "loaded") {
+		// A load or in-place engine swap is active: wait for it, not a second load.
 		state = "loading"
 	}
 	if state == "loaded" {
@@ -2885,16 +2918,18 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 		available := l.current != nil && l.current.Available
 		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
 		_, running := l.jobs[id]
-		settled := !running && l.commits > since
+		restarting := l.isEngineRestartingLocked(id)
+		pendingJobRefresh := false
 		if ended, ok := l.jobEnded[id]; ok && l.commits <= ended {
-			settled = false
+			pendingJobRefresh = true
 		}
+		settled := !running && !restarting && !pendingJobRefresh && l.commits > since
 		l.mu.Unlock()
 		if available {
 			switch {
-			case row != nil && row.State == "loaded" && (!requireSettled || settled):
+			case row != nil && row.State == "loaded" && !restarting && !pendingJobRefresh && (!requireSettled || settled):
 				return nil
-			case !settled || (row != nil && row.State == "loading"):
+			case restarting || pendingJobRefresh || !settled || (row != nil && row.State == "loading"):
 			case row != nil && row.State == "failed" && row.Error != nil && row.Error.Code != "":
 				return &LocalModelLoadError{Code: row.Error.Code, ModelID: id}
 			default:
@@ -3079,8 +3114,8 @@ func (l *Library) AcquireUse(piModel string) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
+			var deferred []deferredEngineUpgradeLaunch
 			l.mu.Lock()
-			defer l.mu.Unlock()
 			for _, id := range ids {
 				current := l.activity[id]
 				if current == nil {
@@ -3091,7 +3126,20 @@ func (l *Library) AcquireUse(piModel string) func() {
 				}
 				if current.activeLeases == 0 {
 					current.lastUsedAt = l.now()
+					if pending, ok := l.pendingEngineUpgrades[id]; ok && !l.closed && l.stoppingCount == 0 {
+						delete(l.pendingEngineUpgrades, id)
+						if launch := l.prepareDeferredEngineUpgradeLocked(id, pending); launch != nil {
+							deferred = append(deferred, *launch)
+						}
+					}
 				}
+			}
+			l.mu.Unlock()
+			for _, item := range deferred {
+				if item.overlayID != 0 {
+					l.publishEngineUpgradeSnapshot(true)
+				}
+				l.launchDeferredEngineUpgrade(item.action, item.overlayID)
 			}
 		})
 	}
@@ -3136,7 +3184,7 @@ func (l *Library) WillLoad(piModel string) bool {
 	if row == nil {
 		return false
 	}
-	if l.isUnloadingLocked(row.ID) {
+	if l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID) {
 		return true
 	}
 	switch loadState(*row) {
@@ -3164,7 +3212,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 			return true
 		}
 		row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-		unloading := row != nil && l.isUnloadingLocked(row.ID)
+		unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
 		l.mu.Unlock()
 		if row == nil {
 			return true
@@ -3198,7 +3246,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		return true
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	unloading := row != nil && l.isUnloadingLocked(row.ID)
+	unloading := row != nil && (l.isUnloadingLocked(row.ID) || l.isEngineRestartingLocked(row.ID))
 	l.mu.Unlock()
 	if row == nil {
 		return true
@@ -3323,7 +3371,7 @@ func (l *Library) touchActivity(id string) {
 func (l *Library) touchActivityIfNotUnloading(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.isUnloadingLocked(id) {
+	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) {
 		return false
 	}
 	l.touchActivityLocked(id)
@@ -3406,6 +3454,9 @@ func (l *Library) sweepIdleModels() {
 		if _, warming := l.prefixWarmups[model.ID]; warming {
 			continue
 		}
+		if l.hasPendingOrActiveEngineUpgradeLocked(model.ID) {
+			continue
+		}
 		act := l.activity[model.ID]
 		if act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() || now.Sub(act.lastUsedAt) < l.idleUnloadTTL {
 			continue
@@ -3445,7 +3496,7 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	_, probing := l.probes[id]
 	_, warming := l.prefixWarmups[id]
 	act := l.activity[id]
-	if row == nil || row.State != "loaded" || running || probing || warming || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
+	if row == nil || row.State != "loaded" || running || probing || warming || l.hasPendingOrActiveEngineUpgradeLocked(id) || act == nil || act.activeLeases > 0 || act.lastUsedAt.IsZero() {
 		l.mu.Unlock()
 		return
 	}

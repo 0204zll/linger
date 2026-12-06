@@ -629,6 +629,8 @@ export const localModelsMessages = defineMessages("localModels", {
   driverDialogReadGuide: "Read step-by-step guide",
   driverDialogReadyBanner:
     "Your NVIDIA driver now meets the requirement. You can download this model now.",
+  driverDialogReadyUpgradeBanner:
+    "Your NVIDIA driver now meets the requirement. You can upgrade this model's engine now.",
   driverDialogLaunchFailed:
     "Couldn't launch {app} automatically. Use Download from NVIDIA instead.",
   driverDialogCopyFailed: "Couldn't copy to clipboard.",
@@ -861,6 +863,70 @@ export const localModelsMessages = defineMessages("localModels", {
     "This computer didn't confirm in time. Check the status in a moment.",
   kitRefusalServiceUnavailable:
     "Linger couldn't reach this computer. Try again.",
+
+  // In-place per-model inference engine upgrades.
+  refusalEngineUpgradeUnsupported:
+    "This computer's local models engine doesn't support in-place upgrades yet. Update the local models engine first.",
+  refusalModelBusy:
+    "This model is answering a request right now. Wait for the reply to finish or stop active tasks before upgrading.",
+  refusalAgentHasActiveRuns:
+    "Active Agent runs are using this model right now.",
+  engineUpgradeTooltip: "{installed} — {target} available",
+  engineUpgradeTooltipGeneric: "{installed} — Engine update available",
+  engineUpgradeHeading: "Engine update",
+  engineUpgradeVersionTransition: "{installed} → {target}",
+  engineUpgradeActionTo: "Upgrade to {version}",
+  engineUpgradeActionGeneric: "Upgrade engine",
+  engineUpgradeActionRestart: "Restart to update",
+  engineUpgradeDownloadSize: "{size} download",
+  engineUpgradeWeightsPreserved:
+    "Model weights are preserved (no re-download).",
+  engineUpgradeStagingTitle: "Downloading engine…",
+  engineUpgradeStagingProgress: "{downloaded} / {total}",
+  engineUpgradeStagingProgressSpeed: "{downloaded} / {total} · {speed}/s",
+  engineUpgradeWaitingTitle: "Waiting for current reply to finish…",
+  engineUpgradeRestartingTitle: "Restarting engine…",
+  engineUpgradeRolledBackTitle:
+    "Couldn't start {target}; reverted to {installed}.",
+  engineUpgradeRolledBackTitleGeneric:
+    "Couldn't start the new engine; reverted to the previous working engine.",
+  engineUpgradeFailedTitle: "Engine upgrade couldn't finish.",
+  engineUpgradeBlockedDriver:
+    "Engine {version} requires a newer NVIDIA graphics driver on this computer.",
+  engineUpgradeBlockedDriverGeneric:
+    "The newer engine requires an updated NVIDIA graphics driver on this computer.",
+  engineUpgradeBlockedPlatform:
+    "This engine update isn't supported on this computer's platform.",
+  engineUpgradeBlockedGlibc:
+    "This computer's system C library (glibc) is too old for the new engine.",
+  engineUpgradeBlockedHostLibrary:
+    "This computer is missing a required system runtime library for the new engine.",
+  engineUpgradeBlockedDisk:
+    "Free up disk space on this computer before upgrading this engine.",
+  engineUpgradeBlockedRetired:
+    "This model is retired and can no longer receive engine upgrades.",
+  engineUpgradeBlockedWeightsChanged:
+    "This update requires updated model weights; remove and re-download the model to switch.",
+  engineUpgradeBlockedGeneric:
+    "This engine update can't be installed on this computer right now.",
+  upgradeEngineDialogTitle: "Upgrade engine for {name}?",
+  upgradeEngineDialogBusyTitle: "{name} is currently answering a reply",
+  upgradeEngineDialogRestartNote:
+    "The model will restart briefly to switch to the updated engine. Model weights are preserved (no re-download).",
+  upgradeEngineDialogAffected: {
+    one: "Used by {names}. It will briefly reconnect during restart.",
+    other: "Used by {names}. They will briefly reconnect during restart.",
+  },
+  upgradeEngineDialogBusyAgents: {
+    one: "{names} is currently replying with this model. Choose whether to upgrade after the reply finishes or stop active tasks now.",
+    other:
+      "{names} are currently replying with this model. Choose whether to upgrade after their replies finish or stop active tasks now.",
+  },
+  upgradeEngineDialogBusyGeneric:
+    "This model is currently answering an active request. Choose whether to upgrade after the reply finishes or stop active tasks now.",
+  upgradeEngineDialogNoDownload: "Engine already staged — no download needed.",
+  upgradeEngineConfirmAfterReply: "Upgrade after current reply",
+  upgradeEngineConfirmForceNow: "Stop active tasks & upgrade now",
 
   // What freeing memory other apps hold would unlock.
 });

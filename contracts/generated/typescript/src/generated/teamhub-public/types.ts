@@ -5644,6 +5644,38 @@ export interface components {
       /** Format: int64 */
       context_delta_tokens: number;
     };
+    /**
+     * @description Live in-place inference engine upgrade overlay managed by the Local Computer Daemon while the model row keeps its underlying serving state.
+     * @enum {string}
+     */
+    LocalModelEngineUpgradeState:
+      | "staging"
+      | "waiting_for_idle"
+      | "restarting"
+      | "rolled_back"
+      | "failed";
+    /** @description Per-model inference engine drift and in-place upgrade state reported after a decoupled localmodels kit update. Sent only when service_features declares local_models_engine_upgrade. */
+    LocalModelEngineUpdate: {
+      available: boolean;
+      upgradeable: boolean;
+      installed_version?: string;
+      target_version?: string;
+      installed_label?: string;
+      target_label?: string;
+      /** @description Structured machine-readable blocker code such as cuda_driver_update_required, unsupported_platform, glibc_too_old, missing_host_library, insufficient_disk, model_retired, or weights_changed. */
+      blocked_reason?: string;
+      /** Format: int64 */
+      download_bytes?: number;
+      /** Format: int64 */
+      disk_delta_bytes?: number;
+      reuses_weights?: boolean;
+      requires_restart?: boolean;
+      release_notes?: string;
+      upgrade_state?: components["schemas"]["LocalModelEngineUpgradeState"];
+      progress?: components["schemas"]["LocalModelDownloadProgress"];
+      error?: components["schemas"]["LocalModelError"];
+      deferred?: boolean;
+    };
     /** @description One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them. */
     LocalModel: {
       id: components["schemas"]["LocalModelId"];
@@ -5752,6 +5784,8 @@ export interface components {
       quality_score?: number;
       /** @description Estimated single-stream decode speed on this host; absent when unknown. */
       estimated_tokens_per_second?: number;
+      /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
+      engine_update?: components["schemas"]["LocalModelEngineUpdate"];
     };
     /** @description An Agent whose runtime model is this model on this Computer. */
     LocalModelUser: {
@@ -5810,6 +5844,9 @@ export interface components {
       | "LOCAL_MODEL_GPU_UNSUPPORTED"
       | "LOCAL_MODEL_DRIVER_UPDATE_REQUIRED"
       | "LOCAL_MODEL_RUNTIME_DEPENDENCY_MISSING"
+      | "ENGINE_UPGRADE_UNSUPPORTED"
+      | "MODEL_BUSY"
+      | "AGENT_HAS_ACTIVE_RUNS"
       | "LOCAL_MODEL_ACTION_FAILED"
       | "LOCAL_MODEL_ACTION_UNCONFIRMED"
       | "LOCAL_MODELS_SERVICE_UNAVAILABLE";
@@ -5826,20 +5863,36 @@ export interface components {
     LocalModelsErrorResponse: {
       error: components["schemas"]["LocalModelsError"];
     };
-    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load. */
+    /** @description A Human's action on one model. The click is the approval; there is no separate confirm step on the Computer. unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine. */
     LocalModelActionRequest: {
       /** @enum {string} */
-      action: "download" | "cancel" | "load" | "unload" | "remove";
+      action:
+        | "download"
+        | "cancel"
+        | "load"
+        | "unload"
+        | "remove"
+        | "upgrade_engine";
       /** @description Loaded models in the same pool to unload before the load starts. */
       unload_first?: components["schemas"]["LocalModelId"][];
       /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
       force?: boolean;
+      /** @description Only with upgrade_engine. Queue the engine upgrade to start as soon as active Agent replies finish on this model. */
+      defer_until_idle?: boolean;
+      /** @description Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately. */
+      force_terminate?: boolean;
     };
     LocalModelActionAccepted: {
       computer_id: components["schemas"]["Id"];
       model_id: components["schemas"]["LocalModelId"];
       /** @enum {string} */
-      action: "download" | "cancel" | "load" | "unload" | "remove";
+      action:
+        | "download"
+        | "cancel"
+        | "load"
+        | "unload"
+        | "remove"
+        | "upgrade_engine";
     };
     LocalSpeechViewUnavailableReason: {
       /** @enum {string} */

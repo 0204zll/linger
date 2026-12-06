@@ -28,6 +28,11 @@ import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ModelFacts } from "./local-model-details";
 import { engineNameCopy, isAcceleratedEngine } from "./local-model-engine";
 import {
+  EngineUpgradeIndicatorDot,
+  engineUpgradePillTooltip,
+  hasVisibleEngineUpgrade,
+} from "./local-model-engine-upgrade";
+import {
   baselineSavingsCopy,
   degradedBadgeCopy,
   engineHintCopy,
@@ -351,6 +356,7 @@ function RowMetadataPills({
   engineBadge,
   engineHint,
   engineTitle,
+  engineUpgradeDot = false,
   featured,
   fidelityBadge,
   fidelityHint,
@@ -367,6 +373,7 @@ function RowMetadataPills({
   engineBadge?: string;
   engineHint?: string;
   engineTitle?: string;
+  engineUpgradeDot?: boolean;
   featured: boolean;
   fidelityBadge?: string;
   fidelityHint?: string;
@@ -381,7 +388,7 @@ function RowMetadataPills({
   const enginePill = engineBadge ? (
     <span
       className={cn(
-        "inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium",
+        "inline-flex h-5 items-center gap-1.5 rounded-full px-2 text-[11px] font-medium",
         acceleratedEngine
           ? "border border-[var(--app-card-info-border)] bg-[var(--app-mention-surface)] text-app-info"
           : "bg-muted/70 text-muted-foreground",
@@ -391,6 +398,7 @@ function RowMetadataPills({
       title={engineHint ? undefined : engineTitle}
     >
       {engineBadge}
+      {engineUpgradeDot ? <EngineUpgradeIndicatorDot /> : null}
     </span>
   ) : null;
   const fidelityPill = fidelityBadge ? (
@@ -532,9 +540,11 @@ export function ModelRow({
   inSpotlight = false,
   isLocalDesktop = false,
   onAssignAgent,
+  onCancelEngineUpgrade,
   onRecheck,
   onSelectVariant,
   onUpdateDriver,
+  onUpgradeEngine,
   rechecking = false,
   requested,
   selectedForAgents = false,
@@ -556,9 +566,11 @@ export function ModelRow({
   inSpotlight?: boolean;
   isLocalDesktop?: boolean;
   onAssignAgent?: (agent: AssignableLocalModelAgent) => void;
+  onCancelEngineUpgrade?: () => void;
   onRecheck?: () => void;
   onSelectVariant?: (modelId: string) => void;
   onUpdateDriver?: () => void;
+  onUpgradeEngine?: () => void;
   rechecking?: boolean;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
@@ -683,9 +695,21 @@ export function ModelRow({
     ? t(m.needsFreeMemory, { size: formatGigabytes(model.memory_bytes, t) })
     : undefined;
   const acceleratedEngine = isAcceleratedEngine(model);
+  const engineUpgradeDot = hasVisibleEngineUpgrade(
+    model,
+    view.viewer_is_owner,
+    view.computer.status === "offline",
+  );
   const engineBadge =
-    showEngineBadge || acceleratedEngine ? engineNameCopy(model) : undefined;
-  const engineTitle = model.engine_label ?? engineBadge;
+    showEngineBadge || acceleratedEngine || engineUpgradeDot
+      ? (engineNameCopy(model) ??
+        model.engine_update?.installed_label ??
+        model.engine_label)
+      : undefined;
+  const engineUpgradeTitle = engineUpgradeDot
+    ? engineUpgradePillTooltip(model, t)
+    : undefined;
+  const engineTitle = engineUpgradeTitle ?? model.engine_label ?? engineBadge;
   const unifiedMemory =
     model.fit === "unified" ||
     pool?.kind === "unified" ||
@@ -703,9 +727,11 @@ export function ModelRow({
             view.computer.host?.platform,
           )
     : undefined;
-  const engineHint = engineHintDetail
-    ? [model.engine_label, engineHintDetail].filter(Boolean).join(" — ")
-    : undefined;
+  const engineHint =
+    engineUpgradeTitle ??
+    (engineHintDetail
+      ? [model.engine_label, engineHintDetail].filter(Boolean).join(" — ")
+      : undefined);
   const fidelityBadge = quantFidelityCopy(model.quant_fidelity, t);
   const fidelityHint = fidelityBadge
     ? [
@@ -947,6 +973,7 @@ export function ModelRow({
             engineBadge={engineBadge}
             engineHint={engineHint}
             engineTitle={engineTitle}
+            engineUpgradeDot={engineUpgradeDot}
             featured={showFeaturedPill}
             fidelityBadge={fidelityBadge}
             fidelityHint={fidelityHint}
@@ -1170,10 +1197,12 @@ export function ModelRow({
               hasPrimaryAssignAction={showsPrimaryAssignButton}
               isLocalDesktop={isLocalDesktop}
               onAssignAgent={onAssignAgent}
+              onCancelEngineUpgrade={onCancelEngineUpgrade}
               onForceLoad={handlers.onForceLoad}
               onRecheck={onRecheck}
               onRetryLoad={handlers.onLoad}
               onUpdateDriver={onUpdateDriver}
+              onUpgradeEngine={onUpgradeEngine}
               rechecking={rechecking}
               view={view}
             />

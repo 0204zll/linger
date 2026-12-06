@@ -169,7 +169,19 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   mounts inside `AdvancedDialog` with version, origin badge, manual update
   check, and owner-confirmed rollback when running an `active` override. Its
   query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
-  `local-models` and `computers` SSE hints refresh it automatically.
+  `local-models` and `computers` SSE hints refresh it automatically. Per-model
+  in-place inference engine upgrades live in lazy-loaded
+  `local-model-engine-upgrade.tsx` (`0 B` initial bundle impact): collapsed
+  installed rows show only a subtle indicator dot inside the existing engine
+  pill for online owners when `engine_update.available` is true, expanded
+  details mount `LocalModelEngineUpgradeSection` (incremental download size,
+  weights-preserved reassurance, NVIDIA driver dialog link when blocked by CUDA
+  driver, live `staging`/`waiting_for_idle`/`restarting` progress, and
+  non-destructive `rolled_back` warning with Retry while keeping the model
+  `Loaded`), idle models upgrade immediately without a modal, and loaded models
+  confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
+  reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
+  `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for the owner, while

@@ -27,3 +27,29 @@ func TestMatchesModelSourceSwitchScopeIncludesLegacyByokAgents(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchesLocalModelTarget(t *testing.T) {
+	target := "localmodels-lib-qwen3-4b/Qwen3-4B"
+	tests := []struct {
+		name          string
+		runtimeType   string
+		runtimeModel  string
+		includeLegacy bool
+		want          bool
+	}{
+		{"direct pi exact match", "pi", target, false, true},
+		{"legacy localmodels-library prefix matches direct target", "pi", "localmodels-library/" + target, false, true},
+		{"legacy sentinel matches when enabled", "pi", "localmodels/localmodels-agent", true, true},
+		{"legacy sentinel skipped when disabled", "pi", "localmodels/localmodels-agent", false, false},
+		{"different pi model skipped", "pi", "localmodels-lib-other/Other", true, false},
+		{"non-pi runtime skipped", "codex", target, true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchesLocalModelTarget(tc.runtimeType, tc.runtimeModel, target, tc.includeLegacy); got != tc.want {
+				t.Fatalf("matchesLocalModelTarget(%q, %q, %q, %v) = %v, want %v",
+					tc.runtimeType, tc.runtimeModel, target, tc.includeLegacy, got, tc.want)
+			}
+		})
+	}
+}

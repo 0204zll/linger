@@ -116,6 +116,13 @@ info:
     answers executed with outcome accepted or refused at once and pushes
     runner.local_models_kit status frames only after a runner.welcome whose
     service_features names local_models_kit_update.
+    Per-model inference engine drift and in-place upgrade state
+    (LocalModel.engine_update) plus ENGINE_UPGRADE_UNSUPPORTED and MODEL_BUSY
+    refusal codes travel only after a runner.welcome whose service_features
+    names local_models_engine_upgrade. execute with kind local_models and
+    action upgrade_engine (with optional defer_until_idle or force_terminate)
+    is sent only to Computer 0.76.0 and later; an older Computer rejects the
+    unknown action and fields and closes the connection.
     Pre-run.started status.changed events with stage loading_local_model travel
     only after a runner.welcome whose service_features names
     local_model_loading_status.

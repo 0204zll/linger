@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func runFakeTool(args []string) int {
 		return 3
 	}
 	verb := args[5]
-	if verb == "download" || verb == "load" {
+	if verb == "download" || verb == "load" || verb == "upgrade" {
 		marker := filepath.Join(state, "jobs", strconv.Itoa(os.Getpid()))
 		_ = os.MkdirAll(filepath.Dir(marker), 0o700)
 		_ = os.WriteFile(marker, nil, 0o600)
@@ -112,6 +113,12 @@ func runFakeTool(args []string) int {
 		return 2
 	}
 	scriptFile := filepath.Join(state, verb+".json")
+	if verb == "upgrade" && slices.Contains(args, "--stage-only") {
+		stageScript := filepath.Join(state, "upgrade-stage.json")
+		if _, statErr := os.Stat(stageScript); statErr == nil {
+			scriptFile = stageScript
+		}
+	}
 	if len(args) >= 7 && !strings.HasPrefix(args[6], "-") {
 		perModel := filepath.Join(state, verb+"-"+sanitizeModelFilename(args[6])+".json")
 		if _, statErr := os.Stat(perModel); statErr == nil {

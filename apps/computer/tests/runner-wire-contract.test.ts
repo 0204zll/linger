@@ -156,6 +156,15 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models",
+    ...localCapability,
+    command_id: "capability-upgrade-engine-1",
+    action: "upgrade_engine",
+    model_id: "qwen3-4b:Q4_K_M",
+    defer_until_idle: true,
+  },
+  {
+    type: "execute",
     kind: "local_models_kit",
     ...localCapability,
     action: "apply",

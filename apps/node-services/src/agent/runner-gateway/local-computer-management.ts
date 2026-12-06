@@ -163,6 +163,11 @@ export const FIRST_LOCAL_TTS_STREAM_COMPUTER_VERSION = "0.74.0";
 // closes the connection on a command kind it cannot decode.
 export const FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION = "0.75.0";
 
+// The first release that decodes execute:local_models action "upgrade_engine"
+// and its defer_until_idle / force_terminate fields. An older Computer closes
+// the connection on an action or field it cannot decode.
+export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

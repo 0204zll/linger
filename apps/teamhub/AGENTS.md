@@ -548,6 +548,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (`check`, `apply`, `rollback`, `dismiss`) enforces owner-only access and
   online freshness (`internal/app/handlers_local_models_kit.go`), forwarding
   through `roomagent.LocalModelsKitManagement`.
+- Per-model in-place inference engine upgrades (`action: "upgrade_engine"` on
+  `POST .../local-models/{modelId}/actions` in
+  `internal/app/handlers_local_models.go`): for a loaded model, checks
+  `agentregistry.BusyComputerModelAgents` for active Pi Runs targeting that
+  model's `pi_model` and returns `409 AGENT_HAS_ACTIVE_RUNS` with busy Agent
+  names unless `defer_until_idle: true` (forwarding to the Daemon to wait for
+  idle) or `force_terminate: true` (terminating those Runs via
+  `TerminateComputerModelWork` before forwarding). `sanitizeLocalModelsSnapshot`
+  and `localModelsView` validate and scrub `engine_update` diagnostics and strip
+  non-owner error details/paths.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and

@@ -187,4 +187,72 @@ describe("Agent Management local-models action route", () => {
     expect(response.status).toBe(405);
     expect(response.headers.get("allow")).toBe("POST");
   });
+
+  it("forwards upgrade_engine with defer_until_idle or force_terminate and rejects invalid combinations", async () => {
+    const act = vi.fn(async () => ({ outcome: "accepted" as const }));
+    const app = createApp(act);
+
+    const deferResp = await post(app, {
+      request_id: "r-ue-1",
+      action: "upgrade_engine",
+      model_id: "qwen3-4b:Q4_K_M",
+      defer_until_idle: true,
+      expires_at: expiresAt,
+    });
+    expect(deferResp.status).toBe(200);
+    expect(act).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "upgrade_engine",
+        modelId: "qwen3-4b:Q4_K_M",
+        deferUntilIdle: true,
+      }),
+    );
+
+    const forceResp = await post(app, {
+      request_id: "r-ue-2",
+      action: "upgrade_engine",
+      model_id: "qwen3-4b:Q4_K_M",
+      force_terminate: true,
+      expires_at: expiresAt,
+    });
+    expect(forceResp.status).toBe(200);
+    expect(act).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "upgrade_engine",
+        modelId: "qwen3-4b:Q4_K_M",
+        forceTerminate: true,
+      }),
+    );
+
+    for (const invalid of [
+      {
+        request_id: "r-bad-1",
+        action: "upgrade_engine",
+        model_id: "qwen3-4b:Q4_K_M",
+        defer_until_idle: true,
+        force_terminate: true,
+        expires_at: expiresAt,
+      },
+      {
+        request_id: "r-bad-2",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+        defer_until_idle: true,
+        expires_at: expiresAt,
+      },
+      {
+        request_id: "r-bad-3",
+        action: "unload",
+        model_id: "qwen3-4b:Q4_K_M",
+        force_terminate: true,
+        expires_at: expiresAt,
+      },
+    ]) {
+      const badResp = await post(app, invalid);
+      expect(badResp.status, JSON.stringify(invalid)).toBe(400);
+      expect(await badResp.json()).toEqual({
+        code: "INVALID_LOCAL_MODEL_ACTION",
+      });
+    }
+  });
 });

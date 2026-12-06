@@ -91,6 +91,10 @@ import {
   UpdateDriverDialog,
   type DriverUpdateReason,
 } from "./local-model-driver-dialog";
+import {
+  parseBusyAgentNames,
+  UpgradeEngineDialog,
+} from "./local-model-engine-upgrade";
 import { useDesktopDriverUpdate } from "./desktop-driver-update";
 import { prewarmDesktopPi } from "./desktop-pi-prewarm";
 import {
@@ -164,7 +168,13 @@ type Dialog =
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
-  | { kind: "updateDriver"; modelId?: string; reason: DriverUpdateReason };
+  | { kind: "updateDriver"; modelId?: string; reason: DriverUpdateReason }
+  | {
+      busyAgents?: string[];
+      busyCode?: "AGENT_HAS_ACTIVE_RUNS" | "MODEL_BUSY";
+      kind: "upgradeEngine";
+      modelId: string;
+    };
 
 /**
  * The model states each confirmed action applies to, as the row offers it. A
@@ -1098,6 +1108,7 @@ function Library({
         errorCode?: string;
         from?: ModelStatus;
         observedAt?: string;
+        upgradeState?: string;
       }
     >
   >({});
@@ -1166,6 +1177,20 @@ function Library({
       actOnLocalComputerModel(client, tenantId, computerId, input),
     mutationKey,
     onError: (error, input) => {
+      if (
+        input.action === "upgrade_engine" &&
+        error instanceof TeamHubError &&
+        (error.code === "AGENT_HAS_ACTIVE_RUNS" || error.code === "MODEL_BUSY")
+      ) {
+        setFailure(null);
+        setDialog({
+          busyAgents: parseBusyAgentNames(error.details),
+          busyCode: error.code,
+          kind: "upgradeEngine",
+          modelId: input.modelId,
+        });
+        return;
+      }
       setFailure({
         code: error instanceof TeamHubError ? error.code : undefined,
         modelId: input.modelId,
@@ -1185,6 +1210,7 @@ function Library({
         errorCode: current?.model.error?.code,
         from: current?.status,
         observedAt: view.observed_at,
+        upgradeState: current?.model.engine_update?.upgrade_state,
       };
     },
     onSuccess: (_result, input, started) =>
@@ -1195,6 +1221,7 @@ function Library({
           errorCode: started?.errorCode,
           from: started?.from,
           observedAt: started?.observedAt,
+          upgradeState: started?.upgradeState,
         },
       })),
     // The Computer answers at once; a fresh read shows what it started even
@@ -1331,7 +1358,8 @@ function Library({
       if (
         request.observedAt === view.observed_at &&
         request.from === current?.status &&
-        request.errorCode === current?.model.error?.code
+        request.errorCode === current?.model.error?.code &&
+        request.upgradeState === current?.model.engine_update?.upgrade_state
       )
         requests.set(modelId, request.action);
     }
@@ -1533,6 +1561,15 @@ function Library({
     else act({ action: "unload", modelId: entry.model.id });
   }
 
+  function upgradeEngine(entry: ModelEntry) {
+    // Idle (unloaded) models upgrade in place with zero running-model disruption.
+    if (entry.status === "idle") {
+      act({ action: "upgrade_engine", modelId: entry.model.id });
+      return;
+    }
+    setDialog({ kind: "upgradeEngine", modelId: entry.model.id });
+  }
+
   const unavailable = view.available
     ? undefined
     : libraryUnavailableCopy(view.reason?.code, name, t);
@@ -1620,11 +1657,16 @@ function Library({
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
     const canUseForAgents = canUseModelForAgents(entry);
-    const driverReason =
+    const driverReason: DriverUpdateReason | undefined =
       entry.status === "unavailable" &&
       entry.model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED"
         ? entry.model.availability.reason
-        : undefined;
+        : entry.model.engine_update?.available &&
+            !entry.model.engine_update.upgradeable &&
+            entry.model.engine_update.blocked_reason ===
+              "cuda_driver_update_required"
+          ? {}
+          : undefined;
     return (
       <ModelRow
         anotherMeChatHref={anotherMeChatHref}
@@ -1647,6 +1689,7 @@ function Library({
             : undefined
         }
         onCancel={() => act({ action: "cancel", modelId })}
+        onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
         onDownload={() => act({ action: "download", modelId })}
         onForceLoad={() => act({ action: "load", force: true, modelId })}
         onLoad={() => load(entry)}
@@ -1677,6 +1720,7 @@ function Library({
                 })
             : undefined
         }
+        onUpgradeEngine={() => upgradeEngine(entry)}
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
         }
@@ -2213,6 +2257,39 @@ function Library({
             act({ action: "remove", modelId: dialogEntry.model.id })
           }
           showEngineBadge={sections.showEngineBadge}
+          view={view}
+        />
+      ) : null}
+      {dialogEntry && dialog?.kind === "upgradeEngine" ? (
+        <UpgradeEngineDialog
+          assignableAgents={assignableAgents}
+          busyAgents={dialog.busyAgents}
+          busyCode={dialog.busyCode}
+          disabled={
+            offline ||
+            readOnly ||
+            requests.has(dialogEntry.model.id) ||
+            (dialogEntry.status !== "loaded" && dialogEntry.status !== "idle")
+          }
+          entry={dialogEntry}
+          onClose={() => setDialog(null)}
+          onConfirm={() =>
+            act({ action: "upgrade_engine", modelId: dialogEntry.model.id })
+          }
+          onDeferUntilIdle={() =>
+            act({
+              action: "upgrade_engine",
+              deferUntilIdle: true,
+              modelId: dialogEntry.model.id,
+            })
+          }
+          onForceTerminate={() =>
+            act({
+              action: "upgrade_engine",
+              forceTerminate: true,
+              modelId: dialogEntry.model.id,
+            })
+          }
           view={view}
         />
       ) : null}

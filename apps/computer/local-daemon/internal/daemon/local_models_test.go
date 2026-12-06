@@ -877,3 +877,111 @@ func TestPublishLocalModelsGatesForwardCompatEngineAndCatalogCap(t *testing.T) {
 		t.Fatalf("forward-compat service lost mlx engine: %+v", current[258])
 	}
 }
+
+func TestPublishLocalModelsGatesEngineUpdate(t *testing.T) {
+	dl := uint64(120_000_000)
+	reuses := true
+	snapshot := wire.LocalModelsSnapshot{
+		Available:  true,
+		ObservedAt: "2026-12-06T00:00:00Z",
+		Models: []wire.LocalModel{{
+			ID: "qwen3-4b:Q4_K_M", Name: "Qwen3 4B", Quant: "Q4_K_M",
+			Fit: "gpu", Pool: "gpu:0", State: "loaded",
+			EngineUpdate: &wire.LocalModelEngineUpdate{
+				Available:        true,
+				Upgradeable:      true,
+				InstalledVersion: "0.2.19",
+				TargetVersion:    "0.2.20",
+				DownloadBytes:    &dl,
+				ReusesWeights:    &reuses,
+				UpgradeState:     "staging",
+			},
+		}},
+	}
+	publish := func(feature bool) map[string]any {
+		t.Helper()
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsEngineUpgrade.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels struct {
+				Models []map[string]any `json:"models"`
+			} `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return frame.LocalModels.Models[0]
+	}
+
+	legacy := publish(false)
+	if _, ok := legacy["engine_update"]; ok {
+		t.Fatalf("service without local_models_engine_upgrade received engine_update: %+v", legacy)
+	}
+	if snapshot.Models[0].EngineUpdate == nil {
+		t.Fatal("stripping mutated caller snapshot")
+	}
+
+	current := publish(true)
+	eu, ok := current["engine_update"].(map[string]any)
+	if !ok || eu["available"] != true || eu["target_version"] != "0.2.20" || eu["upgrade_state"] != "staging" {
+		t.Fatalf("service with local_models_engine_upgrade lost engine_update: %+v", current)
+	}
+}
+
+func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
+	library := &fakeLocalModels{}
+	d := &Daemon{computerID: "computer", localModels: library, owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	d.localModelsEngineUpgrade.Store(true)
+	expires := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	send := func(fields map[string]any) (protocol.Event, map[string]any) {
+		t.Helper()
+		request := map[string]any{
+			"type": "execute", "kind": "local_models", "protocol_version": "2", "command_id": "command-ue",
+			"runner_id": "computer", "tenant_id": "tenant", "owner_actor_id": "owner", "connection_epoch": 9, "expires_at": expires,
+		}
+		for key, value := range fields {
+			request[key] = value
+		}
+		payload, _ := json.Marshal(request)
+		stream := &browserEventStream{}
+		d.localModelsStream = stream
+		command := protocol.Command{Type: protocol.CommandCapabilityLocalModels, ProtocolVersion: "2", CommandID: "command-ue", RunnerID: "computer", ConnectionEpoch: 9, Payload: payload}
+		if err := d.handleLocalModelsCommand(t.Context(), stream, command); err != nil {
+			t.Fatal(err)
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		return stream.events[0], frame
+	}
+
+	event, frame := send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M", "defer_until_idle": true})
+	if event.Type != protocol.EventCapabilityLocalModelsAccepted || frame["outcome"] != "accepted" {
+		t.Fatalf("upgrade_engine defer accepted = %s %+v", event.Type, frame)
+	}
+	if got := library.actions[len(library.actions)-1]; got.Name != localmodels.ActionUpgradeEngine || !got.DeferUntilIdle || got.ForceTerminate {
+		t.Fatalf("routed action = %+v", got)
+	}
+
+	// Both defer_until_idle and force_terminate together must be rejected before Library.Act.
+	callsBefore := len(library.actions)
+	event, _ = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M", "defer_until_idle": true, "force_terminate": true})
+	if event.Type != protocol.EventCapabilityLocalModelsRefused || len(library.actions) != callsBefore {
+		t.Fatalf("conflicting upgrade_engine flags should be refused before Library.Act")
+	}
+
+	// Refusal codes pass through when feature is negotiated and downgrade when absent.
+	library.refusal = &wire.LocalModelActionRefusal{Code: localmodels.CodeModelBusy}
+	_, frame = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M"})
+	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != localmodels.CodeModelBusy {
+		t.Fatalf("expected MODEL_BUSY with feature negotiated, got %+v", refusal)
+	}
+	d.localModelsEngineUpgrade.Store(false)
+	_, frame = send(map[string]any{"action": "upgrade_engine", "model_id": "qwen3-4b:Q4_K_M"})
+	if refusal, _ := frame["refusal"].(map[string]any); refusal["code"] != "JOB_RUNNING" {
+		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
+	}
+}

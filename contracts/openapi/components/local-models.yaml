@@ -83,6 +83,8 @@ components:
         - UNKNOWN_ERROR
         - TOOL_NOT_INSTALLED
         - TOOL_FAILED
+        - ENGINE_UPGRADE_UNSUPPORTED
+        - MODEL_BUSY
     LocalModelGpu:
       type: object
       additionalProperties: false
@@ -809,6 +811,82 @@ components:
           type: integer
           format: int64
           minimum: 0
+    LocalModelEngineUpgradeState:
+      description: >-
+        Live in-place inference engine upgrade overlay managed by the Local
+        Computer Daemon while the model row keeps its underlying serving state.
+      type: string
+      enum: [staging, waiting_for_idle, restarting, rolled_back, failed]
+      x-enum-varnames:
+        [
+          LocalModelEngineUpgradeStateStaging,
+          LocalModelEngineUpgradeStateWaitingForIdle,
+          LocalModelEngineUpgradeStateRestarting,
+          LocalModelEngineUpgradeStateRolledBack,
+          LocalModelEngineUpgradeStateFailed,
+        ]
+    LocalModelEngineUpdate:
+      description: >-
+        Per-model inference engine drift and in-place upgrade state reported
+        after a decoupled localmodels kit update. Sent only when
+        service_features declares local_models_engine_upgrade.
+      type: object
+      additionalProperties: false
+      required: [available, upgradeable]
+      properties:
+        available:
+          type: boolean
+        upgradeable:
+          type: boolean
+        installed_version:
+          type: string
+          minLength: 1
+          maxLength: 120
+        target_version:
+          type: string
+          minLength: 1
+          maxLength: 120
+        installed_label:
+          type: string
+          minLength: 1
+          maxLength: 160
+        target_label:
+          type: string
+          minLength: 1
+          maxLength: 160
+        blocked_reason:
+          description: >-
+            Structured machine-readable blocker code such as
+            cuda_driver_update_required, unsupported_platform, glibc_too_old,
+            missing_host_library, insufficient_disk, model_retired, or
+            weights_changed.
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+        download_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        disk_delta_bytes:
+          type: integer
+          format: int64
+        reuses_weights:
+          type: boolean
+        requires_restart:
+          type: boolean
+        release_notes:
+          type: string
+          minLength: 1
+          maxLength: 500
+        upgrade_state:
+          $ref: "#/components/schemas/LocalModelEngineUpgradeState"
+        progress:
+          $ref: "#/components/schemas/LocalModelDownloadProgress"
+        error:
+          $ref: "#/components/schemas/LocalModelError"
+        deferred:
+          type: boolean
     LocalModel:
       description: >-
         One validated chat model of the catalog on this platform and its state
@@ -1039,6 +1117,12 @@ components:
           description: Estimated single-stream decode speed on this host; absent when unknown.
           type: number
           minimum: 0
+        engine_update:
+          $ref: "#/components/schemas/LocalModelEngineUpdate"
+          description: >-
+            Optional per-model inference engine drift and in-place upgrade
+            status reported by decoupled localmodels kits. Sent only when
+            service_features declares local_models_engine_upgrade.
     LocalModelsUnavailableReason:
       type: object
       additionalProperties: false
@@ -1103,9 +1187,10 @@ components:
     LocalModelActionKind:
       description: >-
         refresh asks the Computer to reread its library and send a snapshot; it
-        names no model.
+        names no model. upgrade_engine upgrades an installed model's inference
+        engine in place without re-downloading its weights.
       type: string
-      enum: [download, cancel, load, unload, remove, refresh]
+      enum: [download, cancel, load, unload, remove, refresh, upgrade_engine]
       x-enum-varnames:
         [
           LocalModelActionKindDownload,
@@ -1114,12 +1199,14 @@ components:
           LocalModelActionKindUnload,
           LocalModelActionKindRemove,
           LocalModelActionKindRefresh,
+          LocalModelActionKindUpgradeEngine,
         ]
     LocalModelActionCommand:
       description: >-
         TeamHub asks Agent Service to send one execute local_models frame to an
         owned Computer. model_id is required except for refresh; unload_first
-        and force only with load.
+        and force only with load; defer_until_idle and force_terminate only
+        with upgrade_engine.
       type: object
       additionalProperties: false
       required: [request_id, action, expires_at]
@@ -1138,6 +1225,17 @@ components:
             $ref: "#/components/schemas/LocalModelId"
         force:
           description: Only with load. Override the memory safety guard when the Computer allows forced loading.
+          type: boolean
+        defer_until_idle:
+          description: >-
+            Only with upgrade_engine. When active inference leases are in
+            flight on a loaded model, defer the engine swap until the last
+            active lease releases instead of refusing with MODEL_BUSY.
+          type: boolean
+        force_terminate:
+          description: >-
+            Only with upgrade_engine. Proceed immediately even if active
+            leases are observed (after TeamHub terminates active Agent Runs).
           type: boolean
         expires_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
@@ -1192,14 +1290,15 @@ components:
     LocalModelActionRequest:
       description: >-
         A Human's action on one model. The click is the approval; there is no
-        separate confirm step on the Computer. unload_first and force only with load.
+        separate confirm step on the Computer. unload_first and force only with
+        load; defer_until_idle and force_terminate only with upgrade_engine.
       type: object
       additionalProperties: false
       required: [action]
       properties:
         action:
           type: string
-          enum: [download, cancel, load, unload, remove]
+          enum: [download, cancel, load, unload, remove, upgrade_engine]
           x-enum-varnames:
             [
               LocalModelActionRequestDownload,
@@ -1207,6 +1306,7 @@ components:
               LocalModelActionRequestLoad,
               LocalModelActionRequestUnload,
               LocalModelActionRequestRemove,
+              LocalModelActionRequestUpgradeEngine,
             ]
         unload_first:
           description: Loaded models in the same pool to unload before the load starts.
@@ -1217,6 +1317,16 @@ components:
             $ref: "#/components/schemas/LocalModelId"
         force:
           description: Only with load. Override the memory safety guard when the Computer allows forced loading.
+          type: boolean
+        defer_until_idle:
+          description: >-
+            Only with upgrade_engine. Queue the engine upgrade to start as soon
+            as active Agent replies finish on this model.
+          type: boolean
+        force_terminate:
+          description: >-
+            Only with upgrade_engine. Stop active Agent Runs using this model
+            and upgrade the inference engine immediately.
           type: boolean
     LocalModelActionAccepted:
       type: object
@@ -1229,7 +1339,7 @@ components:
           $ref: "#/components/schemas/LocalModelId"
         action:
           type: string
-          enum: [download, cancel, load, unload, remove]
+          enum: [download, cancel, load, unload, remove, upgrade_engine]
           x-enum-varnames:
             [
               LocalModelActionAcceptedDownload,
@@ -1237,6 +1347,7 @@ components:
               LocalModelActionAcceptedLoad,
               LocalModelActionAcceptedUnload,
               LocalModelActionAcceptedRemove,
+              LocalModelActionAcceptedUpgradeEngine,
             ]
     LocalModelsRefreshAccepted:
       type: object
@@ -1277,6 +1388,9 @@ components:
         - LOCAL_MODEL_GPU_UNSUPPORTED
         - LOCAL_MODEL_DRIVER_UPDATE_REQUIRED
         - LOCAL_MODEL_RUNTIME_DEPENDENCY_MISSING
+        - ENGINE_UPGRADE_UNSUPPORTED
+        - MODEL_BUSY
+        - AGENT_HAS_ACTIVE_RUNS
         - LOCAL_MODEL_ACTION_FAILED
         - LOCAL_MODEL_ACTION_UNCONFIRMED
         - LOCAL_MODELS_SERVICE_UNAVAILABLE

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,24 +21,43 @@ import (
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
+type localModelRuntimeReader interface {
+	GetLocalComputer(ctx context.Context, computerID string) (agentruntimestate.LocalComputer, error)
+	LocalModels(ctx context.Context, tenantID, viewerID, computerID string) (agentruntimestate.LocalModelsRecord, error)
+}
+
+type localModelAgentController interface {
+	BusyComputerModelAgents(ctx context.Context, tenantID, ownerActorID, computerID, targetPiModel string, includeLegacySentinel bool) ([]agentregistry.BusyComputerAgent, error)
+	TerminateComputerModelWork(ctx context.Context, tenantID, ownerActorID, computerID, targetPiModel string, includeLegacySentinel bool) ([]agentruntimestate.TerminatedLocalRun, error)
+}
+
+func (a *App) localModelsReader() localModelRuntimeReader {
+	if a.localModelRuntimeReader != nil {
+		return a.localModelRuntimeReader
+	}
+	if a.agentRuntimeState != nil {
+		return a.agentRuntimeState
+	}
+	return nil
+}
+
+func (a *App) localModelsAgents() localModelAgentController {
+	if a.localModelAgents != nil {
+		return a.localModelAgents
+	}
+	if a.agents != nil {
+		return a.agents
+	}
+	return nil
+}
+
 // localModelActionLifetime bounds how long the Computer may take to accept
 // an action; it matches the Agent Service's 30-second ack budget and stays
 // inside HTTPGateway's local-models client timeout.
 const (
 	localModelActionLifetime     = 30 * time.Second
 	maxLocalModelsSnapshotModels = 1024
-	legacyLocalPiPrefix          = "localmodels-library/"
-	localPiProviderPrefix        = "localmodels-lib-"
-	legacyLocalAgentPiModel      = "localmodels/localmodels-agent"
 )
-
-func normalizeLocalPiModel(piModel string) string {
-	trimmed := strings.TrimSpace(piModel)
-	if rest, ok := strings.CutPrefix(trimmed, legacyLocalPiPrefix); ok && strings.HasPrefix(rest, localPiProviderPrefix) {
-		return rest
-	}
-	return trimmed
-}
 
 // legacyLocalAgentTargetIndex returns the single library model index that a
 // pre-direct-Pi `localmodels/localmodels-agent` Agent resolves to when the
@@ -50,11 +70,11 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 		if model.PiModel == nil {
 			continue
 		}
-		normalized := normalizeLocalPiModel(*model.PiModel)
-		if normalized == legacyLocalAgentPiModel {
+		normalized := agentregistry.NormalizeLocalPiModel(*model.PiModel)
+		if normalized == agentregistry.LegacyLocalAgentPiModel {
 			return -1
 		}
-		if !strings.HasPrefix(normalized, localPiProviderPrefix) {
+		if !strings.HasPrefix(normalized, agentregistry.LocalPiProviderPrefix) {
 			continue
 		}
 		switch model.State {
@@ -82,10 +102,11 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 }
 
 var (
-	localModelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
-	localModelPoolIDPattern    = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
-	localModelSourceURLPattern = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
-	localModelGroupIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
+	localModelIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
+	localModelPoolIDPattern        = regexp.MustCompile(`^(gpu:(0|[1-9][0-9]{0,2})|system|unified)$`)
+	localModelSourceURLPattern     = regexp.MustCompile(`^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$`)
+	localModelGroupIDPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,119}$`)
+	localModelBlockedReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 )
 
 // localModelRefusalCodes maps the Computer's refusals a Human can act on to
@@ -103,6 +124,8 @@ var localModelRefusalCodes = map[string]httpapi.LocalModelsErrorCode{
 	"GPU_UNSUPPORTED":            httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED,
 	"DRIVER_UPDATE_REQUIRED":     httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED,
 	"RUNTIME_DEPENDENCY_MISSING": httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING,
+	"ENGINE_UPGRADE_UNSUPPORTED": httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED,
+	"MODEL_BUSY":                 httpapi.LocalModelsErrorCodeMODELBUSY,
 }
 
 var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
@@ -119,6 +142,9 @@ var localModelsErrorMessages = map[httpapi.LocalModelsErrorCode]string{
 	httpapi.LocalModelsErrorCodeLOCALMODELGPUUNSUPPORTED:           "This Computer's GPU is not supported for local models",
 	httpapi.LocalModelsErrorCodeLOCALMODELDRIVERUPDATEREQUIRED:     "Update the NVIDIA driver on this Computer to run local models",
 	httpapi.LocalModelsErrorCodeLOCALMODELRUNTIMEDEPENDENCYMISSING: "This Computer is missing required system runtime libraries for local models",
+	httpapi.LocalModelsErrorCodeENGINEUPGRADEUNSUPPORTED:           "This Computer does not support in-place inference engine upgrades yet",
+	httpapi.LocalModelsErrorCodeMODELBUSY:                          "This model is currently answering an active request",
+	httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS:                 "Active Agent runs are using this model",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONFAILED:             "The Computer could not start this action",
 	httpapi.LocalModelsErrorCodeLOCALMODELACTIONUNCONFIRMED:        "The Computer did not confirm the action in time",
 	httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE:      "Local models are unavailable",
@@ -216,20 +242,38 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		// An Agent on runtime pi stores the model's pi_model, which the model
 		// keeps while it is on the Computer, loaded or not.
 		if model.PiModel != nil {
-			targetModel := normalizeLocalPiModel(*model.PiModel)
+			targetModel := agentregistry.NormalizeLocalPiModel(*model.PiModel)
 			for _, user := range record.Users {
-				normalizedUser := normalizeLocalPiModel(user.RuntimeModel)
-				if targetModel != "" && (normalizedUser == targetModel || (index == legacyAgentIndex && normalizedUser == legacyLocalAgentPiModel)) {
+				normalizedUser := agentregistry.NormalizeLocalPiModel(user.RuntimeModel)
+				if targetModel != "" && (normalizedUser == targetModel || (index == legacyAgentIndex && normalizedUser == agentregistry.LegacyLocalAgentPiModel)) {
 					users = append(users, httpapi.LocalModelUser{AgentId: user.AgentID, Name: user.Name})
 				}
 			}
 		}
-		// Host filesystem paths belong to the owner's machine; only they see them.
+		// Host filesystem paths and raw error details belong to the owner's machine.
 		if !view.ViewerIsOwner {
 			if model.Error != nil {
 				model.Error.Path = nil
 			}
+			if model.EngineUpdate != nil && model.EngineUpdate.Error != nil {
+				copied := *model.EngineUpdate
+				errCopy := *copied.Error
+				errCopy.Path = nil
+				errCopy.Detail = nil
+				copied.Error = &errCopy
+				model.EngineUpdate = &copied
+			}
 			model.Storage = nil
+		} else if model.EngineUpdate != nil && model.EngineUpdate.Error != nil && model.EngineUpdate.Error.Detail != nil {
+			copied := *model.EngineUpdate
+			errCopy := *copied.Error
+			if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
+				errCopy.Detail = &scrubbed
+			} else {
+				errCopy.Detail = nil
+			}
+			copied.Error = &errCopy
+			model.EngineUpdate = &copied
 		}
 		view.Models = append(view.Models, httpapi.LocalModelView{Model: model, UsedBy: users})
 	}
@@ -275,7 +319,9 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 		unloadFirst = *request.UnloadFirst
 	}
 	force := request.Force != nil && *request.Force
-	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, func(computerID string) {
+	deferUntilIdle := request.DeferUntilIdle != nil && *request.DeferUntilIdle
+	forceTerminate := request.ForceTerminate != nil && *request.ForceTerminate
+	a.forwardLocalModelAction(c, string(request.Action), modelID, unloadFirst, force, deferUntilIdle, forceTerminate, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelActionAccepted{
 			ComputerId: computerID, ModelId: modelID, Action: httpapi.LocalModelActionAcceptedAction(request.Action),
 		})
@@ -285,24 +331,25 @@ func (a *App) actOnLocalComputerModel(c *gin.Context) {
 // refreshLocalComputerModels asks an owned connected Computer to recheck
 // free memory and models and report a fresh library snapshot.
 func (a *App) refreshLocalComputerModels(c *gin.Context) {
-	a.forwardLocalModelAction(c, "refresh", "", nil, false, func(computerID string) {
+	a.forwardLocalModelAction(c, "refresh", "", nil, false, false, false, func(computerID string) {
 		c.JSON(http.StatusAccepted, httpapi.LocalModelsRefreshAccepted{
 			ComputerId: computerID, Action: httpapi.LocalModelsRefreshAcceptedRefresh,
 		})
 	})
 }
 
-func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, onAccepted func(computerID string)) {
+func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID string, unloadFirst []string, force bool, deferUntilIdle bool, forceTerminate bool, onAccepted func(computerID string)) {
 	tenantID, computerID := c.Param("tenantId"), c.Param("computerId")
 	viewerID, ok := a.spaceHuman(c, tenantID)
 	if !ok {
 		return
 	}
-	if a.agentRuntimeState == nil || a.localComputers == nil {
+	reader := a.localModelsReader()
+	if reader == nil || a.localComputers == nil {
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALMODELSSERVICEUNAVAILABLE)
 		return
 	}
-	computer, err := a.agentRuntimeState.GetLocalComputer(c.Request.Context(), computerID)
+	computer, err := reader.GetLocalComputer(c.Request.Context(), computerID)
 	switch {
 	case errors.Is(err, agentruntimestate.ErrNotFound), errors.Is(err, agentruntimestate.ErrInvalid),
 		err == nil && computer.Owner.TenantID != tenantID:
@@ -320,10 +367,17 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 		a.writeLocalModelsError(c, httpapi.LocalModelsErrorCodeLOCALCOMPUTEROFFLINE)
 		return
 	}
+	if action == string(httpapi.LocalModelActionRequestUpgradeEngine) {
+		if !a.guardLoadedModelEngineUpgrade(c, reader, tenantID, viewerID, computerID, modelID, deferUntilIdle, forceTerminate) {
+			return
+		}
+	}
 	command := roomagent.LocalModelActionCommand{
 		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computerID,
 		RequestID: ids.New("local_model_action"), Action: action, ModelID: modelID,
-		UnloadFirst: unloadFirst, Force: force, ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
+		UnloadFirst: unloadFirst, Force: force,
+		DeferUntilIdle: deferUntilIdle, ForceTerminate: forceTerminate,
+		ExpiresAt: time.Now().UTC().Add(localModelActionLifetime),
 	}
 	refusal, err := a.localComputers.ActOnLocalModels(c.Request.Context(), command)
 	switch {
@@ -351,11 +405,93 @@ func (a *App) forwardLocalModelAction(c *gin.Context, action string, modelID str
 	}
 }
 
+// guardLoadedModelEngineUpgrade checks whether active Agent Runs are using a
+// loaded target model before an immediate engine upgrade, answering 409
+// AGENT_HAS_ACTIVE_RUNS unless defer_until_idle or force_terminate was chosen.
+// When force_terminate is true, it stops those active runs before forwarding.
+func (a *App) guardLoadedModelEngineUpgrade(
+	c *gin.Context,
+	reader localModelRuntimeReader,
+	tenantID, viewerID, computerID, modelID string,
+	deferUntilIdle, forceTerminate bool,
+) bool {
+	if deferUntilIdle {
+		return true
+	}
+	agents := a.localModelsAgents()
+	if agents == nil {
+		return true
+	}
+	record, err := reader.LocalModels(c.Request.Context(), tenantID, viewerID, computerID)
+	switch {
+	case errors.Is(err, agentruntimestate.ErrNotFound), errors.Is(err, agentruntimestate.ErrInvalid):
+		a.writeError(c, http.StatusNotFound, "LOCAL_COMPUTER_NOT_FOUND", "Local Computer was not found")
+		return false
+	case err != nil:
+		a.internalError(c, "read Local Computer models for engine upgrade guard", err)
+		return false
+	}
+	if len(record.Snapshot) == 0 {
+		return true
+	}
+	var snapshot storedLocalModelsSnapshot
+	if json.Unmarshal(record.Snapshot, &snapshot) != nil || !snapshot.Available {
+		return true
+	}
+	targetIndex := slices.IndexFunc(snapshot.Models, func(model httpapi.LocalModel) bool { return model.Id == modelID })
+	if targetIndex < 0 {
+		return true
+	}
+	target := snapshot.Models[targetIndex]
+	if target.State != httpapi.LocalModelStateLoaded || target.PiModel == nil {
+		return true
+	}
+	targetPiModel := agentregistry.NormalizeLocalPiModel(*target.PiModel)
+	if targetPiModel == "" {
+		return true
+	}
+	includeLegacy := targetIndex == legacyLocalAgentTargetIndex(snapshot.Models)
+	if !forceTerminate {
+		busy, err := agents.BusyComputerModelAgents(c.Request.Context(), tenantID, viewerID, computerID, targetPiModel, includeLegacy)
+		if err != nil {
+			a.internalError(c, "check active Agents for local model engine upgrade", err)
+			return false
+		}
+		if len(busy) > 0 {
+			a.writeLocalModelAgentsBusy(c, busy)
+			return false
+		}
+		return true
+	}
+	terminated, err := agents.TerminateComputerModelWork(c.Request.Context(), tenantID, viewerID, computerID, targetPiModel, includeLegacy)
+	if err != nil {
+		a.internalError(c, "terminate active Agents for local model engine upgrade", err)
+		return false
+	}
+	a.stopTerminatedRuns(c.Request.Context(), terminated)
+	return true
+}
+
+func (a *App) writeLocalModelAgentsBusy(c *gin.Context, agents []agentregistry.BusyComputerAgent) {
+	code := string(httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS)
+	details := make([]httpapi.ErrorDetail, len(agents))
+	for index, agent := range agents {
+		details[index] = httpapi.ErrorDetail{Code: &code, Field: "agent", Reason: agent.Name}
+	}
+	a.writeLocalModelsErrorDetails(c, httpapi.LocalModelsErrorCodeAGENTHASACTIVERUNS, details)
+}
+
 func validLocalModelAction(modelID string, request httpapi.LocalModelActionRequest) bool {
 	if !localModelIDPattern.MatchString(modelID) || !request.Action.Valid() {
 		return false
 	}
 	if request.Force != nil && request.Action != httpapi.LocalModelActionRequestLoad {
+		return false
+	}
+	if (request.DeferUntilIdle != nil || request.ForceTerminate != nil) && request.Action != httpapi.LocalModelActionRequestUpgradeEngine {
+		return false
+	}
+	if request.DeferUntilIdle != nil && *request.DeferUntilIdle && request.ForceTerminate != nil && *request.ForceTerminate {
 		return false
 	}
 	if request.UnloadFirst == nil {
@@ -462,8 +598,14 @@ func sanitizeLocalModelsSnapshot(snapshot *teamhubinternal.LocalModelsSnapshot) 
 		model := &snapshot.Models[i]
 		if model.State == teamhubinternal.LocalModelStateAbsent {
 			model.Storage = nil
-		} else if model.Storage != nil {
-			model.Storage = sanitizeLocalModelStorage(model.Storage)
+			model.EngineUpdate = nil
+		} else {
+			if model.Storage != nil {
+				model.Storage = sanitizeLocalModelStorage(model.Storage)
+			}
+			if model.EngineUpdate != nil {
+				model.EngineUpdate = sanitizeLocalModelEngineUpdate(model.EngineUpdate)
+			}
 		}
 		if model.Family != nil && !model.Family.Valid() {
 			other := teamhubinternal.LocalModelFamilyOther
@@ -677,6 +819,92 @@ func sanitizeLocalModelStorage(raw *teamhubinternal.LocalModelStorage) *teamhubi
 	}
 }
 
+func sanitizeLocalModelEngineUpdate(raw *teamhubinternal.LocalModelEngineUpdate) *teamhubinternal.LocalModelEngineUpdate {
+	if raw == nil {
+		return nil
+	}
+	out := &teamhubinternal.LocalModelEngineUpdate{
+		Available:       raw.Available,
+		Upgradeable:     raw.Upgradeable && raw.Available,
+		ReusesWeights:   raw.ReusesWeights,
+		RequiresRestart: raw.RequiresRestart,
+		Deferred:        raw.Deferred,
+	}
+	clipOpt := func(value *string, limit int) *string {
+		if value == nil {
+			return nil
+		}
+		trimmed := clipLocalModelString(strings.TrimSpace(*value), limit)
+		if trimmed == "" {
+			return nil
+		}
+		return &trimmed
+	}
+	out.InstalledVersion = clipOpt(raw.InstalledVersion, 120)
+	out.TargetVersion = clipOpt(raw.TargetVersion, 120)
+	out.InstalledLabel = clipOpt(raw.InstalledLabel, 160)
+	out.TargetLabel = clipOpt(raw.TargetLabel, 160)
+	if raw.BlockedReason != nil {
+		reason := strings.ToLower(strings.TrimSpace(*raw.BlockedReason))
+		if localModelBlockedReasonPattern.MatchString(reason) {
+			out.BlockedReason = &reason
+		}
+	}
+	if raw.DownloadBytes != nil && *raw.DownloadBytes >= 0 {
+		v := *raw.DownloadBytes
+		out.DownloadBytes = &v
+	}
+	if raw.DiskDeltaBytes != nil {
+		v := *raw.DiskDeltaBytes
+		out.DiskDeltaBytes = &v
+	}
+	if raw.ReleaseNotes != nil {
+		if scrubbed := clipLocalModelString(scrubComputerMessage(*raw.ReleaseNotes), 500); scrubbed != "" {
+			out.ReleaseNotes = &scrubbed
+		}
+	}
+	if raw.UpgradeState != nil && raw.UpgradeState.Valid() {
+		state := *raw.UpgradeState
+		out.UpgradeState = &state
+	}
+	if raw.Progress != nil {
+		progress := *raw.Progress
+		if !progress.Step.Valid() {
+			progress.Step = teamhubinternal.LocalModelDownloadStepDownload
+		}
+		if progress.DoneBytes < 0 {
+			progress.DoneBytes = 0
+		}
+		if progress.TotalBytes < 0 {
+			progress.TotalBytes = 0
+		}
+		if progress.BytesPerSecond != nil && *progress.BytesPerSecond < 0 {
+			progress.BytesPerSecond = nil
+		}
+		progress.Source = clipOpt(progress.Source, 200)
+		out.Progress = &progress
+	}
+	if raw.Error != nil {
+		errCopy := *raw.Error
+		if !errCopy.Code.Valid() {
+			errCopy.Code = teamhubinternal.UNKNOWNERROR
+		}
+		if errCopy.Cause != nil && !errCopy.Cause.Valid() {
+			errCopy.Cause = nil
+			errCopy.Path = nil
+		}
+		if errCopy.Detail != nil {
+			if scrubbed := clipLocalModelString(scrubComputerMessage(*errCopy.Detail), 512); scrubbed != "" {
+				errCopy.Detail = &scrubbed
+			} else {
+				errCopy.Detail = nil
+			}
+		}
+		out.Error = &errCopy
+	}
+	return out
+}
+
 func clipLocalModelString(text string, limit int) string {
 	if utf8.RuneCountInString(text) <= limit {
 		return text
@@ -771,7 +999,44 @@ func validLocalModelsSnapshot(snapshot teamhubinternal.LocalModelsSnapshot) bool
 		if model.Error != nil && model.Error.Cause != nil && !model.Error.Cause.Valid() {
 			return false
 		}
+		if model.EngineUpdate != nil {
+			if model.State == teamhubinternal.LocalModelStateAbsent || !validLocalModelEngineUpdate(*model.EngineUpdate) {
+				return false
+			}
+		}
 		seen[model.Id] = true
+	}
+	return true
+}
+
+func validLocalModelEngineUpdate(update teamhubinternal.LocalModelEngineUpdate) bool {
+	if !validOptionalBoundedString(update.InstalledVersion, 120) ||
+		!validOptionalBoundedString(update.TargetVersion, 120) ||
+		!validOptionalBoundedString(update.InstalledLabel, 160) ||
+		!validOptionalBoundedString(update.TargetLabel, 160) ||
+		!validOptionalBoundedString(update.ReleaseNotes, 500) {
+		return false
+	}
+	if update.BlockedReason != nil && !localModelBlockedReasonPattern.MatchString(*update.BlockedReason) {
+		return false
+	}
+	if update.DownloadBytes != nil && *update.DownloadBytes < 0 {
+		return false
+	}
+	if update.UpgradeState != nil && !update.UpgradeState.Valid() {
+		return false
+	}
+	if update.Progress != nil {
+		if !update.Progress.Step.Valid() || update.Progress.DoneBytes < 0 || update.Progress.TotalBytes < 0 ||
+			(update.Progress.BytesPerSecond != nil && *update.Progress.BytesPerSecond < 0) ||
+			!validOptionalBoundedString(update.Progress.Source, 200) {
+			return false
+		}
+	}
+	if update.Error != nil {
+		if !update.Error.Code.Valid() || (update.Error.Cause != nil && !update.Error.Cause.Valid()) {
+			return false
+		}
 	}
 	return true
 }

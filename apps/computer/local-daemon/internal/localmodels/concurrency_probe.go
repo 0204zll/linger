@@ -178,6 +178,22 @@ func (c *probeCache) put(fp probeFingerprint, detected uint64, now time.Time) {
 	}
 }
 
+func (c *probeCache) delete(modelID string) {
+	if c == nil || modelID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ensureLoadedLocked()
+	if _, exists := c.entries[modelID]; !exists {
+		return
+	}
+	delete(c.entries, modelID)
+	if c.path != "" {
+		c.writeLocked()
+	}
+}
+
 func (c *probeCache) ensureLoadedLocked() {
 	if c.loaded {
 		return

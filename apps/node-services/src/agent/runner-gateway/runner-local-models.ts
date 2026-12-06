@@ -14,6 +14,7 @@ import {
 } from "@linger/wire-contracts/runner-gateway/validator";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
+  FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalComputerCapabilityError,
@@ -37,7 +38,8 @@ export type LocalModelActionKind =
   | "load"
   | "unload"
   | "remove"
-  | "refresh";
+  | "refresh"
+  | "upgrade_engine";
 
 /** One action on an owned Computer's model library. */
 export interface LocalModelActionCommand {
@@ -51,6 +53,10 @@ export interface LocalModelActionCommand {
   readonly unloadFirst?: readonly string[];
   /** Only for load. Override the memory safety guard when allowed. */
   readonly force?: boolean;
+  /** Only for upgrade_engine. Defer swap until active inference leases finish. */
+  readonly deferUntilIdle?: boolean;
+  /** Only for upgrade_engine. Start swap immediately after stopping active Runs. */
+  readonly forceTerminate?: boolean;
   readonly expiresAt: string;
   readonly signal?: AbortSignal;
 }
@@ -256,6 +262,24 @@ export class RunnerLocalModels {
         "Local Computer must be updated before force loading a model",
       );
     }
+    if (
+      (command.action === "upgrade_engine" ||
+        command.deferUntilIdle ||
+        command.forceTerminate) &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION,
+      )
+    ) {
+      return {
+        outcome: "refused",
+        refusal: {
+          code: "ENGINE_UPGRADE_UNSUPPORTED",
+          detail:
+            "Local Computer must be updated before upgrading inference engines in place",
+        },
+      };
+    }
     const commandId = this.context.createId();
     const envelope = parseAgentToDaemonEnvelope({
       type: "execute",
@@ -273,6 +297,8 @@ export class RunnerLocalModels {
         ? {}
         : { unload_first: [...command.unloadFirst] }),
       ...(command.force ? { force: true } : {}),
+      ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
+      ...(command.forceTerminate ? { force_terminate: true } : {}),
     });
     const signal = command.signal;
     let onAbort: (() => void) | undefined;

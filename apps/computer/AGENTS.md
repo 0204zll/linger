@@ -89,6 +89,28 @@
     changes, and throttled every 1.5s while downloading) and handles
     owner-verified `execute` `local_models_kit` commands only after
     `runner.welcome.service_features` names `local_models_kit_update`.
+  - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
+    `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
+    `target_engine`, and `engine_update` drift fields from `library status --json`
+    (stripping `engine_update` and downgrading `ENGINE_UPGRADE_UNSUPPORTED` /
+    `MODEL_BUSY` refusals unless `runner.welcome.service_features` names
+    `local_models_engine_upgrade`), gates `ActionUpgradeEngine` on kit capability
+    (`engineUpgrade` in `tool.json` / `compatibility.json` or `cliContract >= 3.2`,
+    refusing older kits with `ENGINE_UPGRADE_UNSUPPORTED`), runs two-phase
+    `localmodels library upgrade --model <id> --stage-only` followed by an atomic
+    `activeLeases` re-check before swapping loaded models (or single-phase swap
+    for `idle` models and `force_terminate: true`), overlays live `staging` /
+    `waiting_for_idle` / `restarting` state while advancing `observed_at` and
+    preserving `model.State = "loaded"`, defers loaded-model swaps when
+    `activeLeases > 0` either initially (`defer_until_idle`) or if a Run arrives
+    during staging (launching automatically when the final `AcquireUse` lease
+    releases, and allowing `cancel` to clear a queued deferral), holds
+    `EnsureLoaded` during the `restarting` swap phase, invalidates
+    `concurrency_probe` and `prefix_warmup` caches, unconditionally calls
+    `Refresh` and `runtimeChanged()` on completion, and preserves
+    `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
+    rollback (clearing stale notices whenever `engine_update` is absent or no
+    longer available).
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to

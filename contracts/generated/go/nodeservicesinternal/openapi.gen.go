@@ -889,12 +889,13 @@ func (e LocalModelActionAckOutcome) Valid() bool {
 
 // Defines values for LocalModelActionKind.
 const (
-	LocalModelActionKindCancel   LocalModelActionKind = "cancel"
-	LocalModelActionKindDownload LocalModelActionKind = "download"
-	LocalModelActionKindLoad     LocalModelActionKind = "load"
-	LocalModelActionKindRefresh  LocalModelActionKind = "refresh"
-	LocalModelActionKindRemove   LocalModelActionKind = "remove"
-	LocalModelActionKindUnload   LocalModelActionKind = "unload"
+	LocalModelActionKindCancel        LocalModelActionKind = "cancel"
+	LocalModelActionKindDownload      LocalModelActionKind = "download"
+	LocalModelActionKindLoad          LocalModelActionKind = "load"
+	LocalModelActionKindRefresh       LocalModelActionKind = "refresh"
+	LocalModelActionKindRemove        LocalModelActionKind = "remove"
+	LocalModelActionKindUnload        LocalModelActionKind = "unload"
+	LocalModelActionKindUpgradeEngine LocalModelActionKind = "upgrade_engine"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelActionKind enum.
@@ -912,6 +913,8 @@ func (e LocalModelActionKind) Valid() bool {
 		return true
 	case LocalModelActionKindUnload:
 		return true
+	case LocalModelActionKindUpgradeEngine:
+		return true
 	default:
 		return false
 	}
@@ -925,6 +928,7 @@ const (
 	DOWNLOADFAILED            LocalModelActionRefusalCode = "DOWNLOAD_FAILED"
 	DRIVERUPDATEREQUIRED      LocalModelActionRefusalCode = "DRIVER_UPDATE_REQUIRED"
 	ENGINESTARTFAILED         LocalModelActionRefusalCode = "ENGINE_START_FAILED"
+	ENGINEUPGRADEUNSUPPORTED  LocalModelActionRefusalCode = "ENGINE_UPGRADE_UNSUPPORTED"
 	GATEWAYREGISTRATIONFAILED LocalModelActionRefusalCode = "GATEWAY_REGISTRATION_FAILED"
 	GPUUNSUPPORTED            LocalModelActionRefusalCode = "GPU_UNSUPPORTED"
 	HEALTHCHECKFAILED         LocalModelActionRefusalCode = "HEALTH_CHECK_FAILED"
@@ -932,6 +936,7 @@ const (
 	JOBRUNNING                LocalModelActionRefusalCode = "JOB_RUNNING"
 	LOADNOROOM                LocalModelActionRefusalCode = "LOAD_NO_ROOM"
 	MEMORYINSUFFICIENT        LocalModelActionRefusalCode = "MEMORY_INSUFFICIENT"
+	MODELBUSY                 LocalModelActionRefusalCode = "MODEL_BUSY"
 	MODELFILESMISSING         LocalModelActionRefusalCode = "MODEL_FILES_MISSING"
 	MODELUNKNOWN              LocalModelActionRefusalCode = "MODEL_UNKNOWN"
 	NETWORKUNAVAILABLE        LocalModelActionRefusalCode = "NETWORK_UNAVAILABLE"
@@ -958,6 +963,8 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 		return true
 	case ENGINESTARTFAILED:
 		return true
+	case ENGINEUPGRADEUNSUPPORTED:
+		return true
 	case GATEWAYREGISTRATIONFAILED:
 		return true
 	case GPUUNSUPPORTED:
@@ -971,6 +978,8 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	case LOADNOROOM:
 		return true
 	case MEMORYINSUFFICIENT:
+		return true
+	case MODELBUSY:
 		return true
 	case MODELFILESMISSING:
 		return true
@@ -2705,16 +2714,22 @@ type LocalModelActionAck struct {
 // LocalModelActionAckOutcome defines model for LocalModelActionAck.Outcome.
 type LocalModelActionAckOutcome string
 
-// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load.
+// LocalModelActionCommand TeamHub asks Agent Service to send one execute local_models frame to an owned Computer. model_id is required except for refresh; unload_first and force only with load; defer_until_idle and force_terminate only with upgrade_engine.
 type LocalModelActionCommand struct {
-	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model.
+	// Action refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
 	Action LocalModelActionKind `json:"action"`
+
+	// DeferUntilIdle Only with upgrade_engine. When active inference leases are in flight on a loaded model, defer the engine swap until the last active lease releases instead of refusing with MODEL_BUSY.
+	DeferUntilIdle *bool `json:"defer_until_idle,omitempty"`
 
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expires_at"`
 
 	// Force Only with load. Override the memory safety guard when the Computer allows forced loading.
 	Force *bool `json:"force,omitempty"`
+
+	// ForceTerminate Only with upgrade_engine. Proceed immediately even if active leases are observed (after TeamHub terminates active Agent Runs).
+	ForceTerminate *bool `json:"force_terminate,omitempty"`
 
 	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	ModelId *LocalModelId `json:"model_id,omitempty"`
@@ -2724,7 +2739,7 @@ type LocalModelActionCommand struct {
 	UnloadFirst *[]LocalModelId `json:"unload_first,omitempty"`
 }
 
-// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model.
+// LocalModelActionKind refresh asks the Computer to reread its library and send a snapshot; it names no model. upgrade_engine upgrades an installed model's inference engine in place without re-downloading its weights.
 type LocalModelActionKind string
 
 // LocalModelActionRefusal defines model for LocalModelActionRefusal.

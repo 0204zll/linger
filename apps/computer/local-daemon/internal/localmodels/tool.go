@@ -90,22 +90,27 @@ type Tool struct {
 }
 
 // Action is one owner-chosen library action. Model is empty only for
-// refresh; UnloadFirst and Force are only for load.
+// refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
+// ForceTerminate, and StageOnly are only for upgrade_engine.
 type Action struct {
-	Name        string
-	Model       string
-	UnloadFirst []string
-	Force       bool
+	Name           string
+	Model          string
+	UnloadFirst    []string
+	Force          bool
+	DeferUntilIdle bool
+	ForceTerminate bool
+	StageOnly      bool
 }
 
 // Action names, as the Runner Gateway sends them.
 const (
-	ActionDownload = "download"
-	ActionCancel   = "cancel"
-	ActionLoad     = "load"
-	ActionUnload   = "unload"
-	ActionRemove   = "remove"
-	ActionRefresh  = "refresh"
+	ActionDownload      = "download"
+	ActionCancel        = "cancel"
+	ActionLoad          = "load"
+	ActionUnload        = "unload"
+	ActionRemove        = "remove"
+	ActionRefresh       = "refresh"
+	ActionUpgradeEngine = "upgrade_engine"
 )
 
 // arguments are the `library` arguments of one call. Model IDs are validated
@@ -124,6 +129,12 @@ func (t Tool) arguments(action Action) []string {
 		}
 		if action.Force {
 			args = append(args, "--force")
+		}
+		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
+	case ActionUpgradeEngine:
+		args = append(args, "upgrade", "--model", action.Model)
+		if action.StageOnly {
+			args = append(args, "--stage-only")
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
 	default:

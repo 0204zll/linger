@@ -1,7 +1,11 @@
 package app
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,8 +15,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentregistry"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -847,4 +853,319 @@ func TestSanitizeLocalModelsSnapshotPreservesUnknownErrorRefusalMetadata(t *test
 		err1.CanForce == nil || !*err1.CanForce {
 		t.Fatalf("unexpected sanitized error 1: %+v", err1)
 	}
+}
+
+func TestValidLocalModelActionUpgradeEngine(t *testing.T) {
+	yes := true
+	if !validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestUpgradeEngine}) {
+		t.Fatal("upgrade_engine should be valid")
+	}
+	if !validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestUpgradeEngine, DeferUntilIdle: &yes}) {
+		t.Fatal("upgrade_engine with defer_until_idle should be valid")
+	}
+	if !validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestUpgradeEngine, ForceTerminate: &yes}) {
+		t.Fatal("upgrade_engine with force_terminate should be valid")
+	}
+	if validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestUpgradeEngine, DeferUntilIdle: &yes, ForceTerminate: &yes}) {
+		t.Fatal("upgrade_engine with both defer_until_idle and force_terminate should be rejected")
+	}
+	if validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestLoad, DeferUntilIdle: &yes}) {
+		t.Fatal("defer_until_idle on load should be rejected")
+	}
+	if validLocalModelAction("qwen3-4b:Q4_K_M", httpapi.LocalModelActionRequest{Action: httpapi.LocalModelActionRequestUpgradeEngine, Force: &yes}) {
+		t.Fatal("force on upgrade_engine should be rejected")
+	}
+}
+
+func TestSanitizeAndValidateEngineUpdateSnapshotFields(t *testing.T) {
+	var snapshot teamhubinternal.LocalModelsSnapshot
+	if err := json.Unmarshal([]byte(storedLocalModelsSnapshotJSON), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	installed, target := "0.2.19-poly.1", "0.2.20-poly.1"
+	dl, delta := int64(120_000_000), int64(-10_000_000)
+	reuses, restart := true, true
+	notes := "Fixes crash in /Users/alice/secret/run.sh and https://user:pass@example.com/a?token=secret"
+	detail := "open /home/bob/.linger/engine: Bearer supersecretvalue123456"
+	path := "/home/bob/.linger/engine"
+	rolledBack := teamhubinternal.LocalModelEngineUpgradeStateRolledBack
+	snapshot.Models[0].EngineUpdate = &teamhubinternal.LocalModelEngineUpdate{
+		Available:        true,
+		Upgradeable:      true,
+		InstalledVersion: &installed,
+		TargetVersion:    &target,
+		DownloadBytes:    &dl,
+		DiskDeltaBytes:   &delta,
+		ReusesWeights:    &reuses,
+		RequiresRestart:  &restart,
+		ReleaseNotes:     &notes,
+		UpgradeState:     &rolledBack,
+		Error: &teamhubinternal.LocalModelError{
+			Code:   teamhubinternal.HEALTHCHECKFAILED,
+			Detail: &detail,
+			Path:   &path,
+		},
+	}
+	// Absent row must have engine_update stripped cleanly.
+	snapshot.Models[4].EngineUpdate = &teamhubinternal.LocalModelEngineUpdate{Available: true, Upgradeable: true}
+
+	sanitizeLocalModelsSnapshot(&snapshot)
+	if !validLocalModelsSnapshot(snapshot) {
+		t.Fatal("sanitized engine_update snapshot was rejected")
+	}
+	if snapshot.Models[4].EngineUpdate != nil {
+		t.Fatalf("absent model should not keep engine_update: %+v", snapshot.Models[4].EngineUpdate)
+	}
+	eu := snapshot.Models[0].EngineUpdate
+	if eu == nil || eu.ReleaseNotes == nil || eu.Error == nil || eu.Error.Detail == nil {
+		t.Fatalf("unexpected engine_update: %+v", eu)
+	}
+	for _, forbidden := range []string{"/Users/alice", "user:pass", "token=secret", "/home/bob", "supersecretvalue"} {
+		if strings.Contains(*eu.ReleaseNotes, forbidden) || strings.Contains(*eu.Error.Detail, forbidden) {
+			t.Fatalf("scrubbing leaked %q: notes=%q detail=%q", forbidden, *eu.ReleaseNotes, *eu.Error.Detail)
+		}
+	}
+
+	// Non-owner public view must strip engine_update.error.path and detail.
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seen := now.Add(-5 * time.Second)
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online", LastSeenAt: &seen,
+		Owner:    agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		Snapshot: raw,
+	}
+	memberView, err := localModelsView(record, "actor_member", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberEU := memberView.Models[0].Model.EngineUpdate
+	if memberEU == nil || memberEU.Error == nil || memberEU.Error.Path != nil || memberEU.Error.Detail != nil {
+		t.Fatalf("non-owner view must omit engine_update error path and detail: %+v", memberEU)
+	}
+}
+
+type fakeLocalModelRuntimeReader struct {
+	computer       agentruntimestate.LocalComputer
+	record         agentruntimestate.LocalModelsRecord
+	localModelsErr error
+}
+
+func (f *fakeLocalModelRuntimeReader) GetLocalComputer(_ context.Context, _ string) (agentruntimestate.LocalComputer, error) {
+	return f.computer, nil
+}
+
+func (f *fakeLocalModelRuntimeReader) LocalModels(_ context.Context, _, _, _ string) (agentruntimestate.LocalModelsRecord, error) {
+	if f.localModelsErr != nil {
+		return agentruntimestate.LocalModelsRecord{}, f.localModelsErr
+	}
+	return f.record, nil
+}
+
+type fakeLocalModelAgentController struct {
+	busy           []agentregistry.BusyComputerAgent
+	busyCalls      int
+	terminateCalls int
+	lastTarget     string
+}
+
+func (f *fakeLocalModelAgentController) BusyComputerModelAgents(_ context.Context, _, _, _, targetPiModel string, _ bool) ([]agentregistry.BusyComputerAgent, error) {
+	f.busyCalls++
+	f.lastTarget = targetPiModel
+	return f.busy, nil
+}
+
+func (f *fakeLocalModelAgentController) TerminateComputerModelWork(_ context.Context, _, _, _, targetPiModel string, _ bool) ([]agentruntimestate.TerminatedLocalRun, error) {
+	f.terminateCalls++
+	f.lastTarget = targetPiModel
+	return nil, nil
+}
+
+type fakeLocalComputerManager struct {
+	roomagent.LocalComputerManagement
+	commands []roomagent.LocalModelActionCommand
+	refusal  *roomagent.LocalModelActionRefusal
+}
+
+func (f *fakeLocalComputerManager) ActOnLocalModels(_ context.Context, cmd roomagent.LocalModelActionCommand) (*roomagent.LocalModelActionRefusal, error) {
+	f.commands = append(f.commands, cmd)
+	return f.refusal, nil
+}
+
+func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	seen := now.Add(-5 * time.Second)
+	computer := agentruntimestate.LocalComputer{
+		ComputerID: "computer_1", Status: "online", LastSeenAt: &seen,
+		Owner: agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+	}
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online", LastSeenAt: &seen,
+		Owner:    computer.Owner,
+		Snapshot: json.RawMessage(storedLocalModelsSnapshotJSON),
+	}
+
+	call := func(app *App, viewerActorID, modelID, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, "/v0/tenants/tenant_1/local-computers/computer_1/local-models/"+modelID+"/actions", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		c.Request = req
+		c.Params = gin.Params{
+			{Key: "tenantId", Value: "tenant_1"},
+			{Key: "computerId", Value: "computer_1"},
+			{Key: "modelId", Value: modelID},
+		}
+		c.Set("request_id", "req-ue")
+		c.Set(principalKey, principal{
+			Session: store.GetActiveSessionRow{HumanTenantID: "tenant_1", HumanActorID: viewerActorID},
+		})
+		app.actOnLocalComputerModel(c)
+		return rec
+	}
+
+	t.Run("non_owner_is_forbidden", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        &fakeLocalModelAgentController{},
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_member", "qwen3-4b:Q4_K_M", `{"action":"upgrade_engine"}`)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 body=%s", rec.Code, rec.Body.String())
+		}
+		if len(mgr.commands) != 0 {
+			t.Fatal("non-owner should not reach Daemon")
+		}
+	})
+
+	t.Run("busy_loaded_model_returns_409_AGENT_HAS_ACTIVE_RUNS", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		agents := &fakeLocalModelAgentController{
+			busy: []agentregistry.BusyComputerAgent{{AgentID: "agent_1", Name: "Ada"}},
+		}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        agents,
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_engine"}`)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409 body=%s", rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Error struct {
+				Code    string `json:"code"`
+				Details []struct {
+					Field  string `json:"field"`
+					Reason string `json:"reason"`
+				} `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Error.Code != "AGENT_HAS_ACTIVE_RUNS" || len(payload.Error.Details) != 1 || payload.Error.Details[0].Field != "agent" || payload.Error.Details[0].Reason != "Ada" {
+			t.Fatalf("unexpected 409 payload: %+v", payload)
+		}
+		if len(mgr.commands) != 0 {
+			t.Fatal("busy loaded model must refuse before calling Daemon")
+		}
+	})
+
+	t.Run("defer_until_idle_bypasses_busy_check_and_forwards", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		agents := &fakeLocalModelAgentController{
+			busy: []agentregistry.BusyComputerAgent{{AgentID: "agent_1", Name: "Ada"}},
+		}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        agents,
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_engine","defer_until_idle":true}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202 body=%s", rec.Code, rec.Body.String())
+		}
+		if agents.busyCalls != 0 || agents.terminateCalls != 0 {
+			t.Fatalf("defer_until_idle should bypass busy/terminate checks, got busy=%d term=%d", agents.busyCalls, agents.terminateCalls)
+		}
+		if len(mgr.commands) != 1 || mgr.commands[0].Action != "upgrade_engine" || !mgr.commands[0].DeferUntilIdle {
+			t.Fatalf("forwarded commands = %+v", mgr.commands)
+		}
+	})
+
+	t.Run("force_terminate_stops_active_runs_and_forwards", func(t *testing.T) {
+		mgr := &fakeLocalComputerManager{}
+		agents := &fakeLocalModelAgentController{}
+		app := &App{
+			logger:                  slog.Default(),
+			localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+			localModelAgents:        agents,
+			localComputers:          mgr,
+		}
+		rec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_engine","force_terminate":true}`)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202 body=%s", rec.Code, rec.Body.String())
+		}
+		if agents.terminateCalls != 1 {
+			t.Fatalf("terminateCalls = %d, want 1", agents.terminateCalls)
+		}
+		if len(mgr.commands) != 1 || !mgr.commands[0].ForceTerminate {
+			t.Fatalf("forwarded commands = %+v", mgr.commands)
+		}
+	})
+
+	t.Run("local_models_snapshot_read_error_fails_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			err    error
+			status int
+		}{
+			{name: "not_found", err: agentruntimestate.ErrNotFound, status: http.StatusNotFound},
+			{name: "storage_error", err: errors.New("db unavailable"), status: http.StatusInternalServerError},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mgr := &fakeLocalComputerManager{}
+				app := &App{
+					logger:                  slog.Default(),
+					localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, localModelsErr: tc.err},
+					localModelAgents:        &fakeLocalModelAgentController{},
+					localComputers:          mgr,
+				}
+				rec := call(app, "actor_owner", "qwen3-4b:Q4_K_M", `{"action":"upgrade_engine"}`)
+				if rec.Code != tc.status {
+					t.Fatalf("status = %d, want %d body=%s", rec.Code, tc.status, rec.Body.String())
+				}
+				if len(mgr.commands) != 0 {
+					t.Fatalf("guard must fail closed without forwarding to Daemon, got %+v", mgr.commands)
+				}
+			})
+		}
+	})
+
+	t.Run("daemon_refusals_map_to_ENGINE_UPGRADE_UNSUPPORTED_and_MODEL_BUSY", func(t *testing.T) {
+		for _, code := range []string{"ENGINE_UPGRADE_UNSUPPORTED", "MODEL_BUSY"} {
+			mgr := &fakeLocalComputerManager{refusal: &roomagent.LocalModelActionRefusal{Code: code}}
+			app := &App{
+				logger:                  slog.Default(),
+				localModelRuntimeReader: &fakeLocalModelRuntimeReader{computer: computer, record: record},
+				localModelAgents:        &fakeLocalModelAgentController{},
+				localComputers:          mgr,
+			}
+			rec := call(app, "actor_owner", "idle:Q4", `{"action":"upgrade_engine"}`)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"`+code+`"`) {
+				t.Fatalf("code=%s: status=%d body=%s", code, rec.Code, rec.Body.String())
+			}
+		}
+	})
 }

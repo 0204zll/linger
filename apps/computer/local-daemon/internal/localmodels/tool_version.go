@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -20,6 +21,7 @@ const (
 
 var (
 	toolInitVersionPattern = regexp.MustCompile(`(?m)^\s*__version__\s*=\s*["']([^"'\r\n]+)["']`)
+	capabilityVersionRegex = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
 
 	toolVersionMu    sync.Mutex
 	toolVersionCache = make(map[toolVersionCacheKey]string)
@@ -31,12 +33,28 @@ type toolVersionCacheKey struct {
 	stateDir  string
 }
 
+type toolCompatibilityDoc struct {
+	CLIContract      string `json:"cliContract"`
+	CLIContractSnake string `json:"cli_contract"`
+}
+
+func (c *toolCompatibilityDoc) cliContract() string {
+	if c == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(c.CLIContract); v != "" {
+		return v
+	}
+	return strings.TrimSpace(c.CLIContractSnake)
+}
+
 type toolManifestDoc struct {
-	Version      string            `json:"version"`
-	ToolVersion  string            `json:"tool_version"`
-	Subcommands  []string          `json:"subcommands"`
-	Capabilities json.RawMessage   `json:"capabilities"`
-	Assets       map[string]string `json:"assets"`
+	Version       string                `json:"version"`
+	ToolVersion   string                `json:"tool_version"`
+	Subcommands   []string              `json:"subcommands"`
+	Compatibility *toolCompatibilityDoc `json:"compatibility"`
+	Capabilities  json.RawMessage       `json:"capabilities"`
+	Assets        map[string]string     `json:"assets"`
 }
 
 func (t *Tool) versionCacheKey() toolVersionCacheKey {
@@ -324,6 +342,13 @@ func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
 	if json.Unmarshal(trimmed, &b) == nil {
 		return b, true
 	}
+	var version string
+	if json.Unmarshal(trimmed, &version) == nil {
+		if ok, positive := parseDottedCapabilityVersion(version); ok {
+			return positive, true
+		}
+		return false, false
+	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(trimmed, &obj) == nil {
 		for _, field := range []string{"supported", "enabled", "available"} {
@@ -337,6 +362,49 @@ func parseCapabilityValue(raw json.RawMessage) (bool, bool) {
 	return false, false
 }
 
+// parseDottedCapabilityVersion parses positive numeric version strings such as
+// "1.0" or "2.1" used by decoupled localmodels manifests, while rejecting
+// arbitrary prose strings such as "disabled".
+func parseDottedCapabilityVersion(raw string) (valid bool, positive bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !capabilityVersionRegex.MatchString(trimmed) {
+		return false, false
+	}
+	for _, part := range strings.Split(trimmed, ".") {
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return false, false
+		}
+		if n > 0 {
+			positive = true
+		}
+	}
+	return true, positive
+}
+
+func compareMajorMinorAtLeast(raw string, minMajor, minMinor int) (atLeast bool, valid bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !capabilityVersionRegex.MatchString(trimmed) {
+		return false, false
+	}
+	parts := strings.Split(trimmed, ".")
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false, false
+	}
+	minor := 0
+	if len(parts) > 1 {
+		minor, err = strconv.Atoi(parts[1])
+		if err != nil {
+			return false, false
+		}
+	}
+	if major != minMajor {
+		return major > minMajor, true
+	}
+	return minor >= minMinor, true
+}
+
 func capabilityAliases(capability string) []string {
 	switch capability {
 	case "speech":
@@ -344,7 +412,9 @@ func capabilityAliases(capability string) []string {
 	case "tts":
 		return []string{"tts", "tts_cli", "tts_status_v1", "tts_http_v1"}
 	case "library_unload_all":
-		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown"}
+		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown", "fullShutdown"}
+	case "engine_upgrade":
+		return []string{"engine_upgrade", "engineUpgrade", "library_upgrade", "library_upgrade_v1"}
 	default:
 		return []string{capability}
 	}
@@ -459,4 +529,71 @@ func (t *Tool) HasSubcommandFromDisk(subcommand string) (supported bool, known b
 		}
 	}
 	return false, false
+}
+
+// SupportsEngineUpgrade reports whether the installed localmodels kit supports
+// `localmodels library upgrade --model <id> --jsonl` without spawning Python.
+// It inspects tool.json capabilities (engineUpgrade / engine_upgrade),
+// compatibility.cliContract >= 3.2, modules/localmodels/compatibility.json,
+// and finally the kit asset/module tree for localmodels/library_upgrade.py.
+func (t *Tool) SupportsEngineUpgrade() bool {
+	if t == nil {
+		return false
+	}
+	if supported, known := t.HasCapabilityFromDisk("engine_upgrade"); known {
+		return supported
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok {
+			continue
+		}
+		if atLeast, valid := compareMajorMinorAtLeast(doc.Compatibility.cliContract(), 3, 2); valid {
+			return atLeast
+		}
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
+		if doc, ok := readToolManifest(compatPath); ok {
+			if parsed, hasCaps := parseToolCapabilities(doc.Capabilities); hasCaps {
+				aliases := capabilityAliases("engine_upgrade")
+				if parsed.isList {
+					for _, alias := range aliases {
+						if parsed.values[alias] {
+							return true
+						}
+					}
+				} else {
+					for _, alias := range aliases {
+						if val, exists := parsed.values[alias]; exists {
+							return val
+						}
+					}
+				}
+			}
+			if atLeast, valid := compareMajorMinorAtLeast(doc.Compatibility.cliContract(), 3, 2); valid {
+				return atLeast
+			}
+		}
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok || len(doc.Assets) == 0 {
+			continue
+		}
+		for asset := range doc.Assets {
+			normalized := strings.ReplaceAll(asset, `\`, "/")
+			if normalized == "localmodels/library_upgrade.py" || strings.HasSuffix(normalized, "/localmodels/library_upgrade.py") {
+				return true
+			}
+		}
+		return false
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		upgradePy := filepath.Join(filepath.Clean(modDir), "localmodels", "library_upgrade.py")
+		if info, err := os.Lstat(upgradePy); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
