@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import CoreMedia
 import Darwin
@@ -294,6 +295,98 @@ private func sanitizeFiniteDouble(_ value: Double, fallback: Double = 0.0) -> Do
     value.isFinite ? value : fallback
 }
 
+@_silgen_name("_AXUIElementGetWindow")
+private func lingerCGQueryAXGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+private struct MacAXWindowMeta {
+    let title: String
+    let subrole: String
+}
+
+private func queryAXWindowMetaByID(pid: Int, targetWIDs: Set<CGWindowID>) -> [CGWindowID: MacAXWindowMeta] {
+    guard pid > 0, pid <= Int(Int32.max), !targetWIDs.isEmpty, AXIsProcessTrusted() else {
+        return [:]
+    }
+    let totalBudgetNs: UInt64 = 250_000_000
+    let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ totalBudgetNs
+    func remainingTimeoutSeconds() -> Float? {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= deadlineNs {
+            return nil
+        }
+        let remSec = Float(Double(deadlineNs - now) / 1_000_000_000.0)
+        return remSec > 0 ? min(0.25, remSec) : nil
+    }
+    guard let appTimeout = remainingTimeoutSeconds() else {
+        return [:]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, appTimeout)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+          let axWindows = rawWindows as? [AXUIElement] else {
+        return [:]
+    }
+    var out: [CGWindowID: MacAXWindowMeta] = [:]
+    for axWin in axWindows {
+        guard let widTimeout = remainingTimeoutSeconds() else {
+            break
+        }
+        AXUIElementSetMessagingTimeout(axWin, widTimeout)
+        var wid: CGWindowID = 0
+        guard lingerCGQueryAXGetWindow(axWin, &wid) == .success, wid > 0, targetWIDs.contains(wid) else {
+            continue
+        }
+        guard let titleTimeout = remainingTimeoutSeconds() else {
+            break
+        }
+        AXUIElementSetMessagingTimeout(axWin, titleTimeout)
+        var rawTitle: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(axWin, kAXTitleAttribute as CFString, &rawTitle)
+        let axTitle = ((rawTitle as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolvedTitle = axTitle
+        var subrole = ""
+        if resolvedTitle.isEmpty {
+            guard let descTimeout = remainingTimeoutSeconds() else {
+                break
+            }
+            AXUIElementSetMessagingTimeout(axWin, descTimeout)
+            var rawDesc: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(axWin, kAXDescriptionAttribute as CFString, &rawDesc)
+            resolvedTitle = ((rawDesc as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if resolvedTitle.isEmpty {
+            guard let subroleTimeout = remainingTimeoutSeconds() else {
+                break
+            }
+            AXUIElementSetMessagingTimeout(axWin, subroleTimeout)
+            var rawSubrole: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(axWin, kAXSubroleAttribute as CFString, &rawSubrole)
+            subrole = ((rawSubrole as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        out[wid] = MacAXWindowMeta(title: resolvedTitle, subrole: subrole)
+        if out.count >= targetWIDs.count {
+            break
+        }
+    }
+    return out
+}
+
+private func fallbackAXPanelTitle(_ meta: MacAXWindowMeta?) -> String {
+    guard let meta else {
+        return ""
+    }
+    if !meta.title.isEmpty {
+        return meta.title
+    }
+    switch meta.subrole {
+    case "AXFloatingWindow", "AXSystemFloatingWindow", "AXDialog", "AXSystemDialog":
+        return meta.subrole
+    default:
+        return ""
+    }
+}
+
 private func queryWindowDisplayInfo(pid: Int, windowID: Int64) -> [String: Any] {
     guard pid > 0, windowID > 0, windowID <= Int64(UInt32.max) else {
         return ["found": false]
@@ -323,12 +416,13 @@ private func queryWindowDisplayInfo(pid: Int, windowID: Int64) -> [String: Any] 
     ]
 }
 
-private func queryModalPanels(pid: Int, layers: [Int]) -> [[String: Any]] {
+private func queryModalPanels(pid: Int, layers: [Int], allowAXFallback: Bool = false) -> [[String: Any]] {
     guard pid > 0, !layers.isEmpty else {
         return []
     }
     let layerSet = Set(layers)
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    var pendingIndices: [(index: Int, wid: CGWindowID)] = []
     var out: [[String: Any]] = []
     for w in list {
         guard let ownerPID = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue,
@@ -354,6 +448,10 @@ private func queryModalPanels(pid: Int, layers: [Int]) -> [[String: Any]] {
             continue
         }
         let title = (w[kCGWindowName as String] as? String) ?? ""
+        let idx = out.count
+        if allowAXFallback && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pendingIndices.append((index: idx, wid: windowNumber.uint32Value))
+        }
         out.append([
             "window_id": windowNumber,
             "title": title,
@@ -362,6 +460,16 @@ private func queryModalPanels(pid: Int, layers: [Int]) -> [[String: Any]] {
             "height": height,
             "alpha": alpha,
         ])
+    }
+    if allowAXFallback && !pendingIndices.isEmpty {
+        let targetWIDs = Set(pendingIndices.map(\.wid))
+        let axByWID = queryAXWindowMetaByID(pid: pid, targetWIDs: targetWIDs)
+        for pending in pendingIndices {
+            let resolved = fallbackAXPanelTitle(axByWID[pending.wid])
+            if !resolved.isEmpty {
+                out[pending.index]["title"] = resolved
+            }
+        }
     }
     return out
 }
@@ -519,6 +627,30 @@ private func activateProcessPID(_ pid: Int) -> String {
     return "ok"
 }
 
+private func isAXTrustedForWindows(probePID: Int) -> Bool {
+    guard AXIsProcessTrusted() else {
+        return false
+    }
+    guard probePID > 0, probePID <= Int(Int32.max) else {
+        return true
+    }
+    let app = AXUIElementCreateApplication(pid_t(probePID))
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+          let axWindows = rawWindows as? [AXUIElement] else {
+        return false
+    }
+    for axWin in axWindows {
+        AXUIElementSetMessagingTimeout(axWin, 0.25)
+        var wid: CGWindowID = 0
+        if lingerCGQueryAXGetWindow(axWin, &wid) == .success, wid > 0 {
+            return true
+        }
+    }
+    return false
+}
+
 private func runMacCGQueryDaemon() {
     emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
     while let line = readLine(strippingNewline: true) {
@@ -541,10 +673,11 @@ private func runMacCGQueryDaemon() {
             case "modal_panels":
                 let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
                 let layers = (object["layers"] as? [NSNumber])?.map(\.intValue) ?? [8, 3]
+                let allowAX = (object["allow_ax_fallback"] as? Bool) == true
                 emitMacCGQueryJSON([
                     "id": reqID,
                     "ok": true,
-                    "result": queryModalPanels(pid: pid, layers: layers),
+                    "result": queryModalPanels(pid: pid, layers: layers, allowAXFallback: allowAX),
                 ])
             case "all_floating_panels":
                 let layer = (object["layer"] as? NSNumber)?.intValue ?? 3
@@ -567,6 +700,13 @@ private func runMacCGQueryDaemon() {
                     "id": reqID,
                     "ok": true,
                     "result": activateProcessPID(pid),
+                ])
+            case "ax_trusted":
+                let probePID = (object["pid"] as? NSNumber)?.intValue ?? 0
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": isAXTrustedForWindows(probePID: probePID),
                 ])
             default:
                 emitMacCGQueryJSON([

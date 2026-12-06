@@ -36,7 +36,10 @@ var (
 	// ErrNoAutoContext marks a dispatched tool failure for which the guest
 	// runtime must not issue an automatic post-failure observation read.
 	ErrNoAutoContext = errors.New("UI auto-context suppressed")
-	errFrameTooLarge = errors.New("UI protocol frame exceeds byte limit")
+	// ErrFrontWindowBlocked marks an unsent key call rejected because another
+	// window of the same macOS application sits in front of the target window.
+	ErrFrontWindowBlocked = errors.New("UI target window is behind front window")
+	errFrameTooLarge      = errors.New("UI protocol frame exceeds byte limit")
 )
 
 type codedError struct {
@@ -331,6 +334,9 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 				}
 				if snap := ErrorSnapshot(callErr); snap != "" {
 					reply["error_snapshot"] = snap
+				}
+				if errors.Is(callErr, ErrFrontWindowBlocked) {
+					reply["error_reason"] = "front_window_blocked"
 				}
 				err = c.send(hard, reply, r.opts.Limits.MaxProtocolBytes)
 			} else {

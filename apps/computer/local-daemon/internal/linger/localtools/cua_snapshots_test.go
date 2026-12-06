@@ -360,3 +360,79 @@ func TestSnapshotRowsPollingPreservesOtherWindowsCurrentSnapshot(t *testing.T) {
 		t.Fatal("expected newest distinct window snapshot retained")
 	}
 }
+
+func TestEffectiveWindowBoundsAndToggleAnnotations(t *testing.T) {
+	var elements []cuaElementRecord
+	rawElements := `[
+		{"element_index":0,"depth":0,"role":"AXWindow","frame":{"x":100,"y":50,"w":600,"h":400}},
+		{"element_index":1,"depth":1,"parent_index":0,"role":"AXButton","frame":{"x":114,"y":60,"w":14,"h":14}},
+		{"element_index":4,"depth":2,"parent_index":0,"role":"AXTextField","frame":{"x":200,"y":100,"w":240,"h":28}},
+		{"element_index":6,"depth":2,"parent_index":0,"role":"AXSlider","value":1,"min":0,"max":2,"frame":{"x":180,"y":220,"w":180,"h":20}},
+		{"element_index":8,"depth":2,"parent_index":0,"role":"AXRadioButton","selected":true},
+		{"element_index":9,"depth":2,"parent_index":0,"role":"AXRadioButton","selected":false},
+		{"element_index":10,"depth":2,"parent_index":0,"role":"AXCheckBox","value":"1"},
+		{"element_index":11,"depth":2,"parent_index":0,"role":"AXCheckBox","value":"1"},
+		{"element_index":12,"depth":2,"parent_index":0,"role":"AXRadioButton","selected":true}
+	]`
+	if err := json.Unmarshal([]byte(rawElements), &elements); err != nil {
+		t.Fatal(err)
+	}
+
+	// Text-only reads omit structuredContent.window_bounds; effectiveWindowBounds
+	// recovers window geometry from elements[0] (AXWindow) so elementCenter and
+	// detectMacChromeButtons both succeed.
+	s := newSnapshotRows(new(atomic.Uint64))
+	tree := strings.Join([]string{
+		"window_id=9 pid=42 snapshot_id=s00000077",
+		"",
+		`- [0] AXWindow "Dialog" [actions=[raise]]`,
+		`  - [1] AXButton [actions=[press]]`,
+		`  - [4] AXTextField (Search) [actions=[confirm]]`,
+		`  - [6] AXSlider [id=_NS:224]`,
+		`  - [8] AXRadioButton "Thesaurus" [actions=[press]]`,
+		`  - [9] AXRadioButton "Dictionary" [actions=[press]]`,
+		`  - [10] AXCheckBox "Match case" [actions=[press]]`,
+		`  - [11] AXCheckBox "Show [checked] items" [help="Already checked or selected" actions=[press]]`,
+		`  - [12] AXRadioButton "All" [selected] [actions=[press]]`,
+	}, "\n")
+	s.record(windowRead{
+		Snapshot: "s00000077",
+		PID:      42,
+		Window:   9,
+		Tree:     tree,
+		Elements: elements,
+	})
+	relX, relY, winW, winH, _, _, ok := s.elementCenter("s00000077:4")
+	if !ok || relX != 220 || relY != 64 || winW != 600 || winH != 400 {
+		t.Fatalf("elementCenter from root AXWindow frame = (%v,%v,%v,%v,ok=%v), want (220,64,600,400,true)", relX, relY, winW, winH, ok)
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": tree}},
+		"structuredContent": map[string]any{
+			"snapshot_id": "s00000077",
+			"elements":    elements,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleaned := string(cleanWindowStateResult(payload, true))
+	for _, want := range []string{
+		`[1] AXButton [window close button (AXCloseButton)] [actions=[press]]`,
+		`[6] AXSlider = \"1\" [id=_NS:224 range=0..2]`,
+		`[8] AXRadioButton \"Thesaurus\" [actions=[press]] [selected]`,
+		`[10] AXCheckBox \"Match case\" [actions=[press]] [checked]`,
+		`[11] AXCheckBox \"Show [checked] items\" [help=\"Already checked or selected\" actions=[press]] [checked]`,
+		`[12] AXRadioButton \"All\" [selected] [actions=[press]]`,
+	} {
+		if !strings.Contains(cleaned, want) {
+			t.Fatalf("cleanWindowStateResult missing %s in:\n%s", want, cleaned)
+		}
+	}
+	if strings.Contains(cleaned, `[9] AXRadioButton \"Dictionary\" [actions=[press]] [selected]`) ||
+		strings.Contains(cleaned, `actions=[press] selected`) ||
+		strings.Contains(cleaned, `[12] AXRadioButton \"All\" [selected] [actions=[press]] [selected]`) {
+		t.Fatalf("unselected, merged, or duplicated toggle token must not appear:\n%s", cleaned)
+	}
+}

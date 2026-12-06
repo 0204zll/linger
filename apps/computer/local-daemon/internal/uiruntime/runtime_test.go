@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -4382,6 +4383,987 @@ return { ok: next.text.includes("snapshot_id=s2") };
 	noSheetOut := execute(t, rNoSheet, `const app = await ui.app("TextEdit"); try { await app.saveSheet("/tmp/x.txt"); return "unexpected"; } catch (e) { return e.message; }`)
 	if !strings.Contains(string(noSheetOut.Value), "No Save/Export dialog detected") {
 		t.Fatalf("expected saveSheet without dialog to fail closed, got %s (calls=%v)", noSheetOut.Value, closedCalls)
+	}
+}
+
+func TestMacSaveSheetSwiftUIGoToFolderAndSliderCoercion(t *testing.T) {
+	frontBlockedErr := func() error {
+		return fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window 61 is not the app's front window; window 70 \"Save\" of this app is in front of it: %w", ErrFrontWindowBlocked)
+	}
+	var (
+		sheetOpen     bool
+		goOpen        bool
+		goTyped       bool
+		savedFileName string
+		lastSetVal    string
+		lastObsArgs   map[string]any
+		lastClickAt   map[string]any
+		lastTypedTok  string
+	)
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			var wins []map[string]any
+			if sheetOpen {
+				// WindowServer sheet CGWindowID 70 sits directly above its parent host 61,
+				// while sibling document 62 sits behind 61.
+				wins = []map[string]any{
+					{"window_id": 70, "pid": 55, "app_name": "TextEdit", "title": "Save", "layer": 0, "is_on_screen": true, "z_index": 220},
+					{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "Untitled", "layer": 0, "is_on_screen": true, "z_index": 210},
+					{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "notes.txt", "layer": 0, "is_on_screen": true, "z_index": 190},
+				}
+			} else {
+				wins = []map[string]any{
+					{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "Untitled", "layer": 0, "is_on_screen": true, "z_index": 210},
+					{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "notes.txt", "layer": 0, "is_on_screen": true, "z_index": 190},
+				}
+			}
+			out, _ := json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+			return out, nil
+		case "get_window_state":
+			lastObsArgs = args
+			wid, _ := args["window_id"].(float64)
+			switch int(wid) {
+			case 70:
+				out, _ := json.Marshal(map[string]any{
+					"_meta":             map[string]any{"degraded_reason": "ax_window_unresolved"},
+					"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+					"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 degraded=ax_window_unresolved"}},
+				})
+				return out, nil
+			case 62:
+				tree := "window_id=62 pid=55 snapshot_id=s00000062\n\n- [0] AXWindow \"notes.txt\" [actions=[raise]]\n  - [1] AXTextArea = \"other\""
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s00000062"},
+					"content":           []map[string]string{{"type": "text", "text": tree}},
+				})
+				return out, nil
+			case 61:
+				var lines []string
+				lines = append(lines, "window_id=61 pid=55 snapshot_id=s00000061", "", `- [0] AXWindow "Untitled" [actions=[raise]]`, `  - [1] AXTextArea = "draft"`)
+				if sheetOpen {
+					lines = append(lines,
+						`  - [5] AXSheet [id=save-panel]`,
+						`    - [6] AXTextField = "`+savedFileName+`" [id=saveAsNameTextField]`,
+						`    - [7] AXButton [id=OKButton actions=[press]]`,
+						`    - [8] AXButton [id=CancelButton actions=[press]]`,
+					)
+					if goOpen {
+						lines = append(lines,
+							`    - [9] AXSheet [id=GoToWindow]`,
+							`      - [10] AXTextField = "/Users/test" [id=PathTextField focused]`,
+						)
+					}
+				}
+				tree := strings.Join(lines, "\n")
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s00000061"},
+					"content":           []map[string]string{{"type": "text", "text": tree}},
+				})
+				return out, nil
+			case 80:
+				tree := "window_id=80 pid=90 snapshot_id=s00000080\n\n- [0] AXWindow \"Adjust\" [actions=[raise]]\n  - [4] AXTextField (Search) [actions=[confirm]]\n  - [6] AXSlider = \"1\" [id=_NS:224 range=0..2]"
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s00000080"},
+					"content":           []map[string]string{{"type": "text", "text": tree}},
+				})
+				return out, nil
+			}
+			return nil, fmt.Errorf("unexpected wid %v", wid)
+		case "hotkey":
+			if args["window_id"] == nil {
+				return nil, errors.New("window_id must stay bound on macOS sheet key calls")
+			}
+			if sheetOpen && args["attached_sheet"] != true {
+				return nil, frontBlockedErr()
+			}
+			keys, _ := args["keys"].([]any)
+			if len(keys) == 2 && keys[0] == "cmd" && keys[1] == "s" {
+				sheetOpen = true
+			} else if len(keys) == 3 && keys[0] == "cmd" && keys[1] == "shift" && keys[2] == "g" {
+				goOpen = true
+			}
+			tree := "window_id=61 pid=55 snapshot_id=s00000061\n\n- [0] AXWindow \"Untitled\" [actions=[raise]]\n  - [5] AXSheet [id=save-panel]"
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		case "press_key":
+			if args["window_id"] == nil {
+				return nil, errors.New("window_id must stay bound on macOS sheet key calls")
+			}
+			if sheetOpen && args["attached_sheet"] != true {
+				return nil, frontBlockedErr()
+			}
+			if args["key"] == "return" && goOpen && goTyped {
+				goOpen = false
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "key ok"}}})
+			return out, nil
+		case "type_text":
+			if tok, ok := args["element_token"].(string); ok && tok != "" {
+				lastTypedTok = tok
+				tree := "window_id=80 pid=90 snapshot_id=s00000080\n\n- [0] AXWindow \"Adjust\" [actions=[raise]]\n  - [4] AXTextField = \"ephemeral\" (Search) [actions=[confirm]]\n  - [6] AXSlider = \"1\" [id=_NS:224 range=0..2]"
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+				return out, nil
+			}
+			if args["window_id"] == nil {
+				return nil, errors.New("window_id must stay bound on macOS sheet key calls")
+			}
+			if sheetOpen && args["attached_sheet"] != true {
+				return nil, frontBlockedErr()
+			}
+			if txt, _ := args["text"].(string); txt == "/tmp/eval" && goOpen {
+				goTyped = true
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "typed"}}})
+			return out, nil
+		case "set_value":
+			var val string
+			switch rawVal := args["value"].(type) {
+			case string:
+				val = rawVal
+			case float64:
+				val = fmt.Sprintf("%g", rawVal)
+			default:
+				return nil, fmt.Errorf("unexpected set_value type %T", args["value"])
+			}
+			lastSetVal = val
+			tok, _ := args["element_token"].(string)
+			if strings.HasSuffix(tok, ":6") && args["window_id"] == float64(61) {
+				savedFileName = val
+			}
+			// SwiftUI GoToWindow ignores set_value: goOpen remains true until type_text + return.
+			wid, _ := args["window_id"].(float64)
+			if int(wid) == 80 {
+				tree := "window_id=80 pid=90 snapshot_id=s00000080\n\n- [0] AXWindow \"Adjust\" [actions=[raise]]\n  - [4] AXTextField (Search) [actions=[confirm]]\n  - [6] AXSlider = \"" + val + "\" [id=_NS:224 range=0..2]"
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+				return out, nil
+			}
+			tree := "window_id=61 pid=55 snapshot_id=s00000061\n\n- [0] AXWindow \"Untitled\" [actions=[raise]]\n  - [5] AXSheet [id=save-panel]\n    - [6] AXTextField = \"" + savedFileName + "\" [id=saveAsNameTextField]\n    - [7] AXButton [id=OKButton actions=[press]]"
+			if goOpen {
+				tree += "\n    - [9] AXSheet [id=GoToWindow]\n      - [10] AXTextField = \"" + val + "\" [id=PathTextField focused]"
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		case "click":
+			if args["x"] != nil {
+				lastClickAt = args
+			}
+			tok, _ := args["element_token"].(string)
+			if strings.HasSuffix(tok, ":7") && !goOpen {
+				sheetOpen = false
+			}
+			wid, _ := args["window_id"].(float64)
+			tree := fmt.Sprintf("window_id=%d pid=%v snapshot_id=s00000061\n\n- [0] AXWindow \"Untitled\" [actions=[raise]]", int(wid), args["pid"])
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// 1. Slider numeric coercion, unnamed AXTextField("", ...) lookup, camelCase observe options, and v.clickAt.
+	sliderRes := execute(t, r, `
+const w = ui.window(90, 80);
+let v = await w.observe({maxDepth: 4, maxElements: 120, timeoutMs: 2500});
+v = await v.setValue(6, 1.6);
+v = await v.type("AXTextField", "", "ephemeral");
+v = await v.clickAt(310, 44);
+return { ok: true };
+`)
+	if !strings.Contains(string(sliderRes.Value), `"ok":true`) {
+		t.Fatalf("slider/type/clickAt script failed: %s", sliderRes.Value)
+	}
+	if lastSetVal != "1.6" {
+		t.Fatalf("expected numeric setValue coerced to \"1.6\", got %q", lastSetVal)
+	}
+	if lastTypedTok != "s00000080:4" {
+		t.Fatalf("expected unnamed AXTextField \"\" to match [4], got %q", lastTypedTok)
+	}
+	if lastClickAt["x"] != float64(310) || lastClickAt["y"] != float64(44) {
+		t.Fatalf("expected v.clickAt to click window coordinates (310,44), got %+v", lastClickAt)
+	}
+	if _, bad := lastObsArgs["maxDepth"]; bad {
+		t.Fatalf("camelCase maxDepth leaked to get_window_state: %+v", lastObsArgs)
+	}
+
+	// 2. Multi-window NSSavePanel with unresolved sheet CGWindowID 70, sibling 62,
+	//    structured front-window key guard on 61, and SwiftUI GoToWindow requiring type_text + Return.
+	sheetOpen = true
+	saveRes := execute(t, r, `
+const app = await ui.app("TextEdit");
+return await app.saveSheet("/tmp/eval/out.txt");
+`)
+	if !strings.Contains(string(saveRes.Value), `"saved":true`) || savedFileName != "out.txt" || sheetOpen || goOpen {
+		t.Fatalf("saveSheet failed: val=%s savedFileName=%q sheetOpen=%v goOpen=%v", saveRes.Value, savedFileName, sheetOpen, goOpen)
+	}
+}
+
+func TestMacSheetIsolationClickAtAndGoToFolderSafety(t *testing.T) {
+	var (
+		win61HasSheet            = true
+		win62Frontmost           = false
+		win70Present             = false
+		win72HasSheet            = false
+		win72AppearsAfterCmdS    = false
+		sixSiblingsTwoSheetHosts = false
+		failListWindowsOnce      = false
+		batchZeroStepsBlocked    = false
+		goMode                   = "" // "path_missing_goto_open" | "both_close_on_retry_click"
+		flipAfterFirstObs        = false
+		flipAfterFirstShot       = false
+		obs61Count               int
+		windowlessKeyCalls       int
+		attachedSheetPresses     int
+		win72Mutations           int
+		confirmClicks            int
+		runActionsCalls          int
+		clickedWids              []int
+		typedIntoSearch          int
+	)
+	rMac := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			if failListWindowsOnce {
+				failListWindowsOnce = false
+				return nil, errors.New("UI tool failed: list_windows transient failure")
+			}
+			if sixSiblingsTwoSheetHosts {
+				wins := []map[string]any{
+					{"window_id": 70, "pid": 55, "app_name": "TextEdit", "title": "", "layer": 0, "is_on_screen": true, "z_index": 300},
+					{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "Doc1", "layer": 0, "is_on_screen": true, "z_index": 260},
+					{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "Doc2", "layer": 0, "is_on_screen": true, "z_index": 250},
+					{"window_id": 63, "pid": 55, "app_name": "TextEdit", "title": "Doc3", "layer": 0, "is_on_screen": true, "z_index": 240},
+					{"window_id": 64, "pid": 55, "app_name": "TextEdit", "title": "Doc4", "layer": 0, "is_on_screen": true, "z_index": 230},
+					{"window_id": 65, "pid": 55, "app_name": "TextEdit", "title": "Doc5", "layer": 0, "is_on_screen": true, "z_index": 220},
+					{"window_id": 66, "pid": 55, "app_name": "TextEdit", "title": "Doc6", "layer": 0, "is_on_screen": true, "z_index": 210},
+				}
+				out, _ := json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+				return out, nil
+			}
+			var wins []map[string]any
+			if win70Present {
+				wins = append(wins, map[string]any{"window_id": 70, "pid": 55, "app_name": "TextEdit", "title": "", "layer": 0, "is_on_screen": true, "z_index": 300})
+			}
+			if win62Frontmost {
+				wins = append(wins,
+					map[string]any{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "DocB", "layer": 0, "is_on_screen": true, "z_index": 250},
+					map[string]any{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 200},
+				)
+			} else {
+				wins = append(wins,
+					map[string]any{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 250},
+					map[string]any{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "DocB", "layer": 0, "is_on_screen": true, "z_index": 200},
+				)
+			}
+			resp := map[string]any{"structuredContent": map[string]any{"windows": wins}}
+			if win72HasSheet {
+				wins = append(wins, map[string]any{"window_id": 72, "pid": 55, "app_name": "TextEdit", "title": "DocC", "layer": 0, "is_on_screen": true, "z_index": 180})
+				resp["structuredContent"] = map[string]any{"windows": wins, "modal_window_ids": []int{71, 72}}
+				resp["_meta"] = map[string]any{"modal_window_ids": []int{71, 72}}
+			}
+			out, _ := json.Marshal(resp)
+			return out, nil
+		case "get_window_state":
+			wid, _ := args["window_id"].(float64)
+			switch int(wid) {
+			case 70:
+				out, _ := json.Marshal(map[string]any{
+					"_meta":             map[string]any{"degraded_reason": "ax_window_unresolved"},
+					"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+					"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 degraded=ax_window_unresolved"}},
+				})
+				return out, nil
+			case 71:
+				lines := []string{
+					"window_id=71 pid=55 snapshot_id=s71",
+					"",
+					`- [0] AXWindow "Inspector" [subrole=AXDialog actions=[raise]]`,
+					`  - [1] AXStaticText = "Document info"`,
+				}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s71"},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			case 72:
+				lines := []string{
+					"window_id=72 pid=55 snapshot_id=s72",
+					"",
+					`- [0] AXWindow "DocC" [actions=[raise]]`,
+					`  - [5] AXSheet [id=save-panel]`,
+					`    - [6] AXTextField = "docC.txt" [id=saveAsNameTextField]`,
+					`    - [7] AXButton [id=OKButton actions=[press]]`,
+				}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s72"},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			case 61:
+				if args["include_accessibility_tree"] == false && flipAfterFirstShot {
+					flipAfterFirstShot = false
+					win62Frontmost = true
+				}
+				obs61Count++
+				if flipAfterFirstObs && obs61Count == 2 {
+					win61HasSheet = false
+					win62Frontmost = true
+				}
+				lines := []string{"window_id=61 pid=55 snapshot_id=s61", "", `- [0] AXWindow "DocA" [actions=[raise]]`, `  - [2] AXTextField (Search) [focused actions=[confirm]]`}
+				if win61HasSheet || sixSiblingsTwoSheetHosts {
+					lines = append(lines,
+						`  - [5] AXSheet [id=save-panel]`,
+						`    - [6] AXTextField = "a.txt" [id=saveAsNameTextField]`,
+						`    - [7] AXButton [id=OKButton actions=[press]]`,
+					)
+					switch goMode {
+					case "goto_ready":
+						lines = append(lines,
+							`    - [9] AXSheet [id=GoToWindow]`,
+							`      - [10] AXTextField = "/Users" [id=PathTextField]`,
+						)
+					case "path_missing_goto_open":
+						lines = append(lines, `    - [9] AXSheet [id=GoToWindow]`)
+					case "both_closed":
+						// Neither GoToWindow nor PathTextField remains on the un-navigated Save sheet.
+					}
+				}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s61"},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			case 62, 63, 64, 65:
+				lines := []string{fmt.Sprintf("window_id=%d pid=55 snapshot_id=s%d", int(wid), int(wid)), "", `- [0] AXWindow "DocB" [actions=[raise]]`, `  - [1] AXTextArea = "important"`}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": fmt.Sprintf("s%d", int(wid))},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			case 66:
+				lines := []string{
+					"window_id=66 pid=55 snapshot_id=s66",
+					"",
+					`- [0] AXWindow "Doc6" [actions=[raise]]`,
+					`  - [5] AXSheet [id=save-panel]`,
+					`    - [7] AXButton [id=OKButton actions=[press]]`,
+				}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s66"},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			}
+			return nil, fmt.Errorf("unexpected wid %v", wid)
+		case "press_key":
+			if args["window_id"] == nil {
+				windowlessKeyCalls++
+			}
+			if args["window_id"] == float64(72) {
+				win72Mutations++
+			}
+			if args["attached_sheet"] == true {
+				attachedSheetPresses++
+			}
+			if (win62Frontmost && args["window_id"] == float64(61)) || (batchZeroStepsBlocked && args["window_id"] == float64(61) && args["attached_sheet"] != true) {
+				return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window 61 is not the app's front window: %w", ErrFrontWindowBlocked)
+			}
+			if args["key"] == "return" && goMode == "goto_ready" {
+				// Simulate PathTextField vanishing after first Return while GoToWindow + focused Search remain.
+				goMode = "path_missing_goto_open"
+			}
+			tree := "window_id=61 pid=55 snapshot_id=s61\n\n- [0] AXWindow \"DocA\" [actions=[raise]]\n  - [2] AXTextField (Search) [focused actions=[confirm]]"
+			if win61HasSheet {
+				tree += "\n  - [5] AXSheet [id=save-panel]\n    - [6] AXTextField = \"a.txt\" [id=saveAsNameTextField]\n    - [7] AXButton [id=OKButton actions=[press]]"
+				switch goMode {
+				case "goto_ready":
+					tree += "\n    - [9] AXSheet [id=GoToWindow]\n      - [10] AXTextField = \"/Users\" [id=PathTextField]"
+				case "path_missing_goto_open":
+					tree += "\n    - [9] AXSheet [id=GoToWindow]"
+				}
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		case "hotkey":
+			if args["window_id"] == nil {
+				windowlessKeyCalls++
+			}
+			if args["window_id"] == float64(72) {
+				win72Mutations++
+			}
+			keys, _ := args["keys"].([]any)
+			if len(keys) == 2 && keys[0] == "cmd" && keys[1] == "s" && win72AppearsAfterCmdS {
+				win72HasSheet = true
+			}
+			if len(keys) == 2 && keys[0] == "cmd" && keys[1] == "a" && (goMode == "path_missing_goto_open" || goMode == "both_closed") {
+				typedIntoSearch++
+			}
+			resp := map[string]any{
+				"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%v pid=55 snapshot_id=s61\n\n- [0] AXWindow \"DocA\" [actions=[raise]]", args["window_id"])}},
+			}
+			if win72HasSheet {
+				resp["_meta"] = map[string]any{"modal_window_ids": []int{71, 72}}
+			}
+			out, _ := json.Marshal(resp)
+			return out, nil
+		case "type_text":
+			if args["window_id"] == nil {
+				windowlessKeyCalls++
+			}
+			if args["window_id"] == float64(72) {
+				win72Mutations++
+			}
+			if goMode == "path_missing_goto_open" || goMode == "both_closed" {
+				typedIntoSearch++
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "typed"}}})
+			return out, nil
+		case "set_value":
+			if args["window_id"] == float64(72) {
+				win72Mutations++
+			}
+			tree := "window_id=61 pid=55 snapshot_id=s61\n\n- [0] AXWindow \"DocA\" [actions=[raise]]\n  - [2] AXTextField (Search) [focused actions=[confirm]]\n  - [5] AXSheet [id=save-panel]\n    - [6] AXTextField = \"a.txt\" [id=saveAsNameTextField]\n    - [7] AXButton [id=OKButton actions=[press]]"
+			if goMode != "" {
+				tree += "\n    - [9] AXSheet [id=GoToWindow]\n      - [10] AXTextField = \"/tmp/eval\" [id=PathTextField]"
+			}
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		case "click":
+			wid, _ := args["window_id"].(float64)
+			if args["x"] != nil {
+				clickedWids = append(clickedWids, int(wid))
+			}
+			if int(wid) == 72 {
+				win72Mutations++
+			}
+			tok, _ := args["element_token"].(string)
+			if strings.HasSuffix(tok, ":7") {
+				confirmClicks++
+			}
+			if strings.HasSuffix(tok, ":10") && goMode == "both_close_on_retry_click" {
+				goMode = "both_closed"
+				return nil, errors.New("UI tool failed: element 10 no longer exists")
+			}
+			tree := fmt.Sprintf("window_id=%d pid=55 snapshot_id=s61\n\n- [0] AXWindow \"DocA\" [actions=[raise]]", int(wid))
+			out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": tree}}})
+			return out, nil
+		case "run_actions":
+			runActionsCalls++
+			if batchZeroStepsBlocked {
+				return nil, fmt.Errorf("Step 1 was not sent: COMPUTER_INPUT_NOT_SENT: window 61 is not the app's front window: %w. Step 2 was not sent.", ErrFrontWindowBlocked)
+			}
+			// Step 1 succeeded, step 2 failed with front-window prose (no ErrFrontWindowBlocked).
+			return nil, errors.New("UI tool failed: Step 1 completed. Do not replay the completed steps. Step 2 was not sent: COMPUTER_INPUT_NOT_SENT: window 61 is not the app's front window")
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// 1. Stale view whose sheet closed before re-observing 61 while 62 is frontmost rejects press("right").
+	win61HasSheet = true
+	win62Frontmost = false
+	flipAfterFirstObs = true
+	obs61Count = 0
+	staleSheetRes := execute(t, rMac, `
+const w61 = ui.window(55, 61);
+const oldView = await w61.observe();
+const freshView = await w61.observe({full: true});
+let staleErr = "";
+try {
+  await oldView.press("right");
+} catch (e) {
+  staleErr = e.message;
+}
+return {
+  oldHadSheet: oldView.text.includes("save-panel"),
+  freshNoSheet: !freshView.text.includes("save-panel"),
+  staleErr,
+};
+`)
+	flipAfterFirstObs = false
+	if windowlessKeyCalls != 0 ||
+		attachedSheetPresses != 0 ||
+		!strings.Contains(string(staleSheetRes.Value), `"oldHadSheet":true`) ||
+		!strings.Contains(string(staleSheetRes.Value), `"freshNoSheet":true`) ||
+		!strings.Contains(string(staleSheetRes.Value), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("stale closed-sheet view leaked input: windowless=%d attached=%d res=%s", windowlessKeyCalls, attachedSheetPresses, staleSheetRes.Value)
+	}
+
+	// 2. Asynchronous sheet close without re-observing 61 while 62 is frontmost uses the zero-RPC
+	//    guest gate (zero extra list_windows/get_window_state probes, window_id=61 kept bound) and
+	//    surfaces the daemon's atomic refusal cleanly.
+	var asyncObsCount, asyncListCount int
+	rMacAsync := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			asyncListCount++
+			wins := []map[string]any{
+				{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "DocB", "layer": 0, "is_on_screen": true, "z_index": 250},
+				{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 200},
+			}
+			out, _ := json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+			return out, nil
+		case "get_window_state":
+			asyncObsCount++
+			wid, _ := args["window_id"].(float64)
+			if int(wid) == 61 && asyncObsCount == 1 {
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s61"},
+					"content":           []map[string]string{{"type": "text", "text": "window_id=61 pid=55 snapshot_id=s61\n\n- [0] AXWindow \"DocA\" [actions=[raise]]\n  - [5] AXSheet [id=save-panel]"}},
+				})
+				return out, nil
+			}
+			out, _ := json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "sother"},
+				"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=sother\n\n- [0] AXWindow \"Doc\" [actions=[raise]]", int(wid))}},
+			})
+			return out, nil
+		case "press_key":
+			if args["window_id"] == nil {
+				windowlessKeyCalls++
+			}
+			if args["attached_sheet"] == true {
+				attachedSheetPresses++
+			}
+			return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: window 61 is not the app's front window: %w", ErrFrontWindowBlocked)
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	asyncCloseRes := execute(t, rMacAsync, `
+const v = await ui.window(55, 61).observe();
+let errMsg = "";
+try { await v.press("right"); } catch (e) { errMsg = e.message; }
+return { errMsg };
+`)
+	if windowlessKeyCalls != 0 || attachedSheetPresses != 1 || asyncListCount != 0 || asyncObsCount != 2 || !strings.Contains(string(asyncCloseRes.Value), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("asynchronous sheet close unexpected RPCs: windowless=%d attached=%d lists=%d obs=%d res=%s", windowlessKeyCalls, attachedSheetPresses, asyncListCount, asyncObsCount, asyncCloseRes.Value)
+	}
+
+	// 3. Batch repeat failure: partial completion (Step 1 completed) does NOT replay Step 1,
+	//    while 0-step-completed ErrFrontWindowBlocked preserves __errorReason across attachViewContext
+	//    and retries each step with window_id=61 + attached_sheet=true.
+	win61HasSheet = true
+	win62Frontmost = false
+	win70Present = false
+	runActionsCalls = 0
+	attachedSheetPresses = 0
+	partialBatchRes := execute(t, rMac, `
+const v = await ui.window(55, 61).observe();
+let errMsg = "";
+try {
+  await v.press("down", {repeat: 2});
+} catch (e) {
+  errMsg = e.message;
+}
+return { errMsg };
+`)
+	if runActionsCalls != 1 || windowlessKeyCalls != 0 || attachedSheetPresses != 0 || !strings.Contains(string(partialBatchRes.Value), "Step 1 completed") {
+		t.Fatalf("partial batch replayed completed step: runActions=%d windowless=%d attached=%d res=%s", runActionsCalls, windowlessKeyCalls, attachedSheetPresses, partialBatchRes.Value)
+	}
+
+	win70Present = true
+	batchZeroStepsBlocked = true
+	runActionsCalls = 0
+	attachedSheetPresses = 0
+	zeroStepBatchRes := execute(t, rMac, `
+const v = await ui.window(55, 61).observe();
+const next = await v.press("down", {repeat: 2});
+return { wid: next.window_id, hasSheet: next.text.includes("save-panel") };
+`)
+	batchZeroStepsBlocked = false
+	win70Present = false
+	if runActionsCalls != 1 || attachedSheetPresses != 2 || windowlessKeyCalls != 0 || !strings.Contains(string(zeroStepBatchRes.Value), `"wid":61`) {
+		t.Fatalf("0-step blocked batch failed to retry with bound window_id=61: runActions=%d attached=%d windowless=%d res=%s", runActionsCalls, attachedSheetPresses, windowlessKeyCalls, zeroStepBatchRes.Value)
+	}
+
+	// 4. Concurrent Promise.all keys expire the earlier view at dispatch.
+	win61HasSheet = false
+	win62Frontmost = false
+	clickedWids = nil
+	concurrentKeysRes := execute(t, rMac, `
+const v = await ui.window(55, 61).observe();
+const [v1, v2] = await Promise.all([v.press("left"), v.press("right")]);
+let v1Expired = "";
+try {
+  await v1.clickAt(15, 15);
+} catch (e) {
+  v1Expired = e.message;
+}
+await v2.clickAt(20, 20);
+return { v1Expired };
+`)
+	if !strings.Contains(string(concurrentKeysRes.Value), "Window observation expired") || len(clickedWids) != 1 || clickedWids[0] != 61 {
+		t.Fatalf("concurrent key views failed to expire earlier view: clickedWids=%v res=%s", clickedWids, concurrentKeysRes.Value)
+	}
+
+	// 5. Cross-document saveSheet isolation (61 vs 72):
+	//    (a) Multiple pre-existing modals [71, 72] where 72 hosts DocC's Save sheet -> 0 mutations on 72.
+	//    (b) Pre-check list_windows failure -> fails closed before Cmd+S with 0 mutations on 72.
+	//    (c) Sibling document 72 opening its own AXSheet after Cmd+S on 61 -> rejected (0 mutations on 72, throws).
+	for _, sub := range []struct {
+		name         string
+		preSheet72   bool
+		appearAfterS bool
+		failListPre  bool
+		wantErr      string
+	}{
+		{"multi_modal_preexisting_71_72", true, false, false, "No Save/Export dialog detected"},
+		{"precheck_list_windows_error", true, false, true, "list_windows transient failure"},
+		{"sibling_72_axsheet_after_cmds", false, true, false, "No Save/Export dialog detected"},
+	} {
+		if err := rMac.Reset(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		win61HasSheet = false
+		win62Frontmost = false
+		win72HasSheet = sub.preSheet72
+		win72AppearsAfterCmdS = sub.appearAfterS
+		failListWindowsOnce = false
+		win72Mutations = 0
+		confirmClicks = 0
+		// Observe target document 61 first so Cmd+S is sent to 61 while [71, 72] exist on the same PID.
+		_ = execute(t, rMac, `const app = await ui.app("TextEdit"); await app.observe({window_id: 61}); return true;`)
+		failListWindowsOnce = sub.failListPre
+		crossDocRes := execute(t, rMac, `
+const app = await ui.app("TextEdit");
+let errMsg = "";
+try {
+  await app.saveSheet("/tmp/eval/steal.txt", {openShortcut: ["cmd", "s"]});
+} catch (e) {
+  errMsg = e.message;
+}
+return { errMsg };
+`)
+		win72HasSheet = false
+		win72AppearsAfterCmdS = false
+		failListWindowsOnce = false
+		if win72Mutations != 0 || confirmClicks != 0 || !strings.Contains(string(crossDocRes.Value), sub.wantErr) {
+			t.Fatalf("cross-document saveSheet (%s) failed: win72Mutations=%d confirmClicks=%d res=%s", sub.name, win72Mutations, confirmClicks, crossDocRes.Value)
+		}
+	}
+
+	// 6. app.clickAt invalidation:
+	//    (a) Popup 62 appearing after screenshot rejects clickAt(25,25).
+	//    (b) Concurrent input on the SAME window 61 while app.clickAt awaits list_windows rejects clickAt(25,25).
+	if err := rMac.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	win61HasSheet = false
+	win62Frontmost = false
+	flipAfterFirstShot = true
+	clickedWids = nil
+	popupClickRes := execute(t, rMac, `
+const app = await ui.app("TextEdit");
+await app.screenshot();
+let errMsg = "";
+try {
+  await app.clickAt(25, 25);
+} catch (e) {
+  errMsg = e.message;
+}
+return { errMsg };
+`)
+	if len(clickedWids) != 0 || !strings.Contains(string(popupClickRes.Value), "Active window changed from 61 to 62") {
+		t.Fatalf("popup before app.clickAt leaked click: clickedWids=%v res=%s", clickedWids, popupClickRes.Value)
+	}
+
+	if err := rMac.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clickedWids = nil
+	concurrentClickAtRes := execute(t, rMac, `
+const app = await ui.app("TextEdit");
+const v = await app.observe();
+await app.screenshot();
+let clickErr = "";
+await Promise.all([
+  app.clickAt(25, 25).catch(e => { clickErr = e.message; }),
+  v.press("pagedown"),
+]);
+return { clickErr };
+`)
+	if len(clickedWids) != 0 || !strings.Contains(string(concurrentClickAtRes.Value), "Window coordinate observation expired") {
+		t.Fatalf("concurrent same-window key during app.clickAt failed to block stale click: clickedWids=%v res=%s", clickedWids, concurrentClickAtRes.Value)
+	}
+
+	// 7. Go-to-Folder disappearing input safety:
+	//    (a) PathTextField disappears after first Return while GoToWindow + focused Search remain -> 0 mistypes AND saveSheet throws (0 confirm clicks).
+	//    (b) Both PathTextField and GoToWindow close during retry click -> 0 mistypes AND saveSheet throws (0 confirm clicks).
+	for _, mode := range []string{"goto_ready", "both_close_on_retry_click"} {
+		if err := rMac.Reset(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		win61HasSheet = true
+		win62Frontmost = false
+		goMode = mode
+		typedIntoSearch = 0
+		confirmClicks = 0
+		rGoDrop := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			switch c.Method {
+			case "list_windows":
+				wins := []map[string]any{{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 250}}
+				out, _ := json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+				return out, nil
+			case "get_window_state":
+				lines := []string{
+					"window_id=61 pid=55 snapshot_id=s61",
+					"",
+					`- [0] AXWindow "DocA" [actions=[raise]]`,
+					`  - [2] AXTextField (Search) [focused actions=[confirm]]`,
+					`  - [5] AXSheet [id=save-panel]`,
+					`    - [6] AXTextField = "a.txt" [id=saveAsNameTextField]`,
+					`    - [7] AXButton [id=OKButton actions=[press]]`,
+				}
+				switch goMode {
+				case "goto_ready", "both_close_on_retry_click":
+					lines = append(lines,
+						`    - [9] AXSheet [id=GoToWindow]`,
+						`      - [10] AXTextField = "/Users" [id=PathTextField]`,
+					)
+				case "path_missing_goto_open":
+					lines = append(lines, `    - [9] AXSheet [id=GoToWindow]`)
+				case "both_closed":
+				}
+				out, _ := json.Marshal(map[string]any{
+					"structuredContent": map[string]any{"snapshot_id": "s61"},
+					"content":           []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}},
+				})
+				return out, nil
+			case "set_value":
+				lines := []string{
+					"window_id=61 pid=55 snapshot_id=s61",
+					"",
+					`- [0] AXWindow "DocA" [actions=[raise]]`,
+					`  - [2] AXTextField (Search) [focused actions=[confirm]]`,
+					`  - [5] AXSheet [id=save-panel]`,
+					`    - [6] AXTextField = "a.txt" [id=saveAsNameTextField]`,
+					`    - [7] AXButton [id=OKButton actions=[press]]`,
+					`    - [9] AXSheet [id=GoToWindow]`,
+					`      - [10] AXTextField = "/tmp/eval" [id=PathTextField]`,
+				}
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": strings.Join(lines, "\n")}}})
+				return out, nil
+			case "press_key":
+				if args["key"] == "return" && goMode == "goto_ready" {
+					goMode = "path_missing_goto_open"
+				}
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}})
+				return out, nil
+			case "hotkey":
+				keys, _ := args["keys"].([]any)
+				if len(keys) == 2 && keys[0] == "cmd" && keys[1] == "a" {
+					typedIntoSearch++
+				}
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}})
+				return out, nil
+			case "type_text":
+				typedIntoSearch++
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}})
+				return out, nil
+			case "click":
+				tok, _ := args["element_token"].(string)
+				if strings.HasSuffix(tok, ":7") {
+					confirmClicks++
+				}
+				if strings.HasSuffix(tok, ":10") && goMode == "both_close_on_retry_click" {
+					goMode = "both_closed"
+					return nil, errors.New("UI tool failed: element 10 no longer exists")
+				}
+				out, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}})
+				return out, nil
+			default:
+				return nil, fmt.Errorf("unexpected method %s", c.Method)
+			}
+		}, Limits{})
+		goDropRes := execute(t, rGoDrop, `
+const app = await ui.app("TextEdit");
+let errMsg = "";
+let savedFlag = false;
+try {
+  const res = await app.saveSheet("/tmp/eval/search_leak.txt");
+  savedFlag = Boolean(res?.saved);
+} catch (e) {
+  errMsg = e.message;
+}
+return { errMsg, savedFlag };
+`)
+		if typedIntoSearch != 0 || confirmClicks != 0 || !strings.Contains(string(goDropRes.Value), `"savedFlag":false`) || !strings.Contains(string(goDropRes.Value), "Go-to-Folder") {
+			t.Fatalf("Go-to-Folder drop mode %s failed: typedIntoSearch=%d confirmClicks=%d res=%s", mode, typedIntoSearch, confirmClicks, goDropRes.Value)
+		}
+	}
+	goMode = ""
+
+	// 8. Sheet-host discovery:
+	//    (a) Unresolved 70 with only ordinary non-sheet sibling 62 preserves 70's degraded state.
+	//    (b) Unresolved 70 with 6 siblings where #1 (61) and #6 (66) both host AXSheet detects ambiguity and preserves 70.
+	if err := rMac.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	win61HasSheet = false
+	win62Frontmost = true
+	win70Present = true
+	noHostRes := execute(t, rMac, `
+const app = await ui.app("TextEdit");
+const v = await app.observe();
+return { wid: v.window_id, degraded: v._meta?.degraded_reason || "" };
+`)
+	if !strings.Contains(string(noHostRes.Value), `"wid":70`) || !strings.Contains(string(noHostRes.Value), `"degraded":"ax_window_unresolved"`) {
+		t.Fatalf("expected degraded wid 70 preserved when no sibling has a sheet, got %s", noHostRes.Value)
+	}
+
+	if err := rMac.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sixSiblingsTwoSheetHosts = true
+	ambig6Res := execute(t, rMac, `
+const app = await ui.app("TextEdit");
+const v = await app.observe();
+return { wid: v.window_id, degraded: v._meta?.degraded_reason || "" };
+`)
+	sixSiblingsTwoSheetHosts = false
+	win70Present = false
+	if !strings.Contains(string(ambig6Res.Value), `"wid":70`) || !strings.Contains(string(ambig6Res.Value), `"degraded":"ax_window_unresolved"`) {
+		t.Fatalf("expected degraded wid 70 preserved when siblings #1 (61) and #6 (66) both host sheets, got %s", ambig6Res.Value)
+	}
+
+	// 9. Windows runtime: concurrent Promise.all keys expire earlier view at dispatch.
+	var winClicks int
+	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state", "press_key":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=9 pid=88 snapshot_id=swin\n- [1] Button \"OK\""}]}`), nil
+		case "click":
+			winClicks++
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=9 pid=88 snapshot_id=swin2\n- [1] Button \"OK\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected windows call %s", c.Method)
+		}
+	}, Limits{})
+	winConcurrentRes := execute(t, rWin, `
+const v = await ui.window(88, 9).observe();
+const [v1, v2] = await Promise.all([v.press("left"), v.press("right")]);
+let expiredErr = "";
+try { await v1.clickAt(10, 10); } catch (e) { expiredErr = e.message; }
+await v2.clickAt(12, 12);
+return { expiredErr };
+`)
+	if winClicks != 1 || !strings.Contains(string(winConcurrentRes.Value), "Window observation expired") {
+		t.Fatalf("Windows concurrent keys failed: winClicks=%d res=%s", winClicks, winConcurrentRes.Value)
+	}
+
+	// 10. Linux runtime rejects window-relative clickAt on both v and app without dispatching click.
+	var linuxClicks int
+	rLinux := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"window_id":11,"pid":77,"app_name":"gedit","title":"Unsaved","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Unsaved\" (pid=77, id=11)\n[1] push button \"Save\""}]}`), nil
+		case "click":
+			linuxClicks++
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux call %s", c.Method)
+		}
+	}, Limits{})
+	linuxClickAtRes := execute(t, rLinux, `
+const app = await ui.app("gedit");
+const v = await app.observe();
+let vErr = "", appErr = "";
+try { await v.clickAt(25, 25); } catch (e) { vErr = e.message; }
+try { await app.clickAt(25, 25); } catch (e) { appErr = e.message; }
+return { vErr, appErr };
+`)
+	if linuxClicks != 0 || !strings.Contains(string(linuxClickAtRes.Value), "not supported on Linux") {
+		t.Fatalf("Linux clickAt rejection failed: linuxClicks=%d res=%s", linuxClicks, linuxClickAtRes.Value)
+	}
+
+	// 11. Zero-window macOS app.hotkey normalizes variadic, chord-string, and object forms,
+	//     and chained app.clickAt after explicit app.observe({window_id: panelWid}) preserves
+	//     secondary/floating-panel window pinning across multiple clicks.
+	var windowlessHotkeys [][]string
+	rWindowless := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"pid":9315,"windows":[]}}`), nil
+		case "hotkey":
+			rawKeys, _ := args["keys"].([]any)
+			var chord []string
+			for _, k := range rawKeys {
+				s, _ := k.(string)
+				chord = append(chord, s)
+			}
+			windowlessHotkeys = append(windowlessHotkeys, chord)
+			return json.RawMessage(`{"content":[{"type":"text","text":"hotkey sent"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected windowless call %s", c.Method)
+		}
+	}, Limits{})
+	windowlessRes := execute(t, rWindowless, `
+const app = await ui.app("TextEdit");
+await app.hotkey("cmd", "n");
+await app.hotkey("cmd++");
+await app.hotkey({keys: ["cmd", "shift", "n"]});
+return { count: 3 };
+`)
+	if len(windowlessHotkeys) != 3 ||
+		!slices.Equal(windowlessHotkeys[0], []string{"cmd", "n"}) ||
+		!slices.Equal(windowlessHotkeys[1], []string{"cmd", "+"}) ||
+		!slices.Equal(windowlessHotkeys[2], []string{"cmd", "shift", "n"}) {
+		t.Fatalf("windowless macOS app.hotkey normalization failed: got=%v res=%s", windowlessHotkeys, windowlessRes.Value)
+	}
+
+	var panelClickedWids []int
+	rChainedPanel := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[
+				{"window_id":61,"pid":55,"app_name":"Preview","title":"sample.png","layer":0,"is_on_screen":true,"z_index":300},
+				{"window_id":88,"pid":55,"app_name":"Preview","title":"Adjust Color","layer":3,"is_on_screen":true,"z_index":290}
+			]}}`), nil
+		case "get_window_state":
+			wid, _ := args["window_id"].(float64)
+			out, _ := json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": fmt.Sprintf("s%d", int(wid))},
+				"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=s%d\n\n- [0] AXWindow \"Panel\"", int(wid), int(wid))}},
+			})
+			return out, nil
+		case "click":
+			wid, _ := args["window_id"].(float64)
+			panelClickedWids = append(panelClickedWids, int(wid))
+			out, _ := json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": fmt.Sprintf("s%dc", int(wid))},
+				"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=s%dc\n\n- [0] AXWindow \"Panel\"", int(wid), int(wid))}},
+			})
+			return out, nil
+		default:
+			return nil, fmt.Errorf("unexpected chained panel call %s", c.Method)
+		}
+	}, Limits{})
+	chainedPanelRes := execute(t, rChainedPanel, `
+const app = await ui.app("Preview");
+await app.observe({window_id: 88, screenshot: true});
+await app.clickAt(40, 24);
+await app.clickAt(80, 24);
+return { ok: true };
+`)
+	if !slices.Equal(panelClickedWids, []int{88, 88}) {
+		t.Fatalf("chained app.clickAt on explicitly observed floating panel failed: wids=%v res=%s", panelClickedWids, chainedPanelRes.Value)
 	}
 }
 

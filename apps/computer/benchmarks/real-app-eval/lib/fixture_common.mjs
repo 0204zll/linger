@@ -152,6 +152,23 @@ export function extractCodexToolTraceFromJsonl(rawJsonl, inputsOnly = false) {
       const obj = JSON.parse(trimmed);
       if (obj?.type === "response_item" && allowed.has(obj?.payload?.type)) {
         chunks.push(JSON.stringify(obj.payload));
+      } else if (
+        !inputsOnly &&
+        obj?.type === "event_msg" &&
+        obj?.payload?.type === "item_completed" &&
+        obj?.payload?.item?.type === "McpToolCall"
+      ) {
+        const item = obj.payload.item;
+        const content = Array.isArray(item.result?.content)
+          ? item.result.content.filter((c) => c && c.type !== "image")
+          : [];
+        chunks.push(
+          JSON.stringify({
+            tool: item.tool,
+            arguments: item.arguments,
+            content,
+          }),
+        );
       }
     } catch {
       // ignore malformed JSONL lines
@@ -223,7 +240,7 @@ export function collectTraceText(verifyCtx = {}) {
         JSON.stringify({
           name: t.toolName || t.name,
           args: t.args,
-          res: t.resultPreview || "",
+          res: t.resultText || t.resultPreview || "",
         }),
       );
     }

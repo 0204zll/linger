@@ -1153,11 +1153,18 @@ exposing `reportBlocker(kind, url?)` on both `ui.page` and `ui.humanPage` views,
 and pre-validating non-empty input before submit in `fillAndSubmit(...)`;
 `await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
-`observe(opts?)`, `waitFor(targetOrPredicate, opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
+`observe(opts?)`, `waitFor(targetOrPredicate, opts?)`, `click`, `clickAt`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, `scroll`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
 also captures a coordinate-grounded screenshot directly without requiring a prior
 `observe()`. `waitFor` (also on `ui.page`, `ui.app`, and `ui.humanPage`, capped at `15s` / `25` polls) compresses async UI waits (string substring, `[role, name]`, `{text, role, name, gone, absent, enabled}` where `absent` aliases `gone`, or predicate function) into one `ui_exec` turn, aborts immediately on `bot_wall` or `window_closed`, refuses to match (including `gone`/`absent`) on structurally unreadable views (`window_other_space`, `window_offscreen`, `_meta.degraded_reason` including Linux `accessibility_off`, `_meta.window_tree_empty` / empty window trees, or empty page YAML snapshots, surfacing the unreadable reason on timeout), and uses lightweight pinned-window polling (`wait_poll` on macOS/Windows `ui.window`/`view`/`humanPage` waits skips per-poll macOS `modalPanels` lookups while `ui.app().waitFor` keeps modal discovery, and snapshot row eviction preserves every window's current snapshot). When a default text-only full `get_window_state` on macOS or Windows returns a live `snapshot_id` with zero non-chrome content controls (e.g., custom-drawn canvases or image/3D viewports), the Daemon automatically merges a single 1:1 logical-grid screenshot into the same response. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), `[role, name]` tuples, numeric index `n`, explicit `snapshot_id:N` tokens, or
 logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
+`view.clickAt(x, y, opts?)` and `app.clickAt(x, y, opts?)` dispatch window-relative
+logical pointer clicks on macOS and Windows (`app.clickAt` requires a fresh
+`app.observe({screenshot: true})` or `app.screenshot()` on the current computer
+revision, re-verifies live window ownership via `list_windows({pid})` against
+concurrent revision invalidation, and preserves explicit secondary/floating-panel
+window pinning across chained `app.clickAt` calls; Linux desktop handles reject
+window-relative `clickAt` because Linux pointer coordinates are screen-relative);
 `view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
 with one final readback (pass `{screenshot: true}` for a final image). Snapshot-independent
 keyboard helpers (`view.press`, `view.hotkey`, `view.paste`, and single-argument
@@ -1185,7 +1192,12 @@ execution budget (`minUIExecutionBudget`, adding a 7 s dispatch reserve) and
 includes `"error"` inside failed `structuredContent` envelopes so MCP clients
 surface the exact error reason, and `ui.window()` / `ui.app()` expose
 `bringToFront()` / `bring_to_front()` (preserving the current `view` revision on
-`v.bringToFront()`). On macOS, keyboard input targeting an active layer-8 modal
+`v.bringToFront()`, and supporting `app.bringToFront()` and variadic/chord/object
+`app.hotkey(...)` on zero-window macOS app handles with a `150 ms` Launch Services
+reopen fallback under the foreground focus gate). Text-only macOS window snapshots
+derive fallback `effectiveWindowBounds` from the root `AXWindow` frame when
+`window_bounds` is omitted and annotate active `AXRadioButton` / `AXCheckBox` rows
+with `[selected]` / `[checked]`. On macOS, keyboard input targeting an active layer-8 modal
 panel routes through desktop-scoped HID events after `focusApp` verifies the
 target app is frontmost and the panel is on screen; background clicks targeting menu bar items
 (`AXMenuBarItem` / `AXMenuItem`) that `cua-driver` refuses with
@@ -1201,8 +1213,9 @@ probe for newly opened same-PID windows (including named non-helper macOS
 layer-3 floating panels, tracked independently from unfiltered window lists;
 newly opened layer-0 windows enter `_meta.modal_window_ids` only when an
 unobserved shallow `cua-driver` `get_window_state` probe confirms top-level
-`AXSheet` or `id=open-panel`/`id=save-panel` semantics — failing closed on
-generic layer-0 dialogs and ordinary document windows, which still emit
+`AXSheet`/`AXDialog`, `subrole=AXDialog`/`AXSystemDialog`/`AXModal`, `modal`/`modal=true`, or
+`id=open-panel`/`id=save-panel`/`id=GoToWindow` semantics outside quoted attributes — failing closed on
+ordinary windows without modal/dialog semantics, which still emit
 `NEW_OWNED_WINDOW` — while confirmed layer-8 modal panels always take
 precedence). Filtered
 macOS `list_windows` records known ordinary windows (including minimized ones)
@@ -1451,8 +1464,12 @@ ordinary windows. Floating utility panels and non-blocking overlays (off-screen,
 transparent, tiny, or untitled child windows without an AX window during
 foreground pointer clicks) do not hijack `focusedWindow` or block input to the
 application's main window, while unfiltered `list_windows({})` merges visible
-named layer-3 floating panels in one CoreGraphics pass and `focusedWindow`
-surfaces newly opened named layer-3 panels that appeared after input. On macOS,
+named layer-3 floating panels in one pure CoreGraphics pass and per-PID
+`modalPanels` (`focusedWindow` and `list_windows({pid})`) supplements empty
+`kCGWindowName` titles from Accessibility (setting per-element messaging
+timeouts within a `0.25s` monotonic budget) only when the target PID's
+`lstart`-verified bundle identifier is an approved non-protected application in
+`ApprovedComputerApps` (or in unreviewed local mode). On macOS,
 CoreGraphics window metadata (`lookupWindowDisplayInfo`), floating and modal
 panel enumeration (`modalPanels`, `allFloatingPanels`), bundle display-name
 resolution (`appPathByName`), and background focus-restore PID activation

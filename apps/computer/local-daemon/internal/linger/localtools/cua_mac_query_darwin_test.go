@@ -42,13 +42,15 @@ func saveAndRestoreMacQueryHooks(t *testing.T) {
 type livePanelFixture struct {
 	pid         int
 	floatingWID float64
+	axOnlyWID   float64
 	modalWID    float64
 	tinyWID     float64
 	alphaZeroID float64
 }
 
 // startLivePanelFixture launches a background accessory Swift process hosting
-// real CoreGraphics windows (a visible layer-3 floating panel, a visible
+// real CoreGraphics windows (a visible titled layer-3 floating panel, an
+// untitled layer-3 floating panel with an Accessibility label only, a visible
 // layer-8 modal panel, a tiny 20x20 layer-8 window, and a transparent alpha=0
 // layer-8 window) without activating or stealing user focus.
 func startLivePanelFixture(t *testing.T, tc macDeveloperToolchain) livePanelFixture {
@@ -57,11 +59,14 @@ func startLivePanelFixture(t *testing.T, tc macDeveloperToolchain) livePanelFixt
 	srcPath := filepath.Join(dir, "panel-fixture.swift")
 	binPath := filepath.Join(dir, "panel-fixture")
 	fixtureSrc := `import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
 signal(SIGPIPE, SIG_IGN)
 _ = CGMainDisplayID()
+var psn = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: UInt32(kCurrentProcess))
+TransformProcessType(&psn, ProcessApplicationTransformState(kProcessTransformToUIElementApplication))
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
@@ -83,22 +88,27 @@ func makePanel(title: String, level: NSWindow.Level, width: CGFloat, height: CGF
 }
 
 let floating = makePanel(title: "LingerParityFloatingPanel", level: .floating, width: 220, height: 160, alpha: 1.0)
+let axOnly = makePanel(title: "", level: .floating, width: 210, height: 140, alpha: 1.0)
+axOnly.setAccessibilityLabel("LingerAXOnlyFloatingPanel")
+axOnly.setAccessibilityTitle("LingerAXOnlyFloatingPanel")
 let modal = makePanel(title: "LingerParityModalPanel", level: .modalPanel, width: 260, height: 180, alpha: 1.0)
 let tiny = makePanel(title: "LingerParityTinyPanel", level: .modalPanel, width: 20, height: 20, alpha: 1.0)
 let transparent = makePanel(title: "LingerParityTransparentPanel", level: .modalPanel, width: 240, height: 150, alpha: 0.0)
 
-CFRunLoopRunInMode(.defaultMode, 0.05, false)
-
-let payload: [String: Any] = [
-    "pid": ProcessInfo.processInfo.processIdentifier,
-    "floating_wid": floating.windowNumber,
-    "modal_wid": modal.windowNumber,
-    "tiny_wid": tiny.windowNumber,
-    "alpha_zero_wid": transparent.windowNumber,
-]
-let data = try! JSONSerialization.data(withJSONObject: payload)
-FileHandle.standardOutput.write(data)
-FileHandle.standardOutput.write(Data("\n".utf8))
+DispatchQueue.main.async {
+    CFRunLoopRunInMode(.defaultMode, 0.05, false)
+    let payload: [String: Any] = [
+        "pid": ProcessInfo.processInfo.processIdentifier,
+        "floating_wid": floating.windowNumber,
+        "ax_only_wid": axOnly.windowNumber,
+        "modal_wid": modal.windowNumber,
+        "tiny_wid": tiny.windowNumber,
+        "alpha_zero_wid": transparent.windowNumber,
+    ]
+    let data = try! JSONSerialization.data(withJSONObject: payload)
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data("\n".utf8))
+}
 
 DispatchQueue.global(qos: .utility).async {
     while readLine() != nil {}
@@ -150,16 +160,18 @@ app.run()
 	var parsed struct {
 		PID          int     `json:"pid"`
 		FloatingWID  float64 `json:"floating_wid"`
+		AXOnlyWID    float64 `json:"ax_only_wid"`
 		ModalWID     float64 `json:"modal_wid"`
 		TinyWID      float64 `json:"tiny_wid"`
 		AlphaZeroWID float64 `json:"alpha_zero_wid"`
 	}
-	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.PID <= 0 || parsed.FloatingWID <= 0 || parsed.ModalWID <= 0 {
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.PID <= 0 || parsed.FloatingWID <= 0 || parsed.AXOnlyWID <= 0 || parsed.ModalWID <= 0 {
 		t.Fatalf("invalid panel fixture output %q: %v", raw, err)
 	}
 	return livePanelFixture{
 		pid:         parsed.PID,
 		floatingWID: parsed.FloatingWID,
+		axOnlyWID:   parsed.AXOnlyWID,
 		modalWID:    parsed.ModalWID,
 		tinyWID:     parsed.TinyWID,
 		alphaZeroID: parsed.AlphaZeroWID,
@@ -187,6 +199,7 @@ func assertModalPanelSlicesMatch(t *testing.T, label string, got, want []modalPa
 
 func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 	saveAndRestoreMacQueryHooks(t)
+	macQueryHelperHandshakeBudget = 5 * time.Second
 	tc, ok := defaultMacCGQueryClient.resolveDeveloperToolchain(t.Context())
 	if !ok {
 		t.Skip("Xcode / Command Line Tools swiftc + MacOSX.sdk unavailable on this Darwin host")
@@ -284,37 +297,84 @@ func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 				t.Fatalf("missing window id must return not-found without helper error: info=%+v ok=%v err=%v", info, ok, err)
 			}
 
-			// 2. modalPanels parity: must include modalWID (layer 8) and floatingWID (layer 3),
-			//    and exclude tinyWID (20x20) and alphaZeroID (alpha 0).
-			gotModals, err := queryMacModalPanels(ctx, fixture.pid)
-			if err != nil {
-				t.Fatalf("queryMacModalPanels error: %v", err)
-			}
+			// 2. modalPanels parity: unauthorized queries must match pure CoreGraphics
+			//    osascript 1:1 (zero Accessibility reads), while authorized per-PID
+			//    queries recover redacted panel titles via bounded Accessibility fallback.
 			wantModals, err := modalPanelsOSAScript(ctx, fixture.pid)
 			if err != nil {
 				t.Fatalf("modalPanelsOSAScript error: %v", err)
 			}
-			if len(gotModals) < 2 {
-				t.Fatalf("expected at least 2 live panels from fixture pid %d, got %+v", fixture.pid, gotModals)
+			cgExposesTitles := false
+			for _, w := range wantModals {
+				if (w.WindowID == fixture.modalWID || w.WindowID == fixture.floatingWID) && w.Title != "" {
+					cgExposesTitles = true
+				}
 			}
-			assertModalPanelSlicesMatch(t, "modalPanels(fixture)", gotModals, wantModals)
-			sawModal, sawFloating, windowNamesExposed := false, false, false
+			axTrusted, err := queryMacHelperAXTrusted(ctx, fixture.pid)
+			if err != nil {
+				t.Fatalf("queryMacHelperAXTrusted error: %v", err)
+			}
+
+			gotModals, err := queryMacModalPanels(ctx, fixture.pid)
+			if err != nil {
+				t.Fatalf("queryMacModalPanels error: %v", err)
+			}
+			if len(gotModals) < 3 {
+				t.Fatalf("expected at least 3 live panels from fixture pid %d, got %+v", fixture.pid, gotModals)
+			}
+			assertModalPanelSlicesMatch(t, "modalPanels(unapproved)", gotModals, wantModals)
+			sawModal, sawFloating, sawAXOnlyBlank := false, false, false
 			for _, p := range gotModals {
 				if p.WindowID == fixture.tinyWID || p.WindowID == fixture.alphaZeroID {
 					t.Fatalf("filtered-out panel appeared in modalPanels: %+v", p)
 				}
-				if p.Title != "" {
-					windowNamesExposed = true
-				}
-				if p.WindowID == fixture.modalWID && p.Layer == modalPanelLayer && (!windowNamesExposed || p.Title == "LingerParityModalPanel") {
+				if p.WindowID == fixture.modalWID && p.Layer == modalPanelLayer && (!cgExposesTitles || p.Title == "LingerParityModalPanel") {
 					sawModal = true
 				}
-				if p.WindowID == fixture.floatingWID && p.Layer == floatingPanelLayer && (!windowNamesExposed || p.Title == "LingerParityFloatingPanel") {
+				if p.WindowID == fixture.floatingWID && p.Layer == floatingPanelLayer && (!cgExposesTitles || p.Title == "LingerParityFloatingPanel") {
 					sawFloating = true
 				}
+				if p.WindowID == fixture.axOnlyWID && p.Layer == floatingPanelLayer && p.Title == "" {
+					sawAXOnlyBlank = true
+				}
 			}
-			if !sawModal || !sawFloating {
-				t.Fatalf("expected both modal and floating fixture panels, got %+v", gotModals)
+			if !sawModal || !sawFloating || !sawAXOnlyBlank {
+				t.Fatalf("expected modal, floating, and blank-CG axOnly panels in unapproved query, got %+v", gotModals)
+			}
+
+			authStart := time.Now()
+			gotAuthModals, err := queryMacModalPanels(withAuthorizedMacAXPID(ctx, fixture.pid), fixture.pid)
+			authElapsed := time.Since(authStart)
+			if err != nil {
+				t.Fatalf("queryMacModalPanels(authorized) error: %v", err)
+			}
+			if authElapsed > 600*time.Millisecond {
+				t.Fatalf("authorized modalPanels exceeded monotonic budget: elapsed=%v", authElapsed)
+			}
+			if cgExposesTitles || axTrusted {
+				sawAuthModal, sawAuthFloating := false, false
+				for _, p := range gotAuthModals {
+					if p.WindowID == fixture.modalWID && p.Layer == modalPanelLayer && p.Title == "LingerParityModalPanel" {
+						sawAuthModal = true
+					}
+					if p.WindowID == fixture.floatingWID && p.Layer == floatingPanelLayer && p.Title == "LingerParityFloatingPanel" {
+						sawAuthFloating = true
+					}
+				}
+				if !sawAuthModal || !sawAuthFloating {
+					t.Fatalf("expected authorized modalPanels to resolve exact fixture titles (cg=%v ax=%v), got %+v", cgExposesTitles, axTrusted, gotAuthModals)
+				}
+			}
+			if axTrusted {
+				sawForcedAXTitle := false
+				for _, p := range gotAuthModals {
+					if p.WindowID == fixture.axOnlyWID && p.Layer == floatingPanelLayer && p.Title == "LingerAXOnlyFloatingPanel" {
+						sawForcedAXTitle = true
+					}
+				}
+				if !sawForcedAXTitle {
+					t.Fatalf("expected authorized modalPanels to recover AX-only label on untitled CG panel wid=%v when helper is AX-trusted, got %+v", fixture.axOnlyWID, gotAuthModals)
+				}
 			}
 
 			// Empty modalPanels parity on our own Go test runner PID (no GUI panels).
@@ -328,8 +388,9 @@ func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 			}
 			assertModalPanelSlicesMatch(t, "modalPanels(self)", gotSelf, wantSelf)
 
-			// 3. allFloatingPanels parity: must match osascript (and include fixture.floatingWID
-			//    whenever Screen Recording TCC exposes kCGWindowName to this runner process).
+			// 3. allFloatingPanels parity: must strictly match pure CoreGraphics osascript
+			//    (never reading Accessibility on unfiltered discovery) and include
+			//    fixture.floatingWID whenever Screen Recording TCC exposes kCGWindowName.
 			gotFloating, err := queryMacAllFloatingPanels(ctx)
 			if err != nil {
 				t.Fatalf("queryMacAllFloatingPanels error: %v", err)
@@ -347,9 +408,12 @@ func TestMacCGQueryHelperLiveParityWithOSAScript(t *testing.T) {
 				if p.WindowID == fixture.modalWID {
 					t.Fatalf("layer-8 modal panel must not appear in allFloatingPanels: %+v", p)
 				}
+				if p.WindowID == fixture.axOnlyWID {
+					t.Fatalf("untitled CG panel with AX-only label must never appear in unfiltered allFloatingPanels: %+v", p)
+				}
 			}
-			if windowNamesExposed && !foundFixtureFloating {
-				t.Fatalf("expected fixture floating panel wid=%v in allFloatingPanels, got %+v", fixture.floatingWID, gotFloating)
+			if cgExposesTitles && !foundFixtureFloating {
+				t.Fatalf("expected fixture floating panel wid=%v in allFloatingPanels when CG exposes titles, got %+v", fixture.floatingWID, gotFloating)
 			}
 
 			// 4. appPathByName parity (installed apps, localized display names via escaped code points, case-insensitive, missing).
@@ -1176,4 +1240,127 @@ for line in sys.stdin:
 			defaultMacCGQueryClient.closeProcess()
 		}
 	})
+}
+
+func TestMacModalPanelsMonotonicAXDeadlineOnHungTarget(t *testing.T) {
+	saveAndRestoreMacQueryHooks(t)
+	macQueryHelperHandshakeBudget = 5 * time.Second
+	tc, ok := defaultMacCGQueryClient.resolveDeveloperToolchain(t.Context())
+	if !ok {
+		t.Skip("Xcode / Command Line Tools swiftc + MacOSX.sdk unavailable on this Darwin host")
+	}
+	restoreRealMacWindowServer(t)
+
+	cacheDir := t.TempDir()
+	macQueryDiscoverBundledHelper = func() string { return "" }
+	macQueryCacheRoot = func() (string, error) { return cacheDir, nil }
+	macQuerySwiftcPath = "/usr/bin/swiftc"
+
+	// Warm up the helper binary once so compile time is not part of the query measurement.
+	if _, err := queryMacHelperAXTrusted(t.Context()); err != nil {
+		t.Fatalf("warm up helper failed: %v", err)
+	}
+
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "hung-panel-fixture.swift")
+	binPath := filepath.Join(dir, "hung-panel-fixture")
+	hungSrc := `import AppKit
+import CoreGraphics
+import Foundation
+
+signal(SIGPIPE, SIG_IGN)
+_ = CGMainDisplayID()
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+var panels: [NSPanel] = []
+for i in 0..<25 {
+    let panel = NSPanel(
+        contentRect: NSRect(x: 80 + CGFloat(i * 4), y: 80 + CGFloat(i * 4), width: 200, height: 140),
+        styleMask: [.borderless, .nonactivatingPanel],
+        backing: .buffered,
+        defer: false
+    )
+    panel.title = ""
+    panel.setAccessibilityLabel("HungPanel-\(i)")
+    panel.level = .floating
+    panel.alphaValue = 1.0
+    panel.hidesOnDeactivate = false
+    panel.isReleasedWhenClosed = false
+    panel.orderFrontRegardless()
+    panels.append(panel)
+}
+
+CFRunLoopRunInMode(.defaultMode, 0.05, false)
+
+let payload: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier, "count": panels.count]
+let data = try! JSONSerialization.data(withJSONObject: payload)
+FileHandle.standardOutput.write(data)
+FileHandle.standardOutput.write(Data("\n".utf8))
+
+// Freeze the main AppKit thread so every cross-process AX IPC call (including
+// _AXUIElementGetWindow and attribute lookups) blocks until messaging timeout.
+Thread.sleep(forTimeInterval: 30.0)
+`
+	if err := os.WriteFile(srcPath, []byte(hungSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(tc.swiftcPath, "-sdk", tc.sdkPath, "-O", srcPath, "-o", binPath).CombinedOutput(); err != nil {
+		t.Fatalf("compile hung panel fixture: %v (%s)", err, out)
+	}
+	cmd := exec.Command(binPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	lineCh := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		if sc.Scan() {
+			lineCh <- sc.Text()
+		} else {
+			lineCh <- ""
+		}
+	}()
+	var raw string
+	select {
+	case raw = <-lineCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for hung NSPanel fixture")
+	}
+	var parsed struct {
+		PID   int `json:"pid"`
+		Count int `json:"count"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.PID <= 0 || parsed.Count != 25 {
+		t.Fatalf("invalid hung fixture output %q: %v", raw, err)
+	}
+	// Ensure the child's main thread has entered Thread.sleep.
+	time.Sleep(30 * time.Millisecond)
+
+	start := time.Now()
+	got, err := queryMacModalPanels(withAuthorizedMacAXPID(t.Context(), parsed.PID), parsed.PID)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("queryMacModalPanels on hung 25-panel target failed: %v (elapsed=%v)", err, elapsed)
+	}
+	if len(got) != 25 {
+		t.Fatalf("expected all 25 CoreGraphics panels returned despite hung AX main thread, got %d", len(got))
+	}
+	if elapsed > 550*time.Millisecond {
+		t.Fatalf("expected 0.25s monotonic total AX deadline across 25 hung windows (<550ms wall clock), got %v", elapsed)
+	}
+	if !macQueryHelperActive() {
+		t.Fatal("persistent Swift helper must remain alive after hung target AX timeout")
+	}
 }

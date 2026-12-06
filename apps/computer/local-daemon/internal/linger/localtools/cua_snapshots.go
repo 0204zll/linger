@@ -126,15 +126,16 @@ func (s *snapshotRows) record(read windowRead) {
 	rows := map[string]string{}
 	var centers map[string]elementCenter
 	var winW, winH float64
-	hasReadBounds := read.WindowBounds != nil && read.WindowBounds.Width > 0 && read.WindowBounds.Height > 0
+	effBounds := effectiveWindowBounds(read.WindowBounds, read.Elements)
+	hasReadBounds := effBounds != nil && effBounds.Width > 0 && effBounds.Height > 0
 	if hasReadBounds {
-		winW = read.WindowBounds.Width
-		winH = read.WindowBounds.Height
+		winW = effBounds.Width
+		winH = effBounds.Height
 	}
 	var scaleX, scaleY float64
 	var hasScale bool
 	if read.ScreenshotFrameValid == nil || *read.ScreenshotFrameValid {
-		scaleX, scaleY, hasScale = computePixelScale(read.WindowBounds, read.ScreenshotWidth, read.ScreenshotHeight, read.ScreenshotScale)
+		scaleX, scaleY, hasScale = computePixelScale(effBounds, read.ScreenshotWidth, read.ScreenshotHeight, read.ScreenshotScale)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -177,14 +178,14 @@ func (s *snapshotRows) record(read windowRead) {
 	}
 	if hasReadBounds && len(read.Elements) > 0 {
 		centers = make(map[string]elementCenter, len(read.Elements))
-		winW = read.WindowBounds.Width
-		winH = read.WindowBounds.Height
+		winW = effBounds.Width
+		winH = effBounds.Height
 		for _, el := range read.Elements {
 			if el.Frame == nil || el.Frame.W <= 0 || el.Frame.H <= 0 {
 				continue
 			}
-			cx := (el.Frame.X - read.WindowBounds.X) + el.Frame.W/2
-			cy := (el.Frame.Y - read.WindowBounds.Y) + el.Frame.H/2
+			cx := (el.Frame.X - effBounds.X) + el.Frame.W/2
+			cy := (el.Frame.Y - effBounds.Y) + el.Frame.H/2
 			if cx > 0 && cx < winW && cy > 0 && cy < winH {
 				centers[strconv.Itoa(el.ElementIndex)] = elementCenter{relX: cx, relY: cy}
 			}
@@ -726,10 +727,13 @@ type windowChromeButton struct {
 
 type cuaElementRecord struct {
 	ElementIndex int      `json:"element_index"`
+	Depth        *int     `json:"depth"`
 	ParentIndex  *int     `json:"parent_index"`
 	Role         string   `json:"role"`
+	Subrole      string   `json:"subrole"`
 	Label        string   `json:"label"`
 	Value        any      `json:"value"`
+	Selected     *bool    `json:"selected"`
 	Min          *float64 `json:"min"`
 	Max          *float64 `json:"max"`
 	Frame        *struct {
@@ -747,10 +751,35 @@ type cuaWindowBounds struct {
 	Height float64 `json:"height"`
 }
 
+// effectiveWindowBounds returns bounds when valid, falling back to the root
+// AXWindow element's frame on text-only reads where cua-driver omits
+// structuredContent.window_bounds.
+func effectiveWindowBounds(bounds *cuaWindowBounds, elements []cuaElementRecord) *cuaWindowBounds {
+	if bounds != nil && bounds.Width > 0 && bounds.Height > 0 {
+		return bounds
+	}
+	for _, el := range elements {
+		if el.ElementIndex != 0 {
+			continue
+		}
+		if !strings.HasPrefix(el.Role, "AXWindow") || el.Frame == nil || el.Frame.W <= 0 || el.Frame.H <= 0 {
+			return nil
+		}
+		return &cuaWindowBounds{
+			X:      el.Frame.X,
+			Y:      el.Frame.Y,
+			Width:  el.Frame.W,
+			Height: el.Frame.H,
+		}
+	}
+	return nil
+}
+
 // detectMacChromeButtons identifies untitled top-left macOS NSWindow traffic-light
 // buttons (Close, Minimize, Zoom) from structured element geometry so agents do
 // not mistake an untitled window close button for an unlabeled dialog action.
 func detectMacChromeButtons(bounds *cuaWindowBounds, elements []cuaElementRecord) map[int]string {
+	bounds = effectiveWindowBounds(bounds, elements)
 	if bounds == nil || bounds.Width <= 0 || bounds.Height <= 0 || len(elements) == 0 {
 		return nil
 	}
@@ -990,9 +1019,84 @@ func annotateSliderLines(text string, sliders map[int]sliderMeta) string {
 	return strings.Join(lines, "\n")
 }
 
+func collectToggleAnnotations(elements []cuaElementRecord) map[int]string {
+	if len(elements) == 0 {
+		return nil
+	}
+	var out map[int]string
+	for _, el := range elements {
+		var flag string
+		switch el.Role {
+		case "AXRadioButton":
+			flag = "selected"
+		case "AXCheckBox":
+			flag = "checked"
+		default:
+			continue
+		}
+		isActive := (el.Selected != nil && *el.Selected) || formatElementScalarValue(el.Value) == "1"
+		if !isActive {
+			continue
+		}
+		if out == nil {
+			out = map[int]string{}
+		}
+		out[el.ElementIndex] = flag
+	}
+	return out
+}
+
+func annotateToggleLines(text string, toggles map[int]string) string {
+	if len(toggles) == 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		prefix := line[:len(line)-len(trimmed)]
+		marker := ""
+		for _, m := range []string{"- ", "+ ", "~ "} {
+			if strings.HasPrefix(trimmed, m) {
+				marker = m
+				trimmed = strings.TrimPrefix(trimmed, m)
+				break
+			}
+		}
+		if !strings.HasPrefix(trimmed, "[") {
+			continue
+		}
+		idStr, rest, ok := strings.Cut(trimmed[1:], "] ")
+		if !ok {
+			continue
+		}
+		idx, err := strconv.Atoi(idStr)
+		if err != nil {
+			continue
+		}
+		flag, found := toggles[idx]
+		if !found {
+			continue
+		}
+		if !strings.HasPrefix(rest, "AXRadioButton") && !strings.HasPrefix(rest, "AXCheckBox") {
+			continue
+		}
+		if slices.Contains(extractAllTrailingBracketTokens(rest), flag) {
+			continue
+		}
+		updated := rest + " [" + flag + "]"
+		lines[i] = prefix + marker + "[" + idStr + "] " + updated
+		changed = true
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
 // cleanWindowStateContent cleans NSImage dumps and applies optional macOS window
-// chrome and slider metadata annotations across text content parts.
-func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]string, sliders map[int]sliderMeta) []json.RawMessage {
+// chrome, slider, and toggle metadata annotations across text content parts.
+func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]string, sliders map[int]sliderMeta, toggles map[int]string) []json.RawMessage {
 	changed := false
 	out := make([]json.RawMessage, len(parts))
 	copy(out, parts)
@@ -1012,6 +1116,9 @@ func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]strin
 		if len(sliders) > 0 {
 			cleaned = annotateSliderLines(cleaned, sliders)
 		}
+		if len(toggles) > 0 {
+			cleaned = annotateToggleLines(cleaned, toggles)
+		}
 		if cleaned == text {
 			continue
 		}
@@ -1028,7 +1135,8 @@ func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]strin
 }
 
 // cleanWindowStateResult strips verbose NSImage dumps and annotates macOS
-// window chrome buttons and slider ranges on a get_window_state MCP result.
+// window chrome buttons, slider ranges, and active radio/checkbox state on a
+// get_window_state MCP result.
 func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.RawMessage {
 	var parsed struct {
 		IsError    bool `json:"isError"`
@@ -1042,9 +1150,11 @@ func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.Ra
 	}
 	var chromeLabels map[int]string
 	var sliders map[int]sliderMeta
+	var toggles map[int]string
 	if annotateChrome {
 		chromeLabels = detectMacChromeButtons(parsed.Structured.WindowBounds, parsed.Structured.Elements)
 		sliders = collectSliderAnnotations(parsed.Structured.Elements)
+		toggles = collectToggleAnnotations(parsed.Structured.Elements)
 	}
 	var reply map[string]json.RawMessage
 	if json.Unmarshal(result, &reply) != nil || len(reply["content"]) == 0 {
@@ -1054,7 +1164,7 @@ func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.Ra
 	if json.Unmarshal(reply["content"], &parts) != nil {
 		return result
 	}
-	cleanedParts := cleanWindowStateContent(parts, chromeLabels, sliders)
+	cleanedParts := cleanWindowStateContent(parts, chromeLabels, sliders, toggles)
 	contentChanged := false
 	for i := range parts {
 		if string(cleanedParts[i]) != string(parts[i]) {

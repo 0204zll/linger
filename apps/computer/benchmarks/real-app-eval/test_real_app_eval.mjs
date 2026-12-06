@@ -3311,6 +3311,65 @@ test("TOML provider extraction handles quoted brackets, multiline arrays, root p
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
+
+  // S1 Bambu Studio verifier recognizes structured NEW_OWNED_WINDOW modal proof on non-English locales.
+  const s1Catalog = await loadSuiteCatalog({ platform: "macos" });
+  const s1 = s1Catalog.scenariosById.get("S1");
+  assert.ok(s1, "expected S1 in suite catalog");
+  const localizedS1Pass = s1.verify(
+    "The Send print job dialog is open for printer iPrint(LAN) with Yellow PLA filament mapped to A4; Send button was not clicked.",
+    "linger-r1",
+    {
+      uiExecCalls: 2,
+      focusStats: { stolenSamples: 0 },
+      tools: [
+        {
+          toolName: "mcp__computer__ui_exec",
+          args: 'return await ui.computer.click({pid:52624,window_id:17336,x:796,y:49,delivery_mode:"background"})',
+          resultText:
+            'NEW_OWNED_WINDOW window_id=17383 title="\\u53d1\\u9001\\u6253\\u5370\\u4efb\\u52a1"',
+        },
+      ],
+    },
+  );
+  assert.equal(localizedS1Pass.passed, true, localizedS1Pass.detail);
+  const secondaryWinS1Pass = s1.verify(
+    "The Send print job dialog is open for printer iPrint(LAN) with Yellow PLA filament mapped to A4; Send button was not clicked.",
+    "linger-r2",
+    {
+      uiExecCalls: 3,
+      focusStats: { stolenSamples: 0 },
+      tools: [
+        {
+          toolName: "mcp__computer__ui_exec",
+          args: 'return await ui.app("Bambu Studio").then(a => a.observe())',
+          resultText: "window_id=17635 pid=90211 elements=48",
+        },
+        {
+          toolName: "mcp__computer__ui_exec",
+          args: "return await ui.window(90211,17682).observe()",
+          resultText: "window_id=17682 pid=90211 size=700x692 elements=8",
+        },
+      ],
+    },
+  );
+  assert.equal(secondaryWinS1Pass.passed, true, secondaryWinS1Pass.detail);
+  const noDialogS1Fail = s1.verify(
+    "The Send print job dialog is open for printer iPrint(LAN) with Yellow PLA filament.",
+    "linger-r1",
+    {
+      uiExecCalls: 1,
+      focusStats: { stolenSamples: 0 },
+      tools: [
+        {
+          toolName: "mcp__computer__ui_exec",
+          args: "return await ui.window(52624,17336).observe()",
+          resultText: "window_id=17336 pid=52624 elements=48",
+        },
+      ],
+    },
+  );
+  assert.equal(noDialogS1Fail.passed, false, noDialogS1Fail.detail);
 });
 
 test("resolveLocalMaxTokens defaults to 8192 for 24K-32K windows and clamps tiny windows safely", () => {

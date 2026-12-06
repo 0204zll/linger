@@ -830,11 +830,15 @@ func queryMacWindowDisplayInfo(ctx context.Context, pid int, windowID float64) (
 }
 
 func queryMacModalPanels(ctx context.Context, pid int) ([]modalPanel, error) {
-	raw, err := defaultMacCGQueryClient.query(ctx, map[string]any{
+	req := map[string]any{
 		"op":     "modal_panels",
 		"pid":    pid,
 		"layers": []int{modalPanelLayer, floatingPanelLayer},
-	})
+	}
+	if macAXFallbackAllowed(ctx, pid) {
+		req["allow_ax_fallback"] = true
+	}
+	raw, err := defaultMacCGQueryClient.query(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -888,4 +892,22 @@ func queryMacActivateAppPID(ctx context.Context, pid int) error {
 		return err
 	}
 	return nil
+}
+
+func queryMacHelperAXTrusted(ctx context.Context, probePID ...int) (bool, error) {
+	req := map[string]any{
+		"op": "ax_trusted",
+	}
+	if len(probePID) > 0 && probePID[0] > 0 {
+		req["pid"] = probePID[0]
+	}
+	raw, err := defaultMacCGQueryClient.query(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	var trusted bool
+	if err := json.Unmarshal(raw, &trusted); err != nil {
+		return false, err
+	}
+	return trusted, nil
 }

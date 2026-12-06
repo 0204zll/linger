@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2287,5 +2288,281 @@ func TestUnifiedUIPreClickForceCapabilityGateDisconnectPreservationAndOccluderAl
 	}
 	if exactUIErrorCode("legacy COMPUTER_TARGET_OCCLUDED") != "" || exactUIErrorCode("COMPUTER_TARGET_OCCLUDED") != "COMPUTER_TARGET_OCCLUDED" {
 		t.Fatal("exactUIErrorCode must match full token only")
+	}
+}
+
+func TestUnifiedUIMacFrontWindowBlockedWirePropagationAndPlaybook(t *testing.T) {
+	// 1. Verify macOS background playbook guidance on all platforms.
+	playbook := buildUIPlaybook("darwin", false, true)
+	if !strings.Contains(playbook, "avoid v.hotkey, v.press, v.paste, v.type, v.setValue, v.doubleClick, v.invokeMenu") {
+		t.Fatalf("macOS playbook must warn against v.setValue/v.type/v.invokeMenu under strict no-focus-steal background mode:\n%s", playbook)
+	}
+	if strings.Contains(playbook, "stick to background AX/coordinate actions (v.click, v.setValue") {
+		t.Fatalf("macOS playbook must not claim v.setValue is guaranteed background-only:\n%s", playbook)
+	}
+
+	// 2. End-to-end wire test across openToolServer (server.go) + BindUI (ui_runtime.go) + cuaSession (cua.go).
+	if runtime.GOOS != "darwin" {
+		return
+	}
+
+	origFrontmost := frontmostPID
+	t.Cleanup(func() { frontmostPID = origFrontmost })
+	frontmostPID = func(_ context.Context) (int, error) { return 55, nil }
+	prevEverydayChrome := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { everydayChromePID = prevEverydayChrome })
+	prevAgentChrome := agentChromePID
+	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
+	t.Cleanup(func() { agentChromePID = prevAgentChrome })
+
+	var (
+		win62Frontmost   atomic.Bool
+		flipBeforeRetry  atomic.Bool
+		armedFlipOnNext  atomic.Bool
+		desktopKeySends  atomic.Int32
+		windowlessKeyOps atomic.Int32
+		staleClicks      atomic.Int32
+		snapMu           sync.Mutex
+		snapSeq          int
+		curSnap          = map[int]string{}
+		curTree          = map[int]string{}
+	)
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+	go func() {
+		dec := json.NewDecoder(serverConn)
+		enc := json.NewEncoder(serverConn)
+		for {
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			args := req.Params.Arguments
+			var result any
+			switch req.Params.Name {
+			case "start_session", "check_permissions":
+				result = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "ok"}},
+					"structuredContent": map[string]any{"accessibility": true, "screen_recording": true},
+				}
+			case "list_windows":
+				if armedFlipOnNext.CompareAndSwap(true, false) {
+					win62Frontmost.Store(true)
+				} else if flipBeforeRetry.CompareAndSwap(true, false) {
+					// First list_windows is the initial non-attached_sheet press_key;
+					// flip win62Frontmost on the next list_windows (Go's attached_sheet retry).
+					armedFlipOnNext.Store(true)
+				}
+				var wins []map[string]any
+				if win62Frontmost.Load() {
+					wins = []map[string]any{
+						{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "DocB", "layer": 0, "is_on_screen": true, "z_index": 400},
+						{"window_id": 70, "pid": 55, "app_name": "TextEdit", "title": "", "layer": 0, "is_on_screen": true, "z_index": 300},
+						{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 200},
+					}
+				} else {
+					wins = []map[string]any{
+						{"window_id": 70, "pid": 55, "app_name": "TextEdit", "title": "", "layer": 0, "is_on_screen": true, "z_index": 300},
+						{"window_id": 61, "pid": 55, "app_name": "TextEdit", "title": "DocA", "layer": 0, "is_on_screen": true, "z_index": 200},
+						{"window_id": 62, "pid": 55, "app_name": "TextEdit", "title": "DocB", "layer": 0, "is_on_screen": true, "z_index": 100},
+					}
+				}
+				result = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "listed"}},
+					"structuredContent": map[string]any{"windows": wins},
+				}
+			case "get_window_state":
+				wid, _ := args["window_id"].(float64)
+				switch int(wid) {
+				case 70:
+					if includeAX, ok := args["include_accessibility_tree"].(bool); ok && !includeAX {
+						result = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 size=880x448"}},
+							"structuredContent": map[string]any{},
+						}
+					} else {
+						result = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 degraded"}},
+							"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+						}
+					}
+				case 61, 62:
+					w := int(wid)
+					var tree string
+					if w == 61 {
+						tree = "- [0] AXWindow \"DocA\" [actions=[raise]]\n  - [5] AXSheet [id=save-panel]\n    - [6] AXTextField = \"a.txt\" [id=saveAsNameTextField]"
+					} else {
+						tree = "- [0] AXWindow \"DocB\" [actions=[raise]]\n  - [1] AXTextArea \"Editor\" = \"other\" [actions=[press]]"
+					}
+					snapMu.Lock()
+					snapSeq++
+					nextSnap := fmt.Sprintf("s%02x%06x", w, snapSeq)
+					prevSnap := curSnap[w]
+					prevTree := curTree[w]
+					sinceArg, _ := args["since"].(string)
+					if sinceArg == "latest" {
+						sinceArg = prevSnap
+					}
+					isUnchangedSince := sinceArg != "" && sinceArg == prevSnap && prevTree == tree && args["max_depth"] == nil
+					curSnap[w] = nextSnap
+					curTree[w] = tree
+					snapMu.Unlock()
+					if isUnchangedSince {
+						result = map[string]any{
+							"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=%s since=%s status=no_change", w, nextSnap, sinceArg)}},
+							"structuredContent": map[string]any{
+								"pid":          55,
+								"window_id":    w,
+								"snapshot_id":  nextSnap,
+								"since":        sinceArg,
+								"since_status": "no_change",
+							},
+						}
+					} else {
+						result = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=%s\n\n%s", w, nextSnap, tree)}},
+							"structuredContent": map[string]any{"pid": 55, "window_id": w, "snapshot_id": nextSnap, "tree_markdown": tree},
+						}
+					}
+				}
+			case "click":
+				wid, _ := args["window_id"].(float64)
+				tok, _ := args["element_token"].(string)
+				tokSnap, _, _ := strings.Cut(tok, ":")
+				snapMu.Lock()
+				wantSnap := curSnap[int(wid)]
+				snapMu.Unlock()
+				if tokSnap != wantSnap {
+					staleClicks.Add(1)
+					result = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("stale snapshot %s; current is %s", tokSnap, wantSnap)}},
+						"structuredContent": map[string]any{"outcome": "failed"},
+					}
+				} else {
+					result = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "clicked"}},
+						"structuredContent": map[string]any{"outcome": "confirmed"},
+					}
+				}
+			case "press_key":
+				desktopKeySends.Add(1)
+				result = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "pressed"}},
+					"structuredContent": map[string]any{"outcome": "confirmed"},
+				}
+			default:
+				result = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}
+	}()
+
+	snaps := newSnapshotRows(new(atomic.Uint64))
+	mockClient := &mcpClient{stdin: clientConn, stdout: clientConn, pending: map[uint64]chan rpcReply{}, done: make(chan struct{}), writeSlot: make(chan struct{}, 1), observe: snaps.observe}
+	go mockClient.read()
+	t.Cleanup(func() { _ = serverConn.Close(); _ = clientConn.Close(); <-mockClient.done })
+
+	journal, err := openJournal(filepath.Join(t.TempDir(), "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{
+		options: Options{StateDirectory: t.TempDir()},
+		journal: journal,
+	}
+	op := &operation{
+		manager:  mgr,
+		identity: mcpproxy.OperationIdentity{OperationID: "op-sheet-wire", ExecutionLeaseID: "lease", RuntimeType: "codex"},
+		spec:     provider.OperationSpec{PermissionReview: false},
+	}
+	sess := &cuaSession{
+		op:           op,
+		client:       mockClient,
+		label:        "s",
+		started:      true,
+		desktop:      true,
+		permitted:    true,
+		desktopCheck: func() error { return nil },
+		snapshots:    snaps,
+	}
+
+	tools := []string{"list_windows", "get_window_state", "click", "press_key", "hotkey", "type_text", "run_actions", "bring_to_front"}
+	f := newUIRuntimeDriverFixture(t, false, "computer", tools, func(ctx context.Context, name string, raw json.RawMessage) (json.RawMessage, error) {
+		var parsed map[string]any
+		_ = json.Unmarshal(raw, &parsed)
+		if (name == "press_key" || name == "hotkey" || name == "type_text") && parsed["window_id"] == nil {
+			windowlessKeyOps.Add(1)
+		}
+		return sess.call(ctx, name, raw)
+	})
+	clearRev, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearRev()
+
+	// Case A: 0-step-completed v.press("down", {repeat: 2}) on window 61 behind its unresolved sheet 70
+	// propagates error_reason="front_window_blocked" across HTTP JSON-RPC + attachViewContext and completes
+	// both presses with window_id=61 kept bound (zero windowless calls) and full post-input tree rows intact.
+	okRaw := f.execute(t, `
+const v = await ui.window(55, 61).observe();
+const next = await v.press("down", {repeat: 2});
+return { wid: next.window_id, hasSheet: next.text.includes("save-panel") };
+`)
+	okSummary := cancellationSummary(t, okRaw)
+	if okSummary.IsError || desktopKeySends.Load() != 2 || windowlessKeyOps.Load() != 0 || !strings.Contains(string(okRaw), `\"wid\":61`) || !strings.Contains(string(okRaw), `\"hasSheet\":true`) {
+		t.Fatalf("expected 2 bound attached-sheet presses over real HTTP JSON-RPC boundary with intact sheet rows (sends=%d windowless=%d): %s", desktopKeySends.Load(), windowlessKeyOps.Load(), okRaw)
+	}
+
+	// Case B: If sibling document 62 moves to the front between initial refusal and Go's attached_sheet retry,
+	// keeping window_id=61 bound makes cuaSession refuse atomically before sending any key.
+	desktopKeySends.Store(0)
+	win62Frontmost.Store(false)
+	flipBeforeRetry.Store(true)
+	raceRaw := f.execute(t, `
+const v = await ui.window(55, 61).observe();
+await v.press("down");
+`)
+	raceSummary := cancellationSummary(t, raceRaw)
+	if !raceSummary.IsError || desktopKeySends.Load() != 0 || windowlessKeyOps.Load() != 0 || !strings.Contains(string(raceRaw), "window 62") {
+		t.Fatalf("expected focus race before attached-sheet dispatch to refuse with 0 keys sent (sends=%d windowless=%d): %s", desktopKeySends.Load(), windowlessKeyOps.Load(), raceRaw)
+	}
+
+	// Case C: Observing unresolved sheet CGWindow 70 directly while sibling 62 is already observed
+	// preserves degraded_reason across screenshot-only pixel-frame registration, attaches the host
+	// window hint once, and keeps sibling 62's live element tokens valid via c.snapshots remap.
+	win62Frontmost.Store(false)
+	hintRaw := f.execute(t, `
+await ui.computer.list_windows({pid: 55});
+const v62 = await ui.window(55, 62).observe();
+const tok62 = (v62.text.match(/snapshot_id=(s[0-9a-f]+)/)?.[1] || "") + ":1";
+const sheetView = await ui.window(55, 70).observe();
+const after62 = await ui.computer.click({pid: 55, window_id: 62, element_token: tok62});
+const afterText = JSON.stringify(after62);
+return {
+  degraded: sheetView._meta?.degraded_reason || "",
+  hintCount: (sheetView.text.match(/attached to host window_id=61/g) || []).length,
+  clickConfirmed: afterText.includes("clicked") && afterText.includes("status=no_change"),
+};
+`)
+	hintSummary := cancellationSummary(t, hintRaw)
+	if hintSummary.IsError ||
+		staleClicks.Load() != 0 ||
+		!strings.Contains(string(hintRaw), `\"degraded\":\"ax_window_unresolved\"`) ||
+		!strings.Contains(string(hintRaw), `\"hintCount\":1`) ||
+		!strings.Contains(string(hintRaw), `\"clickConfirmed\":true`) {
+		t.Fatalf("expected unresolved sheet observation to preserve degraded_reason, attach host window_id=61 hint once, and keep sibling 62 tokens/deltas valid (stale=%d): %s", staleClicks.Load(), hintRaw)
 	}
 }

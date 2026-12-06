@@ -15,6 +15,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
 type toolServer struct {
@@ -215,10 +216,14 @@ func toolError(err error, startedTool bool) json.RawMessage {
 	case errors.Is(err, errNotSent):
 		outcome = "not_dispatched"
 	}
+	structured := map[string]string{"outcome": outcome, "error": err.Error()}
+	if errors.Is(err, uiruntime.ErrFrontWindowBlocked) {
+		structured["error_reason"] = "front_window_blocked"
+	}
 	data, _ := json.Marshal(map[string]any{
 		"isError":           true,
 		"content":           []any{map[string]string{"type": "text", "text": err.Error()}},
-		"structuredContent": map[string]string{"outcome": outcome, "error": err.Error()},
+		"structuredContent": structured,
 	})
 	return data
 }

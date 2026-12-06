@@ -1124,10 +1124,11 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
-		Outcome  string          `json:"outcome"`
-		Code     string          `json:"code"`
-		Occluder json.RawMessage `json:"occluder"`
-		Snapshot string          `json:"snapshot"`
+		Outcome     string          `json:"outcome"`
+		Code        string          `json:"code"`
+		Occluder    json.RawMessage `json:"occluder"`
+		Snapshot    string          `json:"snapshot"`
+		ErrorReason string          `json:"error_reason"`
 	}
 	_ = json.Unmarshal(envelope.Structured, &structured)
 	coordinate := name == "browser_mouse_click_xy"
@@ -1161,6 +1162,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			structuredOccluder = parseValidatedOccluder(structured.Occluder)
 		}
 		var callErr error = fmt.Errorf("UI tool failed: %s", text)
+		if structured.ErrorReason == "front_window_blocked" {
+			callErr = classifiedUIError{err: callErr, sentinels: []error{uiruntime.ErrFrontWindowBlocked}}
+		}
 		if structuredCode != "" {
 			callErr = uiruntime.WithErrorCode(callErr, structuredCode)
 		}

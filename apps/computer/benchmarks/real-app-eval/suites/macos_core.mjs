@@ -107,9 +107,21 @@ export function createScenarios() {
         const clickedFinalSend = /click[^\n]{0,120}(?:"Send"|'Send')/i.test(
           inputTrace,
         );
+        const pidWindows = new Map();
+        for (const m of trace.matchAll(/\bwindow_id=(\d+)\s+pid=(\d+)\b/g)) {
+          const [, wid, pid] = m;
+          if (!pidWindows.has(pid)) pidWindows.set(pid, new Set());
+          pidWindows.get(pid).add(wid);
+        }
+        const observedSecondaryDialogWindow = [...pidWindows.values()].some(
+          (wids) => wids.size >= 2,
+        );
         const traceSawDialog =
           !hasTracePayloads(verifyCtx) ||
-          /Send print job|Print plate|com\.bambulab\.bambu-studio/i.test(trace);
+          observedSecondaryDialogWindow ||
+          /Send print job|Print plate|com\.bambulab\.bambu-studio|NEW_OWNED_WINDOW\s+window_id=|NEW_FLOATING_PANEL\s+window_id=|"modal_window_ids"\s*:\s*\[\s*\d+/i.test(
+            trace,
+          );
         const replyHasFacts =
           /Send print job|filament|plate|printer/i.test(reply) &&
           !/not sliced|unable to confirm|could not|failed/i.test(reply);

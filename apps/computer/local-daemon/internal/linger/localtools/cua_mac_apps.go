@@ -185,6 +185,23 @@ func panelIsOverlay(panel modalPanel) bool {
 	return panel.Layer == 0 || panel.Layer == modalPanelLayer || panel.Layer == floatingPanelLayer
 }
 
+type authorizedMacAXPIDKey struct{}
+
+func withAuthorizedMacAXPID(ctx context.Context, pid int) context.Context {
+	if pid <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, authorizedMacAXPIDKey{}, pid)
+}
+
+func macAXFallbackAllowed(ctx context.Context, pid int) bool {
+	if pid <= 0 || ctx == nil {
+		return false
+	}
+	allowedPID, ok := ctx.Value(authorizedMacAXPIDKey{}).(int)
+	return ok && allowedPID == pid
+}
+
 func modalPanelsOSAScript(ctx context.Context, pid int) ([]modalPanel, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, nil
@@ -261,11 +278,12 @@ var allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
 }
 
 // isMacModalWindowState confirms from a shallow cua-driver get_window_state
-// probe whether a newly opened layer-0 macOS window exposes top-level sheet or
-// open/save panel semantics that bundled cua-driver 0.35.4 emits (AXSheet in
-// elements/tree_markdown, or id=open-panel / id=save-panel on AXWindow in
-// tree_markdown). Generic layer-0 windows, errors, and degraded reads fail
-// closed (false) so ui.app() never diverts input to a sibling document.
+// probe whether a newly opened layer-0 macOS window exposes top-level modal,
+// sheet, or open/save panel semantics (AXSheet/AXDialog, subrole=AXDialog /
+// AXSystemDialog / AXModal, or id=open-panel / id=save-panel / id=GoToWindow on
+// AXWindow). Ordinary windows without modal/dialog semantics, errors, and
+// degraded reads fail closed (false) so ui.app() never diverts input to a
+// sibling document.
 func isMacModalWindowState(data json.RawMessage) bool {
 	var state struct {
 		IsError bool `json:"isError"`
@@ -274,24 +292,29 @@ func isMacModalWindowState(data json.RawMessage) bool {
 			Text string `json:"text"`
 		} `json:"content"`
 		Structured struct {
-			Degraded string `json:"degraded_reason"`
-			Tree     string `json:"tree_markdown"`
-			Elements []struct {
-				Depth int    `json:"depth"`
-				Role  string `json:"role"`
-			} `json:"elements"`
+			Degraded string             `json:"degraded_reason"`
+			Tree     string             `json:"tree_markdown"`
+			Elements []cuaElementRecord `json:"elements"`
 		} `json:"structuredContent"`
 	}
 	if json.Unmarshal(data, &state) != nil || state.IsError || state.Structured.Degraded != "" {
 		return false
 	}
 	for _, el := range state.Structured.Elements {
-		if el.Depth <= 1 && el.Role == "AXSheet" {
+		if el.Depth != nil && *el.Depth > 1 {
+			continue
+		}
+		if el.Role == "AXSheet" || el.Role == "AXDialog" {
+			return true
+		}
+		switch el.Subrole {
+		case "AXDialog", "AXSystemDialog", "AXModal":
 			return true
 		}
 	}
 	// Check tree_markdown as well: cua-driver 0.35.4 serializes AXIdentifier
-	// (id=open-panel / id=save-panel) in tree_markdown rather than elements[].
+	// and subroles (id=open-panel / id=save-panel / subrole=AXDialog) in
+	// tree_markdown rather than elements[].
 	tree := state.Structured.Tree
 	if tree == "" {
 		for _, part := range state.Content {
@@ -339,18 +362,52 @@ func isTopLevelMacModalTreeLine(line string) bool {
 		role = rest[:roleEnd]
 		tail = rest[roleEnd:]
 	}
-	if role == "AXSheet" {
+	if role == "AXSheet" || role == "AXDialog" {
 		return true
 	}
 	if role != "AXWindow" {
 		return false
 	}
-	attrs := extractTrailingBracketAttrs(tail)
-	if attrs == "" {
+	for _, tok := range extractAllTrailingBracketTokens(tail) {
+		switch tok {
+		case "id=open-panel", "id=save-panel", "id=GoToWindow", "subrole=AXDialog", "subrole=AXSystemDialog", "subrole=AXModal", "modal", "modal=true":
+			return true
+		}
+	}
+	return false
+}
+
+// isMacSheetHostState reports whether a get_window_state response describes an
+// ordinary window currently hosting an attached macOS sheet (such as
+// NSSavePanel, NSOpenPanel, or GoToWindow).
+func isMacSheetHostState(data json.RawMessage) bool {
+	var state struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Degraded string `json:"degraded_reason"`
+			Tree     string `json:"tree_markdown"`
+			Elements []struct {
+				Role string `json:"role"`
+			} `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(data, &state) != nil || state.IsError || state.Structured.Degraded != "" {
 		return false
 	}
-	for _, tok := range strings.Fields(attrs) {
-		if tok == "id=open-panel" || tok == "id=save-panel" {
+	for _, el := range state.Structured.Elements {
+		if el.Role == "AXSheet" {
+			return true
+		}
+	}
+	if treeHasMacFilePanel(state.Structured.Tree) {
+		return true
+	}
+	for _, part := range state.Content {
+		if part.Type == "text" && treeHasMacFilePanel(part.Text) {
 			return true
 		}
 	}
@@ -424,6 +481,31 @@ func extractTrailingBracketAttrs(tail string) string {
 		return ""
 	}
 	return trimmed[lastStart+1 : lastEnd]
+}
+
+// extractAllTrailingBracketTokens collects quote-aware attribute tokens across
+// contiguous trailing [...] metadata blocks at the end of a tree row while
+// ignoring quoted prose in titles, values, or help strings.
+func extractAllTrailingBracketTokens(tail string) []string {
+	var tokens []string
+	rem := strings.TrimSpace(tail)
+	for len(rem) >= 2 && rem[len(rem)-1] == ']' {
+		inner := extractTrailingBracketAttrs(rem)
+		if inner == "" {
+			if strings.HasSuffix(rem, "[]") {
+				rem = strings.TrimSpace(rem[:len(rem)-2])
+				continue
+			}
+			break
+		}
+		tokens = append(tokens, splitAttrsOutsideQuotes(inner)...)
+		blockLen := len(inner) + 2
+		if blockLen > len(rem) {
+			break
+		}
+		rem = strings.TrimSpace(rem[:len(rem)-blockLen])
+	}
+	return tokens
 }
 
 func hasVisibleFloatingPanel(panels []modalPanel) bool {

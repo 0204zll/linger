@@ -115,11 +115,14 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 		}
 	}
 	// Keep everyday Chrome untouched; always benchmark isolated Agent browser.
+	embeddedCuaSocket := resolveBenchMacEmbeddedCuaSocket()
 	m, err := New(Options{
 		StateDirectory:  filepath.Join(root, "state"),
 		NodePath:        nodePath,
 		PlaywrightEntry: playwrightEntry,
 		CuaPath:         cuaPath,
+		CuaEmbedded:     embeddedCuaSocket != "",
+		CuaSocket:       embeddedCuaSocket,
 		Environment:     env,
 	})
 	if err != nil {
@@ -843,11 +846,14 @@ func TestUIBenchmarkHost(t *testing.T) {
 			env[k] = v
 		}
 	}
+	embeddedCuaSocket := resolveBenchMacEmbeddedCuaSocket()
 	m, err := New(Options{
 		StateDirectory:  stateDir,
 		NodePath:        nodePath,
 		PlaywrightEntry: playwrightEntry,
 		CuaPath:         cuaPath,
+		CuaEmbedded:     embeddedCuaSocket != "",
+		CuaSocket:       embeddedCuaSocket,
 		Environment:     env,
 	})
 	if err != nil {
@@ -984,4 +990,34 @@ func attachBenchChromeOverride(t *testing.T, ctx context.Context, m *Manager, ag
 		done: chromeDone,
 	}
 	m.mu.Unlock()
+}
+
+// resolveBenchMacEmbeddedCuaSocket binds live macOS benchmarks to Linger
+// Desktop's running embedded Cua socket when active, matching production
+// daemon startup where TCC permissions belong to the host Linger.app bundle.
+func resolveBenchMacEmbeddedCuaSocket() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "Library", "Application Support", "Linger", "computer", "config.json"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Desktop struct {
+			CuaSocket string `json:"cua_socket"`
+		} `json:"desktop"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return ""
+	}
+	sock := strings.TrimSpace(cfg.Desktop.CuaSocket)
+	if sock == "" || !cuaSocketListening(sock) {
+		return ""
+	}
+	return sock
 }

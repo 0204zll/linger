@@ -3,12 +3,20 @@ package localtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
 var (
@@ -397,5 +405,504 @@ func TestLocalToolCuaSendsForegroundInputToAnOpenDialog(t *testing.T) {
 	}
 	if err := c.drain(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMacModalDialogStrictSubroleAndSheetHostDetection(t *testing.T) {
+	singleCloseOrdinary := `{"structuredContent":{"elements":[
+		{"element_index":0,"depth":0,"role":"AXWindow","frame":{"x":200,"y":120,"w":700,"h":692}},
+		{"element_index":6,"depth":1,"parent_index":0,"role":"AXButton","frame":{"x":214,"y":130,"w":14,"h":14}}
+	],"tree_markdown":"- [0] AXWindow \"About\" [actions=[raise]]\n  - [6] AXButton [actions=[press]]"}}`
+	threeButtonWindow := `{"structuredContent":{"elements":[
+		{"element_index":0,"depth":0,"role":"AXWindow","frame":{"x":200,"y":120,"w":700,"h":500}},
+		{"element_index":2,"depth":1,"parent_index":0,"role":"AXButton","frame":{"x":214,"y":130,"w":14,"h":14}},
+		{"element_index":3,"depth":1,"parent_index":0,"role":"AXButton","frame":{"x":234,"y":130,"w":14,"h":14}},
+		{"element_index":4,"depth":1,"parent_index":0,"role":"AXButton","frame":{"x":254,"y":130,"w":14,"h":14}}
+	],"tree_markdown":"- [0] AXWindow \"Document\" [actions=[raise]]"}}`
+	subroleDialog := `{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Prompt\" [subrole=AXDialog actions=[raise]]"}}`
+	elementSubroleDialog := `{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXWindow","subrole":"AXSystemDialog"}]}}`
+
+	if isMacModalWindowState(json.RawMessage(singleCloseOrdinary)) {
+		t.Fatal("ordinary AXWindow with a single close button must not enter modal_window_ids")
+	}
+	if isMacModalWindowState(json.RawMessage(threeButtonWindow)) {
+		t.Fatal("three-button standard/inspector window must not match isMacModalWindowState")
+	}
+	if !isMacModalWindowState(json.RawMessage(subroleDialog)) {
+		t.Fatal("expected subrole=AXDialog window to match isMacModalWindowState")
+	}
+	if !isMacModalWindowState(json.RawMessage(elementSubroleDialog)) {
+		t.Fatal("expected elements[0].subrole=AXSystemDialog to match isMacModalWindowState")
+	}
+
+	sheetHost := `{"structuredContent":{"elements":[{"role":"AXWindow"},{"role":"AXSheet"}],"tree_markdown":"- [0] AXWindow \"Untitled\"\n  - [5] AXSheet [id=save-panel]"}}`
+	plainDoc := `{"structuredContent":{"elements":[{"role":"AXWindow"}],"tree_markdown":"- [0] AXWindow \"Untitled\"\n  - [1] AXTextArea"}}`
+	if !isMacSheetHostState(json.RawMessage(sheetHost)) {
+		t.Fatal("expected window with AXSheet to match isMacSheetHostState")
+	}
+	if isMacSheetHostState(json.RawMessage(plainDoc)) {
+		t.Fatal("plain document window must not match isMacSheetHostState")
+	}
+}
+
+func TestMacAXFallbackAuthorizationAndRereadSheetHostRegressions(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS authorization and sheet-host routing are darwin-only")
+	}
+
+	origPIDInfo := lookupPIDAppInfo
+	origPIDStart := lookupPIDStart
+	origModal := modalPanels
+	origFloating := allFloatingPanels
+	t.Cleanup(func() {
+		lookupPIDAppInfo = origPIDInfo
+		lookupPIDStart = origPIDStart
+		modalPanels = origModal
+		allFloatingPanels = origFloating
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+	})
+	pidAppCacheMu.Lock()
+	pidAppCache = map[pidStartKey]cachedAppIdentity{}
+	pidAppCacheMu.Unlock()
+
+	lstartByPID := map[int]string{
+		101: "Mon Dec 6 10:00:00 2026",
+		202: "Mon Dec 6 10:01:00 2026",
+		303: "Mon Dec 6 10:02:00 2026",
+		404: "Mon Dec 6 10:03:00 2026",
+	}
+	var (
+		lstartMu  sync.Mutex
+		lstartErr map[int]error
+	)
+	lstartErr = map[int]error{}
+	lookupPIDStart = func(_ context.Context, pid int) (string, error) {
+		lstartMu.Lock()
+		defer lstartMu.Unlock()
+		if err := lstartErr[pid]; err != nil {
+			return "", err
+		}
+		return lstartByPID[pid], nil
+	}
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 101:
+			return "com.apple.Preview", "Preview", true
+		case 202:
+			return "com.secret.unapproved", "SecretApp", true
+		case 303:
+			return "com.apple.systempreferences", "System Settings", true
+		case 404:
+			return "com.once.approved", "OnceApp", true
+		default:
+			return "", "", false
+		}
+	}
+
+	var flipLstartDuringQuery atomic.Bool
+	modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
+		allow := macAXFallbackAllowed(ctx, pid)
+		if flipLstartDuringQuery.Load() && pid == 101 {
+			lstartMu.Lock()
+			lstartByPID[101] = ""
+			lstartMu.Unlock()
+		}
+		title := ""
+		if allow {
+			title = "Adjust Color"
+		}
+		return []modalPanel{{WindowID: float64(pid*10 + 3), PID: pid, Title: title, Layer: floatingPanelLayer, Width: 332, Height: 540}}, nil
+	}
+	allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
+		if macAXFallbackAllowed(ctx, 101) || macAXFallbackAllowed(ctx, 202) {
+			t.Fatal("allFloatingPanels must never carry per-PID AX authorization")
+		}
+		return nil, nil
+	}
+
+	oncePrompt := &onceApproveRequester{}
+	fix := newUIRuntimeDriverFixture(t, true, "computer", []string{"list_windows", "click"}, nil)
+	reviewer := &permission.Reviewer{
+		Requester: oncePrompt,
+		ResolveComputerTarget: func(_ context.Context, _, _ string) *permission.Desktop {
+			return &permission.Desktop{BundleID: "com.once.approved", App: "OnceApp"}
+		},
+		ApprovedComputerApps: map[string]bool{
+			"com.apple.preview":           true,
+			"com.apple.systempreferences": true,
+		},
+	}
+	clearRev, revErr := fix.set.RegisterToolReviewer(reviewer)
+	if revErr != nil {
+		t.Fatal(revErr)
+	}
+	defer clearRev()
+
+	op := &operation{
+		manager: &Manager{options: Options{StateDirectory: t.TempDir()}},
+		spec:    provider.OperationSpec{PermissionReview: true, OperationKind: "run.start"},
+		set:     fix.set,
+	}
+	sess := &cuaSession{op: op}
+
+	// 1. Approved Preview (101) gets AX fallback; unapproved (202) and protected System Settings (303) do NOT.
+	p101, err := sess.readModalPanels(t.Context(), 101)
+	if err != nil || len(p101) != 1 || p101[0].Title != "Adjust Color" {
+		t.Fatalf("expected approved Preview floating panel title via AX fallback, got (%+v, %v)", p101, err)
+	}
+	p202, err := sess.readModalPanels(t.Context(), 202)
+	if err != nil || len(p202) != 1 || p202[0].Title != "" {
+		t.Fatalf("unapproved app must NOT read AX fallback title, got (%+v, %v)", p202, err)
+	}
+	p303, err := sess.readModalPanels(t.Context(), 303)
+	if err != nil || len(p303) != 1 || p303[0].Title != "" {
+		t.Fatalf("protected macOS app must NEVER read AX fallback title even if listed in ApprovedComputerApps, got (%+v, %v)", p303, err)
+	}
+
+	// 2. Single-use "once" approval on OnceApp (404) authorizes only that one reviewed action
+	//    and MUST NOT authorize subsequent readModalPanels / list_windows({pid}) calls.
+	verdict := reviewer.Review(t.Context(), permission.Request{
+		Action: permission.Action{Tool: "mcp__computer__click", Input: `{"pid":404,"window_id":1}`},
+	})
+	if verdict.Decision != permission.Allow || oncePrompt.calls != 1 {
+		t.Fatalf("expected single-use review approval to succeed once, got calls=%d verdict=%+v", oncePrompt.calls, verdict)
+	}
+	p404AfterOnce, err := sess.readModalPanels(t.Context(), 404)
+	if err != nil || len(p404AfterOnce) != 1 || p404AfterOnce[0].Title != "" || sess.canUseMacAXFallback(t.Context(), 404) {
+		t.Fatalf("single-use 'once' approval must NOT persist to subsequent modalPanels AX fallback, got %+v", p404AfterOnce)
+	}
+
+	// 3. Empty/failed process start time (lstart) fails closed, and readModalPanels evaluates allowAX once
+	//    for both the query and panelCache so an allowAX=true result is never stored under allowAX=false.
+	sess.invalidateModalPanels(101)
+	time.Sleep(modalPanelsReadCacheTTL + 15*time.Millisecond)
+	flipLstartDuringQuery.Store(true)
+	p101DuringFlip, err := sess.readModalPanels(t.Context(), 101)
+	flipLstartDuringQuery.Store(false)
+	if err != nil || len(p101DuringFlip) != 1 || p101DuringFlip[0].Title != "Adjust Color" {
+		t.Fatalf("expected initial authorized read before lstart vanished to succeed, got (%+v, %v)", p101DuringFlip, err)
+	}
+	// Now lstartByPID[101] == "": allowAX must fail closed (false) and must NOT hit the allowAX=true cache entry.
+	p101EmptyLstart, err := sess.readModalPanels(t.Context(), 101)
+	if err != nil || len(p101EmptyLstart) != 1 || p101EmptyLstart[0].Title != "" || sess.canUseMacAXFallback(t.Context(), 101) {
+		t.Fatalf("empty lstart must fail closed and bypass allowAX=true cache entry, got (%+v, %v)", p101EmptyLstart, err)
+	}
+	lstartMu.Lock()
+	lstartByPID[101] = "Mon Dec 6 10:00:00 2026"
+	lstartErr[101] = errors.New("ps lookup failed")
+	lstartMu.Unlock()
+	if sess.canUseMacAXFallback(t.Context(), 101) {
+		t.Fatal("lookupPIDStart error must fail closed")
+	}
+
+	// 4. rereadWindow scans sibling sheet host 61 even when recorded focus is ordinary 62,
+	//    probeMacSheetHostForUnresolvedWindow verifies live state rather than trusting stale snapshots
+	//    and returns 0 when multiple siblings host sheets, and rejected AXPress -25206 on raise-only
+	//    [0] AXWindow preserves isError:true.
+	var (
+		clickRejectedCalls atomic.Int32
+		staleTokenErrors   atomic.Int32
+		win61LiveSheet     atomic.Bool
+		win62LiveSheet     atomic.Bool
+		reg70Fail          atomic.Bool
+		snapMu             sync.Mutex
+		snapSeq            int
+		curSnap            = map[int]string{
+			61: "s3d000000",
+			62: "s3e000000",
+		}
+		curTree = map[int]string{
+			61: "- [0] AXWindow \"Untitled\" [actions=[raise]]",
+			62: "- [0] AXWindow \"notes.txt\" [actions=[raise]]\n  - [1] AXTextArea = \"plain\"",
+		}
+	)
+	win61LiveSheet.Store(true)
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+	go func() {
+		dec := json.NewDecoder(serverConn)
+		enc := json.NewEncoder(serverConn)
+		for {
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var result any
+			switch req.Params.Name {
+			case "get_window_state":
+				wid, _ := req.Params.Arguments["window_id"].(float64)
+				switch int(wid) {
+				case 70:
+					if includeAX, ok := req.Params.Arguments["include_accessibility_tree"].(bool); ok && !includeAX {
+						if reg70Fail.Load() {
+							result = map[string]any{
+								"isError": true,
+								"content": []map[string]string{{"type": "text", "text": "capture failed"}},
+							}
+						} else {
+							result = map[string]any{
+								"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 size=880x448"}},
+								"structuredContent": map[string]any{},
+							}
+						}
+					} else {
+						result = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": "window_id=70 pid=55 degraded"}},
+							"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+						}
+					}
+				case 61, 62:
+					w := int(wid)
+					var tree string
+					if w == 62 {
+						tree = "- [0] AXWindow \"notes.txt\" [actions=[raise]]\n  - [1] AXTextArea = \"plain\""
+						if win62LiveSheet.Load() {
+							tree += "\n  - [5] AXSheet [id=save-panel]"
+						}
+					} else {
+						tree = "- [0] AXWindow \"Untitled\" [actions=[raise]]"
+						if win61LiveSheet.Load() {
+							tree += "\n  - [5] AXSheet [id=save-panel]\n    - [7] AXButton \"Save\" [id=OKButton actions=[press]]"
+						}
+					}
+					snapMu.Lock()
+					snapSeq++
+					nextSnap := fmt.Sprintf("s%02x%06x", w, snapSeq)
+					prevSnap := curSnap[w]
+					prevTree := curTree[w]
+					sinceArg, _ := req.Params.Arguments["since"].(string)
+					if sinceArg == "latest" {
+						sinceArg = prevSnap
+					}
+					isUnchangedSince := sinceArg != "" && sinceArg == prevSnap && prevTree == tree && req.Params.Arguments["max_depth"] == nil
+					curSnap[w] = nextSnap
+					curTree[w] = tree
+					snapMu.Unlock()
+					if isUnchangedSince {
+						result = map[string]any{
+							"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=%s since=%s status=no_change", w, nextSnap, sinceArg)}},
+							"structuredContent": map[string]any{
+								"pid":          55,
+								"window_id":    w,
+								"snapshot_id":  nextSnap,
+								"since":        sinceArg,
+								"since_status": "no_change",
+							},
+						}
+					} else {
+						result = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%d pid=55 snapshot_id=%s\n\n%s", w, nextSnap, tree)}},
+							"structuredContent": map[string]any{"pid": 55, "window_id": w, "snapshot_id": nextSnap, "tree_markdown": tree},
+						}
+					}
+				}
+			case "click":
+				wid, _ := req.Params.Arguments["window_id"].(float64)
+				tok, _ := req.Params.Arguments["element_token"].(string)
+				tokSnap, _, _ := strings.Cut(tok, ":")
+				snapMu.Lock()
+				wantSnap := curSnap[int(wid)]
+				snapMu.Unlock()
+				if tokSnap != wantSnap {
+					staleTokenErrors.Add(1)
+					result = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("stale snapshot %s; current is %s", tokSnap, wantSnap)}},
+						"structuredContent": map[string]any{"outcome": "failed"},
+					}
+					break
+				}
+				clickRejectedCalls.Add(1)
+				result = map[string]any{
+					"isError":           true,
+					"content":           []map[string]string{{"type": "text", "text": "AXUIElementPerformAction(AXPress) returned -25206"}},
+					"structuredContent": map[string]any{"outcome": "failed"},
+				}
+			}
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}
+	}()
+
+	snaps := newSnapshotRows(new(atomic.Uint64))
+	snaps.record(windowRead{Snapshot: "s3d000000", PID: 55, Window: 61, Tree: "window_id=61 pid=55 snapshot_id=s3d000000\n\n- [0] AXWindow \"Untitled\" [actions=[raise]]"})
+	snaps.record(windowRead{Snapshot: "s3e000000", PID: 55, Window: 62, Tree: "window_id=62 pid=55 snapshot_id=s3e000000\n\n- [0] AXWindow \"notes.txt\" [actions=[raise]]\n  - [1] AXTextArea = \"plain\""})
+
+	mockClient := &mcpClient{stdin: clientConn, stdout: clientConn, pending: map[uint64]chan rpcReply{}, done: make(chan struct{}), writeSlot: make(chan struct{}, 1), observe: snaps.observe}
+	go mockClient.read()
+	t.Cleanup(func() { _ = serverConn.Close(); _ = clientConn.Close(); <-mockClient.done })
+
+	c2 := &cuaSession{
+		op:           op,
+		client:       mockClient,
+		label:        "s",
+		started:      true,
+		desktopCheck: func() error { return nil },
+		snapshots:    snaps,
+		focus:        map[int]focusRecord{55: {window: 62, known: map[float64]bool{61: true, 62: true}}},
+		winKnown:     map[int]map[float64]bool{55: {61: true, 62: true, 70: true}},
+	}
+
+	picked := []listedWindow{
+		{WindowID: 70, PID: 55, Layer: 0, IsOnScreen: true, ZIndex: 220},
+		{WindowID: 62, PID: 55, Layer: 0, IsOnScreen: true, ZIndex: 200},
+		{WindowID: 61, PID: 55, Layer: 0, IsOnScreen: true, ZIndex: 190},
+	}
+	initial70 := json.RawMessage(`{"content":[{"type":"text","text":"window_id=70 pid=55 degraded"}],"structuredContent":{"degraded_reason":"ax_window_unresolved"}}`)
+	readArgs := map[string]any{"pid": 55.0, "window_id": 70.0, "session": "s"}
+	rereadOut, rereadErr := c2.rereadWindow(t.Context(), "get_window_state", readArgs, initial70, nil, 62.0, picked, true)
+	if rereadErr != nil || readArgs["window_id"] != 61.0 || !strings.Contains(string(rereadOut), "id=save-panel") {
+		t.Fatalf("expected rereadWindow to scan sibling 61 even when recorded focus owner=62 is ordinary, got wid=%v err=%v out=%s", readArgs["window_id"], rereadErr, rereadOut)
+	}
+	if hostWid := c2.probeMacSheetHostForUnresolvedWindow(t.Context(), 55.0, 70.0, "s"); hostWid != 61.0 {
+		t.Fatalf("expected probeMacSheetHostForUnresolvedWindow to find 61 despite pre-sheet snapshot baseline, got %v", hostWid)
+	}
+
+	// Record a stale snapshot claiming 61 still has a sheet, then close 61's live sheet:
+	// probeMacSheetHostForUnresolvedWindow MUST verify live state and return 0.
+	snaps.record(windowRead{Snapshot: "s61sheet", PID: 55, Window: 61, Tree: "window_id=61 pid=55 snapshot_id=s61sheet\n\n- [0] AXWindow \"Untitled\" [actions=[raise]]\n  - [5] AXSheet [id=save-panel]"})
+	win61LiveSheet.Store(false)
+	if hostWid := c2.probeMacSheetHostForUnresolvedWindow(t.Context(), 55.0, 70.0, "s"); hostWid != 0 {
+		t.Fatalf("stale snapshot must not emit sheet-host hint after live sheet closed, got %v", hostWid)
+	}
+
+	// When both 61 and 62 actively host sheets, probeMacSheetHostForUnresolvedWindow and
+	// findMacSheetHostWindow must return 0 (ambiguous) rather than guessing the first match.
+	win61LiveSheet.Store(true)
+	win62LiveSheet.Store(true)
+	if hostWid := c2.probeMacSheetHostForUnresolvedWindow(t.Context(), 55.0, 70.0, "s"); hostWid != 0 {
+		t.Fatalf("ambiguous multi-sheet siblings must return 0 from probeMacSheetHostForUnresolvedWindow, got %v", hostWid)
+	}
+	if hostWid, _ := c2.findMacSheetHostWindow(t.Context(), map[string]any{"pid": 55.0, "window_id": 70.0, "session": "s"}, picked, 0.0); hostWid != 0 {
+		t.Fatalf("ambiguous multi-sheet siblings must return 0 from findMacSheetHostWindow, got %v", hostWid)
+	}
+
+	// When screenshot-only registration fails (isError: true) on direct observation of 70
+	// (owner == nil), rereadWindow must attach the host-window hint at most once.
+	win61LiveSheet.Store(true)
+	win62LiveSheet.Store(false)
+	reg70Fail.Store(true)
+	directArgs := map[string]any{"pid": 55.0, "window_id": 70.0, "session": "s"}
+	directOut, directErr := c2.rereadWindow(t.Context(), "get_window_state", directArgs, initial70, nil, nil, nil, true)
+	reg70Fail.Store(false)
+	if directErr != nil || strings.Count(string(directOut), "attached to host window_id=61") != 1 {
+		t.Fatalf("expected failed registration on unresolved sheet to append host hint exactly once: err=%v out=%s", directErr, directOut)
+	}
+
+	// Pre-probe live element_token "s3e000000:0" on sibling 62 must still remap cleanly to 62's
+	// latest driver snapshot after sibling sheet-host probes, and rejected AXPress -25206 must stay failed.
+	clickArgs := map[string]any{
+		"pid":           55.0,
+		"window_id":     62.0,
+		"element_token": "s3e000000:0",
+		"session":       "s",
+	}
+	if c2.snapshots.staleWindowToken(clickArgs) {
+		t.Fatalf("expected pre-probe token on sibling 62 not to be marked stale")
+	}
+	c2.snapshots.remap(clickArgs)
+	clickRes, _, _, clickErr := c2.sendInputDetailed(t.Context(), "click", clickArgs, false, false)
+	if staleTokenErrors.Load() != 0 || clickErr != nil || !failed(clickRes) || strings.Contains(string(clickRes), `"confirmed"`) || clickRejectedCalls.Load() != 1 {
+		t.Fatalf("sibling probes desynced snapshots or faked confirmed (stale=%d calls=%d err=%v): %s", staleTokenErrors.Load(), clickRejectedCalls.Load(), clickErr, clickRes)
+	}
+
+	// Quote-aware modal attribute parsing: quoted prose containing "modal" must never spoof modal windows.
+	if isTopLevelMacModalTreeLine(`- [0] AXWindow "Preferences" [help="Open modal preferences" actions=[raise]]`) {
+		t.Fatal("quoted help containing 'modal' must not classify ordinary AXWindow as modal")
+	}
+	if isTopLevelMacModalTreeLine(`- [0] AXWindow "Modal [modal] Document" [actions=[raise]]`) {
+		t.Fatal("quoted window title containing 'modal' must not classify ordinary AXWindow as modal")
+	}
+	if !isTopLevelMacModalTreeLine(`- [0] AXWindow "Print" [help="Print options" modal actions=[raise]]`) {
+		t.Fatal("unquoted modal flag alongside quoted help must classify AXWindow as modal")
+	}
+	if !isTopLevelMacModalTreeLine(`- [0] AXWindow "Export" [subrole=AXDialog] [actions=[raise]]`) {
+		t.Fatal("multi-bracket subrole=AXDialog must classify AXWindow as modal")
+	}
+}
+
+type onceApproveRequester struct {
+	calls int
+}
+
+func (o *onceApproveRequester) Request(_ string, _ map[string]any, respond func(json.RawMessage) error) error {
+	o.calls++
+	return respond(json.RawMessage(`{"decision":"allow","approval_scope":"once"}`))
+}
+
+func (*onceApproveRequester) Forget(string) {}
+
+func TestActivateWindowlessAppReopenFallback(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only windowless activation test")
+	}
+	origFront := frontmostPID
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	origActivate := activateAppPID
+	origReopen := reopenMacApp
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		activateAppPID = origActivate
+		reopenMacApp = origReopen
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+	})
+	pidAppCacheMu.Lock()
+	pidAppCache = map[pidStartKey]cachedAppIdentity{}
+	pidAppCacheMu.Unlock()
+
+	const targetPID = 9315
+	lookupPIDStart = func(_ context.Context, pid int) (string, error) {
+		if pid == targetPID {
+			return "Mon Dec 02 10:00:00 2026", nil
+		}
+		return "", errors.New("no such process")
+	}
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		if pid == targetPID {
+			return "com.apple.TextEdit", "TextEdit", true
+		}
+		return "", "", false
+	}
+	var currentFront atomic.Int32
+	currentFront.Store(2053)
+	frontmostPID = func(context.Context) (int, error) {
+		return int(currentFront.Load()), nil
+	}
+	var activateCalls, reopenCalls atomic.Int32
+	activateAppPID = func(_ context.Context, pid int) {
+		if pid == targetPID {
+			activateCalls.Add(1)
+		}
+	}
+	reopenMacApp = func(_ context.Context, pid int) bool {
+		if pid == targetPID {
+			reopenCalls.Add(1)
+			currentFront.Store(targetPID)
+			return true
+		}
+		return false
+	}
+
+	c := &cuaSession{leased: 2053}
+	activated, err := c.activateWindowlessApp(t.Context(), targetPID)
+	if err != nil || !activated || c.leased != targetPID || activateCalls.Load() != 1 || reopenCalls.Load() != 1 {
+		t.Fatalf("expected reopenMacApp fallback to bring windowless pid %d frontmost (activated=%v err=%v leased=%d activate=%d reopen=%d)",
+			targetPID, activated, err, c.leased, activateCalls.Load(), reopenCalls.Load())
 	}
 }
