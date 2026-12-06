@@ -258,6 +258,12 @@ func (x *elementIndex) describe(s *windowState) string {
 		}
 		b.WriteString("\n")
 	}
+	for _, el := range s.Elements {
+		if el.Editable && el.Value == nil && bytes.Contains(el.Ref, []byte(`"x11_chooser"`)) {
+			b.WriteString("Note: Location text readback and window repaint are deferred while the file dialog enumerates directory entries; set_value queues the path directly, so click Confirm next without re-typing.\n")
+			break
+		}
+	}
 	if s.Omitted > 0 {
 		fmt.Fprintf(&b, "%d more elements omitted; use a screenshot for the rest.\n", s.Omitted)
 	} else if s.Truncated {
@@ -321,11 +327,14 @@ func semanticArgument(request any) (string, error) {
 	return strings.TrimSuffix(data.String(), "\n"), nil
 }
 
-// elementReceipt turns the helper's receipt into an error the Agent can act on.
-func elementReceipt(number int, output []byte) error {
+// elementReceipt turns the helper's receipt into an error the Agent can act on,
+// copying any structured readback note into report when non-nil.
+func elementReceipt(number int, output []byte, report map[string]any) error {
 	var receipt struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
+		Status           string `json:"status"`
+		Error            string `json:"error"`
+		Note             string `json:"note"`
+		ReadbackVerified *bool  `json:"readback_verified"`
 	}
 	if json.Unmarshal(output, &receipt) != nil {
 		return fmt.Errorf("element %d: unreadable desktop receipt", number)
@@ -335,9 +344,22 @@ func elementReceipt(number int, output []byte) error {
 		if receipt.Error != "" {
 			return fmt.Errorf("element %d: %s", number, receipt.Error)
 		}
+		if report != nil {
+			if receipt.ReadbackVerified != nil {
+				report["readback_verified"] = *receipt.ReadbackVerified
+			}
+			if receipt.Note != "" {
+				report["note"] = receipt.Note
+			}
+		}
 		return nil
 	case "stale_before_input":
 		return fmt.Errorf("element %d %w", number, errStaleElement)
+	case "dialog_open":
+		if receipt.Error != "" {
+			return fmt.Errorf("element %d: %s", number, receipt.Error)
+		}
+		return fmt.Errorf("element %d: the file dialog remained open; observe the dialog before continuing", number)
 	default:
 		if receipt.Error != "" {
 			return fmt.Errorf("element %d cannot take this action: %s", number, receipt.Error)

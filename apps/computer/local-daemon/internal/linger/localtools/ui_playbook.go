@@ -73,8 +73,9 @@ Windows desktop surface (ui.app / ui.window / ui.computer, background-only):
 		case "linux":
 			sections = append(sections, strings.TrimSpace(`
 Linux desktop surface (ui.computer, X11/AT-SPI):
-- Read the active window first with await ui.computer.get_window_state({}). Prefer numbered controls via click_element({element: n}) and set_value({element: n, value}) over raw coordinates.
-- Batch deterministic sequences (such as open_application followed by type_text and press_key) in one ui.computer.run_actions({actions: [...]}) call; it waits for launches and stops early if the active window changes unexpectedly.
+- Read the active window first with await ui.computer.get_window_state({}). Prefer numbered controls via click_element({element: n}) and set_value({element: n, value}) over raw coordinates; read-only display fields also report = "value" directly in the window text.
+- Batch deterministic sequences in one ui.computer.run_actions({actions: [{tool: 'click_element', element: n}, ...]}) call (each step sets tool); it waits for launches and stops early if the active window changes unexpectedly.
+- In GTK/X11 Open or Save file dialogs, batch [{tool: 'set_value', element: pathEl, value: fullPath}, {tool: 'click_element', element: confirmEl}] in one run_actions call (or click confirm immediately after set_value); X11 Location omits = "value" (readback_verified: false) while large folders load, so never re-enter the path with type_text or ctrl+a after a completed set_value.
 - Use ui.emit(await ui.computer.screenshot({})) when the accessibility tree omits visual state; click/move/drag coordinates are screenshot pixels.
 - Open apps with open_application and user-visible URLs with open_url. For watched or signed-in sites (humanlike-browse, best suited for unattended/Xvfb displays), use await ui.humanPage(homeURL) + v.reportBlocker(kind, url).
 `))

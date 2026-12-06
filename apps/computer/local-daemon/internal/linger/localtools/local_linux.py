@@ -57,7 +57,7 @@ def begin_input():
     # From here on a failure leaves the input outcome unknown.
     global outcome
     if screen_locked():
-        raise RuntimeError("SCREEN_LOCKED: the screen is locked, so no input was sent; ask the user to unlock it")
+        raise RuntimeError(SCREEN_LOCKED_MSG)
     with stage:
         outcome = "unknown"
 
@@ -83,19 +83,172 @@ TOP_WINDOW_ROLES = ("frame", "dialog", "file chooser", "alert")
 ATSPI_TIMEOUT_MS = 1200
 ATSPI_STARTUP_TIMEOUT_MS = 3000
 TREE_WALK_BUDGET_SECONDS = 4.0
+GTK_FILE_CHOOSER_ROLE = "GtkFileChooserDialog"
+_DBUS_PROPS = "org.freedesktop.DBus.Properties"
+_ATSPI_ACC = "org.a11y.atspi.Accessible"
+_ATSPI_TXT = "org.a11y.atspi.Text"
+_ATSPI_CMP = "org.a11y.atspi.Component"
+FILE_CHOOSER_READ_BUDGET_SECONDS = 1.2
+FILE_CHOOSER_ATSPI_TIMEOUT_MS = 450
+FILE_CHOOSER_ATSPI_STARTUP_MS = 900
+FILE_CHOOSER_SETTLE_TIMEOUT = 22.0
+FILE_CHOOSER_IDLE_GRACE = 1.2
+FILE_CHOOSER_CACHE_CAP = 2000
+DBUS_PEER_PING_TIMEOUT_MS = 250
+DBUS_MIN_PING_SLICE_MS = 35
+SCREEN_LOCKED_MSG = "SCREEN_LOCKED: the screen is locked, so no input was sent; ask the user to unlock it"
+STALE_RES = {"status": "stale_before_input"}
+AMBIG_ENTRY_RES = {"status": "unsupported", "error": "File chooser has multiple editable fields; target the specific AT-SPI field"}
+
+
+def _dbus_call(conn, canc, deadline, bus, path, iface, method, params=None, sig=None, flags=0, min_ms=20):
+    rem = int((deadline - time.monotonic()) * 1000)
+    if rem < min_ms or (canc is not None and canc.is_cancelled()):
+        raise TimeoutError("dbus deadline expired")
+    glib = globals().get("GLib")
+    vt = glib.VariantType.new(sig) if (sig and glib is not None) else None
+    res = conn.call_sync(bus, path, iface, method, params, vt, flags, rem, canc)
+    return res.unpack()[0] if (sig and res is not None) else res
+
+
+def _open_a11y_dbus_connection(deadline):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    rem = deadline - time.monotonic()
+    if gio is None or glib is None or rem <= 0.015:
+        return None, None, None
+    canc = gio.Cancellable.new() if hasattr(gio, "Cancellable") else None
+    tmr = threading.Timer(rem, canc.cancel) if canc is not None else None
+    if tmr is not None:
+        tmr.daemon = True
+        tmr.start()
+    conn = None
+    try:
+        if canc is not None and canc.is_cancelled():
+            raise TimeoutError
+        sbus = gio.bus_get_sync(gio.BusType.SESSION, canc)
+        addr = _dbus_call(sbus, canc, deadline, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", sig="(s)", flags=gio.DBusCallFlags.NO_AUTO_START, min_ms=16)
+        if not addr or int((deadline - time.monotonic()) * 1000) <= 15 or (canc is not None and canc.is_cancelled()):
+            raise TimeoutError
+        conn = gio.DBusConnection.new_for_address_sync(addr, gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, canc)
+        if time.monotonic() >= deadline or (canc is not None and canc.is_cancelled()):
+            raise TimeoutError
+        return conn, canc, tmr
+    except Exception:
+        _close_a11y_dbus_connection(conn, canc, tmr)
+        return None, None, None
+
+
+def _close_a11y_dbus_connection(conn, canc, tmr):
+    try:
+        if conn is not None:
+            conn.close_sync(canc)
+    except Exception:
+        pass
+    finally:
+        if tmr is not None:
+            tmr.cancel()
+
+
+def _find_pid_a11y_buses(conn, canc, target_pid, deadline):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    apps = _dbus_call(conn, canc, deadline, "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=gio.DBusCallFlags.NONE, min_ms=16)
+    matched = []
+    for abus, apath in apps:
+        if not abus:
+            continue
+        if int((deadline - time.monotonic()) * 1000) <= 15 or (canc is not None and canc.is_cancelled()):
+            return matched, False
+        try:
+            bpid = int(_dbus_call(conn, canc, deadline, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", params=glib.Variant("(s)", (abus,)), sig="(u)", flags=gio.DBusCallFlags.NONE, min_ms=16))
+            if bpid == int(target_pid):
+                matched.append((abus, apath or "/org/a11y/atspi/accessible/root"))
+        except Exception:
+            if time.monotonic() >= deadline or (canc is not None and canc.is_cancelled()):
+                return matched, False
+    return matched, True
+
+
+def _dbus_peer_ping_pid(target_pid, timeout_ms=DBUS_PEER_PING_TIMEOUT_MS):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    if not target_pid or int(target_pid) <= 0 or gio is None or glib is None:
+        return None
+    deadline = time.monotonic() + (max(50, int(timeout_ms)) / 1000.0)
+    conn, canc, tmr = _open_a11y_dbus_connection(deadline)
+    if conn is None:
+        return None
+    sent = False
+    try:
+        matched, full = _find_pid_a11y_buses(conn, canc, target_pid, deadline)
+        if not matched:
+            return None
+        for abus, _ in matched:
+            rem = int((deadline - time.monotonic()) * 1000)
+            if rem < DBUS_MIN_PING_SLICE_MS or (canc is not None and canc.is_cancelled()):
+                return None
+            sent = True
+            conn.call_sync(abus, "/org/a11y/atspi/accessible/root", "org.freedesktop.DBus.Peer", "Ping", None, None, gio.DBusCallFlags.NONE, rem, canc)
+            if time.monotonic() >= deadline or (canc is not None and canc.is_cancelled()):
+                return False
+        return None if (not full and not sent) else True
+    except Exception:
+        return False if sent else None
+    finally:
+        _close_a11y_dbus_connection(conn, canc, tmr)
+
+
+def _atspi_cache_oversized(target_pid, max_items=FILE_CHOOSER_CACHE_CAP, timeout_ms=260):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    if gio is None or glib is None or not target_pid or int(target_pid) <= 0:
+        return False
+    dl = time.monotonic() + (max(60, int(timeout_ms)) / 1000.0)
+    conn, canc, tmr = _open_a11y_dbus_connection(dl)
+    if conn is None:
+        return True
+    nf = gio.DBusCallFlags.NONE
+    try:
+        matched, _ = _find_pid_a11y_buses(conn, canc, target_pid, dl)
+        q = []
+        for ab, ap in matched:
+            for wb, wp in reversed(_dbus_call(conn, canc, dl, ab, ap, _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=nf)):
+                if _dbus_call(conn, canc, dl, wb or ab, wp, _ATSPI_ACC, "GetRoleName", sig="(s)", flags=nf) in ("dialog", "file chooser"):
+                    q.append((wb or ab, wp))
+        if not q:
+            return True
+        seen = 0
+        while q:
+            if seen >= 260 or int((dl - time.monotonic()) * 1000) < 20 or (canc is not None and canc.is_cancelled()):
+                return True
+            nb, np = q.pop(0)
+            seen += 1
+            if _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetRoleName", sig="(s)", flags=nf) in ("table", "tree", "tree table", "list", "list box"):
+                cv = _dbus_call(conn, canc, dl, nb, np, _DBUS_PROPS, "Get", params=glib.Variant("(ss)", (_ATSPI_ACC, "ChildCount")), sig="(v)", flags=nf)
+                if int((cv.unpack() if hasattr(cv, "unpack") else cv) or 0) > max_items:
+                    return True
+                continue
+            for cb, cp in _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=nf):
+                q.append((cb or nb, cp))
+        return False
+    except Exception:
+        return True
+    finally:
+        _close_a11y_dbus_connection(conn, canc, tmr)
+
+
+def _set_atspi_timeout(call_ms, startup_ms):
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+        Atspi.set_timeout(int(call_ms), int(startup_ms))
+    except Exception:
+        pass
 
 
 def _configure_atspi_timeout():
     """Raise libatspi's default 800 ms per-call D-Bus timeout so busy GTK/file
     dialogs (such as GtkFileChooserDialog populating a large directory) do not
     fail with dbind timeouts or childCount == -1."""
-    try:
-        import gi
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-        Atspi.set_timeout(ATSPI_TIMEOUT_MS, ATSPI_STARTUP_TIMEOUT_MS)
-    except Exception:
-        pass
+    _set_atspi_timeout(ATSPI_TIMEOUT_MS, ATSPI_STARTUP_TIMEOUT_MS)
 
 
 def _iter_children(node, limit=None, deadline=None):
@@ -244,7 +397,7 @@ def gnome_overview_active():
         result = bus.call_sync(
             "org.gnome.Shell",
             "/org/gnome/Shell",
-            "org.freedesktop.DBus.Properties",
+            _DBUS_PROPS,
             "Get",
             glib.Variant("(ss)", ("org.gnome.Shell", "OverviewActive")),
             glib.VariantType.new("(v)"),
@@ -290,22 +443,11 @@ def window_origin(window):
     plus the client-side shadow GTK draws inside it (_GTK_FRAME_EXTENTS)."""
     geometry = dict(line.split("=", 1) for line in command(["xdotool", "getwindowgeometry", "--shell", window]).decode().split())
     left = top = 0
-    c = ctypes
-    x11 = _get_x11()
-    display = x11.XOpenDisplay(None)
-    if not display:
+    ext = _with_x11(lambda x11, dpy: _x11_read_ulong_list(x11, dpy, window, b"_GTK_FRAME_EXTENTS", 6), None)
+    if ext is None:
         raise RuntimeError("no X11 display")
-    try:
-        atom = x11.XInternAtom(display, b"_GTK_FRAME_EXTENTS", 1)
-        kind, size, count, rest, data = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
-        # 6 is XA_CARDINAL; format-32 values arrive as C longs.
-        if atom and x11.XGetWindowProperty(display, int(window), atom, 0, 4, 0, 6, c.byref(kind), c.byref(size), c.byref(count), c.byref(rest), c.byref(data)) == 0 and data.value:
-            if size.value == 32 and count.value == 4:
-                values = c.cast(data, c.POINTER(c.c_long))
-                left, top = values[0], values[2]
-            x11.XFree(data)
-    finally:
-        x11.XCloseDisplay(display)
+    if len(ext) >= 4:
+        left, top = ext[0], ext[2]
     return int(geometry["X"]) + left, int(geometry["Y"]) + top
 
 
@@ -385,6 +527,7 @@ TEXT_CAP, ELEMENT_CAP = 300, 250
 MENU_ROLES = ("menu", "menu item", "check menu item")
 DOCUMENT_ROLES = ("document web", "document frame")
 STATIC_TEXT_ROLES = frozenset(("label", "text"))
+READONLY_VALUED_ROLES = frozenset(("text", "entry", "spin button", "status bar", "statusbar"))
 WRAPPER_ROLES = frozenset(("panel", "filler", "grouping", "section", "box", "viewport", "scroll pane"))
 # A request carries a value and the field's current value in one 64 KiB
 # argument, and JSON can double each of them.
@@ -433,6 +576,42 @@ def _attr_label(node):
         if key in parsed:
             return parsed[key]
     return ""
+
+
+def _relation_label(node, deadline=None):
+    pa = globals().get("pyatspi")
+    tt = getattr(pa, "RELATION_LABELLED_BY", None) if pa is not None else None
+    if tt is None or (deadline is not None and time.monotonic() >= deadline):
+        return ""
+    try:
+        rels = node.getRelationSet() or ()
+    except Exception:
+        return ""
+    for rel in rels:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        try:
+            if rel.getRelationType() != tt:
+                continue
+            n = min(int(rel.getNTargets()), 4)
+        except Exception:
+            continue
+        for idx in range(n):
+            try:
+                nm = _safe_node_name(rel.getTarget(idx)).strip()
+                if nm:
+                    return nm
+            except Exception:
+                continue
+    return ""
+
+
+def _state_has_attr(state, attr_name):
+    flag = getattr(globals().get("pyatspi"), attr_name, None)
+    try:
+        return bool(flag is not None and state.contains(flag))
+    except Exception:
+        return False
 
 
 def _window_local_box(node):
@@ -524,17 +703,21 @@ def element(node, ref, deadline=None):
     role, name = node.getRoleName(), node.name
     state = node.getState()
     parent = node.parent
+    is_editable = state.contains(pyatspi.STATE_EDITABLE)
     if role == "label" and parent is not None and _safe_role_name(parent) in ACTIONABLE:
         return None  # Already the name of its control.
-    if not state.contains(pyatspi.STATE_EDITABLE) and _redundant_actionable_text(node, role, name, deadline=deadline):
+    if not is_editable and _redundant_actionable_text(node, role, name, deadline=deadline):
         return None  # Already carried by an enclosing actionable control.
-    if not name and role in ACTIONABLE and role != "terminal":
-        name = child_label(node, deadline=deadline)
+    if not name and (is_editable or role in READONLY_VALUED_ROLES or (role in ACTIONABLE and role != "terminal")):
+        if role in ACTIONABLE and role != "terminal":
+            name = child_label(node, deadline=deadline)
+        if not name:
+            name = _relation_label(node, deadline=deadline)
         if not name:
             name = (getattr(node, "description", "") or "").strip()
         if not name:
             name = _attr_label(node)
-        if not name and not state.contains(pyatspi.STATE_EDITABLE):
+        if not name and not is_editable and role not in READONLY_VALUED_ROLES:
             if role not in UNNAMED_ICON_ROLES:
                 return None
             box = _window_local_box(node)
@@ -543,7 +726,7 @@ def element(node, ref, deadline=None):
             bx, by, _, _ = box
             name = f"(unnamed {role} at {bx},{by})" if bx >= 0 and by >= 0 else f"(unnamed {role})"
     item = {"ref": ref, "role": role, "name": name}
-    if state.contains(pyatspi.STATE_EDITABLE) or role == "terminal":
+    if is_editable or role == "terminal":
         try:
             text = node.queryText()
             value = text.getText(0, -1)
@@ -555,13 +738,45 @@ def element(node, ref, deadline=None):
             item["value_complete"] = len(value) == text.characterCount and len(value) <= TEXT_CAP
             if role != "terminal":
                 item["editable"] = True
-        except NotImplementedError:
+        except Exception:
             pass
+    elif role in READONLY_VALUED_ROLES:
+        is_readout = (
+            role != "text"
+            or _state_has_attr(state, "STATE_FOCUSABLE")
+            or _state_has_attr(state, "STATE_SINGLE_LINE")
+        )
+        if is_readout:
+            try:
+                text = node.queryText()
+                total_chars = int(getattr(text, "characterCount", 0) or 0)
+                if total_chars > 0:
+                    sample = text.getText(0, min(total_chars, TEXT_CAP + 1))
+                else:
+                    sample = text.getText(0, TEXT_CAP + 1)
+                if sample != "" and sample != name:
+                    is_complete = (len(sample) == total_chars and total_chars <= TEXT_CAP) if total_chars > 0 else (len(sample) <= TEXT_CAP)
+                    item["value"] = sample if is_complete else sample[:TEXT_CAP] + "…"
+                    item["value_complete"] = is_complete
+            except Exception:
+                pass
+        if "value" not in item:
+            if role not in ACTIONABLE and not name:
+                return None
+            if role not in ACTIONABLE and role not in ("label", "heading", "text", "status bar"):
+                return None
     elif role not in ACTIONABLE and not name:
         return None
     elif role not in ACTIONABLE and role not in ("label", "heading", "text", "status bar"):
         return None
-    flags = [label for flag, label in ((pyatspi.STATE_FOCUSED, "focused"), (pyatspi.STATE_CHECKED, "checked"), (pyatspi.STATE_SELECTED, "selected"), (pyatspi.STATE_EXPANDED, "expanded")) if state.contains(flag)]
+    state_pairs = [
+        (pyatspi.STATE_FOCUSED, "focused"),
+        (getattr(pyatspi, "STATE_IS_DEFAULT", None), "default"),
+        (pyatspi.STATE_CHECKED, "checked"),
+        (pyatspi.STATE_SELECTED, "selected"),
+        (pyatspi.STATE_EXPANDED, "expanded"),
+    ]
+    flags = [label for flag, label in state_pairs if flag is not None and state.contains(flag)]
     if not enabled(state):
         flags.append("disabled")
     if flags:
@@ -659,52 +874,80 @@ def _safe_node_name(node):
         return ""
 
 
-def _select_atspi_frame(windows, target_win="", pid=0):
-    """Resolve one AT-SPI frame deterministically across single- and multi-frame PIDs.
+def _frame_geom_distance(node, target_geom):
+    if target_geom is None or target_geom[2] <= 0 or target_geom[3] <= 0:
+        return None
+    rect = _atspi_frame_rect(node)
+    if rect is None:
+        return None
+    wx, wy, ww, wh = target_geom
+    fx, fy, fw, fh = rect
+    if (fx, fy) != (0, 0):
+        return abs(fx - wx) + abs(fy - wy) + abs(fw - ww) + abs(fh - wh)
+    return abs(fw - ww) + abs(fh - wh)
 
-    Priority:
-    1. Explicit or active X11 window match (exact/trimmed title, then geometry).
-    2. AT-SPI STATE_ACTIVE frame.
-    3. Modal/non-frame dialog (dialog, file chooser, alert).
-    4. Frontmost X11 stacking-order window owned by pid (matched by title).
-    5. Largest visible frame (deterministic tie-break by non-empty title, path).
-    """
+
+def _select_atspi_frame(windows, target_win="", pid=0):
+    """Resolve one AT-SPI frame deterministically without misselecting sibling or parent windows."""
     if not windows:
         raise RuntimeError("AT-SPI window is unavailable or ambiguous")
-    if len(windows) == 1:
-        return windows[0]
     candidates = list(windows)
     if target_win:
-        title = _window_title(target_win)
-        if title:
-            exact = [w for w in candidates if _safe_node_name(w) == title]
+        is_dialog = _window_is_dialog(target_win)
+        err_msg = "AT-SPI dialog window is unavailable or ambiguous" if is_dialog else "AT-SPI window is unavailable or ambiguous"
+        raw_title = _window_title(target_win)
+        target_title = raw_title.strip()
+        geom = _window_geometry(target_win)
+        has_geom = geom is not None and geom[2] > 0 and geom[3] > 0
+        if not target_title and not has_geom:
+            if not is_dialog and len(candidates) == 1 and _safe_role_name(candidates[0]) == "frame":
+                return candidates[0]
+            raise RuntimeError(err_msg)
+        parent_wid = _window_transient_for(target_win)
+        parent_str = str(parent_wid) if parent_wid > 0 and str(parent_wid) != str(target_win) else ""
+        parent_title = _window_title(parent_str).strip() if parent_str else ""
+        parent_geom = _window_geometry(parent_str) if parent_str else None
+
+        filtered = []
+        for w in candidates:
+            w_name = _safe_node_name(w).strip()
+            w_role = _safe_role_name(w)
+            if is_dialog and target_title and w_name and w_name != target_title:
+                continue
+            if parent_str and w_role == "frame":
+                if parent_title and w_name == parent_title and w_name != target_title:
+                    continue
+                p_dist = _frame_geom_distance(w, parent_geom)
+                t_dist = _frame_geom_distance(w, geom)
+                if p_dist is not None and p_dist <= 20 and (t_dist is None or t_dist > 20):
+                    continue
+            filtered.append(w)
+        if not filtered:
+            raise RuntimeError(err_msg)
+        candidates = filtered
+
+        if raw_title:
+            exact = [w for w in candidates if _safe_node_name(w) == raw_title]
             if len(exact) == 1:
                 return exact[0]
             if len(exact) > 1:
                 candidates = exact
             else:
-                trimmed = [w for w in candidates if _safe_node_name(w).strip() == title.strip()]
+                trimmed = [w for w in candidates if _safe_node_name(w).strip() == target_title]
                 if len(trimmed) == 1:
                     return trimmed[0]
                 if len(trimmed) > 1:
                     candidates = trimmed
-        geom = _window_geometry(target_win)
-        if geom is not None and geom[2] > 0 and geom[3] > 0:
-            wx, wy, ww, wh = geom
-            scored = []
-            for w in candidates:
-                rect = _atspi_frame_rect(w)
-                if rect is None:
-                    continue
-                fx, fy, fw, fh = rect
-                if (fx, fy) != (0, 0):
-                    dist = abs(fx - wx) + abs(fy - wy) + abs(fw - ww) + abs(fh - wh)
-                else:
-                    dist = abs(fw - ww) + abs(fh - wh)
-                scored.append((dist, w))
-            scored.sort(key=lambda pair: pair[0])
+
+        if has_geom:
+            scored = sorted(((d, w) for w in candidates if (d := _frame_geom_distance(w, geom)) is not None), key=lambda p: p[0])
             if scored and scored[0][0] <= 120 and (len(scored) == 1 or scored[0][0] < scored[1][0]):
                 return scored[0][1]
+
+        raise RuntimeError(err_msg)
+
+    if len(candidates) == 1:
+        return candidates[0]
     active_frames = [w for w in candidates if _has_state(w, pyatspi.STATE_ACTIVE)]
     if len(active_frames) == 1:
         return active_frames[0]
@@ -749,6 +992,9 @@ def main(request):
             raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: window_id {explicit_win} does not exist")
         active_win = explicit_win
         actual_pid = _window_pid(explicit_win)
+        xe = _xres_window_pid(explicit_win)
+        if xe is not None and (xe <= 0 or (actual_pid > 0 and actual_pid != xe)):
+            actual_pid = xe if xe > 0 else 0
         if parts[1] == "active":
             if actual_pid <= 0:
                 raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: window_id {explicit_win} has no accessible process")
@@ -763,10 +1009,17 @@ def main(request):
         # The Agent sees screenshots, not process IDs; resolve the focused window.
         active_win = active_window()
         pid = _window_pid(active_win) if active_win else 0
-        if pid <= 0:
+        if pid <= 0 and not (active_win and _window_role(active_win) == GTK_FILE_CHOOSER_ROLE):
             # A freshly opened window can lack X focus. Use the one application
             # whose accessible frame is active, then give its window focus.
-            apps = list(pyatspi.Registry.getDesktop(0))
+            try:
+                pyatspi.Registry.getDesktop(0).clearCache()
+            except Exception:
+                pass
+            try:
+                apps = list(pyatspi.Registry.getDesktop(0))
+            except Exception as reg_err:
+                raise RuntimeError("No single active desktop window") from reg_err
             active = [a for a in apps if any(_has_state(w, pyatspi.STATE_ACTIVE) for w in _collect_atspi_windows(a))]
             if not active:
                 # Otherwise the one ordinary application with a visible frame.
@@ -802,12 +1055,30 @@ def main(request):
                 x11_matches = [str(w) for w in _enumerate_x11_windows() if _window_pid(w) == pid]
                 if x11_matches:
                     active_win = _pick_best_x11_window(x11_matches)
-    read_deadline = time.monotonic() + TREE_WALK_BUDGET_SECONDS
+    if request["kind"] in ("press", "apply") and isinstance(request.get("ref"), dict) and "x11_chooser" in request["ref"]:
+        if active_win and pid <= 0:
+            pid = _verified_window_pid(active_win)
+        return _handle_x11_file_chooser_action(request, active_win, pid)
+    is_targeted = parts[1] != "active" or bool(explicit_win)
+    is_gtk_chooser = bool(active_win and _window_role(active_win) == GTK_FILE_CHOOSER_ROLE)
+    walk_budget = FILE_CHOOSER_READ_BUDGET_SECONDS if (request["kind"] == "state" and is_gtk_chooser) else TREE_WALK_BUDGET_SECONDS
+    read_deadline = time.monotonic() + walk_budget
+    cache_cleared = [False]
     def _resolve_pid_windows(target_pid):
+        if globals().get("pyatspi") is None:
+            return None, []
+        if not cache_cleared[0]:
+            cache_cleared[0] = True
+            try:
+                pyatspi.Registry.getDesktop(0).clearCache()
+            except Exception:
+                pass
         matched_apps = [a for a in pyatspi.Registry.getDesktop(0) if _safe_app_pid(a) == target_pid]
         if not matched_apps:
             return None, []
         for candidate in matched_apps:
+            if time.monotonic() >= read_deadline:
+                break
             wins = _collect_atspi_windows(candidate, deadline=read_deadline)
             if wins:
                 return candidate, wins
@@ -819,13 +1090,13 @@ def main(request):
             return active_window() == str(win_id)
         except Exception:
             return False
-    def _x11_state_fallback(win_id, target_pid):
+    def _plain_x11_window_state(win_id, owner_pid):
         res_name, res_class = _window_wm_class(win_id)
-        app_label = res_class or res_name or _proc_comm(target_pid)
+        app_label = res_class or res_name or (_proc_comm(owner_pid) if owner_pid > 0 else "")
         return {
             "window": _window_title(win_id),
             "app": app_label,
-            "pid": target_pid,
+            "pid": owner_pid,
             "focused": None,
             "elements": [],
             "omitted": 0,
@@ -835,80 +1106,121 @@ def main(request):
             "active": _is_active_x11_window(win_id),
             "accessibility_off": accessibility_is_off(),
         }
-    is_targeted = parts[1] != "active" or bool(explicit_win)
-    app, windows = _resolve_pid_windows(pid)
-    if app is None:
-        if is_targeted:
-            if request["kind"] == "state" and active_win:
+    def _x11_state_fallback(win_id, target_pid):
+        if _window_role(win_id) == GTK_FILE_CHOOSER_ROLE:
+            return _x11_gtk_file_chooser_state(win_id, target_pid, is_targeted=is_targeted)
+        return _plain_x11_window_state(win_id, target_pid)
+
+    if is_gtk_chooser:
+        vpid = _verified_window_pid(active_win)
+        if vpid <= 0 or (is_targeted and pid > 0 and vpid != pid):
+            return _x11_gtk_file_chooser_state(active_win, pid if is_targeted else 0, is_targeted=is_targeted) if request["kind"] == "state" else dict(STALE_RES)
+        pid = vpid
+    if request["kind"] == "state" and is_gtk_chooser:
+        if not _gtk_chooser_atspi_usable(pid):
+            return _x11_gtk_file_chooser_state(active_win, pid if is_targeted else 0, is_targeted=is_targeted)
+        _set_atspi_timeout(FILE_CHOOSER_ATSPI_TIMEOUT_MS, FILE_CHOOSER_ATSPI_STARTUP_MS)
+    elif request["kind"] == "state" and active_win:
+        ping_res = _dbus_peer_ping_pid(pid)
+        if ping_res is False:
+            if not is_targeted:
+                for _ in range(5):
+                    time.sleep(0.07)
+                    cur_win = active_window()
+                    if cur_win and _window_role(cur_win) == GTK_FILE_CHOOSER_ROLE:
+                        return _x11_gtk_file_chooser_state(cur_win, 0, is_targeted=False)
+            if _dbus_peer_ping_pid(pid) is False:
                 return _x11_state_fallback(active_win, pid)
-            raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: no accessible window found for pid {pid}")
-        raise RuntimeError("AT-SPI process is unavailable or ambiguous")
-    if not windows and time.monotonic() < read_deadline:
-        # A busy GTK application (such as GtkFileChooserDialog populating a
-        # large directory) can transiently report childCount == -1 on its first
-        # read; clear the AT-SPI cache and retry once before failing.
-        time.sleep(0.15)
+    try:
         try:
-            pyatspi.Registry.getDesktop(0).clearCache()
-        except Exception:
-            pass
-        retry_app, retry_windows = _resolve_pid_windows(pid)
-        if retry_app is not None and retry_windows:
-            app, windows = retry_app, retry_windows
-    if not windows and is_targeted:
-        if request["kind"] == "state" and active_win:
-            return _x11_state_fallback(active_win, pid)
-        raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: no visible window found for pid {pid}")
-    frame = _select_atspi_frame(windows, target_win=active_win, pid=pid)
-    nodes, truncated = tree(frame, deadline=read_deadline)
-    def reference(node):
-        return {"bus": node.app.bus_name, "window": frame.path, "path": node.path, "pid": pid}
-    if request["kind"] == "state":
-        collected = []
-        focused_item = None
-        loading = False
-        for node in nodes:
-            if time.monotonic() >= read_deadline:
-                truncated = True
-                break
-            try:
-                node_state = node.getState()
-            except Exception:
-                continue
-            if focused_item is None and node_state.contains(pyatspi.STATE_FOCUSED):
-                focused_item = _focused_info(node)
-            # Disabled controls stay listed so the Agent knows they exist.
-            if node is frame or not node_state.contains(pyatspi.STATE_SHOWING):
-                continue
-            if not loading:
+            app, windows = _resolve_pid_windows(pid)
+            if app is None:
+                if request["kind"] == "state" and active_win and (is_targeted or is_gtk_chooser):
+                    return _x11_state_fallback(active_win, pid if is_targeted else 0)
+                if is_targeted:
+                    raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: no accessible window found for pid {pid}")
+                raise RuntimeError("AT-SPI process is unavailable or ambiguous")
+            if not windows and not is_gtk_chooser and time.monotonic() < read_deadline:
+                # A busy GTK application can transiently report childCount == -1 on its
+                # first read; clear the AT-SPI cache and retry once before failing.
+                time.sleep(0.15)
                 try:
-                    n_role = node.getRoleName()
-                    if n_role in DOCUMENT_ROLES and node_state.contains(pyatspi.STATE_BUSY):
-                        loading = True
-                    elif n_role == "internal frame":
-                        has_doc = any(_safe_role_name(c) in DOCUMENT_ROLES for c in _iter_children(node, deadline=read_deadline))
-                        if not has_doc:
-                            if time.monotonic() >= read_deadline:
-                                truncated = True
-                            else:
-                                loading = True
+                    pyatspi.Registry.getDesktop(0).clearCache()
                 except Exception:
                     pass
-            try:
-                item = element(node, reference(node), deadline=read_deadline)
-            except Exception:
-                continue
-            if item is None:
-                continue
-            collected.append(item)
-        compacted = compact_elements(collected)
-        omitted = max(0, len(compacted) - ELEMENT_CAP)
-        elements = compacted[:ELEMENT_CAP]
-        is_active = True if not is_targeted else _is_active_x11_window(active_win)
-        reply_state = {"window": _safe_node_name(frame), "app": _safe_node_name(app), "pid": pid, "focused": focused_item, "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win, "active": is_active}
-        if not elements:
-            reply_state["accessibility_off"] = accessibility_is_off()
-        return reply_state
+                retry_app, retry_windows = _resolve_pid_windows(pid)
+                if retry_app is not None and retry_windows:
+                    app, windows = retry_app, retry_windows
+            if not windows and (is_targeted or is_gtk_chooser):
+                if request["kind"] == "state" and active_win:
+                    return _x11_state_fallback(active_win, pid if is_targeted else 0)
+                raise RuntimeError(f"COMPUTER_WINDOW_NOT_FOUND: no visible window found for pid {pid}")
+            frame = _select_atspi_frame(windows, target_win=active_win, pid=pid)
+            nodes, truncated = tree(frame, deadline=read_deadline)
+        except Exception as read_exc:
+            msg = str(read_exc)
+            if request["kind"] == "state" and is_gtk_chooser and not msg.startswith(("COMPUTER_WINDOW_NOT_FOUND", "COMPUTER_WINDOW_MISMATCH")):
+                return _x11_gtk_file_chooser_state(active_win, pid if is_targeted else 0, is_targeted=is_targeted)
+            raise
+        def reference(node):
+            return {"bus": node.app.bus_name, "window": frame.path, "path": node.path, "pid": pid}
+        if request["kind"] == "state":
+            collected = []
+            focused_item = None
+            loading = False
+            timed_out = False
+            for node in nodes:
+                if time.monotonic() >= read_deadline:
+                    truncated = True
+                    timed_out = True
+                    break
+                try:
+                    node_state = node.getState()
+                except Exception:
+                    continue
+                if focused_item is None and node_state.contains(pyatspi.STATE_FOCUSED):
+                    focused_item = _focused_info(node)
+                # Disabled controls stay listed so the Agent knows they exist.
+                if node is frame or not node_state.contains(pyatspi.STATE_SHOWING):
+                    continue
+                if not loading:
+                    try:
+                        n_role = node.getRoleName()
+                        if n_role in DOCUMENT_ROLES and node_state.contains(pyatspi.STATE_BUSY):
+                            loading = True
+                        elif n_role == "internal frame":
+                            has_doc = any(_safe_role_name(c) in DOCUMENT_ROLES for c in _iter_children(node, deadline=read_deadline))
+                            if not has_doc:
+                                if time.monotonic() >= read_deadline:
+                                    truncated = True
+                                    timed_out = True
+                                else:
+                                    loading = True
+                    except Exception:
+                        pass
+                try:
+                    item = element(node, reference(node), deadline=read_deadline)
+                except Exception:
+                    continue
+                if item is None:
+                    continue
+                collected.append(item)
+            if time.monotonic() >= read_deadline:
+                timed_out = True
+            compacted = compact_elements(collected)
+            omitted = max(0, len(compacted) - ELEMENT_CAP)
+            elements = compacted[:ELEMENT_CAP]
+            if is_gtk_chooser and (timed_out or not elements):
+                return _x11_gtk_file_chooser_state(active_win, pid if is_targeted else 0, is_targeted=is_targeted)
+            is_active = True if not is_targeted else _is_active_x11_window(active_win)
+            win_title = _safe_node_name(frame) or (_window_title(active_win) if active_win else "")
+            reply_state = {"window": win_title, "app": _safe_node_name(app), "pid": pid, "focused": focused_item, "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win, "active": is_active}
+            if not elements:
+                reply_state["accessibility_off"] = accessibility_is_off()
+            return reply_state
+    finally:
+        if request["kind"] == "state" and is_gtk_chooser:
+            _set_atspi_timeout(ATSPI_TIMEOUT_MS, ATSPI_STARTUP_TIMEOUT_MS)
     menu_open = False
     for n in nodes:
         if time.monotonic() >= read_deadline:
@@ -960,13 +1272,15 @@ def main(request):
         # covers other controls, so only a menu control may be clicked then.
         global outcome
         if menu_open and node.getRoleName() not in MENU_ROLES:
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         x, y, width, height = desktop_box(node, frame, active_win)
         active = active_pid()
         if width <= 0 or height <= 0 or active != str(pid):
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         if active_win and active_window() != active_win:
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
+        chooser_confirm_or_cancel = bool(active_win and _window_role(active_win) == GTK_FILE_CHOOSER_ROLE and _is_gtk_file_chooser_response_button(node))
+        start_ticks = _proc_start_ticks(pid) if chooser_confirm_or_cancel else None
         begin_input()
         try:
             desktop_click(x + width // 2, y + height // 2)
@@ -974,6 +1288,11 @@ def main(request):
             return {"status": "unknown", "error": "Desktop click outcome is unknown"}
         with stage:
             outcome = "confirmed"
+        if chooser_confirm_or_cancel:
+            closed = _await_file_chooser_settle(active_win, pid, expected_start_ticks=start_ticks)
+            if not closed:
+                return {"status": "dialog_open", "dialog_closed": False, "error": "Confirmation click was sent, but the file dialog remained open; observe the dialog before continuing"}
+            return {"status": "confirmed", "dialog_closed": True}
         return {"status": "confirmed"}
     if request["kind"] not in ("press", "apply"):
         raise RuntimeError("Unsupported UI driver method")
@@ -985,7 +1304,7 @@ def main(request):
         except Exception:
             continue
     if len(matches) != 1:
-        return {"status": "stale_before_input"}
+        return dict(STALE_RES)
     node = matches[0]
     if not enabled(node.getState()):
         # Observations list disabled controls, so this is not a stale number.
@@ -994,7 +1313,7 @@ def main(request):
         return click_centre(node)
     if "value" in request:
         if menu_open:
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         value = request["value"]
         if not isinstance(value, str) or len(value.encode()) > VALUE_CAP:
             return {"status": "unsupported", "error": "Desktop literal exceeds input capability"}
@@ -1003,31 +1322,31 @@ def main(request):
         except Exception:
             return {"status": "unsupported", "error": "the field could not be read before replacement; observe and try again"}
         if current_value != request.get("expected_value"):
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         # Pasting preserves Unicode and application undo.
         active = active_pid()
         if active != str(pid):
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         if active_win and active_window() != active_win:
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         try:
             is_focused = node.getState().contains(pyatspi.STATE_FOCUSED)
         except Exception:
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         if not is_focused:
             try:
                 grabbed = node.queryComponent().grabFocus()
             except Exception:
                 grabbed = False
             if not grabbed:
-                return {"status": "stale_before_input"}
+                return dict(STALE_RES)
             # GTK selects part of some fields just after focus arrives, such
             # as a file name without its extension; let that finish first.
             time.sleep(0.2)
         if len(value.encode()) > 65536:
             return {"status": "unsupported", "error": "text exceeds 64 KiB"}
         if screen_locked():
-            raise RuntimeError("SCREEN_LOCKED: the screen is locked, so no input was sent; ask the user to unlock it")
+            raise RuntimeError(SCREEN_LOCKED_MSG)
         # Run non-mutating selection shortcuts and read-only whole_selection()
         # verification before begin_input() so an AT-SPI timeout during selection
         # returns a recoverable refusal instead of write-latching
@@ -1053,7 +1372,7 @@ def main(request):
         if not selected:
             return {"status": "unsupported", "error": "the field's text could not be selected, so it was left unchanged; clear it with press_key and type_text"}
         if active_pid() != str(pid) or (active_win and active_window() != active_win):
-            return {"status": "stale_before_input"}
+            return dict(STALE_RES)
         begin_input()
         try:
             if value:
@@ -1087,14 +1406,17 @@ def answer(line):
     timer.start()
     restart = False
     try:
-        # There is no event loop to keep the AT-SPI cache current, so
-        # dispatch the signals queued since the last request, which would
-        # otherwise pile up in this long-lived process, and clear the cache.
-        events = GLib.MainContext.default()
-        while events.pending():
-            events.iteration(False)
-        pyatspi.Registry.getDesktop(0).clearCache()
-        result = main(json.loads(line))
+        # Dispatch queued GLib signals and clear AT-SPI cache best-effort so a
+        # temporarily unavailable accessibility bus still reaches X11 fallbacks.
+        req_payload = json.loads(line)
+        try:
+            if "GLib" in globals() and GLib is not None:
+                events = GLib.MainContext.default()
+                while events.pending():
+                    events.iteration(False)
+        except Exception:
+            pass
+        result = main(req_payload)
     except RuntimeError as error:
         # This program's own refusals, such as an ambiguous active window.
         result = {"status": outcome, "error": str(error)}
@@ -1292,34 +1614,19 @@ _x11_error_handler = _X11_ERROR_HANDLER_TYPE(_x11_ignore_error)
 def _get_x11():
     global _x11_handle
     if _x11_handle is None:
-        lib = ctypes.CDLL("libX11.so.6")
-        lib.XSetErrorHandler.argtypes, lib.XSetErrorHandler.restype = [_X11_ERROR_HANDLER_TYPE], ctypes.c_void_p
+        c = ctypes
+        vp, ul, cl, ci, cu, cp, P = c.c_void_p, c.c_ulong, c.c_long, c.c_int, c.c_uint, c.c_char_p, c.POINTER
+        lib = c.CDLL("libX11.so.6")
+        lib.XSetErrorHandler.argtypes, lib.XSetErrorHandler.restype = [_X11_ERROR_HANDLER_TYPE], vp
         lib.XSetErrorHandler(_x11_error_handler)
-        lib.XOpenDisplay.argtypes, lib.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
-        lib.XDefaultRootWindow.argtypes, lib.XDefaultRootWindow.restype = [ctypes.c_void_p], ctypes.c_ulong
-        lib.XInternAtom.argtypes, lib.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
-        lib.XGetWindowProperty.argtypes = [
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
-            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
-        ]
-        lib.XGetGeometry.argtypes = [
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
-            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
-            ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
-        ]
-        lib.XGetGeometry.restype = ctypes.c_int
-        lib.XTranslateCoordinates.argtypes = [
-            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
-            ctypes.c_int, ctypes.c_int,
-            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_ulong),
-        ]
-        lib.XTranslateCoordinates.restype = ctypes.c_int
-        lib.XStringToKeysym.argtypes, lib.XStringToKeysym.restype = [ctypes.c_char_p], ctypes.c_ulong
-        lib.XFree.argtypes = [ctypes.c_void_p]
-        lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        lib.XOpenDisplay.argtypes, lib.XOpenDisplay.restype = [cp], vp
+        lib.XDefaultRootWindow.argtypes, lib.XDefaultRootWindow.restype = [vp], ul
+        lib.XInternAtom.argtypes, lib.XInternAtom.restype = [vp, cp, ci], ul
+        lib.XGetWindowProperty.argtypes = [vp, ul, ul, cl, cl, ci, ul, P(ul), P(ci), P(ul), P(ul), P(vp)]
+        lib.XGetGeometry.argtypes, lib.XGetGeometry.restype = [vp, ul, P(ul), P(ci), P(ci), P(cu), P(cu), P(cu), P(cu)], ci
+        lib.XTranslateCoordinates.argtypes, lib.XTranslateCoordinates.restype = [vp, ul, ul, ci, ci, P(ci), P(ci), P(ul)], ci
+        lib.XStringToKeysym.argtypes, lib.XStringToKeysym.restype = [cp], ul
+        lib.XFree.argtypes = lib.XCloseDisplay.argtypes = [vp]
         _x11_handle = lib
     return _x11_handle
 
@@ -1356,46 +1663,33 @@ def _x11_read_string_prop(x11, display, wid, atom, req_type, encoding="utf-8"):
         x11.XFree(data)
 
 
-def _x11_client_list_stacking():
-    """Return managed top-level X11 window IDs in bottom-to-top stacking order."""
+def _with_x11(fn, default=None):
     try:
         x11 = _get_x11()
         display = x11.XOpenDisplay(None)
         if not display:
-            return []
+            return default
         try:
-            root = x11.XDefaultRootWindow(display)
-            # 33 is XA_WINDOW.
-            wids = _x11_read_ulong_list(x11, display, root, b"_NET_CLIENT_LIST_STACKING", 33)
-            if not wids:
-                wids = _x11_read_ulong_list(x11, display, root, b"_NET_CLIENT_LIST", 33)
-            return [w for w in wids if w > 0]
+            return fn(x11, display)
         finally:
             x11.XCloseDisplay(display)
     except Exception:
-        return []
+        return default
+
+
+def _x11_client_list_stacking():
+    def _read(x11, dpy):
+        root = x11.XDefaultRootWindow(dpy)
+        wids = _x11_read_ulong_list(x11, dpy, root, b"_NET_CLIENT_LIST_STACKING", 33) or _x11_read_ulong_list(x11, dpy, root, b"_NET_CLIENT_LIST", 33)
+        return [w for w in wids if w > 0]
+    return _with_x11(_read, [])
 
 
 def _x11_window_has_any_atom(wid, prop_name, atom_names):
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if not display:
-            return False
-        try:
-            # 4 is XA_ATOM.
-            atoms = set(_x11_read_ulong_list(x11, display, wid, prop_name, 4))
-            if not atoms:
-                return False
-            for name in atom_names:
-                target = x11.XInternAtom(display, name, 1)
-                if target and target in atoms:
-                    return True
-            return False
-        finally:
-            x11.XCloseDisplay(display)
-    except Exception:
-        return False
+    def _read(x11, dpy):
+        atoms = set(_x11_read_ulong_list(x11, dpy, wid, prop_name, 4))
+        return bool(atoms) and any((t := x11.XInternAtom(dpy, n, 1)) and t in atoms for n in atom_names)
+    return _with_x11(_read, False)
 
 
 def _window_is_shell(wid):
@@ -1413,19 +1707,9 @@ def _window_is_hidden(wid):
 def _window_pid(wid):
     if not wid:
         return 0
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if display:
-            try:
-                # 6 is XA_CARDINAL.
-                vals = _x11_read_ulong_list(x11, display, wid, b"_NET_WM_PID", 6)
-                if vals and vals[0] > 0:
-                    return int(vals[0])
-            finally:
-                x11.XCloseDisplay(display)
-    except Exception:
-        pass
+    vals = _with_x11(lambda x11, dpy: _x11_read_ulong_list(x11, dpy, wid, b"_NET_WM_PID", 6), [])
+    if vals and vals[0] > 0:
+        return int(vals[0])
     try:
         found = subprocess.run(["xdotool", "getwindowpid", str(wid)], capture_output=True, text=True, timeout=5)
         if found.returncode == 0 and found.stdout.strip().isdigit():
@@ -1438,25 +1722,16 @@ def _window_pid(wid):
 def _window_title(wid):
     if not wid:
         return ""
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if display:
-            try:
-                utf8_atom = x11.XInternAtom(display, b"UTF8_STRING", 1)
-                net_name = x11.XInternAtom(display, b"_NET_WM_NAME", 1)
-                if utf8_atom and net_name:
-                    title = _x11_read_string_prop(x11, display, wid, net_name, utf8_atom, "utf-8").strip("\x00")
-                    if title:
-                        return title
-                # 39 is XA_WM_NAME, 31 is XA_STRING.
-                title = _x11_read_string_prop(x11, display, wid, 39, 31, "latin1").strip("\x00")
-                if title:
-                    return title
-            finally:
-                x11.XCloseDisplay(display)
-    except Exception:
-        pass
+    def _read(x11, dpy):
+        u8, nm = x11.XInternAtom(dpy, b"UTF8_STRING", 1), x11.XInternAtom(dpy, b"_NET_WM_NAME", 1)
+        if u8 and nm:
+            t = _x11_read_string_prop(x11, dpy, wid, nm, u8, "utf-8").strip("\x00")
+            if t:
+                return t
+        return _x11_read_string_prop(x11, dpy, wid, 39, 31, "latin1").strip("\x00")
+    title = _with_x11(_read, "")
+    if title:
+        return title
     try:
         found = subprocess.run(["xdotool", "getwindowname", str(wid)], capture_output=True, text=True, timeout=5)
         if found.returncode == 0:
@@ -1467,51 +1742,575 @@ def _window_title(wid):
 
 
 def _window_wm_class(wid):
-    """Return (res_name, res_class) from XA_WM_CLASS, or ("", "")."""
     if not wid:
         return "", ""
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if display:
+    raw = _with_x11(lambda x11, dpy: _x11_read_string_prop(x11, dpy, wid, 67, 31, "latin1"), "")
+    parts = [p for p in raw.split("\x00") if p]
+    return (parts[0], parts[1]) if len(parts) >= 2 else ((parts[0], parts[0]) if parts else ("", ""))
+
+
+_xres_handle = False
+
+
+class _XResClientIdSpec(ctypes.Structure):
+    _fields_ = [("client", ctypes.c_ulong), ("mask", ctypes.c_ulong)]
+
+
+class _XResClientIdValue(ctypes.Structure):
+    _fields_ = [("spec", _XResClientIdSpec), ("length", ctypes.c_long), ("value", ctypes.POINTER(ctypes.c_uint32))]
+
+
+def _get_xres():
+    global _xres_handle
+    if _xres_handle is False:
+        try:
+            lib = ctypes.CDLL("libXRes.so.1")
+            lib.XResQueryClientIds.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(_XResClientIdSpec), ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.POINTER(_XResClientIdValue))]
+            lib.XResQueryClientIds.restype = ctypes.c_int
+            lib.XResClientIdsDestroy.argtypes = [ctypes.c_long, ctypes.POINTER(_XResClientIdValue)]
+            lib.XResClientIdsDestroy.restype = None
+            _xres_handle = lib
+        except Exception:
+            _xres_handle = None
+    return _xres_handle
+
+
+def _xres_window_pid(wid):
+    if not wid:
+        return 0
+    xres = _get_xres()
+    if xres is None:
+        return None
+    def _read(_x11, dpy):
+        spec, num_ids, cids = _XResClientIdSpec(client=int(wid), mask=2), ctypes.c_long(0), ctypes.POINTER(_XResClientIdValue)()
+        if xres.XResQueryClientIds(dpy, 1, ctypes.byref(spec), ctypes.byref(num_ids), ctypes.byref(cids)) != 0:
+            return None
+        found = 0
+        if num_ids.value > 0 and cids:
             try:
-                # 67 is XA_WM_CLASS, 31 is XA_STRING.
-                raw = _x11_read_string_prop(x11, display, wid, 67, 31, "latin1")
-                parts = [p for p in raw.split("\x00") if p]
-                if len(parts) >= 2:
-                    return parts[0], parts[1]
-                if len(parts) == 1:
-                    return parts[0], parts[0]
+                for idx in range(num_ids.value):
+                    if (cids[idx].spec.mask & 2) and cids[idx].length > 0 and cids[idx].value:
+                        found = int(cids[idx].value[0])
+                        break
             finally:
-                x11.XCloseDisplay(display)
+                xres.XResClientIdsDestroy(num_ids.value, cids)
+        return found if found > 0 else 0
+    return _with_x11(_read, None)
+
+
+def _atspi_corroborates_window_pid(candidate_pid, wid):
+    if not candidate_pid or int(candidate_pid) <= 0 or not wid or globals().get("pyatspi") is None:
+        return False
+    try:
+        wg = _window_geometry(wid)
+        if wg is None or wg[2] <= 0 or wg[3] <= 0:
+            return False
+        for ow in _enumerate_x11_windows():
+            if str(ow) != str(wid) and _window_pid(str(ow)) != int(candidate_pid) and _window_geometry(str(ow)) == wg:
+                return False
+        for app in pyatspi.Registry.getDesktop(0):
+            if _safe_app_pid(app) == int(candidate_pid):
+                for win in _collect_atspi_windows(app, deadline=time.monotonic() + 0.35):
+                    r = _atspi_frame_rect(win)
+                    if r is not None and sum(abs(a - b) for a, b in zip(r, wg)) <= 24:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def _verified_window_pid(wid):
+    """Return independently verified owner PID (> 0) for X11 window wid, or 0."""
+    if not wid:
+        return 0
+    prop_pid, xres_pid = _window_pid(wid), _xres_window_pid(wid)
+    if xres_pid is not None:
+        if xres_pid <= 0 or (prop_pid > 0 and prop_pid != xres_pid):
+            return 0
+        return int(xres_pid)
+    if prop_pid <= 0:
+        return 0
+    if _atspi_corroborates_window_pid(prop_pid, wid):
+        return int(prop_pid)
+    parent_wid = _window_transient_for(wid)
+    if parent_wid > 0 and str(parent_wid) != str(wid) and _window_pid(str(parent_wid)) == prop_pid:
+        if _atspi_corroborates_window_pid(prop_pid, str(parent_wid)):
+            return int(prop_pid)
+    return 0
+
+
+def _window_role(wid):
+    def _read(x11, dpy):
+        ra = x11.XInternAtom(dpy, b"WM_WINDOW_ROLE", 1)
+        if not ra:
+            return ""
+        r = _x11_read_string_prop(x11, dpy, wid, ra, 31, "latin1").strip("\x00")
+        if r:
+            return r
+        u8 = x11.XInternAtom(dpy, b"UTF8_STRING", 1)
+        return _x11_read_string_prop(x11, dpy, wid, ra, u8, "utf-8").strip("\x00") if u8 else ""
+    return _with_x11(_read, "") if wid else ""
+
+
+def _window_transient_for(wid):
+    vals = _with_x11(lambda x11, dpy: _x11_read_ulong_list(x11, dpy, wid, b"WM_TRANSIENT_FOR", 33), []) if wid else []
+    return int(vals[0]) if vals and int(vals[0]) > 0 else 0
+
+
+def _window_is_dialog(wid):
+    if not wid:
+        return False
+    if _x11_window_has_any_atom(wid, b"_NET_WM_WINDOW_TYPE", (b"_NET_WM_WINDOW_TYPE_DIALOG",)):
+        return True
+    if _x11_window_has_any_atom(wid, b"_NET_WM_STATE", (b"_NET_WM_STATE_MODAL",)):
+        return True
+    return _window_transient_for(wid) > 0
+
+
+def _proc_stat_info(pid):
+    if not pid or int(pid) <= 0:
+        return None
+    try:
+        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+        rparen = raw.rfind(")")
+        if rparen < 0:
+            return None
+        fields = raw[rparen + 2:].split()
+        if len(fields) < 20 or fields[0] in ("Z", "X", "x"):
+            return None
+        return fields[0], int(fields[11]) + int(fields[12]), int(fields[19])
+    except Exception:
+        return None
+
+
+def _proc_start_ticks(pid):
+    info = _proc_stat_info(pid)
+    return info[2] if info is not None else None
+
+
+def _proc_is_cpu_busy(pid, sample_sec=0.05):
+    first = _proc_stat_info(pid)
+    if first is None:
+        return False
+    time.sleep(max(0.01, sample_sec))
+    second = _proc_stat_info(pid)
+    if second is None or second[2] != first[2]:
+        return False
+    return (second[1] - first[1]) >= 2
+
+
+def _gtk_chooser_atspi_usable(pid):
+    if globals().get("pyatspi") is None or not pid or int(pid) <= 0:
+        return False
+    if _dbus_peer_ping_pid(pid, timeout_ms=DBUS_PEER_PING_TIMEOUT_MS) is False:
+        return False
+    if _proc_is_cpu_busy(pid, sample_sec=0.05):
+        return False
+    return not _atspi_cache_oversized(pid, max_items=FILE_CHOOSER_CACHE_CAP, timeout_ms=260)
+
+
+def _gio_read_entry_text(conn, canc, dl, nb, np, gio, glib):
+    cc = _dbus_call(conn, canc, dl, nb, np, _DBUS_PROPS, "Get", params=glib.Variant("(ss)", (_ATSPI_TXT, "CharacterCount")), sig="(v)", flags=gio.DBusCallFlags.NONE)
+    cc = int((cc.unpack() if hasattr(cc, "unpack") else cc) or 0)
+    if cc <= 0:
+        return "", 0
+    return _dbus_call(conn, canc, dl, nb, np, _ATSPI_TXT, "GetText", params=glib.Variant("(ii)", (0, min(cc, VALUE_CAP + 1))), sig="(s)", flags=gio.DBusCallFlags.NONE), cc
+
+
+def _gio_entry_is_search(conn, canc, dl, nb, np, role, anc, nf):
+    if role in ("search", "search box", "search text") or any(a in ("split pane", "search bar", "tool bar", "toolbar") for a in anc):
+        return True
+    try:
+        at = _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetAttributes", sig="(a{ss})", flags=nf) or {}
+        if any("search" in str(at.get(k, "")).lower() for k in ("id", "class", "widget-name", "xml-roles", "tag")):
+            return True
     except Exception:
         pass
-    return "", ""
+    try:
+        for cb, cp in _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=nf):
+            if _dbus_call(conn, canc, dl, cb or nb, cp, _ATSPI_ACC, "GetRoleName", sig="(s)", flags=nf) == "icon":
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _gio_find_gtk_chooser_entry(target_pid, timeout_ms=550):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    if gio is None or glib is None or not target_pid or int(target_pid) <= 0:
+        return None
+    dl = time.monotonic() + (max(60, int(timeout_ms)) / 1000.0)
+    conn, canc, tmr = _open_a11y_dbus_connection(dl)
+    if conn is None:
+        return None
+    pa = globals().get("pyatspi")
+    eb, sb, fb = 1 << int(getattr(pa, "STATE_EDITABLE", 7)), 1 << int(getattr(pa, "STATE_SHOWING", 25)), 1 << int(getattr(pa, "STATE_FOCUSED", 12))
+    lr, nf = {int(getattr(pa, "RELATION_LABELLED_BY", 2)), 2, 4}, gio.DBusCallFlags.NONE
+    try:
+        matched, _ = _find_pid_a11y_buses(conn, canc, target_pid, dl)
+        q = []
+        for ab, ap in matched:
+            for wb, wp in reversed(_dbus_call(conn, canc, dl, ab, ap, _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=nf)):
+                wr = _dbus_call(conn, canc, dl, wb or ab, wp, _ATSPI_ACC, "GetRoleName", sig="(s)", flags=nf)
+                if wr in ("dialog", "file chooser"):
+                    q.append((wb or ab, wp, (wr,)))
+        ents, seen = [], 0
+        while q and seen < 260:
+            if int((dl - time.monotonic()) * 1000) <= 20 or (canc is not None and canc.is_cancelled()):
+                break
+            nb, np, anc = q.pop(0)
+            seen += 1
+            nr = _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetRoleName", sig="(s)", flags=nf)
+            if nr in ("table", "tree", "tree table", "list", "list box", "search bar", "tool bar", "toolbar"):
+                continue
+            sw = _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetState", sig="(au)", flags=nf)
+            low = int(sw[0]) if sw else 0
+            if (low & eb) and (low & sb):
+                if _gio_entry_is_search(conn, canc, dl, nb, np, nr, anc, nf):
+                    continue
+                try:
+                    rels = _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetRelationSet", sig="(a(ua(so)))", flags=nf)
+                    lbl = any(int(rt) in lr and bool(rtg) for rt, rtg in rels)
+                except Exception:
+                    lbl = False
+                try:
+                    tv, cc = _gio_read_entry_text(conn, canc, dl, nb, np, gio, glib)
+                except Exception:
+                    continue
+                ents.append({"bus": nb, "path": np, "value": tv, "complete": len(tv) == cc and cc <= TEXT_CAP and len(tv.encode("utf-8")) <= VALUE_CAP, "focused": bool(low & fb), "labelled": lbl})
+                continue
+            for cb, cp in _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetChildren", sig="(a(so))", flags=nf):
+                q.append((cb or nb, cp, anc + (nr,)))
+        if not ents:
+            return None
+        pool = [e for e in ents if e["labelled"]] or ents
+        return pool[0] if len(pool) == 1 else {"ambiguous": True}
+    except Exception:
+        return None
+    finally:
+        _close_a11y_dbus_connection(conn, canc, tmr)
+
+
+def _gio_read_and_focus_entry(entry_ref, grab_focus=False, timeout_ms=220):
+    gio, glib = globals().get("Gio"), globals().get("GLib")
+    nb = (entry_ref.get("bus") or "") if isinstance(entry_ref, dict) else ""
+    np = (entry_ref.get("path") or "") if isinstance(entry_ref, dict) else ""
+    if gio is None or glib is None or not nb or not np:
+        return None, False
+    dl = time.monotonic() + (max(60, int(timeout_ms)) / 1000.0)
+    conn, canc, tmr = _open_a11y_dbus_connection(dl)
+    if conn is None:
+        return None, False
+    fb = 1 << int(getattr(globals().get("pyatspi"), "STATE_FOCUSED", 12))
+    nf = gio.DBusCallFlags.NONE
+    try:
+        if grab_focus:
+            _dbus_call(conn, canc, dl, nb, np, _ATSPI_CMP, "GrabFocus", sig="(b)", flags=nf)
+        sw = _dbus_call(conn, canc, dl, nb, np, _ATSPI_ACC, "GetState", sig="(au)", flags=nf)
+        tv, _ = _gio_read_entry_text(conn, canc, dl, nb, np, gio, glib)
+        return tv, bool((int(sw[0]) if sw else 0) & fb)
+    except Exception:
+        return None, False
+    finally:
+        _close_a11y_dbus_connection(conn, canc, tmr)
+
+
+def _chooser_window_still_open(ws):
+    if not ws:
+        return False
+    try:
+        if not _window_exists(ws):
+            return False
+        ow = {str(w) for w in _enumerate_x11_windows()}
+        return not (ow and ws not in ow)
+    except Exception:
+        return True
+
+
+def _await_file_chooser_settle(dialog_win, pid, expected_start_ticks=None, timeout=FILE_CHOOSER_SETTLE_TIMEOUT):
+    ws = str(dialog_win).strip()
+    if not ws:
+        return True
+    dl = time.monotonic() + max(0.0, min(float(timeout), FILE_CHOOSER_SETTLE_TIMEOUT))
+    fs = _proc_stat_info(pid)
+    if expected_start_ticks is not None and fs is not None and fs[2] != expected_start_ticks:
+        return not _chooser_window_still_open(ws)
+    lt = fs[1] if fs is not None else None
+    idle = None
+    while time.monotonic() < dl:
+        time.sleep(0.08)
+        if not _chooser_window_still_open(ws):
+            return True
+        sn = _proc_stat_info(pid)
+        if sn is None or (expected_start_ticks is not None and sn[2] != expected_start_ticks):
+            return not _chooser_window_still_open(ws)
+        if lt is not None and sn[1] <= lt:
+            if idle is None:
+                idle = time.monotonic()
+            elif (time.monotonic() - idle) >= FILE_CHOOSER_IDLE_GRACE:
+                return not _chooser_window_still_open(ws)
+        else:
+            idle = None
+        lt = sn[1]
+    return not _chooser_window_still_open(ws)
+
+
+def _empty_chooser_state(ws, fpid, check_active=True):
+    rn, rc = _window_wm_class(ws)
+    try:
+        act = (active_window() == ws) if check_active else True
+    except Exception:
+        act = not check_active
+    return {"window": _window_title(ws) or GTK_FILE_CHOOSER_ROLE, "app": rc or rn or (_proc_comm(fpid) if fpid > 0 else ""), "pid": fpid, "focused": None, "elements": [], "omitted": 0, "truncated": False, "loading": False, "window_id": ws, "active": act, "accessibility_off": accessibility_is_off()}
+
+
+def _x11_gtk_file_chooser_state(win_id, target_pid, is_targeted=False):
+    ws = str(win_id).strip()
+    vpid = _verified_window_pid(ws)
+    if vpid <= 0 or (target_pid and int(target_pid) > 0 and vpid != int(target_pid)):
+        if is_targeted:
+            xpid = _xres_window_pid(ws)
+            actual = vpid or (int(xpid) if xpid and xpid > 0 else 0)
+            if actual > 0 and target_pid and actual != int(target_pid):
+                raise RuntimeError(f"COMPUTER_WINDOW_MISMATCH: window_id {ws} belongs to pid {actual}, not {target_pid}")
+            raise RuntimeError(f"COMPUTER_WINDOW_MISMATCH: cannot verify owner pid for window_id {ws} (expected pid {target_pid})")
+        return _empty_chooser_state(ws, _window_pid(ws), check_active=True)
+    st = _proc_start_ticks(vpid)
+    if st is None:
+        return _empty_chooser_state(ws, int(vpid), check_active=is_targeted)
+    rn, rc = _window_wm_class(ws)
+    try:
+        act = True if not is_targeted else (active_window() == ws)
+    except Exception:
+        act = not is_targeted
+    ge = _gio_find_gtk_chooser_entry(vpid) if not _proc_is_cpu_busy(vpid, sample_sec=0.03) else None
+    pref = {"x11_chooser": "path", "window": ws, "pid": int(vpid), "start_ticks": st}
+    cref = {"x11_chooser": "confirm", "window": ws, "pid": int(vpid), "start_ticks": st}
+    xref = {"x11_chooser": "cancel", "window": ws, "pid": int(vpid), "start_ticks": st}
+    loc = {"ref": pref, "role": "text", "name": "Location", "value_complete": True, "editable": True}
+    fmeta = None
+    if isinstance(ge, dict) and ge.get("ambiguous"):
+        pref["ambiguous_entry"] = True
+    elif ge is not None:
+        pref["atspi_entry"] = {"bus": ge["bus"], "path": ge["path"]}
+        rv = ge["value"]
+        loc["value"] = rv if len(rv) <= TEXT_CAP else rv[:TEXT_CAP] + "…"
+        loc["value_complete"] = bool(ge["complete"])
+        if ge["focused"]:
+            loc["states"] = ["focused"]
+            fmeta = {"role": "text", "name": "Location", "text_tail": rv[-1500:]}
+    return {"window": _window_title(ws) or GTK_FILE_CHOOSER_ROLE, "app": rc or rn or _proc_comm(vpid), "pid": int(vpid), "focused": fmeta, "elements": [loc, {"ref": cref, "role": "push button", "name": "Confirm", "states": ["default"]}, {"ref": xref, "role": "push button", "name": "Cancel"}], "omitted": 0, "truncated": False, "loading": False, "window_id": ws, "active": act, "accessibility_off": False}
+
+
+def stage_clipboard_text(value):
+    paste_text(value, send_keys=False)
+
+
+def read_clipboard_bytes():
+    obs = subprocess.run(["xclip", "-selection", "clipboard", "-out"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+    return obs.stdout if obs.returncode == 0 else None
+
+
+def _clipboard_matches(value):
+    try:
+        return read_clipboard_bytes() == value.encode("utf-8")
+    except Exception:
+        return False
+
+
+def _verify_chooser_target(ewin, epid, estart):
+    if estart is None:
+        return False
+    try:
+        cw = active_window()
+    except Exception:
+        return False
+    if not cw or cw != ewin or _verified_window_pid(cw) != epid:
+        return False
+    cs = _proc_start_ticks(epid)
+    return cs is not None and cs == estart and _window_role(cw) == GTK_FILE_CHOOSER_ROLE
+
+
+def _is_gtk_file_chooser_response_button(node):
+    if _safe_role_name(node) != "push button":
+        return False
+    try:
+        st = node.getState()
+        if (df := getattr(pyatspi, "STATE_IS_DEFAULT", None)) is not None and st.contains(df):
+            return True
+        if any((fl := getattr(pyatspi, k, None)) is not None and st.contains(fl) for k in ("STATE_EXPANDABLE", "STATE_HAS_POPUP", "STATE_CHECKABLE")):
+            return False
+    except Exception:
+        pass
+    cur = getattr(node, "parent", None)
+    for depth in range(6):
+        if cur is None:
+            break
+        role = _safe_role_name(cur)
+        if role in ("tool bar", "scroll pane", "split pane", "table", "tree table", "list", "page tab list"):
+            return False
+        try:
+            vals = " ".join(v.lower() for a in (cur.getAttributes() or ()) if isinstance(a, str) and ":" in a for k, v in (a.split(":", 1),) if k.strip().lower() in ("class", "id"))
+        except Exception:
+            vals = ""
+        if any(t in vals for t in ("pathbar", "path-bar", "toolbar", "places", "sidebar")):
+            return False
+        if "action-area" in vals or (depth == 0 and role in ("header bar", "title bar")):
+            return True
+        cur = getattr(cur, "parent", None)
+    return False
+
+
+def _handle_x11_file_chooser_action(request, active_win, pid):
+    global outcome
+    ref = request.get("ref") or {}
+    ctrl, rwin, rstart = ref.get("x11_chooser"), str(ref.get("window", "")).strip(), ref.get("start_ticks")
+    if rstart is None:
+        return dict(STALE_RES)
+    try:
+        rstart, rpid = int(rstart), int(ref.get("pid", 0) or 0)
+    except (TypeError, ValueError):
+        return dict(STALE_RES)
+    if not rwin or rpid <= 0 or pid <= 0 or rpid != pid or (active_win and str(active_win).strip() != rwin) or not _verify_chooser_target(rwin, rpid, rstart):
+        return dict(STALE_RES)
+
+    if request["kind"] == "apply":
+        if ctrl != "path":
+            return {"status": "unsupported"}
+        if ref.get("ambiguous_entry"):
+            return dict(AMBIG_ENTRY_RES)
+        val = request.get("value")
+        if not isinstance(val, str) or len(val.encode("utf-8")) > VALUE_CAP:
+            return {"status": "unsupported", "error": "Desktop literal exceeds input capability"}
+        exp = request.get("expected_value", "")
+        had_obs = isinstance(ref.get("atspi_entry"), dict)
+        eref = ref.get("atspi_entry") if had_obs else None
+        if eref is None and not _proc_is_cpu_busy(rpid, sample_sec=0.03):
+            fe = _gio_find_gtk_chooser_entry(rpid)
+            if isinstance(fe, dict) and fe.get("ambiguous"):
+                return dict(AMBIG_ENTRY_RES)
+            if fe is not None:
+                eref = {"bus": fe["bus"], "path": fe["path"]}
+        if eref is not None:
+            ct, foc = _gio_read_and_focus_entry(eref, grab_focus=False)
+            if ct is not None:
+                if had_obs and ct != exp:
+                    return dict(STALE_RES)
+                if not foc:
+                    _, foc = _gio_read_and_focus_entry(eref, grab_focus=True)
+                    if not foc:
+                        return {"status": "unsupported", "error": "Location entry could not be focused"}
+                    time.sleep(0.2)
+        elif exp not in (None, ""):
+            return dict(STALE_RES)
+        if screen_locked():
+            raise RuntimeError(SCREEN_LOCKED_MSG)
+        if not _verify_chooser_target(rwin, rpid, rstart):
+            return dict(STALE_RES)
+        if val:
+            stage_clipboard_text(val)
+            if not _verify_chooser_target(rwin, rpid, rstart):
+                clear_clipboards()
+                return dict(STALE_RES)
+            if not _clipboard_matches(val):
+                clear_clipboards()
+                return {"status": "unsupported", "error": "Clipboard contents changed before paste"}
+        try:
+            desktop_key("End", "shift+Home", clear_modifiers=True)
+        except Exception:
+            if val:
+                clear_clipboards()
+            return {"status": "unsupported", "error": "Location entry text could not be selected"}
+        if eref is not None:
+            _, sf = _gio_read_and_focus_entry(eref, grab_focus=False, timeout_ms=120)
+            if sf is False and _dbus_peer_ping_pid(rpid, timeout_ms=80) is True:
+                if val:
+                    clear_clipboards()
+                return dict(STALE_RES)
+        if screen_locked():
+            if val:
+                clear_clipboards()
+            raise RuntimeError(SCREEN_LOCKED_MSG)
+        if not _verify_chooser_target(rwin, rpid, rstart):
+            if val:
+                clear_clipboards()
+            return dict(STALE_RES)
+        if val and not _clipboard_matches(val):
+            clear_clipboards()
+            return {"status": "unsupported", "error": "Clipboard contents changed before paste"}
+        with stage:
+            outcome = "unknown"
+        try:
+            desktop_key("ctrl+v" if val else "BackSpace", clear_modifiers=True)
+        except Exception:
+            return {"status": "unknown", "error": "Desktop replacement outcome is unknown"}
+        with stage:
+            outcome = "confirmed"
+        if eref is None and not _proc_is_cpu_busy(rpid, sample_sec=0.04):
+            fa = _gio_find_gtk_chooser_entry(rpid)
+            if isinstance(fa, dict) and not fa.get("ambiguous"):
+                eref = {"bus": fa["bus"], "path": fa["path"]}
+        atxt = None
+        if eref is not None:
+            atxt, _ = _gio_read_and_focus_entry(eref, grab_focus=False)
+            if atxt is not None and atxt != val:
+                time.sleep(0.08)
+                atxt, _ = _gio_read_and_focus_entry(eref, grab_focus=False)
+        if atxt is None:
+            return {"status": "confirmed", "readback_verified": False, "note": "Location input was queued while directory enumeration is busy; click Confirm next without re-typing or relying on an unrepainted screenshot."}
+        if atxt != val:
+            return {"status": "confirmed", "error": "Exact readback failed after replacement; the field now reads " + json.dumps(atxt[:TEXT_CAP], ensure_ascii=False)}
+        return {"status": "confirmed", "readback_verified": True}
+
+    if request["kind"] == "press":
+        if ctrl not in ("confirm", "cancel", "path"):
+            return {"status": "unsupported"}
+        if screen_locked():
+            raise RuntimeError(SCREEN_LOCKED_MSG)
+        if not _verify_chooser_target(rwin, rpid, rstart):
+            return dict(STALE_RES)
+        if ctrl == "path":
+            eref = ref.get("atspi_entry") if isinstance(ref.get("atspi_entry"), dict) else None
+            if eref is None and not _proc_is_cpu_busy(rpid, sample_sec=0.02):
+                fe = _gio_find_gtk_chooser_entry(rpid)
+                if isinstance(fe, dict) and not fe.get("ambiguous"):
+                    eref = {"bus": fe["bus"], "path": fe["path"]}
+            if eref is not None:
+                _gio_read_and_focus_entry(eref, grab_focus=True)
+            with stage:
+                outcome = "confirmed"
+            return {"status": "confirmed"}
+        with stage:
+            outcome = "unknown"
+        try:
+            desktop_key("Return" if ctrl == "confirm" else "Escape", clear_modifiers=True)
+        except Exception:
+            return {"status": "unknown", "error": "Desktop click outcome is unknown"}
+        with stage:
+            outcome = "confirmed"
+        if not _await_file_chooser_settle(rwin, rpid, expected_start_ticks=rstart):
+            return {"status": "dialog_open", "dialog_closed": False, "error": "Confirmation input was sent, but the file dialog remained open; observe the dialog before continuing"}
+        return {"status": "confirmed", "dialog_closed": True}
+    return {"status": "unsupported"}
 
 
 def _window_geometry(wid):
-    """Return (x, y, width, height) in root coordinates for an X11 window, or None."""
     if not wid:
         return None
-    try:
-        x11 = _get_x11()
-        display = x11.XOpenDisplay(None)
-        if display:
-            try:
-                c = ctypes
-                root = c.c_ulong()
-                rx, ry = c.c_int(), c.c_int()
-                w, h, border, depth = c.c_uint(), c.c_uint(), c.c_uint(), c.c_uint()
-                if x11.XGetGeometry(display, int(wid), c.byref(root), c.byref(rx), c.byref(ry), c.byref(w), c.byref(h), c.byref(border), c.byref(depth)) != 0:
-                    dx, dy = c.c_int(), c.c_int()
-                    child = c.c_ulong()
-                    if x11.XTranslateCoordinates(display, int(wid), root.value, 0, 0, c.byref(dx), c.byref(dy), c.byref(child)) != 0:
-                        return int(dx.value), int(dy.value), int(w.value), int(h.value)
-                    return int(rx.value), int(ry.value), int(w.value), int(h.value)
-            finally:
-                x11.XCloseDisplay(display)
-    except Exception:
-        pass
+    def _read(x11, dpy):
+        c = ctypes
+        root, child = c.c_ulong(), c.c_ulong()
+        rx, ry, dx, dy = c.c_int(), c.c_int(), c.c_int(), c.c_int()
+        w, h, bd, dp = c.c_uint(), c.c_uint(), c.c_uint(), c.c_uint()
+        if x11.XGetGeometry(dpy, int(wid), c.byref(root), c.byref(rx), c.byref(ry), c.byref(w), c.byref(h), c.byref(bd), c.byref(dp)) != 0:
+            if x11.XTranslateCoordinates(dpy, int(wid), root.value, 0, 0, c.byref(dx), c.byref(dy), c.byref(child)) != 0:
+                return int(dx.value), int(dy.value), int(w.value), int(h.value)
+            return int(rx.value), int(ry.value), int(w.value), int(h.value)
+        return None
+    g = _with_x11(_read, None)
+    if g is not None:
+        return g
     try:
         found = subprocess.run(["xdotool", "getwindowgeometry", "--shell", str(wid)], capture_output=True, text=True, timeout=5)
         if found.returncode == 0:
@@ -1711,11 +2510,11 @@ def clear_clipboards():
     clipboards = []
 
 
-def paste_text(value):
+def paste_text(value, send_keys=True):
     global clipboards
     chord, final_return, selections = "ctrl+v", False, ("clipboard",)
-    active = active_window()
-    if window_is_terminal(active):
+    active = active_window() if send_keys else ""
+    if send_keys and window_is_terminal(active):
         # Terminals differ in their paste chord, and ctrl+v in a shell inserts
         # the next key literally. Every one pastes on shift+Insert, some from
         # the primary selection, so both selections hold the text. Other
@@ -1742,6 +2541,8 @@ def paste_text(value):
             if time.monotonic() > deadline:
                 raise RuntimeError("clipboard readback mismatch; text was not pasted")
             time.sleep(.02)
+    if not send_keys:
+        return
     if value:
         desktop_key(chord, clear_modifiers=True)
     if final_return:
@@ -2227,8 +3028,23 @@ def native_action(name, args):
         if len(args) != 1:
             raise ValueError("invalid key")
         key = normalize_key(args[0])
+        chooser_win = ""
+        chooser_pid = 0
+        chooser_start = None
+        if key in ("Return", "KP_Enter", "Escape"):
+            cur_win = active_window()
+            if cur_win and _window_role(cur_win) == GTK_FILE_CHOOSER_ROLE:
+                chooser_win = cur_win
+                chooser_pid = _verified_window_pid(cur_win) or _window_pid(cur_win)
+                chooser_start = _proc_start_ticks(chooser_pid)
         begin_input()
         desktop_key(key)
+        outcome = "confirmed"
+        if chooser_win:
+            closed = _await_file_chooser_settle(chooser_win, chooser_pid, expected_start_ticks=chooser_start)
+            if not closed:
+                return b"dialog_open"
+        return b""
     elif name == "scroll":
         direction, count = args[0], int(args[1])
         if direction not in {"up", "down"} or not 1 <= count <= 100: raise ValueError("invalid scroll")

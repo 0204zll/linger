@@ -392,7 +392,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 	var output []byte
 	var state *windowState
 	report := map[string]any{}
-	if _, err = op.perform(lease, action); err == nil {
+	if _, err = op.perform(lease, action, report); err == nil {
 		if !action.opens() {
 			op.linuxSettler.deferSettle(inputPause)
 		}
@@ -410,7 +410,7 @@ func (op *operation) linuxComputerCall(ctx context.Context, name string, args js
 // perform sends one action. An element action first resolves its number to
 // the control observed under it and fails on a stale number. For focus-window,
 // it also returns the X11 window ID that was activated.
-func (op *operation) perform(lease *localLinuxLease, action desktopAction) ([]byte, error) {
+func (op *operation) perform(lease *localLinuxLease, action desktopAction, report map[string]any) ([]byte, error) {
 	if action.command == "focus-window" {
 		windowID, err := resolveLinuxFocusTarget(lease, action)
 		if err != nil {
@@ -427,8 +427,14 @@ func (op *operation) perform(lease *localLinuxLease, action desktopAction) ([]by
 		return []byte(widStr), nil
 	}
 	if action.element == 0 {
-		_, err := lease.Action(action.command, action.values...)
-		return nil, err
+		out, err := lease.Action(action.command, action.values...)
+		if err != nil {
+			return nil, err
+		}
+		if action.command == "key" && bytes.Equal(bytes.TrimSpace(out), []byte("dialog_open")) {
+			return nil, errors.New("key input was sent, but the file dialog remained open; observe the dialog before continuing")
+		}
+		return nil, nil
 	}
 	request, err := op.elements.elementRequest(action.element, action.value)
 	if err != nil {
@@ -438,7 +444,7 @@ func (op *operation) perform(lease *localLinuxLease, action desktopAction) ([]by
 	if err != nil {
 		return nil, err
 	}
-	return nil, elementReceipt(action.element, output)
+	return nil, elementReceipt(action.element, output, report)
 }
 
 // runActions performs a planned sequence in one call and observes once, so a
@@ -448,7 +454,9 @@ func (op *operation) perform(lease *localLinuxLease, action desktopAction) ([]by
 func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var params struct {
 		Actions []struct {
-			Tool string `json:"tool"`
+			Tool   string `json:"tool"`
+			Type   string `json:"type"`
+			Action string `json:"action"`
 		} `json:"actions"`
 	}
 	var raw struct {
@@ -463,10 +471,26 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 		if json.Unmarshal(item, &fields) != nil {
 			return nil, fmt.Errorf("step %d is not an object", i+1)
 		}
+		stepTool := strings.TrimSpace(params.Actions[i].Tool)
+		if stepTool == "" {
+			if alt := strings.TrimSpace(params.Actions[i].Type); alt != "" {
+				stepTool = alt
+			} else if alt := strings.TrimSpace(params.Actions[i].Action); alt != "" {
+				stepTool = alt
+			}
+		}
 		delete(fields, "tool")
+		delete(fields, "type")
+		delete(fields, "action")
 		stripped, _ := json.Marshal(fields)
-		action, err := parseDesktopAction(params.Actions[i].Tool, stripped)
-		if err != nil || action.name == "screenshot" || action.name == "get_window_state" || action.name == "list_windows" {
+		action, err := parseDesktopAction(stepTool, stripped)
+		if err != nil {
+			if errors.Is(err, errUnsupportedDesktopTool) {
+				return nil, fmt.Errorf("step %d: tool must be one of focus_window, bring_to_front, click_element, set_value, click, move, drag, type_text, press_key, hotkey, scroll, open_application or open_url", i+1)
+			}
+			return nil, fmt.Errorf("step %d: %w", i+1, err)
+		}
+		if action.name == "screenshot" || action.name == "get_window_state" || action.name == "list_windows" {
 			return nil, fmt.Errorf("step %d: tool must be one of focus_window, bring_to_front, click_element, set_value, click, move, drag, type_text, press_key, hotkey, scroll, open_application or open_url", i+1)
 		}
 		if action.command == "open" {
@@ -502,6 +526,7 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 	var mark launchMark
 	done, stopped := 0, ""
 	stoppedNoActiveWindow := false
+	batchNotes := map[string]any{}
 	for i, action := range actions {
 		if action.opens() {
 			var markErr error
@@ -513,8 +538,15 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 			}
 		}
 		var focusedWindow []byte
-		if focusedWindow, err = op.perform(lease, action); err != nil {
+		stepNotes := map[string]any{}
+		if focusedWindow, err = op.perform(lease, action, stepNotes); err != nil {
 			break
+		}
+		if v, ok := stepNotes["readback_verified"]; ok && v == false {
+			batchNotes["readback_verified"] = false
+		}
+		if n, ok := stepNotes["note"].(string); ok && n != "" {
+			batchNotes["note"] = n
 		}
 		done++
 		if i == len(actions)-1 {
@@ -594,6 +626,9 @@ func (op *operation) runActions(ctx context.Context, args json.RawMessage) (json
 	var output []byte
 	var state *windowState
 	report := map[string]any{"completed_steps": done, "total_steps": len(actions)}
+	for k, v := range batchNotes {
+		report[k] = v
+	}
 	if stoppedNoActiveWindow {
 		// Capture the desktop directly without reading a hidden or stale
 		// window state, and preserve op.linuxWindow so returning to the
@@ -994,6 +1029,9 @@ func parseDesktopAction(name string, args json.RawMessage) (desktopAction, error
 		if params.Element < 1 {
 			return desktopAction{}, errors.New("element must be a number from the window state")
 		}
+		if name == "click_element" && params.Button != "" && params.Button != "left" {
+			return desktopAction{}, fmt.Errorf("click_element does not support button %q; use click with x and y coordinates", params.Button)
+		}
 		action.command, action.element = "semantic-ui", params.Element
 		if name == "set_value" {
 			if params.Value == nil {
@@ -1002,6 +1040,16 @@ func parseDesktopAction(name string, args json.RawMessage) (desktopAction, error
 			action.value = params.Value
 		}
 	case "click", "move", "drag":
+		if name == "click" && params.Element >= 1 {
+			if params.Button != "" && params.Button != "left" {
+				return desktopAction{}, fmt.Errorf("click with element does not support button %q; use click with x and y coordinates", params.Button)
+			}
+			if params.X != nil || params.Y != nil {
+				return desktopAction{}, errors.New("click cannot combine element with x and y coordinates")
+			}
+			action.name, action.command, action.element = "click_element", "semantic-ui", params.Element
+			break
+		}
 		if params.X == nil || params.Y == nil {
 			return desktopAction{}, errors.New("x and y are required")
 		}
@@ -1057,10 +1105,12 @@ func parseDesktopAction(name string, args json.RawMessage) (desktopAction, error
 	case "open_url":
 		action.command, action.values = "open", []string{params.URL}
 	default:
-		return desktopAction{}, errors.New("unsupported desktop tool")
+		return desktopAction{}, errUnsupportedDesktopTool
 	}
 	return action, nil
 }
+
+var errUnsupportedDesktopTool = errors.New("unsupported desktop tool")
 
 var (
 	// inputPause is the deferred settle deadline after a Linux desktop action.

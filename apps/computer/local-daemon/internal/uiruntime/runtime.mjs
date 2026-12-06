@@ -512,6 +512,8 @@ const bridgeBytecode =
   const wmGet = Function.prototype.call.bind(WeakMap.prototype.get);
   const wmSet = Function.prototype.call.bind(WeakMap.prototype.set);
   const wmHas = Function.prototype.call.bind(WeakMap.prototype.has);
+  const defineProperty = Object.defineProperty;
+  const hasOwn = Object.prototype.hasOwnProperty;
   const dateNow = Date.now;
   const arrayShift = Array.prototype.shift;
   const arrayPush = Array.prototype.push;
@@ -777,6 +779,29 @@ const bridgeBytecode =
     // Serialize before taking an ID: a thrown argument must not leave a gap
     // in the call sequence that the Daemon validates.
     const argumentsValue = clone(args === undefined ? {} : args);
+    if (platform === 'linux' && namespace === 'computer' && argumentsValue && typeof argumentsValue === 'object' && !Array.isArray(argumentsValue)) {
+      if (method === 'click' && typeof argumentsValue.element === 'number' && argumentsValue.element >= 1 && argumentsValue.x === undefined && argumentsValue.y === undefined && (argumentsValue.button === undefined || argumentsValue.button === 'left')) {
+        method = 'click_element';
+        delete argumentsValue.button;
+      } else if (method === 'run_actions' && Array.isArray(argumentsValue.actions)) {
+        for (const step of argumentsValue.actions) {
+          if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
+          if (step.tool === undefined) {
+            if (typeof step.type === 'string') {
+              step.tool = step.type;
+              delete step.type;
+            } else if (typeof step.action === 'string') {
+              step.tool = step.action;
+              delete step.action;
+            }
+          }
+          if (step.tool === 'click' && typeof step.element === 'number' && step.element >= 1 && step.x === undefined && step.y === undefined && (step.button === undefined || step.button === 'left')) {
+            step.tool = 'click_element';
+            delete step.button;
+          }
+        }
+      }
+    }
     if (++next > maxCalls) {
       failure = 'UI call limit exceeded';
       resourceFailure = true;
@@ -785,7 +810,36 @@ const bridgeBytecode =
     if (namespace !== 'help') lastHelpValue = undefined;
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
-    const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    const promise = new Promise((resolve, reject) => pending.set(id, {
+      resolve: value => {
+        if (namespace === 'computer' && value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.content)) {
+          const readContentText = () => value.content
+            .filter(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.length > 0)
+            .map(part => part.text)
+            .join(String.fromCharCode(10));
+          try {
+            if (!hasOwn.call(value, 'text')) {
+              defineProperty(value, 'text', {
+                get: readContentText,
+                set: nextVal => {
+                  defineProperty(value, 'text', { value: nextVal, writable: true, enumerable: true, configurable: true });
+                },
+                configurable: true
+              });
+            }
+            if (!hasOwn.call(value, 'toString')) {
+              defineProperty(value, 'toString', {
+                value: () => readContentText() || '[object Object]',
+                writable: true,
+                configurable: true
+              });
+            }
+          } catch {}
+        }
+        resolve(value);
+      },
+      reject
+    }));
     arrayPush.call(queue, { type: 'call', id, namespace, method, arguments: argumentsValue });
     return promise;
   };

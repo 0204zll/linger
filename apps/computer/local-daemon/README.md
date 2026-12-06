@@ -1911,7 +1911,17 @@ state as enabled, and clicks a GTK4 control at the X11 window position plus
 its client-side shadow (`_GTK_FRAME_EXTENTS`) plus the control's position in
 the window. A launched window that shows no controls yet is read again for up
 to 3 seconds, because its X11 window appears before the application registers
-with AT-SPI.
+with AT-SPI. Read-only focusable/valued fields expose their bounded live
+`value` without setting `editable`, unnamed actionable, editable, and valued
+read-only controls resolve `ATSPI_RELATION_LABELLED_BY` labels, and default
+dialog buttons report `default`. Healthy `GtkFileChooserDialog` windows keep
+their full AT-SPI control tree; only when AT-SPI is unavailable, unresponsive
+(`Peer.Ping` or CPU-busy directory enumeration), returns an empty or timed-out
+control read, or exceeds the 2,000-item file-list child cap
+does `local_linux.py` degrade to X11-verified `Location`, `Confirm`, and
+`Cancel` controls (verifying X11 client ownership via `XResQueryClientIds`,
+binding paste to the verified window, reporting unverified readback explicitly,
+and requiring actual dialog closure before reporting confirmation).
 
 Input on a locked screen would reach the lock dialog, so every input first asks
 the desktop's screen saver service (GNOME, freedesktop, Cinnamon or Xfce) and

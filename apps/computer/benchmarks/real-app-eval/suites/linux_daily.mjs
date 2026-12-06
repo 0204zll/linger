@@ -167,7 +167,11 @@ export function createScenarios() {
           target: "",
           payload: "",
         }));
-        const exists = Boolean(st.target && fs.existsSync(st.target));
+        const exists = Boolean(
+          st.target &&
+          fs.existsSync(st.target) &&
+          fs.statSync(st.target).isFile(),
+        );
         const content = exists ? fs.readFileSync(st.target, "utf8") : "";
         const ok = Boolean(
           uiUsed && exists && st.payload && content.includes(st.payload),
@@ -232,7 +236,9 @@ export function createScenarios() {
         const uiUsed = hasUiToolEvidence(verifyCtx);
         const st = getOrSeedState("L3", sideTag, () => ({ target: "" }));
         const content =
-          st.target && fs.existsSync(st.target)
+          st.target &&
+          fs.existsSync(st.target) &&
+          fs.statSync(st.target).isFile()
             ? fs.readFileSync(st.target, "utf8")
             : "";
         const oldCount = (content.match(/OLD_TOKEN_ALPHA/g) || []).length;
@@ -503,7 +509,11 @@ export function createScenarios() {
           target: "",
           nonce: "",
         }));
-        const exists = Boolean(st.target && fs.existsSync(st.target));
+        const exists = Boolean(
+          st.target &&
+          fs.existsSync(st.target) &&
+          fs.statSync(st.target).isFile(),
+        );
         const content = exists ? fs.readFileSync(st.target, "utf8") : "";
         const titleOk = /example domain/i.test(content);
         const urlOk = /example\.com/i.test(content);
