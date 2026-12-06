@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1934,9 +1935,13 @@ func TestValidatePublicHTTPSHostRejectsNonPublicAndObfuscatedHosts(t *testing.T)
 		"192.168.1.1",
 		"100.64.0.1",
 		"169.254.169.254",
+		"198.18.1.1",
+		"198.19.255.254",
 		"fd00:ec2::254",
 		"::ffff:127.0.0.1",
+		"::ffff:198.18.1.1",
 		"127.1",
+		"198.18.1",
 		"0177.0.0.1",
 		"0x7f.0.0.1",
 		"169.254.43518",
@@ -1945,6 +1950,9 @@ func TestValidatePublicHTTPSHostRejectsNonPublicAndObfuscatedHosts(t *testing.T)
 		if err := validatePublicHTTPSHost(host); err == nil {
 			t.Errorf("validatePublicHTTPSHost(%q) expected error, got nil", host)
 		}
+	}
+	if err := validatePublicHTTPSURL("https://198.18.1.1/manifest.json"); err == nil {
+		t.Error("validatePublicHTTPSURL(\"https://198.18.1.1/manifest.json\") expected error, got nil")
 	}
 }
 
@@ -1970,6 +1978,7 @@ func TestNewKitHTTPClientCheckRedirectPolicy(t *testing.T) {
 	for _, badTarget := range []string{
 		"https://127.0.0.1/a.tgz",
 		"https://169.254.169.254/latest/meta-data/",
+		"https://198.18.1.1/manifest.json",
 		"https://internal.local/a.tgz",
 		"https://0x7f.0.0.1/a.tgz",
 	} {
@@ -2026,6 +2035,9 @@ func TestNewKitHTTPClientDialContextRejectsNonPublicIPs(t *testing.T) {
 		"127.0.0.1:443",
 		"169.254.169.254:443",
 		"10.0.0.1:443",
+		"198.18.1.1:443",
+		"[::ffff:198.18.1.1]:443",
+		"198.18.1:443",
 		"[::1]:443",
 		"localhost:443",
 	} {
@@ -2071,4 +2083,693 @@ func TestNewKitHTTPClientDialContextRejectsNonPublicIPs(t *testing.T) {
 	}
 	_ = conn.Close()
 	<-accepted
+}
+
+func TestIsFakeIPProxyAddr(t *testing.T) {
+	fakeIPs := []string{
+		"198.18.0.0",
+		"198.18.0.95",
+		"198.18.167.61",
+		"198.19.255.255",
+		"::ffff:198.18.0.96",
+	}
+	for _, raw := range fakeIPs {
+		addr := netip.MustParseAddr(raw)
+		if !isFakeIPProxyAddr(addr) {
+			t.Errorf("isFakeIPProxyAddr(%q) = false, want true", raw)
+		}
+		// Keep 198.18.0.0/15 rejected as a literal public IP.
+		if isPublicIP(addr) {
+			t.Errorf("isPublicIP(%q) = true, want false", raw)
+		}
+	}
+
+	nonFakeIPs := []netip.Addr{
+		{},
+		netip.MustParseAddr("198.17.255.255"),
+		netip.MustParseAddr("198.20.0.0"),
+		netip.MustParseAddr("198.51.100.1"),
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("10.0.0.1"),
+		netip.MustParseAddr("172.16.0.1"),
+		netip.MustParseAddr("192.168.1.1"),
+		netip.MustParseAddr("100.64.0.1"),
+		netip.MustParseAddr("169.254.169.254"),
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("fc00::1"),
+		netip.MustParseAddr("fd00::1"),
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("64:ff9b::198.18.0.1"),
+		netip.MustParseAddr("::ffff:198.18.0.1%eth0"),
+	}
+	for _, addr := range nonFakeIPs {
+		if isFakeIPProxyAddr(addr) {
+			t.Errorf("isFakeIPProxyAddr(%q) = true, want false", addr.String())
+		}
+	}
+}
+
+func TestFilterKitDialAddrsFakeIPAndDisallowedRanges(t *testing.T) {
+	t.Run("permits_fakeip_for_validated_public_host", func(t *testing.T) {
+		ips := []netip.Addr{
+			netip.MustParseAddr("fc00::1234"),
+			netip.MustParseAddr("198.18.167.61"),
+			netip.MustParseAddr("::ffff:198.18.0.95"),
+			netip.MustParseAddr("127.0.0.1"),
+		}
+		got, err := filterKitDialAddrs("releases.heylinger.com", ips)
+		if err != nil {
+			t.Fatalf("filterKitDialAddrs unexpected error: %v", err)
+		}
+		want := []netip.Addr{
+			netip.MustParseAddr("198.18.167.61"),
+			netip.MustParseAddr("198.18.0.95"),
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("filterKitDialAddrs = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("rejects_disallowed_and_private_resolved_ips", func(t *testing.T) {
+		disallowed := []string{
+			"127.0.0.1",
+			"::1",
+			"::ffff:127.0.0.1",
+			"10.0.0.1",
+			"172.16.0.1",
+			"192.168.1.1",
+			"100.64.0.1",
+			"169.254.169.254",
+			"fe80::1",
+			"100.100.100.200",
+			"fd00:ec2::254",
+			"fc00::1",
+			"fd00::1",
+			"0.0.0.0",
+			"::",
+			"224.0.0.1",
+			"198.51.100.1",
+			"64:ff9b::198.18.0.1",
+			"::ffff:198.18.0.1%eth0",
+		}
+		for _, raw := range disallowed {
+			got, err := filterKitDialAddrs("releases.heylinger.com", []netip.Addr{netip.MustParseAddr(raw)})
+			if !errors.Is(err, netguard.ErrDisallowedIP) || len(got) != 0 {
+				t.Errorf("filterKitDialAddrs(releases.heylinger.com, [%s]) = (%v, %v), want (nil, ErrDisallowedIP)", raw, got, err)
+			}
+		}
+	})
+
+	t.Run("rejects_non_public_or_literal_hosts_resolving_to_fakeip", func(t *testing.T) {
+		badHosts := []string{
+			"internal.local",
+			"localhost",
+			"metadata.google.internal",
+			"service.lan",
+			"intranet",
+			"198.18.1.1",
+			"::ffff:198.18.1.1",
+			"198.18.1",
+			"0xc6.0x12.0x00.0x01",
+		}
+		fakeIP := []netip.Addr{netip.MustParseAddr("198.18.1.1")}
+		for _, host := range badHosts {
+			got, err := filterKitDialAddrs(host, fakeIP)
+			if !errors.Is(err, netguard.ErrDisallowedIP) || len(got) != 0 {
+				t.Errorf("filterKitDialAddrs(%q, [198.18.1.1]) = (%v, %v), want (nil, ErrDisallowedIP)", host, got, err)
+			}
+		}
+	})
+}
+
+func TestNewKitHTTPClientDialContextFakeIPAndPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	t.Run("permits_dns_resolved_fakeip_for_public_host", func(t *testing.T) {
+		var dialed []string
+		var peerConns []net.Conn
+		defer func() {
+			for _, c := range peerConns {
+				_ = c.Close()
+			}
+		}()
+
+		client := newKitHTTPClientWithDialDeps(
+			nil,
+			func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				switch host {
+				case "releases.heylinger.com":
+					return []netip.Addr{netip.MustParseAddr("198.18.167.61")}, nil
+				case "registry.npmmirror.com":
+					return []netip.Addr{
+						netip.MustParseAddr("fc00::42"),
+						netip.MustParseAddr("198.18.0.95"),
+					}, nil
+				default:
+					return nil, fmt.Errorf("unexpected lookup for %q", host)
+				}
+			},
+			func(_ context.Context, _, address string) (net.Conn, error) {
+				dialed = append(dialed, address)
+				clientConn, serverConn := net.Pipe()
+				peerConns = append(peerConns, serverConn)
+				return clientConn, nil
+			},
+		)
+		transport := client.Transport.(*http.Transport)
+
+		for _, tc := range []struct {
+			input string
+			want  string
+		}{
+			{input: "releases.heylinger.com:443", want: "198.18.167.61:443"},
+			{input: "registry.npmmirror.com:443", want: "198.18.0.95:443"},
+		} {
+			conn, err := transport.DialContext(ctx, "tcp", tc.input)
+			if err != nil {
+				t.Fatalf("DialContext(%q) unexpected error: %v", tc.input, err)
+			}
+			_ = conn.Close()
+		}
+		wantDialed := []string{"198.18.167.61:443", "198.18.0.95:443"}
+		if !slices.Equal(dialed, wantDialed) {
+			t.Fatalf("dialed addresses = %v, want %v", dialed, wantDialed)
+		}
+	})
+
+	t.Run("rejects_literal_fakeip_disallowed_dns_ips_and_non_public_hosts", func(t *testing.T) {
+		var dialCalled bool
+		var lookupHosts []string
+		resolvedByHost := map[string][]netip.Addr{
+			"loopback.example.com":  {netip.MustParseAddr("127.0.0.1")},
+			"rfc1918a.example.com":  {netip.MustParseAddr("10.0.0.1")},
+			"rfc1918b.example.com":  {netip.MustParseAddr("172.16.0.1")},
+			"rfc1918c.example.com":  {netip.MustParseAddr("192.168.1.1")},
+			"cgnat.example.com":     {netip.MustParseAddr("100.64.0.1")},
+			"imds.example.com":      {netip.MustParseAddr("169.254.169.254")},
+			"linklocal.example.com": {netip.MustParseAddr("fe80::1")},
+			"ula.example.com":       {netip.MustParseAddr("fd00::1")},
+			"ula2.example.com":      {netip.MustParseAddr("fc00::1")},
+			"v6loop.example.com":    {netip.MustParseAddr("::1")},
+			"multicast.example.com": {netip.MustParseAddr("224.0.0.1")},
+			"unspec.example.com":    {netip.MustParseAddr("0.0.0.0")},
+			"internal.local":        {netip.MustParseAddr("198.18.1.1")},
+			"localhost":             {netip.MustParseAddr("198.18.1.1")},
+		}
+		client := newKitHTTPClientWithDialDeps(
+			nil,
+			func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				lookupHosts = append(lookupHosts, host)
+				if ips, ok := resolvedByHost[host]; ok {
+					return ips, nil
+				}
+				return nil, fmt.Errorf("unexpected lookup for %q", host)
+			},
+			func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalled = true
+				return nil, errors.New("dial must not be called")
+			},
+		)
+		transport := client.Transport.(*http.Transport)
+
+		rejectedAddrs := []string{
+			"198.18.1.1:443",
+			"[::ffff:198.18.1.1]:443",
+			"198.18.1:443",
+			"internal.local:443",
+			"localhost:443",
+			"loopback.example.com:443",
+			"rfc1918a.example.com:443",
+			"rfc1918b.example.com:443",
+			"rfc1918c.example.com:443",
+			"cgnat.example.com:443",
+			"imds.example.com:443",
+			"linklocal.example.com:443",
+			"ula.example.com:443",
+			"ula2.example.com:443",
+			"v6loop.example.com:443",
+			"multicast.example.com:443",
+			"unspec.example.com:443",
+		}
+		for _, addr := range rejectedAddrs {
+			conn, err := transport.DialContext(ctx, "tcp", addr)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if !errors.Is(err, netguard.ErrDisallowedIP) {
+				t.Errorf("DialContext(%q) error = %v, want netguard.ErrDisallowedIP", addr, err)
+			}
+		}
+		if dialCalled {
+			t.Fatal("publicDial was invoked for a rejected address")
+		}
+		for _, forbiddenLookup := range []string{"198.18.1.1", "198.18.1", "internal.local", "localhost"} {
+			if slices.Contains(lookupHosts, forbiddenLookup) {
+				t.Errorf("DNS lookup was invoked for rejected host %q", forbiddenLookup)
+			}
+		}
+	})
+}
+
+func TestKitUpdaterMigrateStructuredObjectsPruneBehavior(t *testing.T) {
+	t.Run("skips_prune_when_structured_skipped_running_non_empty", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+		oldUnref := filepath.Join(env.toolsRoot, strings.Repeat("3", 64))
+		if err := os.MkdirAll(oldUnref, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		arch := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("a", 40), fakeKitPythonConfig{
+			MigrateJSON: `{
+				"schema": "localmodels.kit-migrate/v1",
+				"tool_version": "0.1.0.dev114",
+				"ok": true,
+				"migrated": [],
+				"skipped_running": [
+					{
+						"kind": "deployment",
+						"name": "ornith-1.5-9b-18101",
+						"path": "/tmp/test/deployments/ornith-1.5-9b-18101",
+						"reason": "deployment ornith-1.5-9b-18101 is running"
+					}
+				],
+				"unchanged": [],
+				"foundations": [],
+				"errors": []
+			}`,
+		})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, arch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.75.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev114" {
+			t.Fatalf("Apply failed: st=%+v err=%v", st, err)
+		}
+		if _, statErr := os.Stat(oldUnref); statErr != nil {
+			t.Fatalf("old unreferenced kit dir was unexpectedly pruned when structured skipped_running was non-empty: %v", statErr)
+		}
+	})
+
+	t.Run("prunes_old_kits_when_structured_migrate_has_no_skipped_running_or_errors", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+		oldUnref := filepath.Join(env.toolsRoot, strings.Repeat("4", 64))
+		if err := os.MkdirAll(oldUnref, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		arch := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("b", 40), fakeKitPythonConfig{
+			MigrateJSON: `{
+				"schema": "localmodels.kit-migrate/v1",
+				"tool_version": "0.1.0.dev114",
+				"ok": true,
+				"migrated": [
+					{
+						"kind": "deployment",
+						"name": "ornith-1.5-9b-18101",
+						"path": "/tmp/test/deployments/ornith-1.5-9b-18101"
+					}
+				],
+				"skipped_running": [],
+				"unchanged": [],
+				"foundations": [],
+				"errors": []
+			}`,
+		})
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, arch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(rawManifest)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.75.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev114" {
+			t.Fatalf("Apply failed: st=%+v err=%v", st, err)
+		}
+		if _, statErr := os.Stat(oldUnref); !os.IsNotExist(statErr) {
+			t.Fatalf("expected old unreferenced kit dir %s to be pruned when migrate succeeded with empty skipped_running, statErr=%v", oldUnref, statErr)
+		}
+		if _, statErr := os.Stat(env.bundledDir); statErr != nil {
+			t.Fatalf("expected bundled kit dir to be preserved: %v", statErr)
+		}
+	})
+}
+
+func TestKitUpdaterLaggingNpmMirrorFallbackAndAntiRollback(t *testing.T) {
+	setupActiveDev114 := func(t *testing.T) (*kitUpdaterTestEnv, builtTestKitArchive, []byte, string, builtTestKitArchive, []byte, string) {
+		t.Helper()
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+		if _, err := SetDownloadSourcePreference(nil, RegionFile(env.stateDir), "cn"); err != nil {
+			t.Fatal(err)
+		}
+		v113 := buildRunnableKitArchive(t, "0.1.0.dev113", strings.Repeat("3", 40), fakeKitPythonConfig{})
+		raw113, sig113 := signKitManifestForArchive(t, env.signer, KitChannelNext, 113, v113, nil, nil)
+		v114 := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("4", 40), fakeKitPythonConfig{})
+		raw114, sig114 := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, v114, nil, nil)
+
+		target := CurrentKitTarget()
+		initTS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(raw114)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig114))
+			case "/cli/localmodels/" + v114.version + "/" + target + ".tgz":
+				_, _ = w.Write(v114.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer initTS.Close()
+
+		initUpdater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-1",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.75.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(initTS),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer initUpdater.Close()
+
+		st, err := initUpdater.Apply(context.Background(), KitApplyOptions{})
+		if err != nil || st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev114" {
+			t.Fatalf("seed active dev114 failed: st=%+v err=%v", st, err)
+		}
+		return env, v113, raw113, sig113, v114, raw114, sig114
+	}
+
+	t.Run("lagging_first_npm_mirror_tries_second_registry_and_settles_up_to_date", func(t *testing.T) {
+		env, _, raw113, sig113, _, raw114, sig114 := setupActiveDev114(t)
+		var mu sync.Mutex
+		var queriedRegistries []string
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
+				mu.Lock()
+				queriedRegistries = append(queriedRegistries, r.Host)
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
+			case r.Host == "registry.npmjs.org" && r.URL.Path == "/@simplexai/localmodels/next":
+				mu.Lock()
+				queriedRegistries = append(queriedRegistries, r.Host)
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.114"}`))
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev113/manifest.json":
+				_, _ = w.Write(raw113)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev113/manifest.json.sig":
+				_, _ = w.Write([]byte(sig113))
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json":
+				_, _ = w.Write(raw114)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json.sig":
+				_, _ = w.Write([]byte(sig114))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:       env.handle,
+			BundledTool:      env.bundled,
+			ToolsRoot:        env.toolsRoot,
+			StateDirectory:   env.stateDir,
+			BaseDirectory:    env.baseDir,
+			ComputerID:       "comp-1",
+			LingerVersion:    "0.2.5",
+			DaemonVersion:    "0.75.0",
+			PublicKeys:       env.signer.publicKeys(),
+			HTTPClient:       newRoutedTLSClient(ts),
+			DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Check(context.Background(), KitCheckOptions{})
+		if err != nil {
+			t.Fatalf("Check with lagging first mirror returned error: %v (status=%+v)", err, st)
+		}
+		if st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev114" || st.ErrorCode != "" || st.AvailableVersion != "" {
+			t.Fatalf("unexpected status: %+v", st)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		wantOrder := []string{"registry.npmmirror.com", "registry.npmjs.org"}
+		if !slices.Equal(queriedRegistries, wantOrder) {
+			t.Fatalf("queried registries = %v, want %v", queriedRegistries, wantOrder)
+		}
+	})
+
+	t.Run("lagging_first_npm_mirror_discovers_upgrade_from_second_registry", func(t *testing.T) {
+		env, _, _, _, _, _, _ := setupActiveDev114(t)
+		v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
+		raw115, sig115 := signKitManifestForArchive(t, env.signer, KitChannelNext, 115, v115, nil, nil)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case r.Host == "registry.npmmirror.com" && r.URL.Path == "/@simplexai/localmodels/next":
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
+			case r.Host == "registry.npmjs.org" && r.URL.Path == "/@simplexai/localmodels/next":
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.115"}`))
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev115/manifest.json":
+				_, _ = w.Write(raw115)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev115/manifest.json.sig":
+				_, _ = w.Write([]byte(sig115))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:       env.handle,
+			BundledTool:      env.bundled,
+			ToolsRoot:        env.toolsRoot,
+			StateDirectory:   env.stateDir,
+			BaseDirectory:    env.baseDir,
+			ComputerID:       "comp-1",
+			LingerVersion:    "0.2.5",
+			DaemonVersion:    "0.75.0",
+			PublicKeys:       env.signer.publicKeys(),
+			HTTPClient:       newRoutedTLSClient(ts),
+			DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+		if err != nil {
+			t.Fatalf("Check returned error: %v (status=%+v)", err, st)
+		}
+		if st.State != KitUpdateStateAvailable || st.AvailableVersion != "0.1.0.dev115" {
+			t.Fatalf("expected available dev115 from second registry, got %+v", st)
+		}
+	})
+
+	t.Run("all_npm_fallback_registries_lagging_settles_up_to_date_without_downgrade", func(t *testing.T) {
+		env, _, raw113, sig113, _, _, _ := setupActiveDev114(t)
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case r.URL.Path == "/@simplexai/localmodels/next":
+				_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.113"}`))
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev113/manifest.json":
+				_, _ = w.Write(raw113)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev113/manifest.json.sig":
+				_, _ = w.Write([]byte(sig113))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:       env.handle,
+			BundledTool:      env.bundled,
+			ToolsRoot:        env.toolsRoot,
+			StateDirectory:   env.stateDir,
+			BaseDirectory:    env.baseDir,
+			ComputerID:       "comp-1",
+			LingerVersion:    "0.2.5",
+			DaemonVersion:    "0.75.0",
+			PublicKeys:       env.signer.publicKeys(),
+			HTTPClient:       newRoutedTLSClient(ts),
+			DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Check(context.Background(), KitCheckOptions{})
+		if err != nil {
+			t.Fatalf("Check when all npm mirrors lag returned error: %v (status=%+v)", err, st)
+		}
+		if st.State != KitUpdateStateUpToDate || st.CurrentVersion != "0.1.0.dev114" || st.ErrorCode != "" || st.ErrorMessage != "" || st.AvailableVersion != "" {
+			t.Fatalf("expected clean up_to_date without downgrade or error, got %+v", st)
+		}
+	})
+
+	t.Run("primary_cdn_and_direct_feed_still_reject_lower_sequence_rollback", func(t *testing.T) {
+		env, _, raw113, sig113, _, _, _ := setupActiveDev114(t)
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json", "/cli/localmodels/0.1.0.dev113/manifest.json":
+				_, _ = w.Write(raw113)
+			case "/cli/localmodels/channels/next/manifest.json.sig", "/cli/localmodels/0.1.0.dev113/manifest.json.sig":
+				_, _ = w.Write([]byte(sig113))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			ComputerID:         "comp-1",
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.75.0",
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			DisableNpmFallback: true,
+			DisableAutoCheck:   true,
+		})
+		defer updater.Close()
+
+		// Primary CDN channel feed rollback on active channel must still fail closed.
+		st, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+		if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "sequence_rollback" {
+			t.Fatalf("expected primary CDN rollback to fail with sequence_rollback, got st=%+v err=%v", st, err)
+		}
+
+		// Explicit direct --feed-url manifest rollback must still fail closed.
+		st, err = updater.Check(context.Background(), KitCheckOptions{
+			Channel: KitChannelNext,
+			FeedURL: "https://releases.heylinger.com/cli/localmodels/0.1.0.dev113/manifest.json",
+		})
+		if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "sequence_rollback" {
+			t.Fatalf("expected direct feed rollback to fail with sequence_rollback, got st=%+v err=%v", st, err)
+		}
+	})
+
+	t.Run("npm_fallback_upgrade_or_same_version_with_lower_sequence_still_rejected", func(t *testing.T) {
+		env, _, _, _, v114, _, _ := setupActiveDev114(t)
+		v115 := buildRunnableKitArchive(t, "0.1.0.dev115", strings.Repeat("5", 40), fakeKitPythonConfig{})
+		raw115LowSeq, sig115LowSeq := signKitManifestForArchive(t, env.signer, KitChannelNext, 113, v115, nil, nil)
+		raw114LowSeq, sig114LowSeq := signKitManifestForArchive(t, env.signer, KitChannelNext, 113, v114, nil, nil)
+
+		var serveSameVersion atomic.Bool
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/cli/localmodels/channels/"):
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case r.URL.Path == "/@simplexai/localmodels/next":
+				if serveSameVersion.Load() {
+					_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.114"}`))
+				} else {
+					_, _ = w.Write([]byte(`{"name":"@simplexai/localmodels","version":"0.1.0-dev.115"}`))
+				}
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev115/manifest.json":
+				_, _ = w.Write(raw115LowSeq)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev115/manifest.json.sig":
+				_, _ = w.Write([]byte(sig115LowSeq))
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json":
+				_, _ = w.Write(raw114LowSeq)
+			case r.Host == "releases.heylinger.com" && r.URL.Path == "/cli/localmodels/0.1.0.dev114/manifest.json.sig":
+				_, _ = w.Write([]byte(sig114LowSeq))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		updater := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:       env.handle,
+			BundledTool:      env.bundled,
+			ToolsRoot:        env.toolsRoot,
+			StateDirectory:   env.stateDir,
+			BaseDirectory:    env.baseDir,
+			ComputerID:       "comp-1",
+			LingerVersion:    "0.2.5",
+			DaemonVersion:    "0.75.0",
+			PublicKeys:       env.signer.publicKeys(),
+			HTTPClient:       newRoutedTLSClient(ts),
+			DisableAutoCheck: true,
+		})
+		defer updater.Close()
+
+		st, err := updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+		if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "sequence_rollback" {
+			t.Fatalf("expected npm fallback dev115 with seq 113 < activeSeq 114 to fail with sequence_rollback, got st=%+v err=%v", st, err)
+		}
+
+		serveSameVersion.Store(true)
+		st, err = updater.Check(context.Background(), KitCheckOptions{Channel: KitChannelNext})
+		if err == nil || st.State != KitUpdateStateFailed || st.ErrorCode != "sequence_rollback" {
+			t.Fatalf("expected npm fallback same-version dev114 with seq 113 < activeSeq 114 to fail with sequence_rollback, got st=%+v err=%v", st, err)
+		}
+	})
 }

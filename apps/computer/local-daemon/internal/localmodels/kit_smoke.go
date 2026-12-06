@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 const (
 	kitCapabilitiesSchema  = "localmodels.capabilities/v1"
+	kitMigrateSchema       = "localmodels.kit-migrate/v1"
 	defaultKitSmokeTimeout = 30 * time.Second
 	defaultKitMigrateTime  = 30 * time.Second
 	maxKitCapabilitiesOut  = 256 << 10
@@ -34,10 +36,114 @@ type kitCapabilitiesDoc struct {
 	} `json:"compatibility"`
 }
 
+type kitMigrateEntry struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+	Summary string `json:"-"`
+}
+
+func (e *kitMigrateEntry) UnmarshalJSON(data []byte) error {
+	*e = kitMigrateEntry{}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		e.Summary = strings.TrimSpace(s)
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return errors.New("kit migrate entry must be a JSON string or object")
+	}
+
+	type rawKitMigrateEntry struct {
+		Kind    string `json:"kind"`
+		Name    string `json:"name"`
+		Path    string `json:"path"`
+		Reason  string `json:"reason"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	var raw rawKitMigrateEntry
+	if err := json.Unmarshal(trimmed, &raw); err == nil {
+		e.Kind = strings.TrimSpace(raw.Kind)
+		e.Name = strings.TrimSpace(raw.Name)
+		e.Path = strings.TrimSpace(raw.Path)
+		e.Reason = strings.TrimSpace(raw.Reason)
+		e.Error = strings.TrimSpace(raw.Error)
+		e.Message = strings.TrimSpace(raw.Message)
+		e.Summary = e.formatStructuredSummary()
+		if e.Summary != "" {
+			return nil
+		}
+	}
+
+	var generic map[string]any
+	if err := json.Unmarshal(trimmed, &generic); err != nil {
+		return err
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err == nil {
+		e.Summary = compact.String()
+	} else {
+		e.Summary = string(trimmed)
+	}
+	return nil
+}
+
+func (e kitMigrateEntry) formatStructuredSummary() string {
+	var target string
+	switch {
+	case e.Kind != "" && e.Name != "":
+		target = e.Kind + ":" + e.Name
+	case e.Name != "":
+		target = e.Name
+	case e.Kind != "":
+		target = e.Kind
+	case e.Path != "":
+		target = e.Path
+	}
+	var detail string
+	switch {
+	case e.Error != "":
+		detail = e.Error
+	case e.Reason != "":
+		detail = e.Reason
+	case e.Message != "":
+		detail = e.Message
+	}
+	switch {
+	case target != "" && detail != "":
+		return fmt.Sprintf("%s (%s)", target, detail)
+	case target != "":
+		return target
+	default:
+		return detail
+	}
+}
+
+func (e kitMigrateEntry) String() string {
+	if e.Summary != "" {
+		return e.Summary
+	}
+	return e.formatStructuredSummary()
+}
+
 type kitMigrateResult struct {
-	Migrated       []string `json:"migrated"`
-	SkippedRunning []string `json:"skipped_running"`
-	Errors         []string `json:"errors"`
+	Schema         string            `json:"schema,omitempty"`
+	ToolVersion    string            `json:"tool_version,omitempty"`
+	OK             *bool             `json:"ok,omitempty"`
+	Migrated       []kitMigrateEntry `json:"migrated"`
+	SkippedRunning []kitMigrateEntry `json:"skipped_running"`
+	Errors         []kitMigrateEntry `json:"errors"`
 }
 
 // RunKitSmokeTests spawns a staged localmodels kit against an isolated
@@ -175,7 +281,30 @@ func runKitMigrate(
 	if err := json.Unmarshal(stdout, &res); err != nil {
 		return kitMigrateResult{}, fmt.Errorf("kit migrate returned invalid JSON: %w", err)
 	}
+	if res.Schema != "" && res.Schema != kitMigrateSchema {
+		return kitMigrateResult{}, fmt.Errorf("kit migrate unexpected schema %q", res.Schema)
+	}
+	if res.OK != nil && !*res.OK {
+		if detail := summarizeKitMigrateEntries(res.Errors); detail != "" {
+			return res, fmt.Errorf("kit migrate reported ok=false: %s", detail)
+		}
+		return res, errors.New("kit migrate reported ok=false")
+	}
 	return res, nil
+}
+
+func summarizeKitMigrateEntries(entries []kitMigrateEntry) string {
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if text := strings.TrimSpace(redact.Text(entry.String())); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	joined := strings.Join(parts, "; ")
+	if runes := []rune(joined); len(runes) > 240 {
+		return string(runes[:240]) + "..."
+	}
+	return joined
 }
 
 func summarizeSmokeStderr(stderr []byte) string {

@@ -338,11 +338,132 @@ func TestRunKitSmokeTestsSuccessAndFailures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runKitMigrate: %v", err)
 		}
-		if len(res.Migrated) != 1 || res.Migrated[0] != "m1" || len(res.SkippedRunning) != 1 || res.SkippedRunning[0] != "m2" {
+		if len(res.Migrated) != 1 || res.Migrated[0].String() != "m1" || len(res.SkippedRunning) != 1 || res.SkippedRunning[0].String() != "m2" {
 			t.Fatalf("unexpected migrate result: %+v", res)
 		}
 		if raw, err := os.ReadFile(logFile); err != nil || !strings.Contains(string(raw), "--base-dir "+tool.BaseDirectory) {
 			t.Fatalf("expected migrate log with --base-dir, got %q err=%v", string(raw), err)
+		}
+	})
+
+	t.Run("runKitMigrate parses structured localmodels.kit-migrate/v1 objects", func(t *testing.T) {
+		payload := `{
+			"schema": "localmodels.kit-migrate/v1",
+			"tool_version": "0.1.0.dev114",
+			"ok": true,
+			"migrated": [
+				{"kind": "deployment", "name": "qwen3-4b-18100", "path": "/tmp/models/deployments/qwen3-4b-18100", "message": "updated manifest"}
+			],
+			"skipped_running": [
+				{
+					"kind": "deployment",
+					"name": "ornith-1.5-9b-18101",
+					"path": "/tmp/models/deployments/ornith-1.5-9b-18101",
+					"reason": "deployment ornith-1.5-9b-18101 is running"
+				}
+			],
+			"unchanged": [{"kind": "deployment", "name": "idle-model"}],
+			"foundations": [],
+			"errors": [
+				{"kind": "deployment", "name": "broken-1", "error": "permission denied"},
+				{"custom_id": 42}
+			]
+		}`
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			MigrateJSON: payload,
+		})
+		tool := &Tool{
+			Python:          py,
+			ModuleDirectory: mod,
+			StateDirectory:  t.TempDir(),
+			BaseDirectory:   t.TempDir(),
+		}
+		res, err := runKitMigrate(context.Background(), tool, nil, "", 10*time.Second)
+		if err != nil {
+			t.Fatalf("runKitMigrate structured objects: %v", err)
+		}
+		if res.Schema != kitMigrateSchema || res.ToolVersion != "0.1.0.dev114" || res.OK == nil || !*res.OK {
+			t.Fatalf("unexpected migrate metadata: %+v", res)
+		}
+		if len(res.Migrated) != 1 || res.Migrated[0].String() != "deployment:qwen3-4b-18100 (updated manifest)" {
+			t.Fatalf("unexpected migrated entries: %+v", res.Migrated)
+		}
+		if len(res.SkippedRunning) != 1 ||
+			res.SkippedRunning[0].Kind != "deployment" ||
+			res.SkippedRunning[0].Name != "ornith-1.5-9b-18101" ||
+			res.SkippedRunning[0].String() != "deployment:ornith-1.5-9b-18101 (deployment ornith-1.5-9b-18101 is running)" {
+			t.Fatalf("unexpected skipped_running entries: %+v", res.SkippedRunning)
+		}
+		if len(res.Errors) != 2 ||
+			res.Errors[0].String() != "deployment:broken-1 (permission denied)" ||
+			res.Errors[1].String() != `{"custom_id":42}` {
+			t.Fatalf("unexpected error entries: %+v", res.Errors)
+		}
+	})
+
+	t.Run("runKitMigrate accepts empty localmodels.kit-migrate/v1 payload", func(t *testing.T) {
+		payload := `{"schema":"localmodels.kit-migrate/v1","tool_version":"0.1.0.dev114","ok":true,"migrated":[],"skipped_running":[],"unchanged":[],"foundations":[],"errors":[]}`
+		py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+			MigrateJSON: payload,
+		})
+		tool := &Tool{
+			Python:          py,
+			ModuleDirectory: mod,
+			StateDirectory:  t.TempDir(),
+			BaseDirectory:   t.TempDir(),
+		}
+		res, err := runKitMigrate(context.Background(), tool, nil, "", 10*time.Second)
+		if err != nil {
+			t.Fatalf("runKitMigrate empty structured payload: %v", err)
+		}
+		if len(res.Migrated) != 0 || len(res.SkippedRunning) != 0 || len(res.Errors) != 0 {
+			t.Fatalf("expected empty arrays, got %+v", res)
+		}
+	})
+
+	t.Run("runKitMigrate rejects unexpected schema, ok=false, and invalid item types", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			payload     string
+			wantErrPart string
+		}{
+			{
+				name:        "unexpected_schema",
+				payload:     `{"schema":"localmodels.wrong/v99","ok":true,"migrated":[],"skipped_running":[],"errors":[]}`,
+				wantErrPart: "unexpected schema",
+			},
+			{
+				name:        "ok_false_with_structured_error",
+				payload:     `{"schema":"localmodels.kit-migrate/v1","ok":false,"migrated":[],"skipped_running":[],"errors":[{"kind":"deployment","name":"m1","error":"disk full"}]}`,
+				wantErrPart: "ok=false: deployment:m1 (disk full)",
+			},
+			{
+				name:        "ok_false_without_errors",
+				payload:     `{"schema":"localmodels.kit-migrate/v1","ok":false,"migrated":[],"skipped_running":[],"errors":[]}`,
+				wantErrPart: "ok=false",
+			},
+			{
+				name:        "non_string_non_object_entry",
+				payload:     `{"schema":"localmodels.kit-migrate/v1","ok":true,"migrated":[123],"skipped_running":[],"errors":[]}`,
+				wantErrPart: "invalid JSON",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				py, mod := createRunnableStagedKitDir(t, t.TempDir(), fakeKitPythonConfig{
+					MigrateJSON: tc.payload,
+				})
+				tool := &Tool{
+					Python:          py,
+					ModuleDirectory: mod,
+					StateDirectory:  t.TempDir(),
+					BaseDirectory:   t.TempDir(),
+				}
+				_, err := runKitMigrate(context.Background(), tool, nil, "", 10*time.Second)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
+					t.Fatalf("runKitMigrate(%s) error = %v, want substring %q", tc.name, err, tc.wantErrPart)
+				}
+			})
 		}
 	})
 }

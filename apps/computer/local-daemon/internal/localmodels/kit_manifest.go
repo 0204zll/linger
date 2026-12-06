@@ -247,6 +247,8 @@ var (
 		".private",
 	}
 
+	tunFakeIPv4Prefix = netip.MustParsePrefix("198.18.0.0/15")
+
 	nonPublicIPv4Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("10.0.0.0/8"),
@@ -257,7 +259,7 @@ var (
 		netip.MustParsePrefix("192.0.0.0/24"),
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("198.18.0.0/15"),
+		tunFakeIPv4Prefix,
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("224.0.0.0/4"),
@@ -602,6 +604,19 @@ func isPublicIP(addr netip.Addr) bool {
 		return ipv6GlobalUnicast.Contains(ip)
 	}
 	return false
+}
+
+// isFakeIPProxyAddr reports whether addr is an unmapped RFC 2544 IPv4 address
+// in 198.18.0.0/15, used by transparent TUN proxies (Clash/Mihomo, Surge,
+// Shadowrocket, sing-box) in FakeIP DNS mode. Callers must allow this range
+// only for DNS-resolved validated public HTTPS hostnames, never for literal IP
+// URLs, manifests, or redirects.
+func isFakeIPProxyAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	ip := addr.Unmap()
+	return ip.Is4() && tunFakeIPv4Prefix.Contains(ip)
 }
 
 // ValidateKitManifestCompatibility checks a verified Schema v2 manifest against
