@@ -1,5 +1,6 @@
 import type { TeamHubHttpClient } from "./http-client.js";
 import type { CliTiming } from "./timing.js";
+import type { HostLookupFn } from "./web-signals.js";
 
 export interface CommandOption {
   readonly description: string;
@@ -45,6 +46,10 @@ export interface CommandExecutionContext {
   readonly timing?: CliTiming;
   readonly fetch?: typeof fetch;
   readonly target?: CommandTarget;
+  /** Trusted loopback bridge config path injected by Local Computer Daemon. */
+  readonly webAccessConfigPath?: string;
+  /** Optional host DNS resolver override for deterministic intranet tests. */
+  readonly lookupHost?: HostLookupFn;
 }
 
 /**

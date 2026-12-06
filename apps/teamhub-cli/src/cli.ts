@@ -5,6 +5,7 @@ import {
   configurationDirectory,
   createLocalPathResolver,
   loadConfig,
+  webAccessConfigPath,
   withScope,
   type TeamHubConfig,
 } from "./config.js";
@@ -25,6 +26,7 @@ import {
   errorExitCode,
 } from "./command-errors.js";
 import type { CliTiming } from "./timing.js";
+import type { HostLookupFn } from "./web-signals.js";
 import {
   commandSchema,
   findCommand,
@@ -41,6 +43,7 @@ interface CliDependencies {
   readonly stdout: (text: string) => void | Promise<void>;
   readonly stderr: (text: string) => void;
   readonly timing?: CliTiming;
+  readonly lookupHost?: HostLookupFn;
 }
 
 // These failures prove an external write was not dispatched. Provider
@@ -360,6 +363,8 @@ export async function runCli(
             fetch: dependencies.fetch,
             timing: dependencies.timing,
             target,
+            webAccessConfigPath: webAccessConfigPath(dependencies.env),
+            lookupHost: dependencies.lookupHost,
           });
         const endpoint = routes!.routesByToolName[toolName];
         if (!endpoint)

@@ -26,6 +26,15 @@ export interface TeamHubConfig {
   readonly agentIdentityKey?: string;
 }
 
+/** Returns the trusted Local Computer web-access bridge config path, if set. */
+export function webAccessConfigPath(
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const raw = env.LINGER_WEB_ACCESS_CONFIG?.trim();
+  if (!raw || !path.isAbsolute(raw)) return undefined;
+  return raw;
+}
+
 export function createLocalPathResolver(cwd: string, env: NodeJS.ProcessEnv) {
   const distro = process.platform === "win32" ? env.WSL_DISTRO_NAME : undefined;
   const wsl = path.join(env.SystemRoot ?? "C:/Windows", "System32", "wsl.exe");

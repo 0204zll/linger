@@ -520,14 +520,15 @@ async function respond(request: Request): Promise<Response> {
     return Response.json({
       default_search: "tavily",
       default_open: "direct",
-      can_save_keys: true,
       allow_provider_open: false,
+      can_save_keys: true,
       backends: [
         {
           id: "tavily",
           name: "Tavily",
-          description: "Web search API for AI agents and LLMs.",
+          description: "The real-time search engine for AI agents.",
           tier: "key",
+          tier_text: "API key required.",
           commands: ["search", "open"],
           filters: ["recency", "site"],
           max_limit: 20,

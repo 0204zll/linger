@@ -1,7 +1,7 @@
 # TeamHub CLI: standalone Agent business client
 
 - Use `pnpm --filter @linger/teamhub-cli test`, `typecheck`, and `build` for this boundary.
-- Keep the CLI independent of Agent Service, daemon, internal Runs, and MCP sessions.
+- Keep the CLI independent of Agent Service, internal Runs, and MCP sessions. For local anonymous web search and page rendering fallback, `web-commands.ts` may read the Local Computer Daemon's authenticated loopback bridge config from `LINGER_WEB_ACCESS_CONFIG` (`127.0.0.1`/`localhost`, `O_NOFOLLOW`, bearer token) and degrades cleanly when absent.
 - TeamHub owns authorization and transactions; local configuration only selects identity and business defaults.
 - Call TeamHub through `client.api`, `openapi-fetch` typed by the generated `teamhub-agent-api` paths; `client.request` is only for byte transfers. A new endpoint goes into the contract first.
 - The business zod schemas live in `src/domains`, and the host file helpers (exact reads, working copies, Skill packing) in `src/files`; nothing else consumes them, so they stay in this app.

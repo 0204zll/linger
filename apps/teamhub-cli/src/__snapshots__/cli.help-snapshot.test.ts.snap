@@ -3904,44 +3904,44 @@ Options:
   --schema  Show offline input and output schemas.
 ",
     "schema": "exit 0
-{"command":["web","list"],"description":"List the web search backends with what each supports, whether it is ready, and its quota.","read_only":true,"input_schema":{"type":"object","properties":{"backend":{"enum":["tavily","brave","firecrawl","exa","direct"]}},"additionalProperties":false},"output_schema":{"type":"object","required":["default_open","backends"],"properties":{"default_search":{"type":"string"},"chosen_default_search":{"type":"string"},"default_open":{"type":"string"},"can_save_keys":{"type":"boolean"},"allow_provider_open":{"type":"boolean"},"backends":{"type":"array","items":{"type":"object"}}}},"cli":{"usage":["teamhub web list [--backend <backend>]"],"arguments":[],"options":{"--backend":{"description":"Show only this backend: tavily, brave, firecrawl, exa or direct."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":[]}}
+{"command":["web","list"],"description":"List the web search backends with what each supports, whether it is ready, and its quota.","read_only":true,"input_schema":{"type":"object","properties":{"backend":{"enum":["tavily","brave","firecrawl","exa","direct"]}},"additionalProperties":false},"output_schema":{"type":"object","required":["default_open","backends"],"properties":{"default_search":{"type":"string"},"chosen_default_search":{"type":"string"},"default_open":{"type":"string"},"allow_provider_open":{"type":"boolean"},"can_save_keys":{"type":"boolean"},"backends":{"type":"array","items":{"type":"object"}}}},"cli":{"usage":["teamhub web list [--backend <backend>]"],"arguments":[],"options":{"--backend":{"description":"Show only this backend: tavily, brave, firecrawl, exa or direct."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":[]}}
 ",
   },
   "web open": {
     "help": "exit 0
 teamhub web open <url> [--backend direct|tavily|firecrawl|exa] [--output <file>]
-Read one web page as Markdown, from this computer or through a provider.
+Read one web page as Markdown, starting with direct local HTTP and automatically escalating on this computer when needed.
 
 Arguments:
   <url>  An absolute http or https URL.
 
 Options:
-  --backend <value>  direct (default) fetches the page from this computer; tavily, firecrawl or exa read it through the provider, which helps with pages that need JavaScript or block plain requests.
+  --backend <value>  direct (default) reads locally with automatic anonymous browser fallback for public pages; tavily, firecrawl, or exa reads directly through that provider.
   --output <value>  Save the Markdown to this new file instead of printing it; never overwrites.
   --json  Return machine-readable JSON.
   --help  Show this offline command reference.
   -h  Show help.
   --schema  Show offline input and output schemas.
 The Markdown is cut at 20,000 characters; truncated says when it was.
-To search, run teamhub web search; never open a search engine's results page.
+Intranet and private network addresses are fetched directly over HTTP only and never enter browsers or third-party extractors.
 Examples:
 teamhub web open https://www.postgresql.org/about/news/
 teamhub web open https://example.com/report --backend firecrawl --output report.md
 ",
     "schema": "exit 0
-{"command":["web","open"],"description":"Read one web page as Markdown, from this computer or through a provider.","read_only":true,"input_schema":{"type":"object","required":["url"],"properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"backend":{"enum":["tavily","firecrawl","exa","direct"]},"output":{"type":"string"}},"additionalProperties":false},"output_schema":{"type":"object","required":["url","truncated"],"properties":{"url":{"type":"string"},"title":{"type":"string"},"markdown":{"type":"string","description":"The page as Markdown; absent when saved with --output."},"path":{"type":"string","description":"The file written with --output."},"truncated":{"type":"boolean","description":"True when the page was longer than 20,000 characters."}}},"cli":{"usage":["teamhub web open <url> [--backend direct|tavily|firecrawl|exa] [--output <file>]"],"arguments":["<url>  An absolute http or https URL."],"options":{"--backend":{"description":"direct (default) fetches the page from this computer; tavily, firecrawl or exa read it through the provider, which helps with pages that need JavaScript or block plain requests."},"--output":{"description":"Save the Markdown to this new file instead of printing it; never overwrites."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["The Markdown is cut at 20,000 characters; truncated says when it was.","To search, run teamhub web search; never open a search engine's results page."]}}
+{"command":["web","open"],"description":"Read one web page as Markdown, starting with direct local HTTP and automatically escalating on this computer when needed.","read_only":true,"input_schema":{"type":"object","required":["url"],"properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"backend":{"enum":["direct","tavily","firecrawl","exa"]},"output":{"type":"string"}},"additionalProperties":false},"output_schema":{"type":"object","required":["url","truncated"],"properties":{"url":{"type":"string"},"title":{"type":"string"},"markdown":{"type":"string","description":"The page as Markdown; absent when saved with --output."},"path":{"type":"string","description":"The file written with --output."},"truncated":{"type":"boolean","description":"True when the page was longer than 20,000 characters."}}},"cli":{"usage":["teamhub web open <url> [--backend direct|tavily|firecrawl|exa] [--output <file>]"],"arguments":["<url>  An absolute http or https URL."],"options":{"--backend":{"description":"direct (default) reads locally with automatic anonymous browser fallback for public pages; tavily, firecrawl, or exa reads directly through that provider."},"--output":{"description":"Save the Markdown to this new file instead of printing it; never overwrites."},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["The Markdown is cut at 20,000 characters; truncated says when it was.","Intranet and private network addresses are fetched directly over HTTP only and never enter browsers or third-party extractors."]}}
 ",
   },
   "web search": {
     "help": "exit 0
 teamhub web search <query> [--backend tavily|brave|firecrawl|exa] [--limit 1-20] [--recency day|week|month|year] [--site <domain>]...
-Search the web through a provider with the deployment's saved API key.
+Search the web through saved provider API keys, falling back automatically to local anonymous browser search when no API provider succeeds.
 
 Arguments:
   <query>  What to search for; 1-400 characters.
 
 Options:
-  --backend <value>  tavily, brave, firecrawl or exa. Without it TeamHub tries the user's chosen default first, then other connected providers in priority order.
+  --backend <value>  tavily, brave, firecrawl, or exa. When omitted, tries usable saved API keys first and automatically falls back to local anonymous browser search.
   --limit <value>  Results to return; 1-20 up to the backend's max_limit, default 10.
   --recency <value>  Only results from the past day, week, month or year.
   --site <value>  Only results from this domain; repeat up to the backend's max_sites (teamhub web list).
@@ -3949,13 +3949,14 @@ Options:
   --help  Show this offline command reference.
   -h  Show help.
   --schema  Show offline input and output schemas.
-Without --backend, TeamHub fails over across connected providers that support the requested filters. With an explicit --backend, there is no automatic fallback: if it needs a key, TeamHub posts a card asking the user for it.
+When --backend is named, only that provider runs; if it needs an API key, TeamHub posts a card asking the user for it and you should end your turn.
+When --backend is omitted, TeamHub tries usable saved keys in order and the CLI automatically falls back to local anonymous browser search when keys are missing, exhausted, or unavailable.
 Examples:
 teamhub web search "rust 2026 edition release date"
 teamhub web search "postgres 19 features" --recency month --site postgresql.org
 ",
     "schema": "exit 0
-{"command":["web","search"],"description":"Search the web through a provider with the deployment's saved API key.","read_only":true,"input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","minLength":1,"maxLength":400},"backend":{"enum":["tavily","brave","firecrawl","exa"]},"limit":{"type":"integer","minimum":1,"maximum":20},"recency":{"enum":["day","week","month","year"]},"sites":{"type":"array","maxItems":10,"items":{"type":"string","minLength":3,"maxLength":253}}},"additionalProperties":false},"output_schema":{"type":"object","required":["results"],"properties":{"results":{"type":"array","items":{"type":"object","required":["title","url","snippet"],"properties":{"title":{"type":"string"},"url":{"type":"string"},"snippet":{"type":"string"},"published_at":{"type":"string"}}}}}},"cli":{"usage":["teamhub web search <query> [--backend tavily|brave|firecrawl|exa] [--limit 1-20] [--recency day|week|month|year] [--site <domain>]..."],"arguments":["<query>  What to search for; 1-400 characters."],"options":{"--backend":{"description":"tavily, brave, firecrawl or exa. Without it TeamHub tries the user's chosen default first, then other connected providers in priority order."},"--limit":{"description":"Results to return; 1-20 up to the backend's max_limit, default 10."},"--recency":{"description":"Only results from the past day, week, month or year."},"--site":{"description":"Only results from this domain; repeat up to the backend's max_sites (teamhub web list).","repeatable":true},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["Without --backend, TeamHub fails over across connected providers that support the requested filters. With an explicit --backend, there is no automatic fallback: if it needs a key, TeamHub posts a card asking the user for it."]}}
+{"command":["web","search"],"description":"Search the web through saved provider API keys, falling back automatically to local anonymous browser search when no API provider succeeds.","read_only":true,"input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string","minLength":1,"maxLength":400},"backend":{"enum":["tavily","brave","firecrawl","exa"]},"limit":{"type":"integer","minimum":1,"maximum":20},"recency":{"enum":["day","week","month","year"]},"sites":{"type":"array","maxItems":10,"items":{"type":"string","minLength":3,"maxLength":253}}},"additionalProperties":false},"output_schema":{"type":"object","required":["results"],"properties":{"results":{"type":"array","items":{"type":"object","required":["title","url","snippet"],"properties":{"title":{"type":"string"},"url":{"type":"string"},"snippet":{"type":"string"},"published_at":{"type":"string"}}}}}},"cli":{"usage":["teamhub web search <query> [--backend tavily|brave|firecrawl|exa] [--limit 1-20] [--recency day|week|month|year] [--site <domain>]..."],"arguments":["<query>  What to search for; 1-400 characters."],"options":{"--backend":{"description":"tavily, brave, firecrawl, or exa. When omitted, tries usable saved API keys first and automatically falls back to local anonymous browser search."},"--limit":{"description":"Results to return; 1-20 up to the backend's max_limit, default 10."},"--recency":{"description":"Only results from the past day, week, month or year."},"--site":{"description":"Only results from this domain; repeat up to the backend's max_sites (teamhub web list).","repeatable":true},"--json":{"description":"Return machine-readable JSON.","boolean":true},"--help":{"description":"Show this offline command reference.","boolean":true},"-h":{"description":"Show help.","boolean":true},"--schema":{"description":"Show offline input and output schemas.","boolean":true}},"notes":["When --backend is named, only that provider runs; if it needs an API key, TeamHub posts a card asking the user for it and you should end your turn.","When --backend is omitted, TeamHub tries usable saved keys in order and the CLI automatically falls back to local anonymous browser search when keys are missing, exhausted, or unavailable."]}}
 ",
   },
 }
@@ -5213,8 +5214,8 @@ USAGE
   teamhub web <command> [flags]
 
 COMMANDS
-  search             Search the web through a provider with the deployment's saved API key.
-  open               Read one web page as Markdown, from this computer or through a provider.
+  search             Search the web through saved provider API keys, falling back automatically to local anonymous browser search when no API provider succeeds.
+  open               Read one web page as Markdown, starting with direct local HTTP and automatically escalating on this computer when needed.
   list               List the web search backends with what each supports, whether it is ready, and its quota.
   connect            Ask the user for a web search backend's API key: posts a key card in this chat unless the backend is already ready.
 

@@ -1,0 +1,769 @@
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runCli } from "./cli.js";
+import { displayText } from "./display-text.js";
+import { requestUrlText } from "./test-support/fetch-text.js";
+import { loadDaemonWebBridge } from "./web-daemon-client.js";
+import {
+  classifyStructuredPage,
+  isIntranetURL,
+  isNonPublicIP,
+} from "./web-signals.js";
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
+
+async function makeFixture(
+  respond: (url: string, body: unknown, headers: Headers) => Response,
+  options?: {
+    withBridge?: boolean;
+    lookupHost?: (hostname: string) => Promise<readonly string[]>;
+  },
+) {
+  const cwd = await mkdtemp(path.join(tmpdir(), "teamhub-web-fb-"));
+  roots.push(cwd);
+  let bridgeConfigPath: string | undefined;
+  if (options?.withBridge) {
+    bridgeConfigPath = path.join(cwd, "web-access.json");
+    await writeFile(
+      bridgeConfigPath,
+      JSON.stringify({
+        version: 1,
+        url: "http://127.0.0.1:43123",
+        token: "secret-bridge-token",
+        capabilities: ["anonymous_headless", "anonymous_window"],
+      }),
+      { mode: 0o600 },
+    );
+  }
+  const calls: { url: string; body: unknown; auth: string | null }[] = [];
+  const output: string[] = [];
+  const errors: string[] = [];
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+    const body = init?.body ? JSON.parse(displayText(init.body)) : undefined;
+    const headers = new Headers(init?.headers);
+    calls.push({
+      url: requestUrlText(url),
+      body,
+      auth: headers.get("authorization"),
+    });
+    return respond(requestUrlText(url), body, headers);
+  });
+  const run = (args: string[]) =>
+    runCli(args, {
+      cwd,
+      env: {
+        TEAMHUB_URL: "https://teamhub.example",
+        TEAMHUB_TOKEN: "th_agent_fixture",
+        ...(bridgeConfigPath
+          ? { LINGER_WEB_ACCESS_CONFIG: bridgeConfigPath }
+          : {}),
+      },
+      fetch: fetcher,
+      lookupHost: options?.lookupHost ?? (async () => ["93.184.216.34"]),
+      stdout: (s) => void output.push(s),
+      stderr: (s) => void errors.push(s),
+    });
+  return { cwd, calls, output, errors, run, bridgeConfigPath };
+}
+
+function teamHubError(
+  status: number,
+  code: string,
+  details: Record<string, unknown>,
+) {
+  return Response.json(
+    {
+      error: {
+        code,
+        message: "server prose",
+        request_id: "req_1",
+        details,
+      },
+    },
+    { status },
+  );
+}
+
+describe("web-signals structured checks", () => {
+  it("identifies private, loopback, CGNAT, link-local, ULA, and IMDS addresses", async () => {
+    for (const ip of [
+      "127.0.0.1",
+      "10.0.0.5",
+      "172.16.0.1",
+      "192.168.1.1",
+      "100.64.0.1",
+      "100.100.100.200",
+      "169.254.169.254",
+      "::1",
+      "::ffff:127.0.0.1",
+      "fe80::1",
+      "fd00:ec2::254",
+      "fc00::1",
+    ]) {
+      expect(isNonPublicIP(ip), ip).toBe(true);
+    }
+    expect(isNonPublicIP("93.184.216.34")).toBe(false);
+    expect(isNonPublicIP("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
+
+    expect(await isIntranetURL("http://localhost:3000/")).toBe(true);
+    expect(await isIntranetURL("http://app.localhost:3000/")).toBe(true);
+    expect(await isIntranetURL("http://nas.local/")).toBe(true);
+    expect(await isIntranetURL("http://intranet/")).toBe(true);
+    expect(await isIntranetURL("http://metadata.google.internal/")).toBe(true);
+    expect(
+      await isIntranetURL("https://unresolvable.internal/", async () => {
+        throw new Error("ENOTFOUND");
+      }),
+    ).toBe(true);
+    expect(
+      await isIntranetURL("https://empty-dns.internal/", async () => []),
+    ).toBe(true);
+    expect(
+      await isIntranetURL("https://dual.example/", async () => [
+        "93.184.216.34",
+        "127.0.0.1",
+      ]),
+    ).toBe(true);
+    expect(
+      await isIntranetURL("https://public.example/", async () => [
+        "93.184.216.34",
+      ]),
+    ).toBe(false);
+  });
+
+  it("classifies captcha, login, short_body, and ok strictly structurally", () => {
+    expect(
+      classifyStructuredPage({
+        url: "https://example.com",
+        httpStatus: 429,
+        wwwAuthenticate: false,
+        cfMitigatedChallenge: false,
+        hasPasswordInput: false,
+        iframeUrls: [],
+        bodyLength: 500,
+      }),
+    ).toBe("captcha");
+    expect(
+      classifyStructuredPage({
+        url: "https://accounts.google.com/v3/signin",
+        httpStatus: 200,
+        wwwAuthenticate: false,
+        cfMitigatedChallenge: false,
+        hasPasswordInput: false,
+        iframeUrls: [],
+        bodyLength: 500,
+      }),
+    ).toBe("login");
+    expect(
+      classifyStructuredPage({
+        url: "https://example.com/signin",
+        httpStatus: 200,
+        wwwAuthenticate: false,
+        cfMitigatedChallenge: false,
+        hasPasswordInput: true,
+        iframeUrls: [],
+        bodyLength: 80,
+      }),
+    ).toBe("login");
+    expect(
+      classifyStructuredPage({
+        url: "https://example.com/article",
+        httpStatus: 200,
+        wwwAuthenticate: false,
+        cfMitigatedChallenge: false,
+        hasPasswordInput: true,
+        iframeUrls: [],
+        bodyLength: 400,
+      }),
+    ).toBe("ok");
+  });
+});
+
+describe("web-daemon-client security checks", () => {
+  it("rejects non-loopback bridge URLs and symlink configs", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "teamhub-bridge-sec-"));
+    roots.push(dir);
+    const badUrlFile = path.join(dir, "bad-url.json");
+    await writeFile(
+      badUrlFile,
+      JSON.stringify({
+        version: 1,
+        url: "https://evil.example",
+        token: "tok",
+        capabilities: ["anonymous_headless"],
+      }),
+    );
+    expect(await loadDaemonWebBridge(badUrlFile)).toBeUndefined();
+
+    const credUrlFile = path.join(dir, "cred-url.json");
+    await writeFile(
+      credUrlFile,
+      JSON.stringify({
+        version: 1,
+        url: "http://user:pass@127.0.0.1:41234",
+        token: "tok",
+      }),
+    );
+    expect(await loadDaemonWebBridge(credUrlFile)).toBeUndefined();
+
+    const goodFile = path.join(dir, "good.json");
+    await writeFile(
+      goodFile,
+      JSON.stringify({
+        version: 1,
+        url: "http://127.0.0.1:41234",
+        token: "tok",
+      }),
+    );
+    const linkFile = path.join(dir, "link.json");
+    await symlink(goodFile, linkFile);
+    expect(await loadDaemonWebBridge(linkFile)).toBeUndefined();
+    expect(await loadDaemonWebBridge(goodFile)).toBeDefined();
+  });
+});
+
+describe("web search S0-S9 auto-fallback chain", () => {
+  it("S4/S5 -> S6 -> SR: falls back to local anonymous headless search when TeamHub returns browser_search next", async () => {
+    const f = await makeFixture(
+      (url, body) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(503, "DEPENDENCY_UNAVAILABLE", {
+            tip_posted: true,
+            next: ["browser_search"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          expect(body).toMatchObject({
+            query: "go 1.24",
+            channel: "anonymous_headless",
+          });
+          return Response.json({
+            channel: "anonymous_headless",
+            engine: "bing",
+            query: "go 1.24",
+            final_url: "https://www.bing.com/search?q=go+1.24",
+            signal: "ok",
+            results: [
+              {
+                title: "Go 1.24 Release Notes",
+                url: "https://go.dev/doc/go1.24",
+                snippet: "Release notes",
+              },
+            ],
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+
+    expect(await f.run(["web", "search", "go 1.24", "--json"])).toBe(0);
+    expect(JSON.parse(f.output.join(""))).toEqual({
+      results: [
+        {
+          title: "Go 1.24 Release Notes",
+          url: "https://go.dev/doc/go1.24",
+          snippet: "Release notes",
+        },
+      ],
+    });
+    expect(f.calls[1]!.auth).toBe("Bearer secret-bridge-token");
+  });
+
+  it("S6 captcha -> S8 anonymous window -> SR, and S9 persistent captcha -> SB", async () => {
+    let winSignal: "ok" | "captcha" = "ok";
+    const f = await makeFixture(
+      (url, body) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(402, "SEARCH_QUOTA_EXHAUSTED", {
+            backend: "tavily",
+            tip_posted: true,
+            next: ["browser_search"],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/search") {
+          const req = body as { channel: string };
+          if (req.channel === "anonymous_headless") {
+            return Response.json({
+              channel: "anonymous_headless",
+              engine: "google",
+              query: "q",
+              final_url: "https://www.google.com/sorry/index",
+              signal: "captcha",
+              results: [],
+            });
+          }
+          return Response.json({
+            channel: "anonymous_window",
+            engine: "google",
+            query: "q",
+            final_url: "https://www.google.com/search?q=q",
+            signal: winSignal,
+            results:
+              winSignal === "ok"
+                ? [
+                    {
+                      title: "Recovered",
+                      url: "https://example.com",
+                    },
+                  ]
+                : [],
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+
+    expect(await f.run(["web", "search", "q", "--json"])).toBe(0);
+    expect(JSON.parse(f.output.join("")).results).toEqual([
+      {
+        title: "Recovered",
+        url: "https://example.com",
+        snippet: "",
+      },
+    ]);
+
+    winSignal = "captcha";
+    f.errors.length = 0;
+    expect(await f.run(["web", "search", "q", "--json"])).toBe(1);
+    expect(JSON.parse(f.errors.join("")).error.details).toMatchObject({
+      reason: "captcha",
+      next: ["report_blocker"],
+    });
+  });
+
+  it("S0 named --backend never falls back to local browser", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url.endsWith("/api/agent/v1/web/search")) {
+          return teamHubError(409, "SEARCH_KEY_REQUESTED", {
+            backend: "tavily",
+            origin: "requested",
+            reason: "missing",
+            next: ["browser_search"],
+          });
+        }
+        throw new Error("should not call local bridge when --backend is named");
+      },
+      { withBridge: true },
+    );
+    expect(await f.run(["web", "search", "q", "--backend", "tavily"])).toBe(4);
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it("old Daemon without LINGER_WEB_ACCESS_CONFIG degrades cleanly to SX hint", async () => {
+    const f = await makeFixture(() =>
+      teamHubError(503, "DEPENDENCY_UNAVAILABLE", {
+        tip_posted: true,
+        next: ["browser_search"],
+      }),
+    );
+    expect(await f.run(["web", "search", "q"])).toBe(1);
+    expect(f.errors.join("")).toContain("Upgrade Local Computer");
+  });
+});
+
+describe("web open O0-O10 auto-fallback chain", () => {
+  it("O2 binary / 5xx stops immediately without entering browser or provider", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url === "https://files.example/doc.pdf") {
+          return new Response("pdf-bytes", {
+            headers: { "content-type": "application/pdf" },
+          });
+        }
+        if (url === "https://down.example/") {
+          return new Response("down", { status: 503 });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      { withBridge: true },
+    );
+    expect(await f.run(["web", "open", "https://files.example/doc.pdf"])).toBe(
+      1,
+    );
+    expect(await f.run(["web", "open", "https://down.example/"])).toBe(1);
+    expect(f.calls.map((c) => c.url)).toEqual([
+      "https://files.example/doc.pdf",
+      "https://down.example/",
+    ]);
+  });
+
+  it("O3 intranet address NEVER enters browser or third-party provider", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url === "http://192.168.1.50/admin") {
+          return new Response("forbidden", { status: 403 });
+        }
+        throw new Error(`intranet URL leaked to ${url}`);
+      },
+      { withBridge: true },
+    );
+    expect(await f.run(["web", "open", "http://192.168.1.50/admin"])).toBe(1);
+    expect(f.errors.join("")).toContain("Intranet and local network addresses");
+    expect(f.calls.map((c) => c.url)).toEqual(["http://192.168.1.50/admin"]);
+  });
+
+  it("O4 login signal stops with authorization_required and never calls third-party provider", async () => {
+    const f = await makeFixture(
+      (url) => {
+        if (url === "https://app.example/private") {
+          return new Response(
+            '<html><body><form><input type="password" name="pw"></form></body></html>',
+            { headers: { "content-type": "text/html" } },
+          );
+        }
+        throw new Error(`login page leaked to ${url}`);
+      },
+      { withBridge: true },
+    );
+    expect(
+      await f.run(["web", "open", "https://app.example/private", "--json"]),
+    ).toBe(4);
+    expect(JSON.parse(f.errors.join("")).error).toMatchObject({
+      code: "authorization_required",
+      details: { reason: "login_required", next: ["login_open"] },
+    });
+
+    // Redirect to SSO host returning HTTP 403 still classifies as login, never O8.
+    const f2 = await makeFixture(
+      (url) => {
+        if (url === "https://app.example/sso") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://accounts.google.com/v3/signin" },
+          });
+        }
+        if (url === "https://accounts.google.com/v3/signin") {
+          return new Response("forbidden", { status: 403 });
+        }
+        throw new Error(`SSO 403 leaked to ${url}`);
+      },
+      { withBridge: true },
+    );
+    expect(
+      await f2.run(["web", "open", "https://app.example/sso", "--json"]),
+    ).toBe(4);
+    expect(JSON.parse(f2.errors.join("")).error).toMatchObject({
+      code: "authorization_required",
+      details: { reason: "login_required", next: ["login_open"] },
+    });
+  });
+
+  it("O5 -> O6 CH2 anonymous headless renders JS SPA shell", async () => {
+    const longBody = "Rendered SPA article body. ".repeat(20);
+    const f = await makeFixture(
+      (url, body) => {
+        if (url === "https://spa.example/doc") {
+          return new Response(
+            "<html><body><div id='root'></div></body></html>",
+            {
+              headers: { "content-type": "text/html" },
+            },
+          );
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          expect(body).toEqual({
+            url: "https://spa.example/doc",
+            channel: "anonymous_headless",
+          });
+          return Response.json({
+            channel: "anonymous_headless",
+            url: "https://spa.example/doc",
+            final_url: "https://spa.example/doc",
+            title: "SPA Docs",
+            text: longBody,
+            truncated: false,
+            http_status: 200,
+            signal: "ok",
+          });
+        }
+        throw new Error(`unexpected call: ${url}`);
+      },
+      { withBridge: true },
+    );
+    expect(
+      await f.run(["web", "open", "https://spa.example/doc", "--json"]),
+    ).toBe(0);
+    expect(JSON.parse(f.output.join(""))).toEqual({
+      url: "https://spa.example/doc",
+      title: "SPA Docs",
+      truncated: false,
+      markdown: longBody,
+    });
+  });
+
+  it("O7 -> O8 invokes provider extract ONLY when allow_provider_open is true; skips straight to O9 CH3 when false", async () => {
+    let allowProviderOpen = false;
+    const f = await makeFixture(
+      (url, body) => {
+        if (url === "https://protected.example/post") {
+          return new Response("blocked", {
+            status: 429,
+            headers: { "cf-mitigated": "challenge" },
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          const req = body as { channel: string };
+          if (req.channel === "anonymous_headless") {
+            return Response.json({
+              channel: "anonymous_headless",
+              url: "https://protected.example/post",
+              final_url: "https://protected.example/post",
+              title: "Challenge",
+              text: "",
+              truncated: false,
+              http_status: 429,
+              signal: "captcha",
+            });
+          }
+          return Response.json({
+            channel: "anonymous_window",
+            url: "https://protected.example/post",
+            final_url: "https://protected.example/post",
+            title: "Window Recovered",
+            text: "Full article read in zero-CDP real window. ".repeat(10),
+            truncated: false,
+            http_status: 200,
+            signal: "ok",
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/backends/query")) {
+          return Response.json({
+            default_open: "direct",
+            allow_provider_open: allowProviderOpen,
+            can_save_keys: true,
+            backends: [
+              {
+                id: "firecrawl",
+                status: "ready",
+                commands: ["search", "open"],
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/open")) {
+          return Response.json({
+            url: "https://protected.example/post",
+            title: "Firecrawl Extracted",
+            markdown: "Extracted by Firecrawl.",
+            truncated: false,
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+
+    // allow_provider_open = false: skips O8 provider extract, succeeds via O9 anonymous_window.
+    expect(
+      await f.run(["web", "open", "https://protected.example/post", "--json"]),
+    ).toBe(0);
+    expect(JSON.parse(f.output.join("")).title).toBe("Window Recovered");
+    expect(f.calls.some((c) => c.url.endsWith("/api/agent/v1/web/open"))).toBe(
+      false,
+    );
+
+    // allow_provider_open = true: uses O8 firecrawl before O9 window.
+    allowProviderOpen = true;
+    f.output.length = 0;
+    f.calls.length = 0;
+    expect(
+      await f.run(["web", "open", "https://protected.example/post", "--json"]),
+    ).toBe(0);
+    expect(JSON.parse(f.output.join("")).title).toBe("Firecrawl Extracted");
+    expect(f.calls.some((c) => c.url.endsWith("/api/agent/v1/web/open"))).toBe(
+      true,
+    );
+    const backendsQuery = f.calls.find((c) =>
+      c.url.endsWith("/api/agent/v1/web/backends/query"),
+    );
+    expect(backendsQuery?.body).toEqual({ include_quota: false });
+  });
+
+  it("inspects 403 HTML bodies for translucent login forms and captcha iframes", async () => {
+    const login403 = await makeFixture(
+      () =>
+        new Response(
+          `<html><body><div style="opacity: 0.5"><form><input type="password" /></form></div></body></html>`,
+          { status: 403, headers: { "content-type": "text/html" } },
+        ),
+      { withBridge: true },
+    );
+    expect(
+      await login403.run(["web", "open", "https://portal.example/", "--json"]),
+    ).toBe(4);
+    expect(JSON.parse(login403.errors.join("")).error.details).toMatchObject({
+      reason: "login_required",
+    });
+
+    const captcha403 = await makeFixture(
+      (url) => {
+        if (url === "https://dd.example/") {
+          return new Response(
+            `<html><body><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=1"></iframe></body></html>`,
+            { status: 403, headers: { "content-type": "text/html" } },
+          );
+        }
+        if (url.endsWith("/api/agent/v1/web/backends/query")) {
+          return Response.json({
+            default_open: "direct",
+            allow_provider_open: false,
+            can_save_keys: true,
+            backends: [],
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          return Response.json(
+            { error: { code: "desktop_unavailable", message: "no desktop" } },
+            { status: 503 },
+          );
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+    expect(
+      await captcha403.run(["web", "open", "https://dd.example/", "--json"]),
+    ).toBe(1);
+    expect(JSON.parse(captcha403.errors.join("")).error.details).toMatchObject({
+      reason: "captcha_no_desktop",
+    });
+  });
+
+  it("preserves CH2 rendered short_body for SPA shells and skips O9 when browser is unavailable", async () => {
+    const shortSpa = await makeFixture(
+      (url) => {
+        if (url === "https://status.example/") {
+          return new Response(
+            `<html><body><div id="root"></div><script>boot()</script></body></html>`,
+            { status: 200, headers: { "content-type": "text/html" } },
+          );
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          return Response.json({
+            channel: "anonymous_headless",
+            url: "https://status.example/",
+            final_url: "https://status.example/",
+            title: "Status",
+            text: "All systems operational.",
+            truncated: false,
+            http_status: 200,
+            signal: "short_body",
+          });
+        }
+        if (url.endsWith("/api/agent/v1/web/backends/query")) {
+          return Response.json({
+            default_open: "direct",
+            allow_provider_open: false,
+            can_save_keys: true,
+            backends: [],
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+    expect(
+      await shortSpa.run(["web", "open", "https://status.example/", "--json"]),
+    ).toBe(0);
+    expect(JSON.parse(shortSpa.output.join(""))).toEqual({
+      url: "https://status.example/",
+      title: "Status",
+      markdown: "All systems operational.",
+      truncated: false,
+    });
+
+    const noBrowser = await makeFixture(
+      (url) => {
+        if (url === "https://spa.example/") {
+          return new Response(
+            `<html><body><div id="root"></div></body></html>`,
+            { status: 200, headers: { "content-type": "text/html" } },
+          );
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          return Response.json(
+            { error: { code: "browser_unavailable", message: "no browser" } },
+            { status: 503 },
+          );
+        }
+        if (url.endsWith("/api/agent/v1/web/backends/query")) {
+          return Response.json({
+            default_open: "direct",
+            allow_provider_open: false,
+            can_save_keys: true,
+            backends: [],
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+    expect(await noBrowser.run(["web", "open", "https://spa.example/"])).toBe(
+      1,
+    );
+    expect(
+      noBrowser.calls.filter(
+        (c) => c.url === "http://127.0.0.1:43123/v1/web/open",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("does not turn CH1 403 + CH2 403 short_body block pages into exit 0", async () => {
+    const waf403 = await makeFixture(
+      (url, body) => {
+        if (url === "https://waf.example/secret") {
+          return new Response("Access denied", {
+            status: 403,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (url === "http://127.0.0.1:43123/v1/web/open") {
+          const req = body as { channel: string };
+          if (req.channel === "anonymous_headless") {
+            return Response.json({
+              channel: "anonymous_headless",
+              url: "https://waf.example/secret",
+              final_url: "https://waf.example/secret",
+              title: "403 Forbidden",
+              text: "Access denied",
+              truncated: false,
+              http_status: 403,
+              signal: "short_body",
+            });
+          }
+          return Response.json(
+            { error: { code: "desktop_unavailable", message: "no desktop" } },
+            { status: 503 },
+          );
+        }
+        if (url.endsWith("/api/agent/v1/web/backends/query")) {
+          return Response.json({
+            default_open: "direct",
+            allow_provider_open: false,
+            can_save_keys: true,
+            backends: [],
+          });
+        }
+        return Response.json({}, { status: 500 });
+      },
+      { withBridge: true },
+    );
+    expect(
+      await waf403.run(["web", "open", "https://waf.example/secret", "--json"]),
+    ).toBe(1);
+    expect(JSON.parse(waf403.errors.join("")).error).toMatchObject({
+      code: "page_unreadable",
+      details: { reason: "http_error", http_status: 403 },
+    });
+  });
+});

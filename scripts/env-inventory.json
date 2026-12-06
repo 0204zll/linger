@@ -98,6 +98,7 @@
         "LINGER_PI_PATH",
         "LINGER_PI_SESSION_ROOT",
         "LINGER_TOOLS_NODE_PATH",
+        "LINGER_WEB_ACCESS_CONFIG",
         "LINGER_WEB_URL",
         "MSYS2_ARG_CONV_EXCL",
         "MSYS_NO_PATHCONV",
