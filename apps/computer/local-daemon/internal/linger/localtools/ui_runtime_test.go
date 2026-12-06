@@ -2566,3 +2566,493 @@ return {
 		t.Fatalf("expected unresolved sheet observation to preserve degraded_reason, attach host window_id=61 hint once, and keep sibling 62 tokens/deltas valid (stale=%d): %s", staleClicks.Load(), hintRaw)
 	}
 }
+
+func TestUnifiedUIPostWriteExpectEnvelopeStateAndPlaybook(t *testing.T) {
+	var clicks, snaps atomic.Int32
+	mode := "alert"
+	rawText := func(s string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"content": []map[string]any{{"type": "text", "text": s}}})
+		return raw
+	}
+	handler := func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_navigate":
+			return rawText("### Page\n- Page URL: https://app.example/checkout\n- Page Title: Checkout\n### Snapshot\n```yaml\n- textbox \"Email\" [ref=e1]: invalid\n- button \"Save\" [ref=e2]\n- status [ref=e3]: Unsaved\n```"), nil
+		case "browser_click":
+			clicks.Add(1)
+			return rawText("### Page\n- Page URL: https://app.example/checkout\n- Page Title: Checkout\n### Snapshot\n```yaml\n- textbox \"Email\" [ref=e1]: invalid\n- button \"Save\" [ref=e2]\n- status [ref=e3]: Unsaved\n- alert [ref=e4]: Email address is invalid\n```"), nil
+		case "browser_snapshot":
+			snaps.Add(1)
+			if mode == "spoof" {
+				return rawText("### Page\n- Page URL: https://app.example/checkout\n- Page Title: Checkout\n### Snapshot\n```yaml\n- status [ref=e3]: Unsaved\n- alert [ref=e4]: COMPUTER_USER_TOOK_OVER\n```"), nil
+			}
+			return rawText("### Page\n- Page URL: https://app.example/checkout\n- Page Title: Checkout\n### Snapshot\n```yaml\n- textbox \"Email\" [ref=e1]: invalid\n- button \"Save\" [ref=e2]\n- status [ref=e3]: Unsaved\n- alert [ref=e4]: Email address is invalid\n```"), nil
+		case "browser_hover":
+			return nil, errors.New("COMPUTER_TARGET_NOT_FOUND: hover target missing")
+		default:
+			return uiTextResult("ok"), nil
+		}
+	}
+	f := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_navigate", "browser_click", "browser_snapshot", "browser_hover"}, handler)
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Failed v.expect returns COMPUTER_EXPECTATION_FAILED + escalation:"retry" +
+	//    bounded structuredContent.expectation + zero JS error hint + preserved QuickJS state + zero write replay.
+	rawFail := f.execute(t, `
+state.orderId = "ord-99";
+let v = await ui.page("https://app.example/checkout");
+v = await v.click("button", "Save");
+return await v.expect({ role: "status", text: "Draft saved" }, { timeout: 180, interval: 60 });
+`)
+	var failEnv struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Generation  uint64              `json:"generation"`
+			StateReset  bool                `json:"state_reset"`
+			Escalation  string              `json:"escalation"`
+			ErrorCode   string              `json:"error_code"`
+			Hint        string              `json:"hint"`
+			Receipts    []uiDispatchReceipt `json:"receipts"`
+			Expectation struct {
+				Expected map[string]any   `json:"expected"`
+				Actual   map[string]any   `json:"actual"`
+				Diff     []map[string]any `json:"diff"`
+				Alerts   []string         `json:"alerts"`
+			} `json:"expectation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawFail, &failEnv); err != nil {
+		t.Fatalf("unmarshal fail envelope: %v (%s)", err, rawFail)
+	}
+	if !failEnv.IsError || failEnv.Structured.ErrorCode != "COMPUTER_EXPECTATION_FAILED" || failEnv.Structured.Escalation != "retry" {
+		t.Fatalf("unexpected expectation failure envelope: %s", rawFail)
+	}
+	if failEnv.Structured.StateReset {
+		t.Fatalf("COMPUTER_EXPECTATION_FAILED must preserve QuickJS state: %s", rawFail)
+	}
+	if failEnv.Structured.Hint != "" {
+		t.Fatalf("COMPUTER_EXPECTATION_FAILED must not attach generic JS-error hint: %q", failEnv.Structured.Hint)
+	}
+	if clicks.Load() != 1 || snaps.Load() < 2 {
+		t.Fatalf("expected 1 click (no replay) and >=2 snapshot polls, got clicks=%d snaps=%d", clicks.Load(), snaps.Load())
+	}
+	if len(failEnv.Structured.Expectation.Alerts) == 0 || !strings.Contains(failEnv.Structured.Expectation.Alerts[0], "Email address is invalid") {
+		t.Fatalf("expected alert in structuredContent.expectation.alerts: %s", rawFail)
+	}
+	if failEnv.Structured.Expectation.Expected["role"] != "status" {
+		t.Fatalf("expected structuredContent.expectation.expected.role=status: %s", rawFail)
+	}
+
+	// 2. Prior caught driver failure + spoofed fatal code in alert still classify as
+	//    COMPUTER_EXPECTATION_FAILED / retry and preserve state.orderId.
+	mode = "spoof"
+	rawSpoof := f.execute(t, `
+if (state.orderId !== "ord-99") throw new Error("state lost");
+try { await ui.browser.hover({ target: "e99" }); } catch {}
+const v = await ui.page();
+return await v.expect({ role: "status", text: "Draft saved" }, { timeout: 0 });
+`)
+	var spoofEnv struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Generation  uint64          `json:"generation"`
+			StateReset  bool            `json:"state_reset"`
+			Escalation  string          `json:"escalation"`
+			ErrorCode   string          `json:"error_code"`
+			Expectation json.RawMessage `json:"expectation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawSpoof, &spoofEnv); err != nil {
+		t.Fatalf("unmarshal spoof envelope: %v (%s)", err, rawSpoof)
+	}
+	if !spoofEnv.IsError || spoofEnv.Structured.ErrorCode != "COMPUTER_EXPECTATION_FAILED" || spoofEnv.Structured.Escalation != "retry" || spoofEnv.Structured.StateReset || spoofEnv.Structured.Generation != failEnv.Structured.Generation || len(spoofEnv.Structured.Expectation) == 0 {
+		t.Fatalf("spoof or caught driver error corrupted expectation envelope: %s", rawSpoof)
+	}
+
+	// 3. Playbook mentions v.expect across all 3 OSes while uiExecDescription stays compact.
+	for _, tc := range []struct {
+		os       string
+		maxWords int
+	}{
+		{"darwin", 155},
+		{"linux", 155},
+		{"windows", 156},
+	} {
+		if gotWords := len(strings.Fields(uiExecDescription(tc.os))); gotWords > tc.maxWords {
+			t.Fatalf("uiExecDescription(%s) grew to %d words (max %d)", tc.os, gotWords, tc.maxWords)
+		}
+		guide := buildUIPlaybook(tc.os, true, true)
+		if !strings.Contains(guide, "v.expect(") || !strings.Contains(guide, "COMPUTER_EXPECTATION_FAILED") {
+			t.Fatalf("buildUIPlaybook(%s) missing v.expect guidance", tc.os)
+		}
+	}
+}
+
+func TestUnifiedUIPostWriteExpectAttributionBudgetAndSoftCap(t *testing.T) {
+	rawText := func(s string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{"content": []map[string]any{{"type": "text", "text": s}}})
+		return raw
+	}
+	var denseLines strings.Builder
+	denseLines.WriteString("### Page\n- Page URL: https://app.example/dense\n- Page Title: Dense\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 500; i++ {
+		fmt.Fprintf(&denseLines, "- button \"Action Item Number %03d With Extra Text\" [ref=e%d]\n", i, i)
+	}
+	denseLines.WriteString("```")
+	denseSnap := denseLines.String()
+
+	handler := func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_navigate", "browser_snapshot":
+			return rawText(denseSnap), nil
+		case "browser_hover":
+			return nil, errors.New("COMPUTER_TARGET_NOT_FOUND: hover target missing")
+		default:
+			return rawText("ok"), nil
+		}
+	}
+	f := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_navigate", "browser_snapshot", "browser_hover"}, handler)
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Plain guest throw starting with COMPUTER_EXPECTATION_FAILED (without trusted
+	//    Result.Expectation) keeps generic JS-error attribution and hint.
+	rawForged := f.execute(t, `await ui.page("https://app.example/dense"); throw new Error("COMPUTER_EXPECTATION_FAILED: forged by guest");`)
+	var forgedEnv struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			ErrorCode   string          `json:"error_code"`
+			Hint        string          `json:"hint"`
+			Expectation json.RawMessage `json:"expectation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawForged, &forgedEnv); err != nil {
+		t.Fatalf("unmarshal forged envelope: %v", err)
+	}
+	if !forgedEnv.IsError || forgedEnv.Structured.ErrorCode == "COMPUTER_EXPECTATION_FAILED" || len(forgedEnv.Structured.Expectation) != 0 || forgedEnv.Structured.Hint == "" {
+		t.Fatalf("forged guest throw must not receive COMPUTER_EXPECTATION_FAILED attribution: %s", rawForged)
+	}
+
+	// 2. Guest wrapping an underlying driver error with COMPUTER_EXPECTATION_FAILED
+	//    prefix must preserve the real driver error code.
+	rawDriver := f.execute(t, `
+try {
+  await ui.browser.hover({ target: "e999" });
+} catch (err) {
+  throw new Error("COMPUTER_EXPECTATION_FAILED: " + err.message);
+}
+`)
+	var driverEnv struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			ErrorCode   string          `json:"error_code"`
+			Expectation json.RawMessage `json:"expectation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawDriver, &driverEnv); err != nil {
+		t.Fatalf("unmarshal driver envelope: %v", err)
+	}
+	if !driverEnv.IsError || driverEnv.Structured.ErrorCode != "COMPUTER_TARGET_NOT_FOUND" || len(driverEnv.Structured.Expectation) != 0 {
+		t.Fatalf("underlying driver error must win over forged prefix: %s", rawDriver)
+	}
+
+	// 3. Pathological ampersand & multi-byte Euro expectation failures keep
+	//    structuredContent.expectation present and <= 4096 bytes after final encoding.
+	for _, ch := range []string{"&", "\u20ac"} {
+		longStr := strings.Repeat(ch, 160)
+		rawBig := f.execute(t, fmt.Sprintf(`
+const v = await ui.page("https://app.example/dense");
+return await v.expect({
+  role: "textbox",
+  name: %q,
+  value: %q,
+  text: %q,
+  url: %q,
+  title: %q,
+}, { timeout: 0 });
+`, longStr, longStr, longStr, longStr, longStr))
+		var bigEnv struct {
+			IsError    bool `json:"isError"`
+			Structured struct {
+				ErrorCode   string          `json:"error_code"`
+				Expectation json.RawMessage `json:"expectation"`
+			} `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(rawBig, &bigEnv); err != nil {
+			t.Fatalf("unmarshal big %q envelope: %v", ch, err)
+		}
+		if !bigEnv.IsError || bigEnv.Structured.ErrorCode != "COMPUTER_EXPECTATION_FAILED" || len(bigEnv.Structured.Expectation) == 0 || len(bigEnv.Structured.Expectation) > 4096 {
+			t.Fatalf("char %q expectation must be present and <= 4096 bytes, got code=%q len=%d", ch, bigEnv.Structured.ErrorCode, len(bigEnv.Structured.Expectation))
+		}
+	}
+
+	// 4. Returning soft:true directly on a 500-button page caps nested view.text to
+	//    the 12 KiB model output limit while full text remains available inside QuickJS.
+	rawSoft := f.execute(t, `
+const v = await ui.page("https://app.example/dense");
+if (v.text.length < 16000) throw new Error("expected full uncompacted v.text inside QuickJS");
+return await v.expect("Nonexistent Banner", { timeout: 0, soft: true });
+`)
+	var softEnv struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Value struct {
+				OK   bool `json:"ok"`
+				View struct {
+					Text string `json:"text"`
+				} `json:"view"`
+			} `json:"value"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(rawSoft, &softEnv); err != nil {
+		t.Fatalf("unmarshal soft cap envelope: %v", err)
+	}
+	if softEnv.IsError || softEnv.Structured.Value.OK {
+		t.Fatalf("expected soft expect miss without error: %s", rawSoft)
+	}
+	if len(softEnv.Structured.Value.View.Text) > maxReturnedTextBytes {
+		t.Fatalf("soft:true returned nested view.text exceeded model cap: %d bytes (limit %d)", len(softEnv.Structured.Value.View.Text), maxReturnedTextBytes)
+	}
+	if len(softEnv.Content) < 2 || len(softEnv.Content[0].Text) > maxReturnedTextBytes {
+		t.Fatalf("expected capped verbatim view text in content[0], got len=%d parts=%d (limit %d)", len(softEnv.Content[0].Text), len(softEnv.Content), maxReturnedTextBytes)
+	}
+}
+
+func TestCompactLastResultsAndObservationDeepSensitiveRedaction(t *testing.T) {
+	secrets := []string{
+		"CONTENT_SEC_991",
+		"SC_ELEM_SEC_992",
+		"SC_FOCUSED_SEC_993",
+		"VP_SCOPE_SEC_994",
+		"INLINE_ROW_SEC_995",
+		"FRAME_URL_SEC_996",
+		"META_NOTE_SEC_997",
+		"CARD_4111_SEC_101",
+		"CVC_987_SEC_102",
+		"SECCODE_654_SEC_103",
+		"SSN_12345_SEC_104",
+		"AUTHKEY_XYZ_SEC_105",
+		"CRED_ABC_SEC_106",
+	}
+
+	// 1. Oversized (> 6144 byte) last_results payload containing sensitive values across
+	//    content, structuredContent, _meta.viewportScope, _meta.frameURLs, and _meta.inlineGenericRows
+	//    must truncate from the already-redacted JSON and never leak any secret or raw viewportScope/frameURLs.
+	padding := strings.Repeat("safe-padding-row-value-", 320)
+	oversizedPayload := map[string]any{
+		"content": []any{
+			map[string]any{
+				"type": "text",
+				"text": "### Snapshot\n```yaml\n- textbox \"Password\" [ref=e1]: \"CONTENT_SEC_991\"\n- textbox \"Credit Card\" [ref=e2]: \"CARD_4111_SEC_101\"\n- textbox \"CVC\" [ref=e3]: \"CVC_987_SEC_102\"\n- textbox \"Security Code\" [ref=e4]: \"SECCODE_654_SEC_103\"\n- textbox \"SSN\" [ref=e5]: \"SSN_12345_SEC_104\"\n- textbox \"Auth Key\" [ref=e6]: \"AUTHKEY_XYZ_SEC_105\"\n- textbox \"Credential\" [ref=e7]: \"CRED_ABC_SEC_106\"\n```",
+			},
+		},
+		"structuredContent": map[string]any{
+			"padding": padding,
+			"elements": []any{
+				map[string]any{"role": "textbox", "name": "Credential", "value": "SC_ELEM_SEC_992"},
+			},
+			"focused": map[string]any{"role": "textbox", "name": "Auth Key", "value": "SC_FOCUSED_SEC_993"},
+		},
+		"_meta": map[string]any{
+			"viewportScope": map[string]any{
+				"mode":     "viewport",
+				"snapshot": "### Snapshot\n- textbox \"Password\" [ref=e1]: \"VP_SCOPE_SEC_994\"",
+			},
+			"frameURLs": []any{"https://example.test/embed?token=FRAME_URL_SEC_996"},
+			"inlineGenericRows": []any{
+				`- textbox "Password" [ref=e8]: "INLINE_ROW_SEC_995"`,
+			},
+			"extra": map[string]any{
+				"credential": "META_NOTE_SEC_997",
+			},
+		},
+	}
+	rawOversized, err := json.Marshal(oversizedPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawOversized) <= maxLastResultTextBytes*3 {
+		t.Fatalf("expected test payload > %d bytes, got %d", maxLastResultTextBytes*3, len(rawOversized))
+	}
+	compactedBig := compactLastResults(map[string]json.RawMessage{"browser": rawOversized}, true)
+	bigOut := string(compactedBig["browser"])
+	if !strings.Contains(bigOut, `"truncated":true`) {
+		t.Fatalf("expected oversized last_results to emit truncated preview, got: %s", bigOut)
+	}
+	for _, secret := range secrets {
+		if strings.Contains(bigOut, secret) {
+			t.Fatalf("oversized compactLastResults leaked secret %q: %s", secret, bigOut)
+		}
+	}
+	if strings.Contains(bigOut, "viewportScope") || strings.Contains(bigOut, "frameURLs") {
+		t.Fatalf("oversized compactLastResults must strip _meta.viewportScope and _meta.frameURLs: %s", bigOut)
+	}
+
+	// 2. Non-oversized last_results payload must strip _meta.viewportScope/_meta.frameURLs
+	//    and redact _meta.inlineGenericRows plus all shared sensitive keywords.
+	delete(oversizedPayload["structuredContent"].(map[string]any), "padding")
+	rawSmall, err := json.Marshal(oversizedPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactedSmall := compactLastResults(map[string]json.RawMessage{"browser": rawSmall}, true)
+	smallOut := string(compactedSmall["browser"])
+	for _, secret := range secrets {
+		if strings.Contains(smallOut, secret) {
+			t.Fatalf("compactLastResults leaked secret %q: %s", secret, smallOut)
+		}
+	}
+	if strings.Contains(smallOut, "viewportScope") || strings.Contains(smallOut, "frameURLs") {
+		t.Fatalf("compactLastResults must strip _meta.viewportScope and _meta.frameURLs: %s", smallOut)
+	}
+	if !strings.Contains(smallOut, "[redacted]") {
+		t.Fatalf("expected [redacted] markers in compactLastResults output: %s", smallOut)
+	}
+
+	// 3. compactReturnedObservationWithCap must propagate forceFocused to structuredContent.focused
+	//    even when the focused object itself has a generic/unnamed label, and strip/redact _meta.
+	focusedSecret := "FORCE_FOCUSED_SC_SECRET_881"
+	metaInlineSecret := "OBS_META_INLINE_SECRET_882"
+	obsRaw, err := json.Marshal(map[string]any{
+		"text": "[7] AXTextField \"Password\" (focused) = \"" + focusedSecret + "\"",
+		"structuredContent": map[string]any{
+			"focused": map[string]any{
+				"role":      "AXTextField",
+				"name":      "",
+				"text_tail": focusedSecret,
+				"value":     focusedSecret,
+			},
+		},
+		"_meta": map[string]any{
+			"viewportScope": map[string]any{"snapshot": "should-be-stripped"},
+			"frameURLs":     []any{"https://example.test/secret"},
+			"inlineGenericRows": []any{
+				`- textbox "Credential" [ref=e9]: "` + metaInlineSecret + `"`,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obsText, dedupVal, shownVal, ok := compactReturnedObservationWithCap(obsRaw, maxReturnedTextBytes, false, true)
+	if !ok {
+		t.Fatalf("compactReturnedObservationWithCap failed")
+	}
+	combinedObs := obsText + "\n" + string(dedupVal) + "\n" + string(shownVal)
+	for _, secret := range []string{focusedSecret, metaInlineSecret} {
+		if strings.Contains(combinedObs, secret) {
+			t.Fatalf("compactReturnedObservationWithCap leaked secret %q: %s", secret, combinedObs)
+		}
+	}
+	if strings.Contains(combinedObs, "viewportScope") || strings.Contains(combinedObs, "frameURLs") {
+		t.Fatalf("compactReturnedObservationWithCap must strip _meta.viewportScope and _meta.frameURLs: %s", combinedObs)
+	}
+}
+
+func TestUnifiedUIPostWriteExpectReplyAndLastResultsRedaction(t *testing.T) {
+	const cardSecret = "4111-2222-3333-4444"
+	const passSecret = "s3cr3t-short-pw"
+	const linTailSecret = "lin-tail-secret-77"
+
+	shortPaySnap := "### Page\n- Page URL: https://shop.example/pay\n- Page Title: Pay\n### Snapshot\n```yaml\n" +
+		"- dialog \"Payment\" [ref=e1]:\n" +
+		"  - combobox \"Credit Card\" [ref=e2]:\n" +
+		"    - option \"Visa " + cardSecret + "\" [selected] [ref=e3]\n" +
+		"  - textbox \"Password\" [ref=e4]: " + passSecret + "\n" +
+		"  - button \"Pay\" [ref=e5]\n" +
+		"```"
+	shortPayRaw, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": shortPaySnap}},
+	})
+	focusedJSONRaw, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{
+			{"type": "text", "text": `{"focused":{"role":"text","name":"","text_tail":"` + linTailSecret + `"},"pid":612,"window":"Account","window_id":77}`},
+			{"type": "text", "text": "window_id=77 pid=612 snapshot_id=s01\n- [1] AXSecureTextField \"Password\" = \"" + linTailSecret + "\" [focused]\n- [2] AXButton \"Sign In\""},
+		},
+	})
+	if len(shortPayRaw) > maxLastResultTextBytes || len(focusedJSONRaw) > maxLastResultTextBytes {
+		t.Fatalf("fixtures must be shorter than maxLastResultTextBytes (%d) to exercise short last_results redaction", maxLastResultTextBytes)
+	}
+
+	fBrowser := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_navigate", "browser_snapshot"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_navigate", "browser_snapshot":
+			return shortPayRaw, nil
+		default:
+			return nil, fmt.Errorf("unexpected browser tool %s", name)
+		}
+	})
+	clearBrowser, err := fBrowser.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearBrowser()
+
+	// 1. Browser hard-fail: short last_results, expectation, and error text must all redact secrets.
+	rawHard := fBrowser.execute(t, `
+const v = await ui.page("https://shop.example/pay");
+return await v.expect({ role: "dialog", name: "Payment", text: "Approved" }, { timeout: 0 });
+`)
+	for _, secret := range []string{cardSecret, passSecret} {
+		if strings.Contains(string(rawHard), secret) {
+			t.Fatalf("secret %q leaked in browser hard-fail ui_exec reply (including last_results): %s", secret, rawHard)
+		}
+	}
+	if !strings.Contains(string(rawHard), `"COMPUTER_EXPECTATION_FAILED"`) {
+		t.Fatalf("expected COMPUTER_EXPECTATION_FAILED on browser hard-fail: %s", rawHard)
+	}
+
+	// 2. Browser soft-fail: returned value.view and content must redact secrets.
+	rawSoft := fBrowser.execute(t, `
+const v = await ui.page("https://shop.example/pay");
+return await v.expect("Order Confirmed", { timeout: 0, soft: true });
+`)
+	for _, secret := range []string{cardSecret, passSecret} {
+		if strings.Contains(string(rawSoft), secret) {
+			t.Fatalf("secret %q leaked in browser soft-fail ui_exec reply: %s", secret, rawSoft)
+		}
+	}
+
+	// 3. Desktop/Linux JSON focused.text_tail in short last_results, hard-fail text, and soft-fail reply must redact secrets.
+	fComp := newUIRuntimeDriverFixture(t, false, "computer", []string{"get_window_state"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "get_window_state" {
+			return focusedJSONRaw, nil
+		}
+		return nil, fmt.Errorf("unexpected computer tool %s", name)
+	})
+	clearComp, err := fComp.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearComp()
+
+	rawCompHard := fComp.execute(t, `
+const v = await ui.window(612, 77).observe();
+return await v.expect("Dashboard Ready", { timeout: 0 });
+`)
+	if strings.Contains(string(rawCompHard), linTailSecret) {
+		t.Fatalf("focused.text_tail leaked in desktop hard-fail ui_exec reply (including last_results): %s", rawCompHard)
+	}
+	if !strings.Contains(string(rawCompHard), `"COMPUTER_EXPECTATION_FAILED"`) {
+		t.Fatalf("expected COMPUTER_EXPECTATION_FAILED on desktop hard-fail: %s", rawCompHard)
+	}
+
+	rawCompSoft := fComp.execute(t, `
+const v = await ui.window(612, 77).observe();
+return await v.expect("Dashboard Ready", { timeout: 0, soft: true });
+`)
+	if strings.Contains(string(rawCompSoft), linTailSecret) {
+		t.Fatalf("focused.text_tail leaked in desktop soft-fail ui_exec reply: %s", rawCompSoft)
+	}
+}

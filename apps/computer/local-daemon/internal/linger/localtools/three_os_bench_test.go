@@ -291,6 +291,19 @@ return finalView.text;
 				results["browser_op1_flow_err"] = truncateBench(string(rawFlow), 300)
 			}
 
+			rawExpect, expectErr, expectMs := execTimed(f1, `
+const p = await ui.page();
+const okView = await p.expect({ text: "Saved OK (East)", notText: "First page" }, { timeout: 1000 });
+const softMiss = await okView.expect({ role: "status", text: "Nonexistent Banner" }, { timeout: 100, soft: true });
+if (softMiss.ok) throw new Error("expected soft miss");
+return { ok: true, missDiffLen: softMiss.diff.length };
+`)
+			results["browser_expect_post_write_ms"] = expectMs
+			results["browser_expect_post_write_ok"] = !expectErr && submits.Load() == 1 && strings.Contains(string(rawExpect), `"ok":true`)
+			if expectErr {
+				results["browser_expect_post_write_err"] = truncateBench(string(rawExpect), 300)
+			}
+
 			rawShot, shotErr, shotMs := execTimed(f1, `const p = await ui.page(); const s = await p.screenshot(); return s;`)
 			results["browser_page_screenshot_ms"] = shotMs
 			results["browser_page_screenshot_ok"] = !shotErr && strings.Contains(string(rawShot), `"type":"image"`)
@@ -469,6 +482,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 			"browser_op1_first_page_ok",
 			"browser_nav_reuse_snapshot_ok",
 			"browser_op1_flow_ok",
+			"browser_expect_post_write_ok",
 			"browser_page_screenshot_ok",
 			"browser_local_file_ok",
 			"browser_generic_pointer_ok",

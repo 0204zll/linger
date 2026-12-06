@@ -204,12 +204,30 @@ function findLastSnapshotYaml(normalized) {
     fenced: true,
   };
 }
+const SENSITIVE_FIELD_WORD_RE =
+  /\b(?:password|passwd|passcode|secret|otp|pin|cvv|cvc|token|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|auth[\s_-]?key|credit[\s_-]?card|card[\s_-]?number|security[\s_-]?code|ssn|credentials?)\b/i;
+function isSensitiveField(role, ...fields) {
+  const rLow = String(role || "")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  if (rLow === "axsecuretextfield" || rLow === "passwordtext") return true;
+  for (const f of fields) {
+    const s = String(f || "");
+    if (!s) continue;
+    if (/\baxsecuretextfield\b/i.test(s) || SENSITIVE_FIELD_WORD_RE.test(s)) {
+      return true;
+    }
+  }
+  return false;
+}
 const sharedBridgeHelpersSource = [
   buildWindowRoleGroups.toString(),
   "const windowRoleGroups = buildWindowRoleGroups();",
   canonicalWindowRole.toString(),
   unquoteRowField.toString(),
   findLastSnapshotYaml.toString(),
+  `const SENSITIVE_FIELD_WORD_RE = ${SENSITIVE_FIELD_WORD_RE.toString()};`,
+  isSensitiveField.toString(),
 ].join("\n");
 function isPurePunctuation(str) {
   return /^[\s|\u2022\u00b7/\\()[\]{}<>.,:;\u2013\u2014-]+$/.test(str);
@@ -517,9 +535,73 @@ const bridgeBytecode =
   const dateNow = Date.now;
   const arrayShift = Array.prototype.shift;
   const arrayPush = Array.prototype.push;
+  const regExpTest = Function.prototype.call.bind(RegExp.prototype.test);
+  const objKeys = Object.keys;
+  const arrIsArray = Array.isArray;
+  const numIsFinite = Number.isFinite;
+  const regExpExec = Function.prototype.call.bind(RegExp.prototype.exec);
+  const strCharCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+  const strSlice = Function.prototype.call.bind(String.prototype.slice);
+  const strStartsWith = Function.prototype.call.bind(String.prototype.startsWith);
+  const safeJsonHex = '0123456789abcdef';
+  const safeJsonEscapeString = str => {
+    const re = /[\\\\"\\x00-\\x1f]/g;
+    let match = regExpExec(re, str);
+    if (!match) return '"' + str + '"';
+    let out = '"';
+    let start = 0;
+    while (match) {
+      const idx = match.index;
+      if (idx > start) out += strSlice(str, start, idx);
+      const code = strCharCodeAt(str, idx);
+      if (code === 0x22) out += '\\\\"';
+      else if (code === 0x5c) out += '\\\\\\\\';
+      else if (code === 0x08) out += '\\\\b';
+      else if (code === 0x0c) out += '\\\\f';
+      else if (code === 0x0a) out += '\\\\n';
+      else if (code === 0x0d) out += '\\\\r';
+      else if (code === 0x09) out += '\\\\t';
+      else out += '\\\\u00' + safeJsonHex[(code >> 4) & 15] + safeJsonHex[code & 15];
+      start = idx + 1;
+      match = regExpExec(re, str);
+    }
+    if (start < str.length) out += strSlice(str, start);
+    return out + '"';
+  };
+  const safeJsonStringify = value => {
+    if (value === null) return 'null';
+    const t = typeof value;
+    if (t === 'string') return safeJsonEscapeString(value);
+    if (t === 'number') return numIsFinite(value) ? '' + value : 'null';
+    if (t === 'boolean') return value ? 'true' : 'false';
+    if (arrIsArray(value)) {
+      let out = '[';
+      for (let i = 0; i < value.length; i++) {
+        if (i > 0) out += ',';
+        const item = value[i];
+        out += (item === undefined || typeof item === 'function' || typeof item === 'symbol') ? 'null' : safeJsonStringify(item);
+      }
+      return out + ']';
+    }
+    if (t === 'object') {
+      const keys = objKeys(value);
+      let out = '{';
+      let first = true;
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = value[k];
+        if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+        if (!first) out += ',';
+        first = false;
+        out += safeJsonEscapeString(k) + ':' + safeJsonStringify(v);
+      }
+      return out + '}';
+    }
+    return 'null';
+  };
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
-  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', resourceFailure = false, epoch = 0;
+  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', failureExpectation = null, resourceFailure = false, epoch = 0;
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes}, maxReturnedText = ${limits.maxReturnedTextBytes || 8192};
   ${sharedBridgeHelpersSource}
   const utf8ByteLength = str => {
@@ -616,6 +698,8 @@ const bridgeBytecode =
     }
     return val;
   };
+  const viewDriverFlags = new WeakMap();
+  const expectationErrorDetails = new WeakMap();
   let humanPageSession = null;
   const extractOrigin = raw => {
     const s = String(raw || '').trim();
@@ -645,17 +729,6 @@ const bridgeBytecode =
       amount = Math.max(1, Math.min(20, Math.round(Number(amt) || 5)));
     }
     return { direction, amount, element_token };
-  };
-  const sensitiveWordRe = /\\b(?:password|passwd|passcode|secret|otp|pin|cvv|token)\\b/i;
-  const isSensitiveField = (role, ...fields) => {
-    const rLow = String(role || '').toLowerCase();
-    if (rLow === 'axsecuretextfield' || rLow === 'password text') return true;
-    for (const f of fields) {
-      const s = String(f || '');
-      if (!s) continue;
-      if (/\\baxsecuretextfield\\b/i.test(s) || sensitiveWordRe.test(s)) return true;
-    }
-    return false;
   };
   const extractAllModalWindowIds = res => {
     const out = [];
@@ -1140,7 +1213,7 @@ const bridgeBytecode =
     }
     throw wrapped;
   };
-  const emptyTrailingAttrs = Object.freeze({ elemId: '', focused: false, isDefault: false, disabled: false, attrValue: '' });
+  const emptyTrailingAttrs = Object.freeze({ elemId: '', focused: false, isDefault: false, disabled: false, checked: null, selected: null, attrValue: '' });
   const parseTrailingAttrs = tail => {
     if (!tail || tail.indexOf(']') < 0) return emptyTrailingAttrs;
     const trimmed = tail.trim();
@@ -1149,6 +1222,8 @@ const bridgeBytecode =
     let focused = false;
     let isDefault = false;
     let disabled = false;
+    let checked = null;
+    let selected = null;
     let attrValue = '';
     // Collect trailing balanced [...] blocks at the end of tail while skipping
     // quoted strings and balanced (...) AXDescription annotations of any depth.
@@ -1192,7 +1267,7 @@ const bridgeBytecode =
       }
     }
     if (bracketDepth !== 0 || inQuotes || parenDepth !== 0 || blocks.length === 0) {
-      return { elemId, focused, isDefault, disabled, attrValue };
+      return { elemId, focused, isDefault, disabled, checked, selected, attrValue };
     }
     const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
     const knownFlags = new Set(['focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'AXDefaultButton']);
@@ -1241,6 +1316,18 @@ const bridgeBytecode =
           focused = true;
         } else if (tok === 'disabled' || tok === 'disabled=true') {
           disabled = true;
+        } else if (tok === 'disabled=false') {
+          disabled = false;
+        } else if (tok === 'checked' || tok === 'checked=true') {
+          checked = true;
+        } else if (tok === 'checked=false') {
+          checked = false;
+        } else if (tok === 'checked=mixed') {
+          checked = 'mixed';
+        } else if (tok === 'selected' || tok === 'selected=true') {
+          selected = true;
+        } else if (tok === 'selected=false') {
+          selected = false;
         } else if (tok === 'default' || tok === 'default=true' || tok === 'subrole=AXDefaultButton' || tok === 'AXDefaultButton') {
           isDefault = true;
         } else if (tok.startsWith('value=')) {
@@ -1265,7 +1352,7 @@ const bridgeBytecode =
       }
     }
     if (elemId === 'OKButton') isDefault = true;
-    return { elemId, focused, isDefault, disabled, attrValue };
+    return { elemId, focused, isDefault, disabled, checked, selected, attrValue };
   };
   const isEmptyDesktopTree = (treeText, rows) => {
     if (rows === true || (rows && rows.size > 0)) return false;
@@ -1288,9 +1375,11 @@ const bridgeBytecode =
       const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
       if (!match) continue;
       const tail = line.slice(match[0].length);
-      const { elemId, focused: bracketFocused, isDefault, disabled: bracketDisabled, attrValue } = parseTrailingAttrs(tail);
+      const { elemId, focused: bracketFocused, isDefault, disabled: bracketDisabled, checked: bracketChecked, selected: bracketSelected, attrValue } = parseTrailingAttrs(tail);
       let focused = bracketFocused;
       let disabled = bracketDisabled;
+      let checked = bracketChecked;
+      let selected = bracketSelected;
       const trimmedTail = tail.trim();
       if (trimmedTail.endsWith(')')) {
         const openParen = trimmedTail.lastIndexOf('(');
@@ -1298,11 +1387,13 @@ const bridgeBytecode =
           const states = trimmedTail.slice(openParen + 1, -1).split(',').map(s => s.trim().toLowerCase());
           if (states.includes('focused')) focused = true;
           if (states.includes('disabled')) disabled = true;
+          if (states.includes('checked')) checked = true;
+          if (states.includes('selected')) selected = true;
         }
       }
       const rawVal = match[4] || attrValue || '';
       const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-      rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, disabled, rawLine: line });
+      rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, disabled, checked, selected, rawLine: line });
     }
     return rows;
   };
@@ -1337,11 +1428,11 @@ const bridgeBytecode =
           targetMap.delete(match[2]);
           continue;
         }
-        const { elemId, focused, isDefault, disabled, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
+        const { elemId, focused, isDefault, disabled, checked, selected, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
         const rawVal = match[5] || match[7] || attrValue || '';
         const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
         const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
-        targetMap.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, rawLine: normalizedLine });
+        targetMap.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, checked, selected, rawLine: normalizedLine });
       }
       return targetMap;
     };
@@ -1867,6 +1958,1488 @@ const bridgeBytecode =
           (preview ? '; last view: ' + preview : ''),
       );
     };
+    const EXPECT_ALLOWED_KEYS = new Set([
+      'text', 'notText', 'url', 'title', 'role', 'name', 'value', 'checked', 'selected', 'disabled', 'gone', 'exists',
+    ]);
+    const EXPECT_OPT_KEYS = new Set(['timeout', 'timeoutMs', 'interval', 'intervalMs', 'soft']);
+    const PAGE_VALUE_ROLES = new Set(['textbox', 'searchbox', 'spinbutton', 'slider', 'combobox', 'progressbar', 'meter']);
+    const CHECKABLE_ROLES = new Set([
+      'checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio',
+      'axcheckbox', 'axradiobutton', 'radiobutton', 'axswitch',
+      'togglebutton', 'checkmenuitem', 'radiomenuitem',
+    ]);
+    const SELECTABLE_ROLES = new Set([
+      'option', 'tab', 'treeitem', 'gridcell', 'row', 'columnheader', 'rowheader', 'listbox',
+      'tabitem', 'pagetab', 'axtabbutton', 'axradiobutton', 'radiobutton', 'listitem', 'dataitem', 'axrow',
+    ]);
+    const EXPECT_DESKTOP_ROLE_GROUPS = Object.assign(Object.create(null), {
+      button: 'button',
+      axbutton: 'button',
+      pushbutton: 'button',
+      togglebutton: 'button',
+      axtextfield: 'textinput',
+      axtextarea: 'textinput',
+      axsearchfield: 'textinput',
+      axsecuretextfield: 'textinput',
+      axedit: 'textinput',
+      textfield: 'textinput',
+      textarea: 'textinput',
+      searchfield: 'textinput',
+      textbox: 'textinput',
+      searchbox: 'textinput',
+      edit: 'textinput',
+      document: 'textinput',
+      input: 'textinput',
+      entry: 'textinput',
+      passwordtext: 'textinput',
+      checkbox: 'checkbox',
+      axcheckbox: 'checkbox',
+      radio: 'radio',
+      radiobutton: 'radio',
+      axradiobutton: 'radio',
+      tab: 'tab',
+      tabitem: 'tab',
+      pagetab: 'tab',
+      axtabbutton: 'tab',
+      menuitem: 'menuitem',
+      axmenuitem: 'menuitem',
+      checkmenuitem: 'menuitem',
+      radiomenuitem: 'menuitem',
+      menubaritem: 'menuitem',
+      axmenubaritem: 'menuitem',
+      statictext: 'statictext',
+      axstatictext: 'statictext',
+      label: 'statictext',
+      link: 'link',
+      axlink: 'link',
+      hyperlink: 'link',
+      combobox: 'combobox',
+      axcombobox: 'combobox',
+      popupbutton: 'combobox',
+      axpopupbutton: 'combobox',
+      dropdown: 'combobox',
+      select: 'combobox',
+      slider: 'slider',
+      axslider: 'slider',
+      dialog: 'dialog',
+      alertdialog: 'dialog',
+      axdialog: 'dialog',
+      axsheet: 'dialog',
+      alert: 'alert',
+      axalert: 'alert',
+      status: 'status',
+      statusbar: 'status',
+      axstatusbar: 'status',
+      heading: 'heading',
+      axheading: 'heading',
+      listitem: 'listitem',
+      treeitem: 'treeitem',
+      option: 'option',
+    });
+    const ALERT_SURFACE_ROLES = new Set([
+      'alert', 'alertdialog', 'status', 'dialog', 'axdialog', 'axsheet', 'statusbar', 'axstatusbar', 'axalert',
+    ]);
+    const clipUtf8 = (str, maxBytes) => {
+      const s = String(str ?? '');
+      if (utf8ByteLength(s) <= maxBytes) return s;
+      const limit = Math.max(0, maxBytes - 3);
+      let out = '';
+      let bytes = 0;
+      for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        let ch = s[i];
+        let chBytes = 3;
+        if (code < 0x80) chBytes = 1;
+        else if (code < 0x800) chBytes = 2;
+        else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+          const nextCode = s.charCodeAt(i + 1);
+          if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+            ch = s.slice(i, i + 2);
+            chBytes = 4;
+            i++;
+          }
+        }
+        if (bytes + chBytes > limit) break;
+        out += ch;
+        bytes += chBytes;
+      }
+      return out + '...';
+    };
+    const sanitizeInline = (str, maxBytes = 160) => {
+      const s = String(str ?? '').replace(/[\\r\\n]+/g, ' ').replace(/\\s+/g, ' ').trim();
+      return clipUtf8(s, maxBytes);
+    };
+    const encodedJsonByteLength = value => {
+      const raw = safeJsonStringify(value);
+      let extra = 0;
+      for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '&' || ch === '<' || ch === '>') extra += 5;
+        else if (ch === '\\u2028' || ch === '\\u2029') extra += 3;
+      }
+      return utf8ByteLength(raw) + extra;
+    };
+    const shrinkJsonValue = (val, maxStrBytes) => {
+      if (typeof val === 'string') return clipUtf8(val, maxStrBytes);
+      if (Array.isArray(val)) return val.map(item => shrinkJsonValue(item, maxStrBytes));
+      if (val && typeof val === 'object') {
+        const out = {};
+        for (const k of Object.keys(val)) {
+          out[k] = shrinkJsonValue(val[k], maxStrBytes);
+        }
+        return out;
+      }
+      return val;
+    };
+    const deepFreezeClone = val => {
+      const copy = parse(safeJsonStringify(val));
+      const freezeRec = node => {
+        if (!node || typeof node !== 'object') return node;
+        if (Array.isArray(node)) {
+          for (let i = 0; i < node.length; i++) freezeRec(node[i]);
+        } else {
+          for (const k of Object.keys(node)) freezeRec(node[k]);
+        }
+        return Object.freeze(node);
+      };
+      return freezeRec(copy);
+    };
+    const expectCanonicalDesktopRole = role => {
+      if (typeof role !== 'string') return '';
+      const trimmed = role.trim();
+      if (!trimmed) return '';
+      if (trimmed === 'Text') return 'statictext';
+      if (trimmed === 'text') return 'textinput';
+      const compact = trimmed.toLowerCase().replace(/[\\s_-]+/g, '');
+      return EXPECT_DESKTOP_ROLE_GROUPS[compact] || '';
+    };
+    const expectRoleMatches = (expectedRole, actualRole, surfaceKind) => {
+      if (typeof expectedRole !== 'string' || typeof actualRole !== 'string') return false;
+      const expLow = expectedRole.trim().toLowerCase();
+      const actLow = actualRole.trim().toLowerCase();
+      if (!expLow || !actLow) return false;
+      if (expLow === actLow) return true;
+      if (surfaceKind === 'page') {
+        // WAI-ARIA alertdialog is a specialized dialog; keep all other ARIA roles strict.
+        return expLow === 'dialog' && actLow === 'alertdialog';
+      }
+      const expGroup = expectCanonicalDesktopRole(expectedRole);
+      return Boolean(expGroup && expGroup === expectCanonicalDesktopRole(actualRole));
+    };
+    const compileExpectMatcher = (raw, fieldName, { allowEmpty = false, allowNumber = false, mode = 'substringCI' } = {}) => {
+      if (raw instanceof RegExp) {
+        const flags = raw.flags.replace(/g/g, '');
+        const re = new RegExp(raw.source, flags);
+        const startIdx = raw.sticky ? raw.lastIndex : 0;
+        const display = String(raw);
+        return {
+          kind: 'regexp',
+          display,
+          test: val => {
+            re.lastIndex = startIdx;
+            return regExpTest(re, String(val ?? ''));
+          },
+        };
+      }
+      if (allowNumber && typeof raw === 'number' && Number.isFinite(raw)) {
+        raw = String(raw);
+      }
+      if (typeof raw === 'string') {
+        if (!allowEmpty && !raw.trim()) {
+          throw new Error('expect ' + fieldName + ' must be a non-empty string or RegExp');
+        }
+        const needle = mode === 'exact' ? raw : raw.trim();
+        if (mode === 'exact') {
+          return { kind: 'exact', display: needle, test: val => String(val ?? '') === needle };
+        }
+        if (mode === 'substringCS') {
+          return { kind: 'substring', display: needle, test: val => String(val ?? '').includes(needle) };
+        }
+        const low = needle.toLowerCase();
+        return { kind: 'substringCI', display: needle, test: val => String(val ?? '').toLowerCase().includes(low) };
+      }
+      throw new Error('expect ' + fieldName + ' must be a ' + (allowNumber ? 'string, finite number, or RegExp' : 'string or RegExp'));
+    };
+    const parseExpectTarget = target => {
+      if (typeof target === 'string') {
+        if (!target.trim()) throw new Error('expect requires a non-empty string, RegExp, or predicate object');
+        const m = compileExpectMatcher(target, 'text', { mode: 'substringCI' });
+        return {
+          text: m, notText: null, url: null, title: null,
+          role: '', name: null, value: null,
+          checked: undefined, selected: undefined, disabled: undefined,
+          wantGone: false, wantExists: false,
+          hasControlSpec: false, textScopedToControl: false,
+          sensitiveTarget: false,
+          expectedSummary: { text: sanitizeInline(m.display, 160) },
+        };
+      }
+      if (target instanceof RegExp) {
+        const m = compileExpectMatcher(target, 'text', { mode: 'substringCI' });
+        return {
+          text: m, notText: null, url: null, title: null,
+          role: '', name: null, value: null,
+          checked: undefined, selected: undefined, disabled: undefined,
+          wantGone: false, wantExists: false,
+          hasControlSpec: false, textScopedToControl: false,
+          sensitiveTarget: false,
+          expectedSummary: { text: sanitizeInline(m.display, 160) },
+        };
+      }
+      if (!target || typeof target !== 'object' || Array.isArray(target)) {
+        throw new Error('expect requires a non-empty string, RegExp, or predicate object');
+      }
+      for (const key of Object.keys(target)) {
+        if (!EXPECT_ALLOWED_KEYS.has(key)) {
+          throw new Error('Unknown expect property ' + safeJsonStringify(key) + '; supported: text, notText, url, title, role, name, value, checked, selected, disabled, gone, exists');
+        }
+      }
+      const text = target.text !== undefined ? compileExpectMatcher(target.text, 'text', { mode: 'substringCI' }) : null;
+      const notText = target.notText !== undefined ? compileExpectMatcher(target.notText, 'notText', { mode: 'substringCI' }) : null;
+      const url = target.url !== undefined ? compileExpectMatcher(target.url, 'url', { mode: 'substringCS' }) : null;
+      const title = target.title !== undefined ? compileExpectMatcher(target.title, 'title', { mode: 'substringCI' }) : null;
+      let role = '';
+      if (target.role !== undefined) {
+        if (typeof target.role !== 'string' || !target.role.trim()) {
+          throw new Error('expect role must be a non-empty string');
+        }
+        role = target.role.trim();
+      }
+      const name = target.name !== undefined ? compileExpectMatcher(target.name, 'name', { allowEmpty: true, mode: 'exact' }) : null;
+      const value = target.value !== undefined ? compileExpectMatcher(target.value, 'value', { allowEmpty: true, allowNumber: true, mode: 'exact' }) : null;
+      let checked;
+      if (target.checked !== undefined) {
+        if (typeof target.checked !== 'boolean') throw new Error('expect checked must be a boolean');
+        checked = target.checked;
+      }
+      let selected;
+      if (target.selected !== undefined) {
+        if (typeof target.selected !== 'boolean') throw new Error('expect selected must be a boolean');
+        selected = target.selected;
+      }
+      let disabled;
+      if (target.disabled !== undefined) {
+        if (typeof target.disabled !== 'boolean') throw new Error('expect disabled must be a boolean');
+        disabled = target.disabled;
+      }
+      const hasGone = target.gone !== undefined;
+      if (hasGone && typeof target.gone !== 'boolean') throw new Error('expect gone must be a boolean');
+      const hasExists = target.exists !== undefined;
+      if (hasExists && typeof target.exists !== 'boolean') throw new Error('expect exists must be a boolean');
+      if (hasGone && hasExists && target.gone === target.exists) {
+        throw new Error('expect cannot set conflicting gone and exists values');
+      }
+      const wantGone = (hasGone && target.gone === true) || (hasExists && target.exists === false);
+      const wantExists = (hasGone && target.gone === false) || (hasExists && target.exists === true);
+      const hasControlSpec = Boolean(role || name || value || checked !== undefined || selected !== undefined || disabled !== undefined);
+      if (!text && !notText && !url && !title && !hasControlSpec) {
+        throw new Error('expect predicate requires at least one of text, notText, url, title, role, name, value, checked, selected, or disabled');
+      }
+      if ((wantGone || wantExists) && !hasControlSpec && !text) {
+        throw new Error('expect gone/exists requires a control selector or text');
+      }
+      const textScopedToControl = Boolean(text && hasControlSpec);
+      const sensitiveTarget = isSensitiveField(role, name ? name.display : '');
+      const expectedSummary = {};
+      if (role) expectedSummary.role = sanitizeInline(role, 80);
+      if (name) expectedSummary.name = sanitizeInline(name.display, 160);
+      if (value) expectedSummary.value = sensitiveTarget ? '[redacted]' : sanitizeInline(value.display, 160);
+      if (checked !== undefined) expectedSummary.checked = checked;
+      if (selected !== undefined) expectedSummary.selected = selected;
+      if (disabled !== undefined) expectedSummary.disabled = disabled;
+      if (text) expectedSummary.text = sanitizeInline(text.display, 160);
+      if (notText) expectedSummary.notText = sanitizeInline(notText.display, 160);
+      if (url) expectedSummary.url = sanitizeInline(url.display, 200);
+      if (title) expectedSummary.title = sanitizeInline(title.display, 160);
+      if (wantGone) expectedSummary.gone = true;
+      else if (wantExists) expectedSummary.exists = true;
+      return {
+        text, notText, url, title, role, name, value,
+        checked, selected, disabled,
+        wantGone, wantExists,
+        hasControlSpec, textScopedToControl,
+        sensitiveTarget,
+        expectedSummary,
+      };
+    };
+    const parseExpectOpts = opts => {
+      if (opts === undefined || opts === null) {
+        return { timeoutMs: 3000, intervalMs: null, soft: false };
+      }
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new Error('expect options must be an object');
+      }
+      for (const key of Object.keys(opts)) {
+        if (!EXPECT_OPT_KEYS.has(key)) {
+          throw new Error('Unknown expect option ' + safeJsonStringify(key) + '; supported: timeout, timeoutMs, interval, intervalMs, soft');
+        }
+      }
+      const rawTimeout = opts.timeout !== undefined ? opts.timeout : opts.timeoutMs;
+      let timeoutMs = 3000;
+      if (rawTimeout !== undefined) {
+        const n = Number(rawTimeout);
+        if (typeof rawTimeout === 'boolean' || !Number.isFinite(n) || n < 0) {
+          throw new Error('expect timeout must be a non-negative finite number');
+        }
+        timeoutMs = Math.max(0, Math.min(15000, Math.round(n)));
+      }
+      const rawInterval = opts.interval !== undefined ? opts.interval : opts.intervalMs;
+      let intervalMs = null;
+      if (rawInterval !== undefined) {
+        const n = Number(rawInterval);
+        if (typeof rawInterval === 'boolean' || !Number.isFinite(n) || n <= 0) {
+          throw new Error('expect interval must be a positive finite number');
+        }
+        intervalMs = Math.max(50, Math.min(2000, Math.round(n)));
+      }
+      if (opts.soft !== undefined && typeof opts.soft !== 'boolean') {
+        throw new Error('expect soft must be a boolean');
+      }
+      return { timeoutMs, intervalMs, soft: opts.soft === true };
+    };
+    const decodeYamlDoubleQuoted = inner => {
+      let out = '';
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (ch !== '\\\\' || i + 1 >= inner.length) {
+          out += ch;
+          continue;
+        }
+        const esc = inner[++i];
+        switch (esc) {
+          case '0': out += '\\0'; break;
+          case 'a': out += '\\x07'; break;
+          case 'b': out += '\\b'; break;
+          case 't': case '\\t': out += '\\t'; break;
+          case 'n': out += '\\n'; break;
+          case 'v': out += '\\v'; break;
+          case 'f': out += '\\f'; break;
+          case 'r': out += '\\r'; break;
+          case 'e': out += '\\x1b'; break;
+          case ' ': out += ' '; break;
+          case '"': out += '"'; break;
+          case '/': out += '/'; break;
+          case '\\\\': out += '\\\\'; break;
+          case 'N': out += '\\u0085'; break;
+          case '_': out += '\\u00a0'; break;
+          case 'L': out += '\\u2028'; break;
+          case 'P': out += '\\u2029'; break;
+          case 'x': {
+            const hex = inner.slice(i + 1, i + 3);
+            if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+              out += String.fromCharCode(parseInt(hex, 16));
+              i += 2;
+            } else {
+              out += '\\\\x';
+            }
+            break;
+          }
+          case 'u': {
+            const hex = inner.slice(i + 1, i + 5);
+            if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+              out += String.fromCharCode(parseInt(hex, 16));
+              i += 4;
+            } else {
+              out += '\\\\u';
+            }
+            break;
+          }
+          case 'U': {
+            const hex = inner.slice(i + 1, i + 9);
+            if (/^[0-9a-fA-F]{8}$/.test(hex)) {
+              const cp = parseInt(hex, 16);
+              if (cp <= 0x10ffff) {
+                out += String.fromCodePoint(cp);
+                i += 8;
+                break;
+              }
+            }
+            out += '\\\\U';
+            break;
+          }
+          default:
+            out += esc;
+            break;
+        }
+      }
+      return out;
+    };
+    const unquoteYamlScalar = raw => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+        try { return parse(s); } catch { return decodeYamlDoubleQuoted(s.slice(1, -1)); }
+      }
+      if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+        return s.slice(1, -1).replace(/''/g, "'");
+      }
+      return s;
+    };
+    const parsePageControlLine = rawLine => {
+      if (typeof rawLine !== 'string') return null;
+      let indent = 0;
+      while (indent < rawLine.length && rawLine[indent] === ' ') indent++;
+      let body = rawLine.slice(indent);
+      if (!body.startsWith('- ')) return null;
+      body = body.slice(2);
+      let hasColon = false;
+      let inlineRaw = '';
+      if (body.startsWith("'")) {
+        let idx = 1;
+        let unquoted = '';
+        while (idx < body.length) {
+          if (body[idx] === "'") {
+            if (body[idx + 1] === "'") { unquoted += "'"; idx += 2; continue; }
+            break;
+          }
+          unquoted += body[idx++];
+        }
+        if (idx >= body.length || body[idx] !== "'") return null;
+        const after = body.slice(idx + 1);
+        if (after.startsWith(':')) {
+          hasColon = true;
+          inlineRaw = after.slice(1).trim();
+        } else if (after.trim() !== '') {
+          return null;
+        }
+        body = unquoted;
+      }
+      const roleMatch = /^([^\\s"[:]+)/.exec(body);
+      if (!roleMatch) return null;
+      const role = roleMatch[1].toLowerCase();
+      let pos = roleMatch[0].length;
+      while (pos < body.length && (body[pos] === ' ' || body[pos] === '\\t')) pos++;
+      let quotedName = '';
+      let hasQuotedName = false;
+      if (pos < body.length && body[pos] === '"') {
+        let end = pos + 1;
+        let esc = false;
+        while (end < body.length) {
+          const ch = body[end];
+          if (esc) { esc = false; end++; continue; }
+          if (ch === '\\\\') { esc = true; end++; continue; }
+          if (ch === '"') break;
+          end++;
+        }
+        if (end < body.length && body[end] === '"') {
+          const rawQ = body.slice(pos, end + 1);
+          try { quotedName = parse(rawQ); } catch { quotedName = decodeYamlDoubleQuoted(rawQ.slice(1, -1)); }
+          hasQuotedName = true;
+          pos = end + 1;
+        }
+      }
+      let ref = '';
+      const attrs = [];
+      while (pos < body.length) {
+        while (pos < body.length && (body[pos] === ' ' || body[pos] === '\\t')) pos++;
+        if (pos >= body.length || body[pos] !== '[') break;
+        const close = body.indexOf(']', pos + 1);
+        if (close < 0) break;
+        const tok = body.slice(pos + 1, close).trim();
+        if (tok.startsWith('ref=')) ref = tok.slice(4);
+        else if (tok) attrs.push(tok.toLowerCase());
+        pos = close + 1;
+      }
+      while (pos < body.length && (body[pos] === ' ' || body[pos] === '\\t')) pos++;
+      if (!hasColon && pos < body.length && body[pos] === ':') {
+        hasColon = true;
+        inlineRaw = body.slice(pos + 1).trim();
+      }
+      const inlineText = hasColon && inlineRaw ? unquoteYamlScalar(inlineRaw) : '';
+      const name = hasQuotedName ? quotedName : (PAGE_VALUE_ROLES.has(role) ? '' : inlineText);
+      const value = inlineText;
+      let checked;
+      if (attrs.includes('checked=mixed')) checked = 'mixed';
+      else if (attrs.includes('checked') || attrs.includes('checked=true')) checked = true;
+      else if (attrs.includes('checked=false')) checked = false;
+      else if (CHECKABLE_ROLES.has(role)) checked = false;
+      let selected;
+      if (attrs.includes('selected') || attrs.includes('selected=true')) selected = true;
+      else if (attrs.includes('selected=false')) selected = false;
+      else if (SELECTABLE_ROLES.has(role)) selected = false;
+      const disabled = attrs.includes('disabled') || attrs.includes('disabled=true');
+      const focused = attrs.includes('active') || attrs.includes('focused') || attrs.includes('focused=true');
+      const invalid = attrs.includes('invalid') || attrs.includes('invalid=true');
+      const sensitive = isSensitiveField(role, hasQuotedName ? quotedName : '');
+      return {
+        indent, role, name, hasQuotedName, desc: '', elemId: '',
+        value, inlineText, ref, index: '',
+        checked, selected, disabled, focused, invalid, sensitive,
+        descendantOfSensitive: false,
+        subtreeParts: [], subtreeLen: 0,
+        selectedOptions: [], childTextParts: [],
+        subtreeText: '', rawLine: rawLine.trim(),
+      };
+    };
+    const redactPageLineValue = rawLine => {
+      if (typeof rawLine !== 'string') return rawLine;
+      let indent = 0;
+      while (indent < rawLine.length && rawLine[indent] === ' ') indent++;
+      const prefix = rawLine.slice(0, indent);
+      const body = rawLine.slice(indent);
+      if (!body.startsWith('- ')) return rawLine;
+      if (body.startsWith("- '")) {
+        let idx = 3;
+        while (idx < body.length) {
+          if (body[idx] === "'") {
+            if (body[idx + 1] === "'") { idx += 2; continue; }
+            break;
+          }
+          idx++;
+        }
+        if (idx < body.length && body[idx + 1] === ':') {
+          const val = body.slice(idx + 2).trim();
+          if (val) return prefix + body.slice(0, idx + 2) + ' [redacted]';
+        }
+        return rawLine;
+      }
+      let pos = 2;
+      let inQuotes = false;
+      let esc = false;
+      let bracketDepth = 0;
+      while (pos < body.length) {
+        const ch = body[pos];
+        if (esc) { esc = false; pos++; continue; }
+        if (inQuotes) {
+          if (ch === '\\\\') esc = true;
+          else if (ch === '"') inQuotes = false;
+          pos++;
+          continue;
+        }
+        if (ch === '"') { inQuotes = true; pos++; continue; }
+        if (ch === '[') { bracketDepth++; pos++; continue; }
+        if (ch === ']' && bracketDepth > 0) { bracketDepth--; pos++; continue; }
+        if (bracketDepth === 0 && ch === ':') {
+          const val = body.slice(pos + 1).trim();
+          if (val) return prefix + body.slice(0, pos + 1) + ' [redacted]';
+          return rawLine;
+        }
+        pos++;
+      }
+      return rawLine;
+    };
+    const redactPageDescendantLine = rawLine => {
+      let out = redactPageLineValue(rawLine);
+      out = out.replace(/("(?:[^"\\\\]|\\\\.)*")/g, '"[redacted]"');
+      out = out.replace(/^(\\s*-\\s+)'(?:[^']|'')*'(\\s*)$/, "$1'[redacted]'$2");
+      return out;
+    };
+    const redactDesktopLineValue = (rawLine, redactAllQuoted = false) => {
+      let out = rawLine.replace(/(\\s=\\s+)("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+)/g, '$1"[redacted]"');
+      out = out.replace(/(\\bvalue=)("(?:[^"\\\\]|\\\\.)*"|[^\\s\\]]+)/g, '$1[redacted]');
+      if (redactAllQuoted) {
+        out = out.replace(/("(?:[^"\\\\]|\\\\.)*")/g, '"[redacted]"');
+      }
+      return out;
+    };
+    const redactSensitiveJsonLine = (line, forceFocused = false) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return line;
+      let obj;
+      try { obj = parse(trimmed); } catch { return line; }
+      if (!obj || typeof obj !== 'object' || arrIsArray(obj)) return line;
+      let changed = false;
+      const redactItem = (item, force) => {
+        if (!item || typeof item !== 'object' || arrIsArray(item)) return;
+        const sens = force || isSensitiveField(item.role, item.name, item.label, item.description, item.id);
+        if (!sens) return;
+        for (const field of ['value', 'text_tail', 'text']) {
+          if (typeof item[field] === 'string' && item[field] !== '') {
+            item[field] = '[redacted]';
+            changed = true;
+          }
+        }
+      };
+      const winSensitive = isSensitiveField('', obj.window, obj.title);
+      if (obj.focused && typeof obj.focused === 'object') {
+        redactItem(obj.focused, winSensitive || forceFocused);
+      }
+      if (arrIsArray(obj.elements)) {
+        for (let i = 0; i < obj.elements.length; i++) {
+          redactItem(obj.elements[i], winSensitive);
+        }
+      }
+      return changed ? safeJsonStringify(obj) : line;
+    };
+    const hasFocusedSensitiveDesktopRow = rawText => {
+      if (!rawText) return false;
+      return normalizeLF(rawText).split('\\n').some(line => {
+        if (!/(?:\\(|\\[)[^)\\]]*\\bfocused\\b[^)\\]]*(?:\\)|\\])/i.test(line)) return false;
+        const m = /^\\s*(?:[-+~]\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?/.exec(line);
+        return Boolean(m && isSensitiveField(m[2], unquoteRowField(m[3] || ''), line));
+      });
+    };
+    const redactSensitiveViewText = (rawText, surfaceKind, forceFocusedJson = false) => {
+      if (!rawText) return '';
+      const lines = normalizeLF(rawText).split('\\n');
+      if (surfaceKind === 'page') {
+        let sensitiveParentIndent = -1;
+        return lines.map(line => {
+          let indent = 0;
+          while (indent < line.length && line[indent] === ' ') indent++;
+          const trimmed = line.slice(indent);
+          if (sensitiveParentIndent >= 0 && trimmed && indent <= sensitiveParentIndent) {
+            sensitiveParentIndent = -1;
+          }
+          const node = parsePageControlLine(line);
+          if (sensitiveParentIndent >= 0) {
+            return redactPageDescendantLine(line);
+          }
+          if (node && node.sensitive) {
+            sensitiveParentIndent = node.indent;
+            return redactPageLineValue(line);
+          }
+          return line;
+        }).join('\\n');
+      }
+      const hasFocusedSensitiveRow = forceFocusedJson || hasFocusedSensitiveDesktopRow(rawText);
+      let desktopSensitiveIndent = -1;
+      return lines.map(line => {
+        if (line.trimStart().startsWith('{')) {
+          return redactSensitiveJsonLine(line, hasFocusedSensitiveRow);
+        }
+        let indent = 0;
+        while (indent < line.length && line[indent] === ' ') indent++;
+        const trimmed = line.slice(indent);
+        if (desktopSensitiveIndent >= 0 && trimmed && indent <= desktopSensitiveIndent) {
+          desktopSensitiveIndent = -1;
+        }
+        const m = /^\\s*(?:[-+~]\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?/.exec(line);
+        if (!m) return desktopSensitiveIndent >= 0 ? redactDesktopLineValue(line, true) : line;
+        const role = m[2];
+        const name = unquoteRowField(m[3] || '');
+        if (desktopSensitiveIndent >= 0) {
+          return redactDesktopLineValue(line, true);
+        }
+        if (isSensitiveField(role, name, line)) {
+          desktopSensitiveIndent = indent;
+          return redactDesktopLineValue(line, false);
+        }
+        return line;
+      }).join('\\n');
+    };
+    const parsePageControls = (text, inlineRows) => {
+      const controls = [];
+      const stack = [];
+      const seenRefs = new Set();
+      for (const rawLine of extractSnapshotLines(text)) {
+        const node = parsePageControlLine(rawLine);
+        if (!node) continue;
+        while (stack.length > 0 && stack[stack.length - 1].indent >= node.indent) {
+          stack.pop();
+        }
+        const insideSensitive = stack.some(anc => anc.sensitive);
+        if (insideSensitive) {
+          node.sensitive = true;
+          node.descendantOfSensitive = true;
+        }
+        // Never bubble sensitive values or any descendant of a sensitive control (such as
+        // selected options under Credit Card) into ancestor subtreeText or parent alerts.
+        const safeChunk = insideSensitive
+          ? ''
+          : (node.sensitive ? (node.hasQuotedName ? node.name : '') : (node.inlineText || node.name));
+        if (safeChunk) {
+          for (const anc of stack) {
+            if (anc.subtreeLen < 4000) {
+              anc.subtreeParts.push(safeChunk);
+              anc.subtreeLen += safeChunk.length + 1;
+            }
+          }
+        }
+        if (node.role === 'option' && node.selected === true) {
+          const optLabel = node.name || node.inlineText;
+          if (optLabel) {
+            for (let i = stack.length - 1; i >= 0; i--) {
+              if (stack[i].role === 'combobox' || stack[i].role === 'listbox') {
+                stack[i].selectedOptions.push(optLabel);
+                break;
+              }
+            }
+          }
+        }
+        if (node.role === 'text' && node.inlineText && stack.length > 0) {
+          const parent = stack[stack.length - 1];
+          if ((parent.role === 'textbox' || parent.role === 'searchbox') && !parent.inlineText && parent.childTextParts.length < 20) {
+            parent.childTextParts.push(node.inlineText);
+          }
+        }
+        stack.push(node);
+        if (node.role !== 'text') {
+          if (node.ref) seenRefs.add(node.ref);
+          controls.push(node);
+        }
+      }
+      if (Array.isArray(inlineRows)) {
+        for (const row of inlineRows) {
+          const node = parsePageControlLine(row);
+          if (!node || (node.ref && seenRefs.has(node.ref))) continue;
+          if (node.ref) seenRefs.add(node.ref);
+          controls.push(node);
+        }
+      }
+      for (const ctrl of controls) {
+        if ((ctrl.role === 'combobox' || ctrl.role === 'listbox') && !ctrl.value && ctrl.selectedOptions.length > 0) {
+          ctrl.value = ctrl.selectedOptions.join(', ');
+        } else if ((ctrl.role === 'textbox' || ctrl.role === 'searchbox') && !ctrl.value && ctrl.childTextParts.length > 0) {
+          ctrl.value = ctrl.childTextParts.join('\\n');
+        }
+        const pieces = [];
+        const addPiece = s => {
+          const t = String(s || '').trim();
+          if (!t) return;
+          if (pieces.length === 0 || pieces[pieces.length - 1] !== t) pieces.push(t);
+        };
+        if (ctrl.descendantOfSensitive) {
+          ctrl.subtreeText = '[redacted]';
+        } else if (ctrl.sensitive) {
+          ctrl.subtreeText = ctrl.hasQuotedName ? ctrl.name : '[redacted]';
+        } else {
+          addPiece(ctrl.name);
+          if (ctrl.inlineText && ctrl.inlineText !== ctrl.name) addPiece(ctrl.inlineText);
+          for (const p of ctrl.subtreeParts) addPiece(p);
+          ctrl.subtreeText = pieces.join(' ');
+        }
+      }
+      return controls;
+    };
+    const parseDesktopControls = (view, fullText) => {
+      const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
+      const rows = info?.rows;
+      if (!rows || !rows.size) return [];
+      const byId = new Map();
+      const controls = [];
+      for (const [id, entry] of rows.entries()) {
+        const compactRole = String(entry.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
+        const name = unquoteRowField(entry.quotedName || '');
+        const value = unquoteRowField(entry.quotedValue || '');
+        const valLow = value.trim().toLowerCase();
+        let checked;
+        if (entry.checked === true || entry.checked === false || entry.checked === 'mixed') {
+          checked = entry.checked;
+        } else if (CHECKABLE_ROLES.has(compactRole)) {
+          if (valLow === '1' || valLow === 'true' || valLow === 'on' || valLow === 'checked') checked = true;
+          else if (valLow === 'mixed') checked = 'mixed';
+          else checked = false;
+        }
+        let selected;
+        if (entry.selected === true || entry.selected === false) {
+          selected = entry.selected;
+        } else if (SELECTABLE_ROLES.has(compactRole)) {
+          if (valLow === '1' || valLow === 'true') selected = true;
+          else selected = false;
+        }
+        const sensitive = isSensitiveField(entry.role, name, entry.desc, entry.elemId);
+        const ctrl = {
+          indent: 0,
+          role: entry.role,
+          name,
+          hasQuotedName: Boolean(entry.quotedName && entry.quotedName !== '""'),
+          desc: entry.desc || '',
+          elemId: entry.elemId || '',
+          value,
+          inlineText: '',
+          ref: '',
+          index: String(id),
+          checked,
+          selected,
+          disabled: Boolean(entry.disabled),
+          focused: Boolean(entry.focused),
+          invalid: false,
+          sensitive,
+          descendantOfSensitive: false,
+          subtreeParts: [],
+          subtreeLen: 0,
+          subtreeText: '',
+          rawLine: String(entry.rawLine || '').trim(),
+        };
+        byId.set(String(id), ctrl);
+        controls.push(ctrl);
+      }
+      const stack = [];
+      for (const rawLine of normalizeLF(fullText).split('\\n')) {
+        const m = /^(\\s*)(?:[-+~]\\s+)?\\[(\\d+)\\]\\*?/.exec(rawLine);
+        if (!m) continue;
+        const ctrl = byId.get(m[2]);
+        if (!ctrl) continue;
+        ctrl.indent = m[1].length;
+        while (stack.length > 0 && stack[stack.length - 1].indent >= ctrl.indent) {
+          stack.pop();
+        }
+        const insideSensitive = stack.some(anc => anc.sensitive);
+        if (insideSensitive) {
+          ctrl.sensitive = true;
+          ctrl.descendantOfSensitive = true;
+        }
+        const safeChunk = insideSensitive
+          ? ''
+          : (ctrl.sensitive ? (ctrl.name || ctrl.desc) : (ctrl.name || ctrl.desc || ctrl.value));
+        if (safeChunk) {
+          for (const anc of stack) {
+            if (anc.subtreeLen < 4000) {
+              anc.subtreeParts.push(safeChunk);
+              anc.subtreeLen += safeChunk.length + 1;
+            }
+          }
+        }
+        stack.push(ctrl);
+      }
+      for (const ctrl of controls) {
+        const pieces = [];
+        const addPiece = s => {
+          const t = String(s || '').trim();
+          if (!t) return;
+          if (pieces.length === 0 || pieces[pieces.length - 1] !== t) pieces.push(t);
+        };
+        if (ctrl.descendantOfSensitive) {
+          ctrl.subtreeText = '[redacted]';
+        } else if (ctrl.sensitive) {
+          ctrl.subtreeText = ctrl.name || ctrl.desc || '[redacted]';
+        } else {
+          addPiece(ctrl.name);
+          if (ctrl.desc && ctrl.desc !== ctrl.name) addPiece(ctrl.desc);
+          if (ctrl.value && ctrl.value !== ctrl.name) addPiece(ctrl.value);
+          for (const p of ctrl.subtreeParts) addPiece(p);
+          ctrl.subtreeText = pieces.join(' ');
+        }
+      }
+      return controls;
+    };
+    const extractLiveDesktopURL = (baseView, rawText, rows) => {
+      if (typeof baseView?.structuredContent?.url === 'string' && baseView.structuredContent.url.trim()) {
+        return baseView.structuredContent.url.trim();
+      }
+      if (typeof baseView?._meta?.pageURL === 'string' && baseView._meta.pageURL.trim()) {
+        return baseView._meta.pageURL.trim();
+      }
+      if (typeof baseView?._meta?.url === 'string' && baseView._meta.url.trim()) {
+        return baseView._meta.url.trim();
+      }
+      const norm = normalizeLF(rawText || '');
+      const hdrLineMatch = /^window_id=\\S+[^\\n]*\\burl=(?:"((?:[^"\\\\]|\\\\.)*)"|(https?:\\/\\/[^\\s\\]]+))/m.exec(norm);
+      if (hdrLineMatch) {
+        const candidate = hdrLineMatch[1] ? unquoteRowField('"' + hdrLineMatch[1] + '"') : hdrLineMatch[2];
+        if (candidate && extractOrigin(candidate)) return candidate.trim();
+      }
+      if (rows && rows.size > 0) {
+        for (const entry of rows.values()) {
+          const compactRole = String(entry.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
+          if (compactRole === 'axwebarea' || compactRole === 'documentweb' || compactRole === 'document') {
+            const webAreaUrl = /\\burl=(?:"((?:[^"\\\\]|\\\\.)*)"|(https?:\\/\\/[^\\s\\]]+))/.exec(String(entry.rawLine || ''));
+            if (webAreaUrl) {
+              const cand = webAreaUrl[1] ? unquoteRowField('"' + webAreaUrl[1] + '"') : webAreaUrl[2];
+              if (cand && extractOrigin(cand)) return cand.trim();
+            }
+            break;
+          }
+          const group = expectCanonicalDesktopRole(entry.role);
+          if (group === 'textinput' || group === 'combobox') {
+            const val = unquoteRowField(entry.quotedValue || '').trim();
+            if (val && extractOrigin(val)) return val;
+          }
+        }
+      }
+      return '';
+    };
+    const detectTruncatedOrOmittedTree = (result, rawText) => {
+      if (result?._meta?.truncated === true || result?.structuredContent?.truncated === true) {
+        return 'truncated window tree';
+      }
+      const metaOmitted = Number(result?._meta?.omitted ?? result?.structuredContent?.omitted ?? 0);
+      if (Number.isFinite(metaOmitted) && metaOmitted > 0) {
+        return 'incomplete window tree (' + metaOmitted + ' omitted)';
+      }
+      const parts = Array.isArray(result?.content) ? result.content : [];
+      for (const p of parts) {
+        if (!p || p.type !== 'text' || typeof p.text !== 'string') continue;
+        const t = p.text.trim();
+        if (t.startsWith('{') && t.endsWith('}')) {
+          try {
+            const parsedJson = parse(t);
+            if (parsedJson && typeof parsedJson === 'object') {
+              const jsonOmitted = Number(parsedJson.omitted ?? 0);
+              if (Number.isFinite(jsonOmitted) && jsonOmitted > 0) {
+                return 'incomplete window tree (' + jsonOmitted + ' omitted)';
+              }
+              if (parsedJson.truncated === true) {
+                return 'truncated window tree';
+              }
+            }
+          } catch {}
+        }
+      }
+      const norm = normalizeLF(rawText || '');
+      const omitMatch = /\\b(\\d+)\\s+(?:more\\s+)?(?:elements|controls)\\s+omitted\\b/i.exec(norm);
+      if (omitMatch && Number(omitMatch[1]) > 0) {
+        return 'incomplete window tree (' + omitMatch[1] + ' omitted)';
+      }
+      if (/\\bmore controls than one read covers\\b/i.test(norm)) {
+        return 'truncated window tree';
+      }
+      return '';
+    };
+    const extractDesktopWindowTitle = (view, fullText) => {
+      const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+      if (flags?.liveTitle) return flags.liveTitle;
+      if (typeof view?.title === 'string' && view.title.trim()) return view.title.trim();
+      if (typeof view?.structuredContent?.title === 'string' && view.structuredContent.title.trim()) {
+        return view.structuredContent.title.trim();
+      }
+      const norm = normalizeLF(fullText);
+      const linuxTitle = /^Window "((?:[^"\\\\]|\\\\.)*)"/m.exec(norm);
+      if (linuxTitle) return unquoteRowField('"' + linuxTitle[1] + '"');
+      const headerTitle = /^window_id=\\S+[^\\n]*\\btitle="((?:[^"\\\\]|\\\\.)*)"/m.exec(norm);
+      if (headerTitle) return unquoteRowField('"' + headerTitle[1] + '"');
+      const rootWin = /\\[0\\]\\s+(?:AXWindow|Window)\\s+("(?:[^"\\\\]|\\\\.)*")/.exec(norm);
+      if (rootWin) return unquoteRowField(rootWin[1]);
+      return '';
+    };
+    const viewURLForExpect = (view, surfaceKind) => {
+      const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+      if (surfaceKind === 'page') return String(view?.url || '');
+      if (flags && typeof flags.liveURL === 'string') return flags.liveURL;
+      if (typeof view?.structuredContent?.url === 'string' && view.structuredContent.url.trim()) {
+        return view.structuredContent.url.trim();
+      }
+      return typeof view?.url === 'string' ? view.url.trim() : '';
+    };
+    const viewTitleForExpect = (view, fullText, surfaceKind) => {
+      if (surfaceKind === 'page') return String(view?.title || '');
+      return extractDesktopWindowTitle(view, fullText);
+    };
+    const extractVisibleAlerts = controls => {
+      const high = [];
+      const normal = [];
+      const seen = new Set();
+      for (const ctrl of controls) {
+        const compact = String(ctrl.role || '').toLowerCase().replace(/[\\s_-]+/g, '');
+        const isAlertRole = ALERT_SURFACE_ROLES.has(compact);
+        if (!isAlertRole && !ctrl.invalid) continue;
+        const body = ctrl.descendantOfSensitive
+          ? '[redacted]'
+          : (ctrl.sensitive ? (ctrl.hasQuotedName || ctrl.desc ? (ctrl.name || ctrl.desc) : '[redacted]') : (ctrl.subtreeText || ctrl.name || ctrl.value));
+        const cleanBody = sanitizeInline(body, 160);
+        if (!cleanBody) continue;
+        const tag = ctrl.invalid && !isAlertRole ? 'invalid ' + ctrl.role : ctrl.role;
+        const entry = '[' + tag + '] ' + cleanBody;
+        if (seen.has(entry)) continue;
+        seen.add(entry);
+        if (compact === 'alert' || compact === 'alertdialog' || compact === 'axalert' || ctrl.invalid) {
+          high.push(entry);
+        } else {
+          normal.push(entry);
+        }
+      }
+      return high.concat(normal).slice(0, 5);
+    };
+    const summarizeControl = (ctrl, spec) => {
+      const descSensitive = Boolean(ctrl.descendantOfSensitive);
+      const sensitive = descSensitive || Boolean(ctrl.sensitive) || isSensitiveField(ctrl.role, ctrl.hasQuotedName ? ctrl.name : '', ctrl.desc, ctrl.elemId);
+      const out = { role: ctrl.role };
+      const label = descSensitive ? '[redacted]' : (ctrl.name || ctrl.desc || ctrl.elemId || '');
+      if (label || spec.name) out.name = sanitizeInline(label, 120);
+      if (spec.value !== null || ctrl.value !== '') {
+        out.value = sensitive ? '[redacted]' : sanitizeInline(ctrl.value, 160);
+      }
+      if (spec.checked !== undefined || ctrl.checked === true || ctrl.checked === 'mixed') {
+        out.checked = ctrl.checked === undefined ? null : ctrl.checked;
+      }
+      if (spec.selected !== undefined || ctrl.selected === true) {
+        out.selected = ctrl.selected === undefined ? null : ctrl.selected;
+      }
+      if (spec.disabled !== undefined || ctrl.disabled === true) {
+        out.disabled = ctrl.disabled;
+      }
+      if (spec.textScopedToControl) {
+        out.text = sensitive ? '[redacted]' : sanitizeInline(ctrl.subtreeText || label || ctrl.value, 160);
+      }
+      if (ctrl.ref) out.ref = ctrl.ref;
+      else if (ctrl.index) out.index = ctrl.index;
+      return out;
+    };
+    const describeControlLocator = spec => {
+      const parts = [];
+      if (spec.role) parts.push(spec.role);
+      if (spec.name) parts.push(safeJsonStringify(spec.name.display));
+      if (!parts.length) {
+        if (spec.value) parts.push('value=' + (spec.sensitiveTarget ? '[redacted]' : safeJsonStringify(spec.value.display)));
+        if (spec.checked !== undefined) parts.push('checked=' + spec.checked);
+        if (spec.selected !== undefined) parts.push('selected=' + spec.selected);
+        if (spec.disabled !== undefined) parts.push('disabled=' + spec.disabled);
+      }
+      return parts.join(' ') || 'control';
+    };
+    const controlMatchesLocator = (ctrl, spec, surfaceKind) => {
+      if (spec.role && !expectRoleMatches(spec.role, ctrl.role, surfaceKind)) return false;
+      if (spec.name) {
+        const candidates = [ctrl.name];
+        if (ctrl.desc) candidates.push(ctrl.desc);
+        if (ctrl.elemId) candidates.push(ctrl.elemId);
+        if (!candidates.some(c => spec.name.test(c))) return false;
+      }
+      return true;
+    };
+    const controlMatchesState = (ctrl, spec) => {
+      if (spec.value) {
+        const valOk = spec.value.test(ctrl.value) ||
+          (Array.isArray(ctrl.selectedOptions) && ctrl.selectedOptions.some(opt => spec.value.test(opt)));
+        if (!valOk) return false;
+      }
+      if (spec.checked !== undefined && ctrl.checked !== spec.checked) return false;
+      if (spec.selected !== undefined && ctrl.selected !== spec.selected) return false;
+      if (spec.disabled !== undefined && ctrl.disabled !== spec.disabled) return false;
+      if (spec.textScopedToControl) {
+        const combined = ctrl.sensitive ? (ctrl.name || '') : (ctrl.subtreeText || ctrl.name || ctrl.value || '');
+        if (!spec.text.test(combined)) return false;
+      }
+      return true;
+    };
+    const buildBoundedExpectPayload = (expectedSummary, actual, diff, alerts, elapsedMs) => {
+      const maxEncodedBytes = 3584;
+      const tier1 = {
+        expected: expectedSummary,
+        actual,
+        diff,
+        alerts,
+        elapsed_ms: elapsedMs,
+      };
+      if (encodedJsonByteLength(tier1) <= maxEncodedBytes) return tier1;
+      const trimmedActual = { ...actual };
+      delete trimmedActual.nearby_controls;
+      delete trimmedActual.controls;
+      const tier2 = {
+        expected: expectedSummary,
+        actual: trimmedActual,
+        diff: Array.isArray(diff) ? diff.slice(0, 4) : diff,
+        alerts: Array.isArray(alerts) ? alerts.slice(0, 3) : alerts,
+        elapsed_ms: elapsedMs,
+      };
+      if (encodedJsonByteLength(tier2) <= maxEncodedBytes) return tier2;
+      for (const maxStr of [96, 48, 24]) {
+        const tier3 = {
+          expected: shrinkJsonValue(expectedSummary, maxStr),
+          actual: shrinkJsonValue(trimmedActual, maxStr),
+          diff: shrinkJsonValue(Array.isArray(diff) ? diff.slice(0, 3) : [], maxStr),
+          alerts: shrinkJsonValue(Array.isArray(alerts) ? alerts.slice(0, 2) : [], maxStr),
+          elapsed_ms: elapsedMs,
+          truncated: true,
+        };
+        if (encodedJsonByteLength(tier3) <= maxEncodedBytes) return tier3;
+      }
+      const minimal = {
+        expected: shrinkJsonValue(expectedSummary, 16),
+        actual: { truncated: true },
+        diff: shrinkJsonValue(Array.isArray(diff) ? diff.slice(0, 1) : [], 16),
+        alerts: [],
+        elapsed_ms: elapsedMs,
+        truncated: true,
+      };
+      if (encodedJsonByteLength(minimal) <= maxEncodedBytes) return minimal;
+      return {
+        expected: { truncated: true },
+        actual: { truncated: true },
+        diff: [{ field: Array.isArray(diff) && diff[0]?.field ? String(diff[0].field).slice(0, 24) : 'expect', expected: '[truncated]', actual: '[truncated]' }],
+        alerts: [],
+        elapsed_ms: elapsedMs,
+        truncated: true,
+      };
+    };
+    const makeRedactedSoftView = (view, surfaceKind) => {
+      if (!view || typeof view !== 'object') return view;
+      const origText = typeof view.text === 'string' ? view.text : '';
+      const allPartsText = Array.isArray(view.content)
+        ? origText + '\\n' + view.content.map(p => (p && p.type === 'text' && typeof p.text === 'string' ? p.text : '')).join('\\n')
+        : origText;
+      const focusedSensitive = surfaceKind !== 'page' && hasFocusedSensitiveDesktopRow(allPartsText);
+      const redactedText = redactSensitiveViewText(origText, surfaceKind, focusedSensitive);
+      let redactedContent = view.content;
+      let contentChanged = false;
+      if (Array.isArray(view.content)) {
+        redactedContent = view.content.map(part => {
+          if (part && part.type === 'text' && typeof part.text === 'string') {
+            const nextText = redactSensitiveViewText(part.text, surfaceKind, focusedSensitive);
+            if (nextText !== part.text) {
+              contentChanged = true;
+              return Object.freeze({ ...part, text: nextText });
+            }
+          }
+          return part;
+        });
+      }
+      if (redactedText === origText && !contentChanged) return view;
+      const wrapped = Object.freeze({
+        ...view,
+        text: redactedText,
+        ...(Array.isArray(redactedContent) ? { content: redactedContent } : {}),
+      });
+      const flags = wmGet(viewDriverFlags, view);
+      if (flags) wmSet(viewDriverFlags, wrapped, flags);
+      const info = wmGet(viewParsedInfo, view);
+      if (info) wmSet(viewParsedInfo, wrapped, info);
+      const inlineRows = wmGet(pageViewInlineRows, view);
+      if (inlineRows) wmSet(pageViewInlineRows, wrapped, inlineRows);
+      return wrapped;
+    };
+    const throwExpectationFailed = (spec, evalRes, elapsedMs, latestView, latestText, surfaceKind) => {
+      const payload = buildBoundedExpectPayload(spec.expectedSummary, evalRes.actual, evalRes.diff, evalRes.alerts, elapsedMs);
+      const payloadJson = safeJsonStringify(payload);
+      const diffParts = evalRes.diff.slice(0, 4).map(d => d.field + ': expected ' + safeJsonStringify(d.expected) + ', actual ' + safeJsonStringify(d.actual));
+      const alertsNote = evalRes.alerts.length > 0 ? '; alerts: ' + sanitizeInline(evalRes.alerts.slice(0, 3).join(' | '), 220) : '';
+      const header =
+        'COMPUTER_EXPECTATION_FAILED: Expected ' +
+        sanitizeInline(safeJsonStringify(payload.expected), 220) +
+        ' within ' +
+        elapsedMs +
+        'ms; actual ' +
+        sanitizeInline(diffParts.join('; ') || safeJsonStringify(payload.actual), 260) +
+        alertsNote +
+        '. Do not blindly replay the write if the UI already changed or shows an error.';
+      const redactedText = redactSensitiveViewText(latestText, surfaceKind).trim();
+      const clipped = redactedText
+        ? (redactedText.length > 4000 ? redactedText.slice(0, 4000) + '\\n...(truncated)' : redactedText)
+        : '';
+      const err = new Error(clipped ? header + '\\nCurrent view after failure:\\n' + clipped : header);
+      const guestCopy = deepFreezeClone(payload);
+      Object.defineProperties(err, {
+        code: { value: 'COMPUTER_EXPECTATION_FAILED', enumerable: true },
+        expected: { value: guestCopy.expected, enumerable: true },
+        actual: { value: guestCopy.actual, enumerable: true },
+        diff: { value: guestCopy.diff, enumerable: true },
+        alerts: { value: guestCopy.alerts, enumerable: true },
+        elapsedMs: { value: elapsedMs, enumerable: true },
+        view: { value: makeRedactedSoftView(latestView, surfaceKind), enumerable: true },
+        __noAutoContext: { value: true },
+      });
+      wmSet(expectationErrorDetails, err, payloadJson);
+      throw err;
+    };
+    const runExpect = async (initialView, observeFn, target, opts, surfaceKind, ui, checkInitialRev, useWaitPoll = false, callsPerPoll = 1) => {
+      const spec = parseExpectTarget(target);
+      const opt = parseExpectOpts(opts);
+      const revNs = surfaceKind === 'page' ? 'browser' : 'computer';
+      const staleError = () => new Error(
+        surfaceKind === 'page'
+          ? 'This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view'
+          : 'Window observation expired; observe again',
+      );
+      let expectedRev = revisions[revNs];
+      const assertRevisionCurrent = () => {
+        if (revisions[revNs] !== expectedRev) throw staleError();
+      };
+      const assertObservedViewRevision = view => {
+        const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+        const viewRev = flags && typeof flags.getRevision === 'function' ? flags.getRevision() : flags?.revision;
+        if (typeof viewRev === 'number' && viewRev !== revisions[revNs]) {
+          throw staleError();
+        }
+        expectedRev = revisions[revNs];
+      };
+      if (checkInitialRev) checkInitialRev();
+      else assertObservedViewRevision(initialView);
+      const assertExpectNotAborted = view => {
+        const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+        const botWall = flags ? flags.botWall === true : Boolean(view?._meta?.bot_wall?.detected);
+        if (botWall) {
+          throw new Error('COMPUTER_BOT_WALL: expect aborted because a bot wall or challenge appeared.');
+        }
+        const closed = flags ? flags.windowClosed === true : view?._meta?.window_closed === true;
+        if (closed) {
+          throw new Error('COMPUTER_WINDOW_NOT_FOUND: expect aborted because the target window closed.');
+        }
+      };
+      const textForExpect = view => {
+        if (surfaceKind === 'desktop') {
+          const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
+          if (info && typeof info.fullText === 'string') return info.fullText;
+        }
+        return String(view?.text || '');
+      };
+      const unreadableForExpect = view => {
+        const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+        if (surfaceKind === 'desktop') {
+          if (flags ? flags.otherSpace : view?._meta?.window_other_space === true) return 'window_other_space';
+          if (flags ? flags.offscreen : view?._meta?.window_offscreen === true) return 'window_offscreen';
+          const degraded = flags
+            ? flags.degradedReason
+            : ((typeof view?._meta?.degraded_reason === 'string' && view._meta.degraded_reason.trim()) ||
+              (typeof view?.structuredContent?.degraded_reason === 'string' && view.structuredContent.degraded_reason.trim()) ||
+              '');
+          if (degraded) return 'degraded (' + degraded + ')';
+          if (flags ? flags.windowTreeEmpty : view?._meta?.window_tree_empty === true) return 'empty window tree';
+          if (flags?.partial === true) return flags.partialReason || 'partial window view';
+          const info = view && typeof view === 'object' ? wmGet(viewParsedInfo, view) : null;
+          if (info && (info.hasTreeText === false || info.emptyTree === true)) return 'empty window tree';
+          if (!info && (!view?.text || !String(view.text).trim())) return 'empty window tree';
+          return '';
+        }
+        if (surfaceKind === 'page') {
+          if (typeof view?.text !== 'string') return 'empty page snapshot';
+          if (flags?.ariaEmpty === true) return 'empty page snapshot';
+          const inlineRows = wmGet(pageViewInlineRows, view);
+          const hasInline = Array.isArray(inlineRows) && inlineRows.length > 0;
+          const norm = normalizeLF(view.text);
+          const snap = findLastSnapshotYaml(norm);
+          if (flags?.hasSnapshot === false) return 'missing page snapshot';
+          if (snap) {
+            const nonEmpty = snap.body ? snap.body.split('\\n').some(line => line.trim().length > 0) : false;
+            if (!nonEmpty && !hasInline) return 'empty page snapshot';
+            return '';
+          }
+          if (/(?:^|\\n)### Page(?:\\n|$)/.test(norm) && !hasInline) {
+            return 'missing page snapshot';
+          }
+          const parsedControls = parsePageControls(view.text, inlineRows);
+          if (parsedControls.length === 0 && !hasInline) {
+            return 'empty page snapshot';
+          }
+          return '';
+        }
+        return '';
+      };
+      const needsInitialFullRead = view => {
+        const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+        if (surfaceKind === 'desktop') return Boolean(flags?.partial);
+        if (surfaceKind === 'page') {
+          if (flags?.hasSnapshot === false) return true;
+          const norm = normalizeLF(String(view?.text || ''));
+          return /(?:^|\\n)### Page(?:\\n|$)/.test(norm) && findLastSnapshotYaml(norm) === null;
+        }
+        return false;
+      };
+      const controlsForView = (view, fullText) => surfaceKind === 'page'
+        ? parsePageControls(fullText, wmGet(pageViewInlineRows, view))
+        : parseDesktopControls(view, fullText);
+      const evaluate = view => {
+        assertExpectNotAborted(view);
+        const unreadable = unreadableForExpect(view);
+        if (unreadable) {
+          return {
+            ok: false,
+            actual: { unreadable },
+            diff: [{ field: 'view', expected: 'readable view', actual: unreadable }],
+            alerts: [],
+          };
+        }
+        const fullText = textForExpect(view);
+        const actual = {};
+        const diff = [];
+        let parsedControls = null;
+        const getControls = () => {
+          if (parsedControls === null) parsedControls = controlsForView(view, fullText);
+          return parsedControls;
+        };
+        if (spec.url) {
+          const curUrl = viewURLForExpect(view, surfaceKind);
+          actual.url = sanitizeInline(curUrl, 200);
+          if (!spec.url.test(curUrl)) {
+            diff.push({ field: 'url', expected: sanitizeInline(spec.url.display, 160), actual: actual.url });
+          }
+        }
+        if (spec.title) {
+          const curTitle = viewTitleForExpect(view, fullText, surfaceKind);
+          actual.title = sanitizeInline(curTitle, 160);
+          if (!spec.title.test(curTitle)) {
+            diff.push({ field: 'title', expected: sanitizeInline(spec.title.display, 160), actual: actual.title });
+          }
+        }
+        if (spec.notText) {
+          const present = spec.notText.test(fullText);
+          if (present) {
+            actual.not_text_present = true;
+            diff.push({ field: 'notText', expected: 'absent: ' + sanitizeInline(spec.notText.display, 120), actual: 'present' });
+          }
+        }
+        if (spec.text && !spec.textScopedToControl) {
+          const matched = spec.text.test(fullText);
+          if (!spec.hasControlSpec && spec.wantGone) {
+            if (matched) {
+              actual.text_present = true;
+              diff.push({ field: 'text', expected: 'gone: ' + sanitizeInline(spec.text.display, 120), actual: 'still present' });
+            }
+          } else if (!matched) {
+            actual.text_matched = false;
+            diff.push({ field: 'text', expected: sanitizeInline(spec.text.display, 120), actual: 'not found' });
+          }
+        }
+        if (spec.hasControlSpec) {
+          const controls = getControls();
+          const locatorMatches = controls.filter(c => controlMatchesLocator(c, spec, surfaceKind));
+          const fullMatches = locatorMatches.filter(c => controlMatchesState(c, spec));
+          if (spec.wantGone) {
+            actual.matched_count = fullMatches.length;
+            if (fullMatches.length > 0) {
+              actual.control = summarizeControl(fullMatches[0], spec);
+              diff.push({ field: 'gone', expected: true, actual: 'still present (' + fullMatches.length + ')' });
+            }
+          } else if (fullMatches.length > 0) {
+            actual.matched_count = fullMatches.length;
+            actual.control = summarizeControl(fullMatches[0], spec);
+          } else if (locatorMatches.length > 0) {
+            actual.matched_count = locatorMatches.length;
+            const cand = locatorMatches[0];
+            const summary = summarizeControl(cand, spec);
+            actual.control = summary;
+            if (locatorMatches.length > 1) {
+              actual.controls = locatorMatches.slice(0, 3).map(c => summarizeControl(c, spec));
+            }
+            const sensitive = Boolean(cand.sensitive || cand.descendantOfSensitive) || isSensitiveField(cand.role, cand.hasQuotedName ? cand.name : '', cand.desc, cand.elemId) || spec.sensitiveTarget;
+            if (spec.value) {
+              const valOk = spec.value.test(cand.value) ||
+                (Array.isArray(cand.selectedOptions) && cand.selectedOptions.some(opt => spec.value.test(opt)));
+              if (!valOk) {
+                diff.push({
+                  field: 'value',
+                  expected: sensitive ? '[redacted]' : sanitizeInline(spec.value.display, 120),
+                  actual: sensitive ? '[redacted]' : sanitizeInline(cand.value, 120),
+                });
+              }
+            }
+            if (spec.checked !== undefined && cand.checked !== spec.checked) {
+              diff.push({ field: 'checked', expected: spec.checked, actual: cand.checked === undefined ? null : cand.checked });
+            }
+            if (spec.selected !== undefined && cand.selected !== spec.selected) {
+              diff.push({ field: 'selected', expected: spec.selected, actual: cand.selected === undefined ? null : cand.selected });
+            }
+            if (spec.disabled !== undefined && cand.disabled !== spec.disabled) {
+              diff.push({ field: 'disabled', expected: spec.disabled, actual: cand.disabled });
+            }
+            if (spec.textScopedToControl) {
+              const combined = sensitive ? (cand.name || '') : (cand.subtreeText || cand.name || cand.value || '');
+              if (!spec.text.test(combined)) {
+                diff.push({
+                  field: 'text',
+                  expected: sensitive ? '[redacted]' : sanitizeInline(spec.text.display, 120),
+                  actual: sensitive ? '[redacted]' : sanitizeInline(combined, 120),
+                });
+              }
+            }
+          } else {
+            actual.matched_count = 0;
+            actual.control = null;
+            const nearby = [];
+            for (const c of controls) {
+              if (nearby.length >= 5) break;
+              if (spec.role && !expectRoleMatches(spec.role, c.role, surfaceKind)) continue;
+              const lbl = c.descendantOfSensitive ? '[redacted]' : (c.name || c.desc || c.elemId || '');
+              if (lbl) nearby.push(c.role + ' ' + safeJsonStringify(sanitizeInline(lbl, 60)));
+            }
+            if (nearby.length > 0) actual.nearby_controls = nearby;
+            diff.push({ field: 'control', expected: describeControlLocator(spec), actual: 'not found' });
+          }
+        }
+        const viewFlags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
+        const truncatedReason = viewFlags?.truncatedReason || '';
+        if (diff.length === 0 && truncatedReason && (spec.wantGone || spec.notText)) {
+          actual.incomplete = truncatedReason;
+          diff.push({ field: 'view', expected: 'complete view for absence check', actual: truncatedReason });
+        }
+        const ok = diff.length === 0;
+        const alerts = (!ok || opt.soft) ? extractVisibleAlerts(getControls()) : [];
+        return { ok, actual, diff, alerts };
+      };
+      const startedAt = dateNow();
+      const deadline = startedAt + opt.timeoutMs;
+      const pollOpts = useWaitPoll
+        ? { full: true, screenshot: false, wait_poll: true }
+        : { full: true, screenshot: false };
+      let current = initialView;
+      if (needsInitialFullRead(current)) {
+        assertExpectNotAborted(current);
+        assertRevisionCurrent();
+        if (next + callsPerPoll <= maxCalls) {
+          current = surfaceKind === 'desktop'
+            ? await observeFn(pollOpts)
+            : await observeFn();
+          assertObservedViewRevision(current);
+        }
+      }
+      let evalRes = evaluate(current);
+      if (evalRes.ok) {
+        if (opt.soft) {
+          return Object.freeze({
+            ok: true,
+            view: current,
+            expected: deepFreezeClone(spec.expectedSummary),
+            actual: deepFreezeClone(evalRes.actual),
+            diff: null,
+            alerts: deepFreezeClone(evalRes.alerts),
+            elapsedMs: dateNow() - startedAt,
+          });
+        }
+        return current;
+      }
+      if (opt.timeoutMs > 0) {
+        const backoff = [150, 200, 250, 300, 300, 300, 400, 500, 500, 750];
+        const maxPolls = 25;
+        for (let poll = 0; poll < maxPolls; poll++) {
+          assertRevisionCurrent();
+          const remaining = deadline - dateNow();
+          if (remaining < 10) break;
+          const remSleepCount = maxExecSleeps - execSleepCount;
+          const remSleepMs = maxExecSleepMs - execSleepTotalMs;
+          if (remSleepCount <= 0 || remSleepMs < 10 || next + callsPerPoll > maxCalls) break;
+          const baseStep = opt.intervalMs !== null ? opt.intervalMs : backoff[Math.min(poll, backoff.length - 1)];
+          const step = Math.min(baseStep, remaining, remSleepMs);
+          if (step < 10) break;
+          await sleepMs(owner, step);
+          assertRevisionCurrent();
+          if (next + callsPerPoll > maxCalls) break;
+          current = surfaceKind === 'desktop'
+            ? await observeFn(pollOpts)
+            : await observeFn();
+          assertObservedViewRevision(current);
+          evalRes = evaluate(current);
+          if (evalRes.ok) {
+            if (opt.soft) {
+              return Object.freeze({
+                ok: true,
+                view: current,
+                expected: deepFreezeClone(spec.expectedSummary),
+                actual: deepFreezeClone(evalRes.actual),
+                diff: null,
+                alerts: deepFreezeClone(evalRes.alerts),
+                elapsedMs: dateNow() - startedAt,
+              });
+            }
+            return current;
+          }
+        }
+      }
+      const elapsedMs = dateNow() - startedAt;
+      if (opt.soft) {
+        return Object.freeze({
+          ok: false,
+          view: makeRedactedSoftView(current, surfaceKind),
+          expected: deepFreezeClone(spec.expectedSummary),
+          actual: deepFreezeClone(evalRes.actual),
+          diff: deepFreezeClone(evalRes.diff),
+          alerts: deepFreezeClone(evalRes.alerts),
+          elapsedMs,
+        });
+      }
+      throwExpectationFailed(spec, evalRes, elapsedMs, current, textForExpect(current), surfaceKind);
+    };
+    const failExpectCallBudget = (target, opts) => {
+      const spec = parseExpectTarget(target);
+      const opt = parseExpectOpts(opts);
+      const evalRes = {
+        ok: false,
+        actual: { call_budget_exhausted: true },
+        diff: [{ field: 'budget', expected: 'calls available', actual: 'call budget exhausted' }],
+        alerts: [],
+      };
+      if (opt.soft) {
+        return Object.freeze({
+          ok: false,
+          view: null,
+          expected: deepFreezeClone(spec.expectedSummary),
+          actual: deepFreezeClone(evalRes.actual),
+          diff: deepFreezeClone(evalRes.diff),
+          alerts: [],
+          elapsedMs: 0,
+        });
+      }
+      throwExpectationFailed(spec, evalRes, 0, null, '', 'desktop');
+    };
     const buildPageView = (snapshot, revision, ui, viewOpts = null) => {
       const wantCompact = !(viewOpts && typeof viewOpts === 'object' && viewOpts.compact === false);
       const read = async (obsOpts) => {
@@ -2032,8 +3605,16 @@ const bridgeBytecode =
       };
       let pageView;
       const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      const expect = (target, opts) => runExpect(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      const pageBotWallDetected = Boolean(snapshot?._meta?.bot_wall?.detected);
+      const frozenPageMeta = snapshot?._meta?.bot_wall
+        ? Object.freeze({
+            ...snapshot._meta,
+            bot_wall: Object.freeze({ ...snapshot._meta.bot_wall }),
+          })
+        : null;
       pageView = Object.freeze({
-        ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
+        ...(frozenPageMeta ? { _meta: frozenPageMeta } : {}),
         text: snapshotText,
         url: pageURL,
         title: pageTitle,
@@ -2042,6 +3623,7 @@ const bridgeBytecode =
         full,
         waitFor,
         wait_for: waitFor,
+        expect,
         capture,
         clickAt,
         screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
@@ -2118,6 +3700,13 @@ const bridgeBytecode =
           ...(Array.isArray(info.compactParts) ? { compactParts: info.compactParts } : {}),
         });
       }
+      wmSet(viewDriverFlags, pageView, Object.freeze({
+        botWall: pageBotWallDetected,
+        windowClosed: false,
+        revision,
+        hasSnapshot: snapshot?._meta?.hasSnapshot === false ? false : hasSnapshotBlock(snapshot),
+        ariaEmpty: snapshot?._meta?.ariaEmpty === true,
+      }));
       return pageView;
     };
     const normalizeObserveExtra = raw => {
@@ -2362,24 +3951,26 @@ const bridgeBytecode =
       };
       const wrap = (sess, baseView, linRows = null, wrapOpts = null) => {
         const resolvedWrapOpts = typeof wrapOpts === 'string'
-          ? { advisoryNote: wrapOpts, compact: true }
+          ? { advisoryNote: wrapOpts, compact: true, isFiltered: false }
           : (wrapOpts && typeof wrapOpts === 'object' ? wrapOpts : {});
         const hpCompact = resolvedWrapOpts.compact !== false;
         const advisoryNote = typeof resolvedWrapOpts.advisoryNote === 'string' ? resolvedWrapOpts.advisoryNote : '';
+        const isFiltered = Boolean(resolvedWrapOpts.isFiltered);
         const rewrap = (nextBase, nextLinRows = null) => wrap(sess, nextBase, nextLinRows, { compact: hpCompact });
         const everyday = isDarwin && sess.channel === 'everyday_chrome';
         const baseInfo = baseView && typeof baseView === 'object' ? wmGet(viewParsedInfo, baseView) : null;
         const obs = async o => {
           const oObj = o && typeof o === 'object' ? o : {};
           const nextCompact = typeof oObj.compact === 'boolean' ? oObj.compact : hpCompact;
+          const filtered = oObj.query !== undefined || oObj.max_depth !== undefined || oObj.max_elements !== undefined || oObj.include_accessibility_tree === false;
           if (sess.linuxActive) {
             const raw = await c.get_window_state(normLinuxObs(oObj));
             const txt = textOf(raw);
             const wrappedRaw = {...raw, text: txt};
             if (wmHas(rawReplyCompact, raw)) wmSet(rawReplyCompact, wrappedRaw, wmGet(rawReplyCompact, raw));
-            return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: nextCompact });
+            return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: nextCompact, isFiltered: filtered });
           }
-          return wrap(sess, await ui.window(sess.pid, sess.window_id).observe({...oObj, compact: nextCompact}), null, { compact: nextCompact });
+          return wrap(sess, await ui.window(sess.pid, sess.window_id).observe({...oObj, compact: nextCompact}), null, { compact: nextCompact, isFiltered: filtered });
         };
         const wrapLinuxOrObs = async res => {
           const parts = Array.isArray(res?.content) ? res.content : [];
@@ -2517,23 +4108,34 @@ const bridgeBytecode =
           if (hvRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
         };
         const waitFor = (target, opts) => runWaitFor(hv, obs, target, opts, 'desktop', ui, checkHvRev, !sess.linuxActive);
+        const expect = (target, opts) => runExpect(hv, obs, target, opts, 'desktop', ui, checkHvRev, !sess.linuxActive);
         const baseDegraded = typeof baseView?.structuredContent?.degraded_reason === 'string' ? baseView.structuredContent.degraded_reason.trim() : '';
         const hvMeta = baseView?._meta || baseDegraded
           ? { ...(baseView?._meta && typeof baseView._meta === 'object' ? baseView._meta : {}), ...(baseDegraded && !baseView?._meta?.degraded_reason ? { degraded_reason: baseDegraded } : {}) }
           : null;
         const rawBaseText = typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []});
         const hvText = advisoryNote ? (rawBaseText ? rawBaseText + '\\n' + advisoryNote : advisoryNote) : rawBaseText;
+        const baseFlags = baseView && typeof baseView === 'object' ? wmGet(viewDriverFlags, baseView) : null;
+        const liveURL = extractLiveDesktopURL(baseView, rawBaseText, rowsOf()) || baseFlags?.liveURL || '';
+        const hvURL = liveURL || sess.url;
+        const frozenHvMeta = hvMeta
+          ? Object.freeze({
+              ...hvMeta,
+              ...(hvMeta.bot_wall && typeof hvMeta.bot_wall === 'object' ? { bot_wall: Object.freeze({ ...hvMeta.bot_wall }) } : {}),
+            })
+          : null;
         hv = Object.freeze({
-          ...(hvMeta ? { _meta: hvMeta } : {}),
+          ...(frozenHvMeta ? { _meta: frozenHvMeta } : {}),
           ...(Array.isArray(baseView?.content) ? { content: baseView.content } : {}),
           ...(advisoryNote ? { note: advisoryNote } : {}),
           text: hvText,
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
-          channel: sess.channel, isolated: sess.isolated, url: sess.url,
+          channel: sess.channel, isolated: sess.isolated, url: hvURL,
           observe: obs,
           full: fullOpts => obs({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
           waitFor,
           wait_for: waitFor,
+          expect,
           screenshot: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
           capture: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
           click,
@@ -2566,10 +4168,26 @@ const bridgeBytecode =
           const linuxState = parts.find(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
           const hasTreeText = Boolean(linuxState);
           const emptyTree = Boolean(linuxState && isEmptyDesktopTree(linuxState.text, linRows));
-          wmSet(viewParsedInfo, hv, { rows: linRows, reindexed: false, linuxNative: true, fullText: rawBaseText, revision: revisions.computer, hasTreeText, emptyTree });
+          wmSet(viewParsedInfo, hv, { rows: linRows, reindexed: false, linuxNative: true, fullText: rawBaseText, revision: hvRevision, hasTreeText, emptyTree });
         } else if (baseInfo) {
           wmSet(viewParsedInfo, hv, baseInfo);
+        } else {
+          wmSet(viewParsedInfo, hv, { rows: new Map(), reindexed: false, linuxNative: Boolean(sess.linuxActive), fullText: rawBaseText, revision: hvRevision, hasTreeText: Boolean(rawBaseText), emptyTree: !rawBaseText.trim() });
         }
+        wmSet(viewDriverFlags, hv, Object.freeze({
+          botWall: Boolean(baseFlags ? baseFlags.botWall : baseView?._meta?.bot_wall?.detected),
+          windowClosed: Boolean(baseFlags ? baseFlags.windowClosed : baseView?._meta?.window_closed === true),
+          otherSpace: Boolean(baseFlags ? baseFlags.otherSpace : baseView?._meta?.window_other_space === true),
+          offscreen: Boolean(baseFlags ? baseFlags.offscreen : baseView?._meta?.window_offscreen === true),
+          degradedReason: baseFlags ? baseFlags.degradedReason : ((typeof hvMeta?.degraded_reason === 'string' && hvMeta.degraded_reason.trim()) || ''),
+          windowTreeEmpty: Boolean(baseFlags ? baseFlags.windowTreeEmpty : baseView?._meta?.window_tree_empty === true),
+          partial: Boolean(isFiltered || baseFlags?.partial),
+          partialReason: isFiltered ? 'filtered window view' : (baseFlags?.partialReason || ''),
+          truncatedReason: baseFlags?.truncatedReason || detectTruncatedOrOmittedTree(baseView, rawBaseText),
+          revision: hvRevision,
+          liveURL,
+          liveTitle: baseFlags?.liveTitle || (typeof baseView?.structuredContent?.title === 'string' ? baseView.structuredContent.title.trim() : ''),
+        }));
         return hv;
       };
       const obsOpts = {};
@@ -2577,15 +4195,16 @@ const bridgeBytecode =
       if (optsObj.screenshot === true) obsOpts.screenshot = true;
       const wantHpCompact = optsObj.compact !== false;
       if (typeof optsObj.compact === 'boolean') obsOpts.compact = optsObj.compact;
+      const openSessionFiltered = obsOpts.query !== undefined || obsOpts.max_depth !== undefined || obsOpts.max_elements !== undefined;
       const openSessionView = async sess => {
         if (sess.linuxActive) {
           const raw = await c.get_window_state(normLinuxObs(obsOpts));
           const txt = textOf(raw);
           const wrappedRaw = {...raw, text: txt};
           if (wmHas(rawReplyCompact, raw)) wmSet(rawReplyCompact, wrappedRaw, wmGet(rawReplyCompact, raw));
-          return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: wantHpCompact, advisoryNote: initialAdvisoryNote });
+          return wrap(sess, wrappedRaw, parseLinuxNativeRows(txt), { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: openSessionFiltered });
         }
-        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote });
+        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts), null, { compact: wantHpCompact, advisoryNote: initialAdvisoryNote, isFiltered: openSessionFiltered });
       };
       const sameURLAllowed = trimmedURL === humanPageSession?.url && (!humanPageSession?.deepLinkAllowed || allowDeepLink);
       const isRootOrSameURL = !hasURL || sameURLAllowed || (requestedOrigin && !isNonRootPath(trimmedURL, requestedOrigin));
@@ -2650,14 +4269,14 @@ const bridgeBytecode =
           if (platform === 'linux') {
             const linuxIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith('Window "'));
             if (linuxIndex >= 0) {
-              return view(result, revision, parseLinuxNativeView(parts[linuxIndex].text), wantCompact);
+              return view(result, revision, parseLinuxNativeView(parts[linuxIndex].text), wantCompact, !isFullTreeRead);
             }
           }
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
           if (isActionResult || result?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, result, '');
           }
-          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false }, wantCompact);
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false }, wantCompact, !isFullTreeRead);
         }
         const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
         if (parsed.baselineMismatch || (fallbackOnReindexed && parsed.reindexed)) {
@@ -2695,12 +4314,12 @@ const bridgeBytecode =
           if (isActionResult || mergedResult?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, mergedResult, fullParsed.snapshotId);
           }
-          return view(mergedResult, fullRevision, fullParsed, wantCompact);
+          return view(mergedResult, fullRevision, fullParsed, wantCompact, false);
         }
         if (isActionResult || result?._meta?.window_closed === true) {
           syncAppHandleCacheFromWindowResult(pid, window_id, result, parsed.snapshotId);
         }
-        return view(result, revision, parsed, wantCompact);
+        return view(result, revision, parsed, wantCompact, !isFullTreeRead);
       };
       const dispatchWindowCall = async (method, buildArgs, wantCompact = true) => {
         const args = buildArgs();
@@ -2843,7 +4462,7 @@ const bridgeBytecode =
         linuxBringToFrontProbeCalls = 1;
         return c.bring_to_front({pid, window_id});
       };
-      const view = (result, revision, parsed, wantCompact = true) => {
+      const view = (result, revision, parsed, wantCompact = true, isFiltered = false) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         const stateIndex = parts.findIndex(part => part.type === 'text' && typeof part.text === 'string' && (part.text.startsWith(prefix) || (parsed.linuxNative && part.text.startsWith('Window "'))));
         const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
@@ -3352,22 +4971,56 @@ const bridgeBytecode =
           wait_for: (target, opts) => runWaitFor(viewObj, viewObserve, target, opts, 'desktop', ui, () => {
             if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
           }, true),
+          expect: (target, opts) => runExpect(viewObj, observe, target, opts, 'desktop', ui, () => {
+            if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          }, true),
         });
         const hasTreeText = Boolean(state);
         const parsedHasRows = parsed.hasRows !== undefined ? Boolean(parsed.hasRows) : Boolean(parsed.rows && parsed.rows.size > 0);
         const resolveParsedRows = typeof parsed.getRows === 'function' ? parsed.getRows : () => parsed.rows;
         const emptyTree = Boolean(state && isEmptyDesktopTree(state.text, parsedHasRows));
+        const winFullText = parsed.fullText ? (parsed.fullText + notesSuffix) : text;
         wmSet(viewParsedInfo, viewObj, {
           hasRows: parsedHasRows,
           get rows() { return resolveParsedRows(); },
           reindexed: Boolean(parsed.reindexed),
           linuxNative: Boolean(parsed.linuxNative),
           unchangedFrom: parsed.unchangedFrom,
-          fullText: parsed.fullText ? (parsed.fullText + notesSuffix) : text,
+          fullText: winFullText,
           revision: activeRevision,
           hasTreeText,
           emptyTree,
         });
+        const isPartial = Boolean(
+          isFiltered ||
+          parsed.reindexed ||
+          parsed.baselineMismatch ||
+          (!parsed.linuxNative && hasTreeText && !parsed.fullText),
+        );
+        const partialReason = isFiltered
+          ? 'filtered window view'
+          : (parsed.reindexed ? 'reindexed diff view' : (isPartial ? 'partial window view' : ''));
+        let cachedLiveURL;
+        wmSet(viewDriverFlags, viewObj, Object.freeze({
+          botWall: Boolean(result?._meta?.bot_wall?.detected),
+          windowClosed: result?._meta?.window_closed === true,
+          otherSpace: result?._meta?.window_other_space === true,
+          offscreen: result?._meta?.window_offscreen === true,
+          degradedReason:
+            (typeof result?._meta?.degraded_reason === 'string' && result._meta.degraded_reason.trim()) ||
+            (typeof result?.structuredContent?.degraded_reason === 'string' && result.structuredContent.degraded_reason.trim()) ||
+            '',
+          windowTreeEmpty: result?._meta?.window_tree_empty === true,
+          partial: isPartial,
+          partialReason,
+          truncatedReason: detectTruncatedOrOmittedTree(result, winFullText),
+          getRevision: () => activeRevision,
+          get liveURL() {
+            if (cachedLiveURL === undefined) cachedLiveURL = extractLiveDesktopURL(result, winFullText, resolveParsedRows());
+            return cachedLiveURL;
+          },
+          liveTitle: typeof result?.structuredContent?.title === 'string' ? result.structuredContent.title.trim() : '',
+        }));
         if (text !== wireText && parsed.priorDelivered === true) {
           wmSet(viewWireText, viewObj, { text: wireText, partText: state ? state.text : wireText, rawPartText: state ? state.text : '' });
         } else if (wantCompact) {
@@ -3416,6 +5069,12 @@ const bridgeBytecode =
         full: fullOpts => observe({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
         waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
         wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true); },
+        expect: async (target, opts) => {
+          parseExpectTarget(target);
+          parseExpectOpts(opts);
+          if (next + 1 > maxCalls) return failExpectCallBudget(target, opts);
+          return runExpect(await observe({ full: true, screenshot: false, wait_poll: true }), observe, target, opts, 'desktop', ui, null, true, 1);
+        },
         screenshot,
         capture: screenshot,
         bringToFront,
@@ -4789,6 +6448,28 @@ const bridgeBytecode =
         full: fullOpts => observe({ ...(fullOpts && typeof fullOpts === 'object' ? fullOpts : {}), full: true, compact: (fullOpts && typeof fullOpts === 'object' && typeof fullOpts.compact === 'boolean') ? fullOpts.compact : false }),
         waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
         wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui, null, false); },
+        expect: async (expectTarget, opts) => {
+          parseExpectTarget(expectTarget);
+          parseExpectOpts(opts);
+          let boundWid = pendingModalWindowId > 0 ? pendingModalWindowId : (modalWindowId > 0 ? modalWindowId : currentWindowId);
+          if (!(boundWid > 0)) {
+            if (next + 2 > maxCalls) return failExpectCallBudget(expectTarget, opts);
+            const listed = await c.list_windows({pid});
+            const detectedModal = extractModalWindowId(listed);
+            const win = detectedModal > 0 ? null : sortBestWindow(listed?.structuredContent?.windows);
+            boundWid = detectedModal > 0 ? detectedModal : (win && Number(win.window_id) > 0 ? Number(win.window_id) : 0);
+            if (!(boundWid > 0)) {
+              throw new Error('COMPUTER_WINDOW_NOT_FOUND: No visible window found for app ' + safeJsonStringify(target) + ' (pid ' + pid + ')');
+            }
+          }
+          if (next + 1 > maxCalls) {
+            return failExpectCallBudget(expectTarget, opts);
+          }
+          const boundWin = ui.window(pid, boundWid);
+          const readOnlyObserve = () => boundWin.observe({ full: true, screenshot: false, wait_poll: true });
+          const firstView = await readOnlyObserve();
+          return runExpect(firstView, readOnlyObserve, expectTarget, opts, 'desktop', ui, null, true, 1);
+        },
         screenshot,
         capture: screenshot,
         bringToFront,
@@ -4874,7 +6555,7 @@ const bridgeBytecode =
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
       uncompactedOutputSlots = []; emittedDisplayBytes = 0;
       execSleepCount = 0; execSleepTotalMs = 0;
-      completed = false; failure = ''; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
+      completed = false; failure = ''; failureExpectation = null; resourceFailure = false; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
         const text = errorText(error);
         if (
@@ -4886,6 +6567,7 @@ const bridgeBytecode =
         ) {
           resourceFailure = true;
         }
+        failureExpectation = (error && typeof error === 'object' && wmGet(expectationErrorDetails, error)) || null;
         failure = text; completed = true;
       });
     },
@@ -4910,7 +6592,8 @@ const bridgeBytecode =
     drain() {
       if (failure) {
         const errText = failure;
-        const settled = !resourceFailure && !errText.startsWith('InternalError: out of memory') && pending.size === 0 && queue.length === 0;
+        const expDetail = failureExpectation;
+        const settled = !resourceFailure && !strStartsWith(errText, 'InternalError: out of memory') && pending.size === 0 && queue.length === 0;
         const out = outputs;
         lastHelpValue = undefined;
         if (settled) {
@@ -4918,16 +6601,23 @@ const bridgeBytecode =
           completed = false;
           finalValue = undefined;
           failure = '';
+          failureExpectation = null;
           outputs = [];
           uncompactedOutputSlots = [];
           emittedDisplayBytes = 0;
           outputSize = 0;
           consoleBytes = 0;
         }
-        return stringify({ type: 'done', error: errText, ...(settled ? { settled: true } : {}), output: out, human_session: humanPageSession });
+        let doneJson = '{"type":"done","error":' + safeJsonStringify(errText);
+        if (typeof expDetail === 'string' && strStartsWith(expDetail, '{')) {
+          doneJson += ',"expectation":' + expDetail;
+        }
+        if (settled) doneJson += ',"settled":true';
+        doneJson += ',"output":' + safeJsonStringify(out) + ',"human_session":' + safeJsonStringify(humanPageSession) + '}';
+        return doneJson;
       }
       if (completed) {
-        if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
+        if (pending.size) return safeJsonStringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
         let resolvedFinal = finalValue;
         if (resolvedFinal && typeof resolvedFinal === 'object' && wmHas(appHandleLastView, resolvedFinal)) {
           const latestView = wmGet(appHandleLastView, resolvedFinal)();
@@ -4969,7 +6659,7 @@ const bridgeBytecode =
           human_session: humanPageSession,
         });
       }
-      if (queue.length) return stringify(arrayShift.call(queue));
+      if (queue.length) return safeJsonStringify(arrayShift.call(queue));
       return '';
     }
   }) });

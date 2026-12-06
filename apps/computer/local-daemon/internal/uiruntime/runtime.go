@@ -141,6 +141,9 @@ type Result struct {
 	Generation uint64
 	Value      json.RawMessage
 	Output     []json.RawMessage
+	// Expectation carries bounded structured JSON details when a script fails an
+	// expect assertion.
+	Expectation json.RawMessage
 }
 
 // Runtime serializes executions within one caller-owned lifetime.
@@ -364,6 +367,9 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 				if withinBudget {
 					result.Output = msg.Output
 				}
+				if isBoundedJSONObject(msg.Expectation, maxExpectationDetailBytes) {
+					result.Expectation = msg.Expectation
+				}
 				cleanScriptError = true
 				settledScriptError = msg.Settled && withinBudget
 				return result, fmt.Errorf("UI script failed: %s", msg.Error)
@@ -387,6 +393,25 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 			return result, errors.New("unexpected UI protocol message")
 		}
 	}
+}
+
+const maxExpectationDetailBytes = 4096
+
+func isBoundedJSONObject(raw json.RawMessage, limit int) bool {
+	if len(raw) == 0 || len(raw) > limit || !json.Valid(raw) {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func outputWithin(output []json.RawMessage, limit int) bool {
@@ -550,16 +575,17 @@ func (r *Runtime) reapContext(ctx context.Context, c *child) error {
 }
 
 type message struct {
-	Type      string            `json:"type"`
-	Execution uint64            `json:"execution"`
-	ID        uint64            `json:"id"`
-	Namespace string            `json:"namespace"`
-	Method    string            `json:"method"`
-	Arguments json.RawMessage   `json:"arguments"`
-	Value     json.RawMessage   `json:"value"`
-	Output    []json.RawMessage `json:"output"`
-	Error     string            `json:"error"`
-	Settled   bool              `json:"settled"`
+	Type        string            `json:"type"`
+	Execution   uint64            `json:"execution"`
+	ID          uint64            `json:"id"`
+	Namespace   string            `json:"namespace"`
+	Method      string            `json:"method"`
+	Arguments   json.RawMessage   `json:"arguments"`
+	Value       json.RawMessage   `json:"value"`
+	Output      []json.RawMessage `json:"output"`
+	Error       string            `json:"error"`
+	Expectation json.RawMessage   `json:"expectation"`
+	Settled     bool              `json:"settled"`
 }
 type child struct {
 	cmd       *exec.Cmd

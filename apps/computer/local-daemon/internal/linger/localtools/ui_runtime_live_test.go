@@ -61,7 +61,7 @@ func TestUnifiedUIBrowserLive(t *testing.T) {
 	if port == "" {
 		t.Fatal("Chrome did not open debugging port")
 	}
-	var submits, gridClicks, childCloses, parentClicks atomic.Int32
+	var submits, gridClicks, childCloses, parentClicks, expectSaves atomic.Int32
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
@@ -267,6 +267,44 @@ window.coverIframe = () => {
 			_, _ = fmt.Fprint(w, `<!doctype html><html><body style="margin:0"><iframe id="nested-plain-inner" src="/occlusion-nested-plain-inner" style="position:fixed;left:0;top:0;width:280px;height:70px;border:0"></iframe></body></html>`)
 		case "/occlusion-nested-plain-inner":
 			_, _ = fmt.Fprint(w, `<!doctype html><html><body style="margin:0"><div role="dialog" aria-label="Decoy Offset Box" style="position:fixed;left:30px;top:0;width:85px;height:60px;z-index:10;background:rgba(255,0,0,.2)"></div><button id="nested-plain-btn" type="button" style="position:fixed;left:130px;top:16px;width:110px;height:28px;padding:0;border:0" onclick="this.textContent='Plain Nested Done'">Plain Nested Action</button></body></html>`)
+		case "/expect-save":
+			expectSaves.Add(1)
+			_, _ = fmt.Fprint(w, "saved")
+		case "/expect-form":
+			_, _ = fmt.Fprint(w, `<!doctype html><html><head><title>Draft Form</title></head><body>
+<h1>Order Draft</h1>
+<form id="ef">
+  <label>Email <input id="email" type="text" value=""></label>
+  <label>Priority <select id="prio"><option value="Normal" selected>Normal</option><option value="High">High</option></select></label>
+  <label><input id="agree" type="checkbox"> Agree</label>
+  <button id="saveBtn" type="submit">Save Draft</button>
+</form>
+<div id="errBox" role="alert"></div>
+<div id="statusBox" role="status">Unsaved</div>
+<dialog id="savingDlg"><p>Saving order...</p></dialog>
+<script>
+ef.onsubmit = async e => {
+  e.preventDefault();
+  const val = document.getElementById('email').value.trim();
+  const errBox = document.getElementById('errBox');
+  const statusBox = document.getElementById('statusBox');
+  const dlg = document.getElementById('savingDlg');
+  if (!val.includes('@')) {
+    errBox.textContent = 'Email must contain @';
+    statusBox.textContent = 'Unsaved';
+    return;
+  }
+  errBox.textContent = '';
+  dlg.showModal();
+  await fetch('/expect-save', { method: 'POST' });
+  setTimeout(() => {
+    dlg.close();
+    statusBox.textContent = 'Draft saved #101';
+    document.title = 'Order Confirmed';
+    location.hash = 'confirmed';
+  }, 180);
+};
+</script></body></html>`)
 		default:
 			_, _ = fmt.Fprint(w, `<h1>First page</h1><a href="/next">Next</a>`)
 		}
@@ -561,7 +599,59 @@ const frame=await (await ui.page()).capture();state.child=frame._meta.viewportOb
 		t.Fatalf("grid=%d closes=%d parent=%d", gridClicks.Load(), childCloses.Load(), parentClicks.Load())
 	}
 	runBrowserPreClickOcclusionLiveChecks(t, fixture.URL+"/occlusion", f, debugClient, debugURL)
-	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
+	// Post-write v.expect live checks: validation-error diff with alerts + soft check + async save confirmation (zero write replay).
+	invalidExpect := f.execute(t, fmt.Sprintf(`
+state.expectMarker = "alive";
+let v = await ui.page(%q);
+v = await v.type("textbox", "Email", "bad-email");
+v = await v.select("combobox", "Priority", "High");
+v = await v.click("checkbox", "Agree");
+v = await v.click("button", "Save Draft");
+return await v.expect({ role: "status", text: "Draft saved" }, { timeout: 350, interval: 80 });
+`, fixture.URL+"/expect-form"))
+	var expFail struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			StateReset  bool   `json:"state_reset"`
+			Escalation  string `json:"escalation"`
+			ErrorCode   string `json:"error_code"`
+			Expectation struct {
+				Alerts []string `json:"alerts"`
+			} `json:"expectation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(invalidExpect, &expFail); err != nil {
+		t.Fatalf("unmarshal live expect failure: %v (%s)", err, invalidExpect)
+	}
+	if !expFail.IsError || expFail.Structured.ErrorCode != "COMPUTER_EXPECTATION_FAILED" || expFail.Structured.Escalation != "retry" || expFail.Structured.StateReset {
+		t.Fatalf("unexpected live expect validation failure: %s", invalidExpect)
+	}
+	if len(expFail.Structured.Expectation.Alerts) == 0 || !strings.Contains(expFail.Structured.Expectation.Alerts[0], "Email must contain @") {
+		t.Fatalf("expected live alert in expectation.alerts: %s", invalidExpect)
+	}
+	if expectSaves.Load() != 0 {
+		t.Fatalf("invalid form must not trigger save endpoint, got %d", expectSaves.Load())
+	}
+	validExpect := check(`
+if (state.expectMarker !== "alive") throw new Error("state was reset");
+let v = await ui.page();
+const softBefore = await v.expect({ role: "status", text: "Draft saved" }, { timeout: 100, soft: true });
+if (softBefore.ok || !softBefore.alerts.some(a => a.includes("Email must contain @"))) {
+  throw new Error("unexpected softBefore: " + JSON.stringify(softBefore));
+}
+v = await softBefore.view.type("textbox", "Email", "buyer@example.com");
+v = await v.expect({ role: "textbox", name: "Email", value: "buyer@example.com" }, { timeout: 300 });
+v = await v.expect({ role: "combobox", name: "Priority", value: "High" }, { timeout: 300 });
+v = await v.expect({ role: "checkbox", name: "Agree", checked: true }, { timeout: 300 });
+v = await v.click("button", "Save Draft");
+v = await v.expect({ role: "status", text: /Draft saved #101/ }, { timeout: 4000 });
+v = await v.expect({ role: "dialog", gone: true, url: /#confirmed/, title: "Order Confirmed", notText: "Unsaved" }, { timeout: 1000 });
+return { url: v.url, title: v.title };
+`)
+	if !strings.Contains(string(validExpect), "#confirmed") || expectSaves.Load() != 1 {
+		t.Fatalf("live post-write expect did not verify single async save: saves=%d out=%s", expectSaves.Load(), validExpect)
+	}
+	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; post-write v.expect; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
 }
 
 func runBrowserPreClickOcclusionLiveChecks(

@@ -349,7 +349,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		errCode := ""
 		var errOccluder json.RawMessage
 		classErr := err
-		if u.driverFailed && u.lastDriverErr != nil {
+		trustedExpectation := normalizeBoundedExpectation(result.Expectation)
+		hasTrustedExpectation := len(trustedExpectation) > 0
+		if hasTrustedExpectation {
+			errCode = "COMPUTER_EXPECTATION_FAILED"
+		} else if u.driverFailed && u.lastDriverErr != nil {
 			driverMsg := strings.TrimSpace(u.lastDriverErr.Error())
 			if driverMsg != "" && strings.Contains(strippedErrMsg, driverMsg) {
 				classErr = u.lastDriverErr
@@ -358,7 +362,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			}
 		}
 		if errCode == "" {
-			errCode = extractUIErrorCode(strippedErrMsg)
+			extracted := extractUIErrorCode(strippedErrMsg)
+			// Only the runtime's private expectation payload may establish
+			// COMPUTER_EXPECTATION_FAILED; plain guest throws keep generic error attribution.
+			if extracted != "COMPUTER_EXPECTATION_FAILED" {
+				errCode = extracted
+			}
 		}
 		if errCode == "" && isUnknownActionError(classErr) {
 			errCode = "COMPUTER_ACTION_UNKNOWN"
@@ -370,10 +379,14 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		if errCode == "COMPUTER_TARGET_OCCLUDED" && len(errOccluder) > 0 {
 			summary["occluder"] = json.RawMessage(errOccluder)
 		}
-		summary["last_results"] = compactLastResults(u.lastResults)
-		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
-		// its own guidance; only a JavaScript runtime throw gets the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
+		if hasTrustedExpectation {
+			summary["expectation"] = trustedExpectation
+		}
+		summary["last_results"] = compactLastResults(u.lastResults, hasTrustedExpectation)
+		// A failed driver call, catalog miss, expectation mismatch, UI_NO_ACTION, or
+		// UI_LOOP_GUARD carries its own guidance; only a JavaScript runtime throw gets
+		// the concise script-fix hint.
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && errCode != "COMPUTER_KEYS_REFUSED" && errCode != "COMPUTER_EXPECTATION_FAILED" && !strings.Contains(strippedErrMsg, uiMethodUnavailablePrefix) {
 			if stateReset {
 				summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 			} else {
@@ -446,9 +459,15 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
+	} else if obsText, dedupVal, shownVal, ok := compactReturnedSoftExpect(result.Value); ok {
+		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
+		content = append(content, plain)
+		summary["value"] = dedupVal
+		shown = maps.Clone(summary)
+		shown["value"] = shownVal
 	}
-	encoded, _ := json.Marshal(shown)
-	text, _ := json.Marshal(map[string]string{"type": "text", "text": string(encoded)})
+	encoded, _ := marshalJSONNoEscapeHTML(shown)
+	text, _ := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": string(encoded)})
 	content = append(content, text)
 	reply := map[string]any{"isError": err != nil, "content": content}
 	// Codex gives the model structuredContent in place of content, which
@@ -456,7 +475,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if !hasImage {
 		reply["structuredContent"] = summary
 	}
-	encodedReply, encodeErr := json.Marshal(reply)
+	encodedReply, encodeErr := marshalJSONNoEscapeHTML(reply)
 	if encodeErr == nil && err == nil {
 		u.delivered = lastWindow
 		if deliveredViewport {
@@ -493,6 +512,10 @@ func decodeUI[T any](data []byte, result *T) error {
 // duplicate text parts already included in text, and returns the verbatim text
 // alongside deduplicated summary and shown JSON values.
 func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
+	return compactReturnedObservationWithCap(raw, maxReturnedTextBytes, false, false)
+}
+
+func compactReturnedObservationWithCap(raw json.RawMessage, limit int, strictCap, redactSensitive bool) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
 	if !bytes.HasPrefix(raw, []byte("{")) {
 		return "", nil, nil, false
 	}
@@ -511,10 +534,20 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 	if !hasContent && !hasMeta && !hasWindow && !hasURL && len(obj) != 1 {
 		return "", nil, nil, false
 	}
-	cappedText := capReturnedText(obsText, maxReturnedTextBytes)
+	forceFocused := redactSensitive && hasFocusedSensitiveDesktopRowText(obsText)
+	effectiveText := obsText
+	if redactSensitive {
+		effectiveText = redactSensitiveSnapshotTextWithFocus(effectiveText, forceFocused)
+	}
+	var cappedText string
+	if strictCap {
+		cappedText = capReturnedTextStrict(effectiveText, limit)
+	} else {
+		cappedText = capReturnedText(effectiveText, limit)
+	}
 	dedupObj := maps.Clone(obj)
 	if cappedText != obsText {
-		dedupObj["text"], _ = json.Marshal(cappedText)
+		dedupObj["text"], _ = marshalJSONNoEscapeHTML(cappedText)
 	}
 	if hasContent {
 		var parts []json.RawMessage
@@ -527,28 +560,143 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 				Type string `json:"type"`
 				Text string `json:"text"`
 			}
-			if json.Unmarshal(part, &textPart) == nil && textPart.Type == "text" && textPart.Text != "" && strings.Contains(obsText, textPart.Text) {
-				continue
+			if json.Unmarshal(part, &textPart) == nil && textPart.Type == "text" && textPart.Text != "" {
+				partText := textPart.Text
+				if redactSensitive {
+					partText = redactSensitiveSnapshotTextWithFocus(partText, forceFocused)
+				}
+				if strings.Contains(obsText, textPart.Text) || strings.Contains(effectiveText, partText) {
+					continue
+				}
+				if partText != textPart.Text {
+					if enc, err := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": partText}); err == nil {
+						kept = append(kept, enc)
+						continue
+					}
+				}
 			}
 			kept = append(kept, part)
 		}
 		if len(kept) == 0 {
 			delete(dedupObj, "content")
 		} else {
-			dedupObj["content"], _ = json.Marshal(kept)
+			dedupObj["content"], _ = marshalJSONNoEscapeHTML(kept)
 		}
 	}
-	dedupEncoded, err := json.Marshal(dedupObj)
+	if redactSensitive {
+		if rawSC, hasSC := dedupObj["structuredContent"]; hasSC {
+			var scObj map[string]any
+			if json.Unmarshal(rawSC, &scObj) == nil && scObj != nil {
+				if _, changed := redactSensitiveAnyValue(scObj, false, forceFocused); changed {
+					if encSC, err := marshalJSONNoEscapeHTML(scObj); err == nil {
+						dedupObj["structuredContent"] = encSC
+					}
+				}
+			}
+		}
+		if rawMeta, hasMeta := dedupObj["_meta"]; hasMeta {
+			var metaObj map[string]any
+			if json.Unmarshal(rawMeta, &metaObj) == nil && metaObj != nil {
+				if redactSensitiveMetaMap(metaObj, forceFocused) {
+					if len(metaObj) == 0 {
+						delete(dedupObj, "_meta")
+					} else if encMeta, err := marshalJSONNoEscapeHTML(metaObj); err == nil {
+						dedupObj["_meta"] = encMeta
+					}
+				}
+			}
+		}
+	}
+	dedupEncoded, err := marshalJSONNoEscapeHTML(dedupObj)
 	if err != nil {
 		return "", nil, nil, false
 	}
 	shownObj := maps.Clone(dedupObj)
 	shownObj["text"] = json.RawMessage(`"returned text shown above"`)
-	shownEncoded, err := json.Marshal(shownObj)
+	shownEncoded, err := marshalJSONNoEscapeHTML(shownObj)
 	if err != nil {
 		return "", nil, nil, false
 	}
 	return cappedText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
+}
+
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// normalizeBoundedExpectation validates result.Expectation as a JSON object and
+// guarantees the final UTF-8 JSON encoding stays within 4096 bytes, falling back
+// to a minimal truncated diagnostic object instead of dropping the field.
+func normalizeBoundedExpectation(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !bytes.HasPrefix(trimmed, []byte("{")) || !json.Valid(trimmed) {
+		return nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed == nil {
+		return nil
+	}
+	if encoded, err := marshalJSONNoEscapeHTML(parsed); err == nil && len(encoded) <= 4096 {
+		return json.RawMessage(encoded)
+	}
+	minimal := map[string]any{
+		"expected":  map[string]any{"truncated": true},
+		"actual":    map[string]any{"truncated": true},
+		"diff":      []map[string]any{{"field": "expect", "expected": "[truncated]", "actual": "[truncated]"}},
+		"alerts":    []string{},
+		"truncated": true,
+	}
+	if elapsed, ok := parsed["elapsed_ms"]; ok {
+		minimal["elapsed_ms"] = elapsed
+	}
+	encoded, err := marshalJSONNoEscapeHTML(minimal)
+	if err != nil || len(encoded) > 4096 {
+		return json.RawMessage(`{"expected":{"truncated":true},"actual":{"truncated":true},"diff":[],"alerts":[],"truncated":true}`)
+	}
+	return json.RawMessage(encoded)
+}
+
+// compactReturnedSoftExpect detects a returned {ok, view, expected, ...} soft
+// expect result and applies the same 12 KiB output cap and text deduplication
+// to nested view.text that top-level returned views receive.
+func compactReturnedSoftExpect(raw json.RawMessage) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		return "", nil, nil, false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return "", nil, nil, false
+	}
+	var okFlag bool
+	rawOK, hasOK := obj["ok"]
+	rawView, hasView := obj["view"]
+	_, hasExpected := obj["expected"]
+	if !hasOK || !hasView || !hasExpected || json.Unmarshal(rawOK, &okFlag) != nil {
+		return "", nil, nil, false
+	}
+	viewText, dedupView, shownView, matched := compactReturnedObservationWithCap(rawView, maxReturnedTextBytes, true, !okFlag)
+	if !matched {
+		return "", nil, nil, false
+	}
+	dedupObj := maps.Clone(obj)
+	dedupObj["view"] = dedupView
+	dedupEncoded, err := marshalJSONNoEscapeHTML(dedupObj)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	shownObj := maps.Clone(obj)
+	shownObj["view"] = shownView
+	shownEncoded, err := marshalJSONNoEscapeHTML(shownObj)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	return viewText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
 }
 
 func isWindowTreeText(text string) bool {
@@ -677,18 +825,409 @@ func capReturnedText(text string, limit int) string {
 	return text[:cut] + fmt.Sprintf("\n...(truncated %d bytes; inspect deeper lines via v.text inside ui_exec)", len(text)-cut)
 }
 
-func compactLastResults(results map[string]json.RawMessage) map[string]json.RawMessage {
+// capReturnedTextStrict guarantees the returned string including its truncation
+// notice fits within limit UTF-8 bytes.
+func capReturnedTextStrict(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	if limit >= 1024 && isWindowTreeText(text) {
+		if compacted := compactWindowTreeText(text, limit); compacted != "" && len(compacted) <= limit {
+			return compacted
+		}
+	}
+	suffixFor := func(omitted int) string {
+		return fmt.Sprintf("\n...(truncated %d bytes; inspect deeper lines via v.text inside ui_exec)", omitted)
+	}
+	maxSuffix := len(suffixFor(len(text)))
+	bodyLimit := limit - maxSuffix
+	if bodyLimit <= 0 {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		return text[:cut]
+	}
+	cut := bodyLimit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	if nl := strings.LastIndexByte(text[:cut], '\n'); nl > bodyLimit/2 {
+		cut = nl
+	}
+	suffix := suffixFor(len(text) - cut)
+	for cut > 0 && cut+len(suffix) > limit {
+		cut--
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		suffix = suffixFor(len(text) - cut)
+	}
+	return text[:cut] + suffix
+}
+
+var (
+	uiSensitiveFieldPattern  = regexp.MustCompile(`(?i)\b(?:password|passwd|passcode|secret|otp|pin|cvv|cvc|token|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|auth[\s_-]?key|credit[\s_-]?card|card[\s_-]?number|security[\s_-]?code|ssn|credentials?|axsecuretextfield|password\s+text)\b`)
+	uiQuotedStringPattern    = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+	uiSingleQuotedListItem   = regexp.MustCompile(`^(\s*-\s+)'(?:[^']|'')*'(\s*)$`)
+	uiFocusedAttrPattern     = regexp.MustCompile(`(?i)(?:\(|\[)[^)\]]*\bfocused\b[^)\]]*(?:\)|\])`)
+	uiDesktopEqValPattern    = regexp.MustCompile(`(\s=\s+)("(?:[^"\\]|\\.)*"|[^\s()\[\]]+)`)
+	uiDesktopAttrValPattern  = regexp.MustCompile(`(\bvalue=)("(?:[^"\\]|\\.)*"|[^\s\]]+)`)
+	uiDesktopRowHeaderPrefix = regexp.MustCompile(`^(\s*(?:[-+~]\s+)?\[\d+\]\*?\s+[^\s"=(\[\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text))?)(?:\s+("(?:[^"\\]|\\.)*"))?`)
+)
+
+func redactPageLineScalar(line string) string {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	prefix := line[:indent]
+	body := line[indent:]
+	if !strings.HasPrefix(body, "- ") {
+		return line
+	}
+	if strings.HasPrefix(body, "- '") {
+		idx := 3
+		for idx < len(body) {
+			if body[idx] == '\'' {
+				if idx+1 < len(body) && body[idx+1] == '\'' {
+					idx += 2
+					continue
+				}
+				break
+			}
+			idx++
+		}
+		if idx+1 < len(body) && body[idx+1] == ':' && strings.TrimSpace(body[idx+2:]) != "" {
+			return prefix + body[:idx+2] + " [redacted]"
+		}
+		return line
+	}
+	inQuotes := false
+	esc := false
+	brackets := 0
+	for i := 2; i < len(body); i++ {
+		ch := body[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inQuotes {
+			if ch == '\\' {
+				esc = true
+			} else if ch == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inQuotes = true
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		case ':':
+			if brackets == 0 && strings.TrimSpace(body[i+1:]) != "" {
+				return prefix + body[:i+1] + " [redacted]"
+			}
+			if brackets == 0 {
+				return line
+			}
+		}
+	}
+	return line
+}
+
+func pageLineHeaderBeforeColon(trimmed string) string {
+	if !strings.HasPrefix(trimmed, "- ") {
+		return ""
+	}
+	body := trimmed[2:]
+	if strings.HasPrefix(body, "'") {
+		idx := 1
+		for idx < len(body) {
+			if body[idx] == '\'' {
+				if idx+1 < len(body) && body[idx+1] == '\'' {
+					idx += 2
+					continue
+				}
+				return body[1:idx]
+			}
+			idx++
+		}
+		return body
+	}
+	inQuotes := false
+	esc := false
+	brackets := 0
+	for i := 0; i < len(body); i++ {
+		ch := body[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inQuotes {
+			if ch == '\\' {
+				esc = true
+			} else if ch == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inQuotes = true
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		case ':':
+			if brackets == 0 {
+				return body[:i]
+			}
+		}
+	}
+	return body
+}
+
+func redactSensitiveJSONObjectMap(obj map[string]any, force, forceFocused bool) bool {
+	changed := false
+	role, _ := obj["role"].(string)
+	name, _ := obj["name"].(string)
+	label, _ := obj["label"].(string)
+	desc, _ := obj["description"].(string)
+	id, _ := obj["id"].(string)
+	winTitle, _ := obj["window"].(string)
+	title, _ := obj["title"].(string)
+	sens := force || uiSensitiveFieldPattern.MatchString(role+" "+name+" "+label+" "+desc+" "+id)
+	if sens {
+		for _, field := range []string{"value", "text_tail", "text"} {
+			if s, ok := obj[field].(string); ok && s != "" && s != "[redacted]" {
+				obj[field] = "[redacted]"
+				changed = true
+			}
+		}
+	}
+	winSens := force || uiSensitiveFieldPattern.MatchString(winTitle+" "+title)
+	if focused, ok := obj["focused"].(map[string]any); ok {
+		if redactSensitiveJSONObjectMap(focused, winSens || forceFocused, false) {
+			changed = true
+		}
+	}
+	if elements, ok := obj["elements"].([]any); ok {
+		for _, item := range elements {
+			if elem, ok := item.(map[string]any); ok {
+				if redactSensitiveJSONObjectMap(elem, winSens, false) {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func hasFocusedSensitiveDesktopRowText(text string) bool {
+	if text == "" || strings.Contains(text, "### Snapshot") || strings.Contains(text, "[ref=") {
+		return false
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if uiFocusedAttrPattern.MatchString(line) && uiDesktopRowHeaderPrefix.MatchString(line) && uiSensitiveFieldPattern.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactSensitiveSnapshotText(text string) string {
+	return redactSensitiveSnapshotTextWithFocus(text, false)
+}
+
+func redactSensitiveSnapshotTextWithFocus(text string, forceFocused bool) string {
+	if text == "" {
+		return text
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	sensitiveIndent := -1
+	isPage := strings.Contains(text, "### Snapshot") || strings.Contains(text, "[ref=")
+	hasFocusedSensitiveRow := forceFocused || (!isPage && hasFocusedSensitiveDesktopRowText(text))
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			var obj map[string]any
+			if json.Unmarshal([]byte(trimmed), &obj) == nil && obj != nil {
+				if redactSensitiveJSONObjectMap(obj, false, hasFocusedSensitiveRow) {
+					if enc, err := marshalJSONNoEscapeHTML(obj); err == nil {
+						lines[i] = string(enc)
+					}
+				}
+			}
+			continue
+		}
+		indent := 0
+		for indent < len(line) && line[indent] == ' ' {
+			indent++
+		}
+		if sensitiveIndent >= 0 && trimmed != "" && indent <= sensitiveIndent {
+			sensitiveIndent = -1
+		}
+		if isPage {
+			if sensitiveIndent >= 0 {
+				redacted := redactPageLineScalar(line)
+				redacted = uiQuotedStringPattern.ReplaceAllString(redacted, `"[redacted]"`)
+				redacted = uiSingleQuotedListItem.ReplaceAllString(redacted, `$1'[redacted]'$2`)
+				lines[i] = redacted
+				continue
+			}
+			if strings.HasPrefix(trimmed, "- ") {
+				header := pageLineHeaderBeforeColon(trimmed)
+				if header != "" && uiSensitiveFieldPattern.MatchString(header) {
+					sensitiveIndent = indent
+					lines[i] = redactPageLineScalar(line)
+				}
+			}
+			continue
+		}
+		if sensitiveIndent >= 0 {
+			redacted := uiDesktopEqValPattern.ReplaceAllString(line, `$1"[redacted]"`)
+			redacted = uiDesktopAttrValPattern.ReplaceAllString(redacted, `$1[redacted]`)
+			redacted = uiQuotedStringPattern.ReplaceAllString(redacted, `"[redacted]"`)
+			lines[i] = redacted
+			continue
+		}
+		if m := uiDesktopRowHeaderPrefix.FindStringSubmatch(line); m != nil && uiSensitiveFieldPattern.MatchString(line) {
+			sensitiveIndent = indent
+			redacted := uiDesktopEqValPattern.ReplaceAllString(line, `$1"[redacted]"`)
+			redacted = uiDesktopAttrValPattern.ReplaceAllString(redacted, `$1[redacted]`)
+			lines[i] = redacted
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func redactSensitiveAnyValue(val any, force, forceFocused bool) (any, bool) {
+	switch typed := val.(type) {
+	case string:
+		if force {
+			if typed != "" && typed != "[redacted]" {
+				return "[redacted]", true
+			}
+			return typed, false
+		}
+		next := redactSensitiveSnapshotTextWithFocus(typed, forceFocused)
+		if next == typed {
+			trimmed := strings.TrimSpace(typed)
+			if strings.HasPrefix(trimmed, "- ") && !uiDesktopRowHeaderPrefix.MatchString(trimmed) {
+				if header := pageLineHeaderBeforeColon(trimmed); header != "" && uiSensitiveFieldPattern.MatchString(header) {
+					next = redactPageLineScalar(typed)
+				}
+			}
+		}
+		return next, next != typed
+	case []any:
+		changed := false
+		for i, item := range typed {
+			next, itemChanged := redactSensitiveAnyValue(item, force, forceFocused)
+			if itemChanged {
+				typed[i] = next
+				changed = true
+			}
+		}
+		return typed, changed
+	case map[string]any:
+		changed := redactSensitiveJSONObjectMap(typed, force, forceFocused)
+		for k, item := range typed {
+			keySens := force || uiSensitiveFieldPattern.MatchString(k)
+			next, itemChanged := redactSensitiveAnyValue(item, keySens, forceFocused)
+			if itemChanged {
+				typed[k] = next
+				changed = true
+			}
+		}
+		return typed, changed
+	default:
+		return val, false
+	}
+}
+
+func redactSensitiveMetaMap(meta map[string]any, forceFocused bool) bool {
+	if meta == nil {
+		return false
+	}
+	changed := false
+	if _, ok := meta["viewportScope"]; ok {
+		delete(meta, "viewportScope")
+		changed = true
+	}
+	if _, ok := meta["frameURLs"]; ok {
+		delete(meta, "frameURLs")
+		changed = true
+	}
+	if _, nestedChanged := redactSensitiveAnyValue(meta, false, forceFocused); nestedChanged {
+		changed = true
+	}
+	return changed
+}
+
+func redactSensitiveLastResultObject(obj map[string]any) {
+	forceFocused := false
+	if t, ok := obj["text"].(string); ok && hasFocusedSensitiveDesktopRowText(t) {
+		forceFocused = true
+	}
+	if parts, ok := obj["content"].([]any); ok {
+		for _, p := range parts {
+			if part, ok := p.(map[string]any); ok {
+				if t, ok := part["text"].(string); ok && hasFocusedSensitiveDesktopRowText(t) {
+					forceFocused = true
+					break
+				}
+			}
+		}
+		for i, p := range parts {
+			part, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if t, ok := part["text"].(string); ok && t != "" {
+				part["text"] = redactSensitiveSnapshotTextWithFocus(t, forceFocused)
+				parts[i] = part
+			}
+		}
+		obj["content"] = parts
+	}
+	if t, ok := obj["text"].(string); ok && t != "" {
+		obj["text"] = redactSensitiveSnapshotTextWithFocus(t, forceFocused)
+	}
+	if sc, ok := obj["structuredContent"].(map[string]any); ok {
+		redactSensitiveAnyValue(sc, false, forceFocused)
+	}
+	if meta, ok := obj["_meta"].(map[string]any); ok {
+		redactSensitiveMetaMap(meta, forceFocused)
+		if len(meta) == 0 {
+			delete(obj, "_meta")
+		}
+	}
+}
+
+func compactLastResults(results map[string]json.RawMessage, redactSensitive bool) map[string]json.RawMessage {
 	if len(results) == 0 {
 		return results
 	}
 	out := make(map[string]json.RawMessage, len(results))
 	for k, raw := range results {
-		if len(raw) <= maxLastResultTextBytes {
+		if !redactSensitive && len(raw) <= maxLastResultTextBytes {
 			out[k] = raw
 			continue
 		}
 		var obj map[string]any
-		if json.Unmarshal(raw, &obj) == nil {
+		if json.Unmarshal(raw, &obj) == nil && obj != nil {
+			if redactSensitive {
+				redactSensitiveLastResultObject(obj)
+			}
 			if parts, ok := obj["content"].([]any); ok {
 				for i, p := range parts {
 					part, ok := p.(map[string]any)
@@ -702,14 +1241,26 @@ func compactLastResults(results map[string]json.RawMessage) map[string]json.RawM
 				}
 				obj["content"] = parts
 			}
-			if encoded, err := json.Marshal(obj); err == nil && len(encoded) <= maxLastResultTextBytes*3 {
-				out[k] = encoded
+			if encoded, err := marshalJSONNoEscapeHTML(obj); err == nil {
+				if len(encoded) <= maxLastResultTextBytes*3 {
+					out[k] = encoded
+					continue
+				}
+				preview, _ := marshalJSONNoEscapeHTML(map[string]any{
+					"truncated": true,
+					"preview":   capReturnedText(string(encoded), maxLastResultTextBytes),
+				})
+				out[k] = preview
 				continue
 			}
 		}
-		preview, _ := json.Marshal(map[string]any{
+		rawStr := string(raw)
+		if redactSensitive {
+			rawStr = redactSensitiveSnapshotText(rawStr)
+		}
+		preview, _ := marshalJSONNoEscapeHTML(map[string]any{
 			"truncated": true,
-			"preview":   capReturnedText(string(raw), maxLastResultTextBytes),
+			"preview":   capReturnedText(rawStr, maxLastResultTextBytes),
 		})
 		out[k] = preview
 	}
@@ -939,7 +1490,8 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_MULTI_APP_SCRIPT",
 			code == "COMPUTER_VIEW_UNAVAILABLE",
 			code == "COMPUTER_TAB_CHANGED",
-			code == "COMPUTER_DEEPLINK_BLOCKED":
+			code == "COMPUTER_DEEPLINK_BLOCKED",
+			code == "COMPUTER_EXPECTATION_FAILED":
 			return "retry"
 		}
 	}
