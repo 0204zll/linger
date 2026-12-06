@@ -156,6 +156,14 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models_kit",
+    ...localCapability,
+    action: "apply",
+    force_retry: true,
+    channel: "stable",
+  },
+  {
+    type: "execute",
     kind: "local_speech_action",
     ...localCapability,
     action: "download",

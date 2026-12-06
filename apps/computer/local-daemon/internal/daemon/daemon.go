@@ -16,6 +16,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -74,6 +75,9 @@ type Options struct {
 	// LocalModels runs owner-chosen localmodels library actions; nil
 	// refuses each with TOOL_NOT_INSTALLED.
 	LocalModels LocalModelLibrary
+	// LocalModelsKit manages decoupled localmodels kit updates; nil refuses
+	// kit update commands with KIT_UPDATE_DISABLED.
+	LocalModelsKit LocalModelsKitUpdater
 	// LocalSpeech runs localmodels speech actions and loopback ASR
 	// transcriptions; nil refuses each with TOOL_NOT_INSTALLED.
 	LocalSpeech LocalSpeechLibrary
@@ -181,6 +185,9 @@ type Daemon struct {
 	// localModelsForwardCompat holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsForwardCompat in its welcome.
 	localModelsForwardCompat atomic.Bool
+	// localModelsKitUpdate holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsKitUpdate in its welcome.
+	localModelsKitUpdate atomic.Bool
 	// localSpeechForwardCompat holds whether the current Agent Service declared
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool
@@ -259,6 +266,7 @@ type Daemon struct {
 	modelInvokeMu      sync.Mutex
 	modelInvokes       map[string]*modelInvoke
 	localModels        LocalModelLibrary
+	localModelsKit     LocalModelsKitUpdater
 	localSpeech        LocalSpeechLibrary
 	localTts           LocalTtsLibrary
 	modelSource        ModelSourceManager
@@ -268,6 +276,13 @@ type Daemon struct {
 	// localModelsMu orders runner.local_models sends with their revision.
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
+	// localModelsKitMu orders runner.local_models_kit sends, revision, and throttle state.
+	localModelsKitMu             sync.Mutex
+	localModelsKitRevision       uint64
+	localModelsKitLastState      localmodels.KitUpdateState
+	localModelsKitLastSent       time.Time
+	localModelsKitActionMu       sync.Mutex
+	localModelsKitActionInFlight bool
 	// localSpeechMu orders runner.local_speech sends with their revision.
 	localSpeechMu       sync.Mutex
 	localSpeechRevision uint64
@@ -307,6 +322,9 @@ type Daemon struct {
 	// localModelsStream is the live connection when its Agent Service
 	// accepts runner.local_models; nil otherwise.
 	localModelsStream transport.Stream
+	// localModelsKitStream is the live connection when its Agent Service
+	// accepts runner.local_models_kit; nil otherwise.
+	localModelsKitStream transport.Stream
 	// localSpeechStream is the live connection when its Agent Service
 	// accepts runner.local_speech; nil otherwise.
 	localSpeechStream transport.Stream
@@ -371,7 +389,7 @@ func New(options Options) (*Daemon, error) {
 		enabled := *options.WindowsGitBash
 		windowsGitBash = &enabled
 	}
-	return &Daemon{
+	d := &Daemon{
 		controlPlane:          options.ControlPlane,
 		identityStore:         options.IdentityStore,
 		executor:              options.Executor,
@@ -426,7 +444,11 @@ func New(options Options) (*Daemon, error) {
 		openMCPProxies:        mcpproxy.Open,
 		onModelUnavailable:    options.OnModelUnavailable,
 		modelInvokeUnready:    options.ModelInvokeUnready,
-	}, nil
+	}
+	if options.LocalModelsKit != nil {
+		d.SetLocalModelsKitUpdater(options.LocalModelsKit)
+	}
+	return d, nil
 }
 
 // WindowsGitBashActive reports whether this Computer has a usable non-WSL Git

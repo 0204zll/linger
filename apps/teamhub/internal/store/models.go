@@ -880,6 +880,13 @@ type LocalComputerEnrollment struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 }
 
+type LocalComputerKitUpdateSnapshot struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
 type LocalComputerModelSnapshot struct {
 	ComputerID string             `json:"computer_id"`
 	Snapshot   []byte             `json:"snapshot"`

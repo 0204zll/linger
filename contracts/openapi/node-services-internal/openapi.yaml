@@ -244,6 +244,46 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      summary: Send one localmodels kit update action to an owned Local Computer
+      description:
+        Agent Service sends execute with kind local_models_kit and returns the
+        Computer's immediate accepted or refused answer. Progress and outcomes
+        arrive as runner.local_models_kit status frames, which Agent Service
+        records in TeamHub.
+      operationId: actOnLocalComputerModelsKit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models-kit.yaml#/components/schemas/LocalModelsKitActionCommand
+      responses:
+        "200":
+          description: The Computer's answer.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models-kit.yaml#/components/schemas/LocalModelsKitActionAck
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-speech-actions:
     parameters:
       - $ref: "#/components/parameters/TenantId"

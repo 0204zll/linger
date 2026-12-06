@@ -33,6 +33,7 @@ import {
   registerLocalComputerBrowserSkipRoute,
   registerLocalComputerCompatibilityRoutes,
   registerLocalComputerModelRoutes,
+  registerLocalComputerModelsKitRoutes,
   registerLocalComputerDownloadSourceRoutes,
   registerLocalComputerModelSourceRoutes,
   registerLocalComputerPermissionRoutes,
@@ -682,6 +683,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerBrowserPairingRoutes(app, handlers);
   registerLocalComputerPermissionRoutes(app, handlers);
   registerLocalComputerModelRoutes(app, handlers);
+  registerLocalComputerModelsKitRoutes(app, handlers);
   registerLocalComputerSpeechRoutes(app, handlers);
   registerLocalAsrTranscribeRoute(app, handlers);
   registerLocalTtsSynthesizeRoute(app, handlers);

@@ -193,6 +193,10 @@ export interface TeamHubRuntimeStateClient {
     body: RuntimeStateSchemas["RecordLocalModelsRequest"],
     signal?: AbortSignal,
   ): Promise<void>;
+  recordLocalModelsKit(
+    body: RuntimeStateSchemas["RecordLocalModelsKitRequest"],
+    signal?: AbortSignal,
+  ): Promise<void>;
   recordLocalSpeech(
     body: RuntimeStateSchemas["RecordLocalSpeechRequest"],
     signal?: AbortSignal,
@@ -481,6 +485,8 @@ export const createTeamHubRuntimeStateClient = (
       ),
     recordLocalModels: (body, signal) =>
       request<void>(raw.recordLocalModels(body, signal), signal),
+    recordLocalModelsKit: (body, signal) =>
+      request<void>(raw.recordLocalModelsKit(body, signal), signal),
     recordLocalSpeech: (body, signal) =>
       request<void>(raw.recordLocalSpeech(body, signal), signal),
     recordLocalTts: (body, signal) =>

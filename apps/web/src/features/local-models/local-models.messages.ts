@@ -727,5 +727,100 @@ export const localModelsMessages = defineMessages("localModels", {
   sourceReadFailed:
     "Couldn't read how Agents on this computer get their model. Try again.",
 
+  // Decoupled localmodels kit updates.
+  kitUpdateBannerRegion: "Local models engine update",
+  kitUpdateAvailableTitle: "Local models engine {version} is available",
+  kitUpdateAvailableTitleGeneric: "A local models engine update is available",
+  kitUpdateDownloadSize: "{size} download",
+  kitUpdateActionUpdate: "Update",
+  kitUpdateActionUpdating: "Updating…",
+  kitUpdateActionCheck: "Check for updates",
+  kitUpdateActionChecking: "Checking…",
+  kitUpdateActionRetry: "Retry",
+  kitUpdateActionRollback: "Roll back to previous",
+  kitUpdateActionRollingBack: "Rolling back…",
+  kitUpdateActionDismiss: "Dismiss",
+  kitUpdateIncompatibleTitle:
+    "Local models engine {version} requires a newer version of Linger",
+  kitUpdateIncompatibleTitleGeneric:
+    "A local models engine update requires a newer version of Linger",
+  kitUpdateIncompatibleBody:
+    "Update Linger to {minVersion} or newer to install this local models engine update.",
+  kitUpdateIncompatibleBodyGeneric:
+    "Update Linger on this computer to install this local models engine update.",
+  kitUpdateDownloadingTitle: "Downloading local models engine {version}…",
+  kitUpdateDownloadingTitleGeneric: "Downloading local models engine update…",
+  kitUpdateDownloadProgress: "{downloaded} / {total}",
+  kitUpdateVerifyingTitle: "Verifying local models engine update…",
+  kitUpdateWaitingForJobsTitle:
+    "Waiting for active local model tasks to finish before switching…",
+  kitUpdateActivatingTitle: "Activating new local models engine…",
+  kitUpdateRolledBackTitle:
+    "Rolled back local models engine from {from} to {to}",
+  kitUpdateRolledBackTitleGeneric:
+    "Rolled back local models engine to the previous version",
+  kitUpdateRolledBackBody:
+    "The new engine did not pass the live health check, so Linger restored the previous version automatically.",
+  kitUpdateManualRolledBackTitle:
+    "Reverted local models engine from {from} to {to}",
+  kitUpdateManualRolledBackTitleGeneric:
+    "Reverted local models engine to the previous version",
+  kitUpdateManualRolledBackBody:
+    "Version {from} will be skipped until a newer release is available.",
+  kitUpdateManualRolledBackBodyGeneric:
+    "The previous local models engine version is now active.",
+  kitRollbackConfirmTitle: "Roll back local models engine?",
+  kitRollbackConfirmBody:
+    "Revert to the previous version and skip {version} until a newer release is available.",
+  kitRollbackConfirmBodyGeneric:
+    "Revert to the previous version and skip the current version until a newer release is available.",
+  kitRollbackConfirmAction: "Confirm rollback",
+  kitRollbackCancelAction: "Cancel",
+  kitUpdateFailedTitle: "Local models engine update failed",
+  kitUpdateFailedBody:
+    "The update could not finish on this computer. Try again.",
+  kitDetailsHeading: "Local models engine",
+  kitDetailsVersion: "Version",
+  kitDetailsVersionUnknown: "Unknown",
+  kitDetailsStatus: "Status",
+  kitDetailsLastChecked: "Last checked",
+  kitDetailsLastUpdated: "Last updated",
+  kitOriginBundled: "Bundled",
+  kitOriginActive: "Updated",
+  kitOriginDev: "Dev",
+  kitStateIdle: "Ready",
+  kitStateChecking: "Checking for updates…",
+  kitStateUpToDate: "Up to date",
+  kitStateAvailable: "Update {version} available",
+  kitStateAvailableGeneric: "Update available",
+  kitStateIncompatible: "Requires Linger {minVersion}+",
+  kitStateIncompatibleGeneric: "Requires newer Linger",
+  kitStateDownloading: "Downloading update…",
+  kitStateVerifying: "Verifying update…",
+  kitStateWaitingForJobs: "Waiting for active tasks…",
+  kitStateActivating: "Activating update…",
+  kitStateRolledBack: "Rolled back to {version}",
+  kitStateRolledBackGeneric: "Rolled back",
+  kitStateFailed: "Last update failed",
+  kitStateDisabled: "Updates disabled",
+  kitRefusalOffline:
+    "This computer is offline. Reconnect it in Computers settings, then try again.",
+  kitRefusalForbidden:
+    "Only the person who connected this computer can update its local models engine.",
+  kitRefusalUnsupported:
+    "This computer does not support independent local models engine updates yet.",
+  kitRefusalDisabled:
+    "Local models engine updates are disabled on this computer.",
+  kitRefusalInProgress:
+    "Another local models engine update is already in progress.",
+  kitRefusalNoRollbackTarget:
+    "There is no previous local models engine version to roll back to.",
+  kitRefusalFailed:
+    "This computer couldn't start the engine update action. Try again.",
+  kitRefusalUnconfirmed:
+    "This computer didn't confirm in time. Check the status in a moment.",
+  kitRefusalServiceUnavailable:
+    "Linger couldn't reach this computer. Try again.",
+
   // What freeing memory other apps hold would unlock.
 });

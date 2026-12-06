@@ -15,6 +15,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityBrowserConnect
   | CapabilityComputerPermission
   | CapabilityLocalModelsExecute
+  | CapabilityLocalModelsKitExecute
   | CapabilityLocalSpeechActionExecute
   | CapabilityLocalAsrTranscribeExecute
   | CapabilityLocalTtsActionExecute
@@ -70,7 +71,8 @@ export type ServiceFeature =
   | "local_models_download_source"
   | "local_models_forward_compat"
   | "local_speech_forward_compat"
-  | "windows_git_bash";
+  | "windows_git_bash"
+  | "local_models_kit_update";
 export type JsonValue =
   | null
   | boolean
@@ -164,6 +166,22 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
  * Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
  */
 export type LocalModelId = string;
+/**
+ * Ask the Computer to check for, apply, roll back, or dismiss a localmodels kit update. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.
+ */
+export type CapabilityLocalModelsKitExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_models_kit";
+  action: LocalModelsKitUpdateActionKind;
+  force_retry?: boolean;
+  channel?: LocalModelsKitChannel;
+};
+export type LocalModelsKitUpdateActionKind =
+  | "check"
+  | "apply"
+  | "rollback"
+  | "dismiss";
+export type LocalModelsKitChannel = "stable" | "next";
 /**
  * Ask the Computer to act on its localmodels speech library or runtime configuration.
  */
@@ -355,6 +373,7 @@ export type DaemonToAgentEnvelope =
   | RunnerHeartbeat
   | RunnerRuntimeDiagnostics
   | RunnerLocalModels
+  | RunnerLocalModelsKit
   | RunnerLocalSpeech
   | RunnerLocalTts
   | RuntimeRegistrationObserved
@@ -372,6 +391,8 @@ export type DaemonToAgentEnvelope =
   | CapabilityComputerPermissionFailed
   | CapabilityLocalModelsAccepted
   | CapabilityLocalModelsRefused
+  | CapabilityLocalModelsKitAccepted
+  | CapabilityLocalModelsKitRefused
   | CapabilityLocalSpeechActionAccepted
   | CapabilityLocalSpeechActionRefused
   | CapabilityLocalAsrTranscribeSucceeded
@@ -557,6 +578,20 @@ export type LocalModelRecommendationReason =
   | "long_context"
   | "best_quality_for_hardware"
   | "prefix_cache";
+export type LocalModelsKitUpdateState =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "incompatible"
+  | "downloading"
+  | "verifying"
+  | "waiting_for_jobs"
+  | "activating"
+  | "rolled_back"
+  | "failed"
+  | "disabled";
+export type LocalModelsKitOrigin = "active" | "bundled" | "dev";
 export type LocalSpeechRuntimeState =
   | "stopped"
   | "standby"
@@ -758,6 +793,32 @@ export type LocalModelActionRefusalCode =
   | "UNKNOWN_ERROR"
   | "TOOL_NOT_INSTALLED"
   | "TOOL_FAILED";
+/**
+ * The Computer accepted the localmodels kit update action.
+ */
+export type CapabilityLocalModelsKitAccepted = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_kit";
+  action: LocalModelsKitUpdateActionKind;
+  outcome: "accepted";
+  status?: LocalModelsKitUpdateStatus;
+};
+/**
+ * The Computer refused the localmodels kit update action; nothing changed on it.
+ */
+export type CapabilityLocalModelsKitRefused = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_kit";
+  action: LocalModelsKitUpdateActionKind;
+  outcome: "refused";
+  refusal: LocalModelsKitActionRefusal;
+};
+export type LocalModelsKitActionRefusalCode =
+  | "KIT_UPDATE_DISABLED"
+  | "KIT_UPDATE_IN_PROGRESS"
+  | "KIT_NO_ROLLBACK_TARGET"
+  | "INVALID_ACTION"
+  | "UNKNOWN_ERROR";
 /**
  * The Computer started the local speech action or queued a refresh.
  */
@@ -2570,6 +2631,46 @@ export interface LocalModelsDebugInfo {
   config_path?: string;
 }
 /**
+ * The Computer's localmodels kit update status. Sent after a runner.welcome whose service_features names local_models_kit_update, immediately on state changes, and throttled while downloading. revision grows within one connection.
+ */
+export interface RunnerLocalModelsKit {
+  type: "runner.local_models_kit";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  observed_at: Timestamp;
+  status: LocalModelsKitUpdateStatus;
+}
+export interface LocalModelsKitUpdateStatus {
+  state: LocalModelsKitUpdateState;
+  channel?: string;
+  current_version?: string;
+  current_origin?: LocalModelsKitOrigin;
+  available_version?: string;
+  available_engines?: {
+    [k: string]: string;
+  };
+  release_notes?: {
+    /**
+     * @maxItems 32
+     */
+    [k: string]: string[];
+  };
+  download_bytes?: NonNegativeInteger;
+  downloaded_bytes?: NonNegativeInteger;
+  speed_bps?: NonNegativeInteger;
+  checked_at?: Timestamp;
+  incompatible_reason?: string;
+  min_linger_version?: string;
+  error_code?: string;
+  error_message?: string;
+  rolled_back_from?: string;
+  rolled_back_to?: string;
+  last_applied_at?: Timestamp;
+  auto_check_enabled: boolean;
+}
+/**
  * The Computer's local speech status. Sent after a runner.welcome whose service_features names local_voice_asr, after every speech change, and at most every 2 seconds while a download or load runs.
  */
 export interface RunnerLocalSpeech {
@@ -3172,6 +3273,13 @@ export interface LocalModelActionRefusal {
    * With LOAD_NO_ROOM. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   can_force?: boolean;
+}
+export interface LocalModelsKitActionRefusal {
+  code: LocalModelsKitActionRefusalCode;
+  /**
+   * Diagnostic text for display; never matched on.
+   */
+  detail?: string;
 }
 export interface LocalSpeechActionRefusal {
   code: LocalSpeechActionRefusalCode;

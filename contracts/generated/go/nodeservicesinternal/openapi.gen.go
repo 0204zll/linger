@@ -995,6 +995,162 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelsKitActionAckOutcome.
+const (
+	LocalModelsKitActionOutcomeAccepted LocalModelsKitActionAckOutcome = "accepted"
+	LocalModelsKitActionOutcomeRefused  LocalModelsKitActionAckOutcome = "refused"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitActionAckOutcome enum.
+func (e LocalModelsKitActionAckOutcome) Valid() bool {
+	switch e {
+	case LocalModelsKitActionOutcomeAccepted:
+		return true
+	case LocalModelsKitActionOutcomeRefused:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitActionRefusalCode.
+const (
+	LocalModelsKitActionRefusalDisabled         LocalModelsKitActionRefusalCode = "KIT_UPDATE_DISABLED"
+	LocalModelsKitActionRefusalInProgress       LocalModelsKitActionRefusalCode = "KIT_UPDATE_IN_PROGRESS"
+	LocalModelsKitActionRefusalInvalidAction    LocalModelsKitActionRefusalCode = "INVALID_ACTION"
+	LocalModelsKitActionRefusalNoRollbackTarget LocalModelsKitActionRefusalCode = "KIT_NO_ROLLBACK_TARGET"
+	LocalModelsKitActionRefusalUnknownError     LocalModelsKitActionRefusalCode = "UNKNOWN_ERROR"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitActionRefusalCode enum.
+func (e LocalModelsKitActionRefusalCode) Valid() bool {
+	switch e {
+	case LocalModelsKitActionRefusalDisabled:
+		return true
+	case LocalModelsKitActionRefusalInProgress:
+		return true
+	case LocalModelsKitActionRefusalInvalidAction:
+		return true
+	case LocalModelsKitActionRefusalNoRollbackTarget:
+		return true
+	case LocalModelsKitActionRefusalUnknownError:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitChannel.
+const (
+	LocalModelsKitChannelNext   LocalModelsKitChannel = "next"
+	LocalModelsKitChannelStable LocalModelsKitChannel = "stable"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitChannel enum.
+func (e LocalModelsKitChannel) Valid() bool {
+	switch e {
+	case LocalModelsKitChannelNext:
+		return true
+	case LocalModelsKitChannelStable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitOrigin.
+const (
+	LocalModelsKitOriginActive  LocalModelsKitOrigin = "active"
+	LocalModelsKitOriginBundled LocalModelsKitOrigin = "bundled"
+	LocalModelsKitOriginDev     LocalModelsKitOrigin = "dev"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitOrigin enum.
+func (e LocalModelsKitOrigin) Valid() bool {
+	switch e {
+	case LocalModelsKitOriginActive:
+		return true
+	case LocalModelsKitOriginBundled:
+		return true
+	case LocalModelsKitOriginDev:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitUpdateActionKind.
+const (
+	LocalModelsKitUpdateActionApply    LocalModelsKitUpdateActionKind = "apply"
+	LocalModelsKitUpdateActionCheck    LocalModelsKitUpdateActionKind = "check"
+	LocalModelsKitUpdateActionDismiss  LocalModelsKitUpdateActionKind = "dismiss"
+	LocalModelsKitUpdateActionRollback LocalModelsKitUpdateActionKind = "rollback"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitUpdateActionKind enum.
+func (e LocalModelsKitUpdateActionKind) Valid() bool {
+	switch e {
+	case LocalModelsKitUpdateActionApply:
+		return true
+	case LocalModelsKitUpdateActionCheck:
+		return true
+	case LocalModelsKitUpdateActionDismiss:
+		return true
+	case LocalModelsKitUpdateActionRollback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitUpdateState.
+const (
+	LocalModelsKitUpdateStateActivating     LocalModelsKitUpdateState = "activating"
+	LocalModelsKitUpdateStateAvailable      LocalModelsKitUpdateState = "available"
+	LocalModelsKitUpdateStateChecking       LocalModelsKitUpdateState = "checking"
+	LocalModelsKitUpdateStateDisabled       LocalModelsKitUpdateState = "disabled"
+	LocalModelsKitUpdateStateDownloading    LocalModelsKitUpdateState = "downloading"
+	LocalModelsKitUpdateStateFailed         LocalModelsKitUpdateState = "failed"
+	LocalModelsKitUpdateStateIdle           LocalModelsKitUpdateState = "idle"
+	LocalModelsKitUpdateStateIncompatible   LocalModelsKitUpdateState = "incompatible"
+	LocalModelsKitUpdateStateRolledBack     LocalModelsKitUpdateState = "rolled_back"
+	LocalModelsKitUpdateStateUpToDate       LocalModelsKitUpdateState = "up_to_date"
+	LocalModelsKitUpdateStateVerifying      LocalModelsKitUpdateState = "verifying"
+	LocalModelsKitUpdateStateWaitingForJobs LocalModelsKitUpdateState = "waiting_for_jobs"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitUpdateState enum.
+func (e LocalModelsKitUpdateState) Valid() bool {
+	switch e {
+	case LocalModelsKitUpdateStateActivating:
+		return true
+	case LocalModelsKitUpdateStateAvailable:
+		return true
+	case LocalModelsKitUpdateStateChecking:
+		return true
+	case LocalModelsKitUpdateStateDisabled:
+		return true
+	case LocalModelsKitUpdateStateDownloading:
+		return true
+	case LocalModelsKitUpdateStateFailed:
+		return true
+	case LocalModelsKitUpdateStateIdle:
+		return true
+	case LocalModelsKitUpdateStateIncompatible:
+		return true
+	case LocalModelsKitUpdateStateRolledBack:
+		return true
+	case LocalModelsKitUpdateStateUpToDate:
+		return true
+	case LocalModelsKitUpdateStateVerifying:
+		return true
+	case LocalModelsKitUpdateStateWaitingForJobs:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalSkillCandidateImportability.
 const (
 	LocalSkillCandidateReady       LocalSkillCandidateImportability = "ready"
@@ -2600,6 +2756,92 @@ type LocalModelId = string
 // LocalModelPoolId A place a model can live: gpu:<index>, system (RAM beside GPUs), or unified (RAM of a host without discrete GPUs).
 type LocalModelPoolId = string
 
+// LocalModelsKitActionAck The Computer's immediate answer to a localmodels kit update command.
+type LocalModelsKitActionAck struct {
+	Outcome LocalModelsKitActionAckOutcome `json:"outcome"`
+	Refusal *LocalModelsKitActionRefusal   `json:"refusal,omitempty"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id `json:"request_id"`
+
+	// Status Status snapshot of the Computer's localmodels kit updater.
+	Status *LocalModelsKitUpdateStatus `json:"status,omitempty"`
+}
+
+// LocalModelsKitActionAckOutcome defines model for LocalModelsKitActionAck.Outcome.
+type LocalModelsKitActionAckOutcome string
+
+// LocalModelsKitActionCommand TeamHub asks Agent Service to send one execute local_models_kit frame to an owned Computer.
+type LocalModelsKitActionCommand struct {
+	// Action Action the owner can trigger on a Computer's localmodels kit updater.
+	Action LocalModelsKitUpdateActionKind `json:"action"`
+
+	// Channel Release channel selected for a localmodels kit check or update.
+	Channel *LocalModelsKitChannel `json:"channel,omitempty"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt  Timestamp `json:"expires_at"`
+	ForceRetry *bool     `json:"force_retry,omitempty"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id `json:"request_id"`
+}
+
+// LocalModelsKitActionRefusal defines model for LocalModelsKitActionRefusal.
+type LocalModelsKitActionRefusal struct {
+	// Code Why the Computer refused a localmodels kit update action before starting it.
+	Code LocalModelsKitActionRefusalCode `json:"code"`
+
+	// Detail Diagnostic text for display; never matched on.
+	Detail *string `json:"detail,omitempty"`
+}
+
+// LocalModelsKitActionRefusalCode Why the Computer refused a localmodels kit update action before starting it.
+type LocalModelsKitActionRefusalCode string
+
+// LocalModelsKitChannel Release channel selected for a localmodels kit check or update.
+type LocalModelsKitChannel string
+
+// LocalModelsKitOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+type LocalModelsKitOrigin string
+
+// LocalModelsKitUpdateActionKind Action the owner can trigger on a Computer's localmodels kit updater.
+type LocalModelsKitUpdateActionKind string
+
+// LocalModelsKitUpdateState Lifecycle state of the Computer's decoupled localmodels kit updater.
+type LocalModelsKitUpdateState string
+
+// LocalModelsKitUpdateStatus Status snapshot of the Computer's localmodels kit updater.
+type LocalModelsKitUpdateStatus struct {
+	AutoCheckEnabled bool               `json:"auto_check_enabled"`
+	AvailableEngines *map[string]string `json:"available_engines,omitempty"`
+	AvailableVersion *string            `json:"available_version,omitempty"`
+	Channel          *string            `json:"channel,omitempty"`
+
+	// CheckedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CheckedAt *Timestamp `json:"checked_at,omitempty"`
+
+	// CurrentOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+	CurrentOrigin      *LocalModelsKitOrigin `json:"current_origin,omitempty"`
+	CurrentVersion     *string               `json:"current_version,omitempty"`
+	DownloadBytes      *int64                `json:"download_bytes,omitempty"`
+	DownloadedBytes    *int64                `json:"downloaded_bytes,omitempty"`
+	ErrorCode          *string               `json:"error_code,omitempty"`
+	ErrorMessage       *string               `json:"error_message,omitempty"`
+	IncompatibleReason *string               `json:"incompatible_reason,omitempty"`
+
+	// LastAppliedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastAppliedAt    *Timestamp           `json:"last_applied_at,omitempty"`
+	MinLingerVersion *string              `json:"min_linger_version,omitempty"`
+	ReleaseNotes     *map[string][]string `json:"release_notes,omitempty"`
+	RolledBackFrom   *string              `json:"rolled_back_from,omitempty"`
+	RolledBackTo     *string              `json:"rolled_back_to,omitempty"`
+	SpeedBps         *int64               `json:"speed_bps,omitempty"`
+
+	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
+	State LocalModelsKitUpdateState `json:"state"`
+}
+
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
 	// CandidateRef Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -3763,6 +4005,9 @@ type SetLocalComputerDownloadSourceJSONRequestBody = DownloadSourcePreferenceReq
 // ActOnLocalComputerModelsJSONRequestBody defines body for ActOnLocalComputerModels for application/json ContentType.
 type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
+// ActOnLocalComputerModelsKitJSONRequestBody defines body for ActOnLocalComputerModelsKit for application/json ContentType.
+type ActOnLocalComputerModelsKitJSONRequestBody = LocalModelsKitActionCommand
+
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionCommand
 
@@ -4821,6 +5066,11 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ActOnLocalComputerModelsKitWithBody request with any body
+	ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerSpeechWithBody request with any body
 	ActOnLocalComputerSpeechWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5593,6 +5843,30 @@ func (c *Client) ActOnLocalComputerModelsWithBody(ctx context.Context, tenantId 
 
 func (c *Client) ActOnLocalComputerModels(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerModelsKitRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerModelsKitRequest(c.Server, tenantId, ownerActorId, computerId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7601,6 +7875,67 @@ func NewActOnLocalComputerModelsRequestWithBody(server string, tenantId TenantId
 	return req, nil
 }
 
+// NewActOnLocalComputerModelsKitRequest calls the generic ActOnLocalComputerModelsKit builder with application/json body
+func NewActOnLocalComputerModelsKitRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewActOnLocalComputerModelsKitRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewActOnLocalComputerModelsKitRequestWithBody generates requests for ActOnLocalComputerModelsKit with any type of body
+func NewActOnLocalComputerModelsKitRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models-kit-actions", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewActOnLocalComputerSpeechRequest calls the generic ActOnLocalComputerSpeech builder with application/json body
 func NewActOnLocalComputerSpeechRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -8414,6 +8749,11 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsResponse, error)
 
 	ActOnLocalComputerModelsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsResponse, error)
+
+	// ActOnLocalComputerModelsKitWithBodyWithResponse request with any body
+	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
+
+	ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
 
 	// ActOnLocalComputerSpeechWithBodyWithResponse request with any body
 	ActOnLocalComputerSpeechWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
@@ -9749,6 +10089,42 @@ func (r ActOnLocalComputerModelsResponse) ContentType() string {
 	return ""
 }
 
+type ActOnLocalComputerModelsKitResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelsKitActionAck
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ActOnLocalComputerModelsKitResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ActOnLocalComputerModelsKitResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ActOnLocalComputerModelsKitResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerSpeechResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10662,6 +11038,23 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsWithResponse(ctx context.C
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsResponse(rsp)
+}
+
+// ActOnLocalComputerModelsKitWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerModelsKitResponse
+func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error) {
+	rsp, err := c.ActOnLocalComputerModelsKitWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerModelsKitResponse(rsp)
+}
+
+func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error) {
+	rsp, err := c.ActOnLocalComputerModelsKit(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerModelsKitResponse(rsp)
 }
 
 // ActOnLocalComputerSpeechWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerSpeechResponse
@@ -12732,6 +13125,74 @@ func ParseActOnLocalComputerModelsResponse(rsp *http.Response) (*ActOnLocalCompu
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest LocalModelActionAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseActOnLocalComputerModelsKitResponse parses an HTTP response from a ActOnLocalComputerModelsKitWithResponse call
+func ParseActOnLocalComputerModelsKitResponse(rsp *http.Response) (*ActOnLocalComputerModelsKitResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ActOnLocalComputerModelsKitResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelsKitActionAck
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -568,6 +568,16 @@ func (q *Queries) DeleteAgentRuntimeSessionAtConfigurationRevision(ctx context.C
 	return result.RowsAffected(), nil
 }
 
+const deleteLocalComputerKitUpdateSnapshot = `-- name: DeleteLocalComputerKitUpdateSnapshot :exec
+DELETE FROM local_computer_kit_update_snapshots
+WHERE computer_id=$1::text
+`
+
+func (q *Queries) DeleteLocalComputerKitUpdateSnapshot(ctx context.Context, computerID string) error {
+	_, err := q.db.Exec(ctx, deleteLocalComputerKitUpdateSnapshot, computerID)
+	return err
+}
+
 const deleteLocalComputerModelSnapshot = `-- name: DeleteLocalComputerModelSnapshot :exec
 DELETE FROM local_computer_model_snapshots
 WHERE computer_id=$1::text
@@ -1400,6 +1410,24 @@ func (q *Queries) GetLatestAgentRuntimeActivityEvent(ctx context.Context, arg Ge
 	row := q.db.QueryRow(ctx, getLatestAgentRuntimeActivityEvent, arg.LocalRunID, arg.ActivityID)
 	var i GetLatestAgentRuntimeActivityEventRow
 	err := row.Scan(&i.EventType, &i.Outcome)
+	return i, err
+}
+
+const getLocalComputerKitUpdateSnapshot = `-- name: GetLocalComputerKitUpdateSnapshot :one
+SELECT snapshot,observed_at
+FROM local_computer_kit_update_snapshots
+WHERE computer_id=$1::text
+`
+
+type GetLocalComputerKitUpdateSnapshotRow struct {
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+}
+
+func (q *Queries) GetLocalComputerKitUpdateSnapshot(ctx context.Context, computerID string) (GetLocalComputerKitUpdateSnapshotRow, error) {
+	row := q.db.QueryRow(ctx, getLocalComputerKitUpdateSnapshot, computerID)
+	var i GetLocalComputerKitUpdateSnapshotRow
+	err := row.Scan(&i.Snapshot, &i.ObservedAt)
 	return i, err
 }
 
@@ -5082,6 +5110,27 @@ func (q *Queries) UpsertAgentPerRoomMetaContext(ctx context.Context, arg UpsertA
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertLocalComputerKitUpdateSnapshot = `-- name: UpsertLocalComputerKitUpdateSnapshot :exec
+INSERT INTO local_computer_kit_update_snapshots(computer_id,snapshot,observed_at,updated_at)
+VALUES($1::text,$2::jsonb,
+       $3::timestamptz,clock_timestamp())
+ON CONFLICT (computer_id) DO UPDATE
+SET snapshot=EXCLUDED.snapshot,
+    observed_at=EXCLUDED.observed_at,
+    updated_at=EXCLUDED.updated_at
+`
+
+type UpsertLocalComputerKitUpdateSnapshotParams struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+}
+
+func (q *Queries) UpsertLocalComputerKitUpdateSnapshot(ctx context.Context, arg UpsertLocalComputerKitUpdateSnapshotParams) error {
+	_, err := q.db.Exec(ctx, upsertLocalComputerKitUpdateSnapshot, arg.ComputerID, arg.Snapshot, arg.ObservedAt)
+	return err
 }
 
 const upsertLocalComputerModelSnapshot = `-- name: UpsertLocalComputerModelSnapshot :exec

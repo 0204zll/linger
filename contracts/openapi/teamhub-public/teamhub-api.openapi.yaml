@@ -990,6 +990,71 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Conflict'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerModelsKitUpdate
+      summary: Read the localmodels kit update status one Local Computer last reported.
+      description: >-
+        TeamHub answers from the latest kit update status the Computer reported, so
+        an offline Computer shows what it last reported. Tenant members who can see
+        the Computer may read; only its owner may act. A local-models invalidation
+        hint with the Computer ID follows every stored status update.
+      responses:
+        '200':
+          description: The Computer's localmodels kit update status.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-kit.yaml#/components/schemas/LocalModelsKitUpdateView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update/actions:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: actOnLocalComputerModelsKitUpdate
+      summary: Check for, apply, roll back, or dismiss a localmodels kit update on an owned Local Computer.
+      description: >-
+        Only the Computer owner may trigger kit update actions. check, apply, and
+        rollback are accepted immediately and stream progress through local-models
+        invalidation hints; dismiss settles immediately.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models-kit.yaml#/components/schemas/LocalModelsKitUpdateActionRequest'
+      responses:
+        '200':
+          description: The Computer accepted the kit update action.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models-kit.yaml#/components/schemas/LocalModelsKitUpdateActionResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+        '502':
+          $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+        '503':
+          $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
+        '504':
+          $ref: '../components/local-models-kit.yaml#/components/responses/LocalModelsKitRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

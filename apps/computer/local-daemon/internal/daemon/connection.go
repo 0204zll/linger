@@ -296,6 +296,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("local_models.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalModelsKit:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local models kit command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handleLocalModelsKitCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models_kit.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityLocalSpeechAction:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Local speech action command uses a stale connection epoch")
@@ -428,6 +437,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.sessionCompactUsage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureSessionCompactUsage))
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
+	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	localVoiceTts := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceTts)
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
@@ -438,9 +448,11 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	// never observes a new contentURL with stale feature flags.
 	contentURL := command.ContextContentURL
 	d.contentURL.Store(&contentURL)
+	d.setLocalModelsKitStream(stream, localModelsKit)
 	d.setLocalSpeechStream(stream, localVoiceAsr)
 	d.setLocalTtsStream(stream, localVoiceTts)
 	go d.heartbeatLoop(connectionCtx, stream, command.HeartbeatIntervalMs)
+	d.publishCurrentLocalModelsKit()
 	d.bootstrapLocalCapabilities(connectionCtx, localModels, localVoiceAsr, localVoiceTts)
 	return nil
 }
@@ -636,6 +648,10 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsDownloadSource.Store(false)
 		d.localModelsForwardCompat.Store(false)
 		d.localModelUnavailable.Store(false)
+	}
+	if d.localModelsKitStream == stream {
+		d.localModelsKitStream = nil
+		d.localModelsKitUpdate.Store(false)
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil

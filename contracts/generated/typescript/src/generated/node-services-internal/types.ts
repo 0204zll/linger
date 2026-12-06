@@ -127,6 +127,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Send one localmodels kit update action to an owned Local Computer
+     * @description Agent Service sends execute with kind local_models_kit and returns the Computer's immediate accepted or refused answer. Progress and outcomes arrive as runner.local_models_kit status frames, which Agent Service records in TeamHub.
+     */
+    post: operations["actOnLocalComputerModelsKit"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-speech-actions": {
     parameters: {
       query?: never;
@@ -1769,6 +1793,100 @@ export interface components {
       /** @description Present only when refused. */
       refusal?: components["schemas"]["LocalModelActionRefusal"];
     };
+    /**
+     * @description Action the owner can trigger on a Computer's localmodels kit updater.
+     * @enum {string}
+     */
+    LocalModelsKitUpdateActionKind: "check" | "apply" | "rollback" | "dismiss";
+    /**
+     * @description Release channel selected for a localmodels kit check or update.
+     * @enum {string}
+     */
+    LocalModelsKitChannel: "stable" | "next";
+    /** @description TeamHub asks Agent Service to send one execute local_models_kit frame to an owned Computer. */
+    LocalModelsKitActionCommand: {
+      request_id: components["schemas"]["Id"];
+      action: components["schemas"]["LocalModelsKitUpdateActionKind"];
+      force_retry?: boolean;
+      channel?: components["schemas"]["LocalModelsKitChannel"];
+      expires_at: components["schemas"]["Timestamp"];
+    };
+    /**
+     * @description Lifecycle state of the Computer's decoupled localmodels kit updater.
+     * @enum {string}
+     */
+    LocalModelsKitUpdateState:
+      | "idle"
+      | "checking"
+      | "up_to_date"
+      | "available"
+      | "incompatible"
+      | "downloading"
+      | "verifying"
+      | "waiting_for_jobs"
+      | "activating"
+      | "rolled_back"
+      | "failed"
+      | "disabled";
+    /**
+     * @description Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+     * @enum {string}
+     */
+    LocalModelsKitOrigin: "active" | "bundled" | "dev";
+    /** @description Status snapshot of the Computer's localmodels kit updater. */
+    LocalModelsKitUpdateStatus: {
+      state: components["schemas"]["LocalModelsKitUpdateState"];
+      channel?: string;
+      current_version?: string;
+      current_origin?: components["schemas"]["LocalModelsKitOrigin"];
+      available_version?: string;
+      available_engines?: {
+        [key: string]: string;
+      };
+      release_notes?: {
+        [key: string]: string[];
+      };
+      /** Format: int64 */
+      download_bytes?: number;
+      /** Format: int64 */
+      downloaded_bytes?: number;
+      /** Format: int64 */
+      speed_bps?: number;
+      checked_at?: components["schemas"]["Timestamp"];
+      incompatible_reason?: string;
+      min_linger_version?: string;
+      error_code?: string;
+      error_message?: string;
+      rolled_back_from?: string;
+      rolled_back_to?: string;
+      last_applied_at?: components["schemas"]["Timestamp"];
+      auto_check_enabled: boolean;
+    };
+    /**
+     * @description Why the Computer refused a localmodels kit update action before starting it.
+     * @enum {string}
+     */
+    LocalModelsKitActionRefusalCode:
+      | "KIT_UPDATE_DISABLED"
+      | "KIT_UPDATE_IN_PROGRESS"
+      | "KIT_NO_ROLLBACK_TARGET"
+      | "INVALID_ACTION"
+      | "UNKNOWN_ERROR";
+    LocalModelsKitActionRefusal: {
+      code: components["schemas"]["LocalModelsKitActionRefusalCode"];
+      /** @description Diagnostic text for display; never matched on. */
+      detail?: string;
+    };
+    /** @description The Computer's immediate answer to a localmodels kit update command. */
+    LocalModelsKitActionAck: {
+      request_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      outcome: "accepted" | "refused";
+      /** @description Optional snapshot of status at acknowledgement time. */
+      status?: components["schemas"]["LocalModelsKitUpdateStatus"];
+      /** @description Present only when refused. */
+      refusal?: components["schemas"]["LocalModelsKitActionRefusal"];
+    };
     /** @enum {string} */
     LocalSpeechActionKind:
       | "download"
@@ -2833,6 +2951,40 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["LocalModelActionAck"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  actOnLocalComputerModelsKit: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelsKitActionCommand"];
+      };
+    };
+    responses: {
+      /** @description The Computer's answer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsKitActionAck"];
         };
       };
       400: components["responses"]["BadRequest"];

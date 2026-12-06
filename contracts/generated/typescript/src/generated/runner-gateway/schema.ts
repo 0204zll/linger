@@ -49,6 +49,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityLocalModelsExecute",
         },
         {
+          $ref: "#/$defs/CapabilityLocalModelsKitExecute",
+        },
+        {
           $ref: "#/$defs/CapabilityLocalSpeechActionExecute",
         },
         {
@@ -119,6 +122,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/RunnerLocalModels",
         },
         {
+          $ref: "#/$defs/RunnerLocalModelsKit",
+        },
+        {
           $ref: "#/$defs/RunnerLocalSpeech",
         },
         {
@@ -168,6 +174,12 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/CapabilityLocalModelsRefused",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalModelsKitAccepted",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalModelsKitRefused",
         },
         {
           $ref: "#/$defs/CapabilityLocalSpeechActionAccepted",
@@ -302,6 +314,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_forward_compat",
         "local_speech_forward_compat",
         "windows_git_bash",
+        "local_models_kit_update",
       ],
     },
     ReasoningEffort: {
@@ -3788,6 +3801,294 @@ export const runnerGatewayEnvelopeSchema = {
         },
         local_models: {
           $ref: "#/$defs/LocalModelsSnapshot",
+        },
+      },
+    },
+    LocalModelsKitUpdateState: {
+      enum: [
+        "idle",
+        "checking",
+        "up_to_date",
+        "available",
+        "incompatible",
+        "downloading",
+        "verifying",
+        "waiting_for_jobs",
+        "activating",
+        "rolled_back",
+        "failed",
+        "disabled",
+      ],
+    },
+    LocalModelsKitOrigin: {
+      enum: ["active", "bundled", "dev"],
+    },
+    LocalModelsKitChannel: {
+      enum: ["stable", "next"],
+    },
+    LocalModelsKitUpdateActionKind: {
+      enum: ["check", "apply", "rollback", "dismiss"],
+    },
+    LocalModelsKitActionRefusalCode: {
+      enum: [
+        "KIT_UPDATE_DISABLED",
+        "KIT_UPDATE_IN_PROGRESS",
+        "KIT_NO_ROLLBACK_TARGET",
+        "INVALID_ACTION",
+        "UNKNOWN_ERROR",
+      ],
+    },
+    LocalModelsKitActionRefusal: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: {
+        code: {
+          $ref: "#/$defs/LocalModelsKitActionRefusalCode",
+        },
+        detail: {
+          description: "Diagnostic text for display; never matched on.",
+          type: "string",
+          maxLength: 1000,
+        },
+      },
+    },
+    LocalModelsKitUpdateStatus: {
+      type: "object",
+      additionalProperties: false,
+      required: ["state", "auto_check_enabled"],
+      properties: {
+        state: {
+          $ref: "#/$defs/LocalModelsKitUpdateState",
+        },
+        channel: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+        },
+        current_version: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        current_origin: {
+          $ref: "#/$defs/LocalModelsKitOrigin",
+        },
+        available_version: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        available_engines: {
+          type: "object",
+          maxProperties: 32,
+          propertyNames: {
+            minLength: 1,
+            maxLength: 64,
+          },
+          additionalProperties: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64,
+          },
+        },
+        release_notes: {
+          type: "object",
+          maxProperties: 16,
+          propertyNames: {
+            minLength: 1,
+            maxLength: 32,
+          },
+          additionalProperties: {
+            type: "array",
+            maxItems: 32,
+            items: {
+              type: "string",
+              minLength: 1,
+              maxLength: 500,
+            },
+          },
+        },
+        download_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        downloaded_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        speed_bps: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        checked_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        incompatible_reason: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        min_linger_version: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        error_code: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        error_message: {
+          type: "string",
+          minLength: 1,
+          maxLength: 1000,
+        },
+        rolled_back_from: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        rolled_back_to: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        last_applied_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        auto_check_enabled: {
+          type: "boolean",
+        },
+      },
+    },
+    CapabilityLocalModelsKitExecute: {
+      description:
+        "Ask the Computer to check for, apply, roll back, or dismiss a localmodels kit update. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_models_kit",
+            },
+            action: {
+              $ref: "#/$defs/LocalModelsKitUpdateActionKind",
+            },
+            force_retry: {
+              type: "boolean",
+            },
+            channel: {
+              $ref: "#/$defs/LocalModelsKitChannel",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalModelsKitAccepted: {
+      description: "The Computer accepted the localmodels kit update action.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_models_kit",
+            },
+            action: {
+              $ref: "#/$defs/LocalModelsKitUpdateActionKind",
+            },
+            outcome: {
+              const: "accepted",
+            },
+            status: {
+              $ref: "#/$defs/LocalModelsKitUpdateStatus",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalModelsKitRefused: {
+      description:
+        "The Computer refused the localmodels kit update action; nothing changed on it.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "outcome", "refusal"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_models_kit",
+            },
+            action: {
+              $ref: "#/$defs/LocalModelsKitUpdateActionKind",
+            },
+            outcome: {
+              const: "refused",
+            },
+            refusal: {
+              $ref: "#/$defs/LocalModelsKitActionRefusal",
+            },
+          },
+        },
+      ],
+    },
+    RunnerLocalModelsKit: {
+      description:
+        "The Computer's localmodels kit update status. Sent after a runner.welcome whose service_features names local_models_kit_update, immediately on state changes, and throttled while downloading. revision grows within one connection.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "sent_at",
+        "revision",
+        "observed_at",
+        "status",
+      ],
+      properties: {
+        type: {
+          const: "runner.local_models_kit",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        sent_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        revision: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        observed_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        status: {
+          $ref: "#/$defs/LocalModelsKitUpdateStatus",
         },
       },
     },

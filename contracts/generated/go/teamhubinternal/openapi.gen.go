@@ -1487,6 +1487,75 @@ func (e LocalModelsDebugInfoSource) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelsKitOrigin.
+const (
+	LocalModelsKitOriginActive  LocalModelsKitOrigin = "active"
+	LocalModelsKitOriginBundled LocalModelsKitOrigin = "bundled"
+	LocalModelsKitOriginDev     LocalModelsKitOrigin = "dev"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitOrigin enum.
+func (e LocalModelsKitOrigin) Valid() bool {
+	switch e {
+	case LocalModelsKitOriginActive:
+		return true
+	case LocalModelsKitOriginBundled:
+		return true
+	case LocalModelsKitOriginDev:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitUpdateState.
+const (
+	LocalModelsKitUpdateStateActivating     LocalModelsKitUpdateState = "activating"
+	LocalModelsKitUpdateStateAvailable      LocalModelsKitUpdateState = "available"
+	LocalModelsKitUpdateStateChecking       LocalModelsKitUpdateState = "checking"
+	LocalModelsKitUpdateStateDisabled       LocalModelsKitUpdateState = "disabled"
+	LocalModelsKitUpdateStateDownloading    LocalModelsKitUpdateState = "downloading"
+	LocalModelsKitUpdateStateFailed         LocalModelsKitUpdateState = "failed"
+	LocalModelsKitUpdateStateIdle           LocalModelsKitUpdateState = "idle"
+	LocalModelsKitUpdateStateIncompatible   LocalModelsKitUpdateState = "incompatible"
+	LocalModelsKitUpdateStateRolledBack     LocalModelsKitUpdateState = "rolled_back"
+	LocalModelsKitUpdateStateUpToDate       LocalModelsKitUpdateState = "up_to_date"
+	LocalModelsKitUpdateStateVerifying      LocalModelsKitUpdateState = "verifying"
+	LocalModelsKitUpdateStateWaitingForJobs LocalModelsKitUpdateState = "waiting_for_jobs"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitUpdateState enum.
+func (e LocalModelsKitUpdateState) Valid() bool {
+	switch e {
+	case LocalModelsKitUpdateStateActivating:
+		return true
+	case LocalModelsKitUpdateStateAvailable:
+		return true
+	case LocalModelsKitUpdateStateChecking:
+		return true
+	case LocalModelsKitUpdateStateDisabled:
+		return true
+	case LocalModelsKitUpdateStateDownloading:
+		return true
+	case LocalModelsKitUpdateStateFailed:
+		return true
+	case LocalModelsKitUpdateStateIdle:
+		return true
+	case LocalModelsKitUpdateStateIncompatible:
+		return true
+	case LocalModelsKitUpdateStateRolledBack:
+		return true
+	case LocalModelsKitUpdateStateUpToDate:
+		return true
+	case LocalModelsKitUpdateStateVerifying:
+		return true
+	case LocalModelsKitUpdateStateWaitingForJobs:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsUnavailableCode.
 const (
 	TOOLFAILED       LocalModelsUnavailableCode = "TOOL_FAILED"
@@ -4437,6 +4506,43 @@ type LocalModelsDebugInfoMode string
 // LocalModelsDebugInfoSource defines model for LocalModelsDebugInfo.Source.
 type LocalModelsDebugInfoSource string
 
+// LocalModelsKitOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+type LocalModelsKitOrigin string
+
+// LocalModelsKitUpdateState Lifecycle state of the Computer's decoupled localmodels kit updater.
+type LocalModelsKitUpdateState string
+
+// LocalModelsKitUpdateStatus Status snapshot of the Computer's localmodels kit updater.
+type LocalModelsKitUpdateStatus struct {
+	AutoCheckEnabled bool               `json:"auto_check_enabled"`
+	AvailableEngines *map[string]string `json:"available_engines,omitempty"`
+	AvailableVersion *string            `json:"available_version,omitempty"`
+	Channel          *string            `json:"channel,omitempty"`
+
+	// CheckedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CheckedAt *Timestamp `json:"checked_at,omitempty"`
+
+	// CurrentOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+	CurrentOrigin      *LocalModelsKitOrigin `json:"current_origin,omitempty"`
+	CurrentVersion     *string               `json:"current_version,omitempty"`
+	DownloadBytes      *int64                `json:"download_bytes,omitempty"`
+	DownloadedBytes    *int64                `json:"downloaded_bytes,omitempty"`
+	ErrorCode          *string               `json:"error_code,omitempty"`
+	ErrorMessage       *string               `json:"error_message,omitempty"`
+	IncompatibleReason *string               `json:"incompatible_reason,omitempty"`
+
+	// LastAppliedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastAppliedAt    *Timestamp           `json:"last_applied_at,omitempty"`
+	MinLingerVersion *string              `json:"min_linger_version,omitempty"`
+	ReleaseNotes     *map[string][]string `json:"release_notes,omitempty"`
+	RolledBackFrom   *string              `json:"rolled_back_from,omitempty"`
+	RolledBackTo     *string              `json:"rolled_back_to,omitempty"`
+	SpeedBps         *int64               `json:"speed_bps,omitempty"`
+
+	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
+	State LocalModelsKitUpdateState `json:"state"`
+}
+
 // LocalModelsSnapshot A Computer's model library as its Daemon reported it in runner.local_models, mapped from localmodels.library-status/v1. When available is false only reason and observed_at carry meaning and the lists are empty.
 type LocalModelsSnapshot struct {
 	Available bool `json:"available"`
@@ -5031,6 +5137,18 @@ type RecordAnotherMeBackgroundCallRequest struct {
 
 // RecordAnotherMeBackgroundCallRequestOutcome defines model for RecordAnotherMeBackgroundCallRequest.Outcome.
 type RecordAnotherMeBackgroundCallRequestOutcome string
+
+// RecordLocalModelsKitRequest The latest runner.local_models_kit status of one Computer. TeamHub keeps only the latest per Computer so an offline Computer still shows what it last reported.
+type RecordLocalModelsKitRequest struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt Timestamp `json:"observed_at"`
+
+	// Status Status snapshot of the Computer's localmodels kit updater.
+	Status LocalModelsKitUpdateStatus `json:"status"`
+}
 
 // RecordLocalModelsRequest The latest runner.local_models snapshot of one Computer. TeamHub keeps only the latest per Computer, so an offline Computer still shows what it last reported.
 type RecordLocalModelsRequest struct {
@@ -6175,6 +6293,9 @@ type ConnectAgentRuntimeLocalComputerJSONRequestBody = ConnectAgentRuntimeLocalC
 
 // RecordAgentRuntimeLocalModelsJSONRequestBody defines body for RecordAgentRuntimeLocalModels for application/json ContentType.
 type RecordAgentRuntimeLocalModelsJSONRequestBody = RecordLocalModelsRequest
+
+// RecordAgentRuntimeLocalModelsKitJSONRequestBody defines body for RecordAgentRuntimeLocalModelsKit for application/json ContentType.
+type RecordAgentRuntimeLocalModelsKitJSONRequestBody = RecordLocalModelsKitRequest
 
 // RecordAgentRuntimeLocalSpeechJSONRequestBody defines body for RecordAgentRuntimeLocalSpeech for application/json ContentType.
 type RecordAgentRuntimeLocalSpeechJSONRequestBody = RecordLocalSpeechRequest

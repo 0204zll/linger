@@ -36,6 +36,7 @@ const (
 	TypeRunnerHeartbeat             = "runner.heartbeat"
 	TypeRunnerRuntimeDiagnostics    = "runner.runtime_diagnostics"
 	TypeRunnerLocalModels           = "runner.local_models"
+	TypeRunnerLocalModelsKit        = "runner.local_models_kit"
 	TypeRunnerLocalSpeech           = "runner.local_speech"
 	TypeRunnerLocalTts              = "runner.local_tts"
 	TypeRuntimeRegistrationObserved = "runtime.registration.observed"
@@ -59,6 +60,7 @@ const (
 	KindBrowserConnect     = "browser_connect"
 	KindComputerPermission = "computer_permission"
 	KindLocalModels        = "local_models"
+	KindLocalModelsKit     = "local_models_kit"
 	KindLocalSpeechAction  = "local_speech_action"
 	KindLocalAsrTranscribe = "local_asr_transcribe"
 	KindLocalTtsAction     = "local_tts_action"
@@ -105,6 +107,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityBrowserConnect", Type: "execute", Match: map[string]string{"kind": "browser_connect"}},
 	{Name: "CapabilityComputerPermission", Type: "execute", Match: map[string]string{"kind": "computer_permission"}},
 	{Name: "CapabilityLocalModelsExecute", Type: "execute", Match: map[string]string{"kind": "local_models"}},
+	{Name: "CapabilityLocalModelsKitExecute", Type: "execute", Match: map[string]string{"kind": "local_models_kit"}},
 	{Name: "CapabilityLocalSpeechActionExecute", Type: "execute", Match: map[string]string{"kind": "local_speech_action"}},
 	{Name: "CapabilityLocalAsrTranscribeExecute", Type: "execute", Match: map[string]string{"kind": "local_asr_transcribe"}},
 	{Name: "CapabilityLocalTtsActionExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_action"}},
@@ -131,6 +134,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "RunnerHeartbeat", Type: "runner.heartbeat", Match: nil},
 	{Name: "RunnerRuntimeDiagnostics", Type: "runner.runtime_diagnostics", Match: nil},
 	{Name: "RunnerLocalModels", Type: "runner.local_models", Match: nil},
+	{Name: "RunnerLocalModelsKit", Type: "runner.local_models_kit", Match: nil},
 	{Name: "RunnerLocalSpeech", Type: "runner.local_speech", Match: nil},
 	{Name: "RunnerLocalTts", Type: "runner.local_tts", Match: nil},
 	{Name: "RuntimeRegistrationObserved", Type: "runtime.registration.observed", Match: nil},
@@ -148,6 +152,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityComputerPermissionFailed", Type: "executed", Match: map[string]string{"kind": "computer_permission", "outcome": "failed"}},
 	{Name: "CapabilityLocalModelsAccepted", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "accepted"}},
 	{Name: "CapabilityLocalModelsRefused", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "refused"}},
+	{Name: "CapabilityLocalModelsKitAccepted", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "accepted"}},
+	{Name: "CapabilityLocalModelsKitRefused", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "refused"}},
 	{Name: "CapabilityLocalSpeechActionAccepted", Type: "executed", Match: map[string]string{"kind": "local_speech_action", "outcome": "accepted"}},
 	{Name: "CapabilityLocalSpeechActionRefused", Type: "executed", Match: map[string]string{"kind": "local_speech_action", "outcome": "refused"}},
 	{Name: "CapabilityLocalAsrTranscribeSucceeded", Type: "executed", Match: map[string]string{"kind": "local_asr_transcribe", "outcome": "succeeded"}},
@@ -1825,6 +1831,148 @@ func (RunnerLocalModels) FixedFields() map[string]string {
 // RequiredFields lists the keys a RunnerLocalModels must carry.
 func (RunnerLocalModels) RequiredFields() []string {
 	return []string{"type", "protocol_version", "runner_id", "sent_at", "revision", "local_models"}
+}
+
+// LocalModelsKitActionRefusal mirrors the LocalModelsKitActionRefusal schema shape.
+type LocalModelsKitActionRefusal struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsKitActionRefusal.
+func (LocalModelsKitActionRefusal) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsKitActionRefusal must carry.
+func (LocalModelsKitActionRefusal) RequiredFields() []string { return []string{"code"} }
+
+// LocalModelsKitUpdateStatus mirrors the LocalModelsKitUpdateStatus schema shape.
+type LocalModelsKitUpdateStatus struct {
+	State              string          `json:"state"`
+	Channel            string          `json:"channel,omitempty"`
+	CurrentVersion     string          `json:"current_version,omitempty"`
+	CurrentOrigin      string          `json:"current_origin,omitempty"`
+	AvailableVersion   string          `json:"available_version,omitempty"`
+	AvailableEngines   json.RawMessage `json:"available_engines,omitempty"`
+	ReleaseNotes       json.RawMessage `json:"release_notes,omitempty"`
+	DownloadBytes      *uint64         `json:"download_bytes,omitempty"`
+	DownloadedBytes    *uint64         `json:"downloaded_bytes,omitempty"`
+	SpeedBps           *uint64         `json:"speed_bps,omitempty"`
+	CheckedAt          string          `json:"checked_at,omitempty"`
+	IncompatibleReason string          `json:"incompatible_reason,omitempty"`
+	MinLingerVersion   string          `json:"min_linger_version,omitempty"`
+	ErrorCode          string          `json:"error_code,omitempty"`
+	ErrorMessage       string          `json:"error_message,omitempty"`
+	RolledBackFrom     string          `json:"rolled_back_from,omitempty"`
+	RolledBackTo       string          `json:"rolled_back_to,omitempty"`
+	LastAppliedAt      string          `json:"last_applied_at,omitempty"`
+	AutoCheckEnabled   bool            `json:"auto_check_enabled"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelsKitUpdateStatus.
+func (LocalModelsKitUpdateStatus) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelsKitUpdateStatus must carry.
+func (LocalModelsKitUpdateStatus) RequiredFields() []string {
+	return []string{"state", "auto_check_enabled"}
+}
+
+// CapabilityLocalModelsKitExecute mirrors the CapabilityLocalModelsKitExecute schema shape.
+type CapabilityLocalModelsKitExecute struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Action          string `json:"action"`
+	ForceRetry      *bool  `json:"force_retry,omitempty"`
+	Channel         string `json:"channel,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsKitExecute.
+func (CapabilityLocalModelsKitExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_models_kit"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsKitExecute must carry.
+func (CapabilityLocalModelsKitExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action"}
+}
+
+// CapabilityLocalModelsKitAccepted mirrors the CapabilityLocalModelsKitAccepted schema shape.
+type CapabilityLocalModelsKitAccepted struct {
+	ProtocolVersion string                      `json:"protocol_version"`
+	CommandID       string                      `json:"command_id"`
+	RunnerID        string                      `json:"runner_id"`
+	TenantID        string                      `json:"tenant_id"`
+	OwnerActorID    string                      `json:"owner_actor_id"`
+	ConnectionEpoch uint64                      `json:"connection_epoch"`
+	ExpiresAt       string                      `json:"expires_at"`
+	Type            string                      `json:"type"`
+	Kind            string                      `json:"kind"`
+	Action          string                      `json:"action"`
+	Outcome         string                      `json:"outcome"`
+	Status          *LocalModelsKitUpdateStatus `json:"status,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsKitAccepted.
+func (CapabilityLocalModelsKitAccepted) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_kit", "outcome": "accepted"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsKitAccepted must carry.
+func (CapabilityLocalModelsKitAccepted) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome"}
+}
+
+// CapabilityLocalModelsKitRefused mirrors the CapabilityLocalModelsKitRefused schema shape.
+type CapabilityLocalModelsKitRefused struct {
+	ProtocolVersion string                      `json:"protocol_version"`
+	CommandID       string                      `json:"command_id"`
+	RunnerID        string                      `json:"runner_id"`
+	TenantID        string                      `json:"tenant_id"`
+	OwnerActorID    string                      `json:"owner_actor_id"`
+	ConnectionEpoch uint64                      `json:"connection_epoch"`
+	ExpiresAt       string                      `json:"expires_at"`
+	Type            string                      `json:"type"`
+	Kind            string                      `json:"kind"`
+	Action          string                      `json:"action"`
+	Outcome         string                      `json:"outcome"`
+	Refusal         LocalModelsKitActionRefusal `json:"refusal"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsKitRefused.
+func (CapabilityLocalModelsKitRefused) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_kit", "outcome": "refused"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsKitRefused must carry.
+func (CapabilityLocalModelsKitRefused) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome", "refusal"}
+}
+
+// RunnerLocalModelsKit mirrors the RunnerLocalModelsKit schema shape.
+type RunnerLocalModelsKit struct {
+	Type            string                     `json:"type"`
+	ProtocolVersion string                     `json:"protocol_version"`
+	RunnerID        string                     `json:"runner_id"`
+	SentAt          string                     `json:"sent_at"`
+	Revision        uint64                     `json:"revision"`
+	ObservedAt      string                     `json:"observed_at"`
+	Status          LocalModelsKitUpdateStatus `json:"status"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunnerLocalModelsKit.
+func (RunnerLocalModelsKit) FixedFields() map[string]string {
+	return map[string]string{"type": "runner.local_models_kit", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a RunnerLocalModelsKit must carry.
+func (RunnerLocalModelsKit) RequiredFields() []string {
+	return []string{"type", "protocol_version", "runner_id", "sent_at", "revision", "observed_at", "status"}
 }
 
 // LocalSpeechDownloadProgress mirrors the LocalSpeechDownloadProgress schema shape.

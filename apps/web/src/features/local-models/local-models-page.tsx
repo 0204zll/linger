@@ -78,6 +78,7 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
+import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
 import { DownloadSourceControl } from "./download-source-control";
 import { ModelStorageSummaryRow } from "./model-storage-location";
@@ -900,6 +901,11 @@ function ComputerModels({
         </>
       ) : view ? (
         <>
+          <LocalModelsKitUpdateBanner
+            computerId={computerId}
+            offline={offline}
+            tenantId={tenantId}
+          />
           <ModelStorageSummaryRow isLocalDesktop={isLocalDesktop} view={view} />
           <Library
             blocker={blocker}
@@ -2103,6 +2109,7 @@ function Library({
         <AdvancedDialog
           isLocalDesktop={isLocalDesktop}
           onClose={() => setDialog(null)}
+          tenantId={tenantId}
           view={view}
         />
       ) : null}

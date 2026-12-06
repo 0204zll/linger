@@ -2882,6 +2882,156 @@ func (e LocalModelsErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelsKitChannel.
+const (
+	LocalModelsKitChannelNext   LocalModelsKitChannel = "next"
+	LocalModelsKitChannelStable LocalModelsKitChannel = "stable"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitChannel enum.
+func (e LocalModelsKitChannel) Valid() bool {
+	switch e {
+	case LocalModelsKitChannelNext:
+		return true
+	case LocalModelsKitChannelStable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitErrorCode.
+const (
+	LocalModelsKitErrorCodeActionFailed         LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_ACTION_FAILED"
+	LocalModelsKitErrorCodeActionForbidden      LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_ACTION_FORBIDDEN"
+	LocalModelsKitErrorCodeActionUnconfirmed    LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_ACTION_UNCONFIRMED"
+	LocalModelsKitErrorCodeLocalComputerOffline LocalModelsKitErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LocalModelsKitErrorCodeNoRollbackTarget     LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_NO_ROLLBACK_TARGET"
+	LocalModelsKitErrorCodeServiceUnavailable   LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_SERVICE_UNAVAILABLE"
+	LocalModelsKitErrorCodeUnsupported          LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_UNSUPPORTED"
+	LocalModelsKitErrorCodeUpdateDisabled       LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_UPDATE_DISABLED"
+	LocalModelsKitErrorCodeUpdateInProgress     LocalModelsKitErrorCode = "LOCAL_MODELS_KIT_UPDATE_IN_PROGRESS"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitErrorCode enum.
+func (e LocalModelsKitErrorCode) Valid() bool {
+	switch e {
+	case LocalModelsKitErrorCodeActionFailed:
+		return true
+	case LocalModelsKitErrorCodeActionForbidden:
+		return true
+	case LocalModelsKitErrorCodeActionUnconfirmed:
+		return true
+	case LocalModelsKitErrorCodeLocalComputerOffline:
+		return true
+	case LocalModelsKitErrorCodeNoRollbackTarget:
+		return true
+	case LocalModelsKitErrorCodeServiceUnavailable:
+		return true
+	case LocalModelsKitErrorCodeUnsupported:
+		return true
+	case LocalModelsKitErrorCodeUpdateDisabled:
+		return true
+	case LocalModelsKitErrorCodeUpdateInProgress:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitOrigin.
+const (
+	LocalModelsKitOriginActive  LocalModelsKitOrigin = "active"
+	LocalModelsKitOriginBundled LocalModelsKitOrigin = "bundled"
+	LocalModelsKitOriginDev     LocalModelsKitOrigin = "dev"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitOrigin enum.
+func (e LocalModelsKitOrigin) Valid() bool {
+	switch e {
+	case LocalModelsKitOriginActive:
+		return true
+	case LocalModelsKitOriginBundled:
+		return true
+	case LocalModelsKitOriginDev:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitUpdateActionKind.
+const (
+	LocalModelsKitUpdateActionApply    LocalModelsKitUpdateActionKind = "apply"
+	LocalModelsKitUpdateActionCheck    LocalModelsKitUpdateActionKind = "check"
+	LocalModelsKitUpdateActionDismiss  LocalModelsKitUpdateActionKind = "dismiss"
+	LocalModelsKitUpdateActionRollback LocalModelsKitUpdateActionKind = "rollback"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitUpdateActionKind enum.
+func (e LocalModelsKitUpdateActionKind) Valid() bool {
+	switch e {
+	case LocalModelsKitUpdateActionApply:
+		return true
+	case LocalModelsKitUpdateActionCheck:
+		return true
+	case LocalModelsKitUpdateActionDismiss:
+		return true
+	case LocalModelsKitUpdateActionRollback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelsKitUpdateState.
+const (
+	LocalModelsKitUpdateStateActivating     LocalModelsKitUpdateState = "activating"
+	LocalModelsKitUpdateStateAvailable      LocalModelsKitUpdateState = "available"
+	LocalModelsKitUpdateStateChecking       LocalModelsKitUpdateState = "checking"
+	LocalModelsKitUpdateStateDisabled       LocalModelsKitUpdateState = "disabled"
+	LocalModelsKitUpdateStateDownloading    LocalModelsKitUpdateState = "downloading"
+	LocalModelsKitUpdateStateFailed         LocalModelsKitUpdateState = "failed"
+	LocalModelsKitUpdateStateIdle           LocalModelsKitUpdateState = "idle"
+	LocalModelsKitUpdateStateIncompatible   LocalModelsKitUpdateState = "incompatible"
+	LocalModelsKitUpdateStateRolledBack     LocalModelsKitUpdateState = "rolled_back"
+	LocalModelsKitUpdateStateUpToDate       LocalModelsKitUpdateState = "up_to_date"
+	LocalModelsKitUpdateStateVerifying      LocalModelsKitUpdateState = "verifying"
+	LocalModelsKitUpdateStateWaitingForJobs LocalModelsKitUpdateState = "waiting_for_jobs"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelsKitUpdateState enum.
+func (e LocalModelsKitUpdateState) Valid() bool {
+	switch e {
+	case LocalModelsKitUpdateStateActivating:
+		return true
+	case LocalModelsKitUpdateStateAvailable:
+		return true
+	case LocalModelsKitUpdateStateChecking:
+		return true
+	case LocalModelsKitUpdateStateDisabled:
+		return true
+	case LocalModelsKitUpdateStateDownloading:
+		return true
+	case LocalModelsKitUpdateStateFailed:
+		return true
+	case LocalModelsKitUpdateStateIdle:
+		return true
+	case LocalModelsKitUpdateStateIncompatible:
+		return true
+	case LocalModelsKitUpdateStateRolledBack:
+		return true
+	case LocalModelsKitUpdateStateUpToDate:
+		return true
+	case LocalModelsKitUpdateStateVerifying:
+		return true
+	case LocalModelsKitUpdateStateWaitingForJobs:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsRefreshAcceptedAction.
 const (
 	LocalModelsRefreshAcceptedRefresh LocalModelsRefreshAcceptedAction = "refresh"
@@ -8669,6 +8819,109 @@ type LocalModelsErrorResponse struct {
 	Error LocalModelsError `json:"error"`
 }
 
+// LocalModelsKitChannel Release channel selected for a localmodels kit check or update.
+type LocalModelsKitChannel string
+
+// LocalModelsKitError The common error body with error.code narrowed to LocalModelsKitErrorCode.
+type LocalModelsKitError struct {
+	// Code error.code of a refused local-models kit update action (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes.
+	Code    LocalModelsKitErrorCode `json:"code"`
+	Details *[]ErrorDetail          `json:"details,omitempty"`
+
+	// Message Human-readable summary safe to display; clients branch on code, not message.
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
+}
+
+// LocalModelsKitErrorCode error.code of a refused local-models kit update action (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes.
+type LocalModelsKitErrorCode string
+
+// LocalModelsKitErrorResponse defines model for LocalModelsKitErrorResponse.
+type LocalModelsKitErrorResponse struct {
+	// Error The common error body with error.code narrowed to LocalModelsKitErrorCode.
+	Error LocalModelsKitError `json:"error"`
+}
+
+// LocalModelsKitOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+type LocalModelsKitOrigin string
+
+// LocalModelsKitUpdateActionKind Action the owner can trigger on a Computer's localmodels kit updater.
+type LocalModelsKitUpdateActionKind string
+
+// LocalModelsKitUpdateActionRequest An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply.
+type LocalModelsKitUpdateActionRequest struct {
+	// Action Action the owner can trigger on a Computer's localmodels kit updater.
+	Action LocalModelsKitUpdateActionKind `json:"action"`
+
+	// Channel Release channel selected for a localmodels kit check or update.
+	Channel    *LocalModelsKitChannel `json:"channel,omitempty"`
+	ForceRetry *bool                  `json:"force_retry,omitempty"`
+}
+
+// LocalModelsKitUpdateActionResponse The Computer's immediate answer to a localmodels kit update action. check, apply, and rollback stream progress via subsequent status snapshots; dismiss settles immediately.
+type LocalModelsKitUpdateActionResponse struct {
+	Accepted bool `json:"accepted"`
+
+	// Action Action the owner can trigger on a Computer's localmodels kit updater.
+	Action LocalModelsKitUpdateActionKind `json:"action"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// Status Status snapshot of the Computer's localmodels kit updater.
+	Status *LocalModelsKitUpdateStatus `json:"status,omitempty"`
+}
+
+// LocalModelsKitUpdateState Lifecycle state of the Computer's decoupled localmodels kit updater.
+type LocalModelsKitUpdateState string
+
+// LocalModelsKitUpdateStatus Status snapshot of the Computer's localmodels kit updater.
+type LocalModelsKitUpdateStatus struct {
+	AutoCheckEnabled bool               `json:"auto_check_enabled"`
+	AvailableEngines *map[string]string `json:"available_engines,omitempty"`
+	AvailableVersion *string            `json:"available_version,omitempty"`
+	Channel          *string            `json:"channel,omitempty"`
+
+	// CheckedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	CheckedAt *Timestamp `json:"checked_at,omitempty"`
+
+	// CurrentOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+	CurrentOrigin      *LocalModelsKitOrigin `json:"current_origin,omitempty"`
+	CurrentVersion     *string               `json:"current_version,omitempty"`
+	DownloadBytes      *int64                `json:"download_bytes,omitempty"`
+	DownloadedBytes    *int64                `json:"downloaded_bytes,omitempty"`
+	ErrorCode          *string               `json:"error_code,omitempty"`
+	ErrorMessage       *string               `json:"error_message,omitempty"`
+	IncompatibleReason *string               `json:"incompatible_reason,omitempty"`
+
+	// LastAppliedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	LastAppliedAt    *Timestamp           `json:"last_applied_at,omitempty"`
+	MinLingerVersion *string              `json:"min_linger_version,omitempty"`
+	ReleaseNotes     *map[string][]string `json:"release_notes,omitempty"`
+	RolledBackFrom   *string              `json:"rolled_back_from,omitempty"`
+	RolledBackTo     *string              `json:"rolled_back_to,omitempty"`
+	SpeedBps         *int64               `json:"speed_bps,omitempty"`
+
+	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
+	State LocalModelsKitUpdateState `json:"state"`
+}
+
+// LocalModelsKitUpdateView One Computer's localmodels kit update status as last reported. Tenant members who can see the Computer may read; only its owner may act.
+type LocalModelsKitUpdateView struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt *Timestamp `json:"observed_at,omitempty"`
+	Online     bool       `json:"online"`
+
+	// Status Status snapshot of the Computer's localmodels kit updater.
+	Status        *LocalModelsKitUpdateStatus `json:"status,omitempty"`
+	Supported     bool                        `json:"supported"`
+	ViewerIsOwner bool                        `json:"viewer_is_owner"`
+}
+
 // LocalModelsRefreshAccepted defines model for LocalModelsRefreshAccepted.
 type LocalModelsRefreshAccepted struct {
 	Action LocalModelsRefreshAcceptedAction `json:"action"`
@@ -12338,6 +12591,9 @@ type Gone = ErrorResponse
 // InternalError defines model for InternalError.
 type InternalError = ErrorResponse
 
+// LocalModelsKitRefused defines model for LocalModelsKitRefused.
+type LocalModelsKitRefused = LocalModelsKitErrorResponse
+
 // LocalModelsRefused defines model for LocalModelsRefused.
 type LocalModelsRefused = LocalModelsErrorResponse
 
@@ -12991,6 +13247,9 @@ type PostLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
 
 // SetLocalComputerDownloadSourceJSONRequestBody defines body for SetLocalComputerDownloadSource for application/json ContentType.
 type SetLocalComputerDownloadSourceJSONRequestBody = DownloadSourcePreferenceRequest
+
+// ActOnLocalComputerModelsKitUpdateJSONRequestBody defines body for ActOnLocalComputerModelsKitUpdate for application/json ContentType.
+type ActOnLocalComputerModelsKitUpdateJSONRequestBody = LocalModelsKitUpdateActionRequest
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest

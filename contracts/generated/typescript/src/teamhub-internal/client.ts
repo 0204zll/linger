@@ -418,6 +418,10 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: Schemas["RecordLocalModelsRequest"],
       signal?: AbortSignal,
     ) => post("local-computers/local-models", body, signal),
+    recordLocalModelsKit: (
+      body: Schemas["RecordLocalModelsKitRequest"],
+      signal?: AbortSignal,
+    ) => post("local-computers/local-models-kit", body, signal),
     recordLocalSpeech: (
       body: Schemas["RecordLocalSpeechRequest"],
       signal?: AbortSignal,

@@ -815,6 +815,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/local-computers/local-models-kit": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Store the latest localmodels kit update status a Computer reported.
+     * @description Agent Service forwards every runner.local_models_kit status update. TeamHub replaces the Computer's stored status, keeps it while the Computer is offline, and publishes a local-models invalidation hint with the Computer ID.
+     */
+    post: operations["recordAgentRuntimeLocalModelsKit"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/local-computers/local-speech": {
     parameters: {
       query?: never;
@@ -3209,6 +3229,63 @@ export interface components {
       computer_id: components["schemas"]["Id"];
       snapshot: components["schemas"]["LocalModelsSnapshot"];
     };
+    /**
+     * @description Lifecycle state of the Computer's decoupled localmodels kit updater.
+     * @enum {string}
+     */
+    LocalModelsKitUpdateState:
+      | "idle"
+      | "checking"
+      | "up_to_date"
+      | "available"
+      | "incompatible"
+      | "downloading"
+      | "verifying"
+      | "waiting_for_jobs"
+      | "activating"
+      | "rolled_back"
+      | "failed"
+      | "disabled";
+    /**
+     * @description Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+     * @enum {string}
+     */
+    LocalModelsKitOrigin: "active" | "bundled" | "dev";
+    /** @description Status snapshot of the Computer's localmodels kit updater. */
+    LocalModelsKitUpdateStatus: {
+      state: components["schemas"]["LocalModelsKitUpdateState"];
+      channel?: string;
+      current_version?: string;
+      current_origin?: components["schemas"]["LocalModelsKitOrigin"];
+      available_version?: string;
+      available_engines?: {
+        [key: string]: string;
+      };
+      release_notes?: {
+        [key: string]: string[];
+      };
+      /** Format: int64 */
+      download_bytes?: number;
+      /** Format: int64 */
+      downloaded_bytes?: number;
+      /** Format: int64 */
+      speed_bps?: number;
+      checked_at?: components["schemas"]["Timestamp"];
+      incompatible_reason?: string;
+      min_linger_version?: string;
+      error_code?: string;
+      error_message?: string;
+      rolled_back_from?: string;
+      rolled_back_to?: string;
+      last_applied_at?: components["schemas"]["Timestamp"];
+      auto_check_enabled: boolean;
+    };
+    /** @description The latest runner.local_models_kit status of one Computer. TeamHub keeps only the latest per Computer so an offline Computer still shows what it last reported. */
+    RecordLocalModelsKitRequest: {
+      computer_id: components["schemas"]["Id"];
+      observed_at: components["schemas"]["Timestamp"];
+      status: components["schemas"]["LocalModelsKitUpdateStatus"];
+    };
     /** @enum {string} */
     LocalSpeechUnavailableCode:
       | "TOOL_NOT_INSTALLED"
@@ -5528,6 +5605,32 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["RecordLocalModelsRequest"];
+      };
+    };
+    responses: {
+      /** @description Stored. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentRuntimeLocalModelsKit: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecordLocalModelsKitRequest"];
       };
     };
     responses: {

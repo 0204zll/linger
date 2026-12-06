@@ -651,6 +651,7 @@ func run(args []string) (resultErr error) {
 		localTts,
 	)
 	defer kitUpdater.Close()
+	localDaemon.SetLocalModelsKitUpdater(kitUpdater)
 	// The Desktop app ships and updates its Daemon; an upgrade request only
 	// shows as the upgrade-required Gateway state.
 	var updates *selfupdate.Manager

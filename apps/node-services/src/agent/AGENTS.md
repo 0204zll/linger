@@ -276,6 +276,18 @@ take precedence.
   Service advertises either feature, because `RunnerSnapshotRelay` forwards the
   snapshot unchanged and an older TeamHub rejects `>256` local models,
   non-legacy Speech engines, or `""` `quality_rating` with HTTP 400.
+- `local_models_kit_update` is advertised in `runner.welcome`'s
+  `service_features` to every Computer (`>= 0.52.0`). `RunnerLocalModelsKit`
+  (`runner-gateway/runner-local-models-kit.ts`) relays `runner.local_models_kit`
+  status frames to TeamHub (`recordAgentRuntimeLocalModelsKit`) via
+  `RunnerSnapshotRelay` (deduplicating identical consecutive status payloads on
+  the same connection while always forwarding the initial report on connect) and
+  forwards `actOnLocalComputerModelsKit` (`execute` `local_models_kit`) only to
+  a connection that has reported `runner.local_models_kit`
+  (`localModelsKitRevision > 0`), refusing older Daemons with
+  `409 LOCAL_MODELS_KIT_UNSUPPORTED`. TeamHub must accept
+  `/v0/agent-runtime/local-computers/local-models-kit` before an Agent Service
+  advertises this feature.
 - `operation_background_wait` in `runner.welcome`'s `service_features` is
   advertised to every Computer (a Daemon ignores an unknown feature); only a
   Daemon that sees it emits `run.background_waiting` and

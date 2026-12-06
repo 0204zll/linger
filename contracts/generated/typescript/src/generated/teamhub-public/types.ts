@@ -736,6 +736,52 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read the localmodels kit update status one Local Computer last reported.
+     * @description TeamHub answers from the latest kit update status the Computer reported, so an offline Computer shows what it last reported. Tenant members who can see the Computer may read; only its owner may act. A local-models invalidation hint with the Computer ID follows every stored status update.
+     */
+    get: operations["getLocalComputerModelsKitUpdate"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update/actions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Check for, apply, roll back, or dismiss a localmodels kit update on an owned Local Computer.
+     * @description Only the Computer owner may trigger kit update actions. check, apply, and rollback are accepted immediately and stream progress through local-models invalidation hints; dismiss settles immediately.
+     */
+    post: operations["actOnLocalComputerModelsKitUpdate"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models": {
     parameters: {
       query?: never;
@@ -5117,6 +5163,118 @@ export interface components {
     };
     DownloadSourcePreferenceRequest: {
       preference: components["schemas"]["DownloadSourcePreference"];
+    };
+    /**
+     * @description Lifecycle state of the Computer's decoupled localmodels kit updater.
+     * @enum {string}
+     */
+    LocalModelsKitUpdateState:
+      | "idle"
+      | "checking"
+      | "up_to_date"
+      | "available"
+      | "incompatible"
+      | "downloading"
+      | "verifying"
+      | "waiting_for_jobs"
+      | "activating"
+      | "rolled_back"
+      | "failed"
+      | "disabled";
+    /**
+     * @description Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
+     * @enum {string}
+     */
+    LocalModelsKitOrigin: "active" | "bundled" | "dev";
+    /** @description Status snapshot of the Computer's localmodels kit updater. */
+    LocalModelsKitUpdateStatus: {
+      state: components["schemas"]["LocalModelsKitUpdateState"];
+      channel?: string;
+      current_version?: string;
+      current_origin?: components["schemas"]["LocalModelsKitOrigin"];
+      available_version?: string;
+      available_engines?: {
+        [key: string]: string;
+      };
+      release_notes?: {
+        [key: string]: string[];
+      };
+      /** Format: int64 */
+      download_bytes?: number;
+      /** Format: int64 */
+      downloaded_bytes?: number;
+      /** Format: int64 */
+      speed_bps?: number;
+      checked_at?: components["schemas"]["Timestamp"];
+      incompatible_reason?: string;
+      min_linger_version?: string;
+      error_code?: string;
+      error_message?: string;
+      rolled_back_from?: string;
+      rolled_back_to?: string;
+      last_applied_at?: components["schemas"]["Timestamp"];
+      auto_check_enabled: boolean;
+    };
+    /** @description One Computer's localmodels kit update status as last reported. Tenant members who can see the Computer may read; only its owner may act. */
+    LocalModelsKitUpdateView: {
+      computer_id: components["schemas"]["Id"];
+      online: boolean;
+      viewer_is_owner: boolean;
+      supported: boolean;
+      /** @description When the Computer observed the status; absent when unsupported. */
+      observed_at?: components["schemas"]["Timestamp"];
+      /** @description Present only when supported is true. */
+      status?: components["schemas"]["LocalModelsKitUpdateStatus"];
+    };
+    /**
+     * @description Action the owner can trigger on a Computer's localmodels kit updater.
+     * @enum {string}
+     */
+    LocalModelsKitUpdateActionKind: "check" | "apply" | "rollback" | "dismiss";
+    /**
+     * @description Release channel selected for a localmodels kit check or update.
+     * @enum {string}
+     */
+    LocalModelsKitChannel: "stable" | "next";
+    /** @description An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply. */
+    LocalModelsKitUpdateActionRequest: {
+      action: components["schemas"]["LocalModelsKitUpdateActionKind"];
+      force_retry?: boolean;
+      channel?: components["schemas"]["LocalModelsKitChannel"];
+    };
+    /** @description The Computer's immediate answer to a localmodels kit update action. check, apply, and rollback stream progress via subsequent status snapshots; dismiss settles immediately. */
+    LocalModelsKitUpdateActionResponse: {
+      computer_id: components["schemas"]["Id"];
+      action: components["schemas"]["LocalModelsKitUpdateActionKind"];
+      accepted: boolean;
+      status?: components["schemas"]["LocalModelsKitUpdateStatus"];
+    };
+    /**
+     * @description error.code of a refused local-models kit update action (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes.
+     * @enum {string}
+     */
+    LocalModelsKitErrorCode:
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_MODELS_KIT_ACTION_FORBIDDEN"
+      | "LOCAL_MODELS_KIT_UNSUPPORTED"
+      | "LOCAL_MODELS_KIT_UPDATE_DISABLED"
+      | "LOCAL_MODELS_KIT_UPDATE_IN_PROGRESS"
+      | "LOCAL_MODELS_KIT_NO_ROLLBACK_TARGET"
+      | "LOCAL_MODELS_KIT_ACTION_FAILED"
+      | "LOCAL_MODELS_KIT_ACTION_UNCONFIRMED"
+      | "LOCAL_MODELS_KIT_SERVICE_UNAVAILABLE";
+    /** @description The common error body with error.code narrowed to LocalModelsKitErrorCode. */
+    LocalModelsKitError: {
+      code: components["schemas"]["LocalModelsKitErrorCode"];
+      /** @description Human-readable summary safe to display; clients branch on code, not message. */
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    LocalModelsKitErrorResponse: {
+      error: components["schemas"]["LocalModelsKitError"];
     };
     LocalModelGpu: {
       index: number;
@@ -9753,6 +9911,15 @@ export interface components {
         "application/json": components["schemas"]["ErrorResponse"];
       };
     };
+    /** @description The Computer or TeamHub refused the local-models kit update request; error.code is one of LocalModelsKitErrorCode. */
+    LocalModelsKitRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["LocalModelsKitErrorResponse"];
+      };
+    };
     /** @description The Computer or TeamHub refused the local-models request; error.code is one of LocalModelsErrorCode. */
     LocalModelsRefused: {
       headers: {
@@ -11155,6 +11322,66 @@ export interface operations {
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerModelsKitUpdate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Computer's localmodels kit update status. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsKitUpdateView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  actOnLocalComputerModelsKitUpdate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelsKitUpdateActionRequest"];
+      };
+    };
+    responses: {
+      /** @description The Computer accepted the kit update action. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelsKitUpdateActionResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalModelsKitRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalModelsKitRefused"];
+      502: components["responses"]["LocalModelsKitRefused"];
+      503: components["responses"]["LocalModelsKitRefused"];
+      504: components["responses"]["LocalModelsKitRefused"];
     };
   };
   getLocalComputerModels: {

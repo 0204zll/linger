@@ -155,7 +155,16 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   right-aligned split dropdown showing the active preference (and resolved
   mirror from `effective_region` while in `Auto` mode) with a portal popover
   and an inline `Re-detect` trigger, hiding on `BYOK` and `Voice` without
-  shifting the tabs.
+  shifting the tabs. Decoupled `localmodels` kit updates live entirely inside
+  lazy-loaded `local-models-kit-update.tsx` (adding zero bytes to the initial
+  bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
+  online owners when a supported Computer reports an actionable state
+  (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
+  `activating`, `rolled_back`, `failed`), and `LocalModelsKitDetailsSection`
+  mounts inside `AdvancedDialog` with version, origin badge, manual update
+  check, and owner-confirmed rollback when running an `active` override. Its
+  query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
+  `local-models` and `computers` SSE hints refresh it automatically.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for the owner, while

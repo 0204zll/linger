@@ -22,6 +22,10 @@ import {
   type LocalModelActionCommand,
 } from "../../runner-gateway/runner-local-models.js";
 import {
+  LocalModelsKitActionTimeoutError,
+  type LocalModelsKitActionCommand,
+} from "../../runner-gateway/runner-local-models-kit.js";
+import {
   LocalAsrTranscribeFailedError,
   LocalAsrTranscribeTimeoutError,
   LocalSpeechActionTimeoutError,
@@ -87,6 +91,7 @@ export interface LocalComputerRouteHandlers {
   getLocalComputerPermissions(context: Context): Promise<Response> | Response;
   actOnLocalComputerPermission(context: Context): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
+  actOnLocalComputerModelsKit(context: Context): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
   synthesizeLocalTts(context: Context): Promise<Response> | Response;
@@ -288,6 +293,41 @@ export const createLocalComputerRouteHandlers = (options: {
       });
     } catch (error) {
       throw localModelsRequestError(error);
+    }
+  },
+  actOnLocalComputerModelsKit: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.actOnLocalModelsKit) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_KIT_UNAVAILABLE",
+        "Local models kit updates are unavailable",
+      );
+    }
+    const body = parseLocalModelsKitActionCommand(
+      await options.readJsonBody(context),
+    );
+    try {
+      const ack = await management.actOnLocalModelsKit({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        action: body.action,
+        ...(body.force_retry === undefined
+          ? {}
+          : { forceRetry: body.force_retry }),
+        ...(body.channel === undefined ? {} : { channel: body.channel }),
+        expiresAt: body.expires_at,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, {
+        request_id: body.request_id,
+        ...ack,
+      });
+    } catch (error) {
+      throw localModelsKitRequestError(error);
     }
   },
   actOnLocalComputerSpeech: async (context) => {
@@ -1136,6 +1176,16 @@ export const registerLocalComputerModelRoutes = (
   app.all(path, (context) => methodNotAllowed(context, "POST"));
 };
 
+export function registerLocalComputerModelsKitRoutes(
+  app: Hono,
+  handlers: Pick<LocalComputerRouteHandlers, "actOnLocalComputerModelsKit">,
+): void {
+  const path =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models-kit-actions";
+  app.post(path, handlers.actOnLocalComputerModelsKit);
+  app.all(path, (context) => methodNotAllowed(context, "POST"));
+}
+
 export const registerLocalComputerSpeechRoutes = (
   app: Hono,
   handlers: Pick<LocalComputerRouteHandlers, "actOnLocalComputerSpeech">,
@@ -1279,6 +1329,91 @@ const localModelsRequestError = (error: unknown): Error => {
     ? error
     : new Error("Local models action failed");
 };
+
+const LOCAL_MODELS_KIT_ACTIONS: ReadonlySet<unknown> = new Set([
+  "check",
+  "apply",
+  "rollback",
+  "dismiss",
+]);
+const LOCAL_MODELS_KIT_CHANNELS: ReadonlySet<unknown> = new Set([
+  "stable",
+  "next",
+]);
+
+function parseLocalModelsKitActionCommand(value: unknown) {
+  const forceRetry = isRecord(value) ? value.force_retry : undefined;
+  const channel = isRecord(value) ? value.channel : undefined;
+  const allowsCheckApplyOptions =
+    isRecord(value) && (value.action === "check" || value.action === "apply");
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "request_id",
+          "action",
+          "force_retry",
+          "channel",
+          "expires_at",
+        ].includes(key),
+    ) ||
+    !isProtocolId(value.request_id) ||
+    !LOCAL_MODELS_KIT_ACTIONS.has(value.action) ||
+    !isTimestamp(value.expires_at) ||
+    (forceRetry !== undefined &&
+      (!allowsCheckApplyOptions || typeof forceRetry !== "boolean")) ||
+    (channel !== undefined &&
+      (!allowsCheckApplyOptions || !LOCAL_MODELS_KIT_CHANNELS.has(channel)))
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_MODELS_KIT_ACTION",
+      "Local models kit action is invalid",
+    );
+  }
+  return value as {
+    readonly request_id: string;
+    readonly action: LocalModelsKitActionCommand["action"];
+    readonly force_retry?: boolean;
+    readonly channel?: LocalModelsKitActionCommand["channel"];
+    readonly expires_at: string;
+  };
+}
+
+function localModelsKitRequestError(error: unknown): Error {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_MODELS_KIT_UNSUPPORTED",
+      error.message,
+    );
+  }
+  if (error instanceof LocalModelsKitActionTimeoutError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_MODELS_KIT_ACTION_TIMEOUT",
+      error.message,
+    );
+  }
+  return error instanceof Error
+    ? error
+    : new Error("Local models kit action failed");
+}
 
 const LOCAL_SPEECH_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
 const LOCAL_SPEECH_LANGUAGE_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/u;

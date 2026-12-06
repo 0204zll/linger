@@ -1,0 +1,336 @@
+components:
+  responses:
+    LocalModelsKitRefused:
+      description: >-
+        The Computer or TeamHub refused the local-models kit update request;
+        error.code is one of LocalModelsKitErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LocalModelsKitErrorResponse"
+  schemas:
+    LocalModelsKitUpdateState:
+      description: Lifecycle state of the Computer's decoupled localmodels kit updater.
+      type: string
+      enum:
+        - idle
+        - checking
+        - up_to_date
+        - available
+        - incompatible
+        - downloading
+        - verifying
+        - waiting_for_jobs
+        - activating
+        - rolled_back
+        - failed
+        - disabled
+      x-enum-varnames:
+        - LocalModelsKitUpdateStateIdle
+        - LocalModelsKitUpdateStateChecking
+        - LocalModelsKitUpdateStateUpToDate
+        - LocalModelsKitUpdateStateAvailable
+        - LocalModelsKitUpdateStateIncompatible
+        - LocalModelsKitUpdateStateDownloading
+        - LocalModelsKitUpdateStateVerifying
+        - LocalModelsKitUpdateStateWaitingForJobs
+        - LocalModelsKitUpdateStateActivating
+        - LocalModelsKitUpdateStateRolledBack
+        - LocalModelsKitUpdateStateFailed
+        - LocalModelsKitUpdateStateDisabled
+    LocalModelsKitOrigin:
+      description: >-
+        Where the Computer's active localmodels kit comes from: active (signed
+        override), bundled (shipped with Linger), or dev (developer override).
+      type: string
+      enum: [active, bundled, dev]
+      x-enum-varnames:
+        - LocalModelsKitOriginActive
+        - LocalModelsKitOriginBundled
+        - LocalModelsKitOriginDev
+    LocalModelsKitChannel:
+      description: Release channel selected for a localmodels kit check or update.
+      type: string
+      enum: [stable, next]
+      x-enum-varnames:
+        - LocalModelsKitChannelStable
+        - LocalModelsKitChannelNext
+    LocalModelsKitUpdateStatus:
+      description: >-
+        Status snapshot of the Computer's localmodels kit updater.
+      type: object
+      additionalProperties: false
+      required: [state, auto_check_enabled]
+      properties:
+        state:
+          $ref: "#/components/schemas/LocalModelsKitUpdateState"
+        channel:
+          type: string
+          minLength: 1
+          maxLength: 32
+        current_version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        current_origin:
+          $ref: "#/components/schemas/LocalModelsKitOrigin"
+        available_version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        available_engines:
+          type: object
+          maxProperties: 32
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 64
+        release_notes:
+          type: object
+          maxProperties: 16
+          additionalProperties:
+            type: array
+            maxItems: 32
+            items:
+              type: string
+              minLength: 1
+              maxLength: 500
+        download_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        downloaded_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        speed_bps:
+          type: integer
+          format: int64
+          minimum: 0
+        checked_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        incompatible_reason:
+          type: string
+          minLength: 1
+          maxLength: 128
+        min_linger_version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        error_code:
+          type: string
+          minLength: 1
+          maxLength: 128
+        error_message:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        rolled_back_from:
+          type: string
+          minLength: 1
+          maxLength: 64
+        rolled_back_to:
+          type: string
+          minLength: 1
+          maxLength: 64
+        last_applied_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        auto_check_enabled:
+          type: boolean
+    LocalModelsKitUpdateView:
+      description: >-
+        One Computer's localmodels kit update status as last reported. Tenant
+        members who can see the Computer may read; only its owner may act.
+      type: object
+      additionalProperties: false
+      required: [computer_id, online, viewer_is_owner, supported]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        online:
+          type: boolean
+        viewer_is_owner:
+          type: boolean
+        supported:
+          type: boolean
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+          description: When the Computer observed the status; absent when unsupported.
+        status:
+          $ref: "#/components/schemas/LocalModelsKitUpdateStatus"
+          description: Present only when supported is true.
+    LocalModelsKitUpdateActionKind:
+      description: Action the owner can trigger on a Computer's localmodels kit updater.
+      type: string
+      enum: [check, apply, rollback, dismiss]
+      x-enum-varnames:
+        - LocalModelsKitUpdateActionCheck
+        - LocalModelsKitUpdateActionApply
+        - LocalModelsKitUpdateActionRollback
+        - LocalModelsKitUpdateActionDismiss
+    LocalModelsKitUpdateActionRequest:
+      description: >-
+        An owner action on the Computer's localmodels kit updater. force_retry
+        and channel apply only to check and apply.
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          $ref: "#/components/schemas/LocalModelsKitUpdateActionKind"
+        force_retry:
+          type: boolean
+        channel:
+          $ref: "#/components/schemas/LocalModelsKitChannel"
+    LocalModelsKitUpdateActionResponse:
+      description: >-
+        The Computer's immediate answer to a localmodels kit update action.
+        check, apply, and rollback stream progress via subsequent status snapshots;
+        dismiss settles immediately.
+      type: object
+      additionalProperties: false
+      required: [computer_id, action, accepted]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        action:
+          $ref: "#/components/schemas/LocalModelsKitUpdateActionKind"
+        accepted:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/LocalModelsKitUpdateStatus"
+    LocalModelsKitActionRefusalCode:
+      description: Why the Computer refused a localmodels kit update action before starting it.
+      type: string
+      enum:
+        - KIT_UPDATE_DISABLED
+        - KIT_UPDATE_IN_PROGRESS
+        - KIT_NO_ROLLBACK_TARGET
+        - INVALID_ACTION
+        - UNKNOWN_ERROR
+      x-enum-varnames:
+        - LocalModelsKitActionRefusalDisabled
+        - LocalModelsKitActionRefusalInProgress
+        - LocalModelsKitActionRefusalNoRollbackTarget
+        - LocalModelsKitActionRefusalInvalidAction
+        - LocalModelsKitActionRefusalUnknownError
+    LocalModelsKitActionRefusal:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelsKitActionRefusalCode"
+        detail:
+          description: Diagnostic text for display; never matched on.
+          type: string
+          maxLength: 1000
+    RecordLocalModelsKitRequest:
+      description: >-
+        The latest runner.local_models_kit status of one Computer. TeamHub keeps
+        only the latest per Computer so an offline Computer still shows what it
+        last reported.
+      type: object
+      additionalProperties: false
+      required: [computer_id, observed_at, status]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        status:
+          $ref: "#/components/schemas/LocalModelsKitUpdateStatus"
+    LocalModelsKitActionCommand:
+      description: >-
+        TeamHub asks Agent Service to send one execute local_models_kit frame to
+        an owned Computer.
+      type: object
+      additionalProperties: false
+      required: [request_id, action, expires_at]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        action:
+          $ref: "#/components/schemas/LocalModelsKitUpdateActionKind"
+        force_retry:
+          type: boolean
+        channel:
+          $ref: "#/components/schemas/LocalModelsKitChannel"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    LocalModelsKitActionAck:
+      description: >-
+        The Computer's immediate answer to a localmodels kit update command.
+      type: object
+      additionalProperties: false
+      required: [request_id, outcome]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        outcome:
+          type: string
+          enum: [accepted, refused]
+          x-enum-varnames:
+            - LocalModelsKitActionOutcomeAccepted
+            - LocalModelsKitActionOutcomeRefused
+        status:
+          $ref: "#/components/schemas/LocalModelsKitUpdateStatus"
+          description: Optional snapshot of status at acknowledgement time.
+        refusal:
+          $ref: "#/components/schemas/LocalModelsKitActionRefusal"
+          description: Present only when refused.
+    LocalModelsKitErrorCode:
+      description: >-
+        error.code of a refused local-models kit update action (403, 409, 502,
+        503, 504); 400, 401, and 404 use the common codes.
+      type: string
+      enum:
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_MODELS_KIT_ACTION_FORBIDDEN
+        - LOCAL_MODELS_KIT_UNSUPPORTED
+        - LOCAL_MODELS_KIT_UPDATE_DISABLED
+        - LOCAL_MODELS_KIT_UPDATE_IN_PROGRESS
+        - LOCAL_MODELS_KIT_NO_ROLLBACK_TARGET
+        - LOCAL_MODELS_KIT_ACTION_FAILED
+        - LOCAL_MODELS_KIT_ACTION_UNCONFIRMED
+        - LOCAL_MODELS_KIT_SERVICE_UNAVAILABLE
+      x-enum-varnames:
+        - LocalModelsKitErrorCodeLocalComputerOffline
+        - LocalModelsKitErrorCodeActionForbidden
+        - LocalModelsKitErrorCodeUnsupported
+        - LocalModelsKitErrorCodeUpdateDisabled
+        - LocalModelsKitErrorCodeUpdateInProgress
+        - LocalModelsKitErrorCodeNoRollbackTarget
+        - LocalModelsKitErrorCodeActionFailed
+        - LocalModelsKitErrorCodeActionUnconfirmed
+        - LocalModelsKitErrorCodeServiceUnavailable
+    LocalModelsKitError:
+      description: The common error body with error.code narrowed to LocalModelsKitErrorCode.
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelsKitErrorCode"
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable summary safe to display; clients branch on code, not message.
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    LocalModelsKitErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/LocalModelsKitError"

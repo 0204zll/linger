@@ -538,6 +538,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   map to `LOCAL_MODEL_NO_ROOM` and `BYOK_GATEWAY_FAILED` maps to HTTP 502
   `BYOK_GATEWAY_FAILED` with the Computer's diagnostic message and a `gateway`
   detail entry in `internal/app/handlers_model_source.go`).
+- Decoupled localmodels kit updates: `local_computer_kit_update_snapshots`
+  keeps each Computer's latest `LocalModelsKitUpdateStatus` (deleted in the
+  same transaction when the Computer is removed). Recording a status update
+  (`POST /v0/agent-runtime/local-computers/local-models-kit`) publishes a
+  `local-models` invalidation with the Computer ID so existing clients refresh
+  without new SSE hint kinds. `GET .../local-models/kit-update` returns
+  `supported: false` until the Computer reports a status; `POST .../local-models/kit-update/actions`
+  (`check`, `apply`, `rollback`, `dismiss`) enforces owner-only access and
+  online freshness (`internal/app/handlers_local_models_kit.go`), forwarding
+  through `roomagent.LocalModelsKitManagement`.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and

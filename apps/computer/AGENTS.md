@@ -83,7 +83,12 @@
     owner-only control socket exposes `GET /localmodels/kit-update` and
     `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
     and `linger-computer-daemon localmodels update` delegates to a live Daemon
-    when reachable or runs standalone when offline.
+    when reachable or runs standalone when offline. Over the Runner Gateway
+    (`internal/daemon/local_models_kit.go`), the Daemon publishes sanitized
+    `runner.local_models_kit` status frames (on welcome, immediately on state
+    changes, and throttled every 1.5s while downloading) and handles
+    owner-verified `execute` `local_models_kit` commands only after
+    `runner.welcome.service_features` names `local_models_kit_update`.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to
