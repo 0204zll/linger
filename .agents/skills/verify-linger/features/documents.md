@@ -33,9 +33,9 @@ Use a new context because a reload can reuse IndexedDB.
 For recovery changes, use the existing offline/restart and permanent-save-failure cases.
 Their disposable database does not prove power-loss recovery.
 
-Current UI hints are `Room Document editor`, `Document mode`, `Comments`, `New Document comment` (Edit mode and versioned Documents), and `New selection comment` (Read mode).
+Current UI hints are `Room Document editor`, `Document mode`, `Comments`, `New Document comment` (Edit mode and versioned Documents), `New selection comment` (Read mode), `DocumentVoiceSelectionControl` (when reading/dictating selections), and `Download recovery copy` (on unsaved-recovery failure).
 The Edit menu item includes a current-mode icon; match the name ending in Edit.
-Use the source specs for comment scrolling, toolbar layout, Mermaid editing, selection deletion, HTML import structure preservation (`apps/node-services/tests/document-normalizer/document-html.test.ts`), literal CSV/TSV/XLSX table cells and search flattening (`document-table-literals.test.ts`, `apps/teamhub/internal/document/search_text_test.go`), and descendant ID retention on block replacement (`packages/document-model/src/semantic.test.ts`).
+Use the source specs for comment scrolling, toolbar layout, Mermaid editing, selection deletion, native-import migration & normalizer v3 HTML structure preservation (`apps/node-services/tests/document-normalizer/document-html.test.ts`), literal CSV/TSV/XLSX table cells and search flattening (`apps/node-services/tests/document-normalizer/document-table-literals.test.ts`, `apps/teamhub/internal/document/search_text_test.go`), and descendant ID retention on block replacement (`packages/document-model/src/semantic.test.ts`).
 
 ## Agent file delivery
 
@@ -75,7 +75,7 @@ The additional Agent journey connects those boundaries and evaluates output usef
 
 Use an active Agent and an ordinary native Document in its Human's Space. Ask it to read a unique fact and save a unique edit without an approval card. Reopen the Document from a fresh browser session. Verify the revision and actual body.
 Compare the target's membership in `teamhub docs list --json` and `teamhub docs list --shared --json`; other shared Documents may already exist.
-Verify append and targeted text replacement separately: one successful edit command does not cover another command that returned an error. Include a Document with an attached comment: append must retain the original text, comment thread and selected quote. Reopen it in a fresh browser and verify both the appended paragraph and the original comment. Separately check that removing a Room binding or Task assignment does not withdraw Document access.
+Verify append and targeted text replacement separately (as well as newer Agent CLI operations when touched: `docs create` with inline images, `docs replace`, `docs image put|get`, `docs file put`, `docs comment get|reply|replace`, `artifact_tree`, and `html_fragment`): one successful edit command does not cover another command that returned an error. Include a Document with an attached comment: append must retain the original text, comment thread and selected quote. Reopen it in a fresh browser and verify both the appended paragraph and the original comment. Separately check that removing a Room binding or Task assignment does not withdraw Document access.
 Try an ordinary Agent edit on a published Wiki page: it must not persist. The staging generator is a separate exception. With a revoked credential, a trashed Document and a foreign Space, assert rejection without disclosing content.
 Record source, revision, principal and Run IDs; distinguish database-backed permission tests from real Agent and browser evidence.
 Reuse `TestAgentEditsEveryDocumentItsHumanEdits` and `TestAgentListsEveryDocumentAndSeesWhatWasSharedWithIt`.
@@ -95,7 +95,7 @@ separate assertions. A 201 comment response alone proves none of the latter work
 
 - Standalone Library entry: `TestStandaloneDocumentCommentMentionStartsRun` covers create, reply and first-mention edit without `current_context`, shares or Room bindings. Each saves a Run atomically, blocks dispatch while its anchor is pending, then admits it after attachment. Editing an already-mentioned comment is a separate rejection case: the old comment version returns 409 without overwriting the accepted edit, the same Agent receives no additional input, and the queued Run for the original comment version fails with `document_input_failed` and cannot be claimed, even after anchor attachment.
 
-- Create: `TestRoomDocumentCommentMentionDispatchesAgentWithoutGrant` uses an Agent with no Room membership and no share. One Run is queued. It becomes dispatchable after the anchor attaches. The Agent reads the thread, and the Human sees its reply.
+- Create: `TestRoomDocumentCommentMentionDispatchesAgentWithoutGrant` uses an Agent with no Room membership and no share. One Run is queued (bound to the Room's Document context when created from a bound Room). It becomes dispatchable after the anchor attaches. The Agent reads the thread, and the Human sees its reply.
 - Reply: a Human reply with @Agent creates exactly one Runtime input. A reply from a second bound Room reuses the same Document Context and queues a second Run.
 - Edit: an edit that keeps the same @Agent creates no new Run. If the original Run is still queued, changing its comment invalidates its admission; it does not continue with the edited text. A claimed Run is not canceled by that queued-input cleanup. `TestEditingPlainDocumentCommentMentionsAgentWithoutSharing` adds the first Agent mention by editing a plain comment, then checks the Run for that comment.
 - Non-grant: these tests prove dispatch without a grant. The edit test checks that the Document has zero direct-share rows both before the edit and after the Run is queued.
@@ -142,8 +142,8 @@ Report local canvas editing and external delivery separately.
 ## History, comments and concurrent changes
 
 **Setup:** Use a disposable native Document, two authorized Human sessions and a real Agent for the comment-response variant.
-**Journey:** Save a marked edit, make a later edit, open `More Document actions` → `Page history`, toggle `Highlight changes`, and restore the selected earlier checkpoint with `Restore checkpoint`.
-Add a comment and reply, resolve/reopen it where supported, then address a comment to an authorized Agent.
+**Journey:** Save a marked edit, wait past the 30-second idle checkpoint window (or make a later edit that creates a distinct checkpoint), open `More Document actions` → `Page history`, toggle `Highlight changes`, and restore the selected earlier checkpoint with `Restore checkpoint`.
+Add a comment and reply, verify API-only comment resolve/reopen where in scope (no Web UI resolve button is currently exposed), then address a comment to an authorized Agent.
 Observe that Agent's actual response or edit and reopen the same Document from Room and Library.
 For a concurrent edit, retain one Human edit while another session or Agent changes a different part.
 For a stale whole-document replacement, verify the version conflict and retained local change rather than force-overwriting it.

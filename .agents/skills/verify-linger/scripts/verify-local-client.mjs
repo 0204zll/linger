@@ -1188,6 +1188,20 @@ async function main() {
     );
     results.push(
       await runStep(
+        "daemon-localmodels-cli-and-control-go",
+        "go",
+        [
+          "test",
+          "-count=1",
+          "./cmd/linger-computer-daemon",
+          "-run",
+          "Test(LocalModelsUpdate|BuildDaemonKitUpdater|DesktopChannelShutsDownOnStdinEOF)",
+        ],
+        { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
+      ),
+    );
+    results.push(
+      await runStep(
         "daemon-model-source-and-local-speech-go",
         "go",
         [
@@ -1196,7 +1210,7 @@ async function main() {
           "./internal/daemon",
           "./internal/computerconfig",
           "-run",
-          "Test(ModelSource|AgentRuntimeModel|LocalModels|HandleModelSource|LocalModelsConfig|LocalSpeech|Speech|LocalTts)",
+          "Test(ModelSource|AgentRuntimeModel|LocalModels|HandleModelSource|LocalModelsConfig|LocalSpeech|Speech|LocalTts|KitUpdate|EngineUpgrade|ByokAuth|DownloadSource)",
         ],
         { cwd: path.join(repoRoot, "apps", "computer", "local-daemon") },
       ),

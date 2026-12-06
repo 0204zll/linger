@@ -386,14 +386,22 @@ function processSnapshot(appExe, home) {
   return snapshotHostProcesses({ appExe, home, includeAll: true });
 }
 
-function resolveDefaultInstallerEntry(appExe) {
+export function resolveDefaultInstallerEntry(
+  appExe,
+  { exists = existsSync, rootDir = repoRoot } = {},
+) {
   const appDir = path.dirname(appExe);
   const candidates = [
+    path.resolve(appDir, "../Resources/app/dist/installer/installer.js"),
+    path.resolve(appDir, "resources/app/dist/installer/installer.js"),
     path.resolve(appDir, "../Resources/installer/installer.js"),
     path.resolve(appDir, "resources/installer/installer.js"),
-    path.join(repoRoot, "apps", "linger-installer", "dist", "installer.js"),
+    path.join(rootDir, "apps", "linger-installer", "dist", "installer.js"),
   ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[2];
+  return (
+    candidates.find((candidate) => exists(candidate)) ??
+    candidates[candidates.length - 1]
+  );
 }
 
 function printUsage() {

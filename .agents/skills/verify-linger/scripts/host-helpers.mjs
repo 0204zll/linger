@@ -434,7 +434,9 @@ export function snapshotHostProcesses({
       /linger-computer-daemon(\.exe)?"?\s+--config/.test(p.cmd),
   );
   const mine = (p) => lower(p.cmd).includes(homeText);
-  // localmodels may keep its gateway binary in the user's data folder.
+  // Legacy pre-direct-Pi installs may keep a Bifrost gateway or foundations
+  // controller process alive during release-to-release upgrades; keep matching
+  // them alongside current direct local-model engine processes under tools/runtime.
   const userText = lower(pathApi.dirname(home));
   const services = descendants(
     all.filter((p) => mine(p) && p.cmd.includes("native-process-worker")),

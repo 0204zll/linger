@@ -2,7 +2,7 @@
 
 Verify that users can organize and find the same authorized Document across product surfaces.
 Use the [shared execution and evidence rules](README.md).
-The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings`, `?meetings=today|7d|all`, and `?folder=<placementId>`, rendered without a sidebar), `/t/{tenantId}/library/wiki/:collection?` (without sidebar), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar`), `/t/{tenantId}/library/meetings?entry=<id>` (`&file=summary|transcript`, with `LibrarySidebar`; without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview`. Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
+The current Library routes are `/t/{tenantId}/library` (`?tab=owned|shared|meetings`, `?meetings=today|7d|all`, and `?folder=<placementId>`, rendered without a sidebar, with `Recent`, `File type`, `Sort documents`, drag-and-drop upload queue, and `Organize Shared with me`), `/t/{tenantId}/library/wiki/:collection?` (without sidebar, including `/library/wiki/graph`), `/t/{tenantId}/documents/{documentId}` (with `LibrarySidebar` and `Page history`), `/t/{tenantId}/library/meetings?entry=<id>` (`&file=summary|transcript`, with `LibrarySidebar`; without `entry`, redirects to `/t/{tenantId}/library?tab=meetings`), and `/t/{tenantId}/wiki-preview?page=` (with Wiki-mode `LibrarySidebar`). Retired paths `/t/{tenantId}/library/{my-documents,shared-with-me,documents}` redirect to `/t/{tenantId}/library`.
 
 ## Create, import and organize
 
@@ -45,8 +45,8 @@ Verify current labels before driving a refactored build.
 ## Cross-entry reading and previews
 
 **Journey:** Attach an authorized Document to a Room and open it from the message, Room sidebar `Documents` launcher (`Files` tab) and **Library**.
-For chat attachments, also confirm images open in the full-screen `MessageImageViewer` lightbox (`Download {name}` + `Close`) rather than a side-panel tab, and non-image cards expose direct `Download {name}` alongside `Open`/`Preview`.
-When an Agent delivers a live previewable file, document card, canvas, or `artifact_tree` in an open Room, confirm it auto-opens in a side-panel `file` tab (preserving earlier tabs), while Human uploads, download-only binaries, `html_fragment` cards, `meeting_notes` completions, and cached Room replays do not auto-open (`auto-open-message-file.test.ts`).
+For chat attachments, also confirm images open in the full-screen `MessageImageViewer` lightbox (`Download {name}` + `Close`) rather than a side-panel tab, videos render an inline `<video>` player in chat, and non-image cards expose direct `Download {name}` alongside `Open`/`Preview`.
+When an Agent delivers a live previewable file, document card, or `artifact_tree` in an open Room (or any `canvas` card, which auto-opens author-agnostically), confirm it auto-opens in a side-panel `file` tab (preserving earlier tabs), while Human non-canvas uploads, download-only binaries, `html_fragment` cards, `meeting_notes` completions, and cached Room replays do not auto-open (`auto-open-message-file.test.ts`).
 Use representative supported text, image and Office files when those preview paths change.
 For download-only formats, download and inspect the expected bytes.
 
@@ -78,8 +78,8 @@ For a denial comparison, inspect result identities and types. Every Human in the
 
 ## Meetings and personal visibility
 
-**Journey:** Open an authorized archived meeting in the **Meetings** tab (`/t/{tenantId}/library?tab=meetings`, supporting `Past 7 days` default 7-day strip, `All meetings` year heatmap, and `Today` list-only view) with distinct participants and a unique transcript marker.
-Inspect its recording and transcript (`Transcript` / `Summary` tabs on `/t/{tenantId}/library/meetings?entry=<id>&file=summary|transcript`, with the audio player rendered at the bottom of `Summary`), attribution and source Document identity.
+**Journey:** Open an authorized archived meeting in the **Meetings** tab (`/t/{tenantId}/library?tab=meetings`, supporting `Past 7 days` default 7-day strip, `All meetings` year heatmap, `Today` list-only view, and meeting search) with distinct participants and a unique transcript marker.
+Inspect its recording and transcript (`Transcript` / `Summary` tabs and reader controls on `/t/{tenantId}/library/meetings?entry=<id>&file=summary|transcript`, with the audio player rendered at the bottom of `Summary`), attribution and source Document identity.
 Delete it from Meetings (`HideMeetingDialog`), then reopen the list and calendar.
 For a fresh recording, `summary.md` appears only after the meeting's Wiki refresh publishes. The meeting page has no refresh action.
 
@@ -106,7 +106,7 @@ Check the same Document from `My pages` (`Owned by Me`), `Shared with me`, Room 
 Distinguish a new copy from another binding to the same Document; compare IDs and fresh content.
 Test a denied destination and a deleted source; failed operations must not leave an apparent success or an orphaned visible entry.
 
-Inspect representative PDF, DOCX, XLSX, PPTX, image, text, Markdown, HTML and Mermaid previews where supported.
+Inspect representative PDF, DOCX, XLSX, PPTX, legacy Office, CSV/TSV, audio, video, SVG, image, text, Markdown, HTML and Mermaid previews where supported.
 Compare rendered content with known source facts, including a table/image and a non-ASCII filename.
 An unsupported format needs an honest download/unavailable state, not a blank successful preview.
 HTML/Mermaid content must not gain parent-page scripting or private API access.

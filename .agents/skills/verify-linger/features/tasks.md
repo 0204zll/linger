@@ -9,7 +9,7 @@ Use the [shared execution and evidence rules](README.md).
 
 **Setup:** Use a ready Agent in a Room Meta Context and its own AlterEgo on the same Computer. Start with the Agent's actual Direct Room, then cover ordinary Rooms separately. Confirm the current CLI inventory and permissions. Use disposable inputs and a checkable output.
 
-**Journey:** Ask Meta to delegate a bounded task through `teamhub task create --name --requirement`. Creation starts the Task directly; do not look for the retired Task-creation approval card. Confirm the Task's origin Room, Work Room and executor. While it runs, send Meta another message and inspect the background-task indicator (note: Tasks spawned by proactive wakes or Tracking-Item Routines are marked `quiet` and intentionally stay hidden from the running-Task indicator).
+**Journey:** Ask Meta to delegate a bounded task through `teamhub task create --name --requirement`. Creation starts the Task directly; do not look for the retired Task-creation approval card. Confirm the Task's origin Room, Work Room and executor. While it runs, send Meta another message, inspect the background-task indicator (`TaskConversationDialog` lets the Human inspect progress or cancel a running background Task; note that Tasks spawned by proactive wakes or Tracking-Item Routines are marked `quiet` and intentionally stay hidden from the running-Task indicator), and confirm an unanswered decision card wakes the Task automatically after its 10-minute expiry window.
 
 Put the marked-file requirement and self-contained final report into Meta's `task create --requirement`; the Human does not message AlterEgo in the Work Room. The file belongs under `./playground/<taskId>/`. Verify the Task becomes idle. Read the actual final report from `task check` or the persisted Task callback record, then verify coordinator delivery separately from Meta's visible paraphrase. Ask Meta to read the shared file and publish the requested Document into the origin Room. Open that delivered version in a fresh browser session. The verifier must not copy or publish the file for Meta. To prove shared-file reading rather than a paraphrased callback, let the executor generate a fresh harmless marker in the file and return only its path and hash. Compare that hash with an independent file read and the published content. Correlate the coordinator Context with its native session and selected tool-call results; Agent actor identity alone does not distinguish Meta from AlterEgo. Never retain model reasoning or credentials as evidence.
 
@@ -63,7 +63,7 @@ Shared Task files live on that Computer; cloud volumes and mixed placement are o
 Ask the source-Room Meta to read that exact path without copying the contents into its prompt.
 For an active-work test, ask Meta to send the update requirement through `task send --steer` while the Task runs, then read the executor's updated file from Meta. The verifier must not edit the file itself.
 Restart the owned Computer or release/rebuild the Context, then read the same file again.
-Check that another Room or Agent does not receive this Task's projected entry.
+Check that sibling Tasks in the same origin Room expose read-only `./playground/<siblingId>/` links when eligible, while another Room or Agent does not receive this Task's projected entry.
 Before a Computer restart, record that no owned Run is active, the daemon PID,
 the file hashes and actual playground links. After restart, verify the new PID,
 preserved hashes and an actual Meta file read followed by a fresh-browser reply.
@@ -101,7 +101,7 @@ If an expected approval is part of the scenario, inspect and decide that exact c
 For a denial check, deny a separate action and verify that it produces no corresponding effect.
 
 **Pass:** Distinguish allow, deny, pending approval and unavailable service.
-Only the permitted action executes, under the approved scope and exact-action semantics (on macOS, window-only Computer Use permission cards bypass the model judge and support per-app scopes `once`, `task`, and `always` — persisted in `local_computer_app_grants`, non-expiring, and revocable under Settings → Computers → Access → Allowed Desktop Apps via `GET/DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants`).
+Only the permitted action executes, under the approved scope and exact-action semantics (on macOS, window-only Computer Use permission cards bypass the model judge — returning `COMPUTER_TARGET_REQUIRED` when target metadata is absent even with the judge off — expose UI approval buttons for `task` and `always` scopes, persist `always` grants in `local_computer_app_grants` non-expiring, and allow revocation under Settings → Computers → Access → Allowed Desktop Apps via `GET/DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants` while the Computer is online; offline Computers hide `Allowed Desktop Apps`).
 A denied or pending action is not completed through a different route.
 Submitting the same public Decision again with its old card version returns 409.
 Verify that it creates no duplicate grant, completion receipt or business effect.
@@ -124,7 +124,7 @@ Neither proves a real supplier account was used.
 
 **Setup:** For a real claim, identify the authorized supplier account, Agent grant and allowed target/action.
 Use the current provider and tool prerequisites from the [TeamHub CLI README](../../../../apps/teamhub-cli/README.md).
-The Connectors page (`/t/{tenantId}/apps`, nav label `Connectors`) renders the 16 grouped managed apps from `apps/web/src/features/apps/app-groups.ts` (backed by the 19-app catalog in `apps/teamhub/internal/externalsource/catalog.go`, omitting `googledrive` and `facebook` unless already connected, and always omitting `anotherme`-only self-authorized `feishu_mail`, which is managed via Another Me's `Agent info → Connectors` or `?app=feishu_mail`), filtered by a button group (`role="group"`, `All`, each app group, and `Web search`) plus a `Connected only` switch (`role="switch"`).
+The Connectors page (`/t/{tenantId}/apps`, nav label `Connectors`) renders the 16 grouped managed apps from `apps/web/src/features/apps/app-groups.ts` (backed by the 19-app catalog in `apps/teamhub/internal/externalsource/catalog.go`, omitting ungrouped `googledrive` and `facebook` unless connected and filtered via `Connected only`, and always omitting `anotherme`-only self-authorized `feishu_mail`, which is managed via Another Me's `Agent info → Connectors` or `?app=feishu_mail`), filtered by a button group (`role="group"`, `All`, each app group, and `Web search`) plus a `Connected only` switch (`role="switch"`).
 It has no search box, provider toolkit sync or paginated catalog; GitLab and HubSpot are not offered.
 Connecting Composio-backed apps needs a Composio API key from `COMPOSIO_API_KEY` or saved in the Connectors setup modal or `Settings → Account → API keys`; `feishu_mail` is self-authorized via `lark-cli` on the owner's online Computer with no Composio key, and `Web search` backends use their own keys or keyless DuckDuckGo/You.com.
 
@@ -153,7 +153,7 @@ Report app availability, OAuth, tool execution and external write as distinct ou
 
 **Reuse:** `room-routines.spec.ts` covers persisted Routine selection, reopening, editing and one firing through real services.
 
-**Journey:** In an owned environment, create a safe bounded schedule using the current Routine UI (`Agent info` → `Routines`, which creates/edits `once`, `daily`, `weekly`, and `every_n_hours`) or authorized CLI/API (which also supports fixed-grid `every_n_minutes` intervals down to 10 minutes with overlap skipping).
+**Journey:** In an owned environment, create a safe bounded schedule using the current Routine UI (`Agent info` → `Routines`, which creates/edits `once`, `daily`, `weekly`, and whole-hour-normalized `every_n_hours`, plus `Run now` for immediate execution) or authorized CLI/API (which also supports fixed-grid `every_n_minutes` intervals down to 10 minutes with overlap skipping and quiet-wake queuing).
 Reopen it, change it, observe the intended firing, then disable or delete it.
 Check timezone and target Room when scheduling behavior is affected.
 Exercise the `Upcoming` (enabled one-time schedules), `Recurring`, `Paused` and collapsible `Done` (elapsed one-time schedules) groups.
@@ -187,7 +187,7 @@ Default-on proactive review and supplier-dependent event variants have separate 
 ## Ordinary Work Items and Dashboard
 
 **Setup:** Use two disposable members, a source Room, and a normal Work Item rather than a managed Task.
-The Dashboard (`/t/{tenantId}/dashboard/{workItemId}`; there is no bare `/dashboard` route) supports live Human comment posting in its detail drawer (`WorkItemCommentForm` → `POST /v0/work-items/{workItemId}/comments`), while creation, assignment, status transitions, and archiving remain API-only through the public Human API (`/v0/tenants/{tenantId}/work-items`, `/v0/work-items/{workItemId}*`) or internal Agent Service API (`/v0/agents/{agentId}/work-items*`, which has no Agent assignment-update endpoint).
+The Dashboard (`/t/{tenantId}/dashboard/{workItemId}`; there is no bare `/dashboard` route) supports live Human comment posting in its detail drawer (`WorkItemCommentForm` → `POST /v0/work-items/{workItemId}/comments`), while creation (Human `POST /v0/tenants/{tenantId}/work-items` rejects `kind: "task"`), assignment, status transitions, and archiving remain API-only through the public Human API (`/v0/tenants/{tenantId}/work-items`, `/v0/work-items/{workItemId}*`) or internal Agent Service API (`/v0/agents/{agentId}/work-items*`, which has no Agent assignment-update endpoint).
 Do not report an API mutation as a UI edit or invent non-comment Dashboard editing controls.
 
 **Journey:** Create an item with a unique title; assign it, add a comment and advance its status.

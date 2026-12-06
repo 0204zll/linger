@@ -65,7 +65,7 @@ Missing information remains distinguishable from supported facts; a plausible an
 Failed refresh does not present incomplete output as a successful publication or erase the previous safe output.
 A later successful refresh exposes the updated source content.
 
-**Failed refresh must end:** A refresh that misses a required routed page splits the rejected batch in halves down to one source. A single source that still fails is skipped with a `wiki_sources_skipped` ERROR log, and its frozen version settles with this publication.
+**Failed refresh must end:** A refresh that misses a required routed page splits the rejected batch in halves down to one source. A single source that still fails is skipped with a `wiki_sources_skipped` ERROR log, and its frozen version settles with this publication (sources that fail repeatedly track `unsettled_sources` up to a 3-try cap alongside `deferred_sources` rather than looping forever).
 The same version is not retried; a new version of that source is processed again. If an update skips every source with no pending removals, the previous version is published again (if removals were pending, generation fails). Initialization with no passing source fails the whole generation.
 Memory Session triggers stop after five failed runs of one version with `memory_session_trigger_skipped`.
 Source: `apps/node-services/src/llm-wiki/wiki-initialization.ts`, `apps/node-services/src/memory/session-triggers.ts` and the [Memory README](../../../../apps/node-services/src/memory/README.md).
@@ -75,7 +75,7 @@ For Session triggers, also observe several quiet-Room cycles of the failing Sess
 **Evidence:** Refresh IDs and dispositions, the skip log entries, `model_call.invoked` counts per refresh and per quiet cycle, and the published revision.
 A short local run does not prove the absence of repeated failures over a full day.
 **Reuse:** `wiki-initialization.llm-wiki.test.ts`, `agent-wiki-backend.llm-wiki.test.ts`, `apps/teamhub/internal/document/wiki_dispatch_recovery_test.go`, `tests/memory/session-triggers.test.ts`, and `tests/memory/scheduler-recovery.test.ts`.
-When the assigned Computer is offline, Wiki generation snoozes on `WIKI_COMPUTER_OFFLINE` every 5 minutes up to `ComputerOfflineWaitLimit` (7 days) without spending River attempts, while Memory calendar tasks wait up to 24 hours (`COMPUTER_OFFLINE_WAIT_LIMIT_MS`) before failing.
+When the assigned Computer is offline or stopping, Wiki generation snoozes on `WIKI_COMPUTER_OFFLINE` (and equivalent stopping/unavailable computer paths) every 5 minutes up to `ComputerOfflineWaitLimit` (7 days) without spending River attempts, while Memory calendar tasks wait up to 24 hours (`COMPUTER_OFFLINE_WAIT_LIMIT_MS`) before failing.
 
 **Evidence:** Keep source ID/version, trigger, refresh ID and state, preview observations, resulting page IDs/versions, representative content and question/answer observations.
 Use current public APIs and fresh reads for persistence.
@@ -128,7 +128,7 @@ Maintenance always runs on the Agent's own Computer with its Codex, Claude Code,
 This is distinct from the Human knowledge maintained by the Memory service.
 
 **Journey:** Give one product Agent a durable test convention in Room A.
-Extraction runs after every five successful Room Runs of that Agent. Consolidation into memory waits until the Agent has had no Run for six hours, or until a Context compaction.
+Extraction runs after every five successful Room Runs of that Agent (requiring Computer version `≥ 0.55.0` for Pi or `≥ 0.67.0` for Antigravity). Consolidation into memory waits until the Agent has had no Run for six hours, until a Context compaction, or early once un-consolidated notes cross the 64 KB / 30-session threshold.
 Wait for that publication evidence, then use the same Agent in a fresh Room B Context.
 Ask it to apply the convention without copying that fact into the new prompt or its Instructions.
 Provide a correction and check its use after the same update boundary.
@@ -153,9 +153,9 @@ A timer unit test does not prove a real Runtime compacted and reactivated its Co
 
 **Journey:** Write and autosave a disposable Pocket Note on **today's** date (`PUT /v0/tenants/{tenantId}/me/pocket-notes/today`), then reopen it; today's note is editable and has no delete action (`DELETE .../pocket-notes/<today>` returns HTTP 400). Saving today's note also enqueues River job `voice.pocket_note_tracking` (~5-minute delay) to refresh daytime Tracking Items without running nightly prune. Using an existing or seeded read-only **past-date** Pocket Note in `All notes`, delete it through its `Delete this note?` confirmation dialog (`DELETE /v0/tenants/{tenantId}/me/pocket-notes/{noteDate}`).
 Verify its removal after a fresh read; preserve today's and unrelated notes.
-When Voice is available (`voice_available` and `anotherMeRoomId` present), also verify the **Dictate** microphone button on today's Pocket Note: when `!voice_media_supported` it opens `VoiceKeyDialog` (defaulting to **On this computer (Recommended)** when local speech is available), and when ready (local speech or Soniox) it starts `chat_dictation` directly without waiting on a post-restart local-speech reconnect timer, streaming interim text at the caret and draining trailing words cleanly on Stop, Escape, or panel close ([Voice](voice.md)).
+When Voice is available (`voice_available` and `anotherMeRoomId` present), also verify the **Dictate** microphone button on today's Pocket Note: when `!voice_media_supported` and saved voice settings select local speech, it waits up to 15 seconds for local speech to reconnect before opening `VoiceKeyDialog` (offering **On this computer (Recommended)** / Switch-to-Local CTA when local speech is available), and when ready (local speech or Soniox) it starts `chat_dictation`, streaming interim text at the caret and draining trailing words cleanly on Stop, Escape, or panel close ([Voice](voice.md)).
 When Profile retrieval is in scope, update a unique fact through `Edit profile` (`?edit=1` → `POST /v0/tenants/{tenantId}/personal-profile/revisions`), `Add source`, or Another Me's `personal-profile` Skill.
-Files and the Another AI summary need no connection; an app source needs an authorized connection. Connecting an app alone does not generate a Profile.
+Files and the Another AI summary need no connection; an app source needs an authorized connection. Connecting an app alone does not generate a Profile except for fixed mail providers (`gmail`, `outlook`) added through `Add source`, which trigger automatic Profile generation once the initial snapshot lands.
 Observe the resulting Profile revision and corresponding Raw indexing.
 Query from an authorized Another Me Context without repeating the fact in the question.
 
@@ -180,7 +180,7 @@ The current Wiki route is `/t/{tenantId}/library/wiki`.
 The main route opens Profile by default (with `Edit profile` toggling `?edit=1`). Use the Wiki tab (`?tab=wiki`) for generated collections.
 Profile's Add source opens the account source dialog; it is not proof of Wiki publication.
 While a refresh runs, the Wiki tab shows `Another Me is writing your Wiki`; after a failure, the Wiki and Daily report headers show a collapsed alert icon that reveals the explanation popover (with `Open Settings › Computers` for actionable `failure_reason` values such as `computer_offline`, `runtime_auth_required`, `runtime_incompatible`, and `runtime_unavailable`, plus a session-scoped dismiss button). Transient or unknown generic failures stay silent when a published Wiki already exists.
-Pages being generated appear as section cards on Wiki home (`?tab=wiki`) that open on `/t/{tenantId}/wiki-preview` (published collection pages `/library/wiki/{projects,topics,contacts,clients}` render full-width rows, and Daily/Weekly reports open in a `ModalDialog` with a collapsible Contents drawer).
+Pages being generated appear as section cards on Wiki home (`?tab=wiki`) that open on `/t/{tenantId}/wiki-preview?page=` (published collection pages `/library/wiki/{projects,topics,contacts,clients}` render full-width rows, `/library/wiki/graph` renders the Wiki knowledge graph, and Daily/Weekly reports open in a `ModalDialog` with a collapsible Contents drawer). Operator rollback and rebuild endpoints are restricted to internal/operator tooling and must be verified separately from user-facing refreshes.
 Do not infer success from a progress message alone.
 Resolve IDs from the current run and clean up only its owned Documents and resources.
 
@@ -194,8 +194,8 @@ Resolve IDs from the current run and clean up only its owned Documents and resou
 
 Memory runs in the process time zone:
 
-- When a Profile revision is published, TeamHub enqueues River job `personal_profile.memory_sync` (1-minute delay), which calls Memory `POST /internal/v1/profile-memory-syncs` to absorb the new revision into `memory.md`.
-- At 23:30 TeamHub reads new mail for each connected mailbox. It requests no refresh.
+- When a Profile revision is published, TeamHub enqueues dual-channel River jobs `personal_profile.memory_sync` (1-minute delay → `POST /internal/v1/profile-memory-syncs` to absorb the revision into `memory.md`) and `personal_profile.activity_sync` (plus timeline backfill where applicable).
+- At 23:30 TeamHub reads new mail for each connected mailbox (including Gmail, Outlook, and Feishu Mail). It requests no refresh.
 - During the day, saving today's Pocket Note enqueues `voice.pocket_note_tracking` (~5m delay) and finalizing a meeting recording runs background `updateDailyTrackingItems` writing a content-hash receipt under `evidence/<date>/sessions/.tracking/<sessionTail>.json` (at 00:00, an unchanged sole meeting skips re-reading its transcript while nightly prune still runs; done-item reconciliation skips done items when zero candidates exist, and session fact extraction splits `invalid_output` batches in halves). Reuse `apps/node-services/tests/memory/{daily-summary-input,tracking-items,recording-sessions,session-fact-extraction}.test.ts`.
 - At 00:00 the nightly run reads the closed day. It proposes `memory.md` edits, runs proactive dreaming, writes the Daily report and Tracking Items, and requests the nightly Wiki refresh.
 - Weekly maintenance writes the Weekly report from that week's Daily reports and updates `memory.md` (`syncWeeklyMemory`).

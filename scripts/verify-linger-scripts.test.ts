@@ -30,6 +30,7 @@ import {
   evaluateUpgradeCheckpoint,
   isDefaultUserHome,
   parseSha256Sums,
+  resolveDefaultInstallerEntry,
   verifyArtifactDigest,
 } from "../.agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs";
 import {
@@ -433,6 +434,52 @@ describe("verify-desktop-upgrade helpers", () => {
         platform: "linux",
       }).passed,
     ).toBe(false);
+  });
+
+  it("resolves packaged app/dist/installer/installer.js ahead of legacy and checkout fallback paths", () => {
+    const macAppExe = "/Applications/Linger.app/Contents/MacOS/Linger";
+    const macCurrent = path.resolve(
+      path.dirname(macAppExe),
+      "../Resources/app/dist/installer/installer.js",
+    );
+    const macLegacy = path.resolve(
+      path.dirname(macAppExe),
+      "../Resources/installer/installer.js",
+    );
+    expect(
+      resolveDefaultInstallerEntry(macAppExe, {
+        exists: (candidate) =>
+          candidate === macCurrent || candidate === macLegacy,
+        rootDir: "/repo",
+      }),
+    ).toBe(macCurrent);
+    expect(
+      resolveDefaultInstallerEntry(macAppExe, {
+        exists: (candidate) => candidate === macLegacy,
+        rootDir: "/repo",
+      }),
+    ).toBe(macLegacy);
+
+    const linuxExe = "/opt/linger/linger";
+    const linuxCurrent = path.resolve(
+      path.dirname(linuxExe),
+      "resources/app/dist/installer/installer.js",
+    );
+    expect(
+      resolveDefaultInstallerEntry(linuxExe, {
+        exists: (candidate) => candidate === linuxCurrent,
+        rootDir: "/repo",
+      }),
+    ).toBe(linuxCurrent);
+
+    expect(
+      resolveDefaultInstallerEntry(linuxExe, {
+        exists: () => false,
+        rootDir: "/repo",
+      }),
+    ).toBe(
+      path.join("/repo", "apps", "linger-installer", "dist", "installer.js"),
+    );
   });
 });
 
