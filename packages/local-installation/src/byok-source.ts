@@ -23,6 +23,7 @@ import {
   type RuntimeDependencies,
   type RuntimeDescriptor,
 } from "./managed-runtimes.js";
+import { redactLocalmodelsOutput } from "./localmodels-failure.js";
 import { excerptLine, redact } from "./redaction.js";
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 
@@ -275,14 +276,34 @@ function byokStdin(config: ByokEndpoint & Partial<ByokConfiguration>): string {
   });
 }
 
+function lastStderrLine(stderr?: string, secret?: string): string | undefined {
+  if (!stderr) return undefined;
+  let cleaned = redactLocalmodelsOutput(stderr);
+  const trimmedSecret = secret?.trim();
+  if (trimmedSecret && trimmedSecret.length >= 6) {
+    cleaned = cleaned.split(trimmedSecret).join("[redacted]");
+  }
+  const lines = cleaned
+    .split(/[\r\n]+/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const last = lines.at(-1);
+  return last ? excerptLine(last, 500) : undefined;
+}
+
 function endpointFailure(
   parsed: Record<string, unknown> | undefined,
   fallback: string,
   fallbackCode: string,
+  stderr?: string,
+  secret?: string,
 ): Error {
-  const message =
-    typeof parsed?.message === "string" && parsed.message
-      ? parsed.message
+  const parsedMessage =
+    typeof parsed?.message === "string" ? parsed.message.trim() : "";
+  const message = parsedMessage
+    ? parsedMessage
+    : !parsed
+      ? (lastStderrLine(stderr, secret) ?? fallback)
       : fallback;
   const code = typeof parsed?.code === "string" ? parsed.code : fallbackCode;
   return Object.assign(new Error(message), { code });
@@ -396,6 +417,8 @@ export async function checkByokEndpoint(
       parsed,
       "Could not verify the BYOK endpoint. Check the URL, API key, model ID and network.",
       "BYOK_CHECK_FAILED",
+      result.stderr,
+      validated.apiKey,
     );
   return {
     ok: true,
@@ -453,6 +476,8 @@ export async function listByokModels(
       parsed,
       "Could not list the endpoint's models. Check the URL, API key and network.",
       "BYOK_MODELS_FAILED",
+      result.stderr,
+      validated.apiKey,
     );
   const models: ByokModelListing["models"] = [];
   for (const row of parsed.models as unknown[]) {
@@ -609,12 +634,19 @@ function sourceApplyFailure(
   stdout: string,
   message: string,
   code: string,
+  stderr?: string,
+  secret?: string,
 ): InstallOutcome {
   let detail = message;
   let detailCode = code;
   const errDoc = lastJsonObject(stdout);
-  if (typeof errDoc?.message === "string" && errDoc.message)
-    detail = errDoc.message;
+  const errMessage =
+    typeof errDoc?.message === "string" ? errDoc.message.trim() : "";
+  if (errMessage) {
+    detail = errMessage;
+  } else if (!errDoc) {
+    detail = lastStderrLine(stderr, secret) ?? message;
+  }
   if (
     typeof errDoc?.code === "string" &&
     SOURCE_ERROR_CODE_PATTERN.test(errDoc.code)
@@ -790,6 +822,8 @@ export async function prepareByokRuntime(
       result.stdout,
       "BYOK configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
+      result.stderr,
+      validated.apiKey,
     );
   options.onEvent({
     kind: "stage",
@@ -845,6 +879,7 @@ export async function applyNativeSource(
         result.stdout,
         "Could not set the model source. Retry setup.",
         "MODEL_SOURCE_FAILED",
+        result.stderr,
       );
 }
 
@@ -1010,6 +1045,7 @@ export async function mountSavedByokSource(
         result.stdout,
         fallback,
         "BYOK_GATEWAY_FAILED",
+        result.stderr,
       );
   } catch (error) {
     options.signal.throwIfAborted();
