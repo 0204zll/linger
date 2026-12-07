@@ -47,7 +47,7 @@ export function ActionMenu({
   initialFocusIndex = 0,
   placement = "bottom-end",
   iconClassName = "flex size-4 shrink-0 items-center justify-center",
-  itemClassName = "flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus:bg-accent disabled:pointer-events-none disabled:opacity-50",
+  itemClassName = "flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50",
   items,
   label,
   menuClassName = "app-popover-card fixed z-[100] w-[232px] p-1",
@@ -193,6 +193,16 @@ export function ActionMenu({
     };
   }, [open, followAnchor, openOnHover]);
 
+  function focusHoveredItem(target: HTMLButtonElement) {
+    if (target.disabled) return;
+    if (
+      menuRef.current?.contains(document.activeElement) ||
+      submenuRef.current?.contains(document.activeElement)
+    ) {
+      target.focus({ preventScroll: true });
+    }
+  }
+
   function closeMenu() {
     setActiveSubmenu(null);
     setOpen(false);
@@ -303,6 +313,7 @@ export function ActionMenu({
                     iconClassName={iconClassName}
                     item={item}
                     key={item.label}
+                    onHoverFocus={focusHoveredItem}
                     onOpenSubmenu={(focusFirstChild) => {
                       openSubmenu(index);
                       if (!focusFirstChild) return;
@@ -334,6 +345,7 @@ export function ActionMenu({
                       itemRefs.current[parentIndex ?? -1]?.focus();
                     }}
                     onClose={closeMenu}
+                    onHoverFocus={focusHoveredItem}
                     ref={submenuRef}
                     side={submenuSide}
                   />
@@ -403,6 +415,7 @@ function ActionMenuItemButton({
   className,
   iconClassName,
   item,
+  onHoverFocus,
   onOpenSubmenu,
   onSelect,
   ref,
@@ -411,6 +424,7 @@ function ActionMenuItemButton({
   className: string;
   iconClassName: string;
   item: ActionMenuItem;
+  onHoverFocus: (target: HTMLButtonElement) => void;
   onOpenSubmenu: (focusFirstChild: boolean) => void;
   onSelect: () => void;
   ref: Ref<HTMLButtonElement>;
@@ -443,7 +457,8 @@ function ActionMenuItemButton({
             onOpenSubmenu(true);
           }
         }}
-        onPointerEnter={() => {
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") onHoverFocus(event.currentTarget);
           if (item.children) onOpenSubmenu(false);
         }}
         ref={ref}
@@ -474,6 +489,7 @@ function ActionSubmenu({
   label,
   onBack,
   onClose,
+  onHoverFocus,
   ref,
   side,
 }: {
@@ -481,6 +497,7 @@ function ActionSubmenu({
   label?: string;
   onBack: () => void;
   onClose: () => void;
+  onHoverFocus: (target: HTMLButtonElement) => void;
   ref: Ref<HTMLDivElement>;
   side: "left" | "right";
 }) {
@@ -503,7 +520,7 @@ function ActionSubmenu({
     >
       {items.map((child) => (
         <button
-          className="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground outline-none hover:bg-accent focus:bg-accent disabled:pointer-events-none disabled:opacity-50"
+          className="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm text-foreground outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50"
           data-voice-risk={child.voiceRisk}
           disabled={child.disabled}
           key={child.label}
@@ -512,6 +529,11 @@ function ActionSubmenu({
             event.stopPropagation();
             onClose();
             child.onSelect?.();
+          }}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") {
+              onHoverFocus(event.currentTarget);
+            }
           }}
           role="menuitem"
           tabIndex={-1}

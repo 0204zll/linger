@@ -100,8 +100,8 @@ function MessageCardLayout({
       aria-label={title}
       className={
         profile
-          ? "flex w-[min(var(--chat-card-width),100%)] flex-col gap-3 rounded-xl border border-app-border bg-app-surface p-4 shadow-[var(--chat-card-shadow)]"
-          : "flex w-[min(var(--chat-card-width),100%)] flex-col gap-1.5 rounded-lg border border-app-border bg-app-surface p-2.5 shadow-[var(--chat-card-shadow)]"
+          ? "flex w-[var(--chat-card-width)] max-w-full flex-col gap-3 rounded-xl border border-app-border bg-app-surface p-4 shadow-[var(--chat-card-shadow)]"
+          : "flex w-[var(--chat-card-width)] max-w-full flex-col gap-1.5 rounded-lg border border-app-border bg-app-surface p-2.5 shadow-[var(--chat-card-shadow)]"
       }
       data-message-card
     >

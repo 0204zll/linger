@@ -678,10 +678,7 @@ describe("Room Message timeline cards", () => {
       onReply,
     });
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "More message actions" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Reply to message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
 
     const authorButton = screen.getByRole("button", { name: "Codex" });
     fireEvent.click(authorButton);
@@ -692,13 +689,13 @@ describe("Room Message timeline cards", () => {
     expect(authorButton.firstElementChild?.tagName).toBe("svg");
     expect(
       screen.getAllByRole("tooltip").map((tooltip) => tooltip.textContent),
-    ).toEqual(["Copy message"]);
+    ).toEqual(["Reply to message", "Copy message"]);
     fireEvent.click(
       screen.getByRole("button", { name: "More message actions" }),
     );
     expect(
-      screen.getByRole("menuitem", { name: "Reply to message" }),
-    ).toBeVisible();
+      screen.queryByRole("menuitem", { name: "Reply to message" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "Forward message" }));
     expect(onForwardMessage).toHaveBeenCalledWith(message);
   });
@@ -3185,7 +3182,7 @@ describe("Room Message timeline cards", () => {
     expect(screen.queryByText("Live activities")).toBeNull();
   });
 
-  it("keeps Reply to thread, Forward, and Reply in the More message menu", () => {
+  it("shows Reply inline and keeps Forward and Reply to thread in the More message menu", () => {
     const message = ordinaryAgentMessage();
     renderTimeline(message, {
       onForwardMessage: vi.fn(),
@@ -3193,6 +3190,11 @@ describe("Room Message timeline cards", () => {
       onReply: vi.fn(),
     });
 
+    expect(
+      within(messageRow(message)).getByRole("button", {
+        name: "Reply to message",
+      }),
+    ).toBeVisible();
     fireEvent.click(
       within(messageRow(message)).getByRole("button", {
         name: "More message actions",
@@ -3200,7 +3202,7 @@ describe("Room Message timeline cards", () => {
     );
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Forward message", "Reply to message", "Reply to thread"]);
+    ).toEqual(["Forward message", "Reply to thread"]);
   });
 
   it("keeps nested multi-Agent Runtime outputs in canonical Room order", () => {
@@ -3466,10 +3468,7 @@ describe("Room Message timeline cards", () => {
     expect(
       screen.queryByRole("button", { name: "Reply to thread" }),
     ).toBeNull();
-    fireEvent.click(
-      screen.getByRole("button", { name: "More message actions" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Reply to message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
     expect(screen.getByRole("button", { name: "Copy message" })).toBeVisible();
     expect(onReply).toHaveBeenCalledWith(message);
     expect(screen.queryByRole("button", { name: "Helpful" })).toBeNull();
@@ -3485,10 +3484,7 @@ describe("Room Message timeline cards", () => {
     expect(
       screen.queryByRole("button", { name: "Reply to thread" }),
     ).toBeNull();
-    fireEvent.click(
-      screen.getByRole("button", { name: "More message actions" }),
-    );
-    fireEvent.click(screen.getByRole("menuitem", { name: "Reply to message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
     expect(onReply).toHaveBeenCalledWith(message);
   });
 

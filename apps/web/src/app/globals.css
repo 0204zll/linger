@@ -2056,6 +2056,7 @@ a[href][aria-disabled="true"],
     right: 0;
     left: auto;
     margin: 0;
+    transform: none;
   }
 }
 
@@ -2460,6 +2461,11 @@ a[href][aria-disabled="true"],
   transition: background-color var(--app-micro-duration) ease;
 }
 
+/* Four 24px targets, three 2px gaps, 4px padding and a 4px bubble gap. */
+.room-message-card[data-has-reply="true"] {
+  --message-actions-room: 112px;
+}
+
 .room-message-card:hover,
 .room-message-card:focus-within {
   background: transparent;
@@ -2526,6 +2532,22 @@ a[href][aria-disabled="true"],
 
 .room-message-body-line {
   position: relative;
+}
+
+/* Shrink non-bubbled message lines (cards, standalone files) to their content
+   width so side actions hug the card instead of floating at the lane edge. */
+.room-message-body-line:has(> .message-row-actions) {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.room-message-card[data-current-actor="true"]
+  .room-message-body-line:has(> .message-row-actions) {
+  margin-left: auto;
+}
+
+.room-message-body-main {
+  max-width: 100%;
 }
 
 .room-message-bubble {
@@ -2608,20 +2630,15 @@ a[href][aria-disabled="true"],
   color: inherit;
 }
 
-/* Actions sit beside the Message, top aligned with its first line of text,
+/* Actions sit beside the Message, vertically centered on its bubble or card,
    without changing its width or wrapping. */
 .room-message-body-line > .message-row-actions,
 .room-message-bubble > .message-row-actions {
   position: absolute;
-  top: 0;
+  top: 50%;
   left: 100%;
   margin: 0 0 0 4px;
   background: var(--app-surface);
-}
-
-/* Beside a bubble, the actions center on the bubble's height. */
-.room-message-bubble > .message-row-actions {
-  top: 50%;
   transform: translateY(-50%);
 }
 
@@ -4306,10 +4323,6 @@ button.question-choice:focus-visible {
   display: none;
 }
 
-.room-message-card[data-selected-context="true"] {
-  box-shadow: inset 0 0 0 1px var(--app-border-strong);
-}
-
 @media (pointer: coarse), (max-width: 47.999rem) {
   .document-comment-input {
     padding-block: 10px;
@@ -4439,7 +4452,8 @@ button.question-choice:focus-visible {
     font-size: 16px;
   }
 
-  .room-message-card {
+  .room-message-card,
+  .room-message-card[data-has-reply="true"] {
     --message-actions-room: 0px;
   }
 
@@ -4467,6 +4481,7 @@ button.question-choice:focus-visible {
   .room-message-body-line:has(> .message-row-actions) {
     flex-direction: column;
     align-items: flex-start;
+    width: 100%;
   }
 
   .room-message-card[data-current-actor="true"]

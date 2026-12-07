@@ -3,7 +3,6 @@ import {
   AlarmClockIcon,
   AtIcon,
   Copy01Icon,
-  MailReply01Icon,
   Message01Icon,
   MoreHorizontalIcon,
   SentIcon,
@@ -589,6 +588,7 @@ function ConversationMessageRow({
       data-author-kind={message.author.kind}
       data-current-actor={isOwn}
       data-group-start={showAuthor}
+      data-has-reply={onReply ? "true" : undefined}
       data-focused-message={focused || undefined}
       data-message-author={authorName}
       data-message-id={message.id}
@@ -830,13 +830,6 @@ function ConversationMessageActions({
       onSelect: () => onForwardMessage(message),
     });
   }
-  if (onReply) {
-    overflowItems.push({
-      icon: <Icon icon={MailReply01Icon} size={14} />,
-      label: t(chatMessages.replyToMessage),
-      onSelect: () => onReply(message),
-    });
-  }
   if (onOpenThread && !hasCardPayload) {
     overflowItems.push({
       icon: <Icon icon={Message01Icon} size={14} />,
@@ -882,6 +875,15 @@ function ConversationMessageActions({
           onSelect={onToggleReaction}
         />
       ) : null}
+      {onReply ? (
+        <MessageActionButton
+          aria-label={t(chatMessages.replyToMessage)}
+          onClick={() => onReply(message)}
+          tooltip={t(chatMessages.replyToMessage)}
+        >
+          <Icon icon={Undo03Icon} size={16} />
+        </MessageActionButton>
+      ) : null}
       <MessageActionButton
         aria-label={t(chatMessages.copyMessage)}
         onClick={() => {
@@ -909,7 +911,7 @@ function ConversationMessageActions({
         <ActionMenu
           buttonClassName="message-inline-action-button flex items-center justify-center rounded-lg p-0.5 text-muted-foreground hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-app-focus"
           iconClassName="flex size-3.5 shrink-0 items-center justify-center"
-          itemClassName="flex min-h-8 w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left font-(family-name:--app-room-font) text-sm text-foreground outline-none hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
+          itemClassName="flex min-h-8 w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left font-(family-name:--app-room-font) text-sm text-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
           items={overflowItems}
           label={t(chatMessages.moreMessageActions)}
           menuClassName="fixed z-[100] w-48 rounded-md bg-popover p-1 font-(family-name:--app-room-font) text-sm shadow-md"

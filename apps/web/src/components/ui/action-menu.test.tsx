@@ -305,4 +305,25 @@ describe("ActionMenu", () => {
     fireEvent(window, new Event("resize"));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
+
+  it("moves menu focus to the hovered item instead of keeping the first item highlighted", async () => {
+    render(
+      <ActionMenu
+        label="Message actions"
+        items={[
+          { label: "Forward message" },
+          { label: "Reply to message" },
+          { label: "Reply to thread" },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
+    const first = screen.getByRole("menuitem", { name: "Forward message" });
+    const third = screen.getByRole("menuitem", { name: "Reply to thread" });
+    await vi.waitFor(() => expect(first).toHaveFocus());
+
+    fireEvent.pointerEnter(third, { pointerType: "mouse" });
+    expect(third).toHaveFocus();
+    expect(first).not.toHaveFocus();
+  });
 });

@@ -550,12 +550,9 @@ describe("Room Chat", () => {
     fireEvent.click(
       (
         await screen.findAllByRole("button", {
-          name: "More message actions",
+          name: "Reply to message",
         })
       )[0]!,
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Reply to message" }),
     );
     expect(screen.getByLabelText("Selected reply context")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Message Room"), {
