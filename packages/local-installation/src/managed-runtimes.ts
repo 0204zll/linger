@@ -368,6 +368,21 @@ async function isExistingFile(candidate: string): Promise<boolean> {
   }
 }
 
+function runtimeExecutableNames(
+  runtime: NativeRuntime,
+  platform: NodeJS.Platform,
+): string[] {
+  return platform === "win32"
+    ? [
+        `${runtime}.exe`,
+        `${runtime}.cmd`,
+        `${runtime}.bat`,
+        `${runtime}.ps1`,
+        runtime,
+      ]
+    : [runtime];
+}
+
 /**
  * Fast filesystem lookup for a managed runtime binary under `<home>/runtime`,
  * mirroring the daemon's harness layout so `probe-runtimes` can verify managed
@@ -383,16 +398,7 @@ export async function discoverManagedRuntimeExecutable(
   if (configured && (await isExistingFile(configured))) {
     return configured;
   }
-  const names =
-    platform === "win32"
-      ? [
-          `${runtime}.exe`,
-          `${runtime}.cmd`,
-          `${runtime}.bat`,
-          `${runtime}.ps1`,
-          runtime,
-        ]
-      : [runtime];
+  const names = runtimeExecutableNames(runtime, platform);
   const harnessRoot = root(home);
   for (const name of names) {
     const candidate = path.join(harnessRoot, "bin", name);
@@ -1012,21 +1018,40 @@ export async function inspectRuntimeWithDaemon(
 }
 
 /**
- * Whether localmodels ever installed a Harness under this home. Only such a
- * computer has a private Codex or Claude Code (and its sign-in) that the
- * daemon cannot find by itself.
+ * Whether localmodels ever installed a Harness or private profile for
+ * `runtime` under this home. Only such a runtime has a private copy (or
+ * sign-in) that the daemon cannot find by itself; another runtime's managed
+ * directory (for example switching from managed Claude Code to host Codex)
+ * must not force a Python `localmodels harness status` probe.
  */
-async function hasManagedHarness(home: string): Promise<boolean> {
-  return stat(root(home)).then(
-    (info) => info.isDirectory(),
-    () => false,
-  );
+async function hasManagedHarness(
+  home: string,
+  runtime: NativeRuntime,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  const harnessRoot = root(home);
+  for (const dir of [
+    path.join(harnessRoot, "tools", runtime),
+    path.join(harnessRoot, "runtime", runtime),
+  ]) {
+    if (
+      await stat(dir).then(
+        (info) => info.isDirectory(),
+        () => false,
+      )
+    )
+      return true;
+  }
+  for (const name of runtimeExecutableNames(runtime, platform)) {
+    if (await isExistingFile(path.join(harnessRoot, "bin", name))) return true;
+  }
+  return false;
 }
 
 /**
  * Codex and Claude Code come from the daemon alone unless localmodels
- * installed a private copy here before; then its descriptor is read and
- * reconciled with the daemon as before. Pi keeps its bundled path.
+ * installed a private copy of that runtime here before; then its descriptor is
+ * read and reconciled with the daemon as before. Pi keeps its bundled path.
  */
 export async function inspectRuntime(
   runtime: NativeRuntime,
@@ -1037,7 +1062,8 @@ export async function inspectRuntime(
   // Python subprocess when the daemon binary is available.
   if (
     (runtime === "pi" && !dependencies.localmodels) ||
-    (runtime !== "pi" && !(await hasManagedHarness(options.home)))
+    (runtime !== "pi" &&
+      !(await hasManagedHarness(options.home, runtime, options.platform)))
   ) {
     const seen = await inspectRuntimeWithDaemon(runtime, options, dependencies);
     if (seen) return seen;

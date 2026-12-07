@@ -12970,4 +12970,140 @@ describe("LocalServerModule setup sources", () => {
       await f.host.stop("quit");
     }
   });
+
+  it("preserves the failing installer stage and error codes in status and local_server.install_failed", async () => {
+    const api = installerApi(
+      [],
+      {
+        state: "failed",
+        stage: "runtime",
+        errorCode: "INSTALL_FAILED",
+        message: "Command produced no output for 240 s",
+      },
+      Response.json({ recommendation: "codex" }),
+      [
+        {
+          state: "running",
+          stage: "account",
+          message: "Preparing local account and workspace…",
+        },
+      ],
+    );
+    const f = fixture(withCheckout, {}, checkout, api);
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await expect(f.module.begin({ runtime: "codex" })).rejects.toThrow(
+        "Command produced no output for 240 s",
+      );
+      // Even though parallel account progress moved step to "workspace", the
+      // terminal failure records the failing installer stage ("runtime") and
+      // maps step back to that stage's step ("services").
+      expect(f.module.status()).toMatchObject({
+        phase: "failed",
+        step: "services",
+        installerStage: "runtime",
+        errorCode: "INSTALL_FAILED",
+        message: "Command produced no output for 240 s",
+      });
+      expect(warn).toHaveBeenCalledWith("local_server.install_failed", {
+        step: "services",
+        stage: "runtime",
+        error_code: "INSTALL_FAILED",
+        error: "Command produced no output for 240 s",
+      });
+    } finally {
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("clears installerStage once the installer job succeeds before desktop connect fails", async () => {
+    const api = installerApi(
+      [],
+      DONE,
+      Response.json({ recommendation: "codex" }),
+      {
+        state: "running",
+        stage: "runtime",
+        message: "Preparing AI runtime…",
+      },
+    );
+    const f = fixture(withCheckout, {}, checkout, api);
+    f.enroll.mockRejectedValueOnce(new Error("enrollment refused"));
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await expect(f.module.begin({ runtime: "codex" })).rejects.toThrow(
+        "enrollment refused",
+      );
+      expect(f.module.status()).toMatchObject({
+        phase: "failed",
+        step: "connect",
+        message: "enrollment refused",
+      });
+      expect(f.module.status().installerStage).toBeUndefined();
+      expect(f.module.status().errorCode).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith("local_server.install_failed", {
+        step: "connect",
+        error: "enrollment refused",
+      });
+    } finally {
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("clears installerStage before awaitSignIn so sign-in failures do not inherit a stale stage", async () => {
+    const api = installerApi(
+      [],
+      {
+        ...DONE,
+        stage: "runtime",
+        stages: [{ id: "runtime", state: "waiting_user" }],
+      },
+      Response.json({ recommendation: "codex" }),
+      {
+        state: "running",
+        stage: "runtime",
+        message: "Preparing AI runtime…",
+      },
+    );
+    api.runtime.setupChoice = "codex";
+    const baseHandle = api.handle;
+    const failingSignInApi: typeof api = {
+      ...api,
+      handle: async (url, init) => {
+        if (url.pathname === "/api/runtime-login" && init?.method === "GET") {
+          return Response.json(
+            { message: "Runtime login status failed" },
+            { status: 500 },
+          );
+        }
+        return baseHandle(url, init);
+      },
+    };
+    const f = fixture(withCheckout, {}, checkout, failingSignInApi);
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await expect(f.module.begin({ runtime: "codex" })).rejects.toThrow(
+        "Runtime login status failed",
+      );
+      expect(f.module.status()).toMatchObject({
+        phase: "failed",
+        step: "services",
+        message: "Runtime login status failed",
+      });
+      expect(f.module.status().installerStage).toBeUndefined();
+      expect(f.module.status().errorCode).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith("local_server.install_failed", {
+        step: "services",
+        error: "Runtime login status failed",
+      });
+    } finally {
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
 });

@@ -12,6 +12,7 @@ import { inflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
 import {
+  DiagnosticsModule,
   MAX_LOCALMODELS_BYTES,
   MAX_LOCALMODELS_FILES,
   collectDiagnostics,
@@ -20,7 +21,7 @@ import {
   homeRedactor,
   redactDiagnostics,
 } from "./diagnostics.js";
-import { tempDirectory } from "./test-support.js";
+import { tempDirectory, testHost } from "./test-support.js";
 
 // Reads every entry of a zip through its central directory.
 const unzip = (file: string): Map<string, string> => {
@@ -813,5 +814,62 @@ describe("collectDiagnostics", () => {
     expect([...entries.values()].join("\n")).not.toContain(
       "never-read-symlink",
     );
+  });
+
+  it("records installer stage and error codes in summary.json from LocalServer status", async () => {
+    const root = tempDirectory();
+    const userData = path.join(root, "userData");
+    const home = path.join(root, "home");
+    const output = path.join(root, "out");
+    mkdirSync(userData, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(output, { recursive: true });
+
+    const diagnostics = new DiagnosticsModule({
+      userData,
+      logs: path.join(userData, "logs"),
+      home,
+      outbox: path.join(userData, "outbox"),
+      output: () => output,
+      version: "0.2.2",
+      openFolder: async () => "",
+      showFile: () => {},
+    });
+    const host = testHost([
+      {
+        name: "LocalServer",
+        dependsOn: [],
+        start: async () => {},
+        stop: async () => {},
+        status: () => ({
+          phase: "failed",
+          step: "services",
+          installerStage: "runtime",
+          errorCode: "INSTALL_FAILED",
+          errorCauseCode: "RUNTIME_ACTION_FAILED",
+          message: "Command produced no output for 240 s",
+          location: { path: home, custom: false },
+        }),
+      } as never,
+      diagnostics,
+    ]);
+    await host.start();
+    try {
+      const file = await diagnostics.save();
+      const entries = unzip(file);
+      const summary = JSON.parse(entries.get("summary.json")!) as {
+        localServer?: Record<string, unknown>;
+      };
+      expect(summary.localServer).toEqual({
+        phase: "failed",
+        step: "services",
+        stage: "runtime",
+        errorCode: "INSTALL_FAILED",
+        errorCauseCode: "RUNTIME_ACTION_FAILED",
+        message: "Command produced no output for 240 s",
+      });
+    } finally {
+      await host.stop("quit");
+    }
   });
 });

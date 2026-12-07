@@ -1308,8 +1308,13 @@ async function runNativeSource(
       value = value.split(secret).join("[REDACTED]");
     return value;
   };
-  const emit = (event: InstallerEvent) =>
+  let runtimeStageEmitted = false;
+  const emit = (event: InstallerEvent) => {
+    if (event.kind === "stage" && event.stage === "runtime") {
+      runtimeStageEmitted = true;
+    }
     options.onEvent({ ...event, message: safe(event.message) });
+  };
   const step = (next: InstallStage, message: string) => {
     stage = next;
     timer.enter(next);
@@ -2853,8 +2858,19 @@ async function runNativeSource(
           // The runtime is ready before the checkout's migrations run: when it is
           // not, services still running from an earlier checkout keep the
           // schema they know. Count only the runtime wait beyond the parallel work.
+          const emitRuntimeWait = runtimePending && !runtimeStageEmitted;
           if (runtimePending) timer.enter("runtime");
-          await timed("Waiting for runtime preparation", () => runtime);
+          if (emitRuntimeWait) {
+            emit({
+              kind: "stage",
+              stage: "runtime",
+              state: "running",
+              message: "Finishing AI runtime setup…",
+            });
+          }
+          await timed("Waiting for runtime preparation", () => runtime, {
+            stage: "runtime",
+          });
           if (options.runtimeSignal?.aborted) {
             emit({
               kind: "stage",
@@ -2866,7 +2882,13 @@ async function runNativeSource(
           }
           signal.throwIfAborted();
           timer.enter("services");
-          await migrate();
+          emit({
+            kind: "stage",
+            stage: "services",
+            state: "running",
+            message: "Applying database migrations…",
+          });
+          await migrate("services");
           const ends = await beginServices();
           await bindLiveKit();
           // LiveKit has bound its port and migrations have succeeded; await any

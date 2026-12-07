@@ -473,6 +473,11 @@ export interface LocalServerStatus {
   readonly backgroundModel?: SetupBackgroundModel;
   // While an installation runs or after it failed: the source it installs.
   readonly source?: "local" | "subscription" | "byok";
+  // While an installer job is running or after it failed: the installer's own
+  // stage (such as "runtime" or "services") and structured failure codes.
+  readonly installerStage?: string;
+  readonly errorCode?: string;
+  readonly errorCauseCode?: string;
 }
 
 export interface LocalModelsDegradedStatus {
@@ -762,6 +767,9 @@ export class LocalServerModule implements Module {
   #locationChoiceSeq = 0;
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
+  #installerStage: string | undefined;
+  #installerErrorCode: string | undefined;
+  #installerErrorCauseCode: string | undefined;
   // While failed for low free GPU memory: how much was free and needed.
   #gpuMemory: GpuMemoryShortfall | undefined;
   #waiting: LocalServerWaiting | undefined;
@@ -1642,6 +1650,16 @@ export class LocalServerModule implements Module {
       ...(this.#source &&
       (this.#phase === "installing" || this.#phase === "failed")
         ? { source: this.#source }
+        : {}),
+      ...(this.#installerStage &&
+      (this.#phase === "installing" || this.#phase === "failed")
+        ? { installerStage: this.#installerStage }
+        : {}),
+      ...(this.#installerErrorCode && this.#phase === "failed"
+        ? { errorCode: this.#installerErrorCode }
+        : {}),
+      ...(this.#installerErrorCauseCode && this.#phase === "failed"
+        ? { errorCauseCode: this.#installerErrorCauseCode }
         : {}),
     };
   }
@@ -2782,6 +2800,9 @@ export class LocalServerModule implements Module {
       // A retry starts over from the first step.
       this.#step = "prepare";
       this.#progress = 0;
+      this.#installerStage = undefined;
+      this.#installerErrorCode = undefined;
+      this.#installerErrorCauseCode = undefined;
       this.#endSignIn();
       this.#advance("prepare", 0, "Checking this computer…");
       if (this.#locationError) throw new Error(this.#locationError);
@@ -2879,16 +2900,20 @@ export class LocalServerModule implements Module {
           .prewarmAssets(origin);
       };
       const runInstaller = async (next: LocalServerPlan, fresh = false) => {
-        return this.#timed("installer_job", () =>
+        const result = await this.#timed("installer_job", () =>
           installer.run(
             next,
             signal,
-            (stage, share, text, transfer) =>
-              this.#advance(stage, share, text, transfer),
+            (stage, share, text, transfer, installerStage) =>
+              this.#advance(stage, share, text, transfer, installerStage),
             fresh,
             prewarm,
           ),
         );
+        // Clear the finished job's stage before post-job steps (sign-in,
+        // connect, enrollment, agents) run so later failures do not inherit it.
+        this.#installerStage = undefined;
+        return result;
       };
       // Reuse a fresh non-local recommendation from the setup window check
       // instead of running a duplicate setup inspection.
@@ -3075,8 +3100,44 @@ export class LocalServerModule implements Module {
       this.#endSignIn();
       if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
+      const jobFailure = error as {
+        installerStage?: unknown;
+        installerErrorCode?: unknown;
+        installerErrorCauseCode?: unknown;
+      } | null;
+      const reportedStage =
+        typeof jobFailure?.installerStage === "string" &&
+        jobFailure.installerStage
+          ? jobFailure.installerStage
+          : undefined;
+      const installerStage = reportedStage ?? this.#installerStage;
+      const installerErrorCode =
+        typeof jobFailure?.installerErrorCode === "string" &&
+        jobFailure.installerErrorCode
+          ? jobFailure.installerErrorCode
+          : undefined;
+      const installerErrorCauseCode =
+        typeof jobFailure?.installerErrorCauseCode === "string" &&
+        jobFailure.installerErrorCauseCode
+          ? jobFailure.installerErrorCauseCode
+          : undefined;
+      if (reportedStage) {
+        this.#installerStage = reportedStage;
+        const failedStep = STAGES[reportedStage]?.[0];
+        if (failedStep) {
+          const steps = this.#steps();
+          this.#step = steps.includes(failedStep) ? failedStep : "prepare";
+        }
+      }
+      this.#installerErrorCode = installerErrorCode;
+      this.#installerErrorCauseCode = installerErrorCauseCode;
       this.#ctx?.log.warn("local_server.install_failed", {
         step: this.#step,
+        ...(installerStage ? { stage: installerStage } : {}),
+        ...(installerErrorCode ? { error_code: installerErrorCode } : {}),
+        ...(installerErrorCauseCode
+          ? { error_cause_code: installerErrorCauseCode }
+          : {}),
         error: message,
       });
       this.#set(
@@ -3100,6 +3161,7 @@ export class LocalServerModule implements Module {
     share: number,
     message: string,
     transfer?: Transfer,
+    installerStage?: string,
   ): void {
     const steps = this.#steps();
     share = Math.min(1, Math.max(0, share));
@@ -3116,6 +3178,7 @@ export class LocalServerModule implements Module {
       (steps.indexOf(step) + share) / steps.length,
     );
     this.#transfer = transfer && { ...transfer, label: message };
+    this.#installerStage = installerStage;
     this.#set("installing", message);
   }
 
@@ -3960,6 +4023,13 @@ export class LocalServerModule implements Module {
     if (phase !== "installing" && phase !== "ready" && phase !== "failed") {
       this.#progress = 0;
       this.#step = "prepare";
+    }
+    if (phase !== "installing" && phase !== "failed") {
+      this.#installerStage = undefined;
+    }
+    if (phase !== "failed") {
+      this.#installerErrorCode = undefined;
+      this.#installerErrorCauseCode = undefined;
     }
     if (phase === "ready") this.#progress = 1;
     if (phase !== "installing") this.#transfer = undefined;
@@ -7034,11 +7104,13 @@ function gpuMemoryGuidance(shortfall: GpuMemoryShortfall | undefined): string {
   return `The graphics card doesn't have enough free memory for this local model${counts ? ` (${formatGpuMemoryShortfall(counts)})` : ""}. Close programs that use the GPU and try again, or choose another AI runtime.`;
 }
 
-// A failed installer job as an error; low free GPU memory carries a code so
-// the setup page says it in the person's language.
+// A failed installer job as an error; carries the installer's failing stage
+// and structured error codes for diagnostics, plus low free GPU memory counts
+// so the setup page says it in the person's language.
 function installJobError(
   job: Pick<
     Job,
+    | "stage"
     | "errorCode"
     | "errorCauseCode"
     | "errorReasons"
@@ -7055,11 +7127,22 @@ function installJobError(
     job.errorGpuMemory?.freeBytes,
     job.errorGpuMemory?.requiredBytes,
   );
-  return gpuMemory
-    ? Object.assign(error, {
-        code: "local_model_gpu_memory" satisfies LocalServerFailure,
-        ...(counts ? { gpuMemory: counts } : {}),
-      })
+  const metadata: {
+    code?: LocalServerFailure;
+    gpuMemory?: GpuMemoryShortfall;
+    installerStage?: string;
+    installerErrorCode?: string;
+    installerErrorCauseCode?: string;
+  } = {};
+  if (gpuMemory) {
+    metadata.code = "local_model_gpu_memory";
+    if (counts) metadata.gpuMemory = counts;
+  }
+  if (job.stage) metadata.installerStage = job.stage;
+  if (job.errorCode) metadata.installerErrorCode = job.errorCode;
+  if (job.errorCauseCode) metadata.installerErrorCauseCode = job.errorCauseCode;
+  return Object.keys(metadata).length > 0
+    ? Object.assign(error, metadata)
     : error;
 }
 
@@ -7273,6 +7356,7 @@ export class InstallerApi {
       share: number,
       message: string,
       transfer?: Transfer,
+      installerStage?: string,
     ) => void,
     fresh = false,
     onOriginReady?: (origin: string) => void,
@@ -7406,6 +7490,7 @@ export class InstallerApi {
               ? { name: bytes.name }
               : {}),
           },
+          job.stage,
         );
       }
       if (finished(job)) {
@@ -7452,7 +7537,13 @@ export class InstallerApi {
       ) {
         approved = planId;
         replanCause = undefined;
-        onStep("services", 0, "Deploying the local model");
+        onStep(
+          "services",
+          0,
+          "Deploying the local model",
+          undefined,
+          "runtime",
+        );
         job = await this.#json<Job>(
           `/api/jobs/${encodeURIComponent(job.id)}/retry`,
           { localModelsApproval: planId },
@@ -7469,7 +7560,13 @@ export class InstallerApi {
           !!job.errorCauseCode && RETRY_APPLY_CAUSES.has(job.errorCauseCode);
         if (approved && !retriedApply && retryableApply) {
           retriedApply = true;
-          onStep("services", 0, "Deploying the local model");
+          onStep(
+            "services",
+            0,
+            "Deploying the local model",
+            undefined,
+            "runtime",
+          );
           job = await this.#json<Job>(
             `/api/jobs/${encodeURIComponent(job.id)}/retry`,
             { localModelsApproval: approved },
@@ -7479,7 +7576,13 @@ export class InstallerApi {
         if (!replanned && !(retriedApply && retryableApply)) {
           replanned = true;
           replanCause = job;
-          onStep("services", 0, "Deploying the local model");
+          onStep(
+            "services",
+            0,
+            "Deploying the local model",
+            undefined,
+            "runtime",
+          );
           job = await this.#json<Job>(
             `/api/jobs/${encodeURIComponent(job.id)}/retry`,
             { localModelsReplan: true },
@@ -7499,7 +7602,14 @@ export class InstallerApi {
         signal,
       });
       job = await this.#poll(job.id, signal, () => {
-        if (shown) onStep(shown[0], shown[1], "Reconnecting to the installer…");
+        if (shown)
+          onStep(
+            shown[0],
+            shown[1],
+            "Reconnecting to the installer…",
+            undefined,
+            job.stage,
+          );
       });
     }
   }

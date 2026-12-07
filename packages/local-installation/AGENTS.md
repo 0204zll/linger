@@ -191,15 +191,17 @@ the Go `local-daemon` via `linger-computer-daemon probe-runtimes --json`
 owns hardware/memory evaluation, local-model stack admission/lifecycle, and
 managed harness installation and profile descriptors. When no daemon binary is
 available, those entrypoints fall back cleanly to `localmodels` `harness`
-status. On a home with no private Harness copy (`<home>/runtime/harness`
-missing, as on every fresh install), Codex and Claude Code are checked by the
-daemon alone (`inspectRuntimeWithDaemon`): `inspectRuntime` never starts the
-`localmodels` kit for them, and `prepareRuntime` reuses a runtime the daemon
-finds ready or awaiting sign-in instead of downloading a private copy. Only a
-runtime the daemon cannot find still installs through `localmodels harness
-apply` for now; BYOK passes `managedHarness: true` because it writes its
-model profile into that private copy. Legacy homes that already have a
-private Harness keep the `localmodels` plus daemon reconcile path. Byte
+status. When a runtime has no private Harness copy or profile under
+`<home>/runtime/harness` (`tools/<runtime>`, `runtime/<runtime>`, or
+`bin/<runtime>*` missing, as on fresh installs or when switching from another
+managed runtime), Codex and Claude Code are checked by the daemon alone
+(`inspectRuntimeWithDaemon`): `inspectRuntime` never starts the `localmodels`
+kit for them, and `prepareRuntime` reuses a runtime the daemon finds ready or
+awaiting sign-in instead of downloading a private copy. Only a runtime the
+daemon cannot find still installs through `localmodels harness apply` for now;
+BYOK passes `managedHarness: true` because it writes its model profile into
+that private copy. Runtimes that already have a private Harness under
+`<home>/runtime/harness` keep the `localmodels` plus daemon reconcile path. Byte
 progress carries `subject` (`bundled` for files copied from the package,
 `dependency`, `kit`, `harness` with `name`, `gateway`, `model`, `engine`) so
 callers word only real downloads as downloads. `managedRuntimeEnvironment`

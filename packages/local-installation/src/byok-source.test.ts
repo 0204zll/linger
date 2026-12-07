@@ -1347,4 +1347,36 @@ describe("single-writer model-source.json delegation across model-source apply",
     );
     expect(resolveEnv).not.toHaveBeenCalled();
   });
+
+  it("logs model-source apply context under stage runtime when the daemon call throws", async () => {
+    const home = await makeHome();
+    const events: { kind: string; stage?: string; message: string }[] = [];
+    const timeout = Object.assign(
+      new Error("Command produced no output for 240 s"),
+      { code: "COMMAND_TIMEOUT" },
+    );
+    await expect(
+      applyNativeSource(
+        home,
+        "subscription",
+        "codex",
+        {
+          signal: new AbortController().signal,
+          onEvent: (event) => events.push(event),
+        },
+        {
+          runDaemon: async () => {
+            throw timeout;
+          },
+        },
+      ),
+    ).rejects.toBe(timeout);
+    expect(events).toContainEqual({
+      kind: "log",
+      stage: "runtime",
+      message: expect.stringMatching(
+        /^model-source apply \(subscription\/codex\) failed after \d+\.\ds: Command produced no output for 240 s\n$/,
+      ),
+    });
+  });
 });

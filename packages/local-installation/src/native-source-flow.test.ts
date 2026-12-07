@@ -7000,3 +7000,211 @@ test("overlapWithRuntime aborts prepareLocalModels immediately when runtimeSigna
   expect(outcome.state).toBe("cancelled");
   expect(outcome.code).toBe(130);
 });
+
+test("non-overlapped runtime wait attributes wait logs and active stage to runtime during runtime switch", async () => {
+  const f = await fixture();
+  const daemon = path.join(f.home, "linger-computer-daemon");
+  await writeFile(daemon, "");
+  await chmod(daemon, 0o755);
+  // Pre-existing running service forces overlapWithRuntime = false (upgrade / re-entry / switch).
+  f.running.add("teamhub");
+  let releaseApply!: () => void;
+  const applyGate = new Promise<void>((resolve) => {
+    releaseApply = resolve;
+  });
+  vi.mocked(prepareRuntime).mockImplementation(async (runtime, options) => {
+    options.onEvent?.({
+      kind: "log",
+      stage: "runtime",
+      message: `Reusing the installed ${runtime} runtime.\n`,
+    });
+    return { code: 0, state: "ready", message: "ready" };
+  });
+  vi.mocked(applyNativeSource).mockImplementation(async () => {
+    await applyGate;
+    return undefined;
+  });
+
+  const events: InstallerEvent[] = [];
+  const runtimeWaitObserved = new Promise<void>((resolve) => {
+    const original = vi.mocked(prepareNativeDatabase).getMockImplementation();
+    vi.mocked(prepareNativeDatabase).mockImplementation(async (opts) => {
+      const result = original ? await original(opts) : {};
+      setImmediate(resolve);
+      return result;
+    });
+  });
+
+  const running = installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-non-overlap-runtime-wait",
+    setupChoice: "codex",
+    externalComputer: true,
+    daemonExecutable: daemon,
+    signal: new AbortController().signal,
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+
+  await runtimeWaitObserved;
+  releaseApply();
+  const outcome = await running;
+  expect(outcome.code).toBe(0);
+
+  const waitStageIndex = events.findIndex(
+    (event) =>
+      event.kind === "stage" &&
+      event.stage === "runtime" &&
+      event.state === "running" &&
+      event.message === "Finishing AI runtime setup…",
+  );
+  const waitLogIndex = events.findIndex(
+    (event) =>
+      event.kind === "log" &&
+      event.message.startsWith("Waiting for runtime preparation took "),
+  );
+  const migrateStageIndex = events.findIndex(
+    (event) =>
+      event.kind === "stage" &&
+      event.stage === "services" &&
+      event.state === "running" &&
+      event.message === "Applying database migrations…",
+  );
+
+  expect(waitStageIndex).toBeGreaterThanOrEqual(0);
+  expect(waitLogIndex).toBeGreaterThan(waitStageIndex);
+  expect(events[waitLogIndex]?.stage).toBe("runtime");
+  expect(migrateStageIndex).toBeGreaterThan(waitLogIndex);
+});
+
+test("non-overlapped runtime timeout logs Waiting for runtime preparation under stage runtime", async () => {
+  const f = await fixture();
+  const daemon = path.join(f.home, "linger-computer-daemon");
+  await writeFile(daemon, "");
+  await chmod(daemon, 0o755);
+  f.running.add("teamhub");
+  let rejectApply!: (error: Error) => void;
+  const applyGate = new Promise<undefined>((_resolve, reject) => {
+    rejectApply = reject;
+  });
+  vi.mocked(prepareRuntime).mockImplementation(async (runtime, options) => {
+    options.onEvent?.({
+      kind: "log",
+      stage: "runtime",
+      message: `Reusing the installed ${runtime} runtime.\n`,
+    });
+    return { code: 0, state: "ready", message: "ready" };
+  });
+  vi.mocked(applyNativeSource).mockImplementation(async () => applyGate);
+  const originalDb = vi.mocked(prepareNativeDatabase).getMockImplementation();
+  vi.mocked(prepareNativeDatabase).mockImplementation(async (opts) => {
+    const result = originalDb ? await originalDb(opts) : {};
+    setImmediate(() =>
+      rejectApply(
+        Object.assign(new Error("Command produced no output for 240 s"), {
+          code: "COMMAND_TIMEOUT",
+        }),
+      ),
+    );
+    return result;
+  });
+
+  const events: InstallerEvent[] = [];
+  const outcome = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-non-overlap-runtime-timeout",
+    setupChoice: "codex",
+    externalComputer: true,
+    daemonExecutable: daemon,
+    signal: new AbortController().signal,
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+
+  expect(outcome.state).toBe("failed");
+  expect(outcome.details).toMatchObject({ stage: "runtime" });
+  const waitLog = events.find(
+    (event) =>
+      event.kind === "log" &&
+      event.message.startsWith("Waiting for runtime preparation took "),
+  );
+  expect(waitLog?.stage).toBe("runtime");
+});
+
+test("non-overlapped path transitions stage back to services before migrations even when runtime finished early", async () => {
+  const f = await fixture();
+  const daemon = path.join(f.home, "linger-computer-daemon");
+  await writeFile(daemon, "");
+  await chmod(daemon, 0o755);
+  // Pre-existing running service forces overlapWithRuntime = false.
+  f.running.add("teamhub");
+  let runtimeSettled!: () => void;
+  const runtimeDone = new Promise<void>((resolve) => {
+    runtimeSettled = resolve;
+  });
+  vi.mocked(prepareRuntime).mockImplementation(async (runtime, options) => {
+    options.onEvent?.({
+      kind: "log",
+      stage: "runtime",
+      message: `Reusing the installed ${runtime} runtime.\n`,
+    });
+    return { code: 0, state: "ready", message: "ready" };
+  });
+  vi.mocked(applyNativeSource).mockImplementation(async () => {
+    runtimeSettled();
+    return undefined;
+  });
+  const originalDb = vi.mocked(prepareNativeDatabase).getMockImplementation();
+  vi.mocked(prepareNativeDatabase).mockImplementation(async (opts) => {
+    // Ensure runtime completes before PostgreSQL finishes so runtimePending is false.
+    await runtimeDone;
+    await new Promise((resolve) => setImmediate(resolve));
+    return originalDb ? originalDb(opts) : {};
+  });
+
+  const events: InstallerEvent[] = [];
+  const originalRun = vi.mocked(runProcess).getMockImplementation()!;
+  let stageAtMigrateStart: string | undefined;
+  vi.mocked(runProcess).mockImplementation(async (command, args, options) => {
+    if (args.includes("migrate")) {
+      const lastStaged = [...events].reverse().find((event) => event.stage);
+      stageAtMigrateStart = lastStaged?.stage;
+    }
+    return originalRun(command, args, options);
+  });
+
+  const outcome = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-non-overlap-runtime-fast",
+    setupChoice: "codex",
+    externalComputer: true,
+    daemonExecutable: daemon,
+    signal: new AbortController().signal,
+    onEvent: (event) => {
+      events.push(event);
+    },
+  });
+
+  expect(outcome.code).toBe(0);
+  expect(stageAtMigrateStart).toBe("services");
+  const waitLogIndex = events.findIndex(
+    (event) =>
+      event.kind === "log" &&
+      event.message.startsWith("Waiting for runtime preparation took "),
+  );
+  const migrateStageIndex = events.findIndex(
+    (event) =>
+      event.kind === "stage" &&
+      event.stage === "services" &&
+      event.state === "running" &&
+      event.message === "Applying database migrations…",
+  );
+  expect(waitLogIndex).toBeGreaterThanOrEqual(0);
+  expect(events[waitLogIndex]?.stage).toBe("runtime");
+  expect(migrateStageIndex).toBeGreaterThan(waitLogIndex);
+});

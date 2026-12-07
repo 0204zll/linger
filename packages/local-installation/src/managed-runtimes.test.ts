@@ -1428,3 +1428,80 @@ it("keeps installing the private Harness copy for BYOK even when the daemon find
   ).catch(() => undefined);
   expect(localmodels.mock.calls.map(([, args]) => args[1])).toContain("plan");
 });
+
+it("probes host codex directly via daemon when only another runtime has a managed harness", async () => {
+  const options = await fixture();
+  const managedClaude = path.join(
+    options.home,
+    "runtime",
+    "harness",
+    "tools",
+    "claude",
+    "2.1.310",
+    "claude",
+  );
+  await mkdir(path.dirname(managedClaude), { recursive: true });
+  await writeFile(managedClaude, "#!/bin/sh\n", { mode: 0o755 });
+
+  const localmodels = vi.fn(async (_home: string, args: string[]) => ({
+    code: 0,
+    stdout: JSON.stringify(
+      status(args.includes("codex") ? "codex" : "claude", true),
+    ),
+    stderr: "",
+  }));
+  const probeRuntimes = vi.fn(
+    async (probeOptions?: { readonly runtimes?: readonly string[] }) => {
+      if (probeOptions?.runtimes?.includes("codex")) {
+        return [
+          {
+            type: "codex" as const,
+            status: "ready" as const,
+            installed: true,
+            authenticated: true,
+            version: "0.171.0",
+            requiredVersion: "0.166.0",
+            executable: "/opt/homebrew/bin/codex",
+          },
+        ];
+      }
+      return [
+        {
+          type: "claude" as const,
+          status: "authentication_required" as const,
+          installed: true,
+          authenticated: false,
+          version: "2.1.310",
+          requiredVersion: "2.1.282",
+          executable: managedClaude,
+        },
+      ];
+    },
+  );
+
+  // Switching to host codex must not spawn localmodels just because claude has a managed harness.
+  const codex = await inspectRuntime("codex", options, {
+    localmodels,
+    probeRuntimes,
+  });
+  expect(codex).toMatchObject({
+    runtime: "codex",
+    installed: true,
+    ready: true,
+    executable: "/opt/homebrew/bin/codex",
+  });
+  expect(localmodels).not.toHaveBeenCalled();
+
+  // Inspecting claude still reads its managed harness descriptor and reconciles with the daemon.
+  const claude = await inspectRuntime("claude", options, {
+    localmodels,
+    probeRuntimes,
+  });
+  expect(claude).toMatchObject({
+    runtime: "claude",
+    installed: true,
+    ready: false,
+    executable: managedClaude,
+  });
+  expect(localmodels).toHaveBeenCalledTimes(1);
+});

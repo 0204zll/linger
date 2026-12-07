@@ -28,6 +28,7 @@ import {
   validatePublishedServiceSource,
   type PublishedServiceSource,
 } from "./published-source.js";
+import { excerptLine, redact } from "./redaction.js";
 import type { InstallerEvent, ProgressSubject } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
 import { preserveKitBytecode } from "./kit-bytecode.js";
@@ -1408,40 +1409,70 @@ async function runLocalmodelsCommand(
       });
     }
   };
-  const result = await run(
-    tool.python,
-    ["-P", "-s", "-m", "localmodels", ...args],
-    {
-      ...options,
-      cwd: tool.moduleDir,
-      env: effectiveEnv,
-      onOutput,
-    },
-  );
+  const commandLabel = `localmodels ${args.slice(0, 2).join(" ")}`.trim();
+  const seconds = (ms: number) => (ms / 1000).toFixed(1);
+  const phaseSummary = (): string[] => {
+    const parts: string[] = [];
+    if (phaseMs.download !== undefined)
+      parts.push(`download ${seconds(phaseMs.download)}s`);
+    if (downloadRetries > 0) parts.push(`retries ${downloadRetries}`);
+    if (downloadSwitches > 0) parts.push(`switches ${downloadSwitches}`);
+    if (phaseMs.extract !== undefined)
+      parts.push(`extract ${seconds(phaseMs.extract)}s`);
+    if (phaseMs.verify !== undefined)
+      parts.push(`verify ${seconds(phaseMs.verify)}s`);
+    if (phaseMs.install !== undefined)
+      parts.push(`install ${seconds(phaseMs.install)}s`);
+    return parts;
+  };
+  let result: Awaited<ReturnType<typeof runProcess>>;
+  try {
+    result = await run(
+      tool.python,
+      ["-P", "-s", "-m", "localmodels", ...args],
+      {
+        ...options,
+        cwd: tool.moduleDir,
+        env: effectiveEnv,
+        onOutput,
+      },
+    );
+  } catch (error) {
+    const endedAt = Date.now();
+    closePhase(endedAt);
+    if (!options.signal?.aborted) {
+      const parts = phaseSummary();
+      if (parts.length > 0) {
+        options.onEvent?.({
+          kind: "log",
+          stage: "runtime",
+          message: `${commandLabel} phases: ${parts.join(", ")}.\n`,
+        });
+      }
+      const detail = excerptLine(
+        redact(error instanceof Error ? error.message : String(error)),
+      );
+      options.onEvent?.({
+        kind: "log",
+        stage: "runtime",
+        message: `${commandLabel} failed after ${seconds(endedAt - checkedAt)}s (tool checked in ${seconds(checkedAt - startedAt)}s): ${detail}\n`,
+      });
+    }
+    throw error;
+  }
   const endedAt = Date.now();
   closePhase(endedAt);
-  const seconds = (ms: number) => (ms / 1000).toFixed(1);
-  const parts: string[] = [];
-  if (phaseMs.download !== undefined)
-    parts.push(`download ${seconds(phaseMs.download)}s`);
-  if (downloadRetries > 0) parts.push(`retries ${downloadRetries}`);
-  if (downloadSwitches > 0) parts.push(`switches ${downloadSwitches}`);
-  if (phaseMs.extract !== undefined)
-    parts.push(`extract ${seconds(phaseMs.extract)}s`);
-  if (phaseMs.verify !== undefined)
-    parts.push(`verify ${seconds(phaseMs.verify)}s`);
-  if (phaseMs.install !== undefined)
-    parts.push(`install ${seconds(phaseMs.install)}s`);
+  const parts = phaseSummary();
   if (parts.length > 0) {
     options.onEvent?.({
       kind: "log",
       stage: "runtime",
-      message: `localmodels ${args.slice(0, 2).join(" ")} phases: ${parts.join(", ")}.\n`,
+      message: `${commandLabel} phases: ${parts.join(", ")}.\n`,
     });
   }
   options.onEvent?.({
     kind: "log",
-    message: `localmodels ${args.slice(0, 2).join(" ")}: tool checked in ${seconds(checkedAt - startedAt)}s, ran in ${seconds(endedAt - checkedAt)}s.\n`,
+    message: `${commandLabel}: tool checked in ${seconds(checkedAt - startedAt)}s, ran in ${seconds(endedAt - checkedAt)}s.\n`,
   });
   return result;
 }

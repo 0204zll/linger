@@ -23,6 +23,7 @@ import {
   type RuntimeDependencies,
   type RuntimeDescriptor,
 } from "./managed-runtimes.js";
+import { excerptLine, redact } from "./redaction.js";
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 
 export type { ByokProtocol };
@@ -558,19 +559,36 @@ async function applySource(
       );
     }
   }
+  const startedAt = Date.now();
   const runDaemon = dependencies.runDaemon ?? runDaemonModelSource;
-  let daemonResult = await runDaemon(
-    [...baseDaemonArgs, ...runtimePathArgs],
-    daemonOptions,
-  );
-  if (
-    runtimePathArgs.length > 0 &&
-    daemonResult?.code === 2 &&
-    lastJsonObject(daemonResult.stdout)?.code === "MODEL_SOURCE_INVALID"
-  ) {
-    // Older daemon binaries reject unknown runtime-path flags with exit 2 and
-    // MODEL_SOURCE_INVALID; retry once without them.
-    daemonResult = await runDaemon(baseDaemonArgs, daemonOptions);
+  let daemonResult: Awaited<ReturnType<typeof runDaemonModelSource>>;
+  try {
+    daemonResult = await runDaemon(
+      [...baseDaemonArgs, ...runtimePathArgs],
+      daemonOptions,
+    );
+    if (
+      runtimePathArgs.length > 0 &&
+      daemonResult?.code === 2 &&
+      lastJsonObject(daemonResult.stdout)?.code === "MODEL_SOURCE_INVALID"
+    ) {
+      // Older daemon binaries reject unknown runtime-path flags with exit 2 and
+      // MODEL_SOURCE_INVALID; retry once without them.
+      daemonResult = await runDaemon(baseDaemonArgs, daemonOptions);
+    }
+  } catch (error) {
+    if (!options.signal.aborted) {
+      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+      const detail = excerptLine(
+        redact(error instanceof Error ? error.message : String(error)),
+      );
+      options.onEvent?.({
+        kind: "log",
+        stage: "runtime",
+        message: `model-source apply (${mode}/${effectiveRuntime}) failed after ${elapsed}s: ${detail}\n`,
+      });
+    }
+    throw error;
   }
   return (
     daemonResult ?? {

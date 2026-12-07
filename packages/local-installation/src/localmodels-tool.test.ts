@@ -3498,3 +3498,33 @@ test("stopLocalmodels runs stack down with LOCALMODELS_BIFROST_DIR and retires l
   expect(killed).toEqual([4100, 4101]);
   expect(existsSync(addrFile)).toBe(false);
 });
+
+test("logs command attribution under stage runtime when runLocalmodels throws a timeout", async () => {
+  const f = await fixture();
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const events: { kind: string; stage?: string; message: string }[] = [];
+  const timeout = Object.assign(
+    new Error("Command produced no output for 240 s"),
+    { code: "COMMAND_TIMEOUT" },
+  );
+  const run = vi.fn<typeof import("./process.js").runProcess>(async () => {
+    throw timeout;
+  });
+
+  await expect(
+    runLocalmodels(
+      f.home,
+      ["harness", "apply", "plan", "--jsonl"],
+      { onEvent: (event) => events.push(event) },
+      { run },
+    ),
+  ).rejects.toBe(timeout);
+
+  expect(events).toContainEqual({
+    kind: "log",
+    stage: "runtime",
+    message: expect.stringMatching(
+      /^localmodels harness apply failed after \d+\.\ds \(tool checked in \d+\.\ds\): Command produced no output for 240 s\n$/,
+    ),
+  });
+});

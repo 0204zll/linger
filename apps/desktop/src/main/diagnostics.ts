@@ -629,6 +629,11 @@ export class DiagnosticsModule implements Module {
         localServer: local && {
           phase: local.phase,
           step: local.step,
+          ...(local.installerStage ? { stage: local.installerStage } : {}),
+          ...(local.errorCode ? { errorCode: local.errorCode } : {}),
+          ...(local.errorCauseCode
+            ? { errorCauseCode: local.errorCauseCode }
+            : {}),
           message: local.message,
           origin: local.origin,
         },

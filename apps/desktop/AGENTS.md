@@ -746,9 +746,11 @@ Gateway and runs Agents. The daemon exits with the app.
   deployment records (`runtime/localmodels/state/deployments/local/*.json`),
   and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log` and `engine.log`),
   capped in count and byte size and excluding `byok.json`,
-  `byok-credentials.json`, `api-key`, `*.key`, and model weights. It
-  imports no Electron API, so it is tested with Windows paths on any
-  platform.
+  `byok-credentials.json`, `api-key`, `*.key`, and model weights. `summary.json`
+  and `local_server.install_failed` record the installer's own `stage` (such as
+  `runtime` vs `services`) and structured `errorCode` / `errorCauseCode`
+  alongside the setup UI `step`. It imports no Electron API, so it is tested
+  with Windows paths on any platform.
 - `src/main/diagnostics-upload.ts`: "Send Diagnostics" (the setup page's Report issue), the
   start failure page and the tray, shown only while a receiver is set up
   (`diagnosticsUploadUrl` in `config.json`, else `HOSTED_DIAGNOSTICS_UPLOAD_URL`, which `build.mjs` bakes
