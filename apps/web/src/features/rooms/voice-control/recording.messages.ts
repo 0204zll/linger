@@ -168,7 +168,7 @@ export const recordingMessages = defineMessages("recording", {
   asrLocalComputerOffline:
     "This computer is offline, so on-device speech recognition is unavailable. Reconnect it, or switch to cloud speech in Settings › Voice.",
   asrLocalModelFailed:
-    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from Settings.",
+    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from the Linger menu bar or system tray.",
   asrLocalSpeechUnavailable:
     "Speech recognition on this computer is not responding. Try again; if it keeps failing, switch to cloud speech in Settings › Voice.",
   asrFailedWithCode:

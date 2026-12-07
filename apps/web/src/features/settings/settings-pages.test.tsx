@@ -320,6 +320,30 @@ describe("Settings surfaces", () => {
     expect(viewport).not.toHaveClass("flex");
     expect(viewport).not.toHaveClass("flex-col");
   });
+
+  it("does not render a Save diagnostics button in Settings even in the desktop shell", async () => {
+    const save = vi.fn(async () => {});
+    Object.assign(window, {
+      lingerDesktop: { diagnostics: { save } },
+    });
+    try {
+      const runtime = await testRuntime();
+      renderSettings(runtime);
+
+      const settingsNav = await screen.findByRole("complementary", {
+        name: "Settings navigation",
+      });
+      expect(
+        within(settingsNav).getByRole("link", { name: "Language" }),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: /save diagnostics/i }),
+      ).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+    } finally {
+      delete (window as { lingerDesktop?: unknown }).lingerDesktop;
+    }
+  });
 });
 
 describe("Voice API keys", () => {

@@ -3,19 +3,15 @@ import { useState } from "react";
 import { desktopDiagnostics } from "@/app/desktop-shell";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { settingsMessages } from "./settings.messages";
 
 /**
- * Runs the tray's Save Diagnostics… from Settings. The desktop app writes the
- * zip and shows it in its folder; the page only reports a failure.
+ * Runs the desktop app's Save Diagnostics… from error and troubleshooting
+ * surfaces. The desktop app writes the zip and shows it in its folder; the
+ * page only reports a failure.
  */
-export function SaveDiagnosticsButton({
-  className = "mt-3",
-}: {
-  className?: string;
-} = {}) {
+export function SaveDiagnosticsButton() {
   const t = useT();
   const [api] = useState(desktopDiagnostics);
   const [saving, setSaving] = useState(false);
@@ -32,7 +28,7 @@ export function SaveDiagnosticsButton({
   };
 
   return (
-    <div className={cn("flex flex-col items-start gap-1", className)}>
+    <div className="flex flex-col items-start gap-1">
       <Button loading={saving} onClick={save} size="compact" tone="ghost">
         {t(settingsMessages.saveDiagnostics)}
       </Button>

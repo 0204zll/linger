@@ -1448,7 +1448,7 @@ function RuntimeFailureCard({
             {t(m.actionSwitchToCloud)}
           </Button>
         ) : null}
-        <SaveDiagnosticsButton className="" />
+        <SaveDiagnosticsButton />
       </div>
     </div>
   );

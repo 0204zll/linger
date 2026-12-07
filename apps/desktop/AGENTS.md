@@ -746,8 +746,9 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/main/diagnostics.ts`: Diagnostics, "Show Logs" (opens
   `<userData>/logs`) and "Save Diagnostics" (a redacted
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed
-  step, the start failure page and the tray; the Web client's Settings runs
-  the same save through the preload's `diagnostics.save`. The zip holds the
+  step, the start failure page and the tray; the Web client's error surfaces
+  (the unreachable connection-diagnostics modal and the local speech runtime
+  failure card) run the same save through the preload's `diagnostics.save`. The zip holds the
   Desktop logs and `config.json`, the installer job JSON and logs (including
   the last two `installer --resume` runs' `resume.log`), the
   instance JSON and service logs under each install home. Credential files (`gateway.json`, `caller.key`,
