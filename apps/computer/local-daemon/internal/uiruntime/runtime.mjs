@@ -94,12 +94,40 @@ const COMPACT_BYPASS_BYTES = 6144;
 function wordSet(words) {
   return new Set(words.split(" "));
 }
+const LONG_LIST_FOLD_MIN = 16;
+const LONG_SIBLING_FOLD_MIN = 24;
+const LIST_FOLD_HEAD = 6;
+const LIST_FOLD_TAIL = 4;
+const LIST_FOLD_MIN_OMIT = 5;
+const LIST_FOLD_MIN_GAP = 3;
+const LIST_FOLD_MAX_PINNED_NEIGHBORS = 6;
 const DESKTOP_WRAPPER_ROLES_WORDS =
   "axgroup axsplitgroup axscrollarea axlayoutarea axlayoutitem axlist axoutline axtable axtoolbar axunknown axscrollbar axsplitter group pane custom scrollviewer scrollbar thumb panel filler scrollpane viewport layeredpane rootpane separator";
 const DESKTOP_DIALOG_ROLES_WORDS =
   "axsheet axdialog axsystemdialog dialog alert alertdialog filechooser";
+const DESKTOP_LIST_CONTAINER_ROLES_WORDS =
+  "axoutline axtable axlist axbrowser list datagrid table tree treetable layeredpane listbox";
+const DESKTOP_LIST_ROW_ROLES_WORDS =
+  "axrow listitem dataitem treeitem tablerow tablecell tableitem";
+const DESKTOP_LIST_CHILD_ITEM_ROLES_WORDS =
+  "axcell aximage axtextfield axstatictext icon label text";
+const DESKTOP_MENUBAR_ROLES_WORDS = "axmenubar menubar";
+const DESKTOP_DIALOG_CONTROL_IDS = new Set([
+  "OKButton",
+  "CancelButton",
+  "NewFolderButton",
+  "saveAsNameTextField",
+  "PathTextField",
+  "Search",
+  "ShrinkToFit Text Field",
+  "where popup",
+]);
 const desktopWrapperRoles = wordSet(DESKTOP_WRAPPER_ROLES_WORDS);
 const desktopDialogRoles = wordSet(DESKTOP_DIALOG_ROLES_WORDS);
+const desktopListContainerRoles = wordSet(DESKTOP_LIST_CONTAINER_ROLES_WORDS);
+const desktopListRowRoles = wordSet(DESKTOP_LIST_ROW_ROLES_WORDS);
+const desktopListChildItemRoles = wordSet(DESKTOP_LIST_CHILD_ITEM_ROLES_WORDS);
+const desktopMenuBarRoles = wordSet(DESKTOP_MENUBAR_ROLES_WORDS);
 function buildWindowRoleGroups() {
   const out = Object.create(null);
   for (const [canon, aliases] of [
@@ -245,35 +273,87 @@ function truncateCompactPreview(str, maxLen = 180) {
 function compactViewFooter(shown, total) {
   return `- Compact view: showing ${shown} of ${total} items (full text is in v.text inside ui_exec; filter v.text in JS or call await v.full({ compact: false }) when needed).`;
 }
+function redactCompactLineValue(line, valStart, valEnd) {
+  let out = line;
+  if (valStart >= 0 && valEnd > valStart && valEnd <= out.length) {
+    out = out.slice(0, valStart) + '"[REDACTED]"' + out.slice(valEnd);
+  }
+  out = out.replace(
+    /\bvalue=(?:"(?:[^"\\]|\\.)*"|[^\s\]]+)/g,
+    'value="[REDACTED]"',
+  );
+  return out;
+}
 function selectCompactCandidates(candidates, totalItems, anyTruncated) {
   const ranked = candidates
     .slice()
-    .sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+    .sort(
+      (a, b) =>
+        a.tier - b.tier || (a.subTier || 0) - (b.subTier || 0) || a.idx - b.idx,
+    );
   const chosen = [];
+  const runBounds = new Map();
   let shownItems = 0;
   let usedBytes = 0;
   for (const c of ranked) {
-    const isCountedItem = c.kind !== "banner";
-    if (isCountedItem && shownItems >= MAX_COMPACT_VIEW_ITEMS) continue;
-    const lineBytes = Buffer.byteLength(c.line, "utf8") + 1;
-    if (usedBytes + lineBytes > MAX_COMPACT_VIEW_BYTES) {
+    const isMarker = c.kind === "marker";
+    const isBanner = c.kind === "banner";
+    const itemCount =
+      isMarker || isBanner ? 0 : c.kind === "group" ? c.itemCount || 0 : 1;
+    if (itemCount > 0 && shownItems + itemCount > MAX_COMPACT_VIEW_ITEMS) {
+      continue;
+    }
+    const unitBytes =
+      c.kind === "group" ? c.totalBytes : Buffer.byteLength(c.line, "utf8") + 1;
+    if (usedBytes + unitBytes > MAX_COMPACT_VIEW_BYTES) {
       if (
         !(
-          c.tier <= 1 &&
-          (!isCountedItem || shownItems < MAX_COMPACT_VIEW_ITEMS) &&
-          usedBytes + lineBytes <= MAX_COMPACT_VIEW_BYTES + 800
+          c.tier <= 0 &&
+          (itemCount === 0 ||
+            shownItems + itemCount <= MAX_COMPACT_VIEW_ITEMS) &&
+          usedBytes + unitBytes <= MAX_COMPACT_VIEW_BYTES + 800
         )
       ) {
         continue;
       }
     }
     chosen.push(c);
-    if (isCountedItem) shownItems++;
-    usedBytes += lineBytes;
+    if (itemCount > 0) {
+      shownItems += itemCount;
+      if (c.runId) {
+        const b = runBounds.get(c.runId);
+        if (!b) {
+          runBounds.set(c.runId, { firstIdx: c.idx, lastIdx: c.idx });
+        } else {
+          if (c.idx < b.firstIdx) b.firstIdx = c.idx;
+          if (c.idx > b.lastIdx) b.lastIdx = c.idx;
+        }
+      }
+    }
+    usedBytes += unitBytes;
   }
   chosen.sort((a, b) => a.idx - b.idx);
   const effectiveTotal = Math.max(totalItems, shownItems);
-  const outLines = chosen.map((c) => c.line);
+  const outLines = [];
+  let prevWasMarker = false;
+  for (const c of chosen) {
+    if (c.kind === "marker") {
+      if (c.runId) {
+        const b = runBounds.get(c.runId);
+        if (!b || c.idx <= b.firstIdx || c.idx >= b.lastIdx) continue;
+      }
+      if (prevWasMarker) continue;
+      prevWasMarker = true;
+      outLines.push(c.line);
+      continue;
+    }
+    prevWasMarker = false;
+    if (c.kind === "group") {
+      for (const ln of c.lines) outLines.push(ln);
+    } else {
+      outLines.push(c.line);
+    }
+  }
   if (shownItems < effectiveTotal || anyTruncated) {
     outLines.push(compactViewFooter(shownItems, effectiveTotal));
   }
@@ -296,6 +376,623 @@ function isWindowHeaderDelta(allLines, firstItemIdx) {
   }
   return false;
 }
+const COMPACT_ATTR_KNOWN_KEYS = new Set([
+  "id",
+  "actions",
+  "help",
+  "placeholder",
+  "role_desc",
+  "subrole",
+  "focused",
+  "disabled",
+  "selected",
+  "checked",
+  "expanded",
+  "active",
+  "bounds",
+  "frame",
+  "value",
+  "class",
+  "automation_id",
+  "url",
+  "title",
+  "range",
+]);
+const COMPACT_ATTR_KNOWN_FLAGS = new Set([
+  "focused",
+  "disabled",
+  "selected",
+  "checked",
+  "expanded",
+  "active",
+  "default",
+  "AXDefaultButton",
+]);
+function extractCompactAttrs(tail) {
+  const out = {
+    elemId: "",
+    url: "",
+    attrValue: "",
+    focused: false,
+    selected: false,
+    selectedFalse: false,
+    checked: false,
+    expanded: false,
+    active: false,
+    isDefault: false,
+    disabled: false,
+  };
+  if (!tail) return out;
+  let inQuotes = false;
+  let escaped = false;
+  let parenDepth = 0;
+  let parenStart = -1;
+  let bracketDepth = 0;
+  let blockStart = -1;
+  const parenBlocks = [];
+  for (let i = 0; i < tail.length; i++) {
+    const ch = tail[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (bracketDepth === 0) {
+      if (ch === "(") {
+        if (parenDepth === 0) parenStart = i;
+        parenDepth++;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth > 0) {
+          parenDepth--;
+          if (parenDepth === 0 && parenStart >= 0) {
+            parenBlocks.push(tail.slice(parenStart + 1, i));
+            parenStart = -1;
+          }
+        }
+        continue;
+      }
+      if (parenDepth > 0) continue;
+    }
+    if (ch === "[") {
+      if (bracketDepth === 0) blockStart = i;
+      bracketDepth++;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth--;
+      if (bracketDepth === 0 && blockStart >= 0) {
+        const inner = tail.slice(blockStart + 1, i);
+        blockStart = -1;
+        const tokens = [];
+        let tokStart = -1;
+        let tQuotes = false;
+        let tEsc = false;
+        let tBrack = 0;
+        for (let j = 0; j <= inner.length; j++) {
+          const c = j < inner.length ? inner[j] : " ";
+          if (tEsc) {
+            tEsc = false;
+            continue;
+          }
+          if (tQuotes) {
+            if (c === "\\") tEsc = true;
+            else if (c === '"') tQuotes = false;
+            continue;
+          }
+          if (c === '"') {
+            if (tokStart < 0) tokStart = j;
+            tQuotes = true;
+            continue;
+          }
+          if (c === "[") {
+            if (tokStart < 0) tokStart = j;
+            tBrack++;
+            continue;
+          }
+          if (c === "]" && tBrack > 0) {
+            tBrack--;
+            continue;
+          }
+          if (tBrack === 0 && (c === " " || c === "\t")) {
+            if (tokStart >= 0) {
+              tokens.push(inner.slice(tokStart, j));
+              tokStart = -1;
+            }
+            continue;
+          }
+          if (tokStart < 0) tokStart = j;
+        }
+        for (let k = 0; k < tokens.length; k++) {
+          const tok = tokens[k];
+          const lowTok = tok.toLowerCase();
+          if (lowTok === "focused" || lowTok === "focused=true") {
+            out.focused = true;
+          } else if (lowTok === "selected" || lowTok === "selected=true") {
+            out.selected = true;
+          } else if (lowTok === "selected=false") {
+            out.selectedFalse = true;
+          } else if (lowTok === "checked" || lowTok === "checked=true") {
+            out.checked = true;
+            out.checkedFalse = false;
+            out.checkedMixed = false;
+          } else if (lowTok === "checked=false") {
+            out.checked = false;
+            out.checkedFalse = true;
+            out.checkedMixed = false;
+          } else if (lowTok === "checked=mixed") {
+            out.checked = false;
+            out.checkedFalse = false;
+            out.checkedMixed = true;
+          } else if (lowTok === "expanded" || lowTok === "expanded=true") {
+            out.expanded = true;
+          } else if (lowTok === "active" || lowTok === "active=true") {
+            out.active = true;
+          } else if (lowTok === "disabled" || lowTok === "disabled=true") {
+            out.disabled = true;
+          } else if (lowTok === "disabled=false") {
+            out.disabled = false;
+          } else if (
+            lowTok === "default" ||
+            lowTok === "default=true" ||
+            tok === "subrole=AXDefaultButton" ||
+            tok === "AXDefaultButton"
+          ) {
+            out.isDefault = true;
+          } else if (tok.startsWith("value=")) {
+            out.attrValue = tok.slice(6).trim();
+          } else if (tok.startsWith("url=")) {
+            out.url = unquoteRowField(tok.slice(4).trim());
+          } else if (tok.startsWith("id=")) {
+            const rawVal = tok.slice(3);
+            if (
+              rawVal.startsWith('"') &&
+              rawVal.endsWith('"') &&
+              rawVal.length >= 2
+            ) {
+              out.elemId = unquoteRowField(rawVal).trim();
+            } else {
+              const parts = [rawVal];
+              while (k + 1 < tokens.length) {
+                const next = tokens[k + 1];
+                const eq = next.indexOf("=");
+                if (eq > 0 && COMPACT_ATTR_KNOWN_KEYS.has(next.slice(0, eq)))
+                  break;
+                if (COMPACT_ATTR_KNOWN_FLAGS.has(next)) break;
+                parts.push(next);
+                k++;
+              }
+              out.elemId = parts.join(" ").trim();
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const pb of parenBlocks) {
+    for (const rawPart of pb.split(",")) {
+      const st = rawPart.trim().toLowerCase();
+      if (st === "focused") out.focused = true;
+      else if (st === "selected") out.selected = true;
+      else if (st === "checked") out.checked = true;
+      else if (st === "expanded") out.expanded = true;
+      else if (st === "active") out.active = true;
+      else if (st === "default") out.isDefault = true;
+      else if (st === "disabled") out.disabled = true;
+    }
+  }
+  if (out.elemId === "OKButton") out.isDefault = true;
+  return out;
+}
+const PURE_SENSITIVE_LABEL_RE =
+  /^(?:api[\s_-]*(?:key|token)|access[\s_-]*key|private[\s_-]*key|secret[\s_-]*key|password|passwd|passcode|secret|token|otp|pin|cvv|credentials?)$/i;
+function isPureSensitiveLabelText(text) {
+  return PURE_SENSITIVE_LABEL_RE.test(String(text || "").trim());
+}
+function redactUnnumberedSubLine(subLine) {
+  let out = String(subLine || "");
+  if (/=\s*(?:"(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.test(out)) {
+    return out.replace(
+      /=\s*(?:"(?:[^"\\]|\\.)*"|[^\s()[\]]+)/,
+      '= "[REDACTED]"',
+    );
+  }
+  if (/"(?:[^"\\]|\\.)*"/.test(out)) {
+    return out.replace(/"(?:[^"\\]|\\.)*"/, '"[REDACTED]"');
+  }
+  return out;
+}
+const HOST_FINDER_VIEW_IDS = new Set([
+  "IconView",
+  "ListView",
+  "ColumnView",
+  "GalleryView",
+]);
+const HOST_EDITABLE_ROLES = new Set([
+  "axtextfield",
+  "axtextarea",
+  "axsearchfield",
+  "axcombobox",
+  "edit",
+  "text",
+  "entry",
+]);
+const HOST_ROW_CONTAINER_ROLES = new Set([
+  "AXRow",
+  "ListItem",
+  "DataItem",
+  "TreeItem",
+]);
+function hostParseWindowRows(sourceText, isDiffView, includeRawLine) {
+  const windowItemRegex =
+    /^(\s*)(?:([-+~])\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|row))?)(?:\s+("(?:[^"\\]|\\.)*"))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(?:\s+\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(?=\s|$)/;
+  const unnumberedTextRe =
+    /^(\s*)-\s+AXStaticText(?:\s+("(?:[^"\\]|\\.)*"))?(?:\s+=\s+("(?:[^"\\]|\\.)*"|[^\s()[\]]+))?(.*)$/;
+  const rows = [];
+  const removedRanges = [];
+  const removedIds = [];
+  let lastRow = null;
+  let lastIndent = -1;
+  let sawRootWindow = false;
+  let rootWinIndent = -1;
+  let pastRootWindow = false;
+  let contentViewIndent = -1;
+  const activeRowStack = [];
+  const keepRaw = Boolean(isDiffView || includeRawLine);
+  for (const line of String(sourceText || "").split("\n")) {
+    if (isDiffView) {
+      const removedRange = /^\s*-\s+\[(\d+)\.\.(\d+)\](?:\s|$)/.exec(line);
+      if (removedRange) {
+        const start = Number(removedRange[1]);
+        const end = Number(removedRange[2]);
+        if (
+          Number.isSafeInteger(start) &&
+          Number.isSafeInteger(end) &&
+          end >= start &&
+          end - start <= 100000
+        ) {
+          removedRanges.push([start, end]);
+        }
+        lastRow = null;
+        continue;
+      }
+    }
+    const match = windowItemRegex.exec(line);
+    if (!match) {
+      if (lastRow) {
+        const um = unnumberedTextRe.exec(line);
+        if (um && um[1].length > lastIndent) {
+          const textVal = unquoteRowField(um[2] || um[3] || "").trim();
+          if (textVal) {
+            if (!lastRow[10]) lastRow[10] = [];
+            lastRow[10].push(textVal);
+            if (keepRaw) {
+              if (!lastRow[11]) lastRow[11] = [];
+              lastRow[11].push(line.trimEnd());
+            }
+            if (isSensitiveField("AXStaticText", textVal, line)) {
+              lastRow[9] |= 32;
+              if (activeRowStack.length > 0) {
+                activeRowStack[activeRowStack.length - 1].sensitive = true;
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if (isDiffView && match[2] === "-") {
+      removedIds.push(match[3]);
+      lastRow = null;
+      continue;
+    }
+    const indent = match[1].length;
+    const attrs = extractCompactAttrs(line.slice(match[0].length));
+    const rawVal = match[6] || match[8] || attrs.attrValue || "";
+    const quotedValue = rawVal
+      ? rawVal.startsWith('"')
+        ? rawVal
+        : JSON.stringify(rawVal)
+      : "";
+    const normalizedLine = keepRaw
+      ? isDiffView
+        ? line.replace(/^(\s*)[+~]\s+/, "$1- ")
+        : line
+      : "";
+    const role = match[4];
+    const quotedName = match[5] || "";
+    const unquotedName = unquoteRowField(quotedName);
+    const desc = match[7] ? match[7].trim() : "";
+    if (!isDiffView) {
+      if (!sawRootWindow && (role === "AXWindow" || role === "Window")) {
+        sawRootWindow = true;
+        rootWinIndent = indent;
+      } else if (sawRootWindow && indent <= rootWinIndent) {
+        pastRootWindow = true;
+      }
+    }
+    if (contentViewIndent >= 0 && indent <= contentViewIndent) {
+      contentViewIndent = -1;
+    }
+    if (attrs.elemId && HOST_FINDER_VIEW_IDS.has(attrs.elemId)) {
+      contentViewIndent = indent;
+    }
+    const inContentView = contentViewIndent >= 0 && indent > contentViewIndent;
+    while (
+      activeRowStack.length > 0 &&
+      activeRowStack[activeRowStack.length - 1].indent >= indent
+    ) {
+      const closed = activeRowStack.pop();
+      if (closed.sensitive) {
+        for (const memberTuple of closed.members) {
+          memberTuple[9] |= 32;
+        }
+      }
+    }
+    const roleLow = role.toLowerCase();
+    const unlabeledEditable =
+      !unquotedName &&
+      Boolean(quotedValue) &&
+      HOST_EDITABLE_ROLES.has(roleLow) &&
+      !inContentView;
+    const directSensitive =
+      isSensitiveField(role, unquotedName, desc, attrs.elemId, line) ||
+      unlabeledEditable;
+    const labelOnlySafe =
+      Boolean(unquotedName) &&
+      !quotedValue &&
+      isPureSensitiveLabelText(unquotedName);
+    const flags =
+      (attrs.focused ? 1 : 0) |
+      (attrs.selected ? 2 : 0) |
+      (attrs.selectedFalse ? 4 : 0) |
+      (attrs.isDefault ? 8 : 0) |
+      (attrs.disabled ? 16 : 0) |
+      (directSensitive ? 32 : 0) |
+      (pastRootWindow ? 64 : 0) |
+      (labelOnlySafe ? 128 : 0) |
+      (attrs.checked ? 256 : 0) |
+      (attrs.checkedFalse ? 512 : 0) |
+      (attrs.checkedMixed ? 1024 : 0);
+    // Compact positional tuple keeps QuickJS JSON.parse payload tiny on 500+ row trees.
+    const tuple = [
+      match[3],
+      match[2] || "",
+      indent,
+      role,
+      quotedName,
+      quotedValue,
+      desc,
+      attrs.elemId,
+      attrs.url,
+      flags,
+      null,
+      null,
+      normalizedLine,
+    ];
+    if (HOST_ROW_CONTAINER_ROLES.has(role)) {
+      activeRowStack.push({
+        indent,
+        sensitive: directSensitive,
+        members: [tuple],
+      });
+    } else if (activeRowStack.length > 0) {
+      const curRow = activeRowStack[activeRowStack.length - 1];
+      if (directSensitive) curRow.sensitive = true;
+      curRow.members.push(tuple);
+    }
+    rows.push(tuple);
+    lastRow = tuple;
+    lastIndent = indent;
+  }
+  while (activeRowStack.length > 0) {
+    const closed = activeRowStack.pop();
+    if (closed.sensitive) {
+      for (const memberTuple of closed.members) {
+        memberTuple[9] |= 32;
+      }
+    }
+  }
+  return JSON.stringify([rows, removedRanges, removedIds]);
+}
+function classifyLinuxCellShape(node) {
+  const txt = unquoteRowField(node.quotedName || node.rawVal || "").trim();
+  if (!txt) return "empty";
+  if (/^\d{4}-\d{2}-\d{2}/.test(txt) || /^\d{1,2}:\d{2}/.test(txt)) {
+    return "date";
+  }
+  if (/^\d+(?:\.\d+)?\s*(?:[KMGT]?i?B|bytes?)$/i.test(txt)) {
+    return "size";
+  }
+  if (/^[+-]?\d+(?:[.,]\d+)?%?$/.test(txt)) {
+    return "num";
+  }
+  if (/\.[A-Za-z0-9]{1,6}$/.test(txt)) {
+    return "file";
+  }
+  return "skel:" + txt.replace(/\d+/g, "#");
+}
+function detectFlatTableColumnStride(
+  surviving,
+  startIdx,
+  endIdx,
+  priorHeaderCols,
+) {
+  const runLen = endIdx - startIdx;
+  if (runLen < 12) return 1;
+  if (
+    priorHeaderCols >= 2 &&
+    priorHeaderCols <= 12 &&
+    runLen % priorHeaderCols === 0 &&
+    runLen / priorHeaderCols >= 6
+  ) {
+    return priorHeaderCols;
+  }
+  const sampleLen = Math.min(runLen, 48);
+  const shapes = new Array(sampleLen);
+  for (let i = 0; i < sampleLen; i++) {
+    shapes[i] = classifyLinuxCellShape(surviving[startIdx + i]);
+  }
+  let adjSame = 0;
+  for (let i = 0; i + 1 < sampleLen; i++) {
+    if (shapes[i] === shapes[i + 1]) adjSame++;
+  }
+  if (sampleLen > 1 && adjSame / (sampleLen - 1) >= 0.85) {
+    return 1;
+  }
+  for (let k = 2; k <= 8; k++) {
+    if (runLen % k !== 0 || runLen / k < 6) continue;
+    let matches = 0;
+    let total = 0;
+    for (let i = 0; i + k < sampleLen; i++) {
+      total++;
+      if (shapes[i] === shapes[i + k]) matches++;
+    }
+    if (total >= k * 2 && matches / total >= 0.85) {
+      return k;
+    }
+  }
+  return 1;
+}
+function foldDesktopEntryRuns(entries, denseMode) {
+  const out = [];
+  let anyFolded = false;
+  let nextRunId = 1;
+  let i = 0;
+  while (i < entries.length) {
+    const first = entries[i];
+    if (!first.foldableKey || (!first.isListEntry && !denseMode)) {
+      out.push({
+        kind: "entry",
+        entry: first,
+        runId: 0,
+        pinnedInRun: false,
+        subTier: 0,
+      });
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (
+      j < entries.length &&
+      entries[j].foldableKey === first.foldableKey &&
+      entries[j].isListEntry === first.isListEntry
+    ) {
+      j++;
+    }
+    const runLen = j - i;
+    const minLen = first.isListEntry
+      ? LONG_LIST_FOLD_MIN
+      : LONG_SIBLING_FOLD_MIN;
+    if (runLen < minLen) {
+      for (let k = i; k < j; k++) {
+        out.push({
+          kind: "entry",
+          entry: entries[k],
+          runId: 0,
+          pinnedInRun: false,
+          subTier: 0,
+        });
+      }
+      i = j;
+      continue;
+    }
+    const keepFlags = new Uint8Array(runLen);
+    for (let k = 0; k < Math.min(LIST_FOLD_HEAD, runLen); k++) {
+      keepFlags[k] = 1;
+    }
+    for (let k = Math.max(0, runLen - LIST_FOLD_TAIL); k < runLen; k++) {
+      keepFlags[k] = 1;
+    }
+    const pinnedOffsets = [];
+    for (let k = 0; k < runLen; k++) {
+      if (entries[i + k].pinned) {
+        keepFlags[k] = 1;
+        pinnedOffsets.push(k);
+      }
+    }
+    if (
+      pinnedOffsets.length > 0 &&
+      pinnedOffsets.length <= LIST_FOLD_MAX_PINNED_NEIGHBORS
+    ) {
+      for (const off of pinnedOffsets) {
+        if (off - 1 >= 0) keepFlags[off - 1] = 1;
+        if (off + 1 < runLen) keepFlags[off + 1] = 1;
+      }
+    }
+    // Avoid noisy fold markers for tiny 1-2 entry gaps between kept slices.
+    let gapStart = -1;
+    for (let k = 0; k <= runLen; k++) {
+      const kept = k < runLen ? keepFlags[k] === 1 : true;
+      if (!kept && gapStart < 0) {
+        gapStart = k;
+      } else if (kept && gapStart >= 0) {
+        if (k - gapStart < LIST_FOLD_MIN_GAP) {
+          for (let g = gapStart; g < k; g++) keepFlags[g] = 1;
+        }
+        gapStart = -1;
+      }
+    }
+    let omittedTotal = 0;
+    for (let k = 0; k < runLen; k++) {
+      if (keepFlags[k] === 0) omittedTotal++;
+    }
+    if (omittedTotal < LIST_FOLD_MIN_OMIT) {
+      for (let k = i; k < j; k++) {
+        out.push({
+          kind: "entry",
+          entry: entries[k],
+          runId: 0,
+          pinnedInRun: false,
+          subTier: 0,
+        });
+      }
+      i = j;
+      continue;
+    }
+    anyFolded = true;
+    const runId = nextRunId++;
+    const noun = first.isListEntry ? "rows" : "items";
+    const markerPrefix = first.inDialog ? "  " : "";
+    let k = 0;
+    while (k < runLen) {
+      if (keepFlags[k] === 1) {
+        const ent = entries[i + k];
+        const isBoundary =
+          k === 0 || k === 1 || k === runLen - 1 || k === runLen - 2;
+        out.push({
+          kind: "entry",
+          entry: ent,
+          runId,
+          pinnedInRun: ent.pinned,
+          subTier: isBoundary ? 0 : 1,
+        });
+        k++;
+        continue;
+      }
+      const skipStart = k;
+      while (k < runLen && keepFlags[k] === 0) k++;
+      const omittedCount = k - skipStart;
+      const anchorIdx = entries[i + skipStart].anchorIdx;
+      out.push({
+        kind: "marker",
+        runId,
+        idx: anchorIdx,
+        inDialog: first.inDialog,
+        line: `${markerPrefix}... (${omittedCount} middle ${noun} omitted) ...`,
+      });
+    }
+    i = j;
+  }
+  return { items: out, anyFolded };
+}
 function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
   if (typeof rawText !== "string" || !rawText) return rawText;
   const normalized =
@@ -311,7 +1008,9 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
   let nonEmptyBodyLines = 0;
   let totalItems = 0;
   const itemLineRe =
-    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser))?)(.*)$/;
+    /^(\s*)(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
+  const unnumberedRoleRe =
+    /^(\s*)-\s+([^\s"=([\]]+(?:\s+(?:menu\s+item|button|box|item|tab|bar|cell|text|pane|chooser|row|table|column\s+header|header))?)(.*)$/;
   for (let i = 1; i < allLines.length; i++) {
     const trimmed = allLines[i].trim();
     if (!trimmed) continue;
@@ -326,11 +1025,14 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     return rawText;
   }
   if (firstItemIdx < 0) return rawText;
-  if (
-    nonEmptyBodyLines <= COMPACT_BYPASS_LINES &&
-    totalItems <= MAX_COMPACT_VIEW_ITEMS &&
-    Buffer.byteLength(normalized, "utf8") < COMPACT_BYPASS_BYTES
-  ) {
+  const rawBytes = Buffer.byteLength(normalized, "utf8");
+  const denseMode =
+    nonEmptyBodyLines > COMPACT_BYPASS_LINES ||
+    totalItems > MAX_COMPACT_VIEW_ITEMS ||
+    rawBytes >= COMPACT_BYPASS_BYTES;
+  // Short windows with fewer items than the list-folding threshold always pass
+  // through verbatim without running the structural parser.
+  if (!denseMode && totalItems < LONG_LIST_FOLD_MIN) {
     return rawText;
   }
   const headerBlock = allLines.slice(0, firstItemIdx).join("\n");
@@ -340,7 +1042,9 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       : "";
   const nodes = [];
   const stack = [];
+  let nextContainerId = 1;
   let anyTruncated = false;
+  let windowEndIdx = -1;
   for (let i = firstItemIdx; i <= lastItemIdx; i++) {
     const line = allLines[i].trimEnd();
     const trimmed = line.trimStart();
@@ -354,6 +1058,96 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
           tier: 0,
           line: trimmed,
         });
+        continue;
+      }
+      const um = unnumberedRoleRe.exec(line);
+      if (um) {
+        const uIndent = um[1].length;
+        const uRoleCompact = um[2]
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_-]+/g, "");
+        const uTail = um[3] || "";
+        if (
+          windowEndIdx < 0 &&
+          uIndent === 0 &&
+          desktopMenuBarRoles.has(uRoleCompact)
+        ) {
+          windowEndIdx = nodes.length;
+        }
+        const uIsListContainer = desktopListContainerRoles.has(uRoleCompact);
+        const uIsDialogNode =
+          desktopDialogRoles.has(uRoleCompact) ||
+          uTail.toLowerCase().includes("[modal]");
+        if (
+          uIsListContainer ||
+          uIsDialogNode ||
+          desktopListRowRoles.has(uRoleCompact)
+        ) {
+          while (
+            stack.length > 0 &&
+            stack[stack.length - 1].indent >= uIndent
+          ) {
+            stack.pop();
+          }
+          const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
+          stack.push({
+            structuralOnly: true,
+            indent: uIndent,
+            roleCompact: uRoleCompact,
+            inDialog: Boolean((uParent && uParent.inDialog) || uIsDialogNode),
+            listContainerId: uIsListContainer
+              ? nextContainerId++
+              : uParent
+                ? uParent.listContainerId
+                : 0,
+            listContainerRole: uIsListContainer
+              ? uRoleCompact
+              : uParent
+                ? uParent.listContainerRole
+                : "",
+            inListRow:
+              desktopListRowRoles.has(uRoleCompact) ||
+              Boolean(uParent && uParent.inListRow),
+          });
+        } else if (
+          uRoleCompact === "axstatictext" ||
+          uRoleCompact === "label"
+        ) {
+          while (
+            stack.length > 0 &&
+            stack[stack.length - 1].indent >= uIndent
+          ) {
+            stack.pop();
+          }
+          const uParent = stack.length > 0 ? stack[stack.length - 1] : null;
+          if (uParent && !uParent.structuralOnly && uParent.inListRow) {
+            const nameM = /^\s+("(?:[^"\\]|\\.)*")/.exec(uTail);
+            const afterNM = nameM ? uTail.slice(nameM[0].length) : uTail;
+            const valM = /^(\s+=\s+)("(?:[^"\\]|\\.)*"|[^\s()[\]]+)/.exec(
+              afterNM,
+            );
+            const txtRaw = unquoteRowField(
+              (nameM ? nameM[1] : "") || (valM ? valM[2] : ""),
+            ).trim();
+            if (txtRaw && !isPurePunctuation(txtRaw)) {
+              let subLine = trimmed;
+              if (txtRaw.length > 160) {
+                const prev = truncateCompactPreview(txtRaw, 160);
+                if (prev.truncated) {
+                  anyTruncated = true;
+                  subLine = `- ${um[2].trim()} = ${JSON.stringify(prev.text)}`;
+                }
+              }
+              if (!uParent.unnumberedSubLines) uParent.unnumberedSubLines = [];
+              uParent.unnumberedSubLines.push({
+                line: subLine,
+                text: txtRaw,
+                sensitive: isSensitiveField(um[2], txtRaw, subLine),
+              });
+            }
+          }
+        }
       }
       continue;
     }
@@ -375,23 +1169,54 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     );
     const rawVal = valMatch ? valMatch[2] : "";
     const lowLine = line.toLowerCase();
-    const focused =
-      lowLine.includes("[focused]") || /\([^)]*\bfocused\b[^)]*\)/i.test(tail);
-    const selected =
-      lowLine.includes("[selected]") ||
-      /\([^)]*\bselected\b[^)]*\)/i.test(tail);
-    const checked =
-      lowLine.includes("[checked]") || /\([^)]*\bchecked\b[^)]*\)/i.test(tail);
-    const isDefault =
-      lowLine.includes("[default]") ||
-      roleCompact === "axdefaultbutton" ||
-      tail.includes("id=OKButton");
-    if (parent) parent.hasElementChild = true;
+    const attrs = extractCompactAttrs(tail);
+    const elemId = attrs.elemId;
+    const focused = attrs.focused;
+    const selected = attrs.selected;
+    const checked = attrs.checked;
+    const expanded = attrs.expanded;
+    const active = attrs.active;
+    const isDefault = attrs.isDefault || roleCompact === "axdefaultbutton";
+    const isDialogControlId = Boolean(
+      elemId && DESKTOP_DIALOG_CONTROL_IDS.has(elemId),
+    );
+    if (parent && !parent.structuralOnly) parent.hasElementChild = true;
     const isDialogNode =
       desktopDialogRoles.has(roleCompact) || lowLine.includes("[modal]");
     const inDialog = Boolean((parent && parent.inDialog) || isDialogNode);
+    const isListContainer = desktopListContainerRoles.has(roleCompact);
+    const parentListContainerId = parent ? parent.listContainerId : 0;
+    const listContainerId = isListContainer
+      ? nextContainerId++
+      : parentListContainerId;
+    const listContainerRole = isListContainer
+      ? roleCompact
+      : parent
+        ? parent.listContainerRole
+        : "";
+    const isListRowRole = desktopListRowRoles.has(roleCompact);
+    const inListRow = isListRowRole || Boolean(parent && parent.inListRow);
+    const isListChildItem =
+      !isListRowRole &&
+      !isDialogControlId &&
+      parentListContainerId > 0 &&
+      desktopListChildItemRoles.has(roleCompact);
+    const inListItem = inListRow || isListChildItem;
+    if (
+      windowEndIdx < 0 &&
+      indent === 0 &&
+      desktopMenuBarRoles.has(roleCompact)
+    ) {
+      windowEndIdx = nodes.length;
+    }
     const rawTrimmed = trimmed.startsWith("- ") ? trimmed : "- " + trimmed;
     const headLenInTrimmed = rawTrimmed.length - tail.length + afterNameOffset;
+    const sensitive = isSensitiveField(
+      role,
+      unquoteRowField(quotedName),
+      elemId,
+      rawTrimmed,
+    );
     const node = {
       idx: nodes.length,
       kind: "item",
@@ -399,6 +1224,7 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       itemNum,
       role,
       roleCompact,
+      elemId,
       quotedName,
       nameSpanStart:
         rawTrimmed.length -
@@ -411,30 +1237,50 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       focused,
       selected,
       checked,
+      expanded,
+      active,
       isDefault,
+      isDialogControlId,
       isDialogNode,
       inDialog,
+      isListContainer,
+      parentListContainerId,
+      listContainerId,
+      listContainerRole,
+      isListRowRole,
+      inListRow,
+      isListChildItem,
+      inListItem,
+      sensitive,
       hasElementChild: false,
+      unnumberedSubLines: null,
       rawTrimmed,
     };
     nodes.push(node);
     stack.push(node);
   }
-  const candidates = [];
-  const footerThreshold = Math.max(nodes.length - 18, 0);
+  const effectiveWindowEnd = windowEndIdx >= 0 ? windowEndIdx : nodes.length;
+  const footerThreshold = Math.max(effectiveWindowEnd - 18, 0);
+  const surviving = [];
   for (let idx = 0; idx < nodes.length; idx++) {
     const n = nodes[idx];
     if (n.kind === "banner") {
-      candidates.push(n);
+      surviving.push(n);
       continue;
     }
     const canon = canonicalWindowRole(n.role);
-    const isStateful = n.focused || n.selected || n.checked || n.isDefault;
-    const isFooterRegion = idx >= footerThreshold;
+    const isStateful =
+      n.focused ||
+      n.selected ||
+      n.checked ||
+      n.expanded ||
+      n.active ||
+      n.isDefault;
     if (
       desktopWrapperRoles.has(n.roleCompact) &&
       !isStateful &&
-      !n.isDialogNode
+      !n.isDialogNode &&
+      !n.isDialogControlId
     ) {
       if (!n.quotedName && !n.rawVal) continue;
       if (n.hasElementChild && n.quotedName.length > 80) continue;
@@ -444,7 +1290,13 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
       if (!txt.trim() || isPurePunctuation(txt)) continue;
     }
     let renderedLine = n.rawTrimmed;
-    if (renderedLine.length > 220) {
+    if (n.sensitive) {
+      renderedLine = redactCompactLineValue(
+        renderedLine,
+        n.valSpanStart,
+        n.valSpanEnd,
+      );
+    } else if (renderedLine.length > 220) {
       if (n.rawVal && n.valSpanStart >= 0 && n.valSpanEnd >= n.valSpanStart) {
         const valPreview = truncateCompactPreview(
           unquoteRowField(n.rawVal),
@@ -479,51 +1331,393 @@ function formatCompactWindowTree(rawText, ignoreHeaderDelta = false) {
     if (n.inDialog && !n.isDialogNode) {
       renderedLine = "  " + renderedLine;
     }
-    let tier = 4;
-    if (n.inDialog) tier = 0;
-    else if (
-      isStateful ||
+    n.canon = canon;
+    n.isStateful = isStateful;
+    n.isFooterRegion = idx >= footerThreshold && idx < effectiveWindowEnd;
+    n.renderedLine = renderedLine;
+    surviving.push(n);
+  }
+  // Group surviving nodes into logical entries so multi-cell rows (e.g. AXRow
+  // with child AXCell/AXTextField, Windows ListItem/DataItem with child Edit
+  // cells, or Linux multi-column table rows) fold and budget as atomic units.
+  const entries = [];
+  let recentHeaderCols = 0;
+  let si = 0;
+  while (si < surviving.length) {
+    const n = surviving[si];
+    if (n.kind === "banner") {
+      recentHeaderCols = 0;
+      entries.push({
+        kind: "banner",
+        anchorIdx: n.idx,
+        members: [n],
+        isListEntry: false,
+        foldableKey: "",
+        pinned: true,
+        inDialog: false,
+      });
+      si++;
+      continue;
+    }
+    if (
+      n.roleCompact === "tablecolumnheader" ||
+      n.roleCompact === "columnheader"
+    ) {
+      recentHeaderCols++;
+      entries.push({
+        kind: "item",
+        anchorIdx: n.idx,
+        members: [n],
+        isListEntry: false,
+        foldableKey: "",
+        pinned: n.isStateful,
+        inDialog: n.inDialog,
+      });
+      si++;
+      continue;
+    }
+    // Flat Linux AT-SPI table cell runs: detect multi-column stride so all cells
+    // of a selected row stay grouped atomically and markers count logical rows.
+    if (
+      n.roleCompact === "tablecell" &&
+      n.indent === 0 &&
+      n.parentListContainerId === 0
+    ) {
+      let runEnd = si + 1;
+      while (
+        runEnd < surviving.length &&
+        surviving[runEnd].kind === "item" &&
+        surviving[runEnd].roleCompact === "tablecell" &&
+        surviving[runEnd].indent === 0 &&
+        surviving[runEnd].parentListContainerId === 0
+      ) {
+        runEnd++;
+      }
+      const stride = detectFlatTableColumnStride(
+        surviving,
+        si,
+        runEnd,
+        recentHeaderCols,
+      );
+      recentHeaderCols = 0;
+      for (let pos = si; pos < runEnd; pos += stride) {
+        const members = surviving.slice(pos, Math.min(pos + stride, runEnd));
+        let pinned = false;
+        let rowSensitive = false;
+        for (const mNode of members) {
+          if (
+            mNode.isStateful ||
+            mNode.isDialogNode ||
+            mNode.isDialogControlId ||
+            mNode.roleCompact === "axalert" ||
+            mNode.roleCompact === "alert"
+          ) {
+            pinned = true;
+          }
+          if (mNode.sensitive) rowSensitive = true;
+        }
+        if (rowSensitive) {
+          for (const mNode of members) {
+            mNode.rowSensitive = true;
+            if (mNode.rawVal || mNode.renderedLine.includes("value=")) {
+              const prefix = mNode.inDialog && !mNode.isDialogNode ? "  " : "";
+              mNode.renderedLine =
+                prefix +
+                redactCompactLineValue(
+                  mNode.rawTrimmed,
+                  mNode.valSpanStart,
+                  mNode.valSpanEnd,
+                );
+            } else if (!mNode.sensitive && !mNode.isListRowRole) {
+              if (
+                mNode.unnumberedSubLines &&
+                mNode.unnumberedSubLines.length > 0
+              ) {
+                for (const sub of mNode.unnumberedSubLines)
+                  sub.sensitive = true;
+              } else if (mNode.renderedLine.includes('"')) {
+                mNode.renderedLine = mNode.renderedLine.replace(
+                  /"(?:[^"\\]|\\.)*"/,
+                  '"[REDACTED]"',
+                );
+              }
+            }
+          }
+        }
+        entries.push({
+          kind: "item",
+          anchorIdx: members[0].idx,
+          members,
+          isListEntry: true,
+          foldableKey: `flattable:${stride}:${n.inDialog ? 1 : 0}`,
+          pinned,
+          inDialog: n.inDialog,
+        });
+      }
+      si = runEnd;
+      continue;
+    }
+    recentHeaderCols = 0;
+    if (n.isListRowRole) {
+      const members = [n];
+      let sj = si + 1;
+      while (sj < surviving.length) {
+        const child = surviving[sj];
+        if (
+          child.kind === "banner" ||
+          child.indent <= n.indent ||
+          child.isListRowRole ||
+          child.isDialogNode ||
+          child.isListContainer
+        ) {
+          break;
+        }
+        members.push(child);
+        sj++;
+      }
+      let pinned = false;
+      let rowSensitive = false;
+      for (const mNode of members) {
+        if (
+          mNode.isStateful ||
+          mNode.isDialogNode ||
+          mNode.isDialogControlId ||
+          mNode.roleCompact === "axalert" ||
+          mNode.roleCompact === "alert"
+        ) {
+          pinned = true;
+        }
+        if (
+          mNode.sensitive ||
+          (mNode.unnumberedSubLines &&
+            mNode.unnumberedSubLines.some((s) => s.sensitive))
+        ) {
+          rowSensitive = true;
+        }
+      }
+      if (rowSensitive) {
+        for (const mNode of members) {
+          mNode.rowSensitive = true;
+          if (mNode.rawVal || mNode.renderedLine.includes("value=")) {
+            const prefix = mNode.inDialog && !mNode.isDialogNode ? "  " : "";
+            mNode.renderedLine =
+              prefix +
+              redactCompactLineValue(
+                mNode.rawTrimmed,
+                mNode.valSpanStart,
+                mNode.valSpanEnd,
+              );
+          } else if (!mNode.sensitive && !mNode.isListRowRole) {
+            if (
+              mNode.unnumberedSubLines &&
+              mNode.unnumberedSubLines.length > 0
+            ) {
+              for (const sub of mNode.unnumberedSubLines) sub.sensitive = true;
+            } else if (mNode.renderedLine.includes('"')) {
+              mNode.renderedLine = mNode.renderedLine.replace(
+                /"(?:[^"\\]|\\.)*"/,
+                '"[REDACTED]"',
+              );
+            }
+          }
+        }
+      }
+      entries.push({
+        kind: "item",
+        anchorIdx: n.idx,
+        members,
+        isListEntry: true,
+        foldableKey: `list:${n.parentListContainerId}:${n.indent}:${n.roleCompact}:${n.inDialog ? 1 : 0}`,
+        pinned,
+        inDialog: n.inDialog,
+      });
+      si = sj;
+      continue;
+    }
+    if (n.isListChildItem) {
+      const pinned =
+        n.isStateful ||
+        n.isDialogNode ||
+        n.isDialogControlId ||
+        n.roleCompact === "axalert" ||
+        n.roleCompact === "alert";
+      entries.push({
+        kind: "item",
+        anchorIdx: n.idx,
+        members: [n],
+        isListEntry: true,
+        foldableKey: `listchild:${n.parentListContainerId}:${n.indent}:${n.roleCompact}:${n.inDialog ? 1 : 0}`,
+        pinned,
+        inDialog: n.inDialog,
+      });
+      si++;
+      continue;
+    }
+    const isProtectedControl =
+      n.isDialogNode ||
+      n.isDialogControlId ||
+      n.isFooterRegion ||
       n.roleCompact === "axalert" ||
       n.roleCompact === "alert" ||
-      (isFooterRegion &&
-        (canon === "button" || canon === "textinput" || canon === "combobox"))
-    )
-      tier = 1;
-    else if (
-      canon === "textinput" ||
-      canon === "button" ||
-      canon === "combobox" ||
-      canon === "checkbox" ||
-      canon === "slider" ||
-      canon === "tabradio" ||
-      canon === "menuitem" ||
-      canon === "link"
-    )
-      tier = 2;
-    else if (
-      n.roleCompact === "axheading" ||
-      n.roleCompact === "heading" ||
-      canon === "statictext"
-    )
-      tier = 3;
-    candidates.push({
-      idx: n.idx,
+      desktopMenuBarRoles.has(n.roleCompact) ||
+      n.canon === "menuitem";
+    const pinned = n.isStateful || isProtectedControl;
+    const siblingFoldKey =
+      !isProtectedControl && !n.hasElementChild
+        ? `sib:${n.parentListContainerId}:${n.indent}:${n.roleCompact}:${n.inDialog ? 1 : 0}`
+        : "";
+    entries.push({
       kind: "item",
-      tier,
-      line: renderedLine,
+      anchorIdx: n.idx,
+      members: [n],
+      isListEntry: false,
+      foldableKey: siblingFoldKey,
+      pinned,
+      inDialog: n.inDialog,
     });
+    si++;
+  }
+  const foldNonListSiblings =
+    totalItems > MAX_COMPACT_VIEW_ITEMS || rawBytes > MAX_COMPACT_VIEW_BYTES;
+  const { items: foldedItems, anyFolded } = foldDesktopEntryRuns(
+    entries,
+    foldNonListSiblings,
+  );
+  if (!denseMode && !anyFolded) {
+    return rawText;
+  }
+  const candidates = [];
+  for (const item of foldedItems) {
+    if (item.kind === "marker") {
+      candidates.push({
+        idx: item.idx,
+        kind: "marker",
+        runId: item.runId,
+        tier: 2,
+        subTier: 0,
+        line: item.line,
+      });
+      continue;
+    }
+    const ent = item.entry;
+    if (ent.kind === "banner") {
+      candidates.push(ent.members[0]);
+      continue;
+    }
+    const entryLines = [];
+    let bestTier = 4;
+    let bestSubTier = item.subTier || 0;
+    for (const n of ent.members) {
+      let tier = 4;
+      let subTier = item.subTier || 0;
+      if (
+        n.isDialogNode ||
+        n.isDialogControlId ||
+        n.isStateful ||
+        n.roleCompact === "axalert" ||
+        n.roleCompact === "alert" ||
+        (n.isFooterRegion &&
+          (n.canon === "button" ||
+            n.canon === "textinput" ||
+            n.canon === "combobox" ||
+            n.canon === "checkbox"))
+      ) {
+        tier = 0;
+        subTier = 0;
+      } else if (item.pinnedInRun) {
+        tier = 0;
+        subTier = 1;
+      } else if (
+        n.inDialog &&
+        !n.inListItem &&
+        (n.canon === "textinput" ||
+          n.canon === "combobox" ||
+          n.canon === "checkbox" ||
+          n.canon === "slider")
+      ) {
+        tier = 1;
+        subTier = 0;
+      } else if (item.runId > 0) {
+        tier = 2;
+      } else if (
+        !n.inListItem &&
+        (n.canon === "textinput" ||
+          n.canon === "button" ||
+          n.canon === "combobox" ||
+          n.canon === "checkbox" ||
+          n.canon === "slider" ||
+          n.canon === "tabradio" ||
+          n.canon === "menuitem" ||
+          n.canon === "link")
+      ) {
+        tier = 2;
+        subTier = n.inDialog ? 0 : 1;
+      } else if (n.inDialog && n.inListItem) {
+        tier = 2;
+        subTier = 1;
+      } else if (
+        n.roleCompact === "axheading" ||
+        n.roleCompact === "heading" ||
+        n.canon === "statictext"
+      ) {
+        tier = 3;
+      }
+      if (tier < bestTier || (tier === bestTier && subTier < bestSubTier)) {
+        bestTier = tier;
+        bestSubTier = subTier;
+      }
+      entryLines.push(n.renderedLine);
+      if (n.unnumberedSubLines && n.unnumberedSubLines.length > 0) {
+        const subIndent = n.inDialog && !n.isDialogNode ? "    " : "  ";
+        const parentSensitive = Boolean(n.sensitive || n.rowSensitive);
+        for (const sub of n.unnumberedSubLines) {
+          const mustRedact =
+            (parentSensitive || sub.sensitive) &&
+            (Boolean(n.quotedName) || !isPureSensitiveLabelText(sub.text));
+          const lineText = mustRedact
+            ? redactUnnumberedSubLine(sub.line)
+            : sub.line;
+          entryLines.push(subIndent + lineText);
+        }
+      }
+    }
+    if (ent.members.length === 1 && entryLines.length === 1) {
+      candidates.push({
+        idx: ent.anchorIdx,
+        kind: "item",
+        runId: item.runId,
+        tier: bestTier,
+        subTier: bestSubTier,
+        line: entryLines[0],
+      });
+    } else {
+      let totalBytes = 0;
+      for (const ln of entryLines) {
+        totalBytes += Buffer.byteLength(ln, "utf8") + 1;
+      }
+      candidates.push({
+        idx: ent.anchorIdx,
+        kind: "group",
+        runId: item.runId,
+        tier: bestTier,
+        subTier: bestSubTier,
+        lines: entryLines,
+        itemCount: ent.members.length,
+        totalBytes,
+      });
+    }
   }
   const outLines = selectCompactCandidates(
     candidates,
     totalItems,
-    anyTruncated,
+    anyTruncated || anyFolded,
   );
   let rebuilt = headerBlock + "\n" + outLines.join("\n");
   if (trailingBlock.trim()) rebuilt += "\n" + trailingBlock;
   return rebuilt;
 }
 const bridgeBytecode =
-  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow) => {
+  compiler.compile(`((__hostUtf8Bytes, __hostCompactWindow, __hostParseWindowRows) => {
   'use strict';
   const stringify = globalThis.JSON.stringify, parse = globalThis.JSON.parse;
   const JSON = Object.freeze({ stringify, parse });
@@ -649,8 +1843,15 @@ const bridgeBytecode =
     }
     return precomputedBytes !== null ? precomputedBytes : utf8ByteLength(serialized ?? stringify(val));
   };
-  const replaceSingleContentTextPart = (contentArr, rawPartText, nextPartText) => {
-    if (!Array.isArray(contentArr) || typeof rawPartText !== 'string' || !rawPartText) return contentArr;
+  const replaceSingleContentTextPart = (contentArr, rawPartText, nextPartText, rawPartIndex = -1) => {
+    if (!Array.isArray(contentArr)) return contentArr;
+    if (typeof rawPartIndex === 'number' && rawPartIndex >= 0 && rawPartIndex < contentArr.length) {
+      const target = contentArr[rawPartIndex];
+      if (target && typeof target === 'object' && target.type === 'text') {
+        return contentArr.map((part, idx) => (idx === rawPartIndex ? { ...part, text: nextPartText } : part));
+      }
+    }
+    if (typeof rawPartText !== 'string' || !rawPartText) return contentArr;
     let replaced = false;
     return contentArr.map(part => {
       if (!replaced && part && typeof part === 'object' && part.type === 'text' && part.text === rawPartText) {
@@ -666,9 +1867,10 @@ const bridgeBytecode =
       const wireSpec = wmGet(viewWireText, val);
       const nextWireText = typeof wireSpec === 'string' ? wireSpec : wireSpec.text;
       const rawPart = typeof wireSpec === 'object' && wireSpec ? wireSpec.rawPartText : '';
+      const rawIdx = typeof wireSpec === 'object' && wireSpec && typeof wireSpec.rawPartIndex === 'number' ? wireSpec.rawPartIndex : -1;
       const nextPart = typeof wireSpec === 'object' && wireSpec ? wireSpec.partText : nextWireText;
-      const nextContent = rawPart && Array.isArray(val.content)
-        ? replaceSingleContentTextPart(val.content, rawPart, nextPart)
+      const nextContent = (rawIdx >= 0 || rawPart) && Array.isArray(val.content)
+        ? replaceSingleContentTextPart(val.content, rawPart, nextPart, rawIdx)
         : val.content;
       return {
         ...val,
@@ -689,8 +1891,8 @@ const bridgeBytecode =
           p => p && p.type === 'image' && p.image_id && !baseImages.has(p.image_id),
         );
         nextContent = extraImages.length > 0 ? [...cw.compactParts, ...extraImages] : cw.compactParts;
-      } else if (cw.rawPartText && Array.isArray(val.content)) {
-        nextContent = replaceSingleContentTextPart(val.content, cw.rawPartText, cw.partText);
+      } else if (((typeof cw.rawPartIndex === 'number' && cw.rawPartIndex >= 0) || cw.rawPartText) && Array.isArray(val.content)) {
+        nextContent = replaceSingleContentTextPart(val.content, cw.rawPartText, cw.partText, cw.rawPartIndex);
       }
       return {
         ...val,
@@ -747,6 +1949,7 @@ const bridgeBytecode =
     addFrom(res?.structuredContent?.modal_window_ids);
     return out;
   };
+  const extractModalWindowIds = extractAllModalWindowIds;
   const extractModalWindowId = res => {
     const all = extractAllModalWindowIds(res);
     return all.length > 0 ? all[0] : 0;
@@ -1374,7 +2577,7 @@ const bridgeBytecode =
   const parseLinuxNativeRows = linuxText => {
     const rows = new Map();
     for (const line of String(linuxText || '').split('\\n')) {
-      const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
+      const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text|row))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
       if (!match) continue;
       const tail = line.slice(match[0].length);
       const { elemId, focused: bracketFocused, isDefault, disabled: bracketDisabled, checked: bracketChecked, selected: bracketSelected, attrValue } = parseTrailingAttrs(tail);
@@ -1411,30 +2614,135 @@ const bridgeBytecode =
     const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(headerSlice) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(headerSlice);
     const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(headerSlice) || /\\bsince=(s[0-9a-f]+)\\b/.exec(headerSlice) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
-    const windowItemRegex = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?=\\s|$)/;
-    const parseRowsInto = (targetMap, sourceText, isDiffView) => {
-      for (const line of sourceText.split('\\n')) {
-        if (isDiffView) {
-          const removedRange = /^\\s*-\\s+\\[(\\d+)\\.\\.(\\d+)\\](?:\\s|$)/.exec(line);
-          if (removedRange) {
-            const start = Number(removedRange[1]), end = Number(removedRange[2]);
-            if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start && end - start <= 100000) {
-              for (let id = start; id <= end; id++) targetMap.delete(String(id));
-            }
-            continue;
+    const DIFF_CONTAINER_ROLES = new Set([
+      'AXWindow', 'AXList', 'AXOutline', 'AXTable', 'AXBrowser', 'AXRow',
+      'AXCell', 'AXGroup', 'AXScrollArea', 'AXSplitGroup', 'AXSheet',
+      'AXDialog', 'AXToolbar', 'Window', 'List', 'Table', 'Tree', 'DataItem',
+      'ListItem', 'TreeItem',
+    ]);
+    const parseRowsInto = (targetMap, sourceText, isDiffView, includeRawLine = false) => {
+      const parsedPayload = parse(__hostParseWindowRows(String(sourceText || ''), Boolean(isDiffView), Boolean(includeRawLine)));
+      const rawRows = parsedPayload[0];
+      const removedRanges = parsedPayload[1];
+      const removedIds = parsedPayload[2];
+      const prevById = isDiffView ? new Map(targetMap) : null;
+      let firstOutsideId = null;
+      let lastInsideId = null;
+      let rootWindowId = null;
+      if (isDiffView && prevById) {
+        for (const [pidStr, pEnt] of prevById.entries()) {
+          const numId = Number(pidStr);
+          if (rootWindowId === null && (pEnt.role === 'AXWindow' || pEnt.role === 'Window') && !pEnt.outsideRootWindow) {
+            rootWindowId = numId;
+          }
+          if (pEnt.outsideRootWindow) {
+            if (firstOutsideId === null || numId < firstOutsideId) firstOutsideId = numId;
+          } else {
+            if (lastInsideId === null || numId > lastInsideId) lastInsideId = numId;
           }
         }
-        const match = windowItemRegex.exec(line);
-        if (!match) continue;
-        if (isDiffView && match[1] === '-') {
-          targetMap.delete(match[2]);
-          continue;
+        for (const rng of removedRanges) {
+          for (let id = rng[0]; id <= rng[1]; id++) targetMap.delete(String(id));
         }
-        const { elemId, focused, isDefault, disabled, checked, selected, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
-        const rawVal = match[5] || match[7] || attrValue || '';
-        const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-        const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
-        targetMap.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, checked, selected, rawLine: normalizedLine });
+        for (const remId of removedIds) {
+          targetMap.delete(remId);
+        }
+      }
+      const zeroIndentAdded = new Set();
+      for (let i = 0; i < rawRows.length; i++) {
+        const t = rawRows[i];
+        const flags = t[9];
+        const entry = {
+          id: t[0],
+          op: t[1],
+          indent: t[2],
+          role: t[3],
+          quotedName: t[4],
+          quotedValue: t[5],
+          desc: t[6],
+          elemId: t[7],
+          url: t[8],
+          focused: (flags & 1) !== 0,
+          selected: (flags & 2) !== 0 ? true : ((flags & 4) !== 0 ? false : null),
+          selectedFalse: (flags & 4) !== 0,
+          checked: (flags & 1024) !== 0 ? 'mixed' : ((flags & 256) !== 0 ? true : ((flags & 512) !== 0 ? false : null)),
+          isDefault: (flags & 8) !== 0,
+          disabled: (flags & 16) !== 0,
+          sensitive: (flags & 32) !== 0,
+          outsideRootWindow: (flags & 64) !== 0,
+          sensitiveLabelOnly: (flags & 128) !== 0,
+          subTexts: t[10] || null,
+          subLines: t[11] || null,
+          rawLine: t[12] || '',
+        };
+        if (isDiffView && (entry.op === '~' || entry.op === '+')) {
+          const numId = Number(entry.id);
+          const prevEntry = prevById.get(entry.id);
+          if (
+            entry.role === 'AXMenuBar' ||
+            entry.role === 'MenuBar' ||
+            ((entry.role === 'AXWindow' || entry.role === 'Window') && rootWindowId !== null && numId > rootWindowId)
+          ) {
+            entry.outsideRootWindow = true;
+          }
+          if (prevEntry) {
+            if (prevEntry.outsideRootWindow) {
+              entry.outsideRootWindow = true;
+              if (entry.indent === 0) entry.indent = prevEntry.indent;
+            } else if (entry.indent === 0 && prevEntry.indent > 0 && (entry.op === '~' || prevEntry.role === entry.role)) {
+              entry.indent = prevEntry.indent;
+              if (entry.rawLine) {
+                entry.rawLine = ' '.repeat(prevEntry.indent) + entry.rawLine.trimStart();
+              }
+            }
+            const identityUnchanged =
+              entry.role === prevEntry.role &&
+              entry.quotedName === prevEntry.quotedName &&
+              entry.quotedValue === prevEntry.quotedValue &&
+              entry.elemId === prevEntry.elemId;
+            if (entry.op === '~' && identityUnchanged && !entry.subLines && prevEntry.subLines) {
+              entry.subLines = prevEntry.subLines;
+              entry.subTexts = prevEntry.subTexts;
+            }
+          }
+          if (!entry.outsideRootWindow && firstOutsideId !== null && numId >= firstOutsideId) {
+            entry.outsideRootWindow = true;
+          }
+          if (!entry.outsideRootWindow && entry.indent === 0 && entry.role !== 'AXWindow' && entry.role !== 'Window' && entry.role !== 'AXMenuBar' && entry.role !== 'MenuBar') {
+            zeroIndentAdded.add(entry.id);
+          }
+        }
+        targetMap.set(entry.id, entry);
+      }
+      if (isDiffView && targetMap.size > 1) {
+        // Restore DFS pre-order numeric ID ordering so replaced/added in-window rows
+        // keep their container hierarchy without pulling outside-window siblings in.
+        const ordered = Array.from(targetMap.entries()).sort((a, b) => Number(a[0]) - Number(b[0]));
+        targetMap.clear();
+        let prevSorted = null;
+        for (let i = 0; i < ordered.length; i++) {
+          const [id, ent] = ordered[i];
+          const numId = Number(id);
+          if (ent.outsideRootWindow || (firstOutsideId !== null && numId >= firstOutsideId) || (prevSorted && prevSorted.outsideRootWindow)) {
+            ent.outsideRootWindow = true;
+          } else if (zeroIndentAdded.has(id) && ent.indent === 0 && prevSorted) {
+            const withinKnownWindowRange = lastInsideId !== null && numId <= lastInsideId;
+            const contiguousAfterInside = Number(prevSorted.id) + 1 === numId && (prevSorted.indent > 0 || prevSorted.role === 'AXWindow' || prevSorted.role === 'Window');
+            if (withinKnownWindowRange || contiguousAfterInside) {
+              const inferred = DIFF_CONTAINER_ROLES.has(prevSorted.role) ? prevSorted.indent + 2 : prevSorted.indent;
+              if (inferred > 0) {
+                ent.indent = inferred;
+                if (ent.rawLine) {
+                  ent.rawLine = ' '.repeat(inferred) + ent.rawLine.trimStart();
+                }
+              }
+            } else {
+              ent.outsideRootWindow = true;
+            }
+          }
+          targetMap.set(id, ent);
+          prevSorted = ent;
+        }
       }
       return targetMap;
     };
@@ -1458,6 +2766,9 @@ const bridgeBytecode =
       const lines = [];
       for (const entry of rowMap.values()) {
         if (entry.rawLine) lines.push(entry.rawLine);
+        if (Array.isArray(entry.subLines)) {
+          for (const subLn of entry.subLines) lines.push(subLn);
+        }
       }
       if (!lines.length) return '';
       return (headerLine ? headerLine + '\\n\\n' : '') + lines.join('\\n');
@@ -1511,8 +2822,10 @@ const bridgeBytecode =
         }
       }
     } else {
-      const mergedRows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.getRows()) : new Map();
-      parseRowsInto(mergedRows, text, true);
+      const mergedRows = (isDiff && !reindexed && baselineMatches)
+        ? (prev.fullText ? parseRowsInto(new Map(), prev.fullText, false, true) : new Map(prev.getRows()))
+        : new Map();
+      parseRowsInto(mergedRows, text, true, true);
       hasRows = mergedRows.size > 0;
       getRows = () => mergedRows;
       if (isDiff && !reindexed && baselineMatches && isFullTreeRead && hasRows) {
@@ -1586,7 +2899,9 @@ const bridgeBytecode =
         const candidates = [];
         for (const [id, entry] of rows.entries()) {
           if (candidates.length >= 20) break;
-          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : (entry.elemId ? '[id=' + entry.elemId + ']' : (entry.quotedValue ? '= ' + entry.quotedValue : '')));
+          const safeQuotedName = entry.sensitive && !entry.sensitiveLabelOnly ? (entry.quotedName ? '"[REDACTED]"' : '') : entry.quotedName;
+          const safeQuotedValue = entry.sensitive ? '"[REDACTED]"' : entry.quotedValue;
+          const label = safeQuotedName || (entry.desc ? '(' + entry.desc + ')' : (entry.elemId ? '[id=' + entry.elemId + ']' : (safeQuotedValue ? '= ' + safeQuotedValue : '')));
           candidates.push('[' + id + '] ' + entry.role + (label ? ' ' + label : ''));
         }
         throw new Error('No control with index [' + idx + '] in current window observation; inspect v.text or call v.observe().' + formatCandidates(candidates));
@@ -1625,8 +2940,10 @@ const bridgeBytecode =
       return valueMatched;
     };
     for (const [, entry] of rows.entries()) {
-      const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
-      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : (entry.elemId ? stringify(entry.elemId) : (entry.quotedValue || entry.quotedName)));
+      const safeQuotedName = entry.sensitive && !entry.sensitiveLabelOnly ? (entry.quotedName ? '"[REDACTED]"' : '') : entry.quotedName;
+      const safeQuotedValue = entry.sensitive ? '"[REDACTED]"' : entry.quotedValue;
+      const hasQuoted = Boolean(safeQuotedName && safeQuotedName !== '""');
+      const display = hasQuoted ? safeQuotedName : (entry.desc ? stringify(entry.desc) : (entry.elemId ? stringify(entry.elemId) : (safeQuotedValue || safeQuotedName)));
       if (candidates.length < 500 && display) candidates.push(entry.role + ' ' + display);
     }
     // Always try exact role match first; only fall back to canonical cross-OS
@@ -4110,6 +5427,7 @@ const bridgeBytecode =
         wmSet(viewCompactWire, pageView, {
           text: wireText,
           partText: wireText,
+          rawPartIndex: typeof vpWire.rawPartIndex === 'number' ? vpWire.rawPartIndex : -1,
           rawPartText: vpWire.rawPartText || '',
           ...(Array.isArray(wireParts) ? { compactParts: wireParts } : {}),
         });
@@ -4117,6 +5435,7 @@ const bridgeBytecode =
         wmSet(viewCompactWire, pageView, {
           text: appendCanvasHint(vpWire.text),
           partText: vpWire.partText,
+          rawPartIndex: typeof vpWire.rawPartIndex === 'number' ? vpWire.rawPartIndex : -1,
           rawPartText: vpWire.rawPartText || '',
           ...(Array.isArray(vpWire.compactParts) ? { compactParts: vpWire.compactParts } : {}),
         });
@@ -4128,7 +5447,8 @@ const bridgeBytecode =
         wmSet(viewCompactWire, pageView, {
           text: compactPageText,
           partText: info.partText,
-          rawPartText: info.rawPartText,
+          rawPartIndex: typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
+          rawPartText: info.rawPartText || '',
           ...(Array.isArray(info.compactParts) ? { compactParts: info.compactParts } : {}),
         });
       }
@@ -4629,7 +5949,8 @@ const bridgeBytecode =
           wmSet(viewCompactWire, hv, {
             text: appendAdvisory(info.partText),
             partText: info.partText,
-            rawPartText: info.rawPartText,
+            rawPartIndex: typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
+            rawPartText: info.rawPartText || '',
           });
         }
         if (sess.linuxActive && linRows) {
@@ -4643,6 +5964,7 @@ const bridgeBytecode =
         } else {
           wmSet(viewParsedInfo, hv, { rows: new Map(), reindexed: false, linuxNative: Boolean(sess.linuxActive), fullText: rawBaseText, revision: hvRevision, hasTreeText: Boolean(rawBaseText), emptyTree: !rawBaseText.trim() });
         }
+        let cachedHvTruncatedReason;
         wmSet(viewDriverFlags, hv, Object.freeze({
           botWall: Boolean(baseFlags ? baseFlags.botWall : baseView?._meta?.bot_wall?.detected),
           windowClosed: Boolean(baseFlags ? baseFlags.windowClosed : baseView?._meta?.window_closed === true),
@@ -4652,7 +5974,10 @@ const bridgeBytecode =
           windowTreeEmpty: Boolean(baseFlags ? baseFlags.windowTreeEmpty : baseView?._meta?.window_tree_empty === true),
           partial: Boolean(isFiltered || baseFlags?.partial),
           partialReason: isFiltered ? 'filtered window view' : (baseFlags?.partialReason || ''),
-          truncatedReason: baseFlags?.truncatedReason || detectTruncatedOrOmittedTree(baseView, rawBaseText),
+          get truncatedReason() {
+            if (cachedHvTruncatedReason === undefined) cachedHvTruncatedReason = baseFlags?.truncatedReason || detectTruncatedOrOmittedTree(baseView, rawBaseText);
+            return cachedHvTruncatedReason;
+          },
           revision: hvRevision,
           liveURL,
           liveTitle: baseFlags?.liveTitle || (typeof baseView?.structuredContent?.title === 'string' ? baseView.structuredContent.title.trim() : ''),
@@ -5206,6 +6531,960 @@ const bridgeBytecode =
           if (delivery_mode !== undefined) args.delivery_mode = delivery_mode;
           return args;
         };
+        const leadingIndentOf = rawLine => {
+          const s = String(rawLine || '');
+          let i = 0;
+          while (i < s.length && (s[i] === ' ' || s[i] === '\\t')) i++;
+          return i;
+        };
+        const entryIndentOf = entry => (typeof entry?.indent === 'number' ? entry.indent : leadingIndentOf(entry?.rawLine));
+        const FINDER_VIEW_IDS = new Set(['IconView', 'ListView', 'ColumnView', 'GalleryView']);
+        const NON_ITEM_CHROME_ROLES = new Set([
+          'axwindow', 'axmenubar', 'axmenubaritem', 'axtoolbar', 'axbutton',
+          'axradiobutton', 'axmenubutton', 'axpopupbutton', 'axslider',
+          'axcheckbox', 'axdisclosuretriangle', 'axscrollbar', 'axsplitgroup',
+          'axsplitter', 'axsheet', 'axdialog', 'axoutline', 'axlist', 'axtable',
+          'axbrowser', 'axsecuretextfield', 'window', 'menubar', 'menuitem',
+          'toolbar', 'button', 'push button', 'toggle button', 'menu item',
+          'splitbutton', 'scrollbar', 'password text',
+        ]);
+        const INLINE_OR_DIALOG_EDITOR_IDS = new Set([
+          'ShrinkToFit Text Field',
+          'saveAsNameTextField',
+          'PathTextField',
+          'Search',
+        ]);
+        const ROW_CONTAINER_ROLES = new Set(['AXRow', 'ListItem', 'DataItem', 'TreeItem']);
+        const EDITABLE_FIELD_ROLES = new Set(['axtextfield', 'axtextarea', 'axsearchfield', 'axcombobox', 'edit', 'text', 'entry']);
+        const isMacFinderWindowRows = rowMap => {
+          if (platform !== 'darwin' || !rowMap || typeof rowMap.entries !== 'function') return false;
+          for (const [, entry] of rowMap.entries()) {
+            if (entry.role === 'AXWindow') {
+              return entry.elemId === 'FinderWindow';
+            }
+          }
+          return false;
+        };
+        const getMacWindowTitleFromRows = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return '';
+          for (const [, entry] of rowMap.entries()) {
+            if (entry.role === 'AXWindow' || entry.role === 'Window') {
+              return unquoteRowField(entry.quotedName || '');
+            }
+          }
+          return '';
+        };
+        const getMacWindowPathFromRows = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return '';
+          for (const [, entry] of rowMap.entries()) {
+            if (entry.role === 'AXWindow' || entry.role === 'Window') {
+              if (entry.url && typeof entry.url === 'string') {
+                const rawUrl = entry.url.trim();
+                if (rawUrl.startsWith('file://')) {
+                  try { return decodeURIComponent(rawUrl.slice(7)).replace(/\\/+$/, '') || '/'; } catch { return rawUrl.slice(7).replace(/\\/+$/, '') || '/'; }
+                }
+                if (rawUrl.startsWith('/')) return rawUrl.replace(/\\/+$/, '') || '/';
+              }
+              const title = unquoteRowField(entry.quotedName || '').trim();
+              if (title.startsWith('/') || title.startsWith('~/')) {
+                return title.length > 1 ? title.replace(/\\/+$/, '') : title;
+              }
+              return '';
+            }
+          }
+          return '';
+        };
+        const normalizeComparePath = raw => {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          let clean = s.length > 1 ? s.replace(/\\/+$/, '') : s;
+          if (clean.startsWith('/private/tmp/')) clean = clean.slice(8);
+          else if (clean === '/private/tmp') clean = '/tmp';
+          else if (clean.startsWith('/private/var/')) clean = clean.slice(8);
+          return clean;
+        };
+        const hasInlineRenameInRows = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return false;
+          for (const [, entry] of rowMap.entries()) {
+            if (entry.elemId === 'ShrinkToFit Text Field') return true;
+          }
+          return false;
+        };
+        const hasModalOrSheetInRows = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return false;
+          for (const [, entry] of rowMap.entries()) {
+            if (entry.role === 'AXSheet' || entry.role === 'AXDialog') return true;
+          }
+          return false;
+        };
+        const scopeRowsToActiveWindow = rowMap => {
+          const scoped = new Map();
+          if (!rowMap || typeof rowMap.entries !== 'function') return scoped;
+          let sawRootWindow = false;
+          let winIndent = -1;
+          for (const [id, entry] of rowMap.entries()) {
+            if (entry.outsideRootWindow) {
+              if (sawRootWindow) break;
+              continue;
+            }
+            const ind = entryIndentOf(entry);
+            if (!sawRootWindow && (entry.role === 'AXWindow' || entry.role === 'Window')) {
+              sawRootWindow = true;
+              winIndent = ind;
+              scoped.set(id, entry);
+              continue;
+            }
+            if (sawRootWindow && ind <= winIndent && entry.op !== '~' && entry.op !== '+') {
+              break;
+            }
+            scoped.set(id, entry);
+          }
+          return scoped;
+        };
+        const collectedItemsCache = new WeakMap();
+        const collectWindowItemEntries = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return { items: [], hasContentView: false };
+          const cached = collectedItemsCache.get(rowMap);
+          if (cached) return cached;
+          const out = [];
+          let hasContentView = false;
+          const scoped = scopeRowsToActiveWindow(rowMap);
+          let contentViewIndent = -1;
+          let sidebarIndent = -1;
+          const rowStack = [];
+          const listStack = [];
+          for (const [id, entry] of scoped.entries()) {
+            const ind = entryIndentOf(entry);
+            while (rowStack.length > 0 && rowStack[rowStack.length - 1].indent >= ind) {
+              rowStack.pop();
+            }
+            while (listStack.length > 0 && listStack[listStack.length - 1].indent >= ind) {
+              listStack.pop();
+            }
+            if (contentViewIndent >= 0 && ind <= contentViewIndent) {
+              contentViewIndent = -1;
+            }
+            if (sidebarIndent >= 0 && ind <= sidebarIndent) {
+              sidebarIndent = -1;
+            }
+            if (entry.elemId && FINDER_VIEW_IDS.has(entry.elemId)) {
+              contentViewIndent = ind;
+              hasContentView = true;
+            } else if (entry.role === 'AXOutline' && entry.elemId !== 'ListView' && contentViewIndent < 0) {
+              sidebarIndent = ind;
+            }
+            const containerId = listStack.length > 0 ? listStack[listStack.length - 1].id : '';
+            if (entry.role === 'AXList' || entry.role === 'AXOutline' || entry.role === 'AXTable') {
+              listStack.push({ id, indent: ind });
+            }
+            const parentRowId = rowStack.length > 0 ? rowStack[rowStack.length - 1].id : '';
+            if (ROW_CONTAINER_ROLES.has(entry.role)) {
+              rowStack.push({ id, indent: ind });
+            }
+            const roleLow = String(entry.role || '').toLowerCase();
+            if (NON_ITEM_CHROME_ROLES.has(roleLow)) continue;
+            if (entry.elemId && INLINE_OR_DIALOG_EDITOR_IDS.has(entry.elemId)) continue;
+            const qName = unquoteRowField(entry.quotedName || '');
+            const qVal = unquoteRowField(entry.quotedValue || '');
+            const subLabel = Array.isArray(entry.subTexts) && entry.subTexts.length > 0 ? entry.subTexts[0] : '';
+            const label = qName || qVal || subLabel;
+            if (!label) continue;
+            const inSidebar = sidebarIndent >= 0 && ind > sidebarIndent;
+            const inContentView = contentViewIndent >= 0 && ind > contentViewIndent;
+            const sensitive = typeof entry.sensitive === 'boolean'
+              ? entry.sensitive
+              : isSensitiveField(entry.role, qName, entry.desc, entry.elemId, entry.rawLine);
+            const unlabeledEditable = !qName && Boolean(qVal) && EDITABLE_FIELD_ROLES.has(roleLow) && !inContentView;
+            out.push({
+              id,
+              entry,
+              label,
+              qName,
+              qVal,
+              subTexts: Array.isArray(entry.subTexts) ? entry.subTexts : [],
+              indent: ind,
+              parentRowId: ROW_CONTAINER_ROLES.has(entry.role) ? id : parentRowId,
+              containerId,
+              inContentView,
+              inSidebar,
+              sensitive: sensitive || unlabeledEditable,
+            });
+          }
+          const resultObj = { items: out, hasContentView };
+          collectedItemsCache.set(rowMap, resultObj);
+          return resultObj;
+        };
+        const finderItemsSignatureFromRows = rowMap => {
+          const { items, hasContentView } = collectWindowItemEntries(rowMap);
+          const filtered = hasContentView ? items.filter(it => it.inContentView) : items.filter(it => !it.inSidebar);
+          return filtered.map(it => it.entry.role + ':' + (it.sensitive ? '[REDACTED]' : it.label)).join('\\n');
+        };
+        const resolveItemByName = (snapId, rowMap, wantedName, contentOnly = false) => {
+          if (!snapId) throw new Error('Window snapshot_id unavailable; observe again.');
+          if (typeof wantedName !== 'string' || !wantedName.trim()) {
+            throw new Error('Item target name must be a non-empty string');
+          }
+          const { items, hasContentView } = collectWindowItemEntries(rowMap);
+          const pool = (contentOnly || hasContentView)
+            ? items.filter(it => (hasContentView ? it.inContentView : !it.inSidebar))
+            : items;
+          const rawMatches = pool.filter(it => {
+            if (it.qName === wantedName || it.qVal === wantedName) return true;
+            return it.subTexts.includes(wantedName);
+          });
+          // Deduplicate only when multiple matching nodes belong to the exact
+          // same parent row container (AXRow/ListItem/DataItem/TreeItem).
+          const deduped = [];
+          const seenRowIndex = new Map();
+          for (const m of rawMatches) {
+            if (m.parentRowId) {
+              const existingPos = seenRowIndex.get(m.parentRowId);
+              if (existingPos !== undefined) {
+                if (m.indent > deduped[existingPos].indent) {
+                  deduped[existingPos] = m;
+                }
+                continue;
+              }
+              seenRowIndex.set(m.parentRowId, deduped.length);
+            }
+            deduped.push(m);
+          }
+          if (deduped.length === 0) {
+            const avail = pool.slice(0, 12).map(it => {
+              const safeLabel = it.sensitive ? '[REDACTED]' : it.label;
+              return '[' + it.id + '] ' + it.entry.role + ' ' + stringify(safeLabel);
+            });
+            throw new Error('No item matches ' + stringify(wantedName) + ' in the current window; copy the exact item name or [N] index from v.text.' + formatCandidates(avail));
+          }
+          if (deduped.length > 1) {
+            const ids = deduped.map(it => '[' + it.id + '] ' + it.entry.role + ' ' + stringify(it.sensitive ? '[REDACTED]' : it.label)).join(', ');
+            throw new Error('Several items match ' + stringify(wantedName) + ' (' + ids + '); specify the exact [N] index from v.text.');
+          }
+          const match = deduped[0];
+          return { token: snapId + ':' + match.id, index: match.id, entry: match.entry, itemName: match.label };
+        };
+        const resolveItemTargetSpec = (snapId, rowMap, unchangedSet, arg0, arg1, arg2, internalOpts = null) => {
+          let targetSpec = arg0;
+          let nameArg = undefined;
+          let optSource = arg1;
+          const literalName = Boolean(internalOpts && internalOpts.literalName);
+          const contentOnly = Boolean(internalOpts && internalOpts.contentOnly);
+          const allowVisual = Boolean(internalOpts && internalOpts.allowVisual);
+          if (!literalName) {
+            if (isRoleNameTuple(arg0)) {
+              targetSpec = arg0[0];
+              nameArg = arg0[1];
+              optSource = arg1;
+            } else if (typeof arg0 === 'string' && typeof arg1 === 'string') {
+              targetSpec = arg0;
+              nameArg = arg1;
+              optSource = arg2;
+            }
+          }
+          if (optSource !== undefined && (optSource === null || typeof optSource !== 'object' || Array.isArray(optSource))) {
+            throw new Error('Item action options must be an object');
+          }
+          const options = optSource || {};
+          assertBoundWindowTarget(options);
+          const visual = options.visual;
+          if (visual !== undefined) {
+            if (!allowVisual) throw new Error('visual mode is only supported on click');
+            if (visual !== 'always' && visual !== 'if_changed') {
+              throw new Error('Unsupported window visual mode; use always or if_changed');
+            }
+          }
+          const deliveryMode = options.delivery_mode;
+          if (deliveryMode !== undefined && deliveryMode !== 'background' && deliveryMode !== 'foreground') {
+            throw new Error('Unsupported window delivery_mode; use background or foreground');
+          }
+          const finderWin = isMacFinderWindowRows(rowMap);
+          const effectiveRows = finderWin ? scopeRowsToActiveWindow(rowMap) : rowMap;
+          let token;
+          let resolvedId;
+          let resolvedEntry = null;
+          let itemName = '';
+          if (literalName) {
+            const byName = resolveItemByName(snapId, effectiveRows, targetSpec, contentOnly);
+            token = byName.token;
+            resolvedId = byName.index;
+            resolvedEntry = byName.entry;
+            itemName = byName.itemName;
+          } else if (nameArg !== undefined) {
+            token = resolveWindowTarget(snapId, effectiveRows, targetSpec, nameArg, unchangedSet);
+            resolvedId = token.slice(token.indexOf(':') + 1);
+            resolvedEntry = effectiveRows.get(resolvedId) || null;
+            itemName = (resolvedEntry && (unquoteRowField(resolvedEntry.quotedName || '') || unquoteRowField(resolvedEntry.quotedValue || '') || (Array.isArray(resolvedEntry.subTexts) && resolvedEntry.subTexts[0]))) || String(nameArg);
+          } else if (isNumericIndex(targetSpec) || isExplicitWindowToken(targetSpec)) {
+            token = resolveWindowTarget(snapId, effectiveRows, targetSpec, undefined, unchangedSet);
+            resolvedId = token.slice(token.indexOf(':') + 1);
+            resolvedEntry = effectiveRows.get(resolvedId) || null;
+            itemName = resolvedEntry ? (unquoteRowField(resolvedEntry.quotedName || '') || unquoteRowField(resolvedEntry.quotedValue || '') || (Array.isArray(resolvedEntry.subTexts) && resolvedEntry.subTexts[0]) || '') : '';
+          } else if (typeof targetSpec === 'string') {
+            const byName = resolveItemByName(snapId, effectiveRows, targetSpec, contentOnly || finderWin);
+            token = byName.token;
+            resolvedId = byName.index;
+            resolvedEntry = byName.entry;
+            itemName = byName.itemName;
+          } else {
+            throw new Error('Expected an item name, [N] index, element_token, or (role, name)');
+          }
+          if (resolvedEntry && resolvedEntry.elemId === 'ShrinkToFit Text Field') {
+            throw new Error('Cannot act on active inline rename field (ShrinkToFit Text Field); press Return to commit or Escape to cancel first');
+          }
+          if (contentOnly) {
+            const { items, hasContentView } = collectWindowItemEntries(effectiveRows);
+            const allowedIds = new Set(
+              items.filter(it => (hasContentView ? it.inContentView : !it.inSidebar)).map(it => it.id),
+            );
+            if (!allowedIds.has(resolvedId)) {
+              throw new Error('Target [' + resolvedId + '] is outside the Finder content view; select an item inside the folder contents');
+            }
+          }
+          return { token, index: resolvedId, entry: resolvedEntry, itemName, deliveryMode, visual };
+        };
+        const parseFinderMoveDestination = rawDest => {
+          if (typeof rawDest !== 'string') {
+            throw new Error('moveItem requires a non-empty destination folder name or path string');
+          }
+          if (/[\\r\\n\\0]/.test(rawDest)) {
+            throw new Error('moveItem destination cannot contain control characters');
+          }
+          const trimmed = rawDest.trim();
+          if (!trimmed || trimmed.length > 1024) {
+            throw new Error('moveItem requires a non-empty destination folder name or path');
+          }
+          const cleaned = trimmed.length > 1 ? trimmed.replace(/\\/+$/, '') : trimmed;
+          if (!cleaned || cleaned === '/' || cleaned === '~') {
+            throw new Error('moveItem destination must name a concrete target folder');
+          }
+          if (cleaned.startsWith('/') || cleaned.startsWith('~/')) {
+            const segs = cleaned.split('/').filter(Boolean);
+            const expectedBase = segs.length > 0 ? segs[segs.length - 1] : '';
+            if (!expectedBase || expectedBase === '~' || expectedBase === '.' || expectedBase === '..') {
+              throw new Error('moveItem absolute destination must end with a folder name');
+            }
+            return { kind: 'absolute', path: cleaned, expectedBase };
+          }
+          const rawParts = cleaned.split('/');
+          let leadingUps = 0;
+          const childSegments = [];
+          let sawChild = false;
+          for (const part of rawParts) {
+            if (!part || part === '.') continue;
+            if (part === '..') {
+              if (sawChild) {
+                throw new Error('moveItem relative destination cannot use ".." after a folder name; pass an explicit path');
+              }
+              leadingUps++;
+              continue;
+            }
+            sawChild = true;
+            childSegments.push(part);
+          }
+          if (leadingUps === 0 && childSegments.length === 0) {
+            throw new Error('moveItem destination must name a target folder or parent ("..")');
+          }
+          return {
+            kind: 'relative',
+            path: cleaned,
+            leadingUps,
+            childSegments,
+            expectedBase: childSegments.length > 0 ? childSegments[childSegments.length - 1] : '',
+          };
+        };
+        const finderWindowMatchesBase = (rowMap, expectedBase, rawDest) => {
+          if (!expectedBase) return true;
+          const title = getMacWindowTitleFromRows(rowMap);
+          if (!title) return false;
+          if (title === expectedBase || title === rawDest) return true;
+          return title.endsWith('/' + expectedBase);
+        };
+        const finderPathMatchesDestination = (actualPath, destPath) => {
+          const a = normalizeComparePath(actualPath);
+          const d = normalizeComparePath(destPath);
+          if (!a || !d) return false;
+          if (a === d) return true;
+          if (d.startsWith('~/')) {
+            const suffix = d.slice(1);
+            return a.endsWith(suffix);
+          }
+          return false;
+        };
+        const findFinderGoToFieldInRows = rowMap => {
+          if (!rowMap || typeof rowMap.entries !== 'function') return null;
+          for (const [id, entry] of rowMap.entries()) {
+            if (
+              (entry.role === 'AXTextField' || entry.role === 'AXComboBox') &&
+              entry.elemId === 'PathTextField'
+            ) {
+              return { id, entry };
+            }
+          }
+          return null;
+        };
+        const hasNewOwnedWindowNotice = viewRes => {
+          if (!viewRes || !Array.isArray(viewRes.content)) return false;
+          return viewRes.content.some(
+            part => part && part.type === 'text' && typeof part.text === 'string' && /^NEW_OWNED_WINDOW\\b/m.test(part.text),
+          );
+        };
+        const verifyPostClickSelection = (selView, selRows, target, actionLabel) => {
+          if (hasInlineRenameInRows(selRows)) {
+            throw new Error('Inline rename field (ShrinkToFit Text Field) became active after clicking ' + stringify(target.itemName || target.index) + '; ' + actionLabel + ' aborted');
+          }
+          if (selView?.structuredContent?.selected === false || selView?._meta?.selection_confirmed === false) {
+            throw new Error('Target item ' + stringify(target.itemName || target.index) + ' was not selected; ' + actionLabel + ' aborted');
+          }
+          const { items, hasContentView } = collectWindowItemEntries(selRows);
+          const pool = hasContentView ? items.filter(it => it.inContentView) : items.filter(it => !it.inSidebar);
+          const targetMatches = target.itemName
+            ? pool.filter(it => it.label === target.itemName || it.subTexts.includes(target.itemName))
+            : pool.filter(it => it.id === target.index && (!target.entry || it.entry.role === target.entry.role) && !it.label);
+          if (targetMatches.length === 0) {
+            throw new Error('Target item ' + stringify(target.itemName || target.index) + ' is no longer present in the Finder window after click; ' + actionLabel + ' aborted');
+          }
+          const targetRowIds = new Set(targetMatches.map(it => it.parentRowId || it.id));
+          if (targetMatches.some(it => it.entry.selectedFalse)) {
+            throw new Error('Target item ' + stringify(target.itemName || target.index) + ' remained unselected after click; ' + actionLabel + ' aborted');
+          }
+          const targetContainerIds = new Set(targetMatches.map(it => it.containerId || ''));
+          const otherSelected = pool.filter(
+            it =>
+              it.entry.selected &&
+              !targetRowIds.has(it.parentRowId || it.id) &&
+              targetContainerIds.has(it.containerId || ''),
+          );
+          if (otherSelected.length > 0) {
+            throw new Error('Another Finder item remained selected after clicking ' + stringify(target.itemName || target.index) + '; ' + actionLabel + ' aborted');
+          }
+          const treeSelected = targetMatches.some(it => {
+            if (it.entry.selected) return true;
+            if (it.parentRowId) {
+              const parentEnt = selRows.get(it.parentRowId);
+              if (parentEnt && parentEnt.selected) return true;
+            }
+            return false;
+          });
+          const driverSelected =
+            selView?.structuredContent?.selected === true ||
+            selView?._meta?.selection_confirmed === true;
+          if (!treeSelected && !driverSelected) {
+            throw new Error('Target item ' + stringify(target.itemName || target.index) + ' selection could not be confirmed after click; ' + actionLabel + ' aborted');
+          }
+        };
+        const dispatchRawChecked = async (method, args, expectedRev, targetWid = window_id) => {
+          if (revisions.computer !== expectedRev) {
+            throw new Error('Window observation expired; observe again');
+          }
+          invalidateDeliveredCache();
+          const pending = c[method](args);
+          const nextRev = revisions.computer;
+          let res;
+          try {
+            res = await pending;
+          } catch (error) {
+            await attachViewContext(error, async () => {
+              const fresh = await c.get_window_state({pid, window_id: targetWid});
+              return textOf(fresh);
+            });
+          }
+          if (revisions.computer !== nextRev) {
+            throw new Error('Window observation expired; observe again');
+          }
+          if (targetWid !== window_id) {
+            return { raw: res, revision: nextRev };
+          }
+          return hydrateView(res, nextRev, null, true, true, false, wantCompact);
+        };
+        const observeCheckedWindow = async (targetWid, expectedRev, obsOpts) => {
+          if (revisions.computer !== expectedRev) {
+            throw new Error('Window observation expired; observe again');
+          }
+          const observedView = await ui.window(pid, targetWid).observe(obsOpts);
+          const obsInfo = wmGet(viewParsedInfo, observedView);
+          if (!obsInfo || revisions.computer !== obsInfo.revision) {
+            throw new Error('Window observation expired; observe again');
+          }
+          return { view: observedView, info: obsInfo, revision: obsInfo.revision };
+        };
+        const applyVisualAfterAction = async (viewRes, prevText, wantVisual) => {
+          if (!wantVisual || !viewRes || viewRes?._meta?.window_closed === true) return viewRes;
+          const changed = String(viewRes.text || '') !== String(prevText || '');
+          if (wantVisual === 'always' || (wantVisual === 'if_changed' && changed)) {
+            const vInfo = wmGet(viewParsedInfo, viewRes);
+            const vRev = vInfo ? vInfo.revision : revisions.computer;
+            const shot = await observeCheckedWindow(window_id, vRev, { screenshot: true, compact: wantCompact });
+            return shot.view;
+          }
+          return viewRes;
+        };
+        const openItemFromState = async (curSnapId, curRows, curUnchanged, curRev, arg0, arg1, arg2, internalOpts = null) => {
+          if (revisions.computer !== curRev) {
+            throw new Error('Window observation expired; observe again');
+          }
+          const target = resolveItemTargetSpec(curSnapId, curRows, curUnchanged, arg0, arg1, arg2, internalOpts);
+          if (parsed.linuxNative) {
+            const idx = Number(target.index);
+            if (!Number.isSafeInteger(idx) || idx < 0) {
+              throw new Error('Invalid Linux element index for openItem');
+            }
+            invalidateDeliveredCache();
+            const clickPending = c.click_element({element: idx});
+            const clickRev = revisions.computer;
+            await clickPending;
+            if (revisions.computer !== clickRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            const keyPending = c.press_key({pid, window_id, key: 'return'});
+            const keyRev = revisions.computer;
+            const keyRes = await keyPending;
+            if (revisions.computer !== keyRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            const linView = await hydrateView(keyRes, keyRev, null, true, true, false, wantCompact);
+            return applyVisualAfterAction(linView, text, target.visual);
+          }
+          if (!isMacFinderWindowRows(curRows)) {
+            const dblArgs = {pid, window_id, element_token: target.token};
+            if (target.deliveryMode !== undefined) dblArgs.delivery_mode = target.deliveryMode;
+            const dblView = await dispatchRawChecked('double_click', dblArgs, curRev);
+            return applyVisualAfterAction(dblView, text, target.visual);
+          }
+          if (hasInlineRenameInRows(curRows)) {
+            throw new Error('Finish or cancel inline rename (ShrinkToFit Text Field) before calling openItem');
+          }
+          const beforeTitle = getMacWindowTitleFromRows(curRows);
+          const beforeSig = finderItemsSignatureFromRows(curRows);
+          const clickArgs = {
+            pid,
+            window_id,
+            element_token: target.token,
+            verify_selection: true,
+            verify_selection_role: target.entry?.role || '',
+            verify_selection_label: target.itemName || '',
+          };
+          if (target.deliveryMode !== undefined) clickArgs.delivery_mode = target.deliveryMode;
+          if (target.visual !== undefined) clickArgs.visual = target.visual;
+          const selectedView = await dispatchRawChecked('click', clickArgs, curRev);
+          if (selectedView?._meta?.window_closed === true) {
+            return selectedView;
+          }
+          const selInfo = wmGet(viewParsedInfo, selectedView);
+          const selRev = selInfo ? selInfo.revision : revisions.computer;
+          const selRows = selInfo ? selInfo.rows : new Map();
+          verifyPostClickSelection(selectedView, selRows, target, 'openItem');
+          let openedView = await dispatchRawChecked('hotkey', {pid, window_id, keys: ['cmd', 'o'], strict_window: true}, selRev);
+          if (openedView?._meta?.window_closed === true || hasNewOwnedWindowNotice(openedView)) {
+            return openedView;
+          }
+          const openInfo = wmGet(viewParsedInfo, openedView);
+          const afterRows = openInfo ? openInfo.rows : new Map();
+          const afterTitle = getMacWindowTitleFromRows(afterRows);
+          const afterSig = finderItemsSignatureFromRows(afterRows);
+          if (afterTitle === beforeTitle && afterSig === beforeSig) {
+            // Allow Finder one brief settle read when folder navigation finishes asynchronously.
+            const settleRev = openInfo ? openInfo.revision : revisions.computer;
+            await sleepMs(owner, 150);
+            if (revisions.computer !== settleRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            const settledPending = c.get_window_state({pid, window_id});
+            const settledRev = revisions.computer;
+            const settledRes = await settledPending;
+            if (revisions.computer !== settledRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            openedView = await hydrateView(settledRes, settledRev, null, false, true, true, wantCompact);
+          }
+          return applyVisualAfterAction(openedView, text, target.visual);
+        };
+        const openItem = (arg0, arg1, arg2) =>
+          openItemFromState(parsed.snapshotId, parsed.rows, parsed.unchangedFrom, activeRevision, arg0, arg1, arg2, null);
+        const moveItem = async (arg0, arg1, arg2, arg3) => {
+          if (revisions.computer !== activeRevision) {
+            throw new Error('Window observation expired; observe again');
+          }
+          if (platform !== 'darwin' || !isMacFinderWindowRows(parsed.rows)) {
+            throw new Error('moveItem is only supported on macOS Finder windows');
+          }
+          if (hasInlineRenameInRows(parsed.rows)) {
+            throw new Error('Finish or cancel inline rename (ShrinkToFit Text Field) before calling moveItem');
+          }
+          let targetArg0 = arg0;
+          let destRaw = arg1;
+          let optsRaw = arg2;
+          if (typeof arg0 === 'string' && typeof arg1 === 'string' && typeof arg2 === 'string') {
+            targetArg0 = [arg0, arg1];
+            destRaw = arg2;
+            optsRaw = arg3;
+          }
+          const dest = parseFinderMoveDestination(destRaw);
+          const source = resolveItemTargetSpec(parsed.snapshotId, parsed.rows, parsed.unchangedFrom, targetArg0, optsRaw, undefined, { contentOnly: true });
+          if (dest.kind === 'relative' && dest.leadingUps === 0) {
+            const destFolder = resolveItemByName(parsed.snapshotId, parsed.rows, dest.childSegments[0], true);
+            if (destFolder.index === source.index) {
+              throw new Error('Cannot move an item into itself');
+            }
+          }
+          const clickArgs = {
+            pid,
+            window_id,
+            element_token: source.token,
+            verify_selection: true,
+            verify_selection_role: source.entry?.role || '',
+            verify_selection_label: source.itemName || '',
+          };
+          if (source.deliveryMode !== undefined) clickArgs.delivery_mode = source.deliveryMode;
+          let curView = await dispatchRawChecked('click', clickArgs, activeRevision);
+          if (curView?._meta?.window_closed === true) {
+            throw new Error('Finder window closed after selecting source item; move aborted before copying');
+          }
+          let curInfo = wmGet(viewParsedInfo, curView);
+          let curRev = curInfo ? curInfo.revision : revisions.computer;
+          verifyPostClickSelection(curView, curInfo ? curInfo.rows : new Map(), source, 'moveItem');
+          curView = await dispatchRawChecked('hotkey', {
+            pid,
+            window_id,
+            keys: ['cmd', 'c'],
+            strict_window: true,
+            capture_pasteboard_change_count: true,
+          }, curRev);
+          if (curView?._meta?.window_closed === true) {
+            throw new Error('Finder window closed after Cmd+C; move aborted before navigating');
+          }
+          const pbUnavailable = curView?._meta?.pasteboard_change_count_unavailable === true;
+          const pbChanged = curView?._meta?.pasteboard_change_count_changed ?? curView?.structuredContent?.pasteboard_change_count_changed;
+          const copiedPbRaw = curView?._meta?.pasteboard_change_count ?? curView?.structuredContent?.pasteboard_change_count;
+          const copiedPbCount = typeof copiedPbRaw === 'number' && Number.isSafeInteger(copiedPbRaw) ? copiedPbRaw : null;
+          if (pbUnavailable || pbChanged !== true || copiedPbCount === null) {
+            throw new Error('Finder Cmd+C could not verify macOS pasteboard update (pasteboard_change_count missing or unchanged); move aborted before navigating');
+          }
+          curInfo = wmGet(viewParsedInfo, curView);
+          curRev = curInfo ? curInfo.revision : revisions.computer;
+          if (dest.kind === 'relative') {
+            const parentPathOf = rawPath => {
+              const norm = normalizeComparePath(rawPath);
+              if (!norm || norm === '/') return '';
+              const slash = norm.lastIndexOf('/');
+              if (slash < 0) return '';
+              return slash === 0 ? '/' : norm.slice(0, slash);
+            };
+            const baseNameOf = rawPath => {
+              const norm = normalizeComparePath(rawPath);
+              if (!norm || norm === '/') return norm;
+              const slash = norm.lastIndexOf('/');
+              return slash >= 0 ? norm.slice(slash + 1) : norm;
+            };
+            for (let up = 0; up < dest.leadingUps; up++) {
+              const beforeRows = curInfo ? curInfo.rows : new Map();
+              const beforeTitle = getMacWindowTitleFromRows(beforeRows);
+              const beforePath = getMacWindowPathFromRows(beforeRows);
+              curView = await dispatchRawChecked('hotkey', {pid, window_id, keys: ['cmd', 'up'], strict_window: true}, curRev);
+              curInfo = wmGet(viewParsedInfo, curView);
+              curRev = curInfo ? curInfo.revision : revisions.computer;
+              const afterRows = curInfo ? curInfo.rows : new Map();
+              const afterTitle = getMacWindowTitleFromRows(afterRows);
+              const afterPath = getMacWindowPathFromRows(afterRows);
+              let confirmedParent = false;
+              if (beforePath) {
+                const expectedParent = parentPathOf(beforePath);
+                if (expectedParent && afterPath) {
+                  confirmedParent = normalizeComparePath(afterPath) === normalizeComparePath(expectedParent);
+                } else if (expectedParent && afterTitle) {
+                  const expectedBase = baseNameOf(expectedParent);
+                  confirmedParent = Boolean(expectedBase && afterTitle === expectedBase && afterTitle !== beforeTitle);
+                }
+              } else if (beforeTitle && afterTitle && afterTitle !== beforeTitle) {
+                const { items: afterItems, hasContentView: afterHasCV } = collectWindowItemEntries(afterRows);
+                const afterPool = afterHasCV ? afterItems.filter(it => it.inContentView) : afterItems.filter(it => !it.inSidebar);
+                confirmedParent = afterPool.some(it => it.label === beforeTitle || it.subTexts.includes(beforeTitle));
+              }
+              if (!confirmedParent) {
+                throw new Error('Finder could not confirm upward navigation to parent of ' + stringify(beforePath || beforeTitle) + ' (landed on ' + stringify(afterPath || afterTitle) + '); move aborted before pasting');
+              }
+            }
+            for (const seg of dest.childSegments) {
+              const segRows = curInfo ? curInfo.rows : new Map();
+              const segSnapId = curInfo ? curInfo.snapshotId : '';
+              const segUnchanged = curInfo ? curInfo.unchangedFrom : new Set();
+              curView = await openItemFromState(segSnapId, segRows, segUnchanged, curRev, seg, undefined, undefined, { literalName: true, contentOnly: true });
+              curInfo = wmGet(viewParsedInfo, curView);
+              curRev = curInfo ? curInfo.revision : revisions.computer;
+              const enteredRows = curInfo ? curInfo.rows : new Map();
+              if (!finderWindowMatchesBase(enteredRows, seg, seg)) {
+                const actualTitle = getMacWindowTitleFromRows(enteredRows);
+                throw new Error('Finder did not enter destination folder ' + stringify(seg) + ' (window title: ' + stringify(actualTitle) + '); move aborted before pasting');
+              }
+            }
+          } else {
+            const listAppWindows = async rev => {
+              if (revisions.computer !== rev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              const pending = c.list_windows({pid});
+              const nextRev = revisions.computer;
+              const res = await pending;
+              if (revisions.computer !== nextRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              const wins = res?.structuredContent?.windows || res?.windows || [];
+              return { res, wins: Array.isArray(wins) ? wins : [], revision: nextRev };
+            };
+            const preGoRows = curInfo ? curInfo.rows : new Map();
+            const preGoTitle = getMacWindowTitleFromRows(preGoRows);
+            const preGoPath = getMacWindowPathFromRows(preGoRows);
+            const preModalIds = new Set(extractModalWindowIds(curView));
+            const preGoListed = await listAppWindows(curRev);
+            curRev = preGoListed.revision;
+            const preGoWindowIds = new Set(
+              preGoListed.wins.map(w => Number(w?.window_id)).filter(n => Number.isSafeInteger(n) && n > 0),
+            );
+            curView = await dispatchRawChecked('hotkey', {pid, window_id, keys: ['cmd', 'shift', 'g'], strict_window: true}, curRev);
+            curInfo = wmGet(viewParsedInfo, curView);
+            curRev = curInfo ? curInfo.revision : revisions.computer;
+            let goView = curView;
+            let goWid = window_id;
+            let goField = findFinderGoToFieldInRows(curInfo ? curInfo.rows : new Map());
+            for (let attempt = 0; attempt < 3 && !goField; attempt++) {
+              const modalCands = extractModalWindowIds(curView).filter(id => id !== window_id && !preModalIds.has(id));
+              if (modalCands.length === 0) {
+                if (revisions.computer !== curRev) {
+                  throw new Error('Window observation expired; observe again');
+                }
+                const listedPending = c.list_windows({pid});
+                const listedRev = revisions.computer;
+                const listed = await listedPending;
+                if (revisions.computer !== listedRev) {
+                  throw new Error('Window observation expired; observe again');
+                }
+                curRev = listedRev;
+                for (const mid of extractModalWindowIds(listed)) {
+                  if (mid !== window_id && !preModalIds.has(mid) && !modalCands.includes(mid)) {
+                    modalCands.push(mid);
+                  }
+                }
+              }
+              for (const mid of modalCands) {
+                const probed = await observeCheckedWindow(mid, curRev, {full: true});
+                curRev = probed.revision;
+                const found = findFinderGoToFieldInRows(probed.info.rows);
+                if (found) {
+                  goView = probed.view;
+                  goWid = mid;
+                  goField = found;
+                  break;
+                }
+              }
+              if (!goField && attempt < 2) {
+                await sleepMs(owner, 180);
+                const refreshed = await observeCheckedWindow(window_id, curRev, {full: true, compact: wantCompact});
+                curView = refreshed.view;
+                curInfo = refreshed.info;
+                curRev = refreshed.revision;
+                goView = curView;
+                goWid = window_id;
+                goField = findFinderGoToFieldInRows(curInfo.rows);
+              }
+            }
+            if (!goField) {
+              throw new Error('Finder Go to Folder field (PathTextField) did not open; move aborted before pasting');
+            }
+            // Attached Finder GoToWindow sheets expose PathTextField inside the
+            // parent window's AX tree while macOS creates a separate untitled CG
+            // sheet window in front of it; bind strict keyboard calls to that
+            // sheet window when present while keeping element_token calls on goWid.
+            let goInputWid = goWid;
+            if (goWid === window_id) {
+              const postGoListed = await listAppWindows(curRev);
+              curRev = postGoListed.revision;
+              let bestSheet = null;
+              for (const w of postGoListed.wins) {
+                const wid = Number(w?.window_id);
+                if (!Number.isSafeInteger(wid) || wid <= 0 || wid === window_id || preGoWindowIds.has(wid)) continue;
+                if (w?.is_on_screen === false) continue;
+                if (String(w?.title || '').trim() !== '') continue;
+                const z = Number(w?.z_index ?? 0);
+                if (!bestSheet || z > bestSheet.z) bestSheet = { wid, z };
+              }
+              if (bestSheet) {
+                goInputWid = bestSheet.wid;
+              }
+            }
+            const goInfo = wmGet(viewParsedInfo, goView);
+            const goSnapId = goInfo ? goInfo.snapshotId : '';
+            if (!goSnapId) {
+              throw new Error('Finder Go to Folder snapshot_id unavailable; move aborted before pasting');
+            }
+            const goToken = goSnapId + ':' + goField.id;
+            let setOk = false;
+            if (revisions.computer !== curRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            let setRev = curRev;
+            try {
+              const setPending = c.set_value({pid, window_id: goWid, element_token: goToken, value: dest.path});
+              setRev = revisions.computer;
+              const setRes = await setPending;
+              if (revisions.computer !== setRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              if (goWid === window_id) {
+                goView = await hydrateView(setRes, setRev, null, true, true, false, wantCompact);
+              }
+              curRev = setRev;
+              setOk = true;
+            } catch (setErr) {
+              if (revisions.computer !== setRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              if (!shouldAttachAutoContext(setErr)) throw setErr;
+              curRev = setRev;
+            }
+            if (!setOk) {
+              const freshGo = await observeCheckedWindow(goWid, curRev, {full: true});
+              curRev = freshGo.revision;
+              const freshSnapId = freshGo.info.snapshotId || '';
+              const freshField = findFinderGoToFieldInRows(freshGo.info.rows);
+              if (!freshField || !freshSnapId) {
+                throw new Error('Finder Go to Folder field disappeared before entering path; move aborted before pasting');
+              }
+              const freshTok = freshSnapId + ':' + freshField.id;
+              const clickedGo = await dispatchRawChecked('click', {pid, window_id: goWid, element_token: freshTok}, curRev, goWid);
+              curRev = goWid === window_id ? (wmGet(viewParsedInfo, clickedGo)?.revision ?? revisions.computer) : clickedGo.revision;
+              const selAllGo = await dispatchRawChecked('hotkey', {pid, window_id: goInputWid, keys: ['cmd', 'a'], strict_window: true}, curRev, goInputWid);
+              curRev = goInputWid === window_id ? (wmGet(viewParsedInfo, selAllGo)?.revision ?? revisions.computer) : selAllGo.revision;
+              const typedGo = await dispatchRawChecked('type_text', {pid, window_id: goInputWid, text: dest.path, strict_window: true}, curRev, goInputWid);
+              curRev = goInputWid === window_id ? (wmGet(viewParsedInfo, typedGo)?.revision ?? revisions.computer) : typedGo.revision;
+            }
+            for (let submitAttempt = 0; submitAttempt < 2; submitAttempt++) {
+              if (revisions.computer !== curRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              const retPending = c.press_key({pid, window_id: goInputWid, key: 'return', strict_window: true});
+              const retRev = revisions.computer;
+              await retPending;
+              if (revisions.computer !== retRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              curRev = retRev;
+              await sleepMs(owner, 180);
+              const postSubmit = await observeCheckedWindow(window_id, curRev, {full: true, compact: wantCompact});
+              curView = postSubmit.view;
+              curInfo = postSubmit.info;
+              curRev = postSubmit.revision;
+              const stillInSheet = Boolean(findFinderGoToFieldInRows(curInfo.rows));
+              if (stillInSheet) continue;
+              const stillModal = goWid !== window_id && extractModalWindowIds(curView).includes(goWid);
+              if (!stillModal) break;
+              // Re-inspect the modal live before allowing a second Return so an
+              // overwrite/confirmation dialog replacing GoToWindow is never confirmed.
+              const modalLive = await observeCheckedWindow(goWid, curRev, {full: true});
+              curRev = modalLive.revision;
+              if (!findFinderGoToFieldInRows(modalLive.info.rows)) {
+                throw new Error('Finder modal window ' + goWid + ' changed after Go to Folder Return (PathTextField absent); move aborted before pasting');
+              }
+            }
+            const postGoRows = curInfo ? curInfo.rows : new Map();
+            const postGoModals = extractModalWindowIds(curView).filter(id => id !== window_id && !preModalIds.has(id));
+            const goStillOpen =
+              Boolean(findFinderGoToFieldInRows(postGoRows)) ||
+              postGoModals.length > 0 ||
+              hasModalOrSheetInRows(postGoRows);
+            const postGoPath = getMacWindowPathFromRows(postGoRows);
+            const pathVerified = postGoPath ? finderPathMatchesDestination(postGoPath, dest.path) : false;
+            const pathMismatch = Boolean(postGoPath && !pathVerified);
+            const sameBaseUnverified = !pathVerified && preGoTitle === dest.expectedBase;
+            if (
+              goStillOpen ||
+              pathMismatch ||
+              sameBaseUnverified ||
+              (!pathVerified && !finderWindowMatchesBase(postGoRows, dest.expectedBase, dest.path))
+            ) {
+              const actualTitle = getMacWindowTitleFromRows(postGoRows);
+              throw new Error('Finder did not confirm navigation to ' + stringify(dest.path) + ' (window title: ' + stringify(actualTitle) + '); move aborted before pasting');
+            }
+            if (preGoPath && postGoPath && normalizeComparePath(preGoPath) === normalizeComparePath(postGoPath) && !finderPathMatchesDestination(postGoPath, dest.path)) {
+              throw new Error('Finder remained at ' + stringify(postGoPath) + ' instead of ' + stringify(dest.path) + '; move aborted before pasting');
+            }
+          }
+          const itemPresentInDest = rowsMap => {
+            if (!source.itemName) return true;
+            const { items, hasContentView } = collectWindowItemEntries(rowsMap);
+            const pool = hasContentView ? items.filter(it => it.inContentView) : items.filter(it => !it.inSidebar);
+            return pool.some(it => it.label === source.itemName || it.subTexts.includes(source.itemName));
+          };
+          const prePasteRows = curInfo ? curInfo.rows : new Map();
+          const existedBeforePaste = itemPresentInDest(prePasteRows);
+          let prePasteWindowIds = null;
+          if (existedBeforePaste) {
+            if (revisions.computer !== curRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            const preListPending = c.list_windows({pid});
+            const preListRev = revisions.computer;
+            const preListRes = await preListPending;
+            if (revisions.computer !== preListRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            curRev = preListRev;
+            const preList = (preListRes?.structuredContent?.windows || preListRes?.windows || []);
+            prePasteWindowIds = new Set(preList.map(w => Number(w.window_id)).filter(n => Number.isSafeInteger(n)));
+          }
+          const pasteArgs = {
+            pid,
+            window_id,
+            keys: ['cmd', 'option', 'v'],
+            strict_window: true,
+            expected_pasteboard_change_count: copiedPbCount,
+          };
+          curView = await dispatchRawChecked('hotkey', pasteArgs, curRev);
+          curInfo = wmGet(viewParsedInfo, curView);
+          curRev = curInfo ? curInfo.revision : revisions.computer;
+          let postRows = curInfo ? curInfo.rows : new Map();
+          if (hasModalOrSheetInRows(postRows) || extractModalWindowIds(curView).some(id => id !== window_id)) {
+            return curView;
+          }
+          const needCollisionSettle = existedBeforePaste;
+          for (let wait = 0; wait < 2 && (needCollisionSettle || !itemPresentInDest(postRows)); wait++) {
+            await sleepMs(owner, 200);
+            if (revisions.computer !== curRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            const settlePending = c.get_window_state({pid, window_id});
+            const settleRev = revisions.computer;
+            const settleRes = await settlePending;
+            if (revisions.computer !== settleRev) {
+              throw new Error('Window observation expired; observe again');
+            }
+            curView = await hydrateView(settleRes, settleRev, null, false, true, true, wantCompact);
+            curInfo = wmGet(viewParsedInfo, curView);
+            curRev = curInfo ? curInfo.revision : revisions.computer;
+            postRows = curInfo ? curInfo.rows : new Map();
+            if (hasModalOrSheetInRows(postRows) || extractModalWindowIds(curView).some(id => id !== window_id)) {
+              return curView;
+            }
+            if (needCollisionSettle && prePasteWindowIds) {
+              const postListPending = c.list_windows({pid});
+              const postListRev = revisions.computer;
+              const postListRes = await postListPending;
+              if (revisions.computer !== postListRev) {
+                throw new Error('Window observation expired; observe again');
+              }
+              curRev = postListRev;
+              const postList = (postListRes?.structuredContent?.windows || postListRes?.windows || []);
+              if (postList.some(w => Number.isSafeInteger(Number(w.window_id)) && !prePasteWindowIds.has(Number(w.window_id)))) {
+                return curView;
+              }
+            }
+          }
+          if (existedBeforePaste && source.itemName) {
+            throw new Error('Move collision outcome unconfirmed: destination already contained ' + stringify(source.itemName) + ' and no overwrite prompt appeared; inspect Finder windows before retrying');
+          }
+          if (!existedBeforePaste && source.itemName && !itemPresentInDest(postRows)) {
+            throw new Error('Move could not be confirmed: ' + stringify(source.itemName) + ' did not appear in the destination Finder window; inspect v.text before retrying');
+          }
+          return curView;
+        };
         const doubleClick = (roleOrIdx, nameOrOpts, maybeOpts) => send('double_click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts, false));
         const rightClick = (roleOrIdx, nameOrOpts, maybeOpts) => send('right_click', () => buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts, false));
         const viewObserve = obsOpts => observe({
@@ -5308,6 +7587,43 @@ const bridgeBytecode =
           invokeMenu: viewInvokeMenu,
           invoke_menu: viewInvokeMenu,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => {
+            const isCoord = Boolean(parseCoordTarget(roleOrIdx));
+            const clickOpt =
+              (maybeOpts && typeof maybeOpts === 'object' && !Array.isArray(maybeOpts))
+                ? maybeOpts
+                : ((nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts))
+                  ? nameOrOpts
+                  : (isCoord && roleOrIdx && typeof roleOrIdx === 'object' ? roleOrIdx : null));
+            const wantDouble = Boolean(clickOpt && (clickOpt.doubleClick === true || clickOpt.double_click === true));
+            if (wantDouble) {
+              if (!isCoord && (parsed.linuxNative || isMacFinderWindowRows(parsed.rows))) {
+                return openItemFromState(parsed.snapshotId, parsed.rows, parsed.unchangedFrom, activeRevision, roleOrIdx, nameOrOpts, maybeOpts, { allowVisual: true });
+              }
+              const wantVisual = clickOpt && clickOpt.visual !== undefined ? clickOpt.visual : undefined;
+              if (wantVisual !== undefined && wantVisual !== 'always' && wantVisual !== 'if_changed') {
+                return Promise.reject(new Error('Unsupported window visual mode; use always or if_changed'));
+              }
+              if (isCoord && parsed.linuxNative) {
+                const coords = parseCoordTarget(roleOrIdx);
+                return (async () => {
+                  const first = await dispatchRawChecked('click', {x: coords.x, y: coords.y, button: 'left'}, activeRevision);
+                  const firstRev = wmGet(viewParsedInfo, first)?.revision ?? revisions.computer;
+                  const second = await dispatchRawChecked('click', {x: coords.x, y: coords.y, button: 'left'}, firstRev);
+                  return applyVisualAfterAction(second, text, wantVisual);
+                })();
+              }
+              if (wantVisual !== undefined) {
+                const strippedOpt = {...clickOpt};
+                delete strippedOpt.visual;
+                const nextNameOrOpts = nameOrOpts === clickOpt ? strippedOpt : nameOrOpts;
+                const nextMaybeOpts = maybeOpts === clickOpt ? strippedOpt : maybeOpts;
+                const nextRoleOrIdx = roleOrIdx === clickOpt ? strippedOpt : roleOrIdx;
+                return doubleClick(nextRoleOrIdx, nextNameOrOpts, nextMaybeOpts).then(v =>
+                  applyVisualAfterAction(v, text, wantVisual),
+                );
+              }
+              return doubleClick(roleOrIdx, nameOrOpts, maybeOpts);
+            }
             if (parsed.linuxNative && !parseCoordTarget(roleOrIdx)) {
               return send('click_element', () => {
                 const args = buildPointerArgs(roleOrIdx, nameOrOpts, maybeOpts);
@@ -5326,6 +7642,10 @@ const bridgeBytecode =
           },
           doubleClick,
           double_click: doubleClick,
+          openItem,
+          open_item: openItem,
+          moveItem,
+          move_item: moveItem,
           rightClick,
           right_click: rightClick,
           clickMany,
@@ -5585,6 +7905,7 @@ const bridgeBytecode =
         const emptyTree = Boolean(state && isEmptyDesktopTree(state.text, parsedHasRows));
         const winFullText = parsed.fullText ? (parsed.fullText + notesSuffix) : text;
         wmSet(viewParsedInfo, viewObj, {
+          snapshotId: parsed.snapshotId,
           hasRows: parsedHasRows,
           get rows() { return resolveParsedRows(); },
           reindexed: Boolean(parsed.reindexed),
@@ -5604,6 +7925,7 @@ const bridgeBytecode =
         const partialReason = isFiltered
           ? 'filtered window view'
           : (parsed.reindexed ? 'reindexed diff view' : (isPartial ? 'partial window view' : ''));
+        let cachedTruncatedReason;
         let cachedLiveURL;
         wmSet(viewDriverFlags, viewObj, Object.freeze({
           botWall: Boolean(result?._meta?.bot_wall?.detected),
@@ -5617,7 +7939,10 @@ const bridgeBytecode =
           windowTreeEmpty: result?._meta?.window_tree_empty === true,
           partial: isPartial,
           partialReason,
-          truncatedReason: detectTruncatedOrOmittedTree(result, winFullText),
+          get truncatedReason() {
+            if (cachedTruncatedReason === undefined) cachedTruncatedReason = detectTruncatedOrOmittedTree(result, winFullText);
+            return cachedTruncatedReason;
+          },
           getRevision: () => activeRevision,
           get liveURL() {
             if (cachedLiveURL === undefined) cachedLiveURL = extractLiveDesktopURL(result, winFullText, resolveParsedRows());
@@ -5633,7 +7958,8 @@ const bridgeBytecode =
             wmSet(viewCompactWire, viewObj, {
               text: info.partText + notesSuffix,
               partText: info.partText,
-              rawPartText: info.rawPartText,
+              rawPartIndex: typeof info.rawPartIndex === 'number' ? info.rawPartIndex : -1,
+              rawPartText: info.rawPartText || '',
             });
           } else if (parsed.expandedText && parsed.compactExpandedText) {
             wmSet(viewCompactWire, viewObj, {
@@ -5692,6 +8018,10 @@ const bridgeBytecode =
         get clickAt() { return unread(); },
         get doubleClick() { return unread(); },
         get double_click() { return unread(); },
+        get openItem() { return unread(); },
+        get open_item() { return unread(); },
+        get moveItem() { return unread(); },
+        get move_item() { return unread(); },
         get rightClick() { return unread(); },
         get right_click() { return unread(); },
         get clickMany() { return unread(); },
@@ -7113,6 +9443,10 @@ const bridgeBytecode =
         clickAt,
         doubleClick: (...args) => actOnApp('doubleClick', args),
         double_click: (...args) => actOnApp('doubleClick', args),
+        openItem: (...args) => actOnApp('openItem', args),
+        open_item: (...args) => actOnApp('openItem', args),
+        moveItem: (...args) => actOnApp('moveItem', args),
+        move_item: (...args) => actOnApp('moveItem', args),
         rightClick: (...args) => actOnApp('rightClick', args),
         right_click: (...args) => actOnApp('rightClick', args),
         clickMany: (...args) => actOnApp('clickMany', args),
@@ -7340,11 +9674,31 @@ async function initGuest(preserveSession = false) {
           ),
         ),
     );
+    using hostParseRowsFn = guest.newFunction(
+      "__hostParseWindowRows",
+      (rawHandle, isDiffHandle, includeRawHandle) =>
+        guest.newString(
+          hostParseWindowRows(
+            rawHandle.toString(),
+            Boolean(
+              isDiffHandle &&
+              !isDiffHandle.isUndefined &&
+              isDiffHandle.toString() === "true",
+            ),
+            Boolean(
+              includeRawHandle &&
+              !includeRawHandle.isUndefined &&
+              includeRawHandle.toString() === "true",
+            ),
+          ),
+        ),
+    );
     using bootResult = guest.callFunction(
       initBridge,
       guest.undefined,
       hostUtf8Fn,
       hostCompactWinFn,
+      hostParseRowsFn,
     );
     void bootResult;
     guest.executePendingJobs();
@@ -7382,7 +9736,7 @@ function annotateGuestError(errMessage) {
     return `${errMessage} (v.text, v.url, and v.title are plain strings, not functions; read them without ())`;
   }
   if (
-    /(?:^|[^\w$.])ui\.(?:click|doubleClick|double_click|rightClick|right_click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|zoom|bring_to_front|bringToFront|invoke_menu|invokeMenu|list_windows|get_window_state)\s*\(/.test(
+    /(?:^|[^\w$.])ui\.(?:click|doubleClick|double_click|openItem|open_item|moveItem|move_item|rightClick|right_click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|zoom|bring_to_front|bringToFront|invoke_menu|invokeMenu|list_windows|get_window_state)\s*\(/.test(
       currentCode,
     )
   ) {
@@ -7782,7 +10136,7 @@ function computeReplyCompactInfo(value) {
         surface: "window",
         text: compacted,
         partText: compacted,
-        rawPartText: rawPart,
+        rawPartIndex: winIdx,
       };
     }
     return null;
@@ -7861,7 +10215,7 @@ function computeReplyCompactInfo(value) {
       surface: "page",
       text: compactedJoined,
       partText: compactedJoined,
-      rawPartText: "",
+      rawPartIndex: -1,
       compactParts,
     };
   }
@@ -8063,7 +10417,7 @@ function prepareHostReplyForBridge(message) {
           mode,
           text: compactJoined,
           partText: compactJoined,
-          rawPartText: "",
+          rawPartIndex: -1,
           compactParts,
           ...(compactJoined !== rawJoined
             ? { rawText: rawJoined, rawParts }

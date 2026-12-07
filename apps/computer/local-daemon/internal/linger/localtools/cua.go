@@ -1502,6 +1502,15 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 		result, err = c.sendKeys(ctx, name, arguments, int(arguments["pid"].(float64)))
 		return result, false, 0, err
 	}
+	verifySelection, _ := arguments["verify_selection"].(bool)
+	verifySelectionRole, _ := arguments["verify_selection_role"].(string)
+	verifySelectionLabel, _ := arguments["verify_selection_label"].(string)
+	delete(arguments, "strict_window")
+	delete(arguments, "capture_pasteboard_change_count")
+	delete(arguments, "expected_pasteboard_change_count")
+	delete(arguments, "verify_selection")
+	delete(arguments, "verify_selection_role")
+	delete(arguments, "verify_selection_label")
 	if runtime.GOOS == "darwin" && (name == "bring_to_front" || name == "invoke_menu") && arguments["window_id"] == nil && arguments["pid"] != nil {
 		if ctx.Value(cuaWindowResolved{}) == nil {
 			if wid, ok := c.resolveWindowID(ctx, arguments["pid"], name == "bring_to_front"); ok {
@@ -1853,7 +1862,89 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 			result = withNote(result, strings.TrimSpace(doubleClickFallbackHint(runtime.GOOS)))
 		}
 	}
+	if err == nil && !failed(result) && runtime.GOOS == "darwin" && name == "click" && verifySelection {
+		result = c.attachMacClickSelectionMeta(ctx, arguments, verifySelectionRole, verifySelectionLabel, result)
+	}
 	return result, activatedForeground, focusMs, err
+}
+
+func (c *cuaSession) attachMacClickSelectionMeta(ctx context.Context, arguments map[string]any, role, label string, result json.RawMessage) json.RawMessage {
+	var clickMeta struct {
+		Structured struct {
+			Selected *bool `json:"selected"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &clickMeta) == nil && clickMeta.Structured.Selected != nil {
+		return attachSelectionMeta(result, *clickMeta.Structured.Selected)
+	}
+	if c.client == nil || arguments["pid"] == nil || arguments["window_id"] == nil {
+		return result
+	}
+	selector := map[string]any{}
+	if r := strings.TrimSpace(role); r != "" {
+		selector["role"] = r
+	}
+	if l := strings.TrimSpace(label); l != "" {
+		selector["label_contains"] = l
+	}
+	if len(selector) == 0 {
+		return result
+	}
+	vArgs := map[string]any{
+		"pid":            arguments["pid"],
+		"window_id":      arguments["window_id"],
+		"timeout_ms":     0,
+		"stable_samples": 1,
+		"expect": []map[string]any{
+			{
+				"element": map[string]any{
+					"selector": selector,
+					"selected": true,
+				},
+			},
+		},
+	}
+	if sess, ok := arguments["session"]; ok && sess != nil {
+		vArgs["session"] = sess
+	}
+	vRes, vErr := c.client.request(ctx, "tools/call", map[string]any{"name": "verify_state", "arguments": vArgs})
+	if vErr != nil || failed(vRes) {
+		return result
+	}
+	var parsed struct {
+		Structured struct {
+			Status string `json:"status"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(vRes, &parsed) != nil {
+		return result
+	}
+	switch parsed.Structured.Status {
+	case "satisfied":
+		return attachSelectionMeta(result, true)
+	case "unsatisfied":
+		return attachSelectionMeta(result, false)
+	default:
+		return result
+	}
+}
+
+func attachSelectionMeta(result json.RawMessage, confirmed bool) json.RawMessage {
+	var payload map[string]any
+	if json.Unmarshal(result, &payload) != nil {
+		return result
+	}
+	meta, _ := payload["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["selection_confirmed"] = confirmed
+	payload["_meta"] = meta
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return result
+	}
+	return encoded
 }
 
 func isNoScreenshotFrameError(result json.RawMessage) bool {
@@ -5921,6 +6012,68 @@ var setClipboard = func(ctx context.Context, text string) (func(), error) {
 	}, nil
 }
 
+// pasteboardChangeCountScript reads the monotonic macOS general pasteboard
+// change count so Finder copy-then-move operations can confirm the copy took
+// effect and abort before pasting if another process mutated the clipboard.
+const pasteboardChangeCountScript = `ObjC.import('AppKit');
+function run() {
+	return String($.NSPasteboard.generalPasteboard.changeCount);
+}
+`
+
+// readMacPasteboardChangeCount returns the current macOS general pasteboard
+// changeCount. Overridden in unit tests.
+var readMacPasteboardChangeCount = func(ctx context.Context) (int64, error) {
+	readCtx, cancel := context.WithTimeout(ctx, pasteboardTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(readCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", pasteboardChangeCountScript).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+}
+
+func attachPasteboardUnavailableMeta(result json.RawMessage) json.RawMessage {
+	var payload map[string]any
+	if json.Unmarshal(result, &payload) != nil {
+		return result
+	}
+	meta, _ := payload["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["pasteboard_change_count_unavailable"] = true
+	payload["_meta"] = meta
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return result
+	}
+	return encoded
+}
+
+func attachPasteboardMeta(result json.RawMessage, count int64, changed bool) json.RawMessage {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(result, &top) != nil {
+		return result
+	}
+	var meta map[string]any
+	if rawMeta, ok := top["_meta"]; ok {
+		_ = json.Unmarshal(rawMeta, &meta)
+	}
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["pasteboard_change_count"] = count
+	meta["pasteboard_change_count_changed"] = changed
+	if encodedMeta, err := json.Marshal(meta); err == nil {
+		top["_meta"] = encodedMeta
+	}
+	if encoded, err := json.Marshal(top); err == nil {
+		return encoded
+	}
+	return result
+}
+
 // pasteboardTimeout bounds one pasteboard save or restore.
 const pasteboardTimeout = 5 * time.Second
 
@@ -5944,8 +6097,25 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 			keys[field] = value
 		}
 	}
+	strictWindow, _ := arguments["strict_window"].(bool)
+	capturePasteboard, _ := arguments["capture_pasteboard_change_count"].(bool)
+	expectedPasteboard, hasExpectedPasteboard := asFloat64(arguments["expected_pasteboard_change_count"])
+	if runtime.GOOS == "darwin" && hasExpectedPasteboard {
+		curCount, countErr := readMacPasteboardChangeCount(ctx)
+		if countErr != nil || curCount != int64(expectedPasteboard) {
+			return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: macOS pasteboard changed externally since copy; move aborted before pasting: %w", errNotSent)
+		}
+	}
+	var beforePasteboardCount int64
+	var beforePasteboardErr error
+	if runtime.GOOS == "darwin" && capturePasteboard {
+		beforePasteboardCount, beforePasteboardErr = readMacPasteboardChangeCount(ctx)
+	}
+	if strictWindow && arguments["window_id"] == nil {
+		return nil, fmt.Errorf("COMPUTER_INPUT_NOT_SENT: strict_window input requires an explicit window_id: %w", errNotSent)
+	}
 	useDesktopScope := arguments["window_id"] == nil
-	if !useDesktopScope && runtime.GOOS == "darwin" {
+	if !useDesktopScope && !strictWindow && runtime.GOOS == "darwin" {
 		if panelKnown, hasPanel := ctx.Value(cuaTargetPanelKey{}).(bool); hasPanel {
 			useDesktopScope = panelKnown
 		} else if pidVal, ok := asFloat64(arguments["pid"]); ok && pidVal > 0 {
@@ -5966,7 +6136,7 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 	}
 	allowAttachedSheet, _ := ctx.Value(cuaAttachedSheetKey{}).(bool)
 	text, _ := arguments["text"].(string)
-	if name == "type_text" && (arguments["window_id"] == nil || allowAttachedSheet) {
+	if name == "type_text" && (arguments["window_id"] == nil || (!strictWindow && allowAttachedSheet)) {
 		// Cua inserts text into the app's focused element through
 		// accessibility: bound to the pid, atomic, and free of autocorrect.
 		// It refuses before sending when it cannot tell which window has the
@@ -6036,7 +6206,7 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 			return nil, err
 		}
 		if failed(result) {
-			if sent == 0 && !retriedDesktop && arguments["window_id"] != nil && isExactWindowFocusRefusal(result) {
+			if !strictWindow && sent == 0 && !retriedDesktop && arguments["window_id"] != nil && isExactWindowFocusRefusal(result) {
 				// Inline editors (such as Finder's ShrinkToFit Text Field) and
 				// attached sheets can hold key focus inside the frontmost app
 				// while the parent AXWindow does not match exact-window focus.
@@ -6064,6 +6234,30 @@ func (c *cuaSession) sendKeys(ctx context.Context, name string, arguments map[st
 			return result, nil
 		}
 		sent = max(end, 1)
+	}
+	if runtime.GOOS == "darwin" && capturePasteboard && !failed(result) {
+		if beforePasteboardErr != nil {
+			result = attachPasteboardUnavailableMeta(result)
+		} else {
+			afterCount := beforePasteboardCount
+			var afterErr error
+			for attempt := 0; attempt < 4; attempt++ {
+				afterCount, afterErr = readMacPasteboardChangeCount(ctx)
+				if afterErr == nil && afterCount != beforePasteboardCount {
+					break
+				}
+				if attempt < 3 {
+					if sleepContext(ctx, 80*time.Millisecond) != nil {
+						break
+					}
+				}
+			}
+			if afterErr == nil {
+				result = attachPasteboardMeta(result, afterCount, afterCount != beforePasteboardCount)
+			} else {
+				result = attachPasteboardUnavailableMeta(result)
+			}
+		}
 	}
 	return result, nil
 }

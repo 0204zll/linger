@@ -677,6 +677,36 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 		t.Fatalf("linux playbook leaked another OS: %s", linuxGuide)
 	}
 
+	// Verify Linux (active) rows and high-priority dialog controls survive
+	// even when dozens of ordinary text fields precede them in the middle section.
+	var tfTree strings.Builder
+	tfTree.WriteString("window_id=9 pid=42 snapshot_id=s11\n")
+	for i := 0; i < 18; i++ {
+		fmt.Fprintf(&tfTree, "- [%d] AXStaticText \"Header_%02d\"\n", i, i)
+	}
+	for i := 18; i < 98; i++ {
+		fmt.Fprintf(&tfTree, "- [%d] AXTextField \"Field_%03d_%s\"\n", i, i, strings.Repeat("x", 32))
+	}
+	tfTree.WriteString("- [98] table cell \"LinuxActiveCell\" (active, focused)\n")
+	tfTree.WriteString("- [99] AXRow \"SelectedTargetRow\" [selected]\n")
+	tfTree.WriteString("- [100] AXButton \"ConfirmDialog\" [id=OKButton]\n")
+	for i := 101; i < 130; i++ {
+		fmt.Fprintf(&tfTree, "- [%d] AXRow \"Tail_%03d_%s\"\n", i, i, strings.Repeat("y", 32))
+	}
+	tfCompacted := compactWindowTreeText(tfTree.String(), 2200)
+	if tfCompacted == "" {
+		t.Fatal("expected compactWindowTreeText to compact text-field-heavy window tree")
+	}
+	for _, want := range []string{
+		`[98] table cell "LinuxActiveCell" (active, focused)`,
+		`[99] AXRow "SelectedTargetRow" [selected]`,
+		`[100] AXButton "ConfirmDialog" [id=OKButton]`,
+	} {
+		if !strings.Contains(tfCompacted, want) {
+			t.Fatalf("compactWindowTreeText starved high-priority middle line %q behind ordinary text fields:\n%s", want, tfCompacted)
+		}
+	}
+
 	macGuide := buildUIPlaybook("darwin", false, true)
 	if !strings.Contains(macGuide, "macOS desktop surface") || strings.Contains(macGuide, "Browser surface") {
 		t.Fatalf("computer-only mac playbook wrong sections: %s", macGuide)
@@ -3962,5 +3992,44 @@ func TestBotWallDetectionPreservedWhenViewportScopePrunesChallengeIframe(t *test
 	_, manySignal, _, _, _ := annotateBotWallForChannelMode(manyPayload, botWallChannelAgentCDP, "https://shop.example/item/42", "", false)
 	if manySignal == nil || !manySignal.Detected || manySignal.Family != "cloudflare" {
 		t.Fatalf("expected 71st _meta.frameURLs challenge URL to trigger cloudflare bot_wall, got %+v", manySignal)
+	}
+}
+
+func TestCompactWindowTreeTextLanguageAgnosticImportantLinesAndPlaybook(t *testing.T) {
+	var tree strings.Builder
+	tree.WriteString("window_id=9 pid=42 snapshot_id=s1\n")
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&tree, "- [%d] AXRow \"HeaderRow_%03d_%s\"\n", i, i, strings.Repeat("a", 40))
+	}
+	tree.WriteString("- [41] AXRow \"CheckedMiddle\" [checked]\n")
+	tree.WriteString("- [42] AXRow \"ExpandedMiddle\" [expanded]\n")
+	tree.WriteString("- [43] AXButton \"ConfirmLocal\" [id=OKButton]\n")
+	tree.WriteString("- [44] AXButton \"AbortLocal\" [id=CancelButton]\n")
+	for i := 45; i <= 100; i++ {
+		fmt.Fprintf(&tree, "- [%d] AXRow \"TailFiller_%03d_%s\"\n", i, i, strings.Repeat("b", 40))
+	}
+	tree.WriteString("- [101] AXButton \"FinalAction\" [default]")
+
+	compacted := compactWindowTreeText(tree.String(), 2200)
+	if compacted == "" {
+		t.Fatal("expected compactWindowTreeText to compact oversized window tree")
+	}
+	for _, want := range []string{
+		`[41] AXRow "CheckedMiddle" [checked]`,
+		`[42] AXRow "ExpandedMiddle" [expanded]`,
+		`id=OKButton`,
+		`id=CancelButton`,
+		`[101] AXButton "FinalAction" [default]`,
+	} {
+		if !strings.Contains(compacted, want) {
+			t.Fatalf("compactWindowTreeText dropped language-agnostic control %q:\n%s", want, compacted)
+		}
+	}
+
+	macGuide := buildUIPlaybook("darwin", false, true)
+	for _, want := range []string{"v.openItem(", "v.moveItem("} {
+		if !strings.Contains(macGuide, want) {
+			t.Fatalf("macOS buildUIPlaybook missing %q", want)
+		}
 	}
 }

@@ -6147,3 +6147,362 @@ func TestMixtureOfGroundingHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictWindowSendKeysAndPasteboardGuards(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sendKeys strict window and pasteboard guard test")
+	}
+
+	shortenForTest(t, &windowViewDelay, 0)
+	shortenForTest(t, &windowQuickViewDelay, 0)
+	selfPID := os.Getpid()
+	origFront := frontmostPID
+	origPanels := modalPanels
+	origActivate := activateAppPID
+	origEveryday := everydayChromePID
+	origPasteboard := readMacPasteboardChangeCount
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		modalPanels = origPanels
+		activateAppPID = origActivate
+		everydayChromePID = origEveryday
+		readMacPasteboardChangeCount = origPasteboard
+	})
+
+	frontmostPID = func(context.Context) (int, error) { return selfPID, nil }
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	activateAppPID = func(context.Context, int) {}
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+
+	var mu sync.Mutex
+	var hotkeyCalls []map[string]any
+	var clickCalls []map[string]any
+	var verifyStateCalls []map[string]any
+	var keyOpCalls []map[string]any
+	refuseExactFocus := false
+	verifyStatus := "satisfied"
+	var pbCount int64 = 10
+	var pbErr error
+	bumpPasteboardOnHotkey := false
+
+	readMacPasteboardChangeCount = func(context.Context) (int64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if pbErr != nil {
+			return 0, pbErr
+		}
+		return pbCount, nil
+	}
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			var reply map[string]any
+			switch req.Params.Name {
+			case "check_permissions":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true, "source": map[string]string{"attribution": "driver-daemon"}}}
+			case "start_session":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "started"}}, "structuredContent": map[string]any{"session": req.Params.Arguments["session"], "active": true}}
+			case "bring_to_front":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "brought"}}}
+			case "list_windows":
+				reply = map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"pid": selfPID, "window_id": 77, "app_name": "Finder", "title": "Archive", "layer": 0, "z_index": 10, "is_on_screen": true, "bounds": map[string]any{"width": 800, "height": 600}},
+						},
+					},
+				}
+			case "get_window_state":
+				reply = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=77 pid=%d snapshot_id=s1\n\n- [0] AXWindow \"Archive\" [id=FinderWindow]", selfPID)}},
+					"structuredContent": map[string]any{"snapshot_id": "s1", "pid": selfPID, "window_id": 77},
+				}
+			case "hotkey":
+				argsCopy := make(map[string]any, len(req.Params.Arguments))
+				for k, v := range req.Params.Arguments {
+					argsCopy[k] = v
+				}
+				mu.Lock()
+				hotkeyCalls = append(hotkeyCalls, argsCopy)
+				refuse := refuseExactFocus
+				if bumpPasteboardOnHotkey {
+					pbCount++
+				}
+				mu.Unlock()
+				if refuse {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "exact target window did not become focused"}},
+						"structuredContent": map[string]any{"effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "sent"}}}
+				}
+			case "type_text", "press_key":
+				argsCopy := make(map[string]any, len(req.Params.Arguments))
+				for k, v := range req.Params.Arguments {
+					argsCopy[k] = v
+				}
+				mu.Lock()
+				keyOpCalls = append(keyOpCalls, argsCopy)
+				refuse := refuseExactFocus
+				mu.Unlock()
+				if refuse {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "exact target window did not become focused"}},
+						"structuredContent": map[string]any{"effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+				}
+			case "click":
+				argsCopy := make(map[string]any, len(req.Params.Arguments))
+				for k, v := range req.Params.Arguments {
+					argsCopy[k] = v
+				}
+				mu.Lock()
+				clickCalls = append(clickCalls, argsCopy)
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+			case "verify_state":
+				argsCopy := make(map[string]any, len(req.Params.Arguments))
+				for k, v := range req.Params.Arguments {
+					argsCopy[k] = v
+				}
+				mu.Lock()
+				verifyStateCalls = append(verifyStateCalls, argsCopy)
+				st := verifyStatus
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": st}}, "structuredContent": map[string]any{"status": st}}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": reply}); err != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	c := &cuaSession{
+		op:           &operation{manager: mgr, label: "op-strict"},
+		client:       client,
+		label:        "s-strict",
+		started:      true,
+		named:        map[int]float64{selfPID: 77},
+		focus:        map[int]focusRecord{},
+		desktopCheck: func() error { return nil },
+	}
+
+	// 1. strict_window prevents desktop-scope retry when exact target window loses focus.
+	mu.Lock()
+	refuseExactFocus = true
+	hotkeyCalls = nil
+	mu.Unlock()
+	res, err := c.call(t.Context(), "hotkey", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"keys":["cmd","option","v"],"strict_window":true}`, selfPID)))
+	if err == nil && !failed(res) {
+		t.Fatalf("expected strict_window focus refusal to fail without desktop retry, got res=%s", res)
+	}
+	mu.Lock()
+	gotCalls := append([]map[string]any(nil), hotkeyCalls...)
+	mu.Unlock()
+	if len(gotCalls) != 1 {
+		t.Fatalf("expected exactly 1 bound hotkey attempt (0 desktop retries), got %d (err=%v res=%s): %+v", len(gotCalls), err, res, gotCalls)
+	}
+	if _, hasStrict := gotCalls[0]["strict_window"]; hasStrict {
+		t.Fatalf("internal strict_window field must not leak to driver: %+v", gotCalls[0])
+	}
+	if gotCalls[0]["window_id"] != float64(77) || gotCalls[0]["pid"] != float64(selfPID) {
+		t.Fatalf("strict_window call must retain pid and window_id, got %+v", gotCalls[0])
+	}
+
+	// 2. capture_pasteboard_change_count records count and delta in _meta without leaking flags.
+	mu.Lock()
+	refuseExactFocus = false
+	bumpPasteboardOnHotkey = true
+	pbCount = 41
+	hotkeyCalls = nil
+	mu.Unlock()
+	copyRes, err := c.call(t.Context(), "hotkey", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"keys":["cmd","c"],"strict_window":true,"capture_pasteboard_change_count":true}`, selfPID)))
+	if err != nil {
+		t.Fatalf("strict Cmd+C failed: %v", err)
+	}
+	var copyPayload struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	if err := json.Unmarshal(copyRes, &copyPayload); err != nil {
+		t.Fatalf("unmarshal copyRes: %v", err)
+	}
+	if copyPayload.Meta["pasteboard_change_count"] != float64(42) || copyPayload.Meta["pasteboard_change_count_changed"] != true {
+		t.Fatalf("expected pasteboard_change_count=42 and changed=true, got _meta=%+v", copyPayload.Meta)
+	}
+	mu.Lock()
+	if len(hotkeyCalls) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 Cmd+C call, got %d", len(hotkeyCalls))
+	}
+	if _, leaked := hotkeyCalls[0]["capture_pasteboard_change_count"]; leaked {
+		mu.Unlock()
+		t.Fatalf("capture_pasteboard_change_count leaked to driver: %+v", hotkeyCalls[0])
+	}
+	mu.Unlock()
+
+	// 3. expected_pasteboard_change_count aborts with 0 driver calls when another process modifies the clipboard.
+	mu.Lock()
+	bumpPasteboardOnHotkey = false
+	pbCount = 43
+	hotkeyCalls = nil
+	mu.Unlock()
+	_, err = c.call(t.Context(), "hotkey", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"keys":["cmd","option","v"],"strict_window":true,"expected_pasteboard_change_count":42}`, selfPID)))
+	if err == nil || !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") {
+		t.Fatalf("expected COMPUTER_INPUT_NOT_SENT on external pasteboard change, got %v", err)
+	}
+	mu.Lock()
+	dispatched := len(hotkeyCalls)
+	mu.Unlock()
+	if dispatched != 0 {
+		t.Fatalf("expected 0 driver hotkey calls when pasteboard changed externally, got %d", dispatched)
+	}
+
+	// 4. Matching expected_pasteboard_change_count succeeds cleanly and strips the guard field.
+	mu.Lock()
+	pbCount = 42
+	hotkeyCalls = nil
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "hotkey", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"keys":["cmd","option","v"],"strict_window":true,"expected_pasteboard_change_count":42}`, selfPID))); err != nil {
+		t.Fatalf("expected matching expected_pasteboard_change_count to succeed, got %v", err)
+	}
+	mu.Lock()
+	if len(hotkeyCalls) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 driver call on matching pasteboard count, got %d", len(hotkeyCalls))
+	}
+	if _, leaked := hotkeyCalls[0]["expected_pasteboard_change_count"]; leaked {
+		mu.Unlock()
+		t.Fatalf("expected_pasteboard_change_count leaked to driver: %+v", hotkeyCalls[0])
+	}
+	mu.Unlock()
+
+	// 5. Unavailable pasteboard count on Cmd+C sets pasteboard_change_count_unavailable=true.
+	mu.Lock()
+	pbErr = errors.New("osascript unavailable")
+	hotkeyCalls = nil
+	mu.Unlock()
+	unavailRes, err := c.call(t.Context(), "hotkey", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"keys":["cmd","c"],"strict_window":true,"capture_pasteboard_change_count":true}`, selfPID)))
+	if err != nil {
+		t.Fatalf("Cmd+C with unavailable pasteboard errored unexpectedly: %v", err)
+	}
+	var unavailPayload struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	if err := json.Unmarshal(unavailRes, &unavailPayload); err != nil {
+		t.Fatalf("unmarshal unavailRes: %v", err)
+	}
+	if unavailPayload.Meta["pasteboard_change_count_unavailable"] != true {
+		t.Fatalf("expected pasteboard_change_count_unavailable=true, got _meta=%+v", unavailPayload.Meta)
+	}
+	if _, hasCount := unavailPayload.Meta["pasteboard_change_count"]; hasCount {
+		t.Fatalf("must not attach pasteboard_change_count when unavailable: %+v", unavailPayload.Meta)
+	}
+	mu.Lock()
+	pbErr = nil
+	mu.Unlock()
+
+	// 6. strict_window prevents desktop-scope retry on type_text and press_key as well,
+	//    and rejects strict_window calls missing window_id.
+	mu.Lock()
+	refuseExactFocus = true
+	keyOpCalls = nil
+	mu.Unlock()
+	for _, callPair := range []struct {
+		tool string
+		args string
+	}{
+		{"type_text", fmt.Sprintf(`{"pid":%d,"window_id":77,"text":"/tmp/work/Archive","strict_window":true}`, selfPID)},
+		{"press_key", fmt.Sprintf(`{"pid":%d,"window_id":77,"key":"return","strict_window":true}`, selfPID)},
+	} {
+		mu.Lock()
+		keyOpCalls = nil
+		mu.Unlock()
+		r, e := c.call(t.Context(), callPair.tool, json.RawMessage(callPair.args))
+		if e == nil && !failed(r) {
+			t.Fatalf("expected strict_window refusal on %s without desktop retry, got %s", callPair.tool, r)
+		}
+		mu.Lock()
+		nCalls := len(keyOpCalls)
+		mu.Unlock()
+		if nCalls != 1 {
+			t.Fatalf("expected exactly 1 bound attempt for %s (0 desktop retries), got %d", callPair.tool, nCalls)
+		}
+	}
+	if _, err := c.call(t.Context(), "press_key", json.RawMessage(fmt.Sprintf(`{"pid":%d,"key":"return","strict_window":true}`, selfPID))); err == nil || !errors.Is(err, errNotSent) {
+		t.Fatalf("expected strict_window without window_id to fail closed with errNotSent, got %v", err)
+	}
+
+	// 7. click with verify_selection strips internal keys and attaches _meta.selection_confirmed via verify_state.
+	mu.Lock()
+	refuseExactFocus = false
+	verifyStatus = "satisfied"
+	clickCalls = nil
+	verifyStateCalls = nil
+	mu.Unlock()
+	clickRes, err := c.call(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"element_token":"s1:2","verify_selection":true,"verify_selection_role":"AXImage","verify_selection_label":"Inbox"}`, selfPID)))
+	if err != nil {
+		t.Fatalf("click with verify_selection failed: %v", err)
+	}
+	var clickPayload struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	if err := json.Unmarshal(clickRes, &clickPayload); err != nil {
+		t.Fatalf("unmarshal clickRes: %v", err)
+	}
+	if clickPayload.Meta["selection_confirmed"] != true {
+		t.Fatalf("expected selection_confirmed=true on satisfied verify_state, got _meta=%+v", clickPayload.Meta)
+	}
+	mu.Lock()
+	if len(clickCalls) != 1 || len(verifyStateCalls) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected 1 click and 1 verify_state call, got click=%d verify=%d", len(clickCalls), len(verifyStateCalls))
+	}
+	for _, forbidden := range []string{"verify_selection", "verify_selection_role", "verify_selection_label"} {
+		if _, leaked := clickCalls[0][forbidden]; leaked {
+			mu.Unlock()
+			t.Fatalf("internal key %q leaked to driver click: %+v", forbidden, clickCalls[0])
+		}
+	}
+	verifyStatus = "unsatisfied"
+	mu.Unlock()
+	unsatRes, err := c.call(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":77,"element_token":"s1:2","verify_selection":true,"verify_selection_role":"AXImage","verify_selection_label":"Inbox"}`, selfPID)))
+	if err != nil {
+		t.Fatalf("click with unsatisfied verify_state failed: %v", err)
+	}
+	clickPayload.Meta = nil
+	if err := json.Unmarshal(unsatRes, &clickPayload); err != nil {
+		t.Fatalf("unmarshal unsatRes: %v", err)
+	}
+	if clickPayload.Meta["selection_confirmed"] != false {
+		t.Fatalf("expected selection_confirmed=false on unsatisfied verify_state, got _meta=%+v", clickPayload.Meta)
+	}
+}

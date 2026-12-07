@@ -737,11 +737,28 @@ func isWindowTreeText(text string) bool {
 	return strings.HasPrefix(text, "window_id=") || strings.HasPrefix(text, `Window "`)
 }
 
-func isImportantMiddleTreeLine(line string) bool {
+func isHighPriorityMiddleTreeLine(line string) bool {
 	return strings.Contains(line, "[focused]") ||
 		strings.Contains(line, "[selected]") ||
-		strings.Contains(line, "AXTextField") ||
-		strings.Contains(line, "AXComboBox") ||
+		strings.Contains(line, "[checked]") ||
+		strings.Contains(line, "[expanded]") ||
+		strings.Contains(line, "[active]") ||
+		strings.Contains(line, "[default]") ||
+		strings.Contains(line, " focused ") ||
+		strings.Contains(line, " focused]") ||
+		strings.Contains(line, " selected ") ||
+		strings.Contains(line, " selected]") ||
+		strings.Contains(line, "(focused") ||
+		strings.Contains(line, "(selected") ||
+		strings.Contains(line, "(checked") ||
+		strings.Contains(line, "(expanded") ||
+		strings.Contains(line, "(active") ||
+		strings.Contains(line, "(default") ||
+		strings.Contains(line, "id=OKButton") ||
+		strings.Contains(line, "id=CancelButton") ||
+		strings.Contains(line, "id=NewFolderButton") ||
+		strings.Contains(line, "id=saveAsNameTextField") ||
+		strings.Contains(line, "id=PathTextField") ||
 		strings.Contains(line, "AXSheet") ||
 		strings.Contains(line, "AXDefaultButton") ||
 		strings.Contains(line, `AXButton "Save`) ||
@@ -751,6 +768,12 @@ func isImportantMiddleTreeLine(line string) bool {
 		strings.Contains(line, `AXButton "New Folder"`) ||
 		strings.Contains(line, `Edit "File name`) ||
 		strings.Contains(line, `Button "Save"`)
+}
+
+func isImportantMiddleTreeLine(line string) bool {
+	return isHighPriorityMiddleTreeLine(line) ||
+		strings.Contains(line, "AXTextField") ||
+		strings.Contains(line, "AXComboBox")
 }
 
 // compactWindowTreeText keeps the window header and leading controls, high-signal
@@ -799,15 +822,34 @@ func compactWindowTreeText(text string, limit int) string {
 		return ""
 	}
 
-	var midKeep []string
+	keepFlags := make([]bool, tailStart-headEnd)
 	midBytes := 0
+	// Pass 1 reserves midBudget for stateful/dialog/action lines so long runs
+	// of ordinary AXTextField file rows cannot starve OKButton or selected rows.
+	for i := headEnd; i < tailStart; i++ {
+		line := lines[i]
+		if isHighPriorityMiddleTreeLine(line) && midBytes+len(line)+1 <= midBudget {
+			keepFlags[i-headEnd] = true
+			midBytes += len(line) + 1
+		}
+	}
+	for i := headEnd; i < tailStart; i++ {
+		if keepFlags[i-headEnd] {
+			continue
+		}
+		line := lines[i]
+		if isImportantMiddleTreeLine(line) && midBytes+len(line)+1 <= midBudget {
+			keepFlags[i-headEnd] = true
+			midBytes += len(line) + 1
+		}
+	}
+	var midKeep []string
 	omittedLines := 0
 	omittedBytes := 0
 	for i := headEnd; i < tailStart; i++ {
 		line := lines[i]
-		if isImportantMiddleTreeLine(line) && midBytes+len(line)+1 <= midBudget {
+		if keepFlags[i-headEnd] {
 			midKeep = append(midKeep, line)
-			midBytes += len(line) + 1
 			continue
 		}
 		omittedLines++

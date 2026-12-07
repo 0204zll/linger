@@ -1187,9 +1187,9 @@ off-viewport iframes and clipped subtrees while preserving `position: fixed`/
 descendants, with `await v.full()` escalation and single-shot automatic full-page
 escalation when an off-viewport locator misses before any write is dispatched).
 Returned dense page and window observations automatically render a
-compact interactive view (`<= 250` items, preserving headers, dialogs, focused/selected
-controls, form inputs, headings, and concise leaf previews while stripping structural
-wrappers; pass `{compact: false}` or call `await v.full()` for uncompacted model
+compact interactive view (`<= 250` items, preserving headers, dialogs, critical dialog/footer controls, focused/selected/checked/expanded/active
+rows, form inputs, headings, and concise leaf previews while stripping structural
+wrappers, redacting sensitive values, budgeting multi-cell and Linux multi-column table rows as atomic units (keeping unnumbered `AXStaticText` row labels), and folding the middle of long desktop list/table/outline/sibling runs with `... (N middle rows omitted) ...` markers that retain head, stateful rows with neighbors, and tail with original `[N]` indices; pass `{compact: false}` or call `await v.full()` for uncompacted model
 output) and verbatim returned text/observations are capped at 12 KiB for the model
 (using tail-preserving accessibility tree compaction when an uncompacted window tree
 exceeds the cap, while `v.text` inside QuickJS always retains the full snapshot),
@@ -1449,8 +1449,8 @@ through `runWithAppWindow` (including Space-2 modals even when `bring_to_front`
 reports `bring_to_front_exact_window_unverified`). Background inputs refused
 with `off_space_or_ax_unresolved` refresh `appWindows` space visibility and,
 when holding `focusGate`, escalate through `focusApp` to switch Spaces or bring
-on-screen AX-unresolved overlays forward. In `uiruntime`, view handles expose
-`doubleClick`/`rightClick`, expand cached full trees into JS `v.text` on
+on-screen AX-unresolved overlays forward. In `uiruntime`, view and app handles expose
+`doubleClick`/`rightClick` (plus `click(..., {doubleClick: true})`), `openItem(target)` (strictly scoped to root `AXWindow` content rows across full reads and diffs on `id=FinderWindow` macOS Finder windows, requiring positive single-selection confirmation with matching target identity and no active inline rename before sending strict-window `Cmd+O` with async settle; `double_click` on other macOS/Windows views; and `click_element` + `Return` on Linux), `moveItem(target, destination)` (macOS `id=FinderWindow`-only content-view targets across all lookup forms, strict-window `Cmd+C` with fail-closed macOS pasteboard `changeCount` verification -> parent-verified `Cmd+Up` / relative content-view or strict-window `PathTextField` Go-to-Folder navigation failing closed on unverified same-basename destinations -> strict-window `Cmd+Option+V` without desktop-scope fallback, aborting fail-closed on missing or externally changed clipboard count, unconfirmed selection, modal/overwrite change, unconfirmed collision, navigation failure, or concurrent revision change), expand cached full trees into JS `v.text` on
 `no_change` while keeping the wire reply compact, and synchronize cached
 `ui.app()` handles on modal open or window close.
 

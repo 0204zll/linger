@@ -10757,3 +10757,2349 @@ try {
 	}
 	t.Logf("320KB+ host-sliced snapshot round-trip with strict 80ms PumpTimeout: %v", pumpElapsed)
 }
+
+func TestDesktopLongListMiddleFoldingCrossOSAndPumpBudget(t *testing.T) {
+	// 1. macOS SavePanel with unnumbered sidebar AXOutline (23 rows), 200-file
+	//    AXList column view (selected #110, checked #155), bottom dialog controls,
+	//    and trailing AXMenuBar + Desktop icons.
+	var savePanel strings.Builder
+	savePanel.WriteString("window_id=11 pid=42 elements=280 snapshot_id=s1\n\n")
+	savePanel.WriteString("- [0] AXWindow \"Untitled\" [id=_NS:34 actions=[raise]]\n")
+	savePanel.WriteString("  - [1] AXTextArea = \"Draft note\" [id=First Text View]\n")
+	savePanel.WriteString("  - [4] AXSheet (Save) [id=save-panel actions=[raise]]\n")
+	savePanel.WriteString("      - AXOutline (Sidebar)\n")
+	nextIdx := 5
+	for row := 0; row < 23; row++ {
+		fmt.Fprintf(&savePanel, "        - [%d] AXRow [actions=[showdefaultui,showalternateui]]\n", nextIdx)
+		fmt.Fprintf(&savePanel, "          - [%d] AXCell [actions=[open]]\n", nextIdx+1)
+		fmt.Fprintf(&savePanel, "            - AXStaticText = \"SidebarItem_%02d\"\n", row+1)
+		nextIdx += 2
+	}
+	fmt.Fprintf(&savePanel, "      - [%d] AXBrowser (Column View) [id=ColumnView]\n", nextIdx)
+	nextIdx++
+	fmt.Fprintf(&savePanel, "        - [%d] AXList\n", nextIdx)
+	nextIdx++
+	firstFileIdx := nextIdx
+	selectedFileIdx := firstFileIdx + 109
+	checkedFileIdx := firstFileIdx + 154
+	lastFileIdx := firstFileIdx + 199
+	for f := 0; f < 200; f++ {
+		idx := firstFileIdx + f
+		state := ""
+		if idx == selectedFileIdx {
+			state = " [selected]"
+		} else if idx == checkedFileIdx {
+			state = " [checked]"
+		}
+		fmt.Fprintf(&savePanel, "          - [%d] AXTextField = \"file_%03d.log\" [actions=[open,confirm]]%s\n", idx, f+1, state)
+	}
+	nextIdx = lastFileIdx + 1
+	fmt.Fprintf(&savePanel, "      - [%d] AXPopUpButton \"Where:\" = \"tmp\" [id=where popup actions=[press]]\n", nextIdx)
+	fmt.Fprintf(&savePanel, "      - [%d] AXTextField [id=Search actions=[confirm]]\n", nextIdx+1)
+	fmt.Fprintf(&savePanel, "      - [%d] AXTextField = \"Untitled.txt\" [id=saveAsNameTextField actions=[confirm]]\n", nextIdx+2)
+	fmt.Fprintf(&savePanel, "      - [%d] AXButton \"New Folder\" [id=NewFolderButton actions=[press]]\n", nextIdx+3)
+	fmt.Fprintf(&savePanel, "      - [%d] AXButton \"Cancel\" [id=CancelButton actions=[press]]\n", nextIdx+4)
+	fmt.Fprintf(&savePanel, "      - [%d] AXButton \"Save\" [id=OKButton actions=[press]]\n", nextIdx+5)
+	nextIdx += 6
+	fmt.Fprintf(&savePanel, "- [%d] AXMenuBar [id=_NS:833 actions=[cancel]]\n", nextIdx)
+	for m := 1; m <= 10; m++ {
+		fmt.Fprintf(&savePanel, "  - [%d] AXMenuBarItem \"Menu_%02d\"\n", nextIdx+m, m)
+	}
+	savePanelText := strings.TrimRight(savePanel.String(), "\n")
+
+	// 2. macOS Finder IconView with 23-row sidebar + 80 AXImage files (focused #45).
+	var finderIcon strings.Builder
+	finderIcon.WriteString("window_id=12 pid=42 elements=135 snapshot_id=s2\n\n")
+	finderIcon.WriteString("- [0] AXWindow \"Reports\" [id=FinderWindow actions=[raise]]\n")
+	finderIcon.WriteString("    - [1] AXOutline (Sidebar) [id=_NS:8]\n")
+	fIdx := 2
+	for row := 0; row < 23; row++ {
+		fmt.Fprintf(&finderIcon, "      - [%d] AXRow\n", fIdx)
+		fmt.Fprintf(&finderIcon, "        - [%d] AXCell [actions=[open]]\n", fIdx+1)
+		fIdx += 2
+	}
+	fmt.Fprintf(&finderIcon, "    - [%d] AXList (Icon View) [id=IconView]\n", fIdx)
+	fIdx++
+	for f := 1; f <= 80; f++ {
+		extra := ""
+		if f == 45 {
+			extra = " [focused]"
+		}
+		fmt.Fprintf(&finderIcon, "      - [%d] AXImage \"doc_%03d.txt\" [id=doc_%03d.txt actions=[open]]%s\n", fIdx, f, f, extra)
+		fIdx++
+	}
+	fmt.Fprintf(&finderIcon, "  - [%d] AXToolbar\n", fIdx)
+	fmt.Fprintf(&finderIcon, "    - [%d] AXButton \"Search\" [actions=[press]]\n", fIdx+1)
+	finderIconText := strings.TrimRight(finderIcon.String(), "\n")
+
+	// 3. Windows UIA Save As with Tree (22 TreeItems, #12 expanded) + List (120
+	//    multi-cell ListItems, #65 selected) + bottom File name Edit & Save/Cancel.
+	var winSave strings.Builder
+	winSave.WriteString("window_id=13 pid=42 elements=400 snapshot_id=s3\n\n")
+	winSave.WriteString("- [0] Window \"Save As\"\n")
+	winSave.WriteString("  - [1] Tree \"Navigation Pane\"\n")
+	wIdx := 2
+	for ti := 1; ti <= 22; ti++ {
+		st := ""
+		if ti == 12 {
+			st = " [expanded]"
+		}
+		fmt.Fprintf(&winSave, "    - [%d] TreeItem \"Nav_%02d\"%s\n", wIdx, ti, st)
+		wIdx++
+	}
+	fmt.Fprintf(&winSave, "  - [%d] List \"Items View\"\n", wIdx)
+	wIdx++
+	var winRow65Idx, winRow40CellIdx int
+	for li := 1; li <= 120; li++ {
+		st := ""
+		if li == 65 {
+			st = " [selected]"
+			winRow65Idx = wIdx
+		}
+		if li == 40 {
+			winRow40CellIdx = wIdx + 1
+		}
+		fmt.Fprintf(&winSave, "    - [%d] ListItem \"win_file_%03d.txt\"%s\n", wIdx, li, st)
+		fmt.Fprintf(&winSave, "      - [%d] Edit \"Name\" = \"win_file_%03d.txt\"\n", wIdx+1, li)
+		fmt.Fprintf(&winSave, "      - [%d] Edit \"Type\" = \"Text Document\"\n", wIdx+2)
+		wIdx += 3
+	}
+	fmt.Fprintf(&winSave, "  - [%d] ComboBox \"File name:\"\n", wIdx)
+	fmt.Fprintf(&winSave, "    - [%d] Edit \"File name:\" = \"report.txt\" [focused]\n", wIdx+1)
+	fmt.Fprintf(&winSave, "  - [%d] Button \"Save\" [default]\n", wIdx+2)
+	fmt.Fprintf(&winSave, "  - [%d] Button \"Cancel\"\n", wIdx+3)
+	winSaveText := strings.TrimRight(winSave.String(), "\n")
+
+	// 4. Linux AT-SPI flat FileChooser (100 table cells, #52 selected+focused, bottom buttons).
+	var linuxChooser strings.Builder
+	linuxChooser.WriteString("Window \"Save File\" (org.gnome.TextEditor). Act on an element with click_element or set_value and its number; * marks an element that is new since the last observation.\n")
+	linuxChooser.WriteString("[1] text \"Name\" = \"report.txt\" (editable)\n")
+	for i := 1; i <= 100; i++ {
+		st := ""
+		if i == 52 {
+			st = " (selected, focused)"
+		}
+		fmt.Fprintf(&linuxChooser, "[%d] table cell \"linux_file_%03d.txt\"%s\n", i+1, i, st)
+	}
+	linuxChooser.WriteString("[102] push button \"Cancel\"\n")
+	linuxChooser.WriteString("[103] push button \"Save\" (default)")
+	linuxChooserText := linuxChooser.String()
+
+	// 5. Dense non-list sibling group crowding 250-item cap (320 buttons + bottom actions).
+	var denseSibs strings.Builder
+	denseSibs.WriteString("window_id=15 pid=42 elements=322 snapshot_id=s5\n\n")
+	for i := 1; i <= 320; i++ {
+		fmt.Fprintf(&denseSibs, "- [%d] AXButton \"GridCell_%03d\"\n", i, i)
+	}
+	denseSibs.WriteString("- [321] AXButton \"Apply\"\n- [322] AXButton \"Cancel\"")
+	denseSibsText := denseSibs.String()
+
+	// 6. 460+ KB long-list window tree for strict QuickJS pump latency verification.
+	var hugeList strings.Builder
+	hugeList.WriteString("window_id=16 pid=42 elements=525 snapshot_id=s6\n\n")
+	hugeList.WriteString("- [0] AXWindow \"Large Folder\" [id=FinderWindow]\n")
+	hugeList.WriteString("  - [1] AXList [id=IconView]\n")
+	pad := strings.Repeat("p", 860)
+	for i := 1; i <= 520; i++ {
+		st := ""
+		if i == 260 {
+			st = " [selected]"
+		}
+		fmt.Fprintf(&hugeList, "    - [%d] AXImage \"huge_file_%03d.txt\" [help=%q actions=[open]]%s\n", i+1, i, pad, st)
+	}
+	hugeList.WriteString("  - [523] AXButton \"Export\" [id=OKButton]\n")
+	hugeList.WriteString("  - [524] AXButton \"Cancel\" [id=CancelButton]")
+	hugeListText := hugeList.String()
+	if len(hugeListText) < 450000 {
+		t.Fatalf("expected hugeListText >= 450KB, got %d", len(hugeListText))
+	}
+
+	var clickedMiddleToken string
+	rMac := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			var args struct {
+				WindowID int `json:"window_id"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			switch args.WindowID {
+			case 11:
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s1"}, "content": []map[string]string{{"type": "text", "text": savePanelText}}})
+			case 12:
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s2"}, "content": []map[string]string{{"type": "text", "text": finderIconText}}})
+			case 15:
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s5"}, "content": []map[string]string{{"type": "text", "text": denseSibsText}}})
+			case 16:
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s6"}, "content": []map[string]string{{"type": "text", "text": hugeListText}}})
+			}
+		case "click":
+			var args struct {
+				Token string `json:"element_token"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			clickedMiddleToken = args.Token
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s1"}, "content": []map[string]string{{"type": "text", "text": savePanelText}}})
+		}
+		return json.RawMessage(`{}`), nil
+	}, Limits{PumpTimeout: 100 * time.Millisecond})
+
+	// Verify macOS SavePanel folding, pinned rows, bottom button preservation, and full guest v.text.
+	spOut := execute(t, rMac, `return await ui.window(42, 11).observe();`)
+	var spView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(spOut.Value, &spView); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"... (13 middle rows omitted) ...",
+		fmt.Sprintf("[%d] AXTextField = \"file_001.log\"", firstFileIdx),
+		fmt.Sprintf("[%d] AXTextField = \"file_006.log\"", firstFileIdx+5),
+		fmt.Sprintf("[%d] AXTextField = \"file_109.log\"", selectedFileIdx-1),
+		fmt.Sprintf("[%d] AXTextField = \"file_110.log\"", selectedFileIdx),
+		fmt.Sprintf("[%d] AXTextField = \"file_111.log\"", selectedFileIdx+1),
+		fmt.Sprintf("[%d] AXTextField = \"file_155.log\"", checkedFileIdx),
+		fmt.Sprintf("[%d] AXTextField = \"file_200.log\"", lastFileIdx),
+		`id=where popup`,
+		`id=Search`,
+		`id=saveAsNameTextField`,
+		`id=NewFolderButton`,
+		`id=CancelButton`,
+		`id=OKButton`,
+		"- Compact view: showing ",
+	} {
+		if !strings.Contains(spView.Text, want) {
+			t.Fatalf("macOS SavePanel compact view missing %q:\n%s", want, spView.Text)
+		}
+	}
+	for _, omitted := range []string{`file_050.log`, `file_130.log`, `file_180.log`} {
+		if strings.Contains(spView.Text, omitted) {
+			t.Fatalf("macOS SavePanel compact view failed to fold middle row %q:\n%s", omitted, spView.Text)
+		}
+	}
+	// Inside QuickJS, v.text remains untruncated and v.click can target folded middle rows by original [N].
+	midIdx := firstFileIdx + 179
+	guestCheck := execute(t, rMac, fmt.Sprintf(`
+const w = await ui.window(42, 11).observe();
+const hasMiddle = w.text.includes("file_180.log");
+await w.click(%d);
+return { hasMiddle };
+`, midIdx))
+	if string(guestCheck.Value) != `{"hasMiddle":true}` || clickedMiddleToken != fmt.Sprintf("s1:%d", midIdx) {
+		t.Fatalf("guest full v.text or folded-row click failed: val=%s token=%q", guestCheck.Value, clickedMiddleToken)
+	}
+
+	// Verify macOS Finder IconView folding.
+	fiOut := execute(t, rMac, `return await ui.window(42, 12).observe();`)
+	var fiView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(fiOut.Value, &fiView); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"... (13 middle rows omitted) ...",
+		`AXImage "doc_001.txt"`,
+		`AXImage "doc_044.txt"`,
+		`AXImage "doc_045.txt"`,
+		`AXImage "doc_046.txt"`,
+		`AXImage "doc_080.txt"`,
+		`AXButton "Search"`,
+	} {
+		if !strings.Contains(fiView.Text, want) {
+			t.Fatalf("macOS Finder IconView compact view missing %q:\n%s", want, fiView.Text)
+		}
+	}
+	if strings.Contains(fiView.Text, `doc_025.txt`) || strings.Contains(fiView.Text, `doc_065.txt`) {
+		t.Fatalf("macOS Finder IconView did not fold middle rows:\n%s", fiView.Text)
+	}
+
+	// Verify dense non-list sibling folding preserves footer Apply/Cancel.
+	sibOut := execute(t, rMac, `return await ui.window(42, 15).observe();`)
+	var sibView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(sibOut.Value, &sibView); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`GridCell_001`, `middle items omitted`, `AXButton "Apply"`, `AXButton "Cancel"`} {
+		if !strings.Contains(sibView.Text, want) {
+			t.Fatalf("dense sibling fold missing %q:\n%s", want, sibView.Text)
+		}
+	}
+	if strings.Contains(sibView.Text, `GridCell_150`) {
+		t.Fatalf("dense sibling fold did not omit middle item:\n%s", sibView.Text)
+	}
+
+	// Verify 460+ KB long-list tree executes well under PumpMs=15 while keeping full guest v.text.
+	startHuge := time.Now()
+	hugeOut := execute(t, rMac, `
+const w = await ui.window(42, 16).observe();
+if (w.text.length < 450000 || !w.text.includes("huge_file_400.txt")) {
+  throw new Error("guest v.text truncated: len=" + w.text.length);
+}
+return w;
+`)
+	hugeElapsed := time.Since(startHuge)
+	var hugeView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(hugeOut.Value, &hugeView); err != nil {
+		t.Fatal(err)
+	}
+	if hugeElapsed > 500*time.Millisecond {
+		t.Fatalf("460KB long-list observe took %v, expected well under 500ms (PumpMs=100)", hugeElapsed)
+	}
+	for _, want := range []string{`huge_file_001.txt`, `huge_file_260.txt`, `huge_file_520.txt`, `middle rows omitted`, `id=OKButton`, `id=CancelButton`} {
+		if !strings.Contains(hugeView.Text, want) {
+			t.Fatalf("460KB compact view missing %q (len=%d):\n%s", want, len(hugeView.Text), hugeView.Text)
+		}
+	}
+	if len(hugeView.Text) > 9500 || strings.Contains(hugeView.Text, `huge_file_400.txt`) {
+		t.Fatalf("460KB view not folded compactly: len=%d", len(hugeView.Text))
+	}
+
+	// Verify Windows UIA Tree + multi-cell ListItem folding (atomic row units, no orphaned Edit cells).
+	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s3"}, "content": []map[string]string{{"type": "text", "text": winSaveText}}})
+	}, Limits{})
+	winOut := execute(t, rWin, `return await ui.window(42, 13).observe();`)
+	var winView struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(winOut.Value, &winView); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`TreeItem "Nav_01"`,
+		`TreeItem "Nav_12" [expanded]`,
+		`TreeItem "Nav_22"`,
+		`ListItem "win_file_001.txt"`,
+		fmt.Sprintf("[%d] ListItem \"win_file_065.txt\" [selected]", winRow65Idx),
+		`Edit "Name" = "win_file_065.txt"`,
+		`ListItem "win_file_120.txt"`,
+		`Edit "File name:" = "report.txt" [focused]`,
+		`Button "Save" [default]`,
+		`Button "Cancel"`,
+		"middle rows omitted",
+	} {
+		if !strings.Contains(winView.Text, want) {
+			t.Fatalf("Windows Save As compact view missing %q:\n%s", want, winView.Text)
+		}
+	}
+	if strings.Contains(winView.Text, fmt.Sprintf("[%d]", winRow40CellIdx)) || strings.Contains(winView.Text, `win_file_040.txt`) {
+		t.Fatalf("Windows multi-cell ListItem folding leaked orphaned child cell from folded row 40:\n%s", winView.Text)
+	}
+
+	// Verify Linux AT-SPI flat FileChooser folding preserves selected row and bottom buttons.
+	rLinux := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"content": []map[string]string{
+			{"type": "text", "text": `{"window":"Save File","window_id":14,"pid":42}`},
+			{"type": "text", "text": linuxChooserText},
+			{"type": "image", "image_id": "img-linux-chooser"},
+		}})
+	}, Limits{})
+	linOut := execute(t, rLinux, `return await ui.window(42, 14).observe();`)
+	var linView struct {
+		Text    string `json:"text"`
+		Content []struct {
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			ImageID string `json:"image_id"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(linOut.Value, &linView); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`[1] text "Name" = "report.txt"`,
+		`[2] table cell "linux_file_001.txt"`,
+		`[53] table cell "linux_file_052.txt" (selected, focused)`,
+		`[101] table cell "linux_file_100.txt"`,
+		`[102] push button "Cancel"`,
+		`[103] push button "Save" (default)`,
+		"middle rows omitted",
+	} {
+		if !strings.Contains(linView.Text, want) {
+			t.Fatalf("Linux FileChooser compact view missing %q:\n%s", want, linView.Text)
+		}
+	}
+	if strings.Contains(linView.Text, `linux_file_030.txt`) || strings.Contains(linView.Text, `linux_file_080.txt`) {
+		t.Fatalf("Linux FileChooser failed to fold middle rows:\n%s", linView.Text)
+	}
+	if len(linView.Content) != 3 || linView.Content[0].Text != `{"window":"Save File","window_id":14,"pid":42}` || !strings.Contains(linView.Content[1].Text, "middle rows omitted") || strings.Contains(linView.Content[1].Text, `linux_file_030.txt`) || linView.Content[2].ImageID != "img-linux-chooser" {
+		t.Fatalf("rawPartIndex replacement failed to preserve sibling parts and compact tree part: %+v", linView.Content)
+	}
+}
+
+func TestFinderOpenItemAndMoveItemSemanticsAndGuards(t *testing.T) {
+	type callRec struct {
+		Method string
+		Args   map[string]any
+	}
+	var mu sync.Mutex
+	var calls []callRec
+	recordCall := func(c Call) map[string]any {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		mu.Lock()
+		calls = append(calls, callRec{Method: c.Method, Args: args})
+		mu.Unlock()
+		return args
+	}
+	resetCalls := func() {
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+	}
+	getCalls := func() []callRec {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]callRec, len(calls))
+		copy(out, calls)
+		return out
+	}
+
+	makeFinderTree := func(wid int, snap, title string, items []string, extraInside, extraOutside string) string {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "window_id=%d pid=42 elements=20 snapshot_id=%s\n\n", wid, snap)
+		fmt.Fprintf(&sb, "- [0] AXWindow %q [id=FinderWindow actions=[raise]]\n", title)
+		sb.WriteString("  - [1] AXOutline (Sidebar) [id=_NS:8]\n")
+		sb.WriteString("    - [2] AXRow\n")
+		sb.WriteString("      - [3] AXCell \"Inbox\" [actions=[open]]\n")
+		sb.WriteString("  - [10] AXList (Icon View) [id=IconView]\n")
+		for i, item := range items {
+			fmt.Fprintf(&sb, "    - [%d] AXImage %q [id=%s actions=[open]]\n", 11+i, item, item)
+		}
+		if extraInside != "" {
+			sb.WriteString(extraInside)
+		}
+		sb.WriteString("- [40] AXMenuBar\n")
+		sb.WriteString("  - [41] AXMenuBarItem \"Finder\"\n")
+		if extraOutside != "" {
+			sb.WriteString(extraOutside)
+		}
+		return strings.TrimRight(sb.String(), "\n")
+	}
+
+	// Stateful Finder mock simulating root -> Inbox -> rename/move -> Archive, plus Go-to-Folder & conflict scenarios.
+	var mode string
+	var curFolder string
+	var goToOpen bool
+	var goToModalOpen bool
+	var goToFailSetValue bool
+	var goToNeedSecondReturn bool
+	var goToPathEntered string
+	var goToNavBlocked bool
+	var cmdUpBlocked bool
+	var cmdOBlocked bool
+	var openSettleDelay bool
+	var openSettleReads int
+	var conflictOnPaste bool
+	var snapSeq int
+	nextSnap := func() string {
+		snapSeq++
+		return fmt.Sprintf("s%04x", snapSeq)
+	}
+	finderBody := func(wid int) (string, string, []int) {
+		snap := nextSnap()
+		if wid == 999 {
+			return snap, fmt.Sprintf("window_id=999 pid=42 elements=4 snapshot_id=%s\n\n- [0] AXWindow \"Go\" [id=GoToWindow]\n  - [1] AXTextField [id=Search]\n  - [2] AXTextField [id=PathTextField actions=[confirm]]", snap), nil
+		}
+		if wid == 200 {
+			return snap, fmt.Sprintf("window_id=200 pid=42 elements=4 snapshot_id=%s\n\n- [0] AXWindow \"Notes.txt\"\n  - [1] AXList\n    - [2] AXRow \"ItemA\"", snap), nil
+		}
+		if mode == "inline-rename" {
+			return snap, fmt.Sprintf("window_id=%d pid=42 elements=6 snapshot_id=%s\n\n- [0] AXTextField = \"draft.txt\" [id=ShrinkToFit Text Field]\n- [1] AXWindow \"Inbox\" [id=FinderWindow]\n  - [2] AXList [id=IconView]\n    - [3] AXImage \"draft.txt\" [actions=[open]]", wid, snap), nil
+		}
+		if mode == "ambiguous" {
+			return snap, makeFinderTree(wid, snap, "Inbox", []string{"dup.txt", "dup.txt"}, "", ""), nil
+		}
+		extraIn := ""
+		if goToOpen {
+			extraIn = "  - [30] AXSheet\n    - [31] AXTextField [id=Search]\n    - [32] AXTextField [id=PathTextField actions=[confirm]]\n"
+		}
+		var items []string
+		switch curFolder {
+		case "root":
+			items = []string{"Archive", "Inbox"}
+		case "Inbox":
+			items = []string{"final_report.txt"}
+		case "Archive":
+			items = []string{"existing.txt"}
+		case "ArchiveMoved":
+			items = []string{"existing.txt", "final_report.txt"}
+		case "ArchiveConflict":
+			items = []string{"existing.txt"}
+			extraIn = "  - [35] AXSheet\n    - [36] AXButton \"Replace\" [default]\n    - [37] AXButton \"Keep Both\"\n"
+		}
+		title := curFolder
+		if curFolder == "ArchiveMoved" || curFolder == "ArchiveConflict" {
+			title = "Archive"
+		}
+		var modals []int
+		if goToModalOpen {
+			modals = []int{999}
+		}
+		// Include Desktop icon "Inbox" outside AXWindow to verify content-view scoping.
+		return snap, makeFinderTree(wid, snap, title, items, extraIn, "- [50] AXImage \"Inbox\" [actions=[open]]\n"), modals
+	}
+
+	rMac := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := recordCall(c)
+		wid := 77
+		if v, ok := args["window_id"].(float64); ok && v > 0 {
+			wid = int(v)
+		}
+		replyStateWithMeta := func(targetWid int, extraMeta map[string]any) (json.RawMessage, error) {
+			snap, txt, modals := finderBody(targetWid)
+			sc := map[string]any{"snapshot_id": snap, "pid": 42, "window_id": targetWid}
+			meta := map[string]any{}
+			for k, v := range extraMeta {
+				meta[k] = v
+			}
+			if len(modals) > 0 {
+				sc["modal_window_ids"] = modals
+				meta["modal_window_ids"] = modals
+			}
+			return json.Marshal(map[string]any{
+				"structuredContent": sc,
+				"_meta":             meta,
+				"content":           []map[string]string{{"type": "text", "text": txt}},
+			})
+		}
+		replyState := func(targetWid int) (json.RawMessage, error) {
+			return replyStateWithMeta(targetWid, nil)
+		}
+		switch c.Method {
+		case "list_windows":
+			_, _, modals := finderBody(77)
+			sc := map[string]any{
+				"windows": []map[string]any{
+					{"window_id": 77, "pid": 42, "app_name": "Finder", "title": curFolder, "is_on_screen": true, "z_index": 10},
+				},
+			}
+			meta := map[string]any{}
+			if len(modals) > 0 {
+				sc["modal_window_ids"] = modals
+				meta["modal_window_ids"] = modals
+			}
+			return json.Marshal(map[string]any{"structuredContent": sc, "_meta": meta, "content": []map[string]string{{"type": "text", "text": "Listed 1 window"}}})
+		case "get_window_state":
+			if openSettleDelay && curFolder == "root" && openSettleReads > 0 {
+				openSettleReads--
+				if openSettleReads == 0 {
+					curFolder = "Inbox"
+				}
+			}
+			return replyState(wid)
+		case "click":
+			return replyStateWithMeta(wid, map[string]any{"selection_confirmed": true})
+		case "double_click":
+			return replyState(wid)
+		case "set_value":
+			if goToFailSetValue {
+				return nil, fmt.Errorf("AXValue not writable on PathTextField")
+			}
+			goToPathEntered, _ = args["value"].(string)
+			return replyState(wid)
+		case "type_text":
+			goToPathEntered, _ = args["text"].(string)
+			return replyState(wid)
+		case "press_key":
+			if args["key"] == "return" && (goToOpen || goToModalOpen) {
+				if goToNeedSecondReturn {
+					goToNeedSecondReturn = false
+					return replyState(wid)
+				}
+				if !goToNavBlocked {
+					goToOpen = false
+					goToModalOpen = false
+					if strings.HasSuffix(goToPathEntered, "/Archive") {
+						curFolder = "Archive"
+					}
+				}
+			}
+			return replyState(wid)
+		case "hotkey":
+			rawKeys, _ := args["keys"].([]any)
+			var ks []string
+			for _, rk := range rawKeys {
+				if s, ok := rk.(string); ok {
+					ks = append(ks, s)
+				}
+			}
+			chord := strings.Join(ks, "+")
+			switch chord {
+			case "cmd+c":
+				return replyStateWithMeta(wid, map[string]any{"pasteboard_change_count": 101, "pasteboard_change_count_changed": true})
+			case "cmd+o":
+				if !cmdOBlocked {
+					if curFolder == "root" {
+						if openSettleDelay {
+							openSettleReads = 1
+						} else {
+							// Determine which folder was just clicked from previous call.
+							mu.Lock()
+							lastTok := ""
+							for i := len(calls) - 2; i >= 0; i-- {
+								if calls[i].Method == "click" {
+									lastTok, _ = calls[i].Args["element_token"].(string)
+									break
+								}
+							}
+							mu.Unlock()
+							if strings.HasSuffix(lastTok, ":11") {
+								curFolder = "Archive"
+							} else {
+								curFolder = "Inbox"
+							}
+						}
+					}
+				}
+			case "cmd+up":
+				if !cmdUpBlocked && curFolder == "Inbox" {
+					curFolder = "root"
+				}
+			case "cmd+shift+g":
+				if mode == "goto-sheet" {
+					goToOpen = true
+				} else if mode == "goto-modal" {
+					goToModalOpen = true
+				}
+			case "cmd+option+v":
+				if conflictOnPaste {
+					curFolder = "ArchiveConflict"
+				} else {
+					curFolder = "ArchiveMoved"
+				}
+			}
+			return replyState(wid)
+		}
+		return json.RawMessage(`{}`), nil
+	}, Limits{})
+
+	// 1. Finder openItem via bare name (prefers IconView [12] over sidebar [3] and Desktop [50]) + async settle.
+	mode = ""
+	curFolder = "root"
+	openSettleDelay = true
+	resetCalls()
+	openRes := execute(t, rMac, `
+let v = await ui.window(42, 77).observe();
+v = await v.openItem("Inbox");
+return { text: v.text };
+`)
+	openSettleDelay = false
+	var openOut struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(openRes.Value, &openOut); err != nil || !strings.Contains(openOut.Text, `AXWindow "Inbox"`) {
+		t.Fatalf("openItem with async settle did not enter Inbox: err=%v val=%s", err, openRes.Value)
+	}
+	got := getCalls()
+	var sawClick12, sawCmdO bool
+	for _, c := range got {
+		if c.Method == "click" && strings.HasSuffix(fmt.Sprint(c.Args["element_token"]), ":12") && fmt.Sprint(c.Args["window_id"]) == "77" {
+			sawClick12 = true
+		}
+		if c.Method == "hotkey" && fmt.Sprint(c.Args["keys"]) == "[cmd o]" && fmt.Sprint(c.Args["window_id"]) == "77" {
+			sawCmdO = true
+		}
+	}
+	if !sawClick12 || !sawCmdO {
+		t.Fatalf("openItem did not click IconView [12] + bound cmd+o: %+v", got)
+	}
+
+	// 2. click(..., {doubleClick: true}) on Finder routes through openItem (click + cmd+o).
+	curFolder = "root"
+	resetCalls()
+	dblClickRes := execute(t, rMac, `
+let v = await ui.window(42, 77).observe();
+v = await v.click("AXImage", "Inbox", { doubleClick: true });
+return { entered: v.text.includes('AXWindow "Inbox"') };
+`)
+	if string(dblClickRes.Value) != `{"entered":true}` {
+		t.Fatalf("click({doubleClick:true}) on Finder failed to open Inbox: %s", dblClickRes.Value)
+	}
+
+	// 3. Non-Finder macOS window uses double_click (never cmd+o).
+	resetCalls()
+	execute(t, rMac, `
+const v = await ui.window(42, 200).observe();
+await v.openItem("ItemA");
+return "ok";
+`)
+	got = getCalls()
+	var sawDblClick, sawUnexpectedCmdO bool
+	for _, c := range got {
+		if c.Method == "double_click" {
+			sawDblClick = true
+		}
+		if c.Method == "hotkey" && fmt.Sprint(c.Args["keys"]) == "[cmd o]" {
+			sawUnexpectedCmdO = true
+		}
+	}
+	if !sawDblClick || sawUnexpectedCmdO {
+		t.Fatalf("non-Finder macOS openItem should use double_click, not cmd+o: %+v", got)
+	}
+
+	// 4. Relative sibling move: v.moveItem("final_report.txt", "../Archive") via app handle & view.
+	curFolder = "Inbox"
+	resetCalls()
+	relMoveRes := execute(t, rMac, `
+const app = await ui.app("Finder");
+const v = await app.moveItem("final_report.txt", "../Archive");
+return { inArchive: v.text.includes('AXWindow "Archive"'), hasFile: v.text.includes("final_report.txt") };
+`)
+	if string(relMoveRes.Value) != `{"inArchive":true,"hasFile":true}` {
+		t.Fatalf("relative sibling moveItem failed: %s", relMoveRes.Value)
+	}
+	got = getCalls()
+	var seq []string
+	for _, c := range got {
+		switch c.Method {
+		case "click":
+			seq = append(seq, "click:"+fmt.Sprint(c.Args["element_token"])[strings.Index(fmt.Sprint(c.Args["element_token"]), ":")+1:])
+		case "hotkey":
+			seq = append(seq, "hotkey:"+fmt.Sprint(c.Args["keys"]))
+		}
+	}
+	wantSeq := "click:11,hotkey:[cmd c],hotkey:[cmd up],click:11,hotkey:[cmd o],hotkey:[cmd option v]"
+	if strings.Join(seq, ",") != wantSeq {
+		t.Fatalf("relative sibling moveItem sequence = %q, want %q", strings.Join(seq, ","), wantSeq)
+	}
+
+	// 5. Absolute path move via attached AXSheet PathTextField.
+	mode = "goto-sheet"
+	curFolder = "Inbox"
+	goToPathEntered = ""
+	resetCalls()
+	absSheetRes := execute(t, rMac, `
+let v = await ui.window(42, 77).observe();
+v = await v.moveItem("final_report.txt", "/tmp/work/Archive");
+return { inArchive: v.text.includes('AXWindow "Archive"'), hasFile: v.text.includes("final_report.txt") };
+`)
+	if string(absSheetRes.Value) != `{"inArchive":true,"hasFile":true}` || goToPathEntered != "/tmp/work/Archive" {
+		t.Fatalf("absolute sheet moveItem failed: res=%s path=%q", absSheetRes.Value, goToPathEntered)
+	}
+
+	// 6. Absolute path move via separate modal GoToWindow (999) + set_value failure fallback + autocomplete double-Return.
+	mode = "goto-modal"
+	curFolder = "Inbox"
+	goToFailSetValue = true
+	goToNeedSecondReturn = true
+	goToPathEntered = ""
+	resetCalls()
+	absModalRes := execute(t, rMac, `
+let v = await ui.window(42, 77).observe();
+v = await v.moveItem("AXImage", "final_report.txt", "/tmp/work/Archive");
+return { inArchive: v.text.includes('AXWindow "Archive"'), hasFile: v.text.includes("final_report.txt") };
+`)
+	goToFailSetValue = false
+	goToNeedSecondReturn = false
+	if string(absModalRes.Value) != `{"inArchive":true,"hasFile":true}` {
+		t.Fatalf("modal GoToWindow fallback moveItem failed: %s", absModalRes.Value)
+	}
+	var sawStrictTypeText, sawStrictReturn bool
+	for _, c := range getCalls() {
+		if c.Method == "click" && fmt.Sprint(c.Args["window_id"]) == "999" && strings.HasSuffix(fmt.Sprint(c.Args["element_token"]), ":1") {
+			t.Fatalf("GoToWindow fallback clicked Search field [1] instead of PathTextField [2]: %+v", c)
+		}
+		if c.Method == "type_text" && fmt.Sprint(c.Args["window_id"]) == "999" && c.Args["strict_window"] == true {
+			sawStrictTypeText = true
+		}
+		if c.Method == "press_key" && fmt.Sprint(c.Args["window_id"]) == "999" && c.Args["key"] == "return" && c.Args["strict_window"] == true {
+			sawStrictReturn = true
+		}
+	}
+	if !sawStrictTypeText || !sawStrictReturn {
+		t.Fatalf("GoToWindow fallback type_text and press_key must pass strict_window=true: type=%v return=%v calls=%+v", sawStrictTypeText, sawStrictReturn, getCalls())
+	}
+
+	// 7. Overwrite conflict sheet after Option+Cmd+V stops cleanly without auto-clicking Replace.
+	mode = ""
+	curFolder = "Inbox"
+	conflictOnPaste = true
+	resetCalls()
+	conflictRes := execute(t, rMac, `
+let v = await ui.window(42, 77).observe();
+v = await v.moveItem("final_report.txt", "../Archive");
+return { hasReplace: v.text.includes('AXButton "Replace"') };
+`)
+	conflictOnPaste = false
+	if string(conflictRes.Value) != `{"hasReplace":true}` {
+		t.Fatalf("conflict sheet not returned to caller: %s", conflictRes.Value)
+	}
+	for _, c := range getCalls() {
+		if c.Method == "click" && strings.HasSuffix(fmt.Sprint(c.Args["element_token"]), ":36") {
+			t.Fatalf("moveItem must never auto-click Replace on overwrite conflict: %+v", c)
+		}
+	}
+
+	// 8. Fail-closed safety guards (0 calls on invalid targets/states; 0 Option+Cmd+V on failed nav or concurrent race).
+	countMovePaste := func() int {
+		n := 0
+		for _, c := range getCalls() {
+			if c.Method == "hotkey" && fmt.Sprint(c.Args["keys"]) == "[cmd option v]" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 8a. Missing item, ambiguous duplicate, inline rename, non-Finder, invalid destinations -> 0 mutating calls.
+	mode = "ambiguous"
+	curFolder = "Inbox"
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.openItem("dup.txt");`); err == nil || !strings.Contains(err.Error(), "Several items match") {
+		t.Fatalf("expected ambiguity refusal, got %v", err)
+	}
+	mode = "inline-rename"
+	if _, err := rMac.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("draft.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "ShrinkToFit Text Field") {
+		t.Fatalf("expected inline rename refusal, got %v", err)
+	}
+	mode = ""
+	curFolder = "root"
+	for _, badScript := range []string{
+		`const v = await ui.window(42, 77).observe(); return await v.openItem("DoesNotExist");`,
+		`const v = await ui.window(42, 77).observe(); return await v.openItem("Inbox", { visual: "always" });`,
+		`const v = await ui.window(42, 77).observe(); return await v.openItem("Inbox", { window_id: 99 });`,
+		`const v = await ui.window(42, 200).observe(); return await v.moveItem("ItemA", "../Archive");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("Archive", "Archive");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("Archive", "MissingFolder");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("Archive", "/");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("Archive", "bad\npath");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("Archive", "Inbox/../Archive");`,
+		`return ui.window(42, 77).openItem("Inbox");`,
+		`return ui.window(42, 77).moveItem("Archive", "..");`,
+	} {
+		resetCalls()
+		if _, err := rMac.Exec(t.Context(), t.Context(), badScript); err == nil {
+			t.Fatalf("expected guard error for script: %s", badScript)
+		}
+		for _, c := range getCalls() {
+			if c.Method != "get_window_state" {
+				t.Fatalf("guard failed closed violated (%s dispatched %s)", badScript, c.Method)
+			}
+		}
+	}
+
+	// 8b. Failed navigation (stuck Cmd+Up, failed Cmd+O, unopened GoToWindow, wrong title) -> 0 Option+Cmd+V.
+	curFolder = "Inbox"
+	cmdUpBlocked = true
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("final_report.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "move aborted before pasting") {
+		t.Fatalf("expected cmd+up failure abort, got %v", err)
+	}
+	if countMovePaste() != 0 {
+		t.Fatalf("cmd+option+v sent despite failed cmd+up")
+	}
+	cmdUpBlocked = false
+
+	curFolder = "Inbox"
+	cmdOBlocked = true
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("final_report.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "move aborted before pasting") {
+		t.Fatalf("expected cmd+o navigation failure abort, got %v", err)
+	}
+	if countMovePaste() != 0 {
+		t.Fatalf("cmd+option+v sent despite failed cmd+o")
+	}
+	cmdOBlocked = false
+
+	curFolder = "Inbox"
+	mode = "goto-sheet"
+	goToNavBlocked = true
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("final_report.txt", "/tmp/work/Archive");`); err == nil || !strings.Contains(err.Error(), "move aborted before pasting") {
+		t.Fatalf("expected Go-to-Folder failure abort, got %v", err)
+	}
+	if countMovePaste() != 0 {
+		t.Fatalf("cmd+option+v sent despite failed Go-to-Folder")
+	}
+	goToNavBlocked = false
+	goToOpen = false
+
+	// 8c. Stale view revision guard & concurrent race guard -> 0 Option+Cmd+V.
+	curFolder = "Inbox"
+	mode = ""
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `
+const v1 = await ui.window(42, 77).observe();
+await ui.window(42, 77).observe();
+return await v1.moveItem("final_report.txt", "../Archive");
+`); err == nil || !strings.Contains(err.Error(), "Window observation expired") {
+		t.Fatalf("expected stale view expiration error, got %v", err)
+	}
+	if countMovePaste() != 0 {
+		t.Fatalf("cmd+option+v sent on stale view")
+	}
+
+	curFolder = "Inbox"
+	resetCalls()
+	if _, err := rMac.Exec(t.Context(), t.Context(), `
+const v = await ui.window(42, 77).observe();
+await Promise.all([
+  v.moveItem("final_report.txt", "../Archive"),
+  ui.window(42, 77).observe(),
+]);
+return "bad";
+`); err == nil || !strings.Contains(err.Error(), "Window observation expired") {
+		t.Fatalf("expected concurrent revision abort, got %v", err)
+	}
+	if countMovePaste() != 0 {
+		t.Fatalf("cmd+option+v sent despite concurrent revision invalidation")
+	}
+
+	// 9. Cross-OS: Linux openItem uses click_element + press_key('return'), Windows rejects moveItem.
+	var linuxCalls []string
+	rLin := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		linuxCalls = append(linuxCalls, c.Method)
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "Window \"Files\" (nautilus). Act on an element with click_element or set_value and its number.\n[1] table cell \"ProjectAlpha\"\n[2] push button \"Open\""}}})
+	}, Limits{})
+	execute(t, rLin, `let v = await ui.window(42, 1).observe(); await v.openItem("ProjectAlpha"); return "ok";`)
+	if !strings.Contains(strings.Join(linuxCalls, ","), "click_element,press_key") {
+		t.Fatalf("Linux openItem did not dispatch click_element + press_key: %v", linuxCalls)
+	}
+
+	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sw1"}, "content": []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=sw1\n- [1] ListItem \"Report.txt\""}}})
+	}, Limits{})
+	if _, err := rWin.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 9).observe(); return await v.moveItem("Report.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "only supported on macOS Finder") {
+		t.Fatalf("expected Windows moveItem refusal, got %v", err)
+	}
+}
+
+func TestDesktopLongListFoldingEdgeCasesRedactionAndBudget(t *testing.T) {
+	compactText := func(res Result) string {
+		t.Helper()
+		var out struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(res.Value, &out); err != nil {
+			t.Fatalf("unmarshal compact view: %v (raw=%s)", err, res.Value)
+		}
+		return out.Text
+	}
+	// 1. Sensitive value redaction in both missing-item errors (unlabeled editable field)
+	//    and folded compact summaries (API token row with value and unnumbered text).
+	var sensTree strings.Builder
+	sensTree.WriteString("window_id=88 pid=42 elements=80 snapshot_id=s1\n\n")
+	sensTree.WriteString("- [0] AXWindow \"Settings\"\n")
+	sensTree.WriteString("  - [1] AXTextField = \"sk-unlabeled-999\"\n")
+	sensTree.WriteString("  - [2] AXSecureTextField = \"hunter2-secret\"\n")
+	sensTree.WriteString("  - [3] AXTable\n")
+	idx := 4
+	extraSharedSensitive := []struct {
+		label  string
+		secret string
+	}{
+		{label: "Credit Card", secret: "card-4111-fold-01"},
+		{label: "CVC", secret: "cvc-987-fold-02"},
+		{label: "Security Code", secret: "seccode-654-fold-03"},
+		{label: "SSN", secret: "ssn-12345-fold-04"},
+		{label: "Auth Key", secret: "authkey-xyz-fold-05"},
+		{label: "Credential", secret: "cred-abc-fold-06"},
+	}
+	for i := 1; i <= 30; i++ {
+		if i == 15 {
+			fmt.Fprintf(&sensTree, "    - [%d] AXRow [selected]\n", idx)
+			idx++
+			fmt.Fprintf(&sensTree, "      - [%d] AXCell \"API token\"\n", idx)
+			idx++
+			fmt.Fprintf(&sensTree, "        - AXStaticText = \"sk-subline-secret\"\n")
+			fmt.Fprintf(&sensTree, "      - [%d] AXCell = \"sk-secret-42\"\n", idx)
+			idx++
+			continue
+		}
+		if i >= 16 && i < 16+len(extraSharedSensitive) {
+			spec := extraSharedSensitive[i-16]
+			fmt.Fprintf(&sensTree, "    - [%d] AXRow [selected]\n", idx)
+			idx++
+			fmt.Fprintf(&sensTree, "      - [%d] AXCell %q\n", idx, spec.label)
+			idx++
+			fmt.Fprintf(&sensTree, "      - [%d] AXCell = %q\n", idx, spec.secret)
+			idx++
+			continue
+		}
+		fmt.Fprintf(&sensTree, "    - [%d] AXRow\n", idx)
+		idx++
+		fmt.Fprintf(&sensTree, "      - [%d] AXCell \"Setting_%02d\"\n", idx, i)
+		idx++
+		fmt.Fprintf(&sensTree, "      - [%d] AXCell = \"val_%02d\"\n", idx, i)
+		idx++
+	}
+	sensRaw := sensTree.String()
+	rSens := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "s1", "pid": 42, "window_id": 88},
+			"content":           []map[string]string{{"type": "text", "text": sensRaw}},
+		})
+	}, Limits{})
+
+	sensView := execute(t, rSens, `return await ui.window(42, 88).observe();`)
+	sensDisp := compactText(sensView)
+	for _, leak := range []string{
+		"sk-secret-42",
+		"sk-subline-secret",
+		"hunter2-secret",
+		"card-4111-fold-01",
+		"cvc-987-fold-02",
+		"seccode-654-fold-03",
+		"ssn-12345-fold-04",
+		"authkey-xyz-fold-05",
+		"cred-abc-fold-06",
+	} {
+		if strings.Contains(sensDisp, leak) {
+			t.Fatalf("folded compact view leaked sensitive value %q:\n%s", leak, sensDisp)
+		}
+	}
+	if !strings.Contains(sensDisp, "[REDACTED]") {
+		t.Fatalf("folded compact view expected [REDACTED] marker for API token row:\n%s", sensDisp)
+	}
+	for _, lookupScript := range []string{
+		`const v = await ui.window(42, 88).observe(); return await v.openItem("DoesNotExist");`,
+		`const v = await ui.window(42, 88).observe(); return await v.openItem(999);`,
+		`const v = await ui.window(42, 88).observe(); return await v.openItem("AXButton", "DoesNotExist");`,
+	} {
+		_, err := rSens.Exec(t.Context(), t.Context(), lookupScript)
+		if err == nil {
+			t.Fatalf("expected missing target error for %s", lookupScript)
+		}
+		for _, leak := range []string{
+			"sk-unlabeled-999",
+			"hunter2-secret",
+			"sk-secret-42",
+			"sk-subline-secret",
+			"card-4111-fold-01",
+			"cvc-987-fold-02",
+			"seccode-654-fold-03",
+			"ssn-12345-fold-04",
+			"authkey-xyz-fold-05",
+			"cred-abc-fold-06",
+		} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("missing-target error (%s) leaked sensitive value %q: %v", lookupScript, leak, err)
+			}
+		}
+	}
+
+	// 2. Atomic multi-cell row budget: 20 wide Windows DataItem rows with 3 Edit cells each
+	//    must keep or drop rows whole with zero orphan Edit cells.
+	var winWide strings.Builder
+	winWide.WriteString("window_id=10 pid=42 elements=82 snapshot_id=sw1\n\n")
+	winWide.WriteString("- [0] Window \"WideGrid\"\n")
+	winWide.WriteString("  - [1] Table \"Items\"\n")
+	wIdx := 2
+	widePad := strings.Repeat("w", 140)
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&winWide, "    - [%d] DataItem \"Row_%02d\" [help=\"%s\"]\n", wIdx, i, widePad)
+		wIdx++
+		for c := 1; c <= 3; c++ {
+			fmt.Fprintf(&winWide, "      - [%d] Edit \"Cell_%02d_%d\" = \"v_%02d_%d_%s\"\n", wIdx, i, c, i, c, widePad)
+			wIdx++
+		}
+	}
+	winWideRaw := winWide.String()
+	rWinWide := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "sw1", "pid": 42, "window_id": 10},
+			"content":           []map[string]string{{"type": "text", "text": winWideRaw}},
+		})
+	}, Limits{})
+	winWideView := execute(t, rWinWide, `return await ui.window(42, 10).observe();`)
+	var curDataItem string
+	for _, ln := range strings.Split(compactText(winWideView), "\n") {
+		if strings.Contains(ln, "] DataItem \"Row_") {
+			p := strings.Index(ln, "Row_")
+			curDataItem = ln[p : p+6]
+		} else if strings.Contains(ln, "] Edit \"Cell_") {
+			p := strings.Index(ln, "Cell_")
+			rowTag := "Row_" + ln[p+5:p+7]
+			if curDataItem != rowTag {
+				t.Fatalf("emitted orphan Edit cell %q without owning DataItem header (last=%q):\n%s", ln, curDataItem, compactText(winWideView))
+			}
+		}
+	}
+	// Also verify trailing orphan marker is removed when byte budget leaves only head rows.
+	var tailOnlyBudget strings.Builder
+	tailOnlyBudget.WriteString("window_id=10 pid=42 elements=22 snapshot_id=sw2\n\n")
+	tailOnlyBudget.WriteString("- [0] Window \"HugeRows\"\n")
+	tailOnlyBudget.WriteString("  - [1] List \"Files\"\n")
+	hugePad := strings.Repeat("h", 3400)
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&tailOnlyBudget, "    - [%d] ListItem \"Huge_%02d\" [help=\"%s\"]\n", i+1, i, hugePad)
+	}
+	tailOnlyRaw := tailOnlyBudget.String()
+	rTailOnly := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "sw2", "pid": 42, "window_id": 10},
+			"content":           []map[string]string{{"type": "text", "text": tailOnlyRaw}},
+		})
+	}, Limits{})
+	tailOnlyView := execute(t, rTailOnly, `return await ui.window(42, 10).observe();`)
+	nonFooterLines := []string{}
+	for _, ln := range strings.Split(strings.TrimSpace(compactText(tailOnlyView)), "\n") {
+		if !strings.HasPrefix(ln, "- Compact view:") {
+			nonFooterLines = append(nonFooterLines, ln)
+		}
+	}
+	if len(nonFooterLines) > 0 && strings.Contains(nonFooterLines[len(nonFooterLines)-1], "middle rows omitted") {
+		t.Fatalf("trailing orphan fold marker was not stripped when tail rows were dropped:\n%s", compactText(tailOnlyView))
+	}
+
+	// 3. Linux 20x4 flat table cell run: selecting row 11 col 1 [41] keeps all 4 cells [41..44]
+	//    and counts logical rows (not raw cells) in fold markers.
+	var linTable strings.Builder
+	linTable.WriteString("Window \"Files\" (nautilus). Act on an element with click_element or set_value and its number.\n")
+	linTable.WriteString("[0] column header \"Name\"\n[1] column header \"Size\"\n[2] column header \"Type\"\n[3] column header \"Modified\"\n")
+	cellID := 1
+	for row := 1; row <= 20; row++ {
+		st := ""
+		if row == 11 {
+			st = " (selected)"
+		}
+		fmt.Fprintf(&linTable, "[%d] table cell \"file_%02d.txt\"%s\n", cellID, row, st)
+		cellID++
+		fmt.Fprintf(&linTable, "[%d] table cell \"%d KB\"\n", cellID, row*10)
+		cellID++
+		fmt.Fprintf(&linTable, "[%d] table cell \"Text\"\n", cellID)
+		cellID++
+		fmt.Fprintf(&linTable, "[%d] table cell \"2026-01-%02d\"\n", cellID, row)
+		cellID++
+	}
+	linTableRaw := linTable.String()
+	rLinTable := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": linTableRaw}}})
+	}, Limits{})
+	linTableView := execute(t, rLinTable, `return await ui.window(42, 1).observe();`)
+	for _, want := range []string{
+		`[41] table cell "file_11.txt" (selected)`,
+		`[42] table cell "110 KB"`,
+		`[43] table cell "Text"`,
+		`[44] table cell "2026-01-11"`,
+	} {
+		if !strings.Contains(compactText(linTableView), want) {
+			t.Fatalf("Linux 20x4 table dropped cell %q from selected logical row:\n%s", want, compactText(linTableView))
+		}
+	}
+	if strings.Contains(compactText(linTableView), "33 middle") || strings.Contains(compactText(linTableView), "34 middle") || strings.Contains(compactText(linTableView), "20 middle") {
+		t.Fatalf("Linux 20x4 table fold marker counted raw cells instead of logical rows:\n%s", compactText(linTableView))
+	}
+
+	// 4. macOS unnumbered AXStaticText filename preservation (both compact view AND isDiff rebuild),
+	//    plus combined bracket attrs [id=File14 focused actions=[open]] and [id=File15 selected actions=[open]].
+	var macAttr strings.Builder
+	macAttr.WriteString("window_id=77 pid=42 elements=80 snapshot_id=sm1\n\n")
+	macAttr.WriteString("- [0] AXWindow \"Inbox\" [id=FinderWindow]\n")
+	macAttr.WriteString("  - [1] AXOutline [id=ListView]\n")
+	mID := 2
+	for i := 1; i <= 25; i++ {
+		extraAttr := ""
+		if i == 14 {
+			extraAttr = " [id=File14 focused actions=[open]]"
+		} else if i == 15 {
+			extraAttr = " [id=File15 selected actions=[open]]"
+		}
+		fmt.Fprintf(&macAttr, "    - [%d] AXRow%s\n", mID, extraAttr)
+		mID++
+		fmt.Fprintf(&macAttr, "      - [%d] AXCell\n", mID)
+		mID++
+		fmt.Fprintf(&macAttr, "        - AXStaticText = \"RowName_%02d.txt\"\n", i)
+	}
+	macAttrRaw := macAttr.String()
+	macDiffCall := 0
+	rMacAttr := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		macDiffCall++
+		if macDiffCall == 1 {
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "sm1", "pid": 42, "window_id": 77},
+				"content":           []map[string]string{{"type": "text", "text": macAttrRaw}},
+			})
+		}
+		diffText := "window_id=77 pid=42 snapshot_id=sm2 since_status=diff since=sm1\n\n~ [2] AXRow [selected]"
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "sm2", "pid": 42, "window_id": 77, "since": "sm1", "since_status": "diff"},
+			"content":           []map[string]string{{"type": "text", "text": diffText}},
+		})
+	}, Limits{})
+	macAttrRes := execute(t, rMacAttr, `
+const v1 = await ui.window(42, 77).observe();
+const v2 = await v1.observe();
+return { hasRow1InDiff: v2.text.includes('RowName_01.txt'), hasRow14InDiff: v2.text.includes('RowName_14.txt') };
+`)
+	if string(macAttrRes.Value) != `{"hasRow1InDiff":true,"hasRow14InDiff":true}` {
+		t.Fatalf("unnumbered AXStaticText filenames lost on incremental diff rebuild: %s", macAttrRes.Value)
+	}
+	macDiffCall = 0
+	macAttrView := execute(t, rMacAttr, `return await ui.window(42, 77).observe();`)
+	for _, want := range []string{
+		`RowName_01.txt`,
+		`[id=File14 focused actions=[open]]`,
+		`RowName_14.txt`,
+		`[id=File15 selected actions=[open]]`,
+		`RowName_15.txt`,
+	} {
+		if !strings.Contains(compactText(macAttrView), want) {
+			t.Fatalf("compact view dropped unnumbered filename or combined-bracket state %q:\n%s", want, compactText(macAttrView))
+		}
+	}
+
+	// 5. Dialog priority & unnumbered AXMenuBar footer threshold:
+	//    250 ordinary dialog buttons must not crowd out a selected row or OKButton;
+	//    Apply/Cancel before an unnumbered AXMenuBar + 24 menu items must survive.
+	var dlgTree strings.Builder
+	dlgTree.WriteString("window_id=50 pid=42 elements=285 snapshot_id=sd1\n\n")
+	dlgTree.WriteString("- [0] AXWindow \"Prefs\"\n")
+	dlgTree.WriteString("  - [1] AXSheet\n")
+	for i := 2; i <= 251; i++ {
+		fmt.Fprintf(&dlgTree, "    - [%d] AXButton \"Ordinary_%03d\"\n", i, i)
+	}
+	dlgTree.WriteString("    - [252] AXList\n")
+	dlgTree.WriteString("      - [253] AXRow \"PinnedSelection\" [selected]\n")
+	dlgTree.WriteString("    - [254] AXButton \"Apply\"\n")
+	dlgTree.WriteString("    - [255] AXButton \"Cancel\" [id=CancelButton]\n")
+	dlgTree.WriteString("    - [256] AXButton \"Confirm\" [id=OKButton]\n")
+	dlgTree.WriteString("- AXMenuBar\n")
+	for i := 257; i <= 280; i++ {
+		fmt.Fprintf(&dlgTree, "  - [%d] AXMenuBarItem \"Menu_%02d\"\n", i, i)
+	}
+	dlgRaw := dlgTree.String()
+	rDlg := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "sd1", "pid": 42, "window_id": 50},
+			"content":           []map[string]string{{"type": "text", "text": dlgRaw}},
+		})
+	}, Limits{})
+	dlgView := execute(t, rDlg, `return await ui.window(42, 50).observe();`)
+	for _, want := range []string{
+		`[253] AXRow "PinnedSelection" [selected]`,
+		`[254] AXButton "Apply"`,
+		`[255] AXButton "Cancel" [id=CancelButton]`,
+		`[256] AXButton "Confirm" [id=OKButton]`,
+	} {
+		if !strings.Contains(compactText(dlgView), want) {
+			t.Fatalf("dialog compact view dropped high-priority control %q:\n%s", want, compactText(dlgView))
+		}
+	}
+
+	// 6. Real QuickJS-WASI pump latency on 480+ KB 520-file Finder openItem must stay well under 100 ms.
+	var hugeFinder strings.Builder
+	hugeFinder.WriteString("window_id=77 pid=42 elements=525 snapshot_id=sh1\n\n")
+	hugeFinder.WriteString("- [0] AXWindow \"Bulk\" [id=FinderWindow]\n")
+	hugeFinder.WriteString("  - [1] AXList [id=IconView]\n")
+	descPad := strings.Repeat("metadata-block-", 55)
+	for i := 1; i <= 520; i++ {
+		fmt.Fprintf(&hugeFinder, "    - [%d] AXImage \"huge_file_%03d.txt\" [id=huge_file_%03d.txt help=\"%s\" actions=[open]]\n", i+1, i, i, descPad)
+	}
+	hugeRaw := hugeFinder.String()
+	if len(hugeRaw) < 450*1024 {
+		t.Fatalf("expected huge Finder fixture >= 450 KB, got %d", len(hugeRaw))
+	}
+	var hugeCalls []string
+	rHuge := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		hugeCalls = append(hugeCalls, c.Method)
+		if c.Method == "hotkey" {
+			return json.Marshal(map[string]any{
+				"structuredContent": map[string]any{"snapshot_id": "sh3", "pid": 42, "window_id": 77},
+				"content":           []map[string]string{{"type": "text", "text": "window_id=77 pid=42 elements=2 snapshot_id=sh3\n\n- [0] AXWindow \"huge_file_260.txt\" [id=FinderWindow]\n  - [1] AXList [id=IconView]"}},
+			})
+		}
+		meta := map[string]any{}
+		if c.Method == "click" {
+			meta["selection_confirmed"] = true
+		}
+		return json.Marshal(map[string]any{
+			"structuredContent": map[string]any{"snapshot_id": "sh1", "pid": 42, "window_id": 77},
+			"_meta":             meta,
+			"content":           []map[string]string{{"type": "text", "text": hugeRaw}},
+		})
+	}, Limits{PumpTimeout: 100 * time.Millisecond})
+	hugeRes := execute(t, rHuge, `
+let v = await ui.window(42, 77).observe();
+v = await v.openItem("huge_file_260.txt");
+return { opened: v.text.includes('AXWindow "huge_file_260.txt"') };
+`)
+	if string(hugeRes.Value) != `{"opened":true}` {
+		t.Fatalf("480KB Finder openItem failed within 100ms PumpTimeout: %s calls=%v", hugeRes.Value, hugeCalls)
+	}
+	if strings.Join(hugeCalls, ",") != "get_window_state,click,hotkey" {
+		t.Fatalf("unexpected 480KB openItem call sequence: %v", hugeCalls)
+	}
+}
+
+func TestFinderSafetyAndEdgeCaseRegressions(t *testing.T) {
+	type callRec struct {
+		Method string
+		Args   map[string]any
+	}
+	var mu sync.Mutex
+	var calls []callRec
+	record := func(c Call) map[string]any {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		mu.Lock()
+		calls = append(calls, callRec{Method: c.Method, Args: args})
+		mu.Unlock()
+		return args
+	}
+	getCalls := func() []callRec {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]callRec(nil), calls...)
+	}
+	resetCalls := func() {
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+	}
+	countMethod := func(method string) int {
+		n := 0
+		for _, c := range getCalls() {
+			if c.Method == method {
+				n++
+			}
+		}
+		return n
+	}
+	countHotkey := func(chord string) int {
+		n := 0
+		for _, c := range getCalls() {
+			if c.Method != "hotkey" {
+				continue
+			}
+			raw, _ := c.Args["keys"].([]any)
+			parts := make([]string, 0, len(raw))
+			for _, p := range raw {
+				parts = append(parts, fmt.Sprint(p))
+			}
+			if strings.Join(parts, "+") == chord {
+				n++
+			}
+		}
+		return n
+	}
+	snapSeq := 0
+	nextSnap := func() string {
+		snapSeq++
+		return fmt.Sprintf("sr%04d", snapSeq)
+	}
+
+	// 1. Modal ID 99 switches from GoToWindow to an overwrite sheet ("Replace" [default]) after
+	//    the first Return -> must abort with 0 second Return and 0 Cmd+Option+V.
+	goModalStage := 0
+	rOverwriteModal := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		wid := 77
+		if v, ok := args["window_id"].(float64); ok && v > 0 {
+			wid = int(v)
+		}
+		snap := nextSnap()
+		if c.Method == "press_key" && args["key"] == "return" {
+			goModalStage = 2
+		}
+		if wid == 99 {
+			if goModalStage <= 1 {
+				txt := fmt.Sprintf("window_id=99 pid=42 snapshot_id=%s\n\n- [0] AXWindow [id=GoToWindow]\n  - [1] AXTextField [id=PathTextField actions=[confirm]]", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 99}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			}
+			txt := fmt.Sprintf("window_id=99 pid=42 snapshot_id=%s\n\n- [0] AXDialog\n  - [1] AXButton \"Replace\" [default]\n  - [2] AXButton \"Cancel\" [id=CancelButton]", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 99}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		meta := map[string]any{}
+		switch c.Method {
+		case "click":
+			meta["selection_confirmed"] = true
+		case "hotkey":
+			raw, _ := args["keys"].([]any)
+			if len(raw) == 2 && raw[1] == "c" {
+				meta["pasteboard_change_count"] = 21
+				meta["pasteboard_change_count_changed"] = true
+			}
+			if len(raw) == 3 && raw[2] == "g" {
+				goModalStage = 1
+			}
+		case "press_key":
+			if args["key"] == "return" {
+				goModalStage = 2
+			}
+		}
+		sc := map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}
+		if goModalStage >= 1 {
+			sc["modal_window_ids"] = []int{99}
+			meta["modal_window_ids"] = []int{99}
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"final_report.txt\" [actions=[open]]", snap)
+		return json.Marshal(map[string]any{"structuredContent": sc, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rOverwriteModal.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("final_report.txt", "/tmp/work/Archive");`); err == nil || !strings.Contains(err.Error(), "PathTextField absent") {
+		t.Fatalf("expected abort when modal 99 replaced GoToWindow with Replace dialog, got %v", err)
+	}
+	if countMethod("press_key") != 1 {
+		t.Fatalf("expected exactly 1 Return (never a 2nd Return confirming Replace), got %d calls: %+v", countMethod("press_key"), getCalls())
+	}
+	if countHotkey("cmd+option+v") != 0 {
+		t.Fatalf("cmd+option+v must not run after modal switched to Replace dialog")
+	}
+
+	// 2. TextEdit NSSavePanel containing AXBrowser [id=ColumnView] must NOT match Finder.
+	rSavePanel := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		snap := nextSnap()
+		txt := fmt.Sprintf("window_id=66 pid=55 snapshot_id=%s\n\n- [0] AXWindow \"Save\" [id=save-panel]\n  - [1] AXBrowser [id=ColumnView]\n    - [2] AXTextField = \"notes.txt\"\n  - [3] AXButton \"Save\" [id=OKButton]", snap)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 55, "window_id": 66}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	execute(t, rSavePanel, `const v = await ui.window(55, 66).observe(); await v.openItem("notes.txt"); return "ok";`)
+	if countMethod("double_click") != 1 || countHotkey("cmd+o") != 0 {
+		t.Fatalf("TextEdit SavePanel with ColumnView must use double_click, not Cmd+O: %+v", getCalls())
+	}
+	resetCalls()
+	if _, err := rSavePanel.Exec(t.Context(), t.Context(), `const v = await ui.window(55, 66).observe(); return await v.moveItem("notes.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "only supported on macOS Finder") {
+		t.Fatalf("TextEdit SavePanel must reject moveItem, got %v", err)
+	}
+	if countMethod("click") != 0 || countMethod("hotkey") != 0 {
+		t.Fatalf("TextEdit SavePanel moveItem rejection must dispatch 0 mutating calls")
+	}
+
+	// 3. Desktop icon [50] outside AXWindow must be unreachable via role+name, index, and token.
+	rDesktop := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		txt := "window_id=77 pid=42 snapshot_id=sdsk1\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"only_here.txt\"\n- [49] AXGroup \"Desktop\"\n  - [50] AXImage \"Inbox\" [actions=[open]]"
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdsk1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	for _, script := range []string{
+		`const v = await ui.window(42, 77).observe(); return await v.openItem("AXImage", "Inbox");`,
+		`const v = await ui.window(42, 77).observe(); return await v.openItem(50);`,
+		`const v = await ui.window(42, 77).observe(); return await v.openItem("sdsk1:50");`,
+	} {
+		resetCalls()
+		if _, err := rDesktop.Exec(t.Context(), t.Context(), script); err == nil {
+			t.Fatalf("expected Desktop icon refusal for %s", script)
+		}
+		if countMethod("click") != 0 || countMethod("hotkey") != 0 {
+			t.Fatalf("Desktop icon lookup dispatched mutating calls for %s: %+v", script, getCalls())
+		}
+	}
+
+	// 4. Post-click selection & inline rename checks, plus ColumnView parent-column selection support.
+	postClickMode := "wrong-selected"
+	rSel := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		snap := nextSnap()
+		if c.Method == "get_window_state" {
+			if postClickMode == "initial-rename" {
+				txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXTextField = \"other\" [id=ShrinkToFit Text Field]\n- [1] AXWindow \"Inbox\" [id=FinderWindow]\n  - [2] AXList [id=IconView]\n    - [3] AXImage \"a.txt\"", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			}
+			if postClickMode == "column-view" {
+				txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXBrowser [id=ColumnView]\n    - [2] AXOutline\n      - [3] AXRow [selected]\n        - [4] AXTextField = \"Inbox\"\n    - [5] AXOutline\n      - [6] AXRow\n        - [7] AXTextField = \"a.txt\"", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			}
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"a.txt\"\n    - [3] AXImage \"b.txt\" [selected]", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if c.Method == "click" {
+			switch postClickMode {
+			case "wrong-selected":
+				txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"a.txt\"\n    - [3] AXImage \"b.txt\" [selected]", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			case "post-rename":
+				txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXTextField = \"a.txt\" [id=ShrinkToFit Text Field]\n- [1] AXWindow \"Inbox\" [id=FinderWindow]\n  - [2] AXList [id=IconView]\n    - [3] AXImage \"a.txt\" [selected]", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			case "column-view":
+				txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXBrowser [id=ColumnView]\n    - [2] AXOutline\n      - [3] AXRow [selected]\n        - [4] AXTextField = \"Inbox\"\n    - [5] AXOutline\n      - [6] AXRow [selected]\n        - [7] AXTextField = \"a.txt\"", snap)
+				return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+			}
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"a.txt\" [id=FinderWindow]", snap)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	for _, m := range []string{"wrong-selected", "post-rename"} {
+		postClickMode = m
+		resetCalls()
+		if _, err := rSel.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.openItem("a.txt");`); err == nil {
+			t.Fatalf("openItem should abort in mode=%s", m)
+		}
+		if countHotkey("cmd+o") != 0 {
+			t.Fatalf("openItem dispatched cmd+o despite mode=%s", m)
+		}
+		resetCalls()
+		if _, err := rSel.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("a.txt", "../Archive");`); err == nil {
+			t.Fatalf("moveItem should abort in mode=%s", m)
+		}
+		if countHotkey("cmd+c") != 0 || countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("moveItem dispatched copy/paste despite mode=%s", m)
+		}
+	}
+	postClickMode = "initial-rename"
+	resetCalls()
+	if _, err := rSel.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.openItem("a.txt");`); err == nil || !strings.Contains(err.Error(), "ShrinkToFit Text Field") {
+		t.Fatalf("openItem should refuse active inline rename before clicking, got %v", err)
+	}
+	if countMethod("click") != 0 {
+		t.Fatalf("openItem with active inline rename must dispatch 0 clicks")
+	}
+	postClickMode = "column-view"
+	resetCalls()
+	execute(t, rSel, `const v = await ui.window(42, 77).observe(); await v.openItem("a.txt"); return "ok";`)
+	if countHotkey("cmd+o") != 1 {
+		t.Fatalf("ColumnView openItem with parent-column selection should dispatch Cmd+O, calls=%+v", getCalls())
+	}
+
+	// 5. Pasteboard changeCount forwarding and no-change abort on Cmd+C.
+	pbChanged := false
+	rPB := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		meta := map[string]any{}
+		title := "Inbox"
+		items := `    - [2] AXImage "doc.txt" [selected]`
+		if c.Method == "hotkey" {
+			raw, _ := args["keys"].([]any)
+			var ks []string
+			for _, p := range raw {
+				ks = append(ks, fmt.Sprint(p))
+			}
+			chord := strings.Join(ks, "+")
+			switch chord {
+			case "cmd+c":
+				meta["pasteboard_change_count"] = 77
+				meta["pasteboard_change_count_changed"] = pbChanged
+			case "cmd+up":
+				title = "Work"
+				items = "    - [2] AXImage \"Archive\" [actions=[open]]\n    - [3] AXImage \"Inbox\" [actions=[open]]"
+			case "cmd+o":
+				title = "Archive"
+				items = `    - [2] AXImage "old.txt"`
+			case "cmd+option+v":
+				title = "Archive"
+				items = "    - [2] AXImage \"old.txt\"\n    - [3] AXImage \"doc.txt\""
+			}
+		} else if c.Method == "click" && strings.HasSuffix(fmt.Sprint(args["element_token"]), ":2") {
+			// Check whether we are in Work clicking Archive or Inbox clicking doc.txt
+			if countHotkey("cmd+up") > 0 {
+				title = "Work"
+				items = `    - [2] AXImage "Archive" [selected]`
+			}
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow %q [id=FinderWindow]\n  - [1] AXList [id=IconView]\n%s", snap, title, items)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	pbChanged = false
+	resetCalls()
+	if _, err := rPB.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "pasteboard") {
+		t.Fatalf("expected abort when Cmd+C did not change pasteboard, got %v", err)
+	}
+	if countHotkey("cmd+up") != 0 || countHotkey("cmd+option+v") != 0 {
+		t.Fatalf("failed Cmd+C pasteboard update must stop before navigating or pasting")
+	}
+	pbChanged = true
+	resetCalls()
+	execute(t, rPB, `const v = await ui.window(42, 77).observe(); await v.moveItem("doc.txt", "../Archive"); return "ok";`)
+	var sawExpectedPB bool
+	for _, c := range getCalls() {
+		if c.Method == "hotkey" && fmt.Sprint(c.Args["keys"]) == "[cmd option v]" {
+			if c.Args["expected_pasteboard_change_count"] == float64(77) && c.Args["strict_window"] == true {
+				sawExpectedPB = true
+			}
+		}
+	}
+	if !sawExpectedPB {
+		t.Fatalf("Cmd+Option+V missing expected_pasteboard_change_count=77 and strict_window=true: %+v", getCalls())
+	}
+
+	// 6. Destination verification: /A/Archive -> /B/Archive failed Go-To closes back to /A/Archive
+	//    (with and without url=), AND Cmd+Up failure when an item is added to current folder -> 0 Cmd+Option+V.
+	for _, withURL := range []bool{true, false} {
+		goSheetOpen := false
+		rSameBase := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			args := record(c)
+			snap := nextSnap()
+			switch c.Method {
+			case "hotkey":
+				if fmt.Sprint(args["keys"]) == "[cmd c]" {
+					return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": map[string]any{"pasteboard_change_count": 31, "pasteboard_change_count_changed": true}, "content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Archive\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]", snap)}}})
+				}
+				if fmt.Sprint(args["keys"]) == "[cmd shift g]" {
+					goSheetOpen = true
+				}
+			case "press_key":
+				if args["key"] == "return" {
+					goSheetOpen = false // Go-To failed and closed back to /A/Archive
+				}
+			}
+			urlAttr := ""
+			if withURL {
+				urlAttr = ` url="file:///A/Archive"`
+			}
+			sheet := ""
+			if goSheetOpen {
+				sheet = "\n  - [10] AXSheet\n    - [11] AXTextField [id=PathTextField]"
+			}
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Archive\" [id=FinderWindow%s]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]%s", snap, urlAttr, sheet)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}, Limits{})
+		resetCalls()
+		if _, err := rSameBase.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "/B/Archive");`); err == nil {
+			t.Fatalf("expected abort when Go-To /B/Archive silently stayed in /A/Archive (withURL=%v)", withURL)
+		}
+		if countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("cmd+option+v must not run when Go-To stayed in /A/Archive (withURL=%v)", withURL)
+		}
+	}
+
+	upFailedItemAdded := false
+	rUpFail := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		meta := map[string]any{}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 32
+			meta["pasteboard_change_count_changed"] = true
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd up]" {
+			upFailedItemAdded = true
+		}
+		extra := ""
+		if upFailedItemAdded {
+			extra = "\n    - [3] AXImage \"Archive\""
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]%s", snap, extra)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rUpFail.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "upward navigation") {
+		t.Fatalf("expected upward navigation abort when title did not change, got %v", err)
+	}
+	if countHotkey("cmd+option+v") != 0 {
+		t.Fatalf("cmd+option+v must not run when Cmd+Up did not change folder")
+	}
+
+	// 7. Relative child moveItem("report.txt", "Downloads") must ignore sidebar "Downloads".
+	rSidebar := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		txt := "window_id=77 pid=42 snapshot_id=s00000001\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXOutline [id=_NS:8]\n    - [2] AXRow\n      - [3] AXCell \"Downloads\"\n  - [4] AXList [id=IconView]\n    - [5] AXImage \"report.txt\""
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "s00000001", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rSidebar.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("report.txt", "Downloads");`); err == nil {
+		t.Fatal("expected preflight error when relative destination exists only in sidebar")
+	}
+	if countMethod("click") != 0 || countMethod("hotkey") != 0 {
+		t.Fatalf("sidebar-only relative destination must dispatch 0 mutating calls: %+v", getCalls())
+	}
+
+	// 8. GoToWindow lacking PathTextField with unrelated Comment text field must fail closed.
+	rNoPath := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		wid := 77
+		if v, ok := args["window_id"].(float64); ok && v > 0 {
+			wid = int(v)
+		}
+		snap := nextSnap()
+		if wid == 999 {
+			txt := fmt.Sprintf("window_id=999 pid=42 snapshot_id=%s\n\n- [0] AXWindow [id=GoToWindow]\n  - [1] AXTextField \"Comment\"", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 999}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		sc := map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}
+		meta := map[string]any{}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 33
+			meta["pasteboard_change_count_changed"] = true
+		}
+		if countHotkey("cmd+shift+g") > 0 {
+			sc["modal_window_ids"] = []int{999}
+			meta["modal_window_ids"] = []int{999}
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]", snap)
+		return json.Marshal(map[string]any{"structuredContent": sc, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rNoPath.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "/tmp/work/Archive");`); err == nil || !strings.Contains(err.Error(), "PathTextField") {
+		t.Fatalf("expected PathTextField missing error, got %v", err)
+	}
+	if countMethod("set_value") != 0 || countMethod("type_text") != 0 || countHotkey("cmd+option+v") != 0 {
+		t.Fatalf("GoToWindow without PathTextField must never write to Comment or paste: %+v", getCalls())
+	}
+
+	// 9. Revision check between Cmd+A and type_text in set_value fallback AND during multi-modal probe.
+	modalProbeRace := false
+	sawModal998 := false
+	rRevFallback := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method == "tabs" {
+			ready := (!modalProbeRace && countMethod("click") >= 2) || (modalProbeRace && countHotkey("cmd+shift+g") > 0)
+			return json.Marshal(map[string]any{"ready": ready})
+		}
+		args := record(c)
+		wid := 77
+		if v, ok := args["window_id"].(float64); ok && v > 0 {
+			wid = int(v)
+		}
+		snap := nextSnap()
+		if wid == 88 {
+			txt := fmt.Sprintf("window_id=88 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Other\"", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 88}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if c.Method == "set_value" {
+			return nil, fmt.Errorf("AXValue not writable")
+		}
+		if wid == 998 {
+			sawModal998 = true
+			txt := fmt.Sprintf("window_id=998 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Unrelated\"", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 998}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if wid == 999 {
+			txt := fmt.Sprintf("window_id=999 pid=42 snapshot_id=%s\n\n- [0] AXWindow [id=GoToWindow]\n  - [1] AXTextField [id=PathTextField]", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 999}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		sc := map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}
+		meta := map[string]any{}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 34
+			meta["pasteboard_change_count_changed"] = true
+		}
+		if countHotkey("cmd+shift+g") > 0 {
+			mids := []int{999}
+			if modalProbeRace {
+				mids = []int{998, 999}
+			}
+			sc["modal_window_ids"] = mids
+			meta["modal_window_ids"] = mids
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]", snap)
+		return json.Marshal(map[string]any{"structuredContent": sc, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	for _, probeMode := range []bool{false, true} {
+		modalProbeRace = probeMode
+		sawModal998 = false
+		resetCalls()
+		if _, err := rRevFallback.Exec(t.Context(), t.Context(), `
+const v = await ui.window(42, 77).observe();
+const moveP = v.moveItem("doc.txt", "/tmp/work/Archive");
+const watcher = (async () => {
+  for (let i = 0; i < 40; i++) {
+    const r = await ui.browser.tabs({});
+    if (r && r.ready) {
+      await ui.window(42, 88).observe();
+      return;
+    }
+  }
+})();
+await Promise.all([moveP, watcher]);
+return "bad";
+`); err == nil || !strings.Contains(err.Error(), "Window observation expired") {
+			t.Fatalf("expected revision expiration (modalProbeRace=%v), got %v", probeMode, err)
+		}
+		if !probeMode && countHotkey("cmd+a") != 1 {
+			t.Fatalf("expected concurrent read to fire right after Cmd+A, got calls: %+v", getCalls())
+		}
+		if probeMode && !sawModal998 {
+			t.Fatalf("expected concurrent read to fire right after modal 998 probe, got calls: %+v", getCalls())
+		}
+		if countMethod("type_text") != 0 || countMethod("press_key") != 0 || countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("concurrent read (modalProbeRace=%v) must prevent type_text/Return/paste: %+v", probeMode, getCalls())
+		}
+	}
+
+	// 10. Numeric folder segment "12" at [5] with unrelated item at [12] must open [5], not [12].
+	inFolder12 := false
+	numSel5 := false
+	rNumFolder := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		if c.Method == "click" && strings.HasSuffix(fmt.Sprint(args["element_token"]), ":5") {
+			numSel5 = true
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd o]" {
+			inFolder12 = true
+		}
+		title := "Work"
+		body := "    - [2] AXImage \"doc.txt\" [selected]\n    - [5] AXImage \"12\" [actions=[open]]\n    - [12] AXImage \"wrong_index_12.txt\""
+		if numSel5 {
+			body = "    - [2] AXImage \"doc.txt\"\n    - [5] AXImage \"12\" [selected actions=[open]]\n    - [12] AXImage \"wrong_index_12.txt\""
+		}
+		if inFolder12 {
+			title = "12"
+			body = "    - [2] AXImage \"existing.txt\""
+			if countHotkey("cmd+option+v") > 0 {
+				body += "\n    - [3] AXImage \"doc.txt\""
+			}
+		}
+		meta := map[string]any{}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 35
+			meta["pasteboard_change_count_changed"] = true
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow %q [id=FinderWindow]\n  - [1] AXList [id=IconView]\n%s", snap, title, body)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	execute(t, rNumFolder, `const v = await ui.window(42, 77).observe(); await v.moveItem("doc.txt", "12"); return "ok";`)
+	var clicked5, clicked12 bool
+	for _, c := range getCalls() {
+		if c.Method == "click" {
+			tok := fmt.Sprint(c.Args["element_token"])
+			if strings.HasSuffix(tok, ":5") {
+				clicked5 = true
+			}
+			if strings.HasSuffix(tok, ":12") {
+				clicked12 = true
+			}
+		}
+	}
+	if !clicked5 || clicked12 {
+		t.Fatalf("numeric folder segment \"12\" must click [5], never [12]: clicked5=%v clicked12=%v calls=%+v", clicked5, clicked12, getCalls())
+	}
+
+	// 11. Cross-row ambiguity (Row 1 "Report" + Row 2 child cell "Report") must be rejected.
+	rCrossRow := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		txt := "window_id=77 pid=42 snapshot_id=scr1\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXOutline [id=ListView]\n    - [2] AXRow \"Report\"\n      - [3] AXCell \"meta\"\n    - [4] AXRow \"Other\"\n      - [5] AXCell \"Report\""
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "scr1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rCrossRow.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.openItem("Report");`); err == nil || !strings.Contains(err.Error(), "Several items match") {
+		t.Fatalf("expected cross-row ambiguity refusal, got %v", err)
+	}
+	if countMethod("click") != 0 {
+		t.Fatalf("cross-row ambiguity refusal must dispatch 0 clicks")
+	}
+
+	// 12. Zero-indent incremental diff line "~ [2] AXImage \"Report\"" stays inside root AXWindow.
+	diffStep := 0
+	rZeroDiff := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		diffStep++
+		if c.Method == "get_window_state" && diffStep == 1 {
+			txt := "window_id=77 pid=42 snapshot_id=sz1\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"OldName\""
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sz1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if c.Method == "get_window_state" && diffStep == 2 {
+			txt := "window_id=77 pid=42 snapshot_id=sz2 since_status=diff since=sz1\n\n~ [2] AXImage \"Report\" [actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sz2", "pid": 42, "window_id": 77, "since": "sz1", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		title := "Work"
+		if c.Method == "hotkey" {
+			title = "Report"
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=sz%d\n\n- [0] AXWindow %q [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"Report\" [selected]", diffStep, title)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": fmt.Sprintf("sz%d", diffStep), "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	execute(t, rZeroDiff, `let v = await ui.window(42, 77).observe(); v = await v.observe(); await v.openItem("Report"); return "ok";`)
+	if countMethod("click") != 1 || countHotkey("cmd+o") != 1 {
+		t.Fatalf("zero-indent diff line ~ [2] AXImage \"Report\" failed to resolve in openItem: %+v", getCalls())
+	}
+
+	// 13. Linux v.click(1, {doubleClick: true}) uses click_element + press_key('return'),
+	//     {x:3, y:5, doubleClick: true} dispatches double_click, and visual:'always' works on click(..., {doubleClick:true})
+	//     while v.doubleClick(..., {visual:'always'}) still rejects.
+	rLinClick := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "Window \"Files\" (nautilus). Act on an element with click_element or set_value and its number.\n[1] table cell \"Docs\""}}})
+	}, Limits{})
+	resetCalls()
+	execute(t, rLinClick, `const v = await ui.window(42, 1).observe(); await v.click(1, { doubleClick: true }); return "ok";`)
+	if countMethod("double_click") != 0 || countMethod("click_element") != 1 || countMethod("press_key") != 1 {
+		t.Fatalf("Linux click(1, {doubleClick:true}) must dispatch click_element + press_key, got %+v", getCalls())
+	}
+
+	rOpt := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		snap := nextSnap()
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"Inbox\" [selected]", snap)
+		if c.Method == "hotkey" {
+			txt = fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]", snap)
+		}
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	execute(t, rOpt, `const v = await ui.window(42, 77).observe(); await v.click({ x: 3, y: 5, doubleClick: true }); return "ok";`)
+	if countMethod("double_click") != 1 {
+		t.Fatalf("click({x:3,y:5,doubleClick:true}) must dispatch double_click, got %+v", getCalls())
+	}
+	resetCalls()
+	execute(t, rOpt, `const v = await ui.window(42, 77).observe(); await v.click("AXImage", "Inbox", { doubleClick: true, visual: "always" }); return "ok";`)
+	var sawVisualOnClick bool
+	for _, c := range getCalls() {
+		if c.Method == "click" && c.Args["visual"] == "always" {
+			sawVisualOnClick = true
+		}
+	}
+	if !sawVisualOnClick {
+		t.Fatalf("click(..., {doubleClick:true, visual:'always'}) must preserve visual option: %+v", getCalls())
+	}
+	if _, err := rOpt.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.doubleClick("AXImage", "Inbox", { visual: "always" });`); err == nil {
+		t.Fatal("doubleClick(..., {visual:'always'}) must still reject visual option")
+	}
+
+	// 14. NEW_OWNED_WINDOW.txt filename does NOT skip openItem settle; concurrent read during
+	//     150ms openItem settle throws Window observation expired.
+	settleReads := 0
+	rSettle := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Method == "tabs" {
+			return json.Marshal(map[string]any{"ready": countHotkey("cmd+o") > 0})
+		}
+		args := record(c)
+		wid := 77
+		if v, ok := args["window_id"].(float64); ok && v > 0 {
+			wid = int(v)
+		}
+		snap := nextSnap()
+		if wid == 88 {
+			txt := fmt.Sprintf("window_id=88 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Other\"", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 88}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if c.Method == "get_window_state" && countHotkey("cmd+o") > 0 {
+			settleReads++
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"OpenedNow\" [id=FinderWindow]", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"NEW_OWNED_WINDOW.txt\" [selected]", snap)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	settleReads = 0
+	resNewName := execute(t, rSettle, `let v = await ui.window(42, 77).observe(); v = await v.openItem("NEW_OWNED_WINDOW.txt"); return { opened: v.text.includes('AXWindow "OpenedNow"') };`)
+	if string(resNewName.Value) != `{"opened":true}` || settleReads != 1 {
+		t.Fatalf("NEW_OWNED_WINDOW.txt should not spoof NEW_OWNED_WINDOW notice: res=%s settleReads=%d", resNewName.Value, settleReads)
+	}
+	resetCalls()
+	settleReads = 0
+	if _, err := rSettle.Exec(t.Context(), t.Context(), `
+const v = await ui.window(42, 77).observe();
+const openP = v.openItem("NEW_OWNED_WINDOW.txt");
+const watcher = (async () => {
+  for (let i = 0; i < 40; i++) {
+    const r = await ui.browser.tabs({});
+    if (r && r.ready) {
+      await ui.window(42, 88).observe();
+      return;
+    }
+  }
+})();
+await Promise.all([openP, watcher]);
+return "bad";
+`); err == nil || !strings.Contains(err.Error(), "Window observation expired") {
+		t.Fatalf("expected concurrent read during 150ms settle to expire openItem, got %v", err)
+	}
+	if countHotkey("cmd+o") != 1 || settleReads != 0 {
+		t.Fatalf("expected concurrent read during 150ms settle after Cmd+O with 0 post-settle reads: cmdO=%d settleReads=%d", countHotkey("cmd+o"), settleReads)
+	}
+
+	// 15. Late-arriving overwrite sheet (even on the 2nd settle poll) when destination already
+	//     contains same filename is caught; if no conflict ever appears on collision, fail closed;
+	//     missing file after non-collision paste throws unconfirmed move error.
+	arrivalMode := "second-poll-conflict"
+	postPasteReads := 0
+	rArrival := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		if c.Method == "list_windows" {
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": []map[string]any{{"window_id": 77, "pid": 42}}}, "content": []map[string]string{{"type": "text", "text": "Listed 1"}}})
+		}
+		meta := map[string]any{}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 36
+			meta["pasteboard_change_count_changed"] = true
+		}
+		title := "Inbox"
+		body := `    - [2] AXImage "dup.txt" [selected]`
+		if countHotkey("cmd+up") > 0 {
+			title = "Work"
+			body = "    - [2] AXImage \"Archive\" [selected]\n    - [3] AXImage \"Inbox\""
+		}
+		if countHotkey("cmd+o") > 0 {
+			title = "Archive"
+			if arrivalMode == "missing" {
+				body = `    - [2] AXImage "other.txt"`
+			} else {
+				body = `    - [2] AXImage "dup.txt"`
+			}
+		}
+		if countHotkey("cmd+option+v") > 0 && c.Method == "get_window_state" {
+			postPasteReads++
+			if arrivalMode == "second-poll-conflict" && postPasteReads >= 2 {
+				title = "Archive"
+				body = "    - [2] AXImage \"dup.txt\"\n  - [30] AXSheet\n    - [31] AXButton \"Replace\" [default]"
+			}
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow %q [id=FinderWindow]\n  - [1] AXList [id=IconView]\n%s", snap, title, body)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	arrivalMode = "second-poll-conflict"
+	postPasteReads = 0
+	resetCalls()
+	lateRes := execute(t, rArrival, `const v = await ui.window(42, 77).observe(); const out = await v.moveItem("dup.txt", "../Archive"); return { hasReplace: out.text.includes('AXButton "Replace"') };`)
+	if string(lateRes.Value) != `{"hasReplace":true}` || postPasteReads < 2 {
+		t.Fatalf("delayed overwrite sheet on 2nd settle poll was not surfaced: res=%s reads=%d", lateRes.Value, postPasteReads)
+	}
+	arrivalMode = "silent-collision"
+	postPasteReads = 0
+	resetCalls()
+	if _, err := rArrival.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("dup.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "Move collision outcome unconfirmed") {
+		t.Fatalf("expected unconfirmed collision error when destination already had same filename and no conflict appeared, got %v", err)
+	}
+	arrivalMode = "missing"
+	postPasteReads = 0
+	resetCalls()
+	if _, err := rArrival.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("dup.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "Move could not be confirmed") {
+		t.Fatalf("expected unconfirmed move error when file never appeared in destination, got %v", err)
+	}
+
+	// 16. Zero-indent incremental diff replacing content-view items ("+ [56]" / "- [56]" before "[58] AXToolbar")
+	//     must preserve numeric tree order and IconView indentation so moveItem navigates cleanly.
+	rDiffNav := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		if c.Method == "get_window_state" {
+			txt := "window_id=77 pid=42 elements=60 snapshot_id=sdn1\n\n" +
+				"- [0] AXWindow \"Inbox\" [id=FinderWindow actions=[raise]]\n" +
+				"  - [55] AXList [id=IconView]\n" +
+				"      - [56] AXImage \"conflict.txt\" [actions=[open]]\n" +
+				"      - [57] AXImage \"hello.txt\" [actions=[open]]\n" +
+				"  - [58] AXToolbar\n" +
+				"    - [59] AXButton \"Back\""
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		if c.Method == "click" && strings.HasSuffix(fmt.Sprint(args["element_token"]), ":57") {
+			diffTxt := "window_id=77 pid=42 snapshot_id=sdn2 since_status=diff since=sdn1\n\nsince sdn1: 0 added, 1 changed, 0 removed.\n~ [57] AXImage \"hello.txt\" [selected actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn2", "pid": 42, "window_id": 77, "since": "sdn1", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			diffTxt := "window_id=77 pid=42 snapshot_id=sdn3 since_status=no_change since=sdn2\n\nno change since sdn2"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn3", "pid": 42, "window_id": 77, "since": "sdn2", "since_status": "no_change"}, "_meta": map[string]any{"pasteboard_change_count": 5, "pasteboard_change_count_changed": true}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd up]" {
+			diffTxt := "window_id=77 pid=42 snapshot_id=sdn4 since_status=diff since=sdn3\n\nsince sdn3: 2 added, 1 changed, 2 removed.\n" +
+				"+ [56] AXImage \"Archive\" [id=Archive actions=[open]]\n" +
+				"+ [57] AXImage \"Inbox\" [id=Inbox actions=[open]]\n" +
+				"~ [0] AXWindow \"WorkRoot\" [id=FinderWindow actions=[raise]]\n" +
+				"- [56] AXImage \"conflict.txt\" [actions=[open]]\n" +
+				"- [57] AXImage \"hello.txt\" [actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn4", "pid": 42, "window_id": 77, "since": "sdn3", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+		}
+		if c.Method == "click" && strings.HasSuffix(fmt.Sprint(args["element_token"]), ":56") {
+			diffTxt := "window_id=77 pid=42 snapshot_id=sdn5 since_status=diff since=sdn4\n\nsince sdn4: 0 added, 1 changed, 0 removed.\n~ [56] AXImage \"Archive\" [selected actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn5", "pid": 42, "window_id": 77, "since": "sdn4", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd o]" {
+			diffTxt := "window_id=77 pid=42 snapshot_id=sdn6 since_status=diff since=sdn5\n\nsince sdn5: 1 added, 1 changed, 2 removed.\n" +
+				"+ [56] AXImage \"existing.txt\" [actions=[open]]\n" +
+				"~ [0] AXWindow \"Archive\" [id=FinderWindow actions=[raise]]\n" +
+				"- [56] AXImage \"Archive\" [actions=[open]]\n" +
+				"- [57] AXImage \"Inbox\" [actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdn6", "pid": 42, "window_id": 77, "since": "sdn5", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+		}
+		diffTxt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s since_status=diff since=sdn6\n\nsince sdn6: 1 added, 0 changed, 0 removed.\n+ [57] AXImage \"hello.txt\" [actions=[open]]", snap)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77, "since": "sdn6", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+	}, Limits{})
+	resetCalls()
+	diffNavRes := execute(t, rDiffNav, `const v = await ui.window(42, 77).observe(); const out = await v.moveItem("hello.txt", "../Archive"); return { moved: out.text.includes("hello.txt") && out.text.includes('AXWindow "Archive"') };`)
+	if string(diffNavRes.Value) != `{"moved":true}` {
+		t.Fatalf("moveItem across zero-indent +/~ incremental diffs failed: %s calls=%+v", diffNavRes.Value, getCalls())
+	}
+
+	// 17. Fail closed when Cmd+C pasteboard changeCount is missing or unavailable -> 0 navigation, 0 Cmd+Option+V.
+	for _, unavailMeta := range []map[string]any{
+		{},
+		{"pasteboard_change_count_unavailable": true},
+	} {
+		rMissingPB := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			record(c)
+			snap := nextSnap()
+			meta := map[string]any{}
+			if c.Method == "hotkey" {
+				meta = unavailMeta
+			}
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"doc.txt\" [selected]", snap)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}, Limits{})
+		resetCalls()
+		if _, err := rMissingPB.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "pasteboard") {
+			t.Fatalf("expected fail-closed pasteboard abort for meta=%+v, got %v", unavailMeta, err)
+		}
+		if countHotkey("cmd+up") != 0 || countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("missing pasteboard count must abort before navigating or pasting: %+v", getCalls())
+		}
+	}
+
+	// 18. Positive selection & target identity: unselected post-click row AND reused index [2] -> 0 Cmd+O / 0 Cmd+C.
+	for _, badClickKind := range []string{"unselected", "reused-index"} {
+		rBadSel := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			record(c)
+			snap := nextSnap()
+			itemLine := `    - [2] AXImage "target.txt"`
+			if c.Method == "click" && badClickKind == "reused-index" {
+				itemLine = `    - [2] AXImage "different_file.txt" [selected]`
+			}
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n%s", snap, itemLine)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}, Limits{})
+		resetCalls()
+		if _, err := rBadSel.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.openItem("target.txt");`); err == nil {
+			t.Fatalf("openItem should abort on badClickKind=%s", badClickKind)
+		}
+		if countHotkey("cmd+o") != 0 {
+			t.Fatalf("openItem sent Cmd+O despite badClickKind=%s", badClickKind)
+		}
+		resetCalls()
+		if _, err := rBadSel.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("target.txt", "../Archive");`); err == nil {
+			t.Fatalf("moveItem should abort on badClickKind=%s", badClickKind)
+		}
+		if countHotkey("cmd+c") != 0 || countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("moveItem sent copy/paste despite badClickKind=%s", badClickKind)
+		}
+	}
+
+	// 19. Same-basename /A/Archive -> /B/Archive without URL fails closed even if directory contents change,
+	//     AND Cmd+Up landing on a non-parent path or unrelated folder fails closed with 0 Cmd+Option+V.
+	sameBaseChanged := false
+	rSameBaseMut := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		args := record(c)
+		snap := nextSnap()
+		meta := map[string]any{}
+		sheet := ""
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+			meta["pasteboard_change_count"] = 41
+			meta["pasteboard_change_count_changed"] = true
+		}
+		if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd shift g]" {
+			sheet = "\n  - [10] AXSheet\n    - [11] AXTextField [id=PathTextField]"
+		}
+		if c.Method == "press_key" && args["key"] == "return" {
+			sameBaseChanged = true // Go-To failed and closed back to /A/Archive while another file changed
+		}
+		item := `    - [2] AXImage "doc.txt" [selected]`
+		if sameBaseChanged {
+			item = `    - [2] AXImage "unrelated_new.txt"`
+		}
+		txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Archive\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n%s%s", snap, item, sheet)
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rSameBaseMut.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "/B/Archive");`); err == nil {
+		t.Fatal("same-basename /A/Archive -> /B/Archive without path proof must abort even when items changed")
+	}
+	if countHotkey("cmd+option+v") != 0 {
+		t.Fatal("cmd+option+v must not run for unverified same-basename move")
+	}
+
+	for _, wrongUpKind := range []string{"wrong-url-parent", "wrong-title-parent"} {
+		rWrongUp := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			args := record(c)
+			snap := nextSnap()
+			meta := map[string]any{}
+			if c.Method == "hotkey" && fmt.Sprint(args["keys"]) == "[cmd c]" {
+				meta["pasteboard_change_count"] = 42
+				meta["pasteboard_change_count_changed"] = true
+			}
+			winHeader := `- [0] AXWindow "Inbox" [id=FinderWindow]`
+			body := `    - [2] AXImage "doc.txt" [selected]`
+			if wrongUpKind == "wrong-url-parent" {
+				winHeader = `- [0] AXWindow "Inbox" [id=FinderWindow url="file:///A/Work/Inbox"]`
+			}
+			if countHotkey("cmd+up") > 0 {
+				if wrongUpKind == "wrong-url-parent" {
+					winHeader = `- [0] AXWindow "Random" [id=FinderWindow url="file:///Other/Random"]`
+					body = `    - [2] AXImage "Archive"`
+				} else {
+					winHeader = `- [0] AXWindow "Downloads" [id=FinderWindow]`
+					body = `    - [2] AXImage "Archive"` // does NOT contain "Inbox"
+				}
+			}
+			txt := fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n%s\n  - [1] AXList [id=IconView]\n%s", snap, winHeader, body)
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "_meta": meta, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}, Limits{})
+		resetCalls()
+		if _, err := rWrongUp.Exec(t.Context(), t.Context(), `const v = await ui.window(42, 77).observe(); return await v.moveItem("doc.txt", "../Archive");`); err == nil || !strings.Contains(err.Error(), "upward navigation") {
+			t.Fatalf("Cmd+Up landing on non-parent (%s) must abort, got %v", wrongUpKind, err)
+		}
+		if countHotkey("cmd+option+v") != 0 {
+			t.Fatalf("cmd+option+v must not run after non-parent Cmd+Up (%s)", wrongUpKind)
+		}
+	}
+
+	// 20. Explicit sidebar index, token, and (role, name) in moveItem must be rejected with 0 clicks.
+	for _, sidebarScript := range []string{
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem(3, "../Archive");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("s00000001:3", "../Archive");`,
+		`const v = await ui.window(42, 77).observe(); return await v.moveItem("AXCell", "Downloads", "../Archive");`,
+	} {
+		resetCalls()
+		if _, err := rSidebar.Exec(t.Context(), t.Context(), sidebarScript); err == nil || !strings.Contains(err.Error(), "outside the Finder content view") {
+			t.Fatalf("sidebar moveItem target must be rejected (%s), got %v", sidebarScript, err)
+		}
+		if countMethod("click") != 0 || countMethod("hotkey") != 0 {
+			t.Fatalf("sidebar moveItem rejection must dispatch 0 mutating calls (%s): %+v", sidebarScript, getCalls())
+		}
+	}
+
+	// 21. Zero-indent diff updating or adding Desktop icons outside AXWindow must keep them excluded.
+	deskDiffStep := 0
+	rDeskDiff := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		deskDiffStep++
+		if deskDiffStep == 1 {
+			txt := "window_id=77 pid=42 snapshot_id=sdd1\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"in_window.txt\"\n- [50] AXImage \"DesktopSecret\" [actions=[open]]"
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdd1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		diffTxt := "window_id=77 pid=42 snapshot_id=sdd2 since_status=diff since=sdd1\n\nsince sdd1: 1 added, 1 changed, 0 removed.\n~ [50] AXImage \"DesktopSecret\" [actions=[open]]\n+ [51] AXImage \"NewDesktopIcon\" [actions=[open]]"
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sdd2", "pid": 42, "window_id": 77, "since": "sdd1", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+	}, Limits{})
+	for _, deskScript := range []string{
+		`let v = await ui.window(42, 77).observe(); v = await v.observe(); return await v.openItem("DesktopSecret");`,
+		`let v = await ui.window(42, 77).observe(); v = await v.observe(); return await v.openItem(50);`,
+		`let v = await ui.window(42, 77).observe(); v = await v.observe(); return await v.openItem("NewDesktopIcon");`,
+	} {
+		deskDiffStep = 0
+		resetCalls()
+		if _, err := rDeskDiff.Exec(t.Context(), t.Context(), deskScript); err == nil {
+			t.Fatalf("Desktop icon in zero-indent diff must stay excluded (%s)", deskScript)
+		}
+		if countMethod("click") != 0 || countMethod("hotkey") != 0 {
+			t.Fatalf("Desktop icon diff exclusion violated (%s): %+v", deskScript, getCalls())
+		}
+	}
+
+	// 22. Diff updating a row from "Report" to "DifferentFile" must evict stale unnumbered AXStaticText "Report".
+	staleSubStep := 0
+	rStaleSub := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		record(c)
+		staleSubStep++
+		if staleSubStep == 1 {
+			txt := "window_id=77 pid=42 snapshot_id=ssub1\n\n- [0] AXWindow \"Work\" [id=FinderWindow]\n  - [1] AXOutline [id=ListView]\n    - [2] AXRow\n      - [3] AXCell \"Report\"\n        - AXStaticText = \"Report\""
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "ssub1", "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": txt}}})
+		}
+		diffTxt := "window_id=77 pid=42 snapshot_id=ssub2 since_status=diff since=ssub1\n\nsince ssub1: 0 added, 1 changed, 0 removed.\n~ [3] AXCell \"DifferentFile\""
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "ssub2", "pid": 42, "window_id": 77, "since": "ssub1", "since_status": "diff"}, "content": []map[string]string{{"type": "text", "text": diffTxt}}})
+	}, Limits{})
+	resetCalls()
+	if _, err := rStaleSub.Exec(t.Context(), t.Context(), `let v = await ui.window(42, 77).observe(); v = await v.observe(); return await v.openItem("Report");`); err == nil {
+		t.Fatal(`stale unnumbered AXStaticText "Report" must be evicted after row changed to "DifferentFile"`)
+	}
+	if countMethod("click") != 0 {
+		t.Fatalf("stale subtext lookup must dispatch 0 clicks: %+v", getCalls())
+	}
+
+	// 23. Linux coordinate doubleClick dispatches two left clicks (0 double_click) + visual screenshot support,
+	//     and visual:'if_changed' captures screenshot only when view text changed.
+	resetCalls()
+	execute(t, rLinClick, `const v = await ui.window(42, 1).observe(); await v.click({ x: 3, y: 5, doubleClick: true, visual: "always" }); return "ok";`)
+	if countMethod("double_click") != 0 || countMethod("click") != 2 {
+		t.Fatalf("Linux coord doubleClick must dispatch 2 click calls and 0 double_click: %+v", getCalls())
+	}
+	var sawLinShot bool
+	for _, c := range getCalls() {
+		if c.Method == "get_window_state" && c.Args["include_screenshot"] == true {
+			sawLinShot = true
+		}
+	}
+	if !sawLinShot {
+		t.Fatalf("Linux coord doubleClick with visual:'always' must capture screenshot: %+v", getCalls())
+	}
+
+	// 24. Non-dialog unnumbered AXMenuBar at indent 0 anchors windowEndIdx so Apply/Cancel survive
+	//     before 26 menu items.
+	var unnumMenuTree strings.Builder
+	unnumMenuTree.WriteString("window_id=51 pid=42 elements=300 snapshot_id=sum1\n\n")
+	unnumMenuTree.WriteString("- [0] AXWindow \"Tool\"\n")
+	for i := 1; i <= 255; i++ {
+		fmt.Fprintf(&unnumMenuTree, "  - [%d] AXStaticText = \"Item_%03d\"\n", i, i)
+	}
+	unnumMenuTree.WriteString("  - [256] AXButton \"Apply\"\n")
+	unnumMenuTree.WriteString("  - [257] AXButton \"Cancel\"\n")
+	unnumMenuTree.WriteString("- AXMenuBar\n")
+	for i := 258; i <= 283; i++ {
+		fmt.Fprintf(&unnumMenuTree, "  - [%d] AXMenuBarItem \"M_%02d\"\n", i, i)
+	}
+	unnumMenuRaw := unnumMenuTree.String()
+	rUnnumMenu := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"structuredContent": map[string]any{"snapshot_id": "sum1", "pid": 42, "window_id": 51}, "content": []map[string]string{{"type": "text", "text": unnumMenuRaw}}})
+	}, Limits{})
+	unnumMenuRes := execute(t, rUnnumMenu, `return await ui.window(42, 51).observe();`)
+	var unnumMenuOut struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(unnumMenuRes.Value, &unnumMenuOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unnumMenuOut.Text, `[256] AXButton "Apply"`) || !strings.Contains(unnumMenuOut.Text, `[257] AXButton "Cancel"`) {
+		t.Fatalf("unnumbered indent-0 AXMenuBar failed to preserve Apply/Cancel footer buttons:\n%s", unnumMenuOut.Text)
+	}
+
+	// 25. Attached Finder AXSheet [id=GoToWindow] with a separate untitled CG sheet window ID:
+	//     set_value stays on the snapshot's parent window (77) while Return binds strictly to the sheet (19616).
+	sheetOpen := false
+	sheetMoved := false
+	sheetSetWid := 0
+	sheetRetWid := 0
+	sheetRetStrict := false
+	sheetSnapSeq := 0
+	rAttachedSheet := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		if c.Method == "list_windows" {
+			wins := []map[string]any{
+				{"window_id": 77, "pid": 42, "app_name": "Finder", "title": "Inbox", "is_on_screen": true, "z_index": 10},
+			}
+			if sheetOpen {
+				wins = append(wins, map[string]any{"window_id": 19616, "pid": 42, "app_name": "Finder", "title": "", "is_on_screen": true, "z_index": 20})
+			}
+			return json.Marshal(map[string]any{"structuredContent": map[string]any{"windows": wins}})
+		}
+		sheetSnapSeq++
+		snap := fmt.Sprintf("sat%d", sheetSnapSeq)
+		meta := map[string]any{}
+		switch c.Method {
+		case "click":
+			meta["selection_confirmed"] = true
+		case "hotkey":
+			ks := fmt.Sprintf("%v", args["keys"])
+			switch ks {
+			case "[cmd c]":
+				meta["pasteboard_change_count"] = 201
+				meta["pasteboard_change_count_changed"] = true
+			case "[cmd shift g]":
+				sheetOpen = true
+			case "[cmd option v]":
+				sheetMoved = true
+			}
+		case "set_value":
+			if w, ok := args["window_id"].(float64); ok {
+				sheetSetWid = int(w)
+			}
+		case "press_key":
+			if args["key"] == "return" {
+				if w, ok := args["window_id"].(float64); ok {
+					sheetRetWid = int(w)
+				}
+				if s, ok := args["strict_window"].(bool); ok {
+					sheetRetStrict = s
+				}
+				sheetOpen = false
+			}
+		}
+		var body string
+		if sheetOpen {
+			body = fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"hello2.txt\" [selected]\n  - [10] AXSheet [id=GoToWindow]\n    - [11] AXTextField [id=PathTextField actions=[confirm]]", snap)
+		} else if sheetMoved {
+			body = fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Archive\" [id=FinderWindow url=\"file:///tmp/work/Archive\"]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"hello2.txt\"", snap)
+		} else if sheetRetWid > 0 {
+			body = fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Archive\" [id=FinderWindow url=\"file:///tmp/work/Archive\"]\n  - [1] AXList [id=IconView]", snap)
+		} else {
+			body = fmt.Sprintf("window_id=77 pid=42 snapshot_id=%s\n\n- [0] AXWindow \"Inbox\" [id=FinderWindow url=\"file:///tmp/work/Inbox\"]\n  - [1] AXList [id=IconView]\n    - [2] AXImage \"hello2.txt\" [selected]", snap)
+		}
+		resp := map[string]any{"structuredContent": map[string]any{"snapshot_id": snap, "pid": 42, "window_id": 77}, "content": []map[string]string{{"type": "text", "text": body}}}
+		if len(meta) > 0 {
+			resp["_meta"] = meta
+		}
+		return json.Marshal(resp)
+	}, Limits{})
+	execute(t, rAttachedSheet, `const v = await ui.window(42, 77).observe(); await v.moveItem("hello2.txt", "/tmp/work/Archive"); return "ok";`)
+	if sheetSetWid != 77 || sheetRetWid != 19616 || !sheetRetStrict || !sheetMoved {
+		t.Fatalf("attached GoToWindow sheet routing mismatch: setWid=%d retWid=%d strict=%v moved=%v", sheetSetWid, sheetRetWid, sheetRetStrict, sheetMoved)
+	}
+}
