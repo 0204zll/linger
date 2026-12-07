@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10249,4 +10250,510 @@ return v.text.includes('Visual canvas detected');
 	if err != nil || string(unclosedRes.Value) != "false" {
 		t.Fatalf("unclosed YAML fence leaked trailing Events section into canvas hint: val=%s err=%v", unclosedRes.Value, err)
 	}
+}
+
+func TestPageViewGivesModelViewportAndScriptWholePage(t *testing.T) {
+	whole := "### Page\n- Page URL: https://shop.example/a\n### Snapshot\n```yaml\n- button \"Top\" [ref=e1]\n- button \"Bottom\" [ref=e2]\n```"
+	scoped := map[string]any{
+		"content": []map[string]string{{"type": "text", "text": whole}},
+		"_meta": map[string]any{
+			"viewportObservation": "o1",
+			"viewportScope":       map[string]any{"mode": "slice", "omitted": 1, "above": 0, "below": 1, "snapshot": "- button \"Top\" [ref=e1]"},
+		},
+	}
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+string(c.Arguments))
+		if c.Method == "hover" {
+			return nil, errors.New("UI tool failed: locator timeout")
+		}
+		return json.Marshal(scoped)
+	}, Limits{})
+
+	// The model gets the viewport slice; the script keeps the whole page, and
+	// a role and name below the viewport still resolve without extra RPCs.
+	result := execute(t, r, `const v = await ui.page();
+const after = await v.click("button", "Bottom");
+ui.emit(after);
+state.script = [v.text.includes('"Bottom"'), after.text.includes('"Bottom"'), v._meta === undefined, after._meta.viewportScope === undefined];
+return v;`)
+	var view struct {
+		Text    string
+		URL     string
+		Content []any
+	}
+	if err := json.Unmarshal(result.Value, &view); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(view.Text, `button "Top"`) || strings.Contains(view.Text, `"Bottom"`) ||
+		!strings.Contains(view.Text, "- Viewport: 1 elements outside the viewport are not shown (0 above, 1 below).") ||
+		!strings.Contains(view.Text, "- Page URL: https://shop.example/a") || view.URL != "https://shop.example/a" {
+		t.Fatalf("returned view = %s", result.Value)
+	}
+	if len(result.Output) != 1 || strings.Contains(string(result.Output[0]), `\"Bottom\"`) || strings.Contains(string(result.Output[0]), "viewportScope") ||
+		!strings.Contains(string(result.Output[0]), `"viewportObservation":"o1"`) {
+		t.Fatalf("emitted view = %s", result.Output)
+	}
+	if strings.Join(calls, ",") != `snapshot{},click{"target":"e2"}` {
+		t.Fatalf("calls = %v", calls)
+	}
+
+	// A raw browser result keeps its whole text and never repeats the slice.
+	raw := execute(t, r, `const raw = await ui.browser.snapshot({}); return [...state.script, raw._meta.viewportScope === undefined, raw.content[0].text.includes('"Bottom"')];`)
+	if string(raw.Value) != "[true,true,true,true,true,true]" {
+		t.Fatalf("script view = %s", raw.Value)
+	}
+
+	// Escape hatches: v.full() and {compact: false} return whole-page output with zero extra RPCs on default view.
+	calls = nil
+	fullRes := execute(t, r, `const v = await ui.page(); return await v.full();`)
+	if !strings.Contains(string(fullRes.Value), `\"Bottom\"`) || strings.Contains(string(fullRes.Value), "- Viewport:") {
+		t.Fatalf("v.full() stayed viewport-sliced: %s", fullRes.Value)
+	}
+	if len(calls) != 1 || calls[0] != "snapshot{}" {
+		t.Fatalf("default v.full() should reuse whole snapshot without extra RPC: calls=%v", calls)
+	}
+
+	// The page context attached to a failed action is the viewport slice too.
+	failed := execute(t, r, `const v = await ui.page(); try { await v.hover("e1"); return ""; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(failed.Value), "Current view after failure:") || !strings.Contains(string(failed.Value), "- Viewport: 1 elements") || strings.Contains(string(failed.Value), `\"Bottom\"`) {
+		t.Fatalf("failure context = %s", failed.Value)
+	}
+}
+
+func TestPageViewportScopeFullEscalationAndLazyMissEscalation(t *testing.T) {
+	vpOnly := "### Page\n- Page URL: https://catalog.example/long\n- Page Title: Long Catalog\n### Snapshot\n```yaml\n- button \"Top Action\" [ref=e1]\n```"
+	fullPage := "### Page\n- Page URL: https://catalog.example/long\n- Page Title: Long Catalog\n### Snapshot\n```yaml\n- button \"Top Action\" [ref=e1]\n- button \"Bottom Submit\" [ref=e99]\n- textbox \"Footer Email\" [ref=e100]\n- combobox \"Footer Country\" [ref=e101]\n```"
+	vpOnlyZero := "### Page\n- Page URL: https://catalog.example/short\n- Page Title: Short Catalog\n### Snapshot\n```yaml\n- button \"Only Action\" [ref=e1]\n```"
+
+	var calls []string
+	var mode string
+	var fullGate chan struct{}
+	var fullStarted chan struct{}
+	var mu sync.Mutex
+
+	recordCall := func(entry string) {
+		mu.Lock()
+		calls = append(calls, entry)
+		mu.Unlock()
+	}
+	snapshotCalls := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), calls...)
+	}
+
+	r := nodeRuntime(t, func(ctx context.Context, c Call) (json.RawMessage, error) {
+		recordCall(c.Method + string(c.Arguments))
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		scope, _ := args["scope"].(string)
+		switch c.Method {
+		case "navigate":
+			if mode == "short_zero" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": vpOnlyZero}},
+					"_meta": map[string]any{
+						"viewportObservation": "obs-short",
+						"viewportScope":       map[string]any{"mode": "viewport", "complete": true, "pruned": false, "omitted": 0, "above": 0, "below": 0},
+					},
+				})
+			}
+			if mode == "pruned_zero" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": vpOnly}},
+					"_meta": map[string]any{
+						"viewportObservation": "obs-pruned-zero",
+						"viewportScope":       map[string]any{"mode": "viewport", "complete": false, "pruned": true, "omitted": 0, "above": 0, "below": 0},
+					},
+				})
+			}
+			if mode == "missing_pre_url" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "### Snapshot\n```yaml\n- button \"Top Action\" [ref=e1]\n```"}},
+					"_meta": map[string]any{
+						"viewportObservation": "obs-no-pre-url",
+						"viewportScope":       map[string]any{"mode": "viewport", "complete": false, "pruned": true, "omitted": 12, "above": 0, "below": 12},
+					},
+				})
+			}
+			if scope == "viewport" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": vpOnly}},
+					"_meta": map[string]any{
+						"viewportObservation": "obs-vp",
+						"viewportScope":       map[string]any{"mode": "viewport", "omitted": 42, "above": 0, "below": 42},
+					},
+				})
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": fullPage}},
+				"_meta":   map[string]any{"viewportObservation": "obs-full"},
+			})
+		case "snapshot":
+			if scope == "full" {
+				if mode == "escalate_redirect" {
+					return json.Marshal(map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://catalog.example/checkout\n### Snapshot\n```yaml\n- button \"Bottom Submit\" [ref=e99]\n```"}},
+						"_meta":   map[string]any{"viewportObservation": "obs-redir"},
+					})
+				}
+				if mode == "escalate_bot_wall" {
+					return json.Marshal(map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://catalog.example/challenge\n### Snapshot\n```yaml\n- button \"Bottom Submit\" [ref=e99]\n```"}},
+						"_meta":   map[string]any{"bot_wall": map[string]any{"detected": true, "family": "cloudflare"}},
+					})
+				}
+				if mode == "missing_post_url" {
+					return json.Marshal(map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "### Snapshot\n```yaml\n- button \"Bottom Submit\" [ref=e99]\n```"}},
+						"_meta":   map[string]any{"viewportObservation": "obs-no-post-url"},
+					})
+				}
+				if fullStarted != nil {
+					select {
+					case <-fullStarted:
+					default:
+						close(fullStarted)
+					}
+				}
+				if fullGate != nil {
+					select {
+					case <-fullGate:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": fullPage}},
+					"_meta":   map[string]any{"viewportObservation": "obs-full"},
+				})
+			}
+			if scope == "viewport" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": vpOnly}},
+					"_meta": map[string]any{
+						"viewportObservation": "obs-vp",
+						"viewportScope":       map[string]any{"mode": "viewport", "omitted": 42, "above": 0, "below": 42},
+					},
+				})
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": fullPage}},
+				"_meta":   map[string]any{"viewportObservation": "obs-full"},
+			})
+		case "click", "select_option":
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": vpOnly}},
+				"_meta": map[string]any{
+					"viewportObservation": "obs-after",
+					"viewportScope":       map[string]any{"mode": "viewport", "omitted": 42, "above": 0, "below": 42},
+				},
+			})
+		case "type", "fill_form", "mouse_wheel":
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "Action delivered."}},
+			})
+		default:
+			return json.RawMessage(`{"content":[]}`), nil
+		}
+	}, Limits{})
+
+	// 1. Explicit ui.page(url, { scope: "viewport" }) reuses nav snapshot, shows - Viewport: note on wire, and v.full() escalates once.
+	res := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport" });
+const full = await v.full();
+state.vpHasBottom = v.text.includes("Bottom Submit");
+state.fullHasBottom = full.text.includes("Bottom Submit");
+ui.emit(v);
+return full;
+`)
+	if !strings.Contains(string(res.Value), "Bottom Submit") || strings.Contains(string(res.Value), "- Viewport:") {
+		t.Fatalf("v.full() did not return un-sliced full view: %s", res.Value)
+	}
+	if len(res.Output) != 1 || !strings.Contains(string(res.Output[0]), "- Viewport: 42 elements outside the viewport are not shown (0 above, 42 below). Scroll with v.scroll(deltaY) or call await v.full() for the whole page.") {
+		t.Fatalf("emitted viewport view missing viewport note: %s", res.Output)
+	}
+	flags := execute(t, r, `return [state.vpHasBottom, state.fullHasBottom];`)
+	if string(flags.Value) != "[false,true]" {
+		t.Fatalf("flags = %s, want [false,true]", flags.Value)
+	}
+	gotCalls := snapshotCalls()
+	if strings.Join(gotCalls, "|") != `navigate{"url":"https://catalog.example/long","scope":"viewport"}|snapshot{"scope":"full"}` {
+		t.Fatalf("calls = %v", gotCalls)
+	}
+
+	// 2. Lazy Escalation on off-viewport target misses across click, type, select, fill (1 full snapshot before 1 write; 0 write replay).
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	execute(t, r, `
+let v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+v = await v.click("button", "Bottom Submit");
+v = await v.type("textbox", "Footer Email", "ada@example.com");
+v = await v.select("combobox", "Footer Country", "US");
+v = await v.fill([{ type: "textbox", name: "Footer Email", value: "grace@example.com" }]);
+v = await v.scroll(600);
+v = await v.observe({ scope: "viewport" });
+return v.text.includes("Top Action");
+`)
+	gotCalls = snapshotCalls()
+	wantLazy := strings.Join([]string{
+		`navigate{"url":"https://catalog.example/long","scope":"viewport"}`,
+		`snapshot{"scope":"full"}`,
+		`click{"target":"e99","scope":"viewport"}`,
+		`snapshot{"scope":"full"}`,
+		`type{"target":"e100","text":"ada@example.com","scope":"viewport"}`,
+		`snapshot{"scope":"viewport"}`,
+		`snapshot{"scope":"full"}`,
+		`select_option{"target":"e101","values":["US"],"scope":"viewport"}`,
+		`snapshot{"scope":"full"}`,
+		`fill_form{"fields":[{"target":"e100","type":"textbox","name":"Footer Email","value":"grace@example.com"}]}`,
+		`snapshot{"scope":"viewport"}`,
+		`mouse_wheel{"deltaX":0,"deltaY":600}`,
+		`snapshot{"scope":"viewport"}`,
+		`snapshot{"scope":"viewport"}`,
+	}, "|")
+	if strings.Join(gotCalls, "|") != wantLazy {
+		t.Fatalf("lazy escalation calls:\ngot:  %s\nwant: %s", strings.Join(gotCalls, "|"), wantLazy)
+	}
+
+	// 3. Truly missing control escalates once, then fails with full-page candidates and 0 writes.
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	missRes := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+try {
+  await v.click("button", "Ghost Button");
+  return "unexpected";
+} catch (e) {
+  return e.message;
+}
+`)
+	if !strings.Contains(string(missRes.Value), "No control matches") || !strings.Contains(string(missRes.Value), "Bottom Submit") {
+		t.Fatalf("expected full-page candidate in miss error: %s", missRes.Value)
+	}
+	gotCalls = snapshotCalls()
+	if strings.Join(gotCalls, "|") != `navigate{"url":"https://catalog.example/long","scope":"viewport"}|snapshot{"scope":"full"}` {
+		t.Fatalf("missing control should escalate once with 0 clicks: %v", gotCalls)
+	}
+
+	// 4. Short page (omitted === 0) does NOT waste an escalation snapshot on miss.
+	mode = "short_zero"
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	shortMiss := execute(t, r, `
+const v = await ui.page("https://catalog.example/short", { scope: "viewport", reload: true });
+try {
+  await v.click("button", "Missing");
+  return "unexpected";
+} catch (e) {
+  return e.message;
+}
+`)
+	if !strings.Contains(string(shortMiss.Value), "No control matches") {
+		t.Fatalf("expected No control matches on short page: %s", shortMiss.Value)
+	}
+	if len(snapshotCalls()) != 1 {
+		t.Fatalf("omitted=0 page must not escalate: calls=%v", snapshotCalls())
+	}
+	mode = ""
+
+	// 5. Concurrent revision race during Lazy Escalation aborts BEFORE dispatching click!
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	raceRes := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+const p1 = v.click("button", "Bottom Submit");
+const p2 = ui.browser.snapshot({ scope: "viewport" });
+let errMsg = "";
+try {
+  await p1;
+} catch (e) {
+  errMsg = e.message;
+}
+await p2;
+return errMsg;
+`)
+	if !strings.Contains(string(raceRes.Value), "Page changed during action; observe again") {
+		t.Fatalf("expected concurrent escalation race guard error, got: %s", raceRes.Value)
+	}
+	for _, c := range snapshotCalls() {
+		if strings.HasPrefix(c, "click") {
+			t.Fatalf("concurrent race during escalation must NOT dispatch click: calls=%v", snapshotCalls())
+		}
+	}
+
+	// 5b. URL redirect, missing pre/post URL, or bot_wall discovered during Lazy Escalation aborts BEFORE dispatching click!
+	for _, tc := range []struct {
+		testMode string
+		wantSub  string
+	}{
+		{"escalate_redirect", "Page changed during action; observe again"},
+		{"missing_pre_url", "Page changed during action; observe again"},
+		{"missing_post_url", "Page changed during action; observe again"},
+		{"escalate_bot_wall", "COMPUTER_BOT_WALL"},
+	} {
+		mode = tc.testMode
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+		guardRes := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+try {
+  await v.click("button", "Bottom Submit");
+  return "unexpected";
+} catch (e) {
+  return e.message;
+}
+`)
+		if !strings.Contains(string(guardRes.Value), tc.wantSub) {
+			t.Fatalf("%s did not abort with %q: %s", tc.testMode, tc.wantSub, guardRes.Value)
+		}
+		for _, c := range snapshotCalls() {
+			if strings.HasPrefix(c, "click") {
+				t.Fatalf("%s must NOT dispatch click: calls=%v", tc.testMode, snapshotCalls())
+			}
+		}
+	}
+	mode = ""
+
+	// 6. Invalid scope throws cleanly without dispatching.
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	badScope := execute(t, r, `try { await ui.page("https://catalog.example/long", { scope: "bogus" }); return ""; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(badScope.Value), "viewport") || len(snapshotCalls()) != 0 {
+		t.Fatalf("invalid scope must reject before dispatch: val=%s calls=%v", badScope.Value, snapshotCalls())
+	}
+
+	// 6b. Explicit pruned=true / complete=false with omitted=0 still triggers v.full() and Lazy Escalation.
+	mode = "pruned_zero"
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	prunedZeroFull := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+const full = await v.full();
+return { hasBottom: full.text.includes("Bottom Submit") };
+`)
+	if !strings.Contains(string(prunedZeroFull.Value), `"hasBottom":true`) {
+		t.Fatalf("pruned=true omitted=0 v.full() did not escalate: %s", prunedZeroFull.Value)
+	}
+	if !strings.Contains(strings.Join(snapshotCalls(), "|"), `snapshot{"scope":"full"}`) {
+		t.Fatalf("pruned=true omitted=0 v.full() must fetch full snapshot: %v", snapshotCalls())
+	}
+
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	prunedZeroLazy := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+await v.click("button", "Bottom Submit");
+return "clicked";
+`)
+	if string(prunedZeroLazy.Value) != `"clicked"` {
+		t.Fatalf("pruned=true omitted=0 lazy escalation failed: %s", prunedZeroLazy.Value)
+	}
+	mode = ""
+
+	// 6c. Direct refs absent from the current viewport snapshot must fail immediately
+	//     without escalating to a full-page snapshot (preserving observed-ref binding).
+	for _, tc := range []struct {
+		expr    string
+		wantSub string
+	}{
+		{`await v.click("e99")`, "not in the current snapshot"},
+		{`await v.click("[ref=e99]")`, "not in the current snapshot"},
+		{`await v.click("f1e99")`, "not in the current snapshot"},
+		{`await v.type("e100", "hello")`, "not in the current snapshot"},
+		{`await v.click(99)`, "No control matches"},
+	} {
+		expr := tc.expr
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+		directErr := execute(t, r, `
+const v = await ui.page("https://catalog.example/long", { scope: "viewport", reload: true });
+try {
+  `+expr+`;
+  return "unexpected_success";
+} catch (e) {
+  return e.message;
+}
+`)
+		if !strings.Contains(string(directErr.Value), tc.wantSub) {
+			t.Fatalf("direct ref %s must fail with %q, got: %s", expr, tc.wantSub, directErr.Value)
+		}
+		for _, c := range snapshotCalls() {
+			if strings.HasPrefix(c, "snapshot") || strings.HasPrefix(c, "click") || strings.HasPrefix(c, "type") {
+				t.Fatalf("direct ref %s must not escalate or dispatch writes: calls=%v", expr, snapshotCalls())
+			}
+		}
+	}
+
+	// 6d. Pre-captured error_snapshot on click failure is compacted in host V8 before
+	//     reaching attachViewContext so oversized occlusion snapshots do not flood context.
+	var errSnapBuf strings.Builder
+	errSnapBuf.WriteString("### Page\n- Page URL: https://catalog.example/long\n- Page Title: Long Catalog\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 320; i++ {
+		fmt.Fprintf(&errSnapBuf, "- generic:\n  - paragraph: Row %d verbose background description text padding to exceed the raw four-kilobyte truncation window\n", i)
+	}
+	errSnapBuf.WriteString("- dialog \"Blocking Notice\" [ref=e990]:\n  - button \"Dismiss Modal\" [ref=e991]\n```")
+	hugeErrSnap := errSnapBuf.String()
+	rErrSnap := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "navigate":
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": vpOnly}},
+				"_meta":   map[string]any{"viewportObservation": "obs-occ"},
+			})
+		case "click":
+			return nil, WithErrorSnapshot(errors.New("COMPUTER_TARGET_OCCLUDED: modal blocks target"), hugeErrSnap)
+		default:
+			t.Fatalf("unexpected fallback call %s when error_snapshot is attached", c.Method)
+			return nil, nil
+		}
+	}, Limits{})
+	errRes := execute(t, rErrSnap, `
+const v = await ui.page("https://catalog.example/long");
+try {
+  await v.click("button", "Top Action");
+  return "";
+} catch (e) {
+  return e.message;
+}
+`)
+	var errMsg string
+	_ = json.Unmarshal(errRes.Value, &errMsg)
+	if !strings.Contains(errMsg, "COMPUTER_TARGET_OCCLUDED") || !strings.Contains(errMsg, "Current view after failure:") {
+		t.Fatalf("expected occluded error with attached view context, got: %s", errMsg)
+	}
+	if !strings.Contains(errMsg, "Dismiss Modal") {
+		t.Fatalf("expected compacted error_snapshot to preserve trailing dialog button inside context window, got len=%d preview=%q", len(errMsg), errMsg[:min(400, len(errMsg))])
+	}
+
+	// 7. QuickJS-WASI per-pump execution stays under a strict 80ms PumpTimeout on a 320KB+ sliced snapshot.
+	megaSnap, _ := buildDenseHNCommentSnapshot(280)
+	rPerf := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{{"type": "text", "text": megaSnap}},
+			"_meta": map[string]any{
+				"viewportObservation": "obs-mega",
+				"frameURLs":           []string{"https://safe.example/embed"},
+				"viewportScope":       map[string]any{"mode": "slice", "complete": false, "pruned": true, "omitted": 3200, "above": 0, "below": 3200, "snapshot": "- heading \"Top\" [level=1] [ref=e1]\n- button \"Reply\" [ref=e2]"},
+			},
+		})
+	}, Limits{PumpTimeout: 80 * time.Millisecond})
+	execute(t, rPerf, `return 1;`)
+	startPump := time.Now()
+	perfRes := execute(t, rPerf, `const v = await ui.page(); return { fullLen: v.text.length, ok: v.text.includes("commenter_280"), strippedFrameURLs: v._meta?.frameURLs === undefined };`)
+	pumpElapsed := time.Since(startPump)
+	if !strings.Contains(string(perfRes.Value), `"ok":true`) || !strings.Contains(string(perfRes.Value), `"strippedFrameURLs":true`) {
+		t.Fatalf("large sliced snapshot failed: %s", perfRes.Value)
+	}
+	t.Logf("320KB+ host-sliced snapshot round-trip with strict 80ms PumpTimeout: %v", pumpElapsed)
 }

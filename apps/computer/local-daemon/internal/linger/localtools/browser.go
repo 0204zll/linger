@@ -880,6 +880,10 @@ func detectBotWall(pageURL string, snapshotYAML string) *botWallSignal {
 }
 
 func detectBotWallForChannel(rawURL, snapshotYAML, channel string) *botWallSignal {
+	return detectBotWallForChannelWithFrameURLs(rawURL, snapshotYAML, nil, channel)
+}
+
+func detectBotWallForChannelWithFrameURLs(rawURL, snapshotYAML string, frameURLs []string, channel string) *botWallSignal {
 	observedURL := strings.TrimSpace(rawURL)
 	if observedURL == "" && snapshotYAML != "" {
 		if match := pageURL.FindStringSubmatch(snapshotYAML); match != nil {
@@ -892,6 +896,27 @@ func detectBotWallForChannel(rawURL, snapshotYAML, channel string) *botWallSigna
 	for _, iframeURL := range extractSnapshotIframeURLs(observedURL, snapshotYAML) {
 		if family := classifyBotWallURL(iframeURL); family != "" {
 			return newBotWallSignal(family, channel)
+		}
+	}
+	if len(frameURLs) > 0 {
+		var base *url.URL
+		if observedURL != "" {
+			base, _ = url.Parse(observedURL)
+		}
+		for _, rawFrameURL := range frameURLs {
+			href := strings.TrimSpace(rawFrameURL)
+			if href == "" {
+				continue
+			}
+			resolvedURL := href
+			if base != nil {
+				if resolved, err := base.Parse(href); err == nil {
+					resolvedURL = resolved.String()
+				}
+			}
+			if family := classifyBotWallURL(resolvedURL); family != "" {
+				return newBotWallSignal(family, channel)
+			}
 		}
 	}
 	return nil
@@ -1180,7 +1205,7 @@ func resolveBotWallRecordURL(observedURL, requestedURL, lastURL string) string {
 // bot wall. On agent_cdp, it also persists the originating domain in Domain
 // Route Memory for direct zero-CDP routing on future runs.
 func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedURL string) json.RawMessage {
-	if !bytes.Contains(result, []byte("- Page URL:")) && !bytes.Contains(result, []byte("### Snapshot")) {
+	if !bytes.Contains(result, []byte("- Page URL:")) && !bytes.Contains(result, []byte("### Snapshot")) && !bytes.Contains(result, []byte(`"frameURLs"`)) {
 		if requestedURL != "" && toolResultError(result) == nil {
 			op.updateLastBrowserURL(requestedURL)
 		}
@@ -1235,7 +1260,18 @@ func annotateBotWallForChannelMode(result json.RawMessage, channel, requestedURL
 	if match := pageURL.FindStringSubmatch(text); match != nil {
 		observedURL = strings.TrimSpace(match[1])
 	}
-	signal := detectBotWallForChannel(observedURL, text, channel)
+	var metaFrameURLs []string
+	if rawMeta, ok := reply["_meta"].(map[string]any); ok {
+		if rawURLs, ok := rawMeta["frameURLs"].([]any); ok {
+			metaFrameURLs = make([]string, 0, len(rawURLs))
+			for _, entry := range rawURLs {
+				if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
+					metaFrameURLs = append(metaFrameURLs, s)
+				}
+			}
+		}
+	}
+	signal := detectBotWallForChannelWithFrameURLs(observedURL, text, metaFrameURLs, channel)
 	if signal == nil {
 		return result, nil, observedURL, "", false
 	}

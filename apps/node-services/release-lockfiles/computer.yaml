@@ -9,7 +9,7 @@ patchedDependencies:
   "@hocuspocus/server@4.3.0": c6b938c4b952964ade14a2e8099774cb3f489c06a7522ed2264f158b14387b70
   "@livekit/agents@1.7.1": c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895
   deepagents@1.12.0: 7a922549743b0a521c959c1d7400ddb6cad1ca8c43c7692e2dc8847bd3f2ea25
-  playwright-core@1.66.0-alpha-2026-11-18: f7357921ae4eb77a0201dcf8e4f3bf423c67e4b3ac21a8b7651cba3651faa68b
+  playwright-core@1.66.0-alpha-2026-11-18: b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1
 importers:
   .: {}
   apps/computer:
@@ -2924,7 +2924,7 @@ snapshots:
   "@playwright/mcp@0.0.86":
     dependencies:
       playwright: 1.66.0-alpha-2026-11-18
-      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=f7357921ae4eb77a0201dcf8e4f3bf423c67e4b3ac21a8b7651cba3651faa68b)
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1)
   "@protobufjs/aspromise@1.1.2": {}
   "@protobufjs/base64@1.1.2": {}
   "@protobufjs/codegen@2.0.5": {}
@@ -3909,11 +3909,11 @@ snapshots:
   picomatch@4.0.4: {}
   picomatch@4.0.5: {}
   pkce-challenge@5.0.1: {}
-  playwright-core@1.66.0-alpha-2026-11-18(patch_hash=f7357921ae4eb77a0201dcf8e4f3bf423c67e4b3ac21a8b7651cba3651faa68b):
+  playwright-core@1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1):
     {}
   playwright@1.66.0-alpha-2026-11-18:
     dependencies:
-      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=f7357921ae4eb77a0201dcf8e4f3bf423c67e4b3ac21a8b7651cba3651faa68b)
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=b4dd99eb02b81d28dfe6e2ee9e163e2fb18c8d4bcc7e216a8780426b6e08b0f1)
   postcss@8.5.20:
     dependencies:
       nanoid: 3.3.16

@@ -1622,6 +1622,19 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	// Consume the previous observation on any browser call that proceeds to
 	// dispatch. A bound call rejected before dispatch with a mismatched token
 	// never reaches the browser and must not consume a different valid token.
+	if call.Namespace == "browser" && validObject {
+		if rawScope, hasScope := object["scope"]; hasScope {
+			var scopeVal string
+			if json.Unmarshal(rawScope, &scopeVal) == nil && (scopeVal == "viewport" || scopeVal == "full") {
+				if !catalogMethodSupportsStringEnumValue(methods, name, "scope", scopeVal) {
+					delete(object, "scope")
+					if encodedArgs, marshalErr := json.Marshal(object); marshalErr == nil {
+						call.Arguments = encodedArgs
+					}
+				}
+			}
+		}
+	}
 	if call.Namespace == "browser" && name == "browser_click" && validObject && hasTrueBoolArg(object, "force") {
 		if !catalogMethodSupportsBoolProperty(methods, "browser_click", "force") {
 			u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
@@ -1824,6 +1837,55 @@ func catalogHasMethod(methods []tool, name string) bool {
 		if method.Name == name {
 			return true
 		}
+	}
+	return false
+}
+
+func catalogMethodSupportsStringEnumValue(methods []tool, methodName, propName, value string) bool {
+	for _, method := range methods {
+		if method.Name != methodName || len(method.InputSchema) == 0 {
+			continue
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if json.Unmarshal(method.InputSchema, &schema) != nil {
+			return false
+		}
+		raw, ok := schema.Properties[propName]
+		if !ok {
+			return false
+		}
+		var propSchema struct {
+			Type  any     `json:"type"`
+			Const *string `json:"const"`
+			Enum  []any   `json:"enum"`
+		}
+		if json.Unmarshal(raw, &propSchema) != nil {
+			return false
+		}
+		if propSchema.Const != nil {
+			return *propSchema.Const == value
+		}
+		if len(propSchema.Enum) > 0 {
+			for _, item := range propSchema.Enum {
+				if s, isStr := item.(string); isStr && s == value {
+					return true
+				}
+			}
+			return false
+		}
+		switch t := propSchema.Type.(type) {
+		case string:
+			return t == "string"
+		case []any:
+			for _, item := range t {
+				if s, isStr := item.(string); isStr && s == "string" {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	return false
 }

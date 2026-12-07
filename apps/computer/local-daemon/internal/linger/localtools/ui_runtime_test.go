@@ -3747,3 +3747,220 @@ func TestOversizedPixelBudgetImageStrippedFromFinalDelivery(t *testing.T) {
 		t.Fatalf("fingerprinted 1920x1080 post-click frame was not scaled to 1280x720: %s", postClickOut)
 	}
 }
+
+func TestUnifiedUIBrowserScopeCapabilityGatingAndFallback(t *testing.T) {
+	vpSnap := "### Page\n- Page URL: https://long.example/\n### Snapshot\n```yaml\n- button \"Top\" [ref=e1]\n```"
+	fullSnap := "### Page\n- Page URL: https://long.example/\n### Snapshot\n```yaml\n- button \"Top\" [ref=e1]\n- button \"Bottom\" [ref=e99]\n```"
+
+	makeFixture := func(t *testing.T, withScope bool, seen *[]string, mu *sync.Mutex) *uiRuntimeFixture {
+		t.Helper()
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := mcpproxy.OperationIdentity{OperationID: t.Name(), ExecutionLeaseID: "lease", RuntimeType: "codex"}
+		set, err := mcpproxy.Open(t.Context(), nil, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if closeErr := set.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		})
+		scopeProp := map[string]any{"type": "string", "enum": []string{"viewport", "full"}}
+		navProps := map[string]any{"url": map[string]any{"type": "string"}}
+		snapProps := map[string]any{}
+		clickProps := map[string]any{"target": map[string]any{"type": "string"}}
+		if withScope {
+			navProps["scope"] = scopeProp
+			snapProps["scope"] = scopeProp
+			clickProps["scope"] = scopeProp
+		}
+		methods := []tool{
+			{Name: "browser_navigate", InputSchema: schema(navProps)},
+			{Name: "browser_snapshot", InputSchema: schema(snapProps)},
+			{Name: "browser_click", InputSchema: schema(clickProps)},
+		}
+		original, err := openToolServer(t.Context(), identity, methods, func(_ context.Context, name string, rawArgs json.RawMessage) (json.RawMessage, error) {
+			var args map[string]any
+			_ = json.Unmarshal(rawArgs, &args)
+			mu.Lock()
+			*seen = append(*seen, name+":"+string(rawArgs))
+			mu.Unlock()
+			if !withScope {
+				if _, hasScope := args["scope"]; hasScope {
+					return nil, errors.New("ZodError: unrecognized key scope")
+				}
+			}
+			if args["scope"] == "viewport" {
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": vpSnap}},
+					"_meta": map[string]any{
+						"viewportObservation": "vp-1",
+						"viewportScope":       map[string]any{"mode": "viewport", "omitted": 1, "above": 0, "below": 1},
+					},
+				})
+			}
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{{"type": "text", "text": fullSnap}},
+				"_meta":   map[string]any{"viewportObservation": "full-1"},
+			})
+		}, mcpproxy.LocalToolTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := []string{"browser_navigate", "browser_snapshot", "browser_click"}
+		if err = set.AddLocal(mcpproxy.LocalBinding{Name: "browser", URL: original.url, ToolNames: names, WaitReady: original.waitReady, Close: original.server.Close}); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := filepath.Abs("../../../../node_modules/@playwright/mcp/cli.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}}
+		if err = m.BindUI(t.Context(), provider.OperationSpec{PermissionReview: false}, identity, set); err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Servers map[string]struct {
+				URL string `json:"url"`
+			} `json:"mcpServers"`
+		}
+		if err = json.Unmarshal(set.Config(), &config); err != nil {
+			t.Fatal(err)
+		}
+		clear, err := set.RegisterToolReviewer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(clear)
+		f := &uiRuntimeFixture{set: set, url: config.Servers["computer"].URL}
+		f.rpc(t, t.Context(), "tools/list", nil)
+		return f
+	}
+
+	// 1. Legacy browser driver omitting scope from tools/list: ui_runtime strips scope cleanly and succeeds without Zod error.
+	var legacyMu sync.Mutex
+	var legacyCalls []string
+	fLegacy := makeFixture(t, false, &legacyCalls, &legacyMu)
+	rawLegacy := fLegacy.execute(t, `
+let v = await ui.page("https://long.example/", { scope: "viewport" });
+v = await v.observe({ scope: "viewport" });
+v = await v.click("button", "Bottom");
+const full = await v.full();
+return { ok: full.text.includes("Bottom") };
+`)
+	if !strings.Contains(string(rawLegacy), `"ok":true`) {
+		t.Fatalf("legacy backend fallback failed: %s", rawLegacy)
+	}
+	legacyMu.Lock()
+	for _, entry := range legacyCalls {
+		if strings.Contains(entry, "scope") {
+			t.Fatalf("scope leaked to legacy driver: %v", legacyCalls)
+		}
+	}
+	legacyMu.Unlock()
+
+	// 2. Modern browser driver advertising scope enum: forwards scope: "viewport" and escalates via scope: "full".
+	var modernMu sync.Mutex
+	var modernCalls []string
+	fModern := makeFixture(t, true, &modernCalls, &modernMu)
+	rawModern := fModern.execute(t, `
+let v = await ui.page("https://long.example/", { scope: "viewport" });
+v = await v.click("button", "Bottom");
+const full = await v.full();
+return { ok: full.text.includes("Bottom") };
+`)
+	if !strings.Contains(string(rawModern), `"ok":true`) {
+		t.Fatalf("modern backend scope flow failed: %s", rawModern)
+	}
+	modernMu.Lock()
+	joinedModern := strings.Join(modernCalls, "|")
+	modernMu.Unlock()
+	if !strings.Contains(joinedModern, `browser_navigate:{"url":"https://long.example/","scope":"viewport"}`) ||
+		!strings.Contains(joinedModern, `browser_snapshot:{"scope":"full"}`) ||
+		!strings.Contains(joinedModern, `browser_click:{"target":"e99","scope":"viewport"}`) {
+		t.Fatalf("modern backend calls missing expected scope args: %s", joinedModern)
+	}
+
+	// 3. Schema check edge cases for catalogMethodSupportsStringEnumValue.
+	if catalogMethodSupportsStringEnumValue([]tool{{Name: "browser_snapshot", InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":false}}`)}}, "browser_snapshot", "scope", "viewport") {
+		t.Fatal("boolean false schema must be rejected")
+	}
+	if catalogMethodSupportsStringEnumValue([]tool{{Name: "browser_snapshot", InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string","const":""}}}`)}}, "browser_snapshot", "scope", "viewport") {
+		t.Fatal("empty const schema must be rejected")
+	}
+	if catalogMethodSupportsStringEnumValue([]tool{{Name: "browser_snapshot", InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string","enum":["full"]}}}`)}}, "browser_snapshot", "scope", "viewport") {
+		t.Fatal("enum without viewport must reject viewport")
+	}
+	if !catalogMethodSupportsStringEnumValue([]tool{{Name: "browser_snapshot", InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string","enum":["viewport","full"]}}}`)}}, "browser_snapshot", "scope", "viewport") {
+		t.Fatal("enum with viewport must accept viewport")
+	}
+}
+
+func TestBotWallDetectionPreservedWhenViewportScopePrunesChallengeIframe(t *testing.T) {
+	prunedPayload, err := json.Marshal(map[string]any{
+		"content": []map[string]string{{
+			"type": "text",
+			"text": "### Page\n- Page URL: https://shop.example/item/42\n- Page Title: Shop Item\n### Snapshot\n```yaml\n- button \"Add to cart\" [ref=e1]\n```",
+		}},
+		"_meta": map[string]any{
+			"viewportObservation": "obs-bot",
+			"viewportScope":       map[string]any{"mode": "viewport", "complete": false, "pruned": true, "omitted": 1, "above": 0, "below": 1},
+			"frameURLs":           []string{"https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	annotated, signal, _, _, isErr := annotateBotWallForChannelMode(prunedPayload, botWallChannelAgentCDP, "https://shop.example/item/42", "", false)
+	if isErr {
+		t.Fatalf("unexpected error response")
+	}
+	if signal == nil || !signal.Detected || signal.Family != "cloudflare" {
+		t.Fatalf("expected cloudflare bot_wall signal from _meta.frameURLs, got %+v", signal)
+	}
+	if !strings.Contains(string(annotated), "COMPUTER_BOT_WALL") {
+		t.Fatalf("expected COMPUTER_BOT_WALL annotation in response: %s", annotated)
+	}
+
+	// Relative challenge iframe path in _meta.frameURLs resolves against Page URL.
+	relPayload, err := json.Marshal(map[string]any{
+		"content": []map[string]string{{
+			"type": "text",
+			"text": "### Page\n- Page URL: https://shop.example/item/42\n### Snapshot\n```yaml\n- button \"Add to cart\" [ref=e1]\n```",
+		}},
+		"_meta": map[string]any{
+			"frameURLs": []string{"/cdn-cgi/challenge-platform/h/g"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal relative payload: %v", err)
+	}
+	_, relSignal, _, _, _ := annotateBotWallForChannelMode(relPayload, botWallChannelAgentCDP, "https://shop.example/item/42", "", false)
+	if relSignal == nil || !relSignal.Detected || relSignal.Family != "cloudflare" {
+		t.Fatalf("expected relative _meta.frameURLs path to trigger cloudflare bot_wall, got %+v", relSignal)
+	}
+
+	// Challenge iframe URL appearing after 70 benign off-viewport iframes is still detected.
+	manyURLs := make([]string, 0, 71)
+	for i := 1; i <= 70; i++ {
+		manyURLs = append(manyURLs, fmt.Sprintf("https://cdn.example/embed/%d", i))
+	}
+	manyURLs = append(manyURLs, "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b")
+	manyPayload, err := json.Marshal(map[string]any{
+		"content": []map[string]string{{
+			"type": "text",
+			"text": "### Page\n- Page URL: https://shop.example/item/42\n### Snapshot\n```yaml\n- button \"Add to cart\" [ref=e1]\n```",
+		}},
+		"_meta": map[string]any{"frameURLs": manyURLs},
+	})
+	if err != nil {
+		t.Fatalf("marshal many payload: %v", err)
+	}
+	_, manySignal, _, _, _ := annotateBotWallForChannelMode(manyPayload, botWallChannelAgentCDP, "https://shop.example/item/42", "", false)
+	if manySignal == nil || !manySignal.Detected || manySignal.Family != "cloudflare" {
+		t.Fatalf("expected 71st _meta.frameURLs challenge URL to trigger cloudflare bot_wall, got %+v", manySignal)
+	}
+}

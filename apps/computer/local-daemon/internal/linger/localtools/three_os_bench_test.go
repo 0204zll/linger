@@ -102,6 +102,14 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 			_, _ = fmt.Fprint(w, "ok")
 		case "/occluded":
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Occluded Bench</title><style>.mask{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:10}.box{background:#fff;padding:16px}.hidden{display:none}</style><div id="m" class="mask" role="dialog" aria-label="Confirm Notice"><div class="box"><button id="d" type="button">Dismiss</button></div></div><button id="s" type="button">Save</button><output id="o">idle</output><script>d.onclick=()=>{m.classList.add("hidden");o.textContent="dismissed";};s.onclick=()=>{o.textContent="saved";};</script>`)
+		case "/viewport-bench":
+			var sb strings.Builder
+			sb.WriteString(`<!doctype html><title>Viewport Bench</title><style>body{margin:0}.row{height:28px}#far{position:absolute;top:4000px;left:0;width:240px;height:120px;overflow:hidden}#fmodal{position:fixed;top:16px;right:16px;background:#fff;border:1px solid #333;padding:8px;z-index:20}#fclip{position:absolute;top:4200px;left:0;width:240px;height:120px;overflow:hidden;transform:translateZ(0)}#fclipd{position:fixed;top:0;left:0}</style><button id="top-b" type="button">Top Bench</button><main>`)
+			for i := 1; i <= 600; i++ {
+				fmt.Fprintf(&sb, `<div class="row"><button type="button">Item %d</button></div>`, i)
+			}
+			sb.WriteString(`</main><div id="far"><div id="fmodal" role="dialog" aria-label="Pinned Banner"><button id="fok" type="button" onclick="document.getElementById('fmodal').style.display='none'">Close Banner</button></div></div><div id="fclip"><div id="fclipd"><button type="button">Ghost Bench</button></div></div><footer><button id="bot-b" type="button" onclick="window.__bc=(window.__bc||0)+1;document.getElementById('bout').textContent='bench-'+window.__bc">Bottom Bench</button><output id="bout">idle</output></footer>`)
+			_, _ = fmt.Fprint(w, sb.String())
 		default:
 			_, _ = fmt.Fprint(w, `<!doctype html><title>Start Page</title><h1>First page</h1><a href="/next">Next</a>`)
 		}
@@ -390,6 +398,32 @@ return await v.zoom({x: 16, y: 64, width: 120, height: 120}, {som: true, grid: 3
 					results["browser_preclick_occlusion_err"] = truncateBench(string(rawOcc)+" | "+string(rawRec), 300)
 				}
 			}
+
+			// In-page CSS-safe viewport scope + position:fixed preservation + off-viewport Lazy Escalation.
+			rawVpBench, vpBenchErr, vpBenchMs := execTimed(f1, fmt.Sprintf(`
+let v = await ui.page(%q, { scope: "viewport" });
+const vpBytes = v.text.length;
+const fixedKept = v.text.includes("Close Banner");
+const ghostPruned = !v.text.includes("Ghost Bench");
+const deepPruned = !v.text.includes("Item 550") && !v.text.includes("Bottom Bench");
+const full = await v.full();
+const fullBytes = full.text.length;
+v = await v.observe({ scope: "viewport" });
+v = await v.click("button", "Close Banner");
+v = await v.click("button", "Bottom Bench");
+return { vpBytes, fullBytes, fixedKept, ghostPruned, deepPruned, fullHasBottom: full.text.includes("Bottom Bench"), escalatedClick: v.text.includes("bench-1") };
+`, fixture.URL+"/viewport-bench"))
+			results["browser_viewport_scope_ms"] = vpBenchMs
+			vpBenchOK := !vpBenchErr &&
+				strings.Contains(string(rawVpBench), `"fixedKept":true`) &&
+				strings.Contains(string(rawVpBench), `"ghostPruned":true`) &&
+				strings.Contains(string(rawVpBench), `"deepPruned":true`) &&
+				strings.Contains(string(rawVpBench), `"fullHasBottom":true`) &&
+				strings.Contains(string(rawVpBench), `"escalatedClick":true`)
+			results["browser_viewport_scope_ok"] = vpBenchOK
+			if !vpBenchOK {
+				results["browser_viewport_scope_err"] = truncateBench(string(rawVpBench), 300)
+			}
 		}
 	}
 
@@ -502,6 +536,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 			"browser_viewport_click_at_ok",
 			"browser_visual_zoom_som_ok",
 			"browser_preclick_occlusion_ok",
+			"browser_viewport_scope_ok",
 			"browser_op2_reuse_ok",
 		)
 	}

@@ -449,7 +449,7 @@ async function assetFiles(root, relative = "") {
 
 // The pnpm patch keeps focus emulation on CDP connections, routes extension
 // relay handshakes over the Daemon callback, and emits viewportObservation +
-// inlineGenericRows metadata; without it Agents cannot work in background tabs,
+// inlineGenericRows + viewportScope metadata with in-page viewport pruning; without it Agents cannot work in background tabs,
 // attach to the Linger extension without stealing focus, or verify
 // viewport/pointer-row observations. An install that skipped the patch would
 // still bundle, so check the staged file.
@@ -486,6 +486,13 @@ async function assertPlaywrightPatched(root, packages) {
     if (!bundle.includes("checkClickTargetActionable"))
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the pre-click occlusion check patch`,
+      );
+    if (
+      !bundle.includes("lingerPatchInjectedAriaSource") ||
+      !bundle.includes("lingerSliceAriaJSONToViewport")
+    )
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the viewport snapshot scope patch`,
       );
   }
 }

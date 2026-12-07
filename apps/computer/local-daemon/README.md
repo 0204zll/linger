@@ -1177,7 +1177,16 @@ normalize variadic or `cmd+s` chord strings. Direct browser refs accept `"e4"`,
 Open/Save file sheets across macOS, Windows, and Linux using parsed structural
 accessibility rows and `windowRowCaches` (including macOS `Cmd+Shift+G`
 Go-to-Folder navigation and localized `id=open-panel`/`id=save-panel`/`id=OKButton`
-panels). Returned dense page and window observations automatically render a
+panels). Returned browser page views and failed-action browser context show only the live
+viewport plus a `- Viewport:` line counting off-viewport elements while `v.text`
+inside QuickJS retains the whole page by default; scripts on long pages can also
+opt into in-page CSS-safe viewport pruning with `{scope: "viewport"}` on
+`ui.page(url, opts?)`, `v.observe(opts?)`, and `v.snapshot(opts?)` (skipping
+off-viewport iframes and clipped subtrees while preserving `position: fixed`/
+`sticky` overlays, `display: contents`, and `overflow: visible` protruding
+descendants, with `await v.full()` escalation and single-shot automatic full-page
+escalation when an off-viewport locator misses before any write is dispatched).
+Returned dense page and window observations automatically render a
 compact interactive view (`<= 250` items, preserving headers, dialogs, focused/selected
 controls, form inputs, headings, and concise leaf previews while stripping structural
 wrappers; pass `{compact: false}` or call `await v.full()` for uncompacted model

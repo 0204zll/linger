@@ -616,6 +616,8 @@ const bridgeBytecode =
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
   const rawReplyCompact = new WeakMap();
+  const rawReplyViewportScope = new WeakMap();
+  const rawReplyViewportWire = new WeakMap();
   const viewWireText = new WeakMap();
   const viewCompactWire = new WeakMap();
   const viewParsedInfo = new WeakMap();
@@ -3200,7 +3202,7 @@ const bridgeBytecode =
         const flags = view && typeof view === 'object' ? wmGet(viewDriverFlags, view) : null;
         if (surfaceKind === 'desktop') return Boolean(flags?.partial);
         if (surfaceKind === 'page') {
-          if (flags?.hasSnapshot === false) return true;
+          if (flags?.hasSnapshot === false || flags?.partial) return true;
           const norm = normalizeLF(String(view?.text || ''));
           return /(?:^|\\n)### Page(?:\\n|$)/.test(norm) && findLastSnapshotYaml(norm) === null;
         }
@@ -3636,19 +3638,33 @@ const bridgeBytecode =
         origin: { x: winBounds.x, y: winBounds.y },
       };
     };
+    const normalizePageScope = opts => {
+      if (!opts || typeof opts !== 'object' || opts.scope === undefined || opts.scope === null) return undefined;
+      if (opts.scope === 'viewport' || opts.scope === 'full') return opts.scope;
+      throw new Error('Page scope must be "viewport" or "full"');
+    };
     const buildPageView = (snapshot, revision, ui, viewOpts = null) => {
       const resolvedViewOpts = typeof viewOpts === 'string'
         ? { capturedImageId: viewOpts, compact: true }
         : (viewOpts && typeof viewOpts === 'object' ? viewOpts : {});
       const wantCompact = resolvedViewOpts.compact !== false;
       const capturedImageId = typeof resolvedViewOpts.capturedImageId === 'string' ? resolvedViewOpts.capturedImageId : '';
+      const viewScope = normalizePageScope(resolvedViewOpts);
+      const allowViewportWire = resolvedViewOpts.viewportWire !== false && viewScope !== 'full';
+      const vpScope = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportScope, snapshot) ? wmGet(rawReplyViewportScope, snapshot) : null;
+      const vpWire = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportWire, snapshot) ? wmGet(rawReplyViewportWire, snapshot) : null;
+      const isViewportPruned = Boolean(vpScope && vpScope.mode === 'viewport');
+      const isViewportIncomplete = Boolean(vpScope && vpScope.mode === 'viewport' && (vpScope.pruned === true || vpScope.complete === false || vpScope.omitted > 0));
       const read = async (obsOpts) => {
         const nextCompact = (obsOpts && typeof obsOpts === 'object' && typeof obsOpts.compact === 'boolean')
           ? obsOpts.compact
           : wantCompact;
-        const pending = b.snapshot({});
+        const nextScope = (obsOpts && typeof obsOpts === 'object' && 'scope' in obsOpts)
+          ? normalizePageScope(obsOpts)
+          : viewScope;
+        const pending = b.snapshot(nextScope ? { scope: nextScope } : {});
         const nextRevision = revisions.browser;
-        return buildPageView(await pending, nextRevision, ui, { compact: nextCompact });
+        return buildPageView(await pending, nextRevision, ui, { compact: nextCompact, scope: nextScope });
       };
       const rawSnapshotText = ui.text(snapshot);
       const canvasHint = hasCanvasRoleInSnapshot(snapshot, rawSnapshotText)
@@ -3676,10 +3692,10 @@ const bridgeBytecode =
         if (revision !== revisions.browser) throw new Error('This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view');
       };
       const expectedObservation = snapshot._meta?.viewportObservation;
-      const resolveTarget = (roleOrRef, name) => {
-        if (isDirectPageRef(roleOrRef)) return verifyPageRef(snapshot, roleOrRef);
-        if (name === undefined && isRoleNameTuple(roleOrRef)) return ui.ref(snapshot, roleOrRef[0], roleOrRef[1]);
-        return ui.ref(snapshot, roleOrRef, name);
+      const resolveTarget = (snap, roleOrRef, name) => {
+        if (isDirectPageRef(roleOrRef)) return verifyPageRef(snap, roleOrRef);
+        if (name === undefined && isRoleNameTuple(roleOrRef)) return ui.ref(snap, roleOrRef[0], roleOrRef[1]);
+        return ui.ref(snap, roleOrRef, name);
       };
       const wrapVisualPageFrame = (baseSnapshot, baseRevision, transformed, includeBaseText) => {
         const legend = textOf(transformed);
@@ -3690,7 +3706,9 @@ const bridgeBytecode =
         };
         const nextSnapshot = {...baseSnapshot, _meta: nextMeta};
         if (wmHas(rawReplyCompact, baseSnapshot)) wmSet(rawReplyCompact, nextSnapshot, wmGet(rawReplyCompact, baseSnapshot));
-        const baseView = buildPageView(nextSnapshot, baseRevision, ui, { compact: wantCompact, capturedImageId: newImgId });
+        if (wmHas(rawReplyViewportScope, baseSnapshot)) wmSet(rawReplyViewportScope, nextSnapshot, wmGet(rawReplyViewportScope, baseSnapshot));
+        if (wmHas(rawReplyViewportWire, baseSnapshot)) wmSet(rawReplyViewportWire, nextSnapshot, wmGet(rawReplyViewportWire, baseSnapshot));
+        const baseView = buildPageView(nextSnapshot, baseRevision, ui, { compact: wantCompact, capturedImageId: newImgId, scope: viewScope, viewportWire: allowViewportWire });
         const combinedText = includeBaseText && baseView.text
           ? (legend ? legend + '\\n\\n' + baseView.text : baseView.text)
           : (legend || baseView.text);
@@ -3723,13 +3741,15 @@ const bridgeBytecode =
         const frameImgId = extractImageIDFromResult(frame);
         const nextSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta.viewportObservation}};
         if (wmHas(rawReplyCompact, snapshot)) wmSet(rawReplyCompact, nextSnapshot, wmGet(rawReplyCompact, snapshot));
+        if (wmHas(rawReplyViewportScope, snapshot)) wmSet(rawReplyViewportScope, nextSnapshot, wmGet(rawReplyViewportScope, snapshot));
+        if (wmHas(rawReplyViewportWire, snapshot)) wmSet(rawReplyViewportWire, nextSnapshot, wmGet(rawReplyViewportWire, snapshot));
         if (overlay.wantTransform) {
           const transformed = await runVisualTransform(frameImgId, null, overlay, 'browser');
           if (nextRevision !== revisions.browser) throw new Error('Viewport capture unavailable; observe again');
           return wrapVisualPageFrame(nextSnapshot, nextRevision, transformed, true);
         }
         const scaleNote = textOf(frame);
-        const baseView = buildPageView(nextSnapshot, nextRevision, ui, { compact: wantCompact, capturedImageId: frameImgId });
+        const baseView = buildPageView(nextSnapshot, nextRevision, ui, { compact: wantCompact, capturedImageId: frameImgId, scope: viewScope, viewportWire: allowViewportWire });
         const mergedText = scaleNote && !baseView.text.includes(scaleNote)
           ? (baseView.text ? scaleNote + '\\n\\n' + baseView.text : scaleNote)
           : baseView.text;
@@ -3757,6 +3777,9 @@ const bridgeBytecode =
             const frame = await capture();
             sourceImgId = extractImageIDFromResult(frame);
             activeSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta?.viewportObservation}};
+            if (wmHas(rawReplyCompact, snapshot)) wmSet(rawReplyCompact, activeSnapshot, wmGet(rawReplyCompact, snapshot));
+            if (wmHas(rawReplyViewportScope, snapshot)) wmSet(rawReplyViewportScope, activeSnapshot, wmGet(rawReplyViewportScope, snapshot));
+            if (wmHas(rawReplyViewportWire, snapshot)) wmSet(rawReplyViewportWire, activeSnapshot, wmGet(rawReplyViewportWire, snapshot));
             activeRev = revisions.browser;
           }
           const transformed = await runVisualTransform(sourceImgId, rect, overlay, 'browser');
@@ -3808,11 +3831,16 @@ const bridgeBytecode =
             throw new Error('clickAt overlay options (som/grid/rulers) require {visual: "always"}');
           }
         }
-        const args = expectedObservation ? {x, y, expectedObservation} : {x, y};
+        const args = {
+          x,
+          y,
+          ...(expectedObservation ? { expectedObservation } : {}),
+          ...(viewScope ? { scope: viewScope } : {}),
+        };
         const pending = b.mouse_click_xy(args);
         const nextRevision = revisions.browser;
         const receipt = await pending;
-        const next = buildPageView(receipt, nextRevision, ui, { compact: wantCompact });
+        const next = buildPageView(receipt, nextRevision, ui, { compact: wantCompact, scope: viewScope });
         if (receipt._meta?.viewportObservation && nextRevision === revisions.browser) {
           if (!visual) return carryPageWireMeta(Object.freeze({...receipt, ...next}), next);
           try {
@@ -3823,8 +3851,8 @@ const bridgeBytecode =
         }
         return carryPageWireMeta(Object.freeze({...receipt, text: next.text, visual_status: 'unavailable'}), next);
       };
-      const assertActionableTarget = (target, method) => {
-        const meta = findPageRefMetaFromText(snapshotText, snapshot._meta?.inlineGenericRows, target);
+      const assertActionableTarget = (target, method, textForCheck, inlineRowsForCheck) => {
+        const meta = findPageRefMetaFromText(textForCheck, inlineRowsForCheck, target);
         if (!meta) return null;
         if (meta.isDisabled) {
           throw new Error('Ref ' + target + ' (' + meta.role + ') is disabled in the current snapshot; wait for it to become enabled or satisfy prerequisites before acting.');
@@ -3836,29 +3864,63 @@ const bridgeBytecode =
       };
       const act = async (method, argumentsForView) => {
         checkRevision();
-        const callArgs = argumentsForView();
+        let activeSnap = snapshot;
+        let activeText = snapshotText;
+        let callArgs;
+        try {
+          callArgs = argumentsForView(activeSnap);
+        } catch (resolveErr) {
+          if (isViewportIncomplete && resolveErr && typeof resolveErr === 'object' && resolveErr.__targetMiss === true) {
+            // Escalate once to a full-page snapshot on the same revision before dispatching any write.
+            const escalatePending = b.snapshot({ scope: 'full' });
+            const escalateRev = revisions.browser;
+            const fullSnap = await escalatePending;
+            if (escalateRev !== revisions.browser) throw new Error('Page changed during action; observe again');
+            if (fullSnap?._meta?.bot_wall?.detected) {
+              lastPageURL = '';
+              throw new Error('COMPUTER_BOT_WALL: page changed to a bot challenge during snapshot escalation; stop and report the blocker.');
+            }
+            activeSnap = fullSnap;
+            activeText = ui.text(fullSnap);
+            const fullURL = typeof fullSnap?._meta?.pageURL === 'string'
+              ? fullSnap._meta.pageURL.trim()
+              : extractPageURL(activeText);
+            if (!pageURL || !fullURL || fullURL !== pageURL) {
+              throw new Error('Page changed during action; observe again');
+            }
+            callArgs = argumentsForView(activeSnap);
+          } else {
+            throw resolveErr;
+          }
+        }
         let targetMeta = null;
         if ((method === 'click' || method === 'type' || method === 'select_option') && typeof callArgs?.target === 'string') {
-          targetMeta = assertActionableTarget(callArgs.target, method);
+          targetMeta = assertActionableTarget(callArgs.target, method, activeText, activeSnap._meta?.inlineGenericRows);
         } else if (method === 'fill_form' && Array.isArray(callArgs?.fields)) {
           for (const f of callArgs.fields) {
-            if (typeof f?.target === 'string') assertActionableTarget(f.target, 'fill_form');
+            if (typeof f?.target === 'string') assertActionableTarget(f.target, 'fill_form', activeText, activeSnap._meta?.inlineGenericRows);
           }
         }
         const trackPopup = Boolean(
           (method === 'type' && targetMeta?.isPopupTrigger) ||
           (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
         );
-        const prePopupCount = trackPopup ? countPopupItemsInText(snapshotText) : 0;
-        const pending = b[method](callArgs);
+        const prePopupCount = trackPopup ? countPopupItemsInText(activeText) : 0;
+        const dispatchArgs = viewScope && method !== 'mouse_wheel' && method !== 'fill_form'
+          ? { ...callArgs, scope: viewScope }
+          : callArgs;
+        const pending = b[method](dispatchArgs);
         const nextRevision = revisions.browser;
         let result;
         try {
           result = await pending;
         } catch (error) {
           await attachViewContext(error, async () => {
-            const fresh = await b.snapshot({});
+            const fresh = await b.snapshot(viewScope ? { scope: viewScope } : {});
             if (fresh?._meta?.bot_wall?.detected) lastPageURL = '';
+            if (fresh && typeof fresh === 'object' && wmHas(rawReplyViewportWire, fresh)) {
+              return wmGet(rawReplyViewportWire, fresh).text;
+            }
             return ui.text(fresh);
           });
         }
@@ -3869,13 +3931,13 @@ const bridgeBytecode =
         let currentSnap = result;
         let next;
         if (resultHasSnapshot) {
-          next = buildPageView(result, nextRevision, ui, { compact: wantCompact });
+          next = buildPageView(result, nextRevision, ui, { compact: wantCompact, scope: viewScope });
         } else {
-          const snapPending = b.snapshot({});
+          const snapPending = b.snapshot(viewScope ? { scope: viewScope } : {});
           const snapRev = revisions.browser;
           currentSnap = await snapPending;
           if (snapRev !== revisions.browser) throw new Error('Page changed during action; observe again');
-          next = buildPageView(currentSnap, snapRev, ui, { compact: wantCompact });
+          next = buildPageView(currentSnap, snapRev, ui, { compact: wantCompact, scope: viewScope });
         }
         // Event-aware <=200ms micro-wait for async combobox dropdowns when the
         // post-action snapshot did not already surface updated popup items or [expanded].
@@ -3894,12 +3956,12 @@ const bridgeBytecode =
               if (!isUnavailableMethodError(waitErr)) throw waitErr;
             }
             if (waitRev !== revisions.browser) throw new Error('Page changed during action; observe again');
-            const settledPending = b.snapshot({});
+            const settledPending = b.snapshot(viewScope ? { scope: viewScope } : {});
             const settledRev = revisions.browser;
             const settledSnap = await settledPending;
             if (settledRev !== revisions.browser) throw new Error('Page changed during action; observe again');
             finalResult = settledSnap;
-            next = buildPageView(settledSnap, settledRev, ui, { compact: wantCompact });
+            next = buildPageView(settledSnap, settledRev, ui, { compact: wantCompact, scope: viewScope });
           }
         }
         return carryPageWireMeta(Object.freeze({...finalResult, ...next}), next);
@@ -3913,14 +3975,16 @@ const bridgeBytecode =
           ? fullOpts.compact
           : false;
         const forceReload = Boolean(fullOpts && typeof fullOpts === 'object' && fullOpts.reload === true);
-        if (!forceReload && revision === revisions.browser) {
-          return buildPageView(snapshot, revision, ui, { compact: nextCompact });
+        const needsFullFetch = forceReload || isViewportIncomplete || revision !== revisions.browser || (nextCompact && !wmHas(rawReplyCompact, snapshot) && Boolean(vpWire));
+        if (!needsFullFetch) {
+          return buildPageView(snapshot, revision, ui, { compact: nextCompact, scope: 'full', viewportWire: false });
         }
-        return read({ compact: nextCompact });
+        return read({ compact: nextCompact, scope: 'full' });
       };
       let pageView;
       const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
-      const expect = (target, opts) => runExpect(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      const expectObserve = viewScope === 'viewport' ? () => read({ scope: 'full' }) : read;
+      const expect = (target, opts) => runExpect(pageView, expectObserve, target, opts, 'page', ui, checkRevision, false);
       const pageBotWallDetected = Boolean(snapshot?._meta?.bot_wall?.detected);
       const frozenPageMeta = snapshot?._meta?.bot_wall
         ? Object.freeze({
@@ -3974,33 +4038,33 @@ const bridgeBytecode =
             : overlay;
           return await runVisualTransform(extractImageIDFromResult(shot), null, effectiveOverlay, previewSurface);
         },
-        click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', () => {
+        click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', snap => {
           const opts = (maybeOpts && typeof maybeOpts === 'object')
             ? maybeOpts
             : (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts) ? nameOrOpts : null);
           const name = opts === nameOrOpts ? undefined : nameOrOpts;
-          const args = {target: resolveTarget(roleOrRef, name)};
+          const args = {target: resolveTarget(snap, roleOrRef, name)};
           if (opts?.force === true) args.force = true;
           return args;
         }),
-        hover: (roleOrRef, name) => act('hover', () => ({target: resolveTarget(roleOrRef, name)})),
-        type: (roleOrRef, nameOrText, maybeText) => act('type', () => {
+        hover: (roleOrRef, name) => act('hover', snap => ({target: resolveTarget(snap, roleOrRef, name)})),
+        type: (roleOrRef, nameOrText, maybeText) => act('type', snap => {
           if (maybeText === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snapshot, roleOrRef), text: normalizeTypeText(nameOrText)};
+            return {target: verifyPageRef(snap, roleOrRef), text: normalizeTypeText(nameOrText)};
           }
           if (maybeText === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snapshot, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
+            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
           }
-          return {target: ui.ref(snapshot, roleOrRef, nameOrText), text: normalizeTypeText(maybeText)};
+          return {target: ui.ref(snap, roleOrRef, nameOrText), text: normalizeTypeText(maybeText)};
         }),
-        select: (roleOrRef, nameOrValues, maybeValues) => act('select_option', () => {
+        select: (roleOrRef, nameOrValues, maybeValues) => act('select_option', snap => {
           if (maybeValues === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snapshot, roleOrRef), values: normalizeSelectValues(nameOrValues)};
+            return {target: verifyPageRef(snap, roleOrRef), values: normalizeSelectValues(nameOrValues)};
           }
           if (maybeValues === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snapshot, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
+            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
           }
-          return {target: ui.ref(snapshot, roleOrRef, nameOrValues), values: normalizeSelectValues(maybeValues)};
+          return {target: ui.ref(snap, roleOrRef, nameOrValues), values: normalizeSelectValues(maybeValues)};
         }),
         press: key => act('press_key', () => {
           const normalized = normalizePageKey(key);
@@ -4018,15 +4082,15 @@ const bridgeBytecode =
             throw new Error('scroll requires a finite numeric deltaY');
           return {deltaX: 0, deltaY};
         }),
-        drag: (fromRef, toRef) => act('drag', () => ({
-          startTarget: verifyPageRef(snapshot, fromRef),
-          endTarget: verifyPageRef(snapshot, toRef),
+        drag: (fromRef, toRef) => act('drag', snap => ({
+          startTarget: verifyPageRef(snap, fromRef),
+          endTarget: verifyPageRef(snap, toRef),
         })),
-        fill: fields => act('fill_form', () => {
+        fill: fields => act('fill_form', snap => {
           if (!Array.isArray(fields) || !fields.length) throw new Error('Expected at least one form field');
           const targets = new Set();
           return {fields: fields.map(({type, name, value}) => {
-            const target = ui.ref(snapshot, type, name);
+            const target = ui.ref(snap, type, name);
             if (targets.has(target)) throw new Error('Form field appears more than once');
             targets.add(target);
             return {target, type, name, value};
@@ -4038,7 +4102,25 @@ const bridgeBytecode =
       if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
         wmSet(pageViewInlineRows, pageView, snapshot._meta.inlineGenericRows);
       }
-      if (wantCompact && wmHas(rawReplyCompact, snapshot)) {
+      const appendCanvasHint = txt => canvasHint && !txt.includes(canvasHint) ? (txt ? txt + '\\n' + canvasHint : canvasHint) : txt;
+      if (isViewportPruned && vpWire) {
+        const baseWireText = !wantCompact && typeof vpWire.rawText === 'string' ? vpWire.rawText : vpWire.text;
+        const wireText = appendCanvasHint(baseWireText);
+        const wireParts = !wantCompact && Array.isArray(vpWire.rawParts) ? vpWire.rawParts : vpWire.compactParts;
+        wmSet(viewCompactWire, pageView, {
+          text: wireText,
+          partText: wireText,
+          rawPartText: vpWire.rawPartText || '',
+          ...(Array.isArray(wireParts) ? { compactParts: wireParts } : {}),
+        });
+      } else if (wantCompact && allowViewportWire && vpWire) {
+        wmSet(viewCompactWire, pageView, {
+          text: appendCanvasHint(vpWire.text),
+          partText: vpWire.partText,
+          rawPartText: vpWire.rawPartText || '',
+          ...(Array.isArray(vpWire.compactParts) ? { compactParts: vpWire.compactParts } : {}),
+        });
+      } else if (wantCompact && wmHas(rawReplyCompact, snapshot)) {
         const info = wmGet(rawReplyCompact, snapshot);
         const compactPageText = canvasHint && !info.text.includes(canvasHint)
           ? (info.text ? info.text + '\\n' + canvasHint : canvasHint)
@@ -4056,6 +4138,9 @@ const bridgeBytecode =
         revision,
         hasSnapshot: snapshot?._meta?.hasSnapshot === false ? false : hasSnapshotBlock(snapshot),
         ariaEmpty: snapshot?._meta?.ariaEmpty === true,
+        partial: isViewportIncomplete,
+        partialReason: isViewportIncomplete ? 'viewport-scoped page view' : '',
+        truncatedReason: isViewportIncomplete ? 'viewport-scoped page view' : '',
       }));
       return pageView;
     };
@@ -4125,11 +4210,12 @@ const bridgeBytecode =
         pageOpts = url;
       }
       const wantCompact = !(pageOpts && typeof pageOpts === 'object' && pageOpts.compact === false);
+      const requestedScope = normalizePageScope(pageOpts);
       return (async () => {
         const read = async () => {
-          const pending = b.snapshot({});
+          const pending = b.snapshot(requestedScope ? { scope: requestedScope } : {});
           const revision = revisions.browser;
-          return buildPageView(await pending, revision, ui, { compact: wantCompact });
+          return buildPageView(await pending, revision, ui, { compact: wantCompact, scope: requestedScope });
         };
         let didNavigateHTTP = false;
         let navResult = null;
@@ -4142,13 +4228,13 @@ const bridgeBytecode =
             const current = await read();
             if (!current._meta?.bot_wall?.detected && current.url === target) return current;
           }
-          const navPending = b.navigate({url: target});
+          const navPending = b.navigate(requestedScope ? { url: target, scope: requestedScope } : { url: target });
           navRevision = revisions.browser;
           navResult = await navPending;
           didNavigateHTTP = isHTTP;
           lastPageURL = (isHTTP && !navResult?._meta?.bot_wall?.detected) ? target : '';
         } else if (navURL !== undefined) {
-          const navPending = b.navigate({url: navURL});
+          const navPending = b.navigate(requestedScope ? { url: navURL, scope: requestedScope } : { url: navURL });
           navRevision = revisions.browser;
           navResult = await navPending;
         }
@@ -4156,10 +4242,14 @@ const bridgeBytecode =
         // browser call interleaved; fall back to snapshot() only when navigate
         // returned no snapshot block or the browser revision advanced.
         const canReuseNav = Boolean(navResult && navRevision === revisions.browser && hasSnapshotBlock(navResult));
-        let view = canReuseNav ? buildPageView(navResult, navRevision, ui, { compact: wantCompact }) : await read();
-        const needsHydration = canReuseNav && navResult?._meta?.ariaEmpty === true
-          ? true
-          : needsSPAHydrationRetry(view.text);
+        let view = canReuseNav ? buildPageView(navResult, navRevision, ui, { compact: wantCompact, scope: requestedScope }) : await read();
+        const navVpScope = navResult && typeof navResult === 'object' && wmHas(rawReplyViewportScope, navResult)
+          ? wmGet(rawReplyViewportScope, navResult)
+          : null;
+        const hasOffViewportContent = Boolean(navVpScope && navVpScope.omitted > 0);
+        const needsHydration = hasOffViewportContent
+          ? false
+          : (canReuseNav && navResult?._meta?.ariaEmpty === true ? true : needsSPAHydrationRetry(view.text));
         if (didNavigateHTTP && !view._meta?.bot_wall?.detected && needsHydration) {
           try {
             await b.wait_for({time: 0.2});
@@ -4232,7 +4322,9 @@ const bridgeBytecode =
         const pageURL = (typeof snapshot?._meta?.pageURL === 'string' && snapshot._meta.pageURL.trim()) || extractPageURL(snapshotText) || lastPageURL;
         const urlContext = pageURL ? ' (Page URL: ' + pageURL + ')' : '';
         const ranked = rankCandidates(candidates, role, name);
-        throw new Error((refs.length ? 'Several controls match ' : 'No control matches ') + role + ' ' + stringify(name) + urlContext + '; copy the role and the quoted name exactly from a line such as - button "Save" [ref=e4] in v.text.' + formatCandidates(ranked));
+        const refErr = new Error((refs.length ? 'Several controls match ' : 'No control matches ') + role + ' ' + stringify(name) + urlContext + '; copy the role and the quoted name exactly from a line such as - button "Save" [ref=e4] in v.text.' + formatCandidates(ranked));
+        if (refs.length === 0 && typeof role === 'string' && role.trim() !== '' && typeof name === 'string') refErr.__targetMiss = true;
+        throw refErr;
       }
       return refs[0];
     },
@@ -7119,8 +7211,10 @@ const bridgeBytecode =
         if (typeof message.error_reason === 'string') err.__errorReason = message.error_reason;
         item.reject(err);
       } else {
-        if (message.compact_info && message.value && typeof message.value === 'object') {
-          wmSet(rawReplyCompact, message.value, message.compact_info);
+        if (message.value && typeof message.value === 'object') {
+          if (message.compact_info) wmSet(rawReplyCompact, message.value, message.compact_info);
+          if (message.viewport_scope) wmSet(rawReplyViewportScope, message.value, message.viewport_scope);
+          if (message.viewport_wire_info) wmSet(rawReplyViewportWire, message.value, message.viewport_wire_info);
         }
         item.resolve(message.value);
       }
@@ -7773,6 +7867,222 @@ function computeReplyCompactInfo(value) {
   }
   return null;
 }
+function applyViewportNoteToSnapshotPart(
+  partText,
+  mode,
+  omitted,
+  above,
+  below,
+  sliceBody,
+) {
+  const normalized =
+    partText.indexOf("\r") >= 0 ? partText.replace(/\r\n/g, "\n") : partText;
+  const snap = findLastSnapshotYaml(normalized);
+  if (!snap) return null;
+  const note =
+    omitted > 0
+      ? mode === "viewport"
+        ? `- Viewport: ${omitted} elements outside the viewport are not shown (${above} above, ${below} below). Scroll with v.scroll(deltaY) or call await v.full() for the whole page.`
+        : `- Viewport: ${omitted} elements outside the viewport are not shown (${above} above, ${below} below). Scroll with v.scroll(deltaY) to bring them into view; v.text inside the script holds the whole page.`
+      : mode === "viewport"
+        ? "- Viewport: some off-viewport content is omitted. Scroll with v.scroll(deltaY) or call await v.full() for the whole page."
+        : "- Viewport: some off-viewport content is omitted. Scroll with v.scroll(deltaY) to bring it into view; v.text inside the script holds the whole page.";
+  const nextBody = mode === "slice" ? sliceBody : snap.body;
+  let afterCloseFence = snap.bodyEnd;
+  if (snap.body === "" && normalized.startsWith("```", snap.bodyStart)) {
+    afterCloseFence = snap.bodyStart + 3;
+  } else if (normalized.startsWith("\n```", snap.bodyEnd)) {
+    afterCloseFence = snap.bodyEnd + 4;
+  }
+  const suffix = normalized.slice(afterCloseFence);
+  const { cleanPrefix } = stripPriorSnapshotBlocks(
+    normalized.slice(0, snap.start),
+  );
+  const headerAndFence = normalized.slice(snap.start, snap.bodyStart);
+  const fencedBody = nextBody ? nextBody + "\n```" : "```";
+  return cleanPrefix + headerAndFence + fencedBody + "\n" + note + suffix;
+}
+function formatErrorSnapshotForAutoContext(rawSnapshot) {
+  const compacted = formatCompactPageSnapshot(rawSnapshot);
+  if (compacted.length <= 4000) return compacted;
+  const normalized =
+    compacted.indexOf("\r") >= 0 ? compacted.replace(/\r\n/g, "\n") : compacted;
+  const snap = extractHostPageSnapBounds(normalized);
+  if (!snap || !snap.body) return compacted;
+  const lines = snap.body.split("\n");
+  const dialogLines = [];
+  const otherLines = [];
+  let inDialogIndent = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const indent = line.length - trimmed.length;
+    if (inDialogIndent >= 0 && indent > inDialogIndent) {
+      dialogLines.push(line);
+      continue;
+    }
+    inDialogIndent = -1;
+    if (/^-\s+(?:alert)?dialog\b/.test(trimmed)) {
+      inDialogIndent = indent;
+      dialogLines.push(line);
+      continue;
+    }
+    otherLines.push(line);
+  }
+  if (!dialogLines.length) return compacted;
+  const header = normalized.slice(0, snap.bodyStart);
+  const tail = normalized.slice(snap.bodyEnd);
+  return header + dialogLines.concat(otherLines).join("\n") + tail;
+}
+function prepareHostReplyForBridge(message) {
+  if (typeof message.error === "string") {
+    if (typeof message.error_snapshot === "string" && message.error_snapshot) {
+      const compacted = formatErrorSnapshotForAutoContext(
+        message.error_snapshot,
+      );
+      if (compacted !== message.error_snapshot) {
+        return { ...message, error_snapshot: compacted };
+      }
+    }
+    return message;
+  }
+  if (!message.value || typeof message.value !== "object") {
+    return message;
+  }
+  const rawMeta = message.value._meta;
+  const rawVp =
+    rawMeta && typeof rawMeta === "object" ? rawMeta.viewportScope : null;
+  const hasFrameURLs = Boolean(
+    rawMeta && typeof rawMeta === "object" && "frameURLs" in rawMeta,
+  );
+  if (!rawVp || typeof rawVp !== "object") {
+    let cleanMsg = message;
+    if (hasFrameURLs) {
+      const restMeta = { ...rawMeta };
+      delete restMeta.frameURLs;
+      cleanMsg = { ...message, value: { ...message.value, _meta: restMeta } };
+    }
+    const compactInfo = computeReplyCompactInfo(cleanMsg.value);
+    return compactInfo ? { ...cleanMsg, compact_info: compactInfo } : cleanMsg;
+  }
+  const restMeta = { ...rawMeta };
+  delete restMeta.viewportScope;
+  delete restMeta.frameURLs;
+  const cleanedValue = { ...message.value, _meta: restMeta };
+  const mode = rawVp.mode === "viewport" ? "viewport" : "slice";
+  const omitted =
+    Number.isSafeInteger(rawVp.omitted) && rawVp.omitted > 0
+      ? rawVp.omitted
+      : 0;
+  const above =
+    Number.isSafeInteger(rawVp.above) && rawVp.above > 0 ? rawVp.above : 0;
+  const below =
+    Number.isSafeInteger(rawVp.below) && rawVp.below > 0 ? rawVp.below : 0;
+  const pruned =
+    rawVp.pruned === true || rawVp.complete === false || omitted > 0;
+  const complete = !pruned;
+  const viewportScopeMeta = { mode, complete, pruned, omitted, above, below };
+  let viewportWireInfo = null;
+  if (
+    pruned &&
+    (mode === "viewport" || typeof rawVp.snapshot === "string") &&
+    Array.isArray(cleanedValue.content) &&
+    cleanedValue.content.length > 0
+  ) {
+    const parts = cleanedValue.content;
+    let lastSnapIdx = -1;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      if (p && p.type === "text" && typeof p.text === "string") {
+        const norm =
+          p.text.indexOf("\r") >= 0 ? p.text.replace(/\r\n/g, "\n") : p.text;
+        if (findLastSnapshotYaml(norm) !== null) {
+          lastSnapIdx = i;
+          break;
+        }
+      }
+    }
+    if (lastSnapIdx >= 0) {
+      const updatedPartText = applyViewportNoteToSnapshotPart(
+        parts[lastSnapIdx].text,
+        mode,
+        omitted,
+        above,
+        below,
+        typeof rawVp.snapshot === "string" ? rawVp.snapshot : "",
+      );
+      if (typeof updatedPartText === "string") {
+        const rawParts = [];
+        const compactParts = [];
+        for (let i = 0; i < parts.length; i++) {
+          const p = parts[i];
+          if (
+            i < lastSnapIdx &&
+            p &&
+            p.type === "text" &&
+            typeof p.text === "string"
+          ) {
+            const norm =
+              p.text.indexOf("\r") >= 0
+                ? p.text.replace(/\r\n/g, "\n")
+                : p.text;
+            if (
+              /(?:^|\n)### Snapshot\n```yaml\n/.test(norm) ||
+              /\[ref=[a-zA-Z0-9_-]+\]/.test(norm)
+            ) {
+              const remainder = stripSnapshotAndPageFromPart(norm);
+              if (remainder) {
+                rawParts.push({ ...p, text: remainder });
+                compactParts.push({ ...p, text: remainder });
+              }
+              continue;
+            }
+          }
+          if (i === lastSnapIdx) {
+            rawParts.push({ ...p, text: updatedPartText });
+            compactParts.push({
+              ...p,
+              text: formatCompactPageSnapshot(updatedPartText),
+            });
+            continue;
+          }
+          rawParts.push(p);
+          compactParts.push(p);
+        }
+        const rawJoined = rawParts
+          .filter((p) => p && p.type === "text" && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("\n");
+        const compactJoined = compactParts
+          .filter((p) => p && p.type === "text" && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("\n");
+        viewportWireInfo = {
+          surface: "page",
+          mode,
+          text: compactJoined,
+          partText: compactJoined,
+          rawPartText: "",
+          compactParts,
+          ...(compactJoined !== rawJoined
+            ? { rawText: rawJoined, rawParts }
+            : {}),
+        };
+      }
+    }
+  }
+  const compactInfo = viewportWireInfo
+    ? null
+    : computeReplyCompactInfo(cleanedValue);
+  return {
+    ...message,
+    value: cleanedValue,
+    viewport_scope: viewportScopeMeta,
+    ...(viewportWireInfo ? { viewport_wire_info: viewportWireInfo } : {}),
+    ...(compactInfo ? { compact_info: compactInfo } : {}),
+  };
+}
 function pump() {
   if (dead || !active || waiting) return;
   if (process.memoryUsage().rss > limits.rssBytes)
@@ -7908,13 +8218,7 @@ async function receive(message) {
     )
       throw new Error("Invalid UI reply");
     waiting = 0;
-    const compactInfo =
-      typeof message.error === "string"
-        ? null
-        : computeReplyCompactInfo(message.value);
-    const bridgeReply = compactInfo
-      ? { ...message, compact_info: compactInfo }
-      : message;
+    const bridgeReply = prepareHostReplyForBridge(message);
     const serializedReply = JSON.stringify(bridgeReply);
     deadline = performance.now() + limits.pumpMs;
     try {

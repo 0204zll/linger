@@ -39,8 +39,9 @@ patchedDependencies:
   # Playwright MCP drops focus emulation on CDP connections, the user's Chrome
   # and the Agent Chrome; background tabs then stop rendering and drop input,
   # so Agents could not work in parallel in their own tabs. The patch also adds
-  # viewportObservation / inlineGenericRows metadata, pre-click hit-test
-  # occlusion and freshness checks, and extension relay callbacks. Re-create
+  # viewportObservation / inlineGenericRows / viewportScope metadata, in-page
+  # viewport snapshot pruning, pre-click hit-test occlusion and freshness
+  # checks, and extension relay callbacks. Re-create
   # the patch on each @playwright/mcp bump;
   # bundle-computer-tools.mjs refuses a bundle without the patched markers.
   "playwright-core@1.66.0-alpha-2026-11-18": patches/playwright-core@1.66.0-alpha-2026-11-18.patch

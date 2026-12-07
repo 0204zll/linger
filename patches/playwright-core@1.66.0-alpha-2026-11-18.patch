@@ -1,8 +1,1001 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 038572b..d4e2f50 100644
+index 038572b..581dc4f 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -39489,7 +39489,11 @@
+@@ -18290,16 +18290,21 @@ var init_validator = __esm({
+       mode: tOptional(tEnum(["ai", "default"])),
+       selector: tOptional(tString),
+       depth: tOptional(tInt),
+-      boxes: tOptional(tBoolean)
++      boxes: tOptional(tBoolean),
++      scope: tOptional(tEnum(["viewport", "full"])),
++      viewportSlice: tOptional(tBoolean)
+     });
+     scheme.FrameAriaSnapshotResult = tObject({
+-      snapshot: tString
++      snapshot: tString,
++      viewportScope: tOptional(tAny)
+     });
+     scheme.FrameAriaSnapshotJSONParams = tObject({
+       mode: tOptional(tEnum(["ai", "default"])),
+       selector: tOptional(tString),
+       depth: tOptional(tInt),
+-      boxes: tOptional(tBoolean)
++      boxes: tOptional(tBoolean),
++      scope: tOptional(tEnum(["viewport", "full"])),
++      viewportSlice: tOptional(tBoolean)
+     });
+     scheme.FrameAriaSnapshotJSONResult = tObject({
+       snapshot: tAny
+@@ -21345,6 +21350,722 @@ var init_injectedScriptSource = __esm({
+ function isNonRecoverableDOMError(error) {
+   return error instanceof NonRecoverableDOMError;
+ }
++var lingerPatchedSource5;
++function lingerGetPatchedInjectedAriaSource() {
++  if (lingerPatchedSource5 === void 0)
++    lingerPatchedSource5 = lingerPatchInjectedAriaSource(source5);
++  return lingerPatchedSource5;
++}
++function lingerPatchInjectedAriaSource(injectedSrc) {
++  const spliceExact = (text, needle, replacement, label) => {
++    const idx = text.indexOf(needle);
++    if (idx < 0)
++      throw new Error("Linger playwright-core patch anchor missing: " + label);
++    return text.slice(0, idx) + replacement + text.slice(idx + needle.length);
++  };
++  let out = spliceExact(
++    injectedSrc,
++    [
++      "function generateAriaTree(rootElement, publicOptions) {",
++      "  const options = toInternalOptions(publicOptions);",
++      "  const visited = /* @__PURE__ */ new Set();",
++      "  const nameSourceElements = /* @__PURE__ */ new Map();",
++      "  const snapshot = {",
++      "    root: { role: \"fragment\", name: \"\", children: [], props: {}, box: computeBox(rootElement), receivesPointerEvents: true },",
++      "    info: /* @__PURE__ */ new Map(),",
++      "    refs: /* @__PURE__ */ new Map(),",
++      "    iframeRefs: []",
++      "  };",
++      "  setAriaNodeElement(snapshot.root, rootElement);",
++      "  const visit = (ariaNode, node, parentElementVisible) => {",
++      "    var _a;",
++      "    if (visited.has(node))",
++      "      return;",
++      "    visited.add(node);",
++      "    if (node.nodeType === Node.TEXT_NODE && node.nodeValue) {",
++      "      if (!parentElementVisible)",
++      "        return;",
++      "      if (isTextNodeNotRendered(node))",
++      "        return;",
++      "      const text = node.nodeValue;",
++      "      if (ariaNode.role !== \"textbox\" && text)",
++      "        ariaNode.children.push(node.nodeValue || \"\");",
++      "      return;",
++      "    }",
++      "    if (node.nodeType !== Node.ELEMENT_NODE)",
++      "      return;",
++      "    const element = node;",
++      "    const isElementVisibleForAria = !isElementHiddenForAria(element);",
++      "    let visible = isElementVisibleForAria;",
++      "    if (options.visibility === \"ariaOrVisible\")",
++      "      visible = isElementVisibleForAria || isElementVisible(element);",
++      "    if (options.visibility === \"ariaAndVisible\")",
++      "      visible = isElementVisibleForAria && isElementVisible(element);",
++      "    if (options.visibility === \"aria\" && !visible)",
++      "      return;",
++      "    const ariaChildren = [];",
++      "    if (element.hasAttribute(\"aria-owns\")) {",
++      "      const ids = element.getAttribute(\"aria-owns\").split(/\\s+/);",
++      "      for (const id of ids) {",
++      "        const ownedElement = rootElement.ownerDocument.getElementById(id);",
++      "        if (ownedElement)",
++      "          ariaChildren.push(ownedElement);",
++      "      }",
++      "    }",
++      "    const childAriaNode = visible ? toAriaNode(element, options, nameSourceElements) : null;",
++      "    if (childAriaNode && ((_a = element.getAttribute(\"aria-hidden\")) == null ? void 0 : _a.toLowerCase()) === \"true\")",
++      "      childAriaNode.props[\"aria-hidden\"] = \"true\";",
++      "    let elementInfo;",
++      "    if (childAriaNode) {",
++      "      if (childAriaNode.ref) {",
++      "        elementInfo = { element, nameFromContentRefs: [] };",
++      "        snapshot.info.set(childAriaNode.ref, elementInfo);",
++      "        snapshot.refs.set(element, childAriaNode.ref);",
++      "        if (childAriaNode.role === \"iframe\")",
++      "          snapshot.iframeRefs.push(childAriaNode.ref);",
++      "      }",
++      "      ariaNode.children.push(childAriaNode);",
++      "    }",
++      "    processElement(childAriaNode || ariaNode, element, ariaChildren, visible);",
++      "    if (elementInfo) {",
++      "      for (const contributor of nameSourceElements.get(childAriaNode) || []) {",
++      "        const ref = snapshot.refs.get(contributor);",
++      "        if (ref && ref !== childAriaNode.ref)",
++      "          elementInfo.nameFromContentRefs.push(ref);",
++      "      }",
++      "    }",
++      "  };",
++      "  function processElement(ariaNode, element, ariaChildren, parentElementVisible) {",
++      "    var _a;",
++      "    const display = ((_a = getElementComputedStyle(element)) == null ? void 0 : _a.display) || \"inline\";",
++      "    const treatAsBlock = display !== \"inline\" || element.nodeName === \"BR\" ? \" \" : \"\";",
++      "    if (treatAsBlock)",
++      "      ariaNode.children.push(treatAsBlock);",
++      "    ariaNode.children.push(getCSSContent(element, \"::before\") || \"\");",
++      "    const assignedNodes = element.nodeName === \"SLOT\" ? element.assignedNodes() : [];",
++      "    if (assignedNodes.length) {",
++      "      for (const child of assignedNodes)",
++      "        visit(ariaNode, child, parentElementVisible);",
++      "    } else {",
++      "      for (let child = element.firstChild; child; child = child.nextSibling) {",
++      "        if (!child.assignedSlot)",
++      "          visit(ariaNode, child, parentElementVisible);",
++      "      }",
++      "      if (element.shadowRoot) {",
++      "        for (let child = element.shadowRoot.firstChild; child; child = child.nextSibling)",
++      "          visit(ariaNode, child, parentElementVisible);",
++      "      }",
++      "    }",
++      "    for (const child of ariaChildren)",
++      "      visit(ariaNode, child, parentElementVisible);"
++    ].join("\n"),
++    [
++      "function resolveViewportClip(rootElement, publicOptions) {",
++      "  const clip = publicOptions.viewportClip;",
++      "  if (clip && typeof clip.width === \"number\" && typeof clip.height === \"number\") {",
++      "    if (clip.width <= 0 || clip.height <= 0)",
++      "      return null;",
++      "    return clip;",
++      "  }",
++      "  const win = rootElement.ownerDocument && rootElement.ownerDocument.defaultView;",
++      "  if (!win)",
++      "    return null;",
++      "  const width = win.innerWidth || (rootElement.ownerDocument.documentElement ? rootElement.ownerDocument.documentElement.clientWidth : 0);",
++      "  const height = win.innerHeight || (rootElement.ownerDocument.documentElement ? rootElement.ownerDocument.documentElement.clientHeight : 0);",
++      "  if (!(width > 0 && height > 0))",
++      "    return null;",
++      "  return { x: 0, y: 0, width, height };",
++      "}",
++      "function rectIntersectsClip(r, clip) {",
++      "  return !!clip && r.width > 0 && r.height > 0 && r.left < clip.x + clip.width && r.right > clip.x && r.top < clip.y + clip.height && r.bottom > clip.y;",
++      "}",
++      "function classifyViewportRelation(r, clip) {",
++      "  if (!clip)",
++      "    return 3;",
++      "  if (r.bottom <= clip.y)",
++      "    return 1;",
++      "  if (r.top >= clip.y + clip.height)",
++      "    return 2;",
++      "  return 3;",
++      "}",
++      "function recordViewportOmitted(stats, rel) {",
++      "  stats.pruned = true;",
++      "  stats.omitted++;",
++      "  if (rel === 1)",
++      "    stats.above++;",
++      "  else if (rel === 2)",
++      "    stats.below++;",
++      "}",
++      "function isOverflowClipValue(v) {",
++      "  return v === \"hidden\" || v === \"clip\" || v === \"scroll\" || v === \"auto\";",
++      "}",
++      "function establishesFixedContainingBlock(style) {",
++      "  if (!style || style.display === \"contents\")",
++      "    return false;",
++      "  if (style.transform && style.transform !== \"none\")",
++      "    return true;",
++      "  if (style.translate && style.translate !== \"none\")",
++      "    return true;",
++      "  if (style.scale && style.scale !== \"none\")",
++      "    return true;",
++      "  if (style.rotate && style.rotate !== \"none\")",
++      "    return true;",
++      "  if (style.perspective && style.perspective !== \"none\")",
++      "    return true;",
++      "  if (style.filter && style.filter !== \"none\")",
++      "    return true;",
++      "  if (style.backdropFilter && style.backdropFilter !== \"none\" || style.webkitBackdropFilter && style.webkitBackdropFilter !== \"none\")",
++      "    return true;",
++      "  if (style.contain && /\\b(?:paint|layout|strict|content)\\b/.test(style.contain))",
++      "    return true;",
++      "  if (style.willChange && /\\b(?:transform|perspective|filter|backdrop-filter|translate|scale|rotate)\\b/.test(style.willChange))",
++      "    return true;",
++      "  if (style.contentVisibility === \"auto\" || style.contentVisibility === \"hidden\")",
++      "    return true;",
++      "  return false;",
++      "}",
++      "function isTopLayerElement(element) {",
++      "  if (!element || typeof element.matches !== \"function\")",
++      "    return false;",
++      "  try {",
++      "    return element.matches(\":modal, :popover-open\");",
++      "  } catch {",
++      "    try {",
++      "      return element.matches(\":modal\");",
++      "    } catch {",
++      "      return false;",
++      "    }",
++      "  }",
++      "}",
++      "function clipRectByOverflow(currentClip, r, style) {",
++      "  if (!currentClip || !style || style.display === \"contents\")",
++      "    return currentClip;",
++      "  const clipX = isOverflowClipValue(style.overflowX);",
++      "  const clipY = isOverflowClipValue(style.overflowY);",
++      "  if (!clipX && !clipY)",
++      "    return currentClip;",
++      "  if ((style.overflowX === \"clip\" || style.overflowY === \"clip\") && style.overflowClipMargin && style.overflowClipMargin !== \"0px\")",
++      "    return currentClip;",
++      "  let left = currentClip.x;",
++      "  let top = currentClip.y;",
++      "  let right = currentClip.x + currentClip.width;",
++      "  let bottom = currentClip.y + currentClip.height;",
++      "  if (clipX) {",
++      "    left = Math.max(left, r.left);",
++      "    right = Math.min(right, r.right);",
++      "  }",
++      "  if (clipY) {",
++      "    top = Math.max(top, r.top);",
++      "    bottom = Math.min(bottom, r.bottom);",
++      "  }",
++      "  if (right <= left || bottom <= top)",
++      "    return null;",
++      "  if (left === currentClip.x && top === currentClip.y && right === currentClip.x + currentClip.width && bottom === currentClip.y + currentClip.height)",
++      "    return currentClip;",
++      "  return { x: left, y: top, width: right - left, height: bottom - top };",
++      "}",
++      "function resolveSelfClip(ctx, style, isTopLayer, viewportClip) {",
++      "  if (isTopLayer)",
++      "    return viewportClip;",
++      "  if (ctx.clip === ctx.absClip && ctx.clip === ctx.fixedClip)",
++      "    return ctx.clip;",
++      "  const pos = style ? style.position : \"static\";",
++      "  if (pos === \"fixed\")",
++      "    return ctx.fixedClip;",
++      "  if (pos === \"absolute\")",
++      "    return ctx.absClip;",
++      "  return ctx.clip;",
++      "}",
++      "function advanceClipContext(ctx, selfClip, r, style, viewportClip, isTopLayer) {",
++      "  if (!style || style.display === \"contents\")",
++      "    return ctx;",
++      "  const effectiveBase = isTopLayer ? viewportClip : selfClip;",
++      "  const contentClip = clipRectByOverflow(effectiveBase, r, style);",
++      "  const isFixedCB = establishesFixedContainingBlock(style);",
++      "  const isAbsCB = isTopLayer || isFixedCB || style.position !== \"static\";",
++      "  const nextClip = contentClip;",
++      "  const nextAbsClip = isAbsCB ? contentClip : ctx.absClip;",
++      "  const nextFixedClip = isTopLayer ? (isFixedCB ? contentClip : viewportClip) : isFixedCB ? contentClip : ctx.fixedClip;",
++      "  const nextRel = nextClip ? 0 : effectiveBase ? classifyViewportRelation(r, effectiveBase) : ctx.rel || classifyViewportRelation(r, viewportClip);",
++      "  if (nextClip === ctx.clip && nextAbsClip === ctx.absClip && nextFixedClip === ctx.fixedClip && nextRel === ctx.rel)",
++      "    return ctx;",
++      "  return { clip: nextClip, absClip: nextAbsClip, fixedClip: nextFixedClip, rel: nextRel };",
++      "}",
++      "function composedParentElement(el) {",
++      "  if (!el)",
++      "    return null;",
++      "  if (el.assignedSlot)",
++      "    return el.assignedSlot;",
++      "  if (el.parentElement)",
++      "    return el.parentElement;",
++      "  const root = el.getRootNode && el.getRootNode();",
++      "  return root && root.nodeType === 11 ? root.host : null;",
++      "}",
++      "function computePhysicalClipContext(element, rootElement, viewportClip, rootCtx) {",
++      "  const chain = [];",
++      "  let cur = composedParentElement(element);",
++      "  let steps = 0;",
++      "  while (cur && cur !== rootElement && steps++ < 256) {",
++      "    chain.push(cur);",
++      "    cur = composedParentElement(cur);",
++      "  }",
++      "  let ctx = rootCtx;",
++      "  for (let i = chain.length - 1; i >= 0; i--) {",
++      "    const anc = chain[i];",
++      "    const style = getElementComputedStyle(anc);",
++      "    const ancTopLayer = isTopLayerElement(anc);",
++      "    const selfClip = resolveSelfClip(ctx, style, ancTopLayer, viewportClip);",
++      "    ctx = advanceClipContext(ctx, selfClip, anc.getBoundingClientRect(), style, viewportClip, ancTopLayer);",
++      "  }",
++      "  return ctx;",
++      "}",
++      "function hasNonTranslationTransform(element) {",
++      "  let cur = element;",
++      "  let steps = 0;",
++      "  while (cur && steps++ < 256) {",
++      "    const style = getElementComputedStyle(cur);",
++      "    if (style && style.display !== \"contents\") {",
++      "      if (style.rotate && style.rotate !== \"none\")",
++      "        return true;",
++      "      if (style.scale && style.scale !== \"none\")",
++      "        return true;",
++      "      if (style.perspective && style.perspective !== \"none\")",
++      "        return true;",
++      "      if (style.zoom && style.zoom !== \"1\" && style.zoom !== \"normal\")",
++      "        return true;",
++      "      const tf = style.transform;",
++      "      if (tf && tf !== \"none\") {",
++      "        if (tf.startsWith(\"matrix3d(\"))",
++      "          return true;",
++      "        const m = /^matrix\\(([^)]+)\\)$/.exec(tf);",
++      "        if (!m)",
++      "          return true;",
++      "        const parts = m[1].split(\",\").map(Number);",
++      "        if (parts.length < 4 || Math.abs(parts[0] - 1) > 1e-3 || Math.abs(parts[1]) > 1e-3 || Math.abs(parts[2]) > 1e-3 || Math.abs(parts[3] - 1) > 1e-3)",
++      "          return true;",
++      "      }",
++      "    }",
++      "    cur = composedParentElement(cur);",
++      "  }",
++      "  return false;",
++      "}",
++      "function computeIframeChildClip(element, outerClip) {",
++      "  if (!outerClip)",
++      "    return null;",
++      "  const r = element.getBoundingClientRect();",
++      "  if (!rectIntersectsClip(r, outerClip))",
++      "    return null;",
++      "  if (hasNonTranslationTransform(element))",
++      "    return { unclipped: true };",
++      "  const style = getElementComputedStyle(element);",
++      "  const bl = style ? parseFloat(style.borderLeftWidth) || 0 : 0;",
++      "  const bt = style ? parseFloat(style.borderTopWidth) || 0 : 0;",
++      "  const br = style ? parseFloat(style.borderRightWidth) || 0 : 0;",
++      "  const bb = style ? parseFloat(style.borderBottomWidth) || 0 : 0;",
++      "  const pl = style ? parseFloat(style.paddingLeft) || 0 : 0;",
++      "  const pt = style ? parseFloat(style.paddingTop) || 0 : 0;",
++      "  const pr = style ? parseFloat(style.paddingRight) || 0 : 0;",
++      "  const pb = style ? parseFloat(style.paddingBottom) || 0 : 0;",
++      "  const fx = r.left + bl + pl;",
++      "  const fy = r.top + bt + pt;",
++      "  const fw = Math.max(0, r.width - bl - br - pl - pr);",
++      "  const fh = Math.max(0, r.height - bt - bb - pt - pb);",
++      "  if (fw <= 0 || fh <= 0)",
++      "    return null;",
++      "  if (element.clientWidth > 0 && Math.abs(fw - element.clientWidth) > 2 || element.clientHeight > 0 && Math.abs(fh - element.clientHeight) > 2)",
++      "    return { unclipped: true };",
++      "  const left = Math.max(0, outerClip.x - fx);",
++      "  const top = Math.max(0, outerClip.y - fy);",
++      "  const right = Math.min(fw, outerClip.x + outerClip.width - fx);",
++      "  const bottom = Math.min(fh, outerClip.y + outerClip.height - fy);",
++      "  if (right <= left || bottom <= top)",
++      "    return null;",
++      "  return { x: left, y: top, width: right - left, height: bottom - top };",
++      "}",
++      "function textNodeIntersectsClip(textNode, clip, range) {",
++      "  if (!clip || !range)",
++      "    return false;",
++      "  try {",
++      "    range.selectNodeContents(textNode);",
++      "    const rects = range.getClientRects();",
++      "    for (let i = 0; i < rects.length; i++) {",
++      "      if (rectIntersectsClip(rects[i], clip))",
++      "        return true;",
++      "    }",
++      "    return false;",
++      "  } catch {",
++      "    return true;",
++      "  }",
++      "}",
++      "function elementHasPotentialTextOverflow(element) {",
++      "  if (!element.firstChild)",
++      "    return false;",
++      "  if (element.clientHeight > 0 || element.clientWidth > 0)",
++      "    return element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth;",
++      "  return false;",
++      "}",
++      "function isQuickVisibleForViewportCount(element) {",
++      "  if (typeof element.checkVisibility === \"function\")",
++      "    return element.checkVisibility({ visibilityProperty: true });",
++      "  return isElementVisible(element);",
++      "}",
++      "function generateAriaTree(rootElement, publicOptions) {",
++      "  const options = toInternalOptions(publicOptions);",
++      "  const pruneViewport = publicOptions.scope === \"viewport\";",
++      "  const tagViewport = !pruneViewport && !!publicOptions.viewportSlice;",
++      "  const viewportClip = pruneViewport || tagViewport ? resolveViewportClip(rootElement, publicOptions) : null;",
++      "  const rootCtx = viewportClip ? { clip: viewportClip, absClip: viewportClip, fixedClip: viewportClip, rel: 0 } : null;",
++      "  const textRange = viewportClip && rootElement.ownerDocument && typeof rootElement.ownerDocument.createRange === \"function\" ? rootElement.ownerDocument.createRange() : null;",
++      "  const topLayerElements = /* @__PURE__ */ new Set();",
++      "  const topLayerAncestors = /* @__PURE__ */ new Set();",
++      "  const collectTopLayerFromRoot = (queryRoot) => {",
++      "    if (!queryRoot || typeof queryRoot.querySelectorAll !== \"function\")",
++      "      return;",
++      "    let matched = [];",
++      "    try {",
++      "      matched = queryRoot.querySelectorAll(\":modal, :popover-open\");",
++      "    } catch {",
++      "      try {",
++      "        matched = queryRoot.querySelectorAll(\":modal\");",
++      "      } catch {}",
++      "    }",
++      "    for (let i = 0; i < matched.length; i++) {",
++      "      const tl = matched[i];",
++      "      topLayerElements.add(tl);",
++      "      let p = composedParentElement(tl);",
++      "      let steps = 0;",
++      "      while (p && p !== rootElement && steps++ < 256) {",
++      "        topLayerAncestors.add(p);",
++      "        p = composedParentElement(p);",
++      "      }",
++      "    }",
++      "  };",
++      "  if (viewportClip && rootElement.ownerDocument)",
++      "    collectTopLayerFromRoot(rootElement.ownerDocument);",
++      "  const visited = /* @__PURE__ */ new Set();",
++      "  const nameSourceElements = /* @__PURE__ */ new Map();",
++      "  const omittedIframeURLSet = pruneViewport && viewportClip ? /* @__PURE__ */ new Set() : null;",
++      "  const snapshot = {",
++      "    root: { role: \"fragment\", name: \"\", children: [], props: {}, box: computeBox(rootElement), receivesPointerEvents: true },",
++      "    info: /* @__PURE__ */ new Map(),",
++      "    refs: /* @__PURE__ */ new Map(),",
++      "    iframeRefs: [],",
++      "    ...(pruneViewport && viewportClip ? { viewportStats: { omitted: 0, above: 0, below: 0, pruned: false }, omittedIframeURLs: [] } : {}),",
++      "    ...((pruneViewport || tagViewport) && viewportClip ? { iframeClips: {} } : {})",
++      "  };",
++      "  setAriaNodeElement(snapshot.root, rootElement);",
++      "  const recordOmittedIframeURL = (el) => {",
++      "    if (!omittedIframeURLSet)",
++      "      return;",
++      "    const src = el && typeof el.getAttribute === \"function\" ? (el.getAttribute(\"src\") || \"\").trim() : \"\";",
++      "    if (src && !omittedIframeURLSet.has(src)) {",
++      "      omittedIframeURLSet.add(src);",
++      "      snapshot.omittedIframeURLs.push(src);",
++      "    }",
++      "  };",
++      "  const collectPrunedIframeURLs = (el) => {",
++      "    if (!omittedIframeURLSet || !el)",
++      "      return;",
++      "    if (el.nodeName === \"IFRAME\" || el.nodeName === \"FRAME\")",
++      "      recordOmittedIframeURL(el);",
++      "    if (typeof el.querySelectorAll === \"function\") {",
++      "      const frames = el.querySelectorAll(\"iframe, frame\");",
++      "      for (let i = 0; i < frames.length; i++)",
++      "        recordOmittedIframeURL(frames[i]);",
++      "    }",
++      "    if (el.shadowRoot && typeof el.shadowRoot.querySelectorAll === \"function\") {",
++      "      const sFrames = el.shadowRoot.querySelectorAll(\"iframe, frame\");",
++      "      for (let i = 0; i < sFrames.length; i++)",
++      "        recordOmittedIframeURL(sFrames[i]);",
++      "    }",
++      "  };",
++      "  const noteSkippedTextNode = (textNode, rel) => {",
++      "    if (textNode.nodeValue && textNode.nodeValue.trim() && !isTextNodeNotRendered(textNode))",
++      "      recordViewportOmitted(snapshot.viewportStats, rel || 3);",
++      "  };",
++      "  const visitLightChildren = (ariaNode, element, parentElementVisible, childCtx) => {",
++      "    const visitText = !!childCtx.clip;",
++      "    const assignedNodes = element.nodeName === \"SLOT\" ? element.assignedNodes() : [];",
++      "    if (assignedNodes.length) {",
++      "      for (const child of assignedNodes) {",
++      "        if (child.nodeType === Node.ELEMENT_NODE || visitText && child.nodeType === Node.TEXT_NODE)",
++      "          visit(ariaNode, child, parentElementVisible, childCtx);",
++      "        else if (child.nodeType === Node.TEXT_NODE)",
++      "          noteSkippedTextNode(child, childCtx.rel);",
++      "      }",
++      "    } else {",
++      "      if (element.shadowRoot)",
++      "        collectTopLayerFromRoot(element.shadowRoot);",
++      "      for (let child = element.firstChild; child; child = child.nextSibling) {",
++      "        if (child.assignedSlot)",
++      "          continue;",
++      "        if (child.nodeType === Node.ELEMENT_NODE || visitText && child.nodeType === Node.TEXT_NODE)",
++      "          visit(ariaNode, child, parentElementVisible, childCtx);",
++      "        else if (child.nodeType === Node.TEXT_NODE)",
++      "          noteSkippedTextNode(child, childCtx.rel);",
++      "      }",
++      "      if (element.shadowRoot) {",
++      "        for (let child = element.shadowRoot.firstChild; child; child = child.nextSibling) {",
++      "          if (child.nodeType === Node.ELEMENT_NODE || visitText && child.nodeType === Node.TEXT_NODE)",
++      "            visit(ariaNode, child, parentElementVisible, childCtx);",
++      "          else if (child.nodeType === Node.TEXT_NODE)",
++      "            noteSkippedTextNode(child, childCtx.rel);",
++      "        }",
++      "      }",
++      "    }",
++      "    if (element.hasAttribute(\"aria-owns\")) {",
++      "      const ids = element.getAttribute(\"aria-owns\").split(/\\s+/);",
++      "      for (const id of ids) {",
++      "        const ownedElement = rootElement.ownerDocument.getElementById(id);",
++      "        if (ownedElement)",
++      "          visit(ariaNode, ownedElement, parentElementVisible, computePhysicalClipContext(ownedElement, rootElement, viewportClip, rootCtx));",
++      "      }",
++      "    }",
++      "  };",
++      "  const visit = (ariaNode, node, parentElementVisible, ctx = rootCtx, parentTextCheck = true) => {",
++      "    var _a;",
++      "    if (visited.has(node))",
++      "      return;",
++      "    visited.add(node);",
++      "    if (node.nodeType === Node.TEXT_NODE && node.nodeValue) {",
++      "      if (!parentElementVisible)",
++      "        return;",
++      "      if (isTextNodeNotRendered(node))",
++      "        return;",
++      "      const text = node.nodeValue;",
++      "      if (pruneViewport && ctx) {",
++      "        if (!ctx.clip || !textNodeIntersectsClip(node, ctx.clip, textRange)) {",
++      "          if (text.trim()) {",
++      "            snapshot.viewportStats.pruned = true;",
++      "            if (!ctx.clip) {",
++      "              recordViewportOmitted(snapshot.viewportStats, ctx.rel || 3);",
++      "            } else {",
++      "              let rel = 3;",
++      "              try {",
++      "                textRange.selectNodeContents(node);",
++      "                const tr = textRange.getBoundingClientRect();",
++      "                if (tr.width > 0 || tr.height > 0)",
++      "                  rel = classifyViewportRelation(tr, ctx.clip);",
++      "              } catch {}",
++      "              recordViewportOmitted(snapshot.viewportStats, rel);",
++      "            }",
++      "          }",
++      "          return;",
++      "        }",
++      "      } else if (tagViewport && ctx && text.trim() && parentTextCheck) {",
++      "        const textVisible = !!ctx.clip && textNodeIntersectsClip(node, ctx.clip, textRange);",
++      "        if (textVisible) {",
++      "          if (ariaNode._vp !== void 0 && ariaNode._vp !== 0 || ariaNode._vpHasHiddenText) {",
++      "            ariaNode._vpVisibleText = ariaNode._vpVisibleText || [];",
++      "            ariaNode._vpVisibleText.push(text);",
++      "          }",
++      "        } else {",
++      "          if (!ariaNode._vpHasHiddenText && ariaNode._vp === 0) {",
++      "            ariaNode._vpHasHiddenText = true;",
++      "            ariaNode._vpVisibleText = ariaNode.children.filter((c) => typeof c === \"string\");",
++      "          } else if (ariaNode._vp === 0 || ariaNode._vpHasHiddenText) {",
++      "            ariaNode._vpHasHiddenText = true;",
++      "          }",
++      "        }",
++      "      }",
++      "      if (ariaNode.role !== \"textbox\" && text)",
++      "        ariaNode.children.push(node.nodeValue || \"\");",
++      "      return;",
++      "    }",
++      "    if (node.nodeType !== Node.ELEMENT_NODE)",
++      "      return;",
++      "    const element = node;",
++      "    let nextCtx = ctx;",
++      "    let computedIframeClip = void 0;",
++      "    let elementVpTag = void 0;",
++      "    let checkChildText = true;",
++      "    if (pruneViewport && ctx && element !== rootElement) {",
++      "      if (element.shadowRoot)",
++      "        collectTopLayerFromRoot(element.shadowRoot);",
++      "      const isTopLayer = topLayerElements.has(element);",
++      "      const hasTopLayerDescendant = topLayerAncestors.has(element);",
++      "      if (!ctx.clip && !ctx.absClip && !ctx.fixedClip && !isTopLayer && !hasTopLayerDescendant) {",
++      "        snapshot.viewportStats.pruned = true;",
++      "        collectPrunedIframeURLs(element);",
++      "        return;",
++      "      }",
++      "      const r = element.getBoundingClientRect();",
++      "      const uniformClip = !isTopLayer && ctx.clip === ctx.absClip && ctx.clip === ctx.fixedClip;",
++      "      let style = null;",
++      "      if (!uniformClip) {",
++      "        style = getElementComputedStyle(element);",
++      "        if (style && style.display === \"none\")",
++      "          return;",
++      "      }",
++      "      const selfClip = uniformClip ? ctx.clip : resolveSelfClip(ctx, style, isTopLayer, viewportClip);",
++      "      if (element.nodeName === \"IFRAME\" || element.nodeName === \"FRAME\") {",
++      "        computedIframeClip = computeIframeChildClip(element, selfClip);",
++      "        if (!computedIframeClip) {",
++      "          snapshot.viewportStats.pruned = true;",
++      "          recordOmittedIframeURL(element);",
++      "          if (isQuickVisibleForViewportCount(element)) {",
++      "            const rel = selfClip ? classifyViewportRelation(r, selfClip) : ctx.rel || classifyViewportRelation(r, viewportClip);",
++      "            recordViewportOmitted(snapshot.viewportStats, rel);",
++      "          }",
++      "          return;",
++      "        }",
++      "      } else if (!selfClip || r.width > 0 && r.height > 0 && !rectIntersectsClip(r, selfClip)) {",
++      "        const isLeaf = !element.firstElementChild && !element.shadowRoot && !element.hasAttribute(\"aria-owns\") && element.nodeName !== \"SLOT\";",
++      "        const mayOverflowText = !!selfClip && elementHasPotentialTextOverflow(element);",
++      "        if (isLeaf && !mayOverflowText) {",
++      "          if (style === null && (!selfClip || !element.firstChild))",
++      "            style = getElementComputedStyle(element);",
++      "          if (style && style.display === \"none\")",
++      "            return;",
++      "          if (isQuickVisibleForViewportCount(element)) {",
++      "            const rel = selfClip ? classifyViewportRelation(r, selfClip) : ctx.rel || classifyViewportRelation(r, viewportClip);",
++      "            recordViewportOmitted(snapshot.viewportStats, rel);",
++      "          } else if (r.width > 0 && r.height > 0) {",
++      "            snapshot.viewportStats.pruned = true;",
++      "          }",
++      "          return;",
++      "        }",
++      "        if (style === null)",
++      "          style = getElementComputedStyle(element);",
++      "        if (style && style.display === \"none\")",
++      "          return;",
++      "        nextCtx = advanceClipContext(ctx, selfClip, r, style, viewportClip, isTopLayer);",
++      "        if (!nextCtx.clip && !nextCtx.absClip && !nextCtx.fixedClip && !hasTopLayerDescendant) {",
++      "          snapshot.viewportStats.pruned = true;",
++      "          collectPrunedIframeURLs(element);",
++      "          if (r.width > 0 && r.height > 0 && isQuickVisibleForViewportCount(element))",
++      "            recordViewportOmitted(snapshot.viewportStats, nextCtx.rel || ctx.rel || classifyViewportRelation(r, viewportClip));",
++      "          return;",
++      "        }",
++      "        const childrenBefore = ariaNode.children.length;",
++      "        const omittedBefore = snapshot.viewportStats.omitted;",
++      "        visitLightChildren(ariaNode, element, parentElementVisible, nextCtx);",
++      "        if (ariaNode.children.length === childrenBefore && snapshot.viewportStats.omitted === omittedBefore && r.width > 0 && r.height > 0 && isQuickVisibleForViewportCount(element))",
++      "          recordViewportOmitted(snapshot.viewportStats, selfClip ? classifyViewportRelation(r, selfClip) : ctx.rel || classifyViewportRelation(r, viewportClip));",
++      "        else if ((element.hasAttribute(\"aria-label\") || element.hasAttribute(\"role\")) && isQuickVisibleForViewportCount(element))",
++      "          snapshot.viewportStats.pruned = true;",
++      "        return;",
++      "      } else {",
++      "        if (style === null)",
++      "          style = getElementComputedStyle(element);",
++      "        if (style && style.display === \"none\")",
++      "          return;",
++      "        nextCtx = advanceClipContext(ctx, selfClip, r, style, viewportClip, isTopLayer);",
++      "      }",
++      "    } else if (tagViewport && ctx) {",
++      "      if (element === rootElement) {",
++      "        elementVpTag = 0;",
++      "      } else {",
++      "        if (element.shadowRoot)",
++      "          collectTopLayerFromRoot(element.shadowRoot);",
++      "        const isTopLayer = topLayerElements.has(element);",
++      "        const r = element.getBoundingClientRect();",
++      "        const style = getElementComputedStyle(element);",
++      "        const selfClip = resolveSelfClip(ctx, style, isTopLayer, viewportClip);",
++      "        nextCtx = advanceClipContext(ctx, selfClip, r, style, viewportClip, isTopLayer);",
++      "        const isContents = !!(style && style.display === \"contents\");",
++      "        if (element.nodeName === \"IFRAME\" || element.nodeName === \"FRAME\")",
++      "          computedIframeClip = computeIframeChildClip(element, selfClip);",
++      "        if (!selfClip) {",
++      "          elementVpTag = r.width > 0 && r.height > 0 ? ctx.rel || classifyViewportRelation(r, viewportClip) : ctx.rel || 3;",
++      "          checkChildText = false;",
++      "        } else if (isContents || r.width <= 0 || r.height <= 0) {",
++      "          elementVpTag = -1;",
++      "          checkChildText = !!nextCtx.clip;",
++      "        } else if (rectIntersectsClip(r, selfClip)) {",
++      "          elementVpTag = 0;",
++      "          checkChildText = !!nextCtx.clip;",
++      "        } else {",
++      "          elementVpTag = classifyViewportRelation(r, selfClip);",
++      "          checkChildText = !!nextCtx.clip && elementHasPotentialTextOverflow(element);",
++      "        }",
++      "      }",
++      "    }",
++      "    const isElementVisibleForAria = !isElementHiddenForAria(element);",
++      "    let visible = isElementVisibleForAria;",
++      "    if (options.visibility === \"ariaOrVisible\")",
++      "      visible = isElementVisibleForAria || isElementVisible(element);",
++      "    if (options.visibility === \"ariaAndVisible\")",
++      "      visible = isElementVisibleForAria && isElementVisible(element);",
++      "    if (options.visibility === \"aria\" && !visible)",
++      "      return;",
++      "    const ariaChildren = [];",
++      "    if (element.hasAttribute(\"aria-owns\")) {",
++      "      const ids = element.getAttribute(\"aria-owns\").split(/\\s+/);",
++      "      for (const id of ids) {",
++      "        const ownedElement = rootElement.ownerDocument.getElementById(id);",
++      "        if (ownedElement)",
++      "          ariaChildren.push(ownedElement);",
++      "      }",
++      "    }",
++      "    const childAriaNode = visible ? toAriaNode(element, options, nameSourceElements) : null;",
++      "    if (childAriaNode && elementVpTag !== void 0)",
++      "      childAriaNode._vp = elementVpTag;",
++      "    if (childAriaNode && ((_a = element.getAttribute(\"aria-hidden\")) == null ? void 0 : _a.toLowerCase()) === \"true\")",
++      "      childAriaNode.props[\"aria-hidden\"] = \"true\";",
++      "    let elementInfo;",
++      "    if (childAriaNode) {",
++      "      if (childAriaNode.ref) {",
++      "        elementInfo = { element, nameFromContentRefs: [] };",
++      "        snapshot.info.set(childAriaNode.ref, elementInfo);",
++      "        snapshot.refs.set(element, childAriaNode.ref);",
++      "        if (childAriaNode.role === \"iframe\") {",
++      "          snapshot.iframeRefs.push(childAriaNode.ref);",
++      "          if (snapshot.iframeClips && computedIframeClip !== void 0)",
++      "            snapshot.iframeClips[childAriaNode.ref] = computedIframeClip;",
++      "        }",
++      "      }",
++      "      ariaNode.children.push(childAriaNode);",
++      "    }",
++      "    processElement(childAriaNode || ariaNode, element, ariaChildren, visible, nextCtx, checkChildText);",
++      "    if (elementInfo) {",
++      "      for (const contributor of nameSourceElements.get(childAriaNode) || []) {",
++      "        const ref = snapshot.refs.get(contributor);",
++      "        if (ref && ref !== childAriaNode.ref)",
++      "          elementInfo.nameFromContentRefs.push(ref);",
++      "      }",
++      "    }",
++      "  };",
++      "  function processElement(ariaNode, element, ariaChildren, parentElementVisible, childCtx = rootCtx, childTextCheck = true) {",
++      "    var _a;",
++      "    const display = ((_a = getElementComputedStyle(element)) == null ? void 0 : _a.display) || \"inline\";",
++      "    const treatAsBlock = display !== \"inline\" || element.nodeName === \"BR\" ? \" \" : \"\";",
++      "    if (treatAsBlock)",
++      "      ariaNode.children.push(treatAsBlock);",
++      "    ariaNode.children.push(getCSSContent(element, \"::before\") || \"\");",
++      "    const assignedNodes = element.nodeName === \"SLOT\" ? element.assignedNodes() : [];",
++      "    if (assignedNodes.length) {",
++      "      for (const child of assignedNodes)",
++      "        visit(ariaNode, child, parentElementVisible, childCtx, childTextCheck);",
++      "    } else {",
++      "      for (let child = element.firstChild; child; child = child.nextSibling) {",
++      "        if (!child.assignedSlot)",
++      "          visit(ariaNode, child, parentElementVisible, childCtx, childTextCheck);",
++      "      }",
++      "      if (element.shadowRoot) {",
++      "        for (let child = element.shadowRoot.firstChild; child; child = child.nextSibling)",
++      "          visit(ariaNode, child, parentElementVisible, childCtx, childTextCheck);",
++      "      }",
++      "    }",
++      "    for (const child of ariaChildren)",
++      "      visit(ariaNode, child, parentElementVisible, (pruneViewport || tagViewport) && viewportClip ? computePhysicalClipContext(child, rootElement, viewportClip, rootCtx) : childCtx, true);"
++    ].join("\n"),
++    "generateAriaTree"
++  );
++  out = spliceExact(
++    out,
++    `    const node = { role: ariaNode.role };\n    if (ariaNode.name)\n      node.name = ariaNode.name;`,
++    `    const node = { role: ariaNode.role };\n    if (publicOptions.viewportSlice) {\n      if (ariaNode._vp !== void 0)\n        node._vp = ariaNode._vp;\n      if (ariaNode._vpHasHiddenText || ariaNode._vpVisibleText) {\n        node._vpText = normalizeWhiteSpace((ariaNode._vpVisibleText || []).join(\" \"));\n        if (ariaNode._vpHasHiddenText)\n          node._vpTextPruned = true;\n      }\n    }\n    if (ariaNode.name)\n      node.name = ariaNode.name;`,
++    "renderAriaTreeAsJSON"
++  );
++  out = spliceExact(
++    out,
++    `    this._lastAriaSnapshotForQuery = ariaSnapshot;\n    return { json: rendered.json, iframeRefs: ariaSnapshot.iframeRefs, iframeDepths: rendered.iframeDepths };`,
++    `    this._lastAriaSnapshotForQuery = ariaSnapshot;\n    return {\n      json: rendered.json,\n      iframeRefs: ariaSnapshot.iframeRefs,\n      iframeDepths: rendered.iframeDepths,\n      ...(ariaSnapshot.iframeClips ? { iframeClips: ariaSnapshot.iframeClips } : {}),\n      ...(ariaSnapshot.viewportStats ? { viewportStats: ariaSnapshot.viewportStats } : {}),\n      ...(ariaSnapshot.omittedIframeURLs && ariaSnapshot.omittedIframeURLs.length ? { omittedIframeURLs: ariaSnapshot.omittedIframeURLs } : {})\n    };`,
++    "ariaSnapshotJSON"
++  );
++  return out;
++}
+ function throwRetargetableDOMError(result2) {
+   if (result2 === "error:notconnected")
+     throwElementIsNotAttached();
+@@ -21467,7 +22188,7 @@ var init_dom = __esm({
+         (() => {
+         ${globalsSnapshot}
+         const module = {};
+-        ${source5}
++        ${lingerGetPatchedInjectedAriaSource()}
+         return new (module.exports.InjectedScript())(globalThis, ${JSON.stringify(options)});
+         })();
+       `;
+@@ -23820,7 +24541,107 @@ var init_screencast = __esm({
+ });
+ 
+ // packages/playwright-core/src/server/page.ts
++function lingerSliceAriaJSONToViewport(nodes) {
++  let omitted = 0, above = 0, below = 0, pruned = false;
++  const countOmitted = (vp) => {
++    pruned = true;
++    if (vp !== 1 && vp !== 2 && vp !== 3)
++      return;
++    omitted++;
++    if (vp === 1)
++      above++;
++    else if (vp === 2)
++      below++;
++  };
++  const stripVp = (node) => {
++    if (!node || typeof node !== "object")
++      return;
++    delete node._vp;
++    delete node._vpText;
++    delete node._vpTextPruned;
++    if (Array.isArray(node.children)) {
++      for (const child of node.children)
++        stripVp(child);
++    }
++  };
++  const visit = (node, parentVisible) => {
++    if (typeof node === "string")
++      return parentVisible ? node : null;
++    const vp = node._vp;
++    const vpText = node._vpText;
++    const vpTextPruned = node._vpTextPruned === true;
++    delete node._vp;
++    delete node._vpText;
++    delete node._vpTextPruned;
++    if (node.role === "iframe" && (vp === 1 || vp === 2 || vp === 3)) {
++      if (Array.isArray(node.children)) {
++        for (const child of node.children)
++          stripVp(child);
++      }
++      countOmitted(vp);
++      return null;
++    }
++    const hasProtrudingVisibleText = typeof vpText === "string" && vpText.length > 0 && vp !== 0;
++    const selfVisible = vp === 0 || hasProtrudingVisibleText ? true : vp === 1 || vp === 2 || vp === 3 ? false : parentVisible;
++    if (vpTextPruned)
++      countOmitted(2);
++    let keptChildren;
++    let hasKeptChild = false;
++    if (Array.isArray(node.children)) {
++      keptChildren = [];
++      let injectedVpText = false;
++      for (const child of node.children) {
++        if (typeof child === "string") {
++          if (typeof vpText === "string") {
++            if (!injectedVpText && vpText.length > 0) {
++              keptChildren.push(vpText);
++              injectedVpText = true;
++            }
++          } else if (selfVisible) {
++            keptChildren.push(child);
++          }
++          continue;
++        }
++        const res = visit(child, selfVisible);
++        if (res !== null) {
++          keptChildren.push(res);
++          if (typeof res !== "string")
++            hasKeptChild = true;
++        }
++      }
++      if (typeof vpText === "string" && vpText.length > 0 && !injectedVpText)
++        keptChildren.unshift(vpText);
++    }
++    if (!selfVisible && !hasKeptChild) {
++      countOmitted(vp);
++      return null;
++    }
++    const out = { ...node };
++    if (Array.isArray(node.children)) {
++      out.children = keptChildren;
++    } else if (typeof vpText === "string") {
++      if (vpText.length > 0)
++        out.text = vpText;
++      else
++        delete out.text;
++    } else if (!selfVisible) {
++      delete out.text;
++    }
++    return out;
++  };
++  const kept = [];
++  for (const node of nodes || []) {
++    const res = visit(node, true);
++    if (res !== null)
++      kept.push(res);
++  }
++  return { kept, omitted, above, below, pruned };
++}
+ async function ariaSnapshotJSONForFrame(progress2, frame, selector, options = {}) {
++  const result = await ariaSnapshotJSONForFrameWithMeta(progress2, frame, selector, options);
++  return result.json;
++}
++async function ariaSnapshotJSONForFrameWithMeta(progress2, frame, selector, options = {}) {
+   const snapshot3 = await frame.retryWithProgressAndTimeouts(progress2, [1e3, 2e3, 4e3, 8e3], async (progress3, continuePolling) => {
+     try {
+       const resolved = await progress3.race(frame.selectors.callOnSelector({ selector: selector || "body,frameset", strict: options.strict ?? !!selector }, ({ injected, elements }, ariaOptions) => {
+@@ -23829,7 +24650,10 @@ async function ariaSnapshotJSONForFrame(progress2, frame, selector, options = {}
+         mode: options.mode ?? "default",
+         doNotRenderActive: options.doNotRenderActive,
+         depth: options.depth,
+-        boxes: options.boxes
++        boxes: options.boxes,
++        scope: options.scope,
++        viewportSlice: options.viewportSlice,
++        viewportClip: options.viewportClip
+       }));
+       if (!resolved) {
+         if (selector)
+@@ -23843,34 +24667,67 @@ async function ariaSnapshotJSONForFrame(progress2, frame, selector, options = {}
+       return continuePolling;
+     }
+   });
+-  const renderedIframeRefs = snapshot3.iframeRefs.filter((ref) => ref in snapshot3.iframeDepths);
++  const renderedIframeRefs = snapshot3.iframeRefs.filter((ref) => ref in snapshot3.iframeDepths && (!options.depth || snapshot3.iframeDepths[ref] < options.depth));
+   progress2.setAllowConcurrentOrNestedRaces(true);
+   const childSnapshotPromises = renderedIframeRefs.map(async (ref) => {
+     const childDepth = options.depth ? options.depth - snapshot3.iframeDepths[ref] - 1 : void 0;
+     const frameRootSelector = `aria-ref=${ref} >> internal:control=enter-frame >> body,frameset`;
++    const childClip = snapshot3.iframeClips ? snapshot3.iframeClips[ref] : void 0;
++    const isUnclipped = Boolean(childClip && childClip.unclipped === true);
++    const childOptions = isUnclipped
++      ? {
++          ...options,
++          depth: childDepth,
++          strict: false,
++          scope: void 0,
++          viewportClip: void 0,
++          viewportSlice: false
++        }
++      : {
++          ...options,
++          depth: childDepth,
++          strict: false,
++          viewportClip: childClip ?? void 0,
++          viewportSlice: options.viewportSlice && childClip !== null ? true : false
++        };
+     try {
+-      return await ariaSnapshotJSONForFrame(progress2, snapshot3.resolvedFrame, frameRootSelector, { ...options, depth: childDepth, strict: false });
++      return await ariaSnapshotJSONForFrameWithMeta(progress2, snapshot3.resolvedFrame, frameRootSelector, childOptions);
+     } catch {
+-      return [];
++      return { json: [], viewportStats: void 0, omittedIframeURLs: void 0 };
+     }
+   });
+   const childSnapshots = await Promise.all(childSnapshotPromises);
+   progress2.setAllowConcurrentOrNestedRaces(false);
++  const viewportStats = snapshot3.viewportStats ? { ...snapshot3.viewportStats } : void 0;
++  const omittedIframeURLSet = new Set(Array.isArray(snapshot3.omittedIframeURLs) ? snapshot3.omittedIframeURLs : []);
++  for (const child of childSnapshots) {
++    if (viewportStats && child?.viewportStats) {
++      viewportStats.omitted += child.viewportStats.omitted || 0;
++      viewportStats.above += child.viewportStats.above || 0;
++      viewportStats.below += child.viewportStats.below || 0;
++      if (child.viewportStats.pruned)
++        viewportStats.pruned = true;
++    }
++    if (Array.isArray(child?.omittedIframeURLs)) {
++      for (const u of child.omittedIframeURLs)
++        omittedIframeURLSet.add(u);
++    }
++  }
++  const omittedIframeURLs = [...omittedIframeURLSet];
+   const mergeIframeChildren = (node) => {
+     if (typeof node === "string")
+       return;
+     if (node.role === "iframe" && typeof node.ref === "string") {
+-      const childSnapshot = childSnapshots[renderedIframeRefs.indexOf(node.ref)];
++      const childSnapshot = childSnapshots[renderedIframeRefs.indexOf(node.ref)]?.json;
+       if (childSnapshot?.length) {
+         delete node.text;
+         node.children = childSnapshot;
+       }
+-      return;
+     }
+     (node.children || []).forEach(mergeIframeChildren);
+   };
+   snapshot3.json.forEach(mergeIframeChildren);
+-  return snapshot3.json;
++  return { json: snapshot3.json, viewportStats, omittedIframeURLs };
+ }
+ function ensureArrayLimit(array, limit) {
+   if (array.length > limit)
+@@ -26295,6 +27152,41 @@ var init_frames = __esm({
+         }, { source: source14, arg: arg2 });
+       }
+       async ariaSnapshot(progress2, options = {}) {
++        if ((options.scope === "viewport" || options.viewportSlice) && !(options.selector && options.mode !== "ai")) {
++          const { json, viewportStats, omittedIframeURLs } = await ariaSnapshotJSONForFrameWithMeta(progress2, this, options.selector, options);
++          if (options.scope === "viewport") {
++            const stats = viewportStats ?? { omitted: 0, above: 0, below: 0, pruned: false };
++            const pruned = Boolean(stats.pruned || stats.omitted > 0);
++            return {
++              snapshot: renderAriaSnapshotAsYaml(json),
++              viewportScope: {
++                mode: "viewport",
++                complete: !pruned,
++                pruned,
++                omitted: stats.omitted,
++                above: stats.above,
++                below: stats.below,
++                ...(omittedIframeURLs?.length ? { omittedIframeURLs } : {})
++              }
++            };
++          }
++          const sliced = lingerSliceAriaJSONToViewport(json);
++          const fullYaml = renderAriaSnapshotAsYaml(json);
++          const pruned = Boolean(sliced.pruned || sliced.omitted > 0);
++          const viewportYaml = pruned ? renderAriaSnapshotAsYaml(sliced.kept) : void 0;
++          return {
++            snapshot: fullYaml,
++            viewportScope: {
++              mode: "slice",
++              complete: !pruned,
++              pruned,
++              omitted: sliced.omitted,
++              above: sliced.above,
++              below: sliced.below,
++              ...(viewportYaml !== void 0 ? { snapshot: viewportYaml } : {})
++            }
++          };
++        }
+         const { snapshot: snapshot3 } = await this.ariaSnapshotJSON(progress2, options);
+         return { snapshot: renderAriaSnapshotAsYaml(snapshot3) };
+       }
+@@ -39489,7 +40381,11 @@ var init_crPage = __esm({
            const skipDefaultOverrides = browserOptions.noDefaults && this._crPage._browserContext === this._crPage._browserContext._browser._defaultContext;
            if (this._crPage._browserContext.needsPlaywrightBinding())
              promises2.push(this.exposePlaywrightBinding());
@@ -15,7 +1008,23 @@ index 038572b..d4e2f50 100644
              promises2.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
            const options = this._crPage._browserContext._options;
            if (options.bypassCSP)
-@@ -66439,6 +66443,11 @@
+@@ -64143,6 +65039,15 @@ var init_page2 = __esm({
+         const result2 = await this.mainFrame()._channel.ariaSnapshot({ mode: options.mode, depth: options.depth, boxes: options.boxes }, this._timeoutSettings.timeout(options));
+         return result2.snapshot;
+       }
++      async _ariaSnapshotWithScope(options = {}) {
++        return await this.mainFrame()._channel.ariaSnapshot({
++          mode: options.mode,
++          depth: options.depth,
++          boxes: options.boxes,
++          scope: options.scope,
++          viewportSlice: options.viewportSlice
++        }, this._timeoutSettings.timeout(options));
++      }
+       async ariaSnapshotJSON(options = {}) {
+         const result2 = await this.mainFrame()._channel.ariaSnapshotJSON({ mode: options.mode, depth: options.depth, boxes: options.boxes }, this._timeoutSettings.timeout(options));
+         return result2.snapshot;
+@@ -66439,6 +67344,11 @@ function defineTabTool(tool) {
      ...tool,
      handle: async (context, params2, response2, signal) => {
        const tab2 = await context.ensureTab();
@@ -27,21 +1036,43 @@ index 038572b..d4e2f50 100644
        const modalStates = tab2.modalStates();
        if (tool.clearsModalState && !modalStates.some((state) => state.type === tool.clearsModalState)) {
          response2.addError(context.config.skillMode ? `${response2.commandName ?? "This command"} requires an open ${tool.clearsModalState === "dialog" ? "dialog" : "file chooser"}.` : `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`);
-@@ -66536,7 +66545,8 @@
+@@ -66522,21 +67432,26 @@ var init_snapshot = __esm({
+           target: z2.string().optional().describe(elementTargetDescription),
+           filename: z2.string().optional().describe("Save snapshot to a file instead of returning it in the response. Relative file names are resolved against the workspace root."),
+           depth: z2.number().optional().describe("Limit the depth of the snapshot tree"),
+-          boxes: z2.boolean().optional().describe("Include each element's bounding box as [box=x,y,width,height] in the snapshot. Coordinates are viewport-relative, in CSS pixels (Element.getBoundingClientRect)")
++          boxes: z2.boolean().optional().describe("Include each element's bounding box as [box=x,y,width,height] in the snapshot. Coordinates are viewport-relative, in CSS pixels (Element.getBoundingClientRect)"),
++          scope: z2.enum(["viewport", "full"]).optional().describe("Capture only the live viewport ('viewport') or the whole page ('full')")
+         }),
+         type: "readOnly"
+       },
+       handle: async (tab2, params2, response2) => {
++        if (params2.target && params2.scope === "viewport")
++          throw new Error('browser_snapshot does not support combining "target" with scope: "viewport"; omit "target" for a viewport snapshot or use scope: "full" for a targeted subtree snapshot.');
+         let resolved = { locator: void 0, resolved: "" };
+         if (params2.target)
+           resolved = await tab2.targetLocator({ target: params2.target });
+-        response2.setIncludeFullSnapshot(params2.filename, resolved.locator, params2.depth, params2.boxes);
++        response2.setIncludeFullSnapshot(params2.filename, resolved.locator, params2.depth, params2.boxes, params2.scope);
+       }
+     });
      clickSchema = elementSchema.extend({
        doubleClick: z2.boolean().optional().describe("Whether to perform a double click instead of a single click"),
        button: z2.enum(["left", "right", "middle"]).optional().describe("Button to click, defaults to left"),
 -      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press")
 +      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press"),
-+      force: z2.boolean().optional().describe("Whether to bypass pre-click occlusion and actionability checks")
++      force: z2.boolean().optional().describe("Whether to bypass pre-click occlusion and actionability checks"),
++      scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
      });
      click = defineTabTool({
        capability: "core",
-@@ -66549,12 +66559,54 @@
+@@ -66548,13 +67463,55 @@ var init_snapshot = __esm({
+         type: "input"
        },
        handle: async (tab2, params2, response2) => {
-         response2.setIncludeSnapshot();
+-        response2.setIncludeSnapshot();
 -        const { locator: locator3, selector } = await tab2.targetLocator(params2);
++        response2.setIncludeSnapshot(params2.scope);
 +        const preClickBudgetMs = 1500;
 +        const preClickStart = Date.now();
 +        const targetLabel = tab2.formatPreClickTarget(params2.target);
@@ -93,7 +1124,7 @@ index 038572b..d4e2f50 100644
          response2.addAction({
            name: "click",
            selector,
-@@ -66562,12 +66614,70 @@
+@@ -66562,12 +67519,70 @@ var init_snapshot = __esm({
            modifiers: fromKeyboardModifiers(params2.modifiers),
            clickCount: params2.doubleClick ? 2 : 1
          });
@@ -166,7 +1197,57 @@ index 038572b..d4e2f50 100644
        }
      });
      drag = defineTabTool({
-@@ -67102,6 +67212,12 @@
+@@ -66580,12 +67595,13 @@ var init_snapshot = __esm({
+           startElement: z2.string().optional().describe("Human-readable source element description used to obtain the permission to interact with the element"),
+           startTarget: z2.string().describe(elementTargetDescription),
+           endElement: z2.string().optional().describe("Human-readable target element description used to obtain the permission to interact with the element"),
+-          endTarget: z2.string().describe(elementTargetDescription)
++          endTarget: z2.string().describe(elementTargetDescription),
++          scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
+         }),
+         type: "input"
+       },
+       handle: async (tab2, params2, response2) => {
+-        response2.setIncludeSnapshot();
++        response2.setIncludeSnapshot(params2.scope);
+         const [start3, end] = await tab2.targetLocators([
+           { target: params2.startTarget, element: params2.startElement },
+           { target: params2.endTarget, element: params2.endElement }
+@@ -66602,18 +67618,21 @@ var init_snapshot = __esm({
+         name: "browser_hover",
+         title: "Hover mouse",
+         description: "Hover over element on page",
+-        inputSchema: elementSchema,
++        inputSchema: elementSchema.extend({
++          scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
++        }),
+         type: "input"
+       },
+       handle: async (tab2, params2, response2) => {
+-        response2.setIncludeSnapshot();
++        response2.setIncludeSnapshot(params2.scope);
+         const { locator: locator3, selector } = await tab2.targetLocator(params2);
+         response2.addAction({ name: "hover", selector });
+         await locator3.hover(tab2.actionTimeoutOptions);
+       }
+     });
+     selectOptionSchema = elementSchema.extend({
+-      values: z2.array(z2.string()).describe("Array of values to select in the dropdown. This can be a single value or multiple values.")
++      values: z2.array(z2.string()).describe("Array of values to select in the dropdown. This can be a single value or multiple values."),
++      scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
+     });
+     selectOption = defineTabTool({
+       capability: "core",
+@@ -66625,7 +67644,7 @@ var init_snapshot = __esm({
+         type: "input"
+       },
+       handle: async (tab2, params2, response2) => {
+-        response2.setIncludeSnapshot();
++        response2.setIncludeSnapshot(params2.scope);
+         const { locator: locator3, selector } = await tab2.targetLocator(params2);
+         response2.addAction({ name: "select", selector, options: params2.values });
+         await locator3.selectOption(params2.values, tab2.actionTimeoutOptions);
+@@ -67102,6 +68121,12 @@ var init_tab = __esm({
          const p = page;
          this._disposables = [
            eventsHelper.addEventListener(p, "console", (event) => this._handleConsoleMessage(messageToConsoleMessage(event))),
@@ -179,12 +1260,52 @@ index 038572b..d4e2f50 100644
            eventsHelper.addEventListener(p, "pageerror", (error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error))),
            eventsHelper.addEventListener(p, "error", (error) => this.logError(error)),
            eventsHelper.addEventListener(p, "request", (request2) => this._handleRequest(request2)),
-@@ -67481,8 +67597,1133 @@
-           return await Promise.race([action().then(() => []), promise]);
-         } finally {
+@@ -67411,7 +68436,7 @@ var init_tab = __esm({
+         await this._initializedPromise;
+         this._requests.length = 0;
+       }
+-      async captureSnapshot(root, depth, boxes, relativeTo, ariaFormat = "text", updateWebMCP = false) {
++      async captureSnapshot(root, depth, boxes, relativeTo, ariaFormat = "text", updateWebMCP = false, scope = void 0, viewportSlice = false) {
+         await this._initializedPromise;
+         const webmcpPromise = updateWebMCP ? this.updateWebMCPTools() : void 0;
+         let tabSnapshot;
+@@ -67426,6 +68451,32 @@ var init_tab = __esm({
+                 modalStates: [],
+                 events: []
+               };
++            } else if (!root && (scope || viewportSlice)) {
++              const captured = await this.page._ariaSnapshotWithScope({ mode: "ai", depth, boxes, scope, viewportSlice });
++              const frameURLSet = new Set();
++              const mainFrame = this.page.mainFrame();
++              for (const f of this.page.frames()) {
++                if (f === mainFrame)
++                  continue;
++                const fu = String(f.url() || "").trim();
++                if (fu && fu !== "about:blank")
++                  frameURLSet.add(fu);
++              }
++              if (Array.isArray(captured.viewportScope?.omittedIframeURLs)) {
++                for (const fu of captured.viewportScope.omittedIframeURLs) {
++                  const s = String(fu || "").trim();
++                  if (s && s !== "about:blank")
++                    frameURLSet.add(s);
++                }
++              }
++              const frameURLs = [...frameURLSet];
++              tabSnapshot = {
++                ariaSnapshot: captured.snapshot,
++                viewportScope: captured.viewportScope,
++                ...(frameURLs.length ? { frameURLs } : {}),
++                modalStates: [],
++                events: []
++              };
+             } else {
+               const ariaSnapshot = root ? await root.ariaSnapshot({ mode: "ai", depth, boxes }) : await this.page.ariaSnapshot({ mode: "ai", depth, boxes });
+               tabSnapshot = {
+@@ -67483,6 +68534,1136 @@ var init_tab = __esm({
            this.off(TabEvents.modalState, listener);
-+        }
-+      }
+         }
+       }
 +      viewportSession() {
 +        // The extension routes commands on the existing page session only.
 +        const page = this.page._connection.toImpl(this.page);
@@ -207,9 +1328,9 @@ index 038572b..d4e2f50 100644
 +          const [left, top, width, height] = boxes.bounds[i];
 +          regions.push({ x: left - doc.scrollOffsetX, y: top - doc.scrollOffsetY, width, height,
 +            frame, id: doc.nodes.backendNodeId[node], left: scroll[0], top: scroll[1] });
-         }
++        }
 +        return regions;
-       }
++      }
 +      async viewportMatches(captured, x, y) {
 +        const left = Math.max(0, x - 8), top = Math.max(0, y - 8);
 +        const clip = { x: left, y: top, width: Math.min(captured.width, x + 9) - left, height: Math.min(captured.height, y + 9) - top };
@@ -1239,7 +2360,8 @@ index 038572b..d4e2f50 100644
 +            let refreshedSnapshot = false;
 +            let attachedSnapshot = "";
 +            try {
-+              const freshYaml = await progress.race(this.page.ariaSnapshot({ mode: "ai" }));
++              const captured = await progress.race(this.page._ariaSnapshotWithScope({ mode: "ai", scope: "viewport" }));
++              const freshYaml = captured?.snapshot || "";
 +              const refreshed = await inspectAtCurrentPoint();
 +              refreshedSnapshot = true;
 +              if (refreshed.status === "occluded") {
@@ -1257,7 +2379,11 @@ index 038572b..d4e2f50 100644
 +                const pageURL = this.redactText(this.page.url() || "");
 +                const pageTitle = this.redactText(await progress.race(this.page.title()).catch(() => "") || "");
 +                const yamlText = this.redactText(freshYaml.trim());
-+                attachedSnapshot = `### Page\n- Page URL: ${pageURL}\n- Page Title: ${pageTitle}\n### Snapshot\n\`\`\`yaml\n${yamlText}\n\`\`\``;
++                const vp = captured?.viewportScope;
++                const vpNote = vp && (vp.pruned || vp.omitted > 0)
++                  ? `\n- Viewport: ${vp.omitted} off-viewport nodes omitted (${vp.above} above, ${vp.below} below); call v.full() for full page.`
++                  : "";
++                attachedSnapshot = `### Page\n- Page URL: ${pageURL}\n- Page Title: ${pageTitle}\n### Snapshot\n\`\`\`yaml\n${yamlText}\n\`\`\`${vpNote}`;
 +              }
 +            } catch (err) {
 +              if (err && typeof err === "object" && err.structuredContent)
@@ -1313,16 +2439,38 @@ index 038572b..d4e2f50 100644
        async waitForCompletion(callback) {
          await this._initializedPromise;
          await this._raceAgainstModalStates(() => waitForCompletion(this, callback));
-@@ -68229,8 +69470,16 @@
+@@ -68164,16 +70345,18 @@ var init_response = __esm({
+       addAction(action) {
+         this._code.push(actionInContext(action));
+       }
+-      setIncludeSnapshot() {
++      setIncludeSnapshot(scope) {
+         this._includeSnapshot = this._context.config.snapshot?.mode ?? "full";
+         this._includeSnapshotBoxes = this._context.config.snapshot?.boxes;
++        this._includeSnapshotScope = scope;
+       }
+-      setIncludeFullSnapshot(includeSnapshotFileName, root, depth, boxes) {
++      setIncludeFullSnapshot(includeSnapshotFileName, root, depth, boxes, scope) {
+         this._includeSnapshot = "explicit";
+         this._includeSnapshotFileName = includeSnapshotFileName;
+         this._includeSnapshotDepth = depth;
+         this._includeSnapshotBoxes = boxes ?? this._context.config.snapshot?.boxes;
+         this._includeSnapshotRoot = root;
++        this._includeSnapshotScope = scope;
+       }
+       async serialize() {
+         const allSections = await this._build();
+@@ -68229,8 +70412,17 @@ var init_response = __esm({
            { type: "text", text: sanitizeUnicode(this._context.redactSecrets(serializedText)) },
            ...images
          ];
-+        const hasMeta = Boolean(this.viewportObservation || this.pageURL !== void 0 || this.hasSnapshot !== void 0);
++        const hasMeta = Boolean(this.viewportObservation || this.pageURL !== void 0 || this.hasSnapshot !== void 0 || this.frameURLs?.length);
          return {
            content,
 +          ...(hasMeta && {
 +            _meta: {
-+              ...(this.viewportObservation && { viewportObservation: this.viewportObservation, viewportPixels: Boolean(this.viewportGeometry), inlineGenericRows: this.inlineGenericRows }),
++              ...(this.viewportObservation && { viewportObservation: this.viewportObservation, viewportPixels: Boolean(this.viewportGeometry), inlineGenericRows: this.inlineGenericRows, ...(this.viewportScope && { viewportScope: this.viewportScope }) }),
++              ...(this.frameURLs?.length && { frameURLs: this.frameURLs }),
 +              ...(this.pageURL !== void 0 && { pageURL: this.pageURL, pageTitle: this.pageTitle }),
 +              ...(this.hasSnapshot !== void 0 && { hasSnapshot: this.hasSnapshot, ariaEmpty: Boolean(this.ariaEmpty) })
 +            }
@@ -1330,7 +2478,7 @@ index 038572b..d4e2f50 100644
            ...this._isClose ? { isClose: true } : {},
            ...isError4 ? { isError: true } : {}
          };
-@@ -68285,8 +69534,30 @@
+@@ -68285,8 +70477,35 @@ var init_response = __esm({
          const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
          const updateWebMCP = this._includeSnapshot !== "none";
          const logRelativeTo = this._context.config.filePaths === "absolute" ? void 0 : this._clientWorkspace;
@@ -1346,9 +2494,14 @@ index 038572b..d4e2f50 100644
 +          snapshotTab.viewportObservation = this.viewportObservation;
 +          snapshotTab.viewportGeometryAtCapture = this.viewportGeometry;
 +        }
-+        const tabSnapshot = snapshotTab ? await snapshotTab.captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP) : void 0;
++        const requestedScope = this._includeSnapshotScope;
++        const effectiveScope = requestedScope === "viewport" && !this._includeSnapshotRoot && ariaFormat === "text" ? "viewport" : requestedScope === "full" ? "full" : void 0;
++        const wantViewportSlice = !effectiveScope && ariaFormat === "text" && !this._includeSnapshotRoot && this._includeSnapshotDepth === void 0 && !this._includeSnapshotBoxes;
++        const tabSnapshot = snapshotTab ? await snapshotTab.captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP, effectiveScope, wantViewportSlice) : void 0;
 +        this.hasSnapshot = Boolean(tabSnapshot && this._includeSnapshot !== "none");
-+        this.ariaEmpty = !tabSnapshot?.ariaSnapshot && tabSnapshot?.ariaSnapshotJSON === void 0;
++        this.ariaEmpty = !tabSnapshot?.ariaSnapshot && tabSnapshot?.ariaSnapshotJSON === void 0 && !tabSnapshot?.viewportScope?.pruned && !(tabSnapshot?.viewportScope?.omitted > 0);
++        if (Array.isArray(tabSnapshot?.frameURLs) && tabSnapshot.frameURLs.length)
++          this.frameURLs = tabSnapshot.frameURLs.map((u) => sanitizeUnicode(this._context.redactSecrets(String(u))));
 +        // Page logs and WebMCP descriptions can contain text that looks like an ARIA row.
 +        const pointerRows = tabSnapshot?.ariaSnapshot?.split("\n").filter((line) => line.trimStart().startsWith("- generic ") && line.includes("[cursor=pointer]: "));
 +        if (pointerRows?.length)
@@ -1362,7 +2515,36 @@ index 038572b..d4e2f50 100644
          if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
            if (tabHeaders.length !== 1)
              addSection("Open tabs", renderTabsMarkdown(tabHeaders));
-@@ -68453,11 +69724,39 @@
+@@ -68310,8 +70529,26 @@ var init_response = __esm({
+             addSection("Snapshot", { json: tabSnapshot.ariaSnapshotJSON }, "json");
+           } else {
+             let ariaSnapshot = tabSnapshot.ariaSnapshot;
+-            if (webmcpListing?.tools.length)
+-              ariaSnapshot = renderWebMCPToolsYaml(webmcpListing).join("\n") + "\n\n" + ariaSnapshot;
++            let viewportSliceText = tabSnapshot.viewportScope?.mode === "slice" ? tabSnapshot.viewportScope.snapshot : void 0;
++            if (webmcpListing?.tools.length) {
++              const listing = renderWebMCPToolsYaml(webmcpListing).join("\n") + "\n\n";
++              ariaSnapshot = listing + ariaSnapshot;
++              if (viewportSliceText !== void 0)
++                viewportSliceText = listing + viewportSliceText;
++            }
++            if (tabSnapshot.viewportScope) {
++              const { mode, omitted, above, below } = tabSnapshot.viewportScope;
++              const pruned = Boolean(tabSnapshot.viewportScope.pruned || omitted > 0);
++              this.viewportScope = {
++                mode,
++                complete: !pruned,
++                pruned,
++                omitted,
++                above,
++                below,
++                ...(mode === "slice" && pruned && typeof viewportSliceText === "string" ? { snapshot: sanitizeUnicode(this._context.redactSecrets(viewportSliceText)) } : {})
++              };
++            }
+             if (snapshotToFile) {
+               const suggestedFilename = this._includeSnapshotFileName === "<auto>" ? void 0 : this._includeSnapshotFileName;
+               const resolvedFile = await this.resolveClientOutputFile({ prefix: "page", ext: "yml", suggestedFilename }, "Snapshot");
+@@ -68453,11 +70690,39 @@ var init_browserBackend = __esm({
        async callTool(name, rawArguments = {}, signal) {
          this._idleTimer?.poke();
          const json = !!rawArguments._meta?.json;
@@ -1407,7 +2589,7 @@ index 038572b..d4e2f50 100644
          const context = this._context;
          const commandName = context.config.skillMode ? rawArguments._meta?.commandName : void 0;
          let parsedArguments;
-@@ -68495,12 +69794,25 @@
+@@ -68495,12 +70760,25 @@ ${z5.prettifyError(error)}`);
            await handle(parsedArguments, response2);
            for (const reason of context.drainPendingUnhandledRejections())
              response2.addError(formatRejectionReason(reason));
@@ -1435,7 +2617,54 @@ index 038572b..d4e2f50 100644
          }
          if (this._disconnected || responseObject.isClose) {
            delete responseObject.isClose;
-@@ -69492,28 +70804,37 @@
+@@ -69278,7 +71556,8 @@ var init_keyboard = __esm({
+         title: "Press a key",
+         description: "Press a key on the keyboard",
+         inputSchema: z15.object({
+-          key: z15.string().describe("Name of the key to press or a character to generate, such as `ArrowLeft` or `a`")
++          key: z15.string().describe("Name of the key to press or a character to generate, such as `ArrowLeft` or `a`"),
++          scope: z15.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
+         }),
+         type: "input"
+       },
+@@ -69286,7 +71565,7 @@ var init_keyboard = __esm({
+         response2.addCode(`// Press ${params2.key}`);
+         response2.addCode(`await page.keyboard.press(${escapeWithQuotes(params2.key)});`);
+         if (params2.key === "Enter") {
+-          response2.setIncludeSnapshot();
++          response2.setIncludeSnapshot(params2.scope);
+           await tab2.waitForCompletion(async () => {
+             await tab2.page.keyboard.press("Enter");
+           });
+@@ -69324,7 +71603,8 @@ var init_keyboard = __esm({
+     typeSchema = elementSchema.extend({
+       text: z15.string().describe("Text to type into the element"),
+       submit: z15.boolean().optional().describe("Whether to submit entered text (press Enter after)"),
+-      slowly: z15.boolean().optional().describe("Whether to type one character at a time. Useful for triggering key handlers in the page. By default entire text is filled in at once.")
++      slowly: z15.boolean().optional().describe("Whether to type one character at a time. Useful for triggering key handlers in the page. By default entire text is filled in at once."),
++      scope: z15.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
+     });
+     type = defineTabTool({
+       capability: "core-input",
+@@ -69340,7 +71620,7 @@ var init_keyboard = __esm({
+         const secret = tab2.context.lookupSecret(params2.text);
+         const action = async () => {
+           if (params2.slowly) {
+-            response2.setIncludeSnapshot();
++            response2.setIncludeSnapshot(params2.scope);
+             response2.addCode(`await page.${resolved}.pressSequentially(${secret.code});`);
+             await locator3.pressSequentially(secret.value, tab2.actionTimeoutOptions);
+           } else {
+@@ -69348,7 +71628,7 @@ var init_keyboard = __esm({
+             await locator3.fill(secret.value, tab2.actionTimeoutOptions);
+           }
+           if (params2.submit) {
+-            response2.setIncludeSnapshot();
++            response2.setIncludeSnapshot(params2.scope);
+             response2.addAction({ name: "press", selector, key: "Enter", modifiers: 0 });
+             await locator3.press("Enter", tab2.actionTimeoutOptions);
+           }
+@@ -69492,28 +71772,38 @@ var init_mouse = __esm({
          title: "Click",
          description: "Click mouse button at a given position",
          inputSchema: z16.object({
@@ -1446,12 +2675,13 @@ index 038572b..d4e2f50 100644
 -          delay: z16.number().optional().describe("Time to wait between mouse down and mouse up in milliseconds, defaults to 0")
 +          expectedObservation: z16.string().min(1).describe("Token of the latest viewport observation"),
 +          x: z16.number().int().nonnegative().describe("Viewport X in CSS pixels"),
-+          y: z16.number().int().nonnegative().describe("Viewport Y in CSS pixels")
++          y: z16.number().int().nonnegative().describe("Viewport Y in CSS pixels"),
++          scope: z16.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
          }),
          type: "input"
        },
        handle: async (tab2, params2, response2) => {
-         response2.setIncludeSnapshot();
+-        response2.setIncludeSnapshot();
 -        const options = {
 -          button: params2.button,
 -          clickCount: params2.clickCount,
@@ -1464,6 +2694,7 @@ index 038572b..d4e2f50 100644
 -        await tab2.waitForCompletion(async () => {
 -          await tab2.page.mouse.click(params2.x, params2.y, options);
 -        });
++        response2.setIncludeSnapshot(params2.scope);
 +        const { x, y } = params2;
 +        const captured = tab2.viewportGeometryAtCapture;
 +        tab2.viewportGeometryAtCapture = void 0;
@@ -1490,7 +2721,25 @@ index 038572b..d4e2f50 100644
        }
      });
      mouseDrag = defineTabTool({
-@@ -70227,6 +71548,7 @@
+@@ -69570,14 +71860,15 @@ var init_navigate = __esm({
+         title: "Navigate to a URL",
+         description: "Navigate to a URL",
+         inputSchema: z17.object({
+-          url: z17.string().describe("The URL to navigate to")
++          url: z17.string().describe("The URL to navigate to"),
++          scope: z17.enum(["viewport", "full"]).optional().describe("Capture only the live viewport ('viewport') or the whole page ('full') in the post-navigation snapshot")
+         }),
+         type: "action"
+       },
+       handle: async (context, params2, response2) => {
+         const tab2 = await context.ensureTab();
+         const url3 = await tab2.checkUrlAndNavigate(params2.url);
+-        response2.setIncludeSnapshot();
++        response2.setIncludeSnapshot(params2.scope);
+         response2.addAction({ name: "navigate", url: url3 });
+       }
+     });
+@@ -70227,6 +72518,7 @@ var init_screenshot = __esm({
      init_snapshot();
      z23 = require("./utilsBundle").z;
      screenshotSchema = optionalElementSchema.extend({
@@ -1498,7 +2747,7 @@ index 038572b..d4e2f50 100644
        type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
        filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
        fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
-@@ -70254,7 +71576,17 @@
+@@ -70254,7 +72546,17 @@ var init_screenshot = __esm({
          };
          const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
          const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
@@ -1516,7 +2765,7 @@ index 038572b..d4e2f50 100644
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -76100,7 +77432,30 @@
+@@ -76100,7 +78402,30 @@ var init_cdpRelay = __esm({
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -1548,7 +2797,7 @@ index 038572b..d4e2f50 100644
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +77467,8 @@
+@@ -76112,7 +78437,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -1558,7 +2807,7 @@ index 038572b..d4e2f50 100644
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +77531,15 @@
+@@ -76175,6 +78501,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

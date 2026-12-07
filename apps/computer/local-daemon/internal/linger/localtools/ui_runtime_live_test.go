@@ -326,6 +326,14 @@ ef.onsubmit = async e => {
   }, 180);
 };
 </script></body></html>`)
+		case "/viewport-long":
+			var sb strings.Builder
+			sb.WriteString(`<!doctype html><html><head><title>Viewport Long</title><style>body{margin:0;font-family:sans-serif}.row{height:30px}#far-host{position:absolute;top:4000px;left:0;width:240px;height:120px;overflow:hidden}#fixed-dlg{position:fixed;top:16px;right:16px;background:#fff;border:1px solid #333;padding:8px;z-index:20}#clipped-cb{position:absolute;top:4200px;left:0;width:240px;height:120px;overflow:hidden;transform:translateZ(0)}#clipped-dlg{position:fixed;top:0;left:0}</style></head><body><button id="top-btn" type="button">Top Visible</button><div style="display:contents"><button id="contents-btn" type="button">Contents Visible</button></div><main>`)
+			for i := 1; i <= 400; i++ {
+				fmt.Fprintf(&sb, `<div class="row"><button type="button">Row %d</button></div>`, i)
+			}
+			sb.WriteString(`</main><div id="far-host"><div id="fixed-dlg" role="dialog" aria-label="Live Fixed Modal"><button id="fixed-ok" type="button" onclick="document.getElementById('fixed-dlg').style.display='none';document.getElementById('vp-out').textContent='modal-ok'">Accept Fixed</button></div></div><div id="clipped-cb"><div id="clipped-dlg"><button type="button">Clipped Ghost</button></div></div><footer><button id="footer-sub" type="button" onclick="window.__footerClicks=(window.__footerClicks||0)+1;document.getElementById('vp-out').textContent='footer-'+window.__footerClicks">Footer Submit</button><output id="vp-out">idle</output></footer></body></html>`)
+			_, _ = fmt.Fprint(w, sb.String())
 		default:
 			_, _ = fmt.Fprint(w, `<h1>First page</h1><a href="/next">Next</a>`)
 		}
@@ -714,7 +722,8 @@ return { url: v.url, title: v.title };
 	if canvasSOMClicks.Load() != 1 || !strings.Contains(string(hitCanvas), "3,2") || !strings.Contains(string(hitCanvas), "DOM mutations: 0") || !strings.Contains(string(hitCanvas), "SoM grid") {
 		t.Fatalf("live canvas zoom+clickAt failed: clicks=%d reply=%s", canvasSOMClicks.Load(), hitCanvas)
 	}
-	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; post-write v.expect; visual zoom/SoM; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
+	runBrowserViewportScopeLiveChecks(t, fixture.URL+"/viewport-long", f)
+	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; post-write v.expect; visual zoom/SoM; viewport scope & lazy escalation; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
 }
 
 func runBrowserPreClickOcclusionLiveChecks(
@@ -1014,4 +1023,60 @@ return { v: state.vanishRef, r: state.removeRef };
 		t.Fatalf("detached target did not fail fast with COMPUTER_STALE_SNAPSHOT: elapsed=%v reply=%+v", time.Since(started), detachedRes)
 	}
 	t.Logf("live pre-click occlusion & freshness matrix passed (initial occlusion fast-fail=%dms)", elapsed.Milliseconds())
+
+}
+
+func runBrowserViewportScopeLiveChecks(t *testing.T, viewportURL string, f *uiRuntimeFixture) {
+	t.Helper()
+	vpDefaultRaw := string(f.execute(t, fmt.Sprintf(`
+const v = await ui.page(%q);
+return {
+  defaultHasFooter: v.text.includes("Footer Submit"),
+  defaultHasRow350: v.text.includes("Row 350"),
+  defaultHasFixed: v.text.includes("Accept Fixed"),
+  defaultLen: v.text.length
+};
+`, viewportURL)))
+	if strings.Contains(vpDefaultRaw, `"isError":true`) ||
+		!strings.Contains(vpDefaultRaw, `"defaultHasFooter":true`) ||
+		!strings.Contains(vpDefaultRaw, `"defaultHasRow350":true`) ||
+		!strings.Contains(vpDefaultRaw, `"defaultHasFixed":true`) {
+		t.Fatalf("default whole-page v.text contract broken: %s", vpDefaultRaw)
+	}
+	vpScopedRaw := string(f.execute(t, fmt.Sprintf(`
+let v = await ui.page(%q, { scope: "viewport", reload: true });
+const vpLen = v.text.length;
+const hasTop = v.text.includes("Top Visible");
+const hasContents = v.text.includes("Contents Visible");
+const hasFixed = v.text.includes("Accept Fixed");
+const hasGhost = v.text.includes("Clipped Ghost");
+const hasRow350 = v.text.includes("Row 350");
+const hasFooterBefore = v.text.includes("Footer Submit");
+const full = await v.full();
+const fullHasFooter = full.text.includes("Footer Submit");
+const fullLen = full.text.length;
+v = await v.observe({ scope: "viewport" });
+v = await v.click("button", "Accept Fixed");
+v = await v.click("button", "Footer Submit");
+const out = v.text.includes("footer-1");
+return { vpLen, fullLen, hasTop, hasContents, hasFixed, hasGhost, hasRow350, hasFooterBefore, fullHasFooter, out };
+`, viewportURL)))
+	if strings.Contains(vpScopedRaw, `"isError":true`) {
+		t.Fatalf("live viewport scope flow failed: %s", vpScopedRaw)
+	}
+	for _, want := range []string{
+		`"hasTop":true`,
+		`"hasContents":true`,
+		`"hasFixed":true`,
+		`"hasGhost":false`,
+		`"hasRow350":false`,
+		`"hasFooterBefore":false`,
+		`"fullHasFooter":true`,
+		`"out":true`,
+	} {
+		if !strings.Contains(vpScopedRaw, want) {
+			t.Fatalf("live viewport scope missing %s: %s", want, vpScopedRaw)
+		}
+	}
+	t.Logf("live viewport scope + fixed modal + lazy escalation passed: %s", vpScopedRaw)
 }
