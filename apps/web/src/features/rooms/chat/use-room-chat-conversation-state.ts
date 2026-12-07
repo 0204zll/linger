@@ -170,9 +170,6 @@ export function useRoomChatConversationState({
     voiceSession.target.roomId === roomId
       ? voiceSession
       : undefined;
-  const voiceSessionActive = Boolean(
-    voiceSession && (voiceSession.entered || voiceSession.closing),
-  );
   const roomLiveSession = roomVoiceSession?.live ? roomVoiceSession : undefined;
   const activeRoomLiveSession =
     voiceSession?.live &&
@@ -446,7 +443,6 @@ export function useRoomChatConversationState({
     updateVoiceLiveDraft,
     voiceLiveDraft,
     voiceLiveReplies,
-    voiceSessionActive,
   };
 }
 

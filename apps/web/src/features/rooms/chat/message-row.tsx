@@ -925,17 +925,13 @@ function ConversationMessageActions({
 function MessageActionButton({
   "aria-label": ariaLabel,
   "aria-pressed": ariaPressed,
-  buttonClassName,
   children,
-  disabled = false,
   onClick,
   tooltip,
 }: {
   "aria-label": string;
   "aria-pressed"?: boolean;
-  buttonClassName?: string;
   children: React.ReactNode;
-  disabled?: boolean;
   onClick: () => void;
   tooltip: string;
 }) {
@@ -944,11 +940,7 @@ function MessageActionButton({
       <Button
         aria-label={ariaLabel}
         aria-pressed={ariaPressed}
-        className={cn(
-          "message-inline-action-button !border-0 rounded-lg p-0.5 text-muted-foreground shadow-none hover:text-accent-foreground [&_svg]:!size-4 [&_svg]:shrink-0",
-          buttonClassName,
-        )}
-        disabled={disabled}
+        className="message-inline-action-button !border-0 rounded-lg p-0.5 text-muted-foreground shadow-none hover:text-accent-foreground [&_svg]:!size-4 [&_svg]:shrink-0"
         onClick={onClick}
         size="compactIcon"
         tone="ghost"

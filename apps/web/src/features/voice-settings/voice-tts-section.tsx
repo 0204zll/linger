@@ -827,9 +827,11 @@ export function VoiceTtsSection({
   const hasTtsReady = engine === "system" || hasLocalTtsDownloaded;
   const ttsActive = hasTtsReady && ttsPreference;
   const ttsScopeActive = ttsActive && !liveActive;
-  const ttsScopeLabel = ttsScopeActive
-    ? t(m.scopeVoiceModeActive)
-    : t(m.scopeOff);
+  const ttsScopeLabel = !ttsActive
+    ? t(m.scopeOff)
+    : liveActive
+      ? t(m.scopeStandardOnly)
+      : t(m.scopeVoiceModeActive);
 
   const activeTtsSelectValue =
     engine === "system"

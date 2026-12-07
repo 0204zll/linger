@@ -4246,8 +4246,7 @@ button.question-choice:focus-visible {
 }
 
 .message-row:hover .message-row-actions,
-.message-row:focus-within .message-row-actions,
-.message-row[data-selected-context="true"] .message-row-actions {
+.message-row:focus-within .message-row-actions {
   pointer-events: auto;
   opacity: 1;
 }

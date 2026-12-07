@@ -86,7 +86,7 @@ export function AgentStatusAvatar({
             ]
           : []),
       ]}
-      itemClassName="mt-1 flex min-h-8 w-full items-center rounded-2xl px-2 text-left text-xs text-app-muted hover:bg-app-hover focus:bg-app-hover outline-none"
+      itemClassName="mt-1 flex min-h-8 w-full items-center rounded-2xl px-2 text-left text-xs text-app-muted hover:bg-app-hover focus-visible:bg-app-hover outline-none"
     />
   );
 }

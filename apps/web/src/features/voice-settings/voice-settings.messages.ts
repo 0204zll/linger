@@ -32,6 +32,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   computerOfflineBadge: "Offline",
   scopeVoiceModeActive: "Voice Mode",
   scopeMeetingsOnly: "Meetings only",
+  scopeStandardOnly: "Standard only",
   scopeOff: "Off",
   tabLocal: "On this computer",
   voiceSettingsLink: "Voice settings",
@@ -297,7 +298,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsUnavailableReadOnly:
     "Only this Computer's owner can download or remove local TTS models.",
   ttsFallbackYieldedToStt:
-    "Read aloud yielded GPU memory to active speech recognition and is running on CPU.",
+    "Text-to-speech yielded GPU memory to active speech recognition and is running on CPU.",
   ttsVoiceLabel: "Voice",
   ttsVoiceSystemDefault: "System default voice",
   ttsVoiceOtherLanguages: "Other languages",
@@ -312,7 +313,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsPreviewLoading: "Synthesizing…",
   ttsPreviewPlaying: "Playing sample…",
   ttsPreviewPlayingDevice: "Playing sample ({device})…",
-  ttsPreviewSample: "Hello! This is a voice preview from Linger Read Aloud.",
+  ttsPreviewSample: "Hello! This is a voice preview from Linger.",
   ttsPreviewNeedsDownload:
     "Download the selected TTS model first, or switch to System speech.",
   ttsPreviewNeedsOnlineComputer:

@@ -196,7 +196,7 @@ export function AccountMenu({
         </>
       }
       iconClassName="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-      itemClassName="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
+      itemClassName="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
       items={[
         ...updateItems,
         {

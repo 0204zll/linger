@@ -1362,7 +1362,19 @@ describe("VoiceSettingsPage", () => {
     const ttsSectionLive = screen.getByRole("region", {
       name: "Text-to-speech",
     });
+    expect(
+      within(ttsSectionLive).getByText("Standard only"),
+    ).toBeInTheDocument();
+    const ttsSwitchLive = within(ttsSectionLive).getByRole("switch", {
+      name: "Text-to-speech",
+    });
+    expect(ttsSwitchLive).toBeChecked();
+    fireEvent.click(ttsSwitchLive);
     expect(within(ttsSectionLive).getByText("Off")).toBeInTheDocument();
+    fireEvent.click(ttsSwitchLive);
+    expect(
+      within(ttsSectionLive).getByText("Standard only"),
+    ).toBeInTheDocument();
 
     // Turning Speech-to-text off while Live voice is active dims Model/Language but keeps Microphone active (not dimmed).
     const speechSectionLive = screen.getByRole("region", {

@@ -74,7 +74,7 @@ export function MessageMeetingNotes({
     return (
       <section
         aria-label={t(chatMessages.meetingNotes)}
-        className="w-full max-w-[var(--chat-card-width)] rounded-xl border border-app-border bg-app-surface"
+        className="w-[var(--chat-card-width)] max-w-full rounded-xl border border-app-border bg-app-surface"
       >
         <FullNotesStatus captureId={segment.capture_id} tenantId={tenantId} />
       </section>
@@ -83,7 +83,7 @@ export function MessageMeetingNotes({
   return (
     <section
       aria-label={t(chatMessages.meetingSummary)}
-      className="w-full max-w-[var(--chat-card-width)] overflow-hidden rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
+      className="w-[var(--chat-card-width)] max-w-full overflow-hidden rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
     >
       {notes?.state === "ready" && notes.title && notes.sections ? (
         <div className="px-4 pt-3 pb-1">
