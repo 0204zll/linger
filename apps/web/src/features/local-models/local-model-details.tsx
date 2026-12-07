@@ -6,7 +6,7 @@ import {
   LinkSquare02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
+import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { NVIDIA_DRIVER_GUIDE_URL } from "@linger/service-kit/nvidia-driver";
 
 import { Button } from "@/components/ui/button";
@@ -181,10 +181,8 @@ function gatewayFactValue(
   }
   if (piRuntime.status === "ready") {
     if (
-      piRuntime.models.some(
-        (item) =>
-          normalizeLocalPiModel(item.id) ===
-          normalizeLocalPiModel(entry.model.pi_model),
+      piRuntime.models.some((item) =>
+        sameLocalPiModel(item.id, entry.model.pi_model),
       )
     ) {
       return (

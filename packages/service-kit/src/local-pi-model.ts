@@ -36,6 +36,16 @@ export function normalizeLocalPiModel(
   return trimmed;
 }
 
+/** Reports whether two selectors name the same non-empty local Pi model. */
+export function sameLocalPiModel(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const na = normalizeLocalPiModel(a);
+  const nb = normalizeLocalPiModel(b);
+  return Boolean(na && nb && na === nb);
+}
+
 /**
  * Identifies whether a Pi model selector explicitly targets a managed local
  * library model or a BYOK model (including pre-direct-Pi sentinels).

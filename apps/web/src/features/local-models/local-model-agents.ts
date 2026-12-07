@@ -1,3 +1,5 @@
+import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
+
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
@@ -7,7 +9,6 @@ import type {
   TeamHubTenantAgentUpdateInput,
 } from "@/features/teamhub/teamhub-types";
 
-import { normalizeLocalPiModel } from "@/features/rooms/members/use-agent-model-selection";
 import type { ModelEntry } from "./local-models-rules";
 
 /** A Sponsor-owned Agent eligible to run against a loaded Local Model on one Computer. */
@@ -113,11 +114,9 @@ export function isAgentUsingModel(
     return true;
   }
   return (
-    Boolean(entry.model.pi_model) &&
     agent.currentComputerId === computerId &&
     agent.currentRuntimeType === "pi" &&
-    normalizeLocalPiModel(agent.currentModel) ===
-      normalizeLocalPiModel(entry.model.pi_model)
+    sameLocalPiModel(agent.currentModel, entry.model.pi_model)
   );
 }
 

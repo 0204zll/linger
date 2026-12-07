@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
-import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
+import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { isLibraryModel } from "./setup-models.js";
 
 import {
@@ -330,12 +330,6 @@ function parseLegacyStackPlan(raw: string): LegacyStackPlan | undefined {
   } catch {
     return undefined;
   }
-}
-
-function sameLocalPiModel(a: string, b: string): boolean {
-  const na = normalizeLocalPiModel(a);
-  const nb = normalizeLocalPiModel(b);
-  return na !== "" && na === nb;
 }
 
 async function adoptLegacyStackPlan(

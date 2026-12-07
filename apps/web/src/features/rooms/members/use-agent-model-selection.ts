@@ -1,6 +1,7 @@
 import {
   findRuntimeModelMatch,
   normalizeLocalPiModel,
+  sameLocalPiModel,
 } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
 
@@ -174,15 +175,21 @@ export function useResolvedAgentModelDisplay(
     ...localModelsQueryOptions(client, tenantId, computerId ?? ""),
     enabled: isLocalLibraryPiModel,
   });
-  const localModel = localModels.data?.available
-    ? localModels.data.models.find(
-        (item) =>
-          normalizeLocalPiModel(item.model.pi_model) === resolvedPiModel,
-      )?.model
+  // `enabled: false` still surfaces cached data from the Models page; gate it
+  // here so non-Pi and BYOK Agents never read cached local-library rows.
+  const activeLocalModels = isLocalLibraryPiModel
+    ? localModels.data
     : undefined;
-  const engineBadge = resolvedPiModel
-    ? localModelEngineBadges(localModels.data).get(resolvedPiModel)
-    : undefined;
+  const localModel =
+    activeLocalModels?.available && resolvedPiModel
+      ? activeLocalModels.models.find((item) =>
+          sameLocalPiModel(item.model.pi_model, resolvedPiModel),
+        )?.model
+      : undefined;
+  const engineBadge =
+    activeLocalModels && resolvedPiModel
+      ? localModelEngineBadges(activeLocalModels).get(resolvedPiModel)
+      : undefined;
   const rawLabel =
     catalogLabel ??
     localModel?.name ??

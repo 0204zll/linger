@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { localModelsQueryKey } from "@/features/local-models/local-models-queries";
 import {
   gb,
   labView,
@@ -672,6 +673,156 @@ describe("Direct Agent runtime settings", () => {
       ),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps non-Pi and BYOK Agents on their real labels when local-models cache holds uninstalled absent models", async () => {
+    const cachedModels = macView({
+      models: [
+        modelView(
+          localModel({
+            display_name: "Ornith 1.5 9B",
+            id: "ornith-1.5-9b:Q4_K_M",
+            name: "Ornith 1.5 9B (Q4_K_M)",
+            state: "absent",
+          }),
+        ),
+      ],
+    });
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-1",
+          display_name: "Computer",
+          status: "online",
+          runtimes: [
+            {
+              type: "codex",
+              status: "ready",
+              models: [
+                {
+                  allowed_reasoning_effort: ["medium", "xhigh"],
+                  id: "gpt-5.4",
+                  label: "5.4 Sol",
+                },
+              ],
+            },
+            {
+              type: "pi",
+              status: "ready",
+              models: [
+                {
+                  allowed_reasoning_effort: ["medium"],
+                  id: "localmodels-byok/qwen4-35b",
+                  label: "Qwen4 35B",
+                },
+              ],
+            },
+          ],
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(
+      localModelsQueryKey("tenant-northstar", "computer-1"),
+      cachedModels,
+    );
+
+    const nonPiAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        ...localAgent().runtime,
+        reasoning_effort: "xhigh",
+      },
+    };
+    const { rerender } = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={nonPiAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const nonPiTrigger = await screen.findByRole("button", {
+      name: "5.4 Sol Extra high",
+    });
+    expect(nonPiTrigger).not.toHaveTextContent("Ornith 1.5 9B");
+    expect(nonPiTrigger).not.toHaveAttribute("title");
+
+    // Opening the runtime dialog for a non-Pi Agent with an empty model must
+    // also ignore absent local-models cache rows.
+    const emptyNonPiAgent: TeamHubTenantAgent = {
+      ...nonPiAgent,
+      runtime: {
+        ...nonPiAgent.runtime,
+        model: "",
+      },
+    };
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={emptyNonPiAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    expect(
+      await screen.findByRole("dialog", { name: "Runtime settings" }),
+    ).toBeVisible();
+    expect(screen.queryByText(/Ornith 1\.5 9B/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // A BYOK Pi Agent must also ignore cached absent local-library entries.
+    const byokPiAgent: TeamHubTenantAgent = {
+      ...localAgent(),
+      runtime: {
+        model: "localmodels-byok/qwen4-35b",
+        placement: {
+          type: "local",
+          computer_id: "computer-1",
+          workspace_grant_id: "grant-1",
+          runtime_type: "pi",
+        },
+        reasoning_effort: "medium",
+      },
+    };
+    rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={byokPiAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const byokTrigger = await screen.findByRole("button", {
+      name: "Qwen4 35B Medium",
+    });
+    expect(byokTrigger).not.toHaveTextContent("Ornith 1.5 9B");
+    expect(byokTrigger).not.toHaveAttribute("title");
   });
 });
 

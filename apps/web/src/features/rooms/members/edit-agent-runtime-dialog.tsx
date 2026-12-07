@@ -1,3 +1,4 @@
+import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId } from "react";
 import { Link } from "react-router";
@@ -127,11 +128,9 @@ export function EditAgentRuntimeDialog({
       : undefined;
   const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
   const unavailableModelLabel =
-    (localModels.data?.available
-      ? localModels.data.models.find(
-          (item) =>
-            normalizeLocalPiModel(item.model.pi_model) ===
-            normalizeLocalPiModel(model),
+    (selection.runtimeType === "pi" && localModels.data?.available
+      ? localModels.data.models.find((item) =>
+          sameLocalPiModel(item.model.pi_model, model),
         )?.model.name
       : undefined) ?? model;
   const loading = computers.isPending;

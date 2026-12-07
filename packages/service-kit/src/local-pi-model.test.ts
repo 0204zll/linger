@@ -3,6 +3,7 @@ import {
   findRuntimeModelMatch,
   managedPiModelSource,
   normalizeLocalPiModel,
+  sameLocalPiModel,
 } from "./local-pi-model.js";
 
 describe("normalizeLocalPiModel", () => {
@@ -23,6 +24,33 @@ describe("normalizeLocalPiModel", () => {
     );
     expect(normalizeLocalPiModel(undefined)).toBeUndefined();
     expect(normalizeLocalPiModel(null)).toBeUndefined();
+  });
+});
+
+describe("sameLocalPiModel", () => {
+  it("never treats missing or blank selectors as equal", () => {
+    expect(sameLocalPiModel(undefined, undefined)).toBe(false);
+    expect(sameLocalPiModel(null, undefined)).toBe(false);
+    expect(sameLocalPiModel("", "")).toBe(false);
+    expect(sameLocalPiModel("   ", "   ")).toBe(false);
+    expect(
+      sameLocalPiModel(undefined, "localmodels-lib-qwen3-4b/Qwen3-4B"),
+    ).toBe(false);
+  });
+
+  it("matches normalized legacy and direct-Pi local selectors", () => {
+    expect(
+      sameLocalPiModel(
+        "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+        "localmodels-lib-qwen3-4b/Qwen3-4B",
+      ),
+    ).toBe(true);
+    expect(
+      sameLocalPiModel(
+        "localmodels-lib-qwen3-4b/Qwen3-4B",
+        "localmodels-lib-qwen3-8b/Qwen3-8B",
+      ),
+    ).toBe(false);
   });
 });
 
