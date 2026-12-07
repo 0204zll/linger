@@ -304,6 +304,22 @@ describe("Settings surfaces", () => {
       expect(link).toHaveClass("shrink-0");
     }
   });
+
+  it("scrolls Settings sections in block flow instead of a flex column that shrinks child pages", async () => {
+    const runtime = await testRuntime();
+    renderSettings(runtime);
+
+    await screen.findByRole("heading", { level: 1, name: "Account" });
+    const viewport = document.querySelector(".workspace-content-viewport");
+    expect(viewport).toHaveClass(
+      "min-h-0",
+      "min-w-0",
+      "flex-1",
+      "overflow-y-auto",
+    );
+    expect(viewport).not.toHaveClass("flex");
+    expect(viewport).not.toHaveClass("flex-col");
+  });
 });
 
 describe("Voice API keys", () => {

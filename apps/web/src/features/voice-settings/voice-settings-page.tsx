@@ -493,9 +493,7 @@ export function VoiceSettingsPage() {
   ].filter(Boolean);
 
   return (
-    // Keeps its content's height so the Settings viewport scrolls it instead
-    // of squeezing the cards inside.
-    <main className="mx-auto flex w-full max-w-(--app-settings-width) shrink-0 flex-col gap-7 pb-8">
+    <main className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
       <SettingsPageHeading title={t(m.title)} />
 
       {saveError ? (

@@ -1452,7 +1452,6 @@ describe("VoiceSettingsPage", () => {
     });
     const main = screen.getByRole("main");
     expect(main).not.toHaveClass("min-h-0");
-    expect(main).toHaveClass("shrink-0");
     expect(advancedSection).toHaveClass("overflow-hidden", "shrink-0");
 
     const toggle = within(advancedSection).getByRole("button", {

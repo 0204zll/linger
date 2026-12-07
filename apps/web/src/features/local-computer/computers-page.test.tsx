@@ -759,7 +759,6 @@ describe("ComputersPage", () => {
 
     const main = await screen.findByRole("main");
     expect(main).not.toHaveClass("min-h-0");
-    expect(main).toHaveClass("shrink-0");
   });
 });
 
