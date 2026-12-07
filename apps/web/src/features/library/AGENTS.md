@@ -15,6 +15,9 @@
   structure as personal Folders, then upload files sequentially. The pending
   queue lives in `library-upload-queue.ts` outside React state so it survives
   leaving and reopening the Library; do not move it back into component state.
+- A mixed drop snapshots each item's filesystem entry or file synchronously:
+  files without entries remain in the batch, while directory stubs are never
+  uploaded alongside their recursively read contents.
 - The sidebar appears beside an opened Document for switching: Back to
   Library, then personal Documents, Shared with me, and the independent
   read-only Meetings list. Wiki is a primary-rail destination with its own

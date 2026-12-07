@@ -142,24 +142,33 @@ function subscribe(listener: () => void) {
 export function readDroppedUploadSources(
   transfer: DataTransfer,
 ): Promise<UploadBatch> {
-  const entries = Array.from(transfer.items ?? []).flatMap((item) => {
-    if (item.kind !== "file") return [];
+  const entries: FileSystemEntry[] = [];
+  const files: File[] = [];
+  for (const item of Array.from(transfer.items ?? [])) {
+    if (item.kind !== "file") continue;
     const entry = item.webkitGetAsEntry?.();
-    return entry && !isHiddenName(entry.name) ? [entry] : [];
-  });
+    if (entry) {
+      if (!isHiddenName(entry.name)) entries.push(entry);
+    } else {
+      const file = item.getAsFile?.();
+      if (file && !isHiddenName(file.name)) files.push(file);
+    }
+  }
   if (entries.length === 0) {
     return Promise.resolve(
       fileUploadBatch(
-        Array.from(transfer.files ?? []).filter(
-          (file) => !isHiddenName(file.name),
-        ),
+        files.length > 0
+          ? files
+          : Array.from(transfer.files ?? []).filter(
+              (file) => !isHiddenName(file.name),
+            ),
       ),
     );
   }
   const batch = {
     folderPaths: [] as string[][],
     readFailures: [] as UploadFailure[],
-    sources: [] as UploadSource[],
+    sources: files.map((file): UploadSource => ({ file, folderPath: [] })),
   };
   return Promise.all(entries.map((entry) => readEntry(entry, [], batch))).then(
     () => batch,
