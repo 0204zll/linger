@@ -1659,6 +1659,94 @@ describe("Room Message timeline cards", () => {
     },
   );
 
+  it("shows a structured model retry status instead of bare waiting dots and updates when reason changes", () => {
+    vi.useFakeTimers();
+    const retryNetwork = runtimeActivityStartedRecord(
+      "2",
+      "retry-1",
+      "recovery",
+      "model_retry",
+      "segment-1",
+      [
+        {
+          format: "json",
+          label: "Retry",
+          content: JSON.stringify({
+            retry_reason: "network_error",
+            error_code: "responseStreamDisconnected",
+            attempt: 1,
+          }),
+        },
+      ],
+    );
+    const retryRateLimit = runtimeActivityStartedRecord(
+      "4",
+      "retry-2",
+      "recovery",
+      "model_retry",
+      "segment-1",
+      [
+        {
+          format: "json",
+          label: "Retry",
+          content: JSON.stringify({
+            retry_reason: "rate_limited",
+            http_status: 429,
+            attempt: 2,
+          }),
+        },
+      ],
+    );
+    const view = (phase: "network" | "rate_limited" | "recovered") => (
+      <MemoryRouter>
+        <AgentStreamingStatusDock
+          runStatuses={[runStatus()]}
+          runtimePresentationEventsByRunStatusId={{
+            "run-status-1": [
+              runtimeStatusRecord("1", "working"),
+              retryNetwork,
+              ...(phase === "rate_limited" || phase === "recovered"
+                ? [
+                    {
+                      ...retryNetwork,
+                      event_ordinal: "3",
+                      event: {
+                        type: "activity.finished" as const,
+                        activity_id: "retry-1",
+                        outcome: "failed" as const,
+                      },
+                    },
+                    retryRateLimit,
+                  ]
+                : []),
+              ...(phase === "recovered"
+                ? [
+                    {
+                      ...retryRateLimit,
+                      event_ordinal: "5",
+                      event: {
+                        type: "activity.finished" as const,
+                        activity_id: "retry-2",
+                        outcome: "succeeded" as const,
+                      },
+                    },
+                  ]
+                : []),
+            ],
+          }}
+        />
+      </MemoryRouter>
+    );
+    const { rerender } = render(view("network"));
+    expect(shownStatus()).toBe("Codex: Model connection failed, retrying…");
+    rerender(view("rate_limited"));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Model rate limit hit, retrying…");
+    rerender(view("recovered"));
+    passLineHolds();
+    expect(shownStatus()).toBe("Codex: Working");
+  });
+
   it("only shows an explicit input wait while an interaction is active", () => {
     vi.useFakeTimers();
     const start = runtimeActivityStartedRecord(

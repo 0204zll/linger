@@ -126,6 +126,10 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   readingMessages: "Reading messages",
   workingWithImages: "Working with images",
   recoveringTask: "Recovering the task",
+  retryingModelConnection: "Model connection failed, retrying…",
+  retryingModelRateLimited: "Model rate limit hit, retrying…",
+  retryingModelServiceError: "Model service error, retrying…",
+  retryingModelRequest: "Retrying model request…",
   reviewingResults: "Reviewing the results",
   workingThroughSteps: {
     one: "Working through {count} step",

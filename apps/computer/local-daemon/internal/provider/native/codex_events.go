@@ -217,13 +217,19 @@ func (op *codexOperation) project(method string, n *codexNotification) {
 			input["explanation"] = *n.Explanation
 		}
 		op.emit(Event{Kind: EventPlan, Input: input})
+	case "item/agentMessage/delta":
+		if op.noteProgress(time.Now()) {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
+		}
 	case "item/reasoning/summaryTextDelta":
-		op.activityNote(method + ":reasoning:" + n.ItemID)
+		wasRetry := op.noteProgress(time.Now())
 		if title, ok := op.titles.feed(n.ItemID, n.SummaryIndex, n.Delta); ok && title != "" {
 			op.emit(Event{Kind: EventReasoning, ID: n.ItemID, Title: title})
+		} else if wasRetry {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
 		}
 	case "item/reasoning/textDelta":
-		op.activityNote(method + ":reasoning:" + n.ItemID)
+		op.noteProgress(time.Now())
 		op.emit(Event{Kind: EventReasoning, ID: n.ItemID})
 	case "item/started", "item/completed":
 		op.item(method, &n.Item)
@@ -236,7 +242,17 @@ func (op *codexOperation) turnStarted(n *codexNotification) {
 	op.turnID = n.Turn.ID
 	op.itemsDone = map[string]bool{}
 	op.steerable = true
+	if op.turnStartedAt.IsZero() {
+		op.turnStartedAt = now
+	}
+	if now.After(op.lastProgressAt) {
+		op.lastProgressAt = now
+	}
+	pendingRetry := op.retryEventPending
+	op.retryEventPending = nil
+	retryStillActive := op.inRetry
 	op.mu.Unlock()
+	op.wakeState()
 	thread := op.proc.boundThread()
 	if n.EmittedAtMs != nil && *n.EmittedAtMs >= 0 {
 		op.logger.Info("codex turn/started emitted", "thread_id", thread, "turn_id", n.Turn.ID, "emitted_at_unix_ms", int64(*n.EmittedAtMs))
@@ -245,6 +261,9 @@ func (op *codexOperation) turnStarted(n *codexNotification) {
 	op.requests.begin("", now)
 	reused := op.reused
 	op.emit(Event{Kind: EventStatus, Status: "running", SessionID: thread, TurnID: n.Turn.ID, ProcessReused: &reused, SentAt: now})
+	if pendingRetry != nil && retryStillActive {
+		op.emit(*pendingRetry)
+	}
 }
 
 func (op *codexOperation) turnFinished(n *codexNotification) {
@@ -260,12 +279,19 @@ func (op *codexOperation) turnFinished(n *codexNotification) {
 		message := "Codex turn failed"
 		var diagnostics RuntimeFailureDiagnostics
 		if n.Turn.Error != nil {
-			if n.Turn.Error.Message != "" {
-				message = n.Turn.Error.Message
+			if trimmed := strings.TrimSpace(n.Turn.Error.Message); trimmed != "" {
+				message = trimmed
 			}
 			diagnostics = codexErrorDiagnostics(n.Turn.Error.CodexErrorInfo)
 		}
-		op.setTurnErrorLocked(message, "", diagnostics)
+		failureCode := ""
+		if codexGenericDiagnostic(diagnostics) && !op.lastRetryDiag.empty() {
+			if retryCode := codexRetryFailureCode(op.lastRetryDiag); retryCode != "" {
+				diagnostics = op.lastRetryDiag
+				failureCode = retryCode
+			}
+		}
+		op.setTurnErrorLocked(message, failureCode, diagnostics)
 	}
 	if usage, ok := codexLiveUsage(n.Turn.Usage); ok {
 		op.liveUsage, op.lastUsage = &usage, &usage
@@ -274,51 +300,45 @@ func (op *codexOperation) turnFinished(n *codexNotification) {
 	case "cancelled", "canceled", "aborted", "interrupted":
 		op.terminalAborted = true
 	}
+	close(op.terminal)
 	op.mu.Unlock()
 	recordTiming(op.logger, time.Now(), timingCodexTurnCompleted, "thread_id", op.proc.boundThread(), "turn_id", n.Turn.ID, "status", status)
-	op.activityNote("turn/completed")
-	close(op.terminal)
 }
 
 func (op *codexOperation) errorNotification(n *codexNotification) {
-	message := n.Message
+	message := strings.TrimSpace(n.Message)
 	var info json.RawMessage
 	if n.Error != nil {
-		if n.Error.Message != "" {
-			message = n.Error.Message
+		if trimmed := strings.TrimSpace(n.Error.Message); trimmed != "" {
+			message = trimmed
 		}
 		info = n.Error.CodexErrorInfo
 	}
-	op.logger.Warn("codex error notification", "message", sanitizeDiagnostic(message), "will_retry", n.WillRetry)
+	diagnostics := codexErrorDiagnostics(info)
+	op.logger.Warn("codex error notification", "message", sanitizeDiagnostic(message), "error_code", diagnostics.Code, "will_retry", n.WillRetry)
 	if n.WillRetry {
-		op.activityNote("error:retry")
+		now := time.Now()
+		// Carry only structured, allowlisted diagnostics on public retry events;
+		// raw upstream error details stay off shared Room activity payloads.
+		event := Event{
+			Kind:        EventRetry,
+			Diagnostics: diagnostics.Sanitized(),
+			ObservedAt:  now,
+		}
+		if op.noteRetry(now, message, diagnostics, event) {
+			op.emit(event)
+		}
 		return
 	}
 	if message == "" {
 		message = "Codex reported a terminal protocol error"
 	}
-	op.recordTurnFailure(message, "", codexErrorDiagnostics(info))
-	op.activityNote("error:terminal")
+	op.recordTurnFailure(message, "", diagnostics)
+	op.noteProgress(time.Now())
 }
 
 func (op *codexOperation) item(method string, item *codexItem) {
-	itemType := item.Type
-	if itemType == "" {
-		itemType = "unknown"
-	}
-	note := method + ":" + itemType
-	if item.ID != "" {
-		note += ":" + item.ID
-	}
-	op.activityNote(note)
 	started := method == "item/started"
-	if codexToolItem(item.Type) {
-		if started {
-			op.requests.call("")
-		} else {
-			op.requests.ready("", time.Now())
-		}
-	}
 	if !started {
 		op.mu.Lock()
 		if item.ID != "" && op.itemsDone[item.ID] {
@@ -329,6 +349,19 @@ func (op *codexOperation) item(method string, item *codexItem) {
 			op.itemsDone[item.ID] = true
 		}
 		op.mu.Unlock()
+	}
+	// Input echoes (userMessage, hookPrompt) arrive right after turn/started
+	// before any model request succeeds; they are not model progress.
+	wasRetry := false
+	if item.Type != "userMessage" && item.Type != "hookPrompt" {
+		wasRetry = op.noteProgress(time.Now())
+	}
+	if codexToolItem(item.Type) {
+		if started {
+			op.requests.call("")
+		} else {
+			op.requests.ready("", time.Now())
+		}
 	}
 	switch item.Type {
 	case "userMessage":
@@ -341,14 +374,24 @@ func (op *codexOperation) item(method string, item *codexItem) {
 			op.compactions++
 			op.mu.Unlock()
 		}
+		if wasRetry {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
+		}
 	case "reasoning":
 		if !started {
 			if title := op.titles.complete(item.ID, item.Summary); title != "" {
 				op.emit(Event{Kind: EventReasoning, ID: item.ID, Title: title})
+				return
 			}
+		}
+		if wasRetry {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
 		}
 	case "agentMessage":
 		if started || item.Text == "" {
+			if wasRetry {
+				op.emit(Event{Kind: EventStatus, Status: "working"})
+			}
 			return
 		}
 		op.emit(Event{Kind: EventText, ID: item.ID, Body: item.Text})

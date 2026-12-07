@@ -14,6 +14,7 @@ const (
 	EventToolOutput    EventKind = "tool-result"
 	EventToolProgress  EventKind = "tool-progress"
 	EventStatus        EventKind = "status"
+	EventRetry         EventKind = "retry"
 	EventError         EventKind = "error"
 	EventLog           EventKind = "log"
 	EventPlan          EventKind = "plan"
@@ -69,6 +70,8 @@ type Event struct {
 	ActivityTitle string
 	// Response is the completed model request of an EventModelResponse.
 	Response *ModelResponse
+	// Diagnostics carries structured provider error metadata on EventRetry.
+	Diagnostics *RuntimeFailureDiagnostics
 	// BackgroundTools lists open background tools on EventBackgroundWaiting.
 	BackgroundTools []BackgroundTool
 	// BackgroundTrigger names what resumed execution on EventBackgroundResumed.

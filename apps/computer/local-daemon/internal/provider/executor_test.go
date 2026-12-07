@@ -115,6 +115,77 @@ func TestExecutorPreservesCleanupFailureAfterEventWriteFailure(t *testing.T) {
 	}
 }
 
+func TestExecutorPreservesConfirmedCleanupWhenFinalRetryCloseEmitFails(t *testing.T) {
+	messages := make(chan native.Event, 2)
+	messages <- native.Event{Kind: native.EventStatus, Status: "running", TurnID: "native-turn"}
+	messages <- native.Event{Kind: native.EventRetry, Diagnostics: &native.RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}}
+	close(messages)
+	results := make(chan native.Outcome, 1)
+	results <- native.Outcome{
+		Status:        "aborted",
+		Error:         "execution cancelled",
+		ExitConfirmed: true,
+	}
+	close(results)
+	executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+		return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+	}}
+	emitted := 0
+	execution, err := executor.Start(t.Context(), OperationSpec{
+		OperationKind: "run.start", Provider: "codex", ExecutablePath: "/bin/codex",
+		WorkingDirectory: t.TempDir(), TaskID: "retry-final-close-emit-fails",
+	}, func(_ context.Context, event protocol.Event) error {
+		emitted++
+		var payload map[string]any
+		_ = json.Unmarshal(event.Payload, &payload)
+		if payload["type"] == "activity.finished" {
+			return errors.New("event ledger full")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-execution.Result
+	if result.Status != "aborted" || !result.CleanupConfirmed || result.CleanupUnconfirmed {
+		t.Fatalf("final retry close emit failure lost confirmed cleanup: %+v (emitted=%d)", result, emitted)
+	}
+}
+
+func TestExecutorPreservesConfirmedCleanupAfterMidRunEventWriteFailure(t *testing.T) {
+	baseTime := time.UnixMilli(10_000)
+	status429 := 429
+	messages := make(chan native.Event, 3)
+	messages <- native.Event{Kind: native.EventStatus, Status: "running", TurnID: "native-turn"}
+	messages <- native.Event{Kind: native.EventRetry, Diagnostics: &native.RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, ObservedAt: baseTime}
+	messages <- native.Event{Kind: native.EventRetry, Diagnostics: &native.RuntimeFailureDiagnostics{Code: "rateLimitExceeded", StatusCode: &status429}, ObservedAt: baseTime.Add(2 * time.Second)}
+	close(messages)
+	results := make(chan native.Outcome, 1)
+	results <- native.Outcome{Status: "aborted", ExitConfirmed: true}
+	close(results)
+	executor := Executor{NewBackend: func(string, native.Profile) (native.Runtime, error) {
+		return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+	}}
+	execution, err := executor.Start(t.Context(), OperationSpec{
+		OperationKind: "run.start", Provider: "codex", ExecutablePath: "/bin/codex",
+		WorkingDirectory: t.TempDir(), TaskID: "mid-run-event-failure-confirmed",
+	}, func(_ context.Context, event protocol.Event) error {
+		var payload map[string]any
+		_ = json.Unmarshal(event.Payload, &payload)
+		if payload["type"] == "activity.finished" {
+			return errors.New("event ledger full")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-execution.Result
+	if result.Status != "failed" || !result.CleanupConfirmed || result.CleanupUnconfirmed {
+		t.Fatalf("mid-run event failure lost confirmed cleanup: %+v", result)
+	}
+}
+
 func TestExecutorSynthesizesResultOnlyRunOutput(t *testing.T) {
 	messages := make(chan native.Event, 1)
 	messages <- native.Event{Kind: native.EventStatus, Status: "running", TurnID: "native-turn"}

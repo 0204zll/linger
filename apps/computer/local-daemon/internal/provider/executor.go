@@ -497,6 +497,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 	}
 	var codexConfigArgs []string
 	var codexConfigDigest string
+	var codexModelProvider string
 	// A resident process serves only the Skills the Daemon delivered to it.
 	residentSkillDigest := spec.ContextSkillDigest
 	var codexHook *permission.CodexHook
@@ -508,6 +509,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			codexConfigArgs = slices.Clone(runtimeHome.ConfigArgs)
 			codexConfigArgs = append(codexConfigArgs, localworkspace.CodexContextCLIArgs(environment)...)
 			codexConfigDigest = runtimeHome.ConfigDigest
+			codexModelProvider = runtimeHome.ModelProvider
 			skills := sha256.Sum256([]byte(runtimeHome.SkillDigest + "\x00" + spec.ContextSkillDigest))
 			residentSkillDigest = hex.EncodeToString(skills[:])
 			mcpConfig, capabilityErr = codexDirectLocalTools(mcpConfig, spec.TrustedLocalMCPTools)
@@ -562,6 +564,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		ComputerVersion:     spec.DaemonVersion,
 		CodexConfigArgs:     codexConfigArgs,
 		CodexConfigDigest:   codexConfigDigest,
+		CodexModelProvider:  codexModelProvider,
 		PiConfigDigest:      piConfigDigest,
 		ResidentSkillDigest: residentSkillDigest,
 		LocalEngine:         spec.LocalEngine,
@@ -726,10 +729,12 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			}
 		}
 		emittedResponseText := false
+		nativeRunStarted := spec.OperationKind == "run.start" && (spec.Provider == "codex" || spec.Provider == "claude" || spec.Provider == "pi" || spec.Provider == "antigravity")
 		projection := eventProjection{
 			operationID:            spec.TaskID,
 			canYield:               spec.OperationKind == "run.start",
 			supportsBackgroundWait: spec.SupportsBackgroundWait,
+			requireRunStarted:      nativeRunStarted,
 		}
 		emitProjected := func(events []any) {
 			for _, projected := range events {
@@ -823,7 +828,12 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			return
 		}
 		if executionFailure != "" {
-			finish(Result{Status: "failed", Error: executionFailure, CleanupUnconfirmed: providerResult.ExitUnconfirmed})
+			finish(Result{
+				Status:             "failed",
+				Error:              executionFailure,
+				CleanupConfirmed:   providerResult.ExitConfirmed,
+				CleanupUnconfirmed: providerResult.ExitUnconfirmed,
+			})
 			return
 		}
 		// The Agent Service takes the stream's last text message as the reply and
@@ -842,6 +852,21 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
 					finish(Result{Status: "failed", Error: fmt.Sprintf("emit final provider output: %v", emitErr)})
 					return
+				}
+			}
+		}
+		if spec.OperationKind == "run.start" {
+			// Best-effort presentation cleanup: never discard ExitConfirmed or
+			// overwrite the native Result if the event ledger is full or ctx is
+			// already canceled during preemption.
+			for _, projected := range projection.finishPendingRetry(providerResult.Status) {
+				payload, marshalErr := json.Marshal(projected)
+				if marshalErr != nil {
+					slog.Warn("marshal final retry status failed", "operation_id", spec.TaskID, "error", marshalErr)
+					continue
+				}
+				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
+					slog.Warn("emit final retry status failed", "operation_id", spec.TaskID, "error", emitErr)
 				}
 			}
 		}

@@ -42,12 +42,14 @@ type RuntimeHome struct {
 	// written to the home's config.toml.
 	ConfigArgs []string
 	// ConfigDigest and SkillDigest identify the configuration and Skills the
-	// Daemon projected into a Codex home.
-	ConfigDigest string
-	SkillDigest  string
-	lock         *os.File
-	claimPath    string
-	once         sync.Once
+	// Daemon projected into a Codex home. ModelProvider is the effective
+	// model_provider from that projected configuration.
+	ConfigDigest  string
+	SkillDigest   string
+	ModelProvider string
+	lock          *os.File
+	claimPath     string
+	once          sync.Once
 }
 
 // userHome is the Computer user's HOME used for `.agents/skills` inheritance;
@@ -72,7 +74,7 @@ func PrepareCodexRuntimeHome(ctx context.Context, root, sharedHome string, ident
 		_ = home.Close()
 		return nil, err
 	}
-	home.ConfigArgs, home.ConfigDigest, home.SkillDigest = projection.Args, projection.ConfigDigest, projection.SkillDigest
+	home.ConfigArgs, home.ConfigDigest, home.SkillDigest, home.ModelProvider = projection.Args, projection.ConfigDigest, projection.SkillDigest, projection.ModelProvider
 	if err := ctx.Err(); err != nil {
 		_ = home.Close()
 		return nil, err

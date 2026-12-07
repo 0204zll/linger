@@ -47,6 +47,9 @@ type CodexProjection struct {
 	// SkillDigest identifies the Skills the Daemon linked and the disable
 	// rules it wrote. Skills Codex installs itself are not part of it.
 	SkillDigest string
+	// ModelProvider is the active model_provider resolved from the projected
+	// config.toml (honoring an active profile, defaulting to "openai").
+	ModelProvider string
 }
 
 // PrepareCodexHome snapshots configuration, then publishes private files through
@@ -240,7 +243,33 @@ func PrepareCodexHome(home string, opts CodexHomeOptions, logger *slog.Logger) (
 	if opts.ModelsCache != nil {
 		seedCodexModelsCache(root, home, opts.SharedHome, opts.CodexVersion, *opts.ModelsCache, logger)
 	}
-	return CodexProjection{Args: args, ConfigDigest: configDigest, SkillDigest: skillDigest}, nil
+	return CodexProjection{
+		Args:          args,
+		ConfigDigest:  configDigest,
+		SkillDigest:   skillDigest,
+		ModelProvider: codexProjectedModelProvider(settings),
+	}, nil
+}
+
+// codexProjectedModelProvider resolves the active model_provider declared in
+// config.toml (honoring a legacy profile table when selected), defaulting to
+// "openai" when unset.
+func codexProjectedModelProvider(settings map[string]any) string {
+	provider, _ := settings["model_provider"].(string)
+	provider = strings.TrimSpace(provider)
+	if profileName, _ := settings["profile"].(string); strings.TrimSpace(profileName) != "" {
+		if profiles, ok := settings["profiles"].(map[string]any); ok {
+			if profile, ok := profiles[strings.TrimSpace(profileName)].(map[string]any); ok {
+				if profileProvider, _ := profile["model_provider"].(string); strings.TrimSpace(profileProvider) != "" {
+					provider = strings.TrimSpace(profileProvider)
+				}
+			}
+		}
+	}
+	if provider == "" {
+		return "openai"
+	}
+	return provider
 }
 
 // codexConfigDigest identifies the projected configuration without the MCP

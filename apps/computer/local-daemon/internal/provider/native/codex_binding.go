@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
@@ -18,7 +19,52 @@ var (
 	codexLoadedPoll        = 10 * time.Millisecond
 	errCodexMemoryEnabled  = errors.New("Codex native memory must be disabled before starting a managed thread; disable memories and memory_tool in the selected profile or update Codex")
 	errCodexIncompleteList = errors.New("incomplete loaded-thread list")
+
+	// codexThreadProviders remembers the model_provider each Codex thread was
+	// bound under in this Daemon process so an older Codex CLI that omits
+	// modelProvider in thread/resume still rejects cross-provider resumes.
+	codexThreadProvidersMu   sync.Mutex
+	codexThreadProviders     = map[string]string{}
+	codexThreadProviderOrder []string
 )
+
+const codexThreadProviderLimit = 1024
+
+func codexThreadProviderKey(home, threadID string) string {
+	return strings.TrimSpace(home) + "\x00" + strings.TrimSpace(threadID)
+}
+
+func codexRecordThreadProvider(home, threadID, provider string) {
+	threadID = strings.TrimSpace(threadID)
+	provider = strings.TrimSpace(provider)
+	if threadID == "" || provider == "" {
+		return
+	}
+	key := codexThreadProviderKey(home, threadID)
+	codexThreadProvidersMu.Lock()
+	defer codexThreadProvidersMu.Unlock()
+	if _, exists := codexThreadProviders[key]; !exists {
+		if len(codexThreadProviderOrder) >= codexThreadProviderLimit {
+			evict := codexThreadProviderOrder[0]
+			codexThreadProviderOrder = codexThreadProviderOrder[1:]
+			delete(codexThreadProviders, evict)
+		}
+		codexThreadProviderOrder = append(codexThreadProviderOrder, key)
+	}
+	codexThreadProviders[key] = provider
+}
+
+func codexKnownThreadProvider(home, threadID string) string {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return ""
+	}
+	key := codexThreadProviderKey(home, threadID)
+	codexThreadProvidersMu.Lock()
+	provider := codexThreadProviders[key]
+	codexThreadProvidersMu.Unlock()
+	return provider
+}
 
 // bind starts, resumes or keeps the thread this Operation runs on and
 // returns the binding mode.
@@ -53,7 +99,8 @@ func (op *codexOperation) bind(ctx context.Context, fingerprint string) (string,
 		op.logger.Info("codex thread binding", "phase", mode, "thread_id", loaded)
 		return mode, nil
 	}
-	if err := op.checkMemoryPolicy(ctx); err != nil {
+	expectedProvider, err := op.checkMemoryPolicy(ctx)
+	if err != nil {
 		return "", err
 	}
 	if loaded != "" {
@@ -64,7 +111,7 @@ func (op *codexOperation) bind(ctx context.Context, fingerprint string) (string,
 		proc.threadID, proc.fingerprint = "", ""
 		proc.mu.Unlock()
 	}
-	if err := op.openThread(ctx); err != nil {
+	if err := op.openThread(ctx, expectedProvider); err != nil {
 		return "", err
 	}
 	if loaded != "" {
@@ -87,16 +134,47 @@ func (op *codexOperation) reloadMCP(ctx context.Context) error {
 }
 
 // checkMemoryPolicy proves native memory is off for this Dir before any
-// thread mutation. User profiles are never rewritten.
-func (op *codexOperation) checkMemoryPolicy(ctx context.Context) error {
+// thread mutation and returns the active model_provider resolved by Codex.
+// User profiles are never rewritten.
+func (op *codexOperation) checkMemoryPolicy(ctx context.Context) (string, error) {
 	result, _, err := op.proc.transport.call(ctx, "config/read", map[string]any{"cwd": op.spec.Dir, "includeLayers": false}, op.budget("config/read"), nil)
 	if err != nil {
-		return fmt.Errorf("verify Codex native memory policy: %w", err)
+		return "", fmt.Errorf("verify Codex native memory policy: %w", err)
 	}
 	if !codexMemoryDisabled(result) {
-		return errCodexMemoryEnabled
+		return "", errCodexMemoryEnabled
 	}
-	return nil
+	return codexEffectiveModelProvider(result), nil
+}
+
+// codexEffectiveModelProvider resolves the active model_provider from a
+// config/read response, honoring an active profile entry when present and
+// defaulting to "openai" when unset.
+func codexEffectiveModelProvider(result json.RawMessage) string {
+	var document struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if json.Unmarshal(result, &document) != nil || document.Config == nil {
+		return codexDefaultModelProvider
+	}
+	provider := codexJSONStringValue(document.Config["model_provider"])
+	if profileName := codexJSONStringValue(document.Config["profile"]); profileName != "" {
+		var profiles map[string]map[string]json.RawMessage
+		if json.Unmarshal(document.Config["profiles"], &profiles) == nil {
+			if profileProvider := codexJSONStringValue(profiles[profileName]["model_provider"]); profileProvider != "" {
+				provider = profileProvider
+			}
+		}
+	}
+	return codexNormalizeModelProvider(provider)
+}
+
+func codexJSONStringValue(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
 }
 
 func codexMemoryDisabled(result json.RawMessage) bool {
@@ -192,8 +270,9 @@ func (op *codexOperation) markSetup(method string) {
 	op.mu.Unlock()
 }
 
-// openThread starts a new thread, or resumes exactly ResumeID.
-func (op *codexOperation) openThread(ctx context.Context) error {
+// openThread starts a new thread, or resumes exactly ResumeID when its
+// modelProvider matches expectedProvider.
+func (op *codexOperation) openThread(ctx context.Context, expectedProvider string) error {
 	spec := op.spec
 	method := "thread/start"
 	if spec.ResumeID != "" {
@@ -250,20 +329,34 @@ func (op *codexOperation) openThread(ctx context.Context) error {
 	result, _, err := op.proc.transport.call(ctx, method, params, op.budget(method), nil)
 	var thread struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID            string `json:"id"`
+			ModelProvider string `json:"modelProvider"`
 		} `json:"thread"`
-		Model string `json:"model"`
+		Model         string `json:"model"`
+		ModelProvider string `json:"modelProvider"`
 	}
 	if err == nil {
 		_ = json.Unmarshal(result, &thread)
 	}
+	resumedProvider := strings.TrimSpace(thread.ModelProvider)
+	if resumedProvider == "" {
+		resumedProvider = strings.TrimSpace(thread.Thread.ModelProvider)
+	}
+	if method == "thread/resume" && resumedProvider == "" {
+		resumedProvider = codexKnownThreadProvider(op.proc.home, spec.ResumeID)
+	}
+	providerMismatch := method == "thread/resume" && err == nil &&
+		thread.Thread.ID == spec.ResumeID &&
+		resumedProvider != "" && expectedProvider != "" &&
+		resumedProvider != expectedProvider
 	if method == "thread/resume" {
-		op.recordResume(ctx, sent, err == nil && thread.Thread.ID == spec.ResumeID)
+		op.recordResume(ctx, sent, err == nil && thread.Thread.ID == spec.ResumeID && !providerMismatch)
 		// Codex answers a resume it cannot serve with a JSON-RPC error;
 		// transport, timeout, and child-exit failures say nothing about the
-		// thread.
+		// thread. A thread resumed on a different model_provider than the
+		// active configuration must likewise be replaced with a fresh session.
 		var refused *codexRPCError
-		if errors.As(err, &refused) {
+		if errors.As(err, &refused) || providerMismatch {
 			op.mu.Lock()
 			op.failureCode = "session_not_found"
 			op.mu.Unlock()
@@ -276,7 +369,18 @@ func (op *codexOperation) openThread(ctx context.Context) error {
 		return fmt.Errorf("codex %s omitted thread identity", method)
 	case method == "thread/resume" && thread.Thread.ID != spec.ResumeID:
 		return errors.New("Codex restored a different session")
+	case providerMismatch:
+		op.logger.Warn("codex thread resume provider mismatch",
+			"thread_id", thread.Thread.ID,
+			"resumed_model_provider", resumedProvider,
+			"expected_model_provider", expectedProvider)
+		return fmt.Errorf("Codex resumed session for model_provider %q, expected %q", resumedProvider, expectedProvider)
 	}
+	boundProvider := resumedProvider
+	if boundProvider == "" {
+		boundProvider = expectedProvider
+	}
+	codexRecordThreadProvider(op.proc.home, thread.Thread.ID, boundProvider)
 	op.logger.Info("codex lifecycle", "phase", phase+"_response", "method", method, "pid", op.proc.pid, "attempt", op.attempt, "latency_ms", time.Since(sent).Milliseconds())
 	op.proc.mu.Lock()
 	op.proc.threadID, op.proc.threadModel = thread.Thread.ID, thread.Model

@@ -2071,6 +2071,10 @@
     "readingMessages": "正在读取消息",
     "workingWithImages": "正在处理图片",
     "recoveringTask": "正在恢复任务",
+    "retryingModelConnection": "模型连接失败，正在重试…",
+    "retryingModelRateLimited": "触发模型速率限制，正在重试…",
+    "retryingModelServiceError": "模型服务异常，正在重试…",
+    "retryingModelRequest": "正在重试模型请求…",
     "reviewingResults": "正在检查结果",
     "workingThroughSteps": {
       "other": "正在完成 {count} 个步骤"

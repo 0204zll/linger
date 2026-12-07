@@ -259,3 +259,38 @@ func TestCodexProjectionDigestsFollowDeliveredInputs(t *testing.T) {
 		t.Fatal("an AGENTS.md edit changed the configuration digest")
 	}
 }
+
+func TestCodexProjectionResolvesActiveModelProvider(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		want   string
+	}{
+		{"empty defaults to openai", "", "openai"},
+		{"residual custom table defaults to openai", "[model_providers.custom]\nbase_url = \"http://127.0.0.1:15721/v1\"\n", "openai"},
+		{"top-level custom provider", "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"http://127.0.0.1:15721/v1\"\n", "custom"},
+		{"active profile overrides top-level", "model_provider = \"openai\"\nprofile = \"work\"\n[profiles.work]\nmodel_provider = \"gateway\"\n", "gateway"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			user := t.TempDir()
+			shared := filepath.Join(user, ".codex")
+			target := filepath.Join(user, "context")
+			if err := os.MkdirAll(shared, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.config != "" {
+				if err := os.WriteFile(filepath.Join(shared, "config.toml"), []byte(tc.config), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			projection, err := PrepareCodexHome(target, CodexHomeOptions{SharedHome: shared, UserHome: user}, slog.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if projection.ModelProvider != tc.want {
+				t.Fatalf("ModelProvider = %q, want %q", projection.ModelProvider, tc.want)
+			}
+		})
+	}
+}

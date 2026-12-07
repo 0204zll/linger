@@ -220,16 +220,16 @@ func TestPiStopHookContinuesInSameProcess(t *testing.T) {
 
 func TestCodexBindingFingerprintSeparatesStopAndPermissionHooks(t *testing.T) {
 	base := RunSpec{Dir: "/work", Model: "gpt-5"}
-	none := codexBindingFingerprint("/home", "digest", base)
-	stopOnly := codexBindingFingerprint("/home", "digest", RunSpec{
+	none := codexBindingFingerprint("/home", "digest", "openai", nil, base)
+	stopOnly := codexBindingFingerprint("/home", "digest", "openai", nil, RunSpec{
 		Dir: "/work", Model: "gpt-5",
 		CodexPermissionHook: &permission.CodexHook{StopHook: true},
 	})
-	reviewOnly := codexBindingFingerprint("/home", "digest", RunSpec{
+	reviewOnly := codexBindingFingerprint("/home", "digest", "openai", nil, RunSpec{
 		Dir: "/work", Model: "gpt-5",
 		CodexPermissionHook: &permission.CodexHook{ReviewPermissions: true},
 	})
-	both := codexBindingFingerprint("/home", "digest", RunSpec{
+	both := codexBindingFingerprint("/home", "digest", "openai", nil, RunSpec{
 		Dir: "/work", Model: "gpt-5",
 		CodexPermissionHook: &permission.CodexHook{ReviewPermissions: true, StopHook: true},
 	})

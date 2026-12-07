@@ -91,6 +91,9 @@ type Profile struct {
 	// CodexConfigDigest identifies the configuration files the Daemon
 	// projected into the Codex home, never what Codex wrote there later.
 	CodexConfigDigest string
+	// CodexModelProvider is the active model_provider resolved from the
+	// projected Codex configuration; empty defaults to "openai".
+	CodexModelProvider string
 	// PiConfigDigest identifies the user's Pi settings.json and models.json as
 	// the Daemon read them while preparing this Operation.
 	PiConfigDigest string
@@ -150,6 +153,7 @@ type RunSpec struct {
 	StartupBudget       time.Duration
 	FirstProgressBudget time.Duration
 	SilenceBudget       time.Duration
+	RetryBudget         time.Duration
 }
 
 // providerPrepare reports a provider prepare: a run.start without input

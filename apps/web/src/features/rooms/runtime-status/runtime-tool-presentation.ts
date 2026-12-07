@@ -83,21 +83,57 @@ const kinds: Record<string, ToolCategory> = {
   tool: "tool",
 };
 
+const RETRY_REASON_MESSAGES: Readonly<Record<string, Message<string>>> = {
+  network_error: m.retryingModelConnection,
+  rate_limited: m.retryingModelRateLimited,
+  model_service_error: m.retryingModelServiceError,
+  retrying: m.retryingModelRequest,
+};
+
+/**
+ * Resolves the localized status message for a model retry recovery activity
+ * from its structured JSON content block (`retry_reason`), never from prose.
+ */
+export function recoveryRetryMessage(
+  entries: readonly RuntimeActivityEntry[] = [],
+): Message<string> | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.type !== "content" || entry.block.format !== "json") {
+      continue;
+    }
+    const fields = inputFields(entry.block.content);
+    const reason =
+      typeof fields.retry_reason === "string" ? fields.retry_reason.trim() : "";
+    if (reason && Object.hasOwn(RETRY_REASON_MESSAGES, reason)) {
+      return RETRY_REASON_MESSAGES[reason];
+    }
+  }
+  return undefined;
+}
+
 /**
  * How a tool call is shown. A call of the generic kind says nothing on its
  * own, so its tool name labels it when one is known.
  */
-export function toolPresentation(t: Translate, kind: string, name?: string) {
+export function toolPresentation(
+  t: Translate,
+  kind: string,
+  name?: string,
+  entries?: readonly RuntimeActivityEntry[],
+) {
   const category = kinds[kind] ?? "tool";
   const { glyph, icon } = presentations[category];
   const label: Message<string> = presentations[category].label;
   const named = category === "tool" && name ? toolNameLabel(name) : "";
+  const retryMessage =
+    category === "recovery" ? recoveryRetryMessage(entries) : undefined;
   return {
     category,
     icon,
     glyph,
     label: t(label),
-    summary: named || t(summaries[category]),
+    summary: named || t(retryMessage ?? summaries[category]),
   };
 }
 

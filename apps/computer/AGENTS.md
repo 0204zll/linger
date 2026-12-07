@@ -290,6 +290,22 @@
   Operation detaches, so a retried stop sees the turn complete. After an
   invalid-request interrupt rejection the Daemon also accepts an idle status on
   the same thread. Terminal cleanup and process exit checks still apply.
+- On `thread/resume`, the Daemon compares the resumed thread's `modelProvider`
+  (or the provider previously recorded for that thread in this Daemon process
+  when an older Codex CLI omits `modelProvider`) against the active
+  `model_provider` from `config/read` (default `"openai"`, honoring active
+  profiles) and refuses a mismatch with `session_not_found` so Agent Service
+  recovers in a fresh thread; declared `model_provider` and normalized launch
+  config args also participate in resident mismatch checks and thread binding
+  fingerprints. Retryable `error` notifications (`willRetry: true`) and input
+  echoes (`userMessage`, `hookPrompt`) never reset the silence timer or disarm
+  first-progress timeout; progress and retry timestamps are tracked
+  synchronously in notification order, retry streaks after first progress are
+  bounded by a dedicated retry timeout, structured `network_error` /
+  `rate_limited` / `model_service_error` diagnostics carry through to timeouts
+  and generic turn failures, and `recovery` activities (`model_retry`) carry
+  only structured allowlisted metadata (never raw upstream error details) after
+  `run.started` until real progress resumes or the Run ends.
 
 - A Pi assistant message with `stopReason: "aborted"` interrupts the turn.
   A scheduler cancellation resumes the same Run only after the native turn

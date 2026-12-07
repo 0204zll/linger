@@ -65,13 +65,13 @@ func diagnosticFailureCode(diagnostics native.RuntimeFailureDiagnostics) string 
 	switch diagnostics.Code {
 	case "unauthorized":
 		return "authentication_required"
-	case "usageLimitExceeded":
+	case "usageLimitExceeded", "rateLimitExceeded":
 		return "rate_limited"
 	case "contextWindowExceeded":
 		return "context_too_long"
 	case "internalServerError", "serverOverloaded":
 		return "model_service_error"
-	case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected":
+	case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts":
 		// A connection failure that carries an HTTP status reached the
 		// service; only one without a status is a network failure.
 		if diagnostics.StatusCode == nil {

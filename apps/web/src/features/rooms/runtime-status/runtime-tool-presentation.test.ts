@@ -4,6 +4,7 @@ import { translate } from "@/i18n/language";
 
 import {
   activityStatusLine,
+  recoveryRetryMessage,
   toolGroupPresentation,
   toolNameLabel,
   toolPresentation,
@@ -75,6 +76,71 @@ describe("toolPresentation", () => {
       toolGroupPresentation(translate, [toolPresentation(translate, "search")])
         .label,
     ).toBe("Searching for information");
+  });
+
+  it("presents model retry recovery activities from structured retry_reason", () => {
+    const jsonEntry = (payload: unknown) => [
+      {
+        type: "content" as const,
+        block: {
+          format: "json" as const,
+          label: "Retry",
+          content: JSON.stringify(payload),
+        },
+      },
+    ];
+    expect(
+      toolPresentation(
+        translate,
+        "recovery",
+        "model_retry",
+        jsonEntry({
+          retry_reason: "network_error",
+          error_code: "responseStreamDisconnected",
+        }),
+      ).summary,
+    ).toBe("Model connection failed, retrying…");
+    expect(
+      toolPresentation(
+        translate,
+        "recovery",
+        "model_retry",
+        jsonEntry({ retry_reason: "rate_limited" }),
+      ).summary,
+    ).toBe("Model rate limit hit, retrying…");
+    expect(
+      toolPresentation(
+        translate,
+        "recovery",
+        "model_retry",
+        jsonEntry({ retry_reason: "model_service_error" }),
+      ).summary,
+    ).toBe("Model service error, retrying…");
+    expect(
+      toolPresentation(
+        translate,
+        "recovery",
+        "model_retry",
+        jsonEntry({ retry_reason: "retrying" }),
+      ).summary,
+    ).toBe("Retrying model request…");
+    expect(
+      recoveryRetryMessage(jsonEntry({ retry_reason: "toString" })),
+    ).toBeUndefined();
+    expect(
+      toolPresentation(
+        translate,
+        "recovery",
+        "model_retry",
+        jsonEntry({ retry_reason: "unknown_reason" }),
+      ).summary,
+    ).toBe("Recovering the task");
+    expect(
+      toolPresentation(translate, "recovery", "model_retry", [
+        ...jsonEntry({ retry_reason: "network_error" }),
+        ...jsonEntry({ retry_reason: "rate_limited" }),
+      ]).summary,
+    ).toBe("Model rate limit hit, retrying…");
   });
 });
 

@@ -37,9 +37,11 @@ func init() {
 
 // codexFakeTurn scripts one turn of the fake.
 type codexFakeTurn struct {
-	Items  []map[string]any `json:"items,omitempty"`
-	Status string           `json:"status,omitempty"`
-	Error  string           `json:"error,omitempty"`
+	PreStart  []map[string]any `json:"preStart,omitempty"`
+	BeforeAck []map[string]any `json:"beforeAck,omitempty"`
+	Items     []map[string]any `json:"items,omitempty"`
+	Status    string           `json:"status,omitempty"`
+	Error     string           `json:"error,omitempty"`
 	// ErrorInfo is the failed turn error's codexErrorInfo.
 	ErrorInfo json.RawMessage `json:"errorInfo,omitempty"`
 	Usage     map[string]any  `json:"usage,omitempty"`
@@ -192,7 +194,15 @@ func (s *codexFakeServer) handle(line []byte) (int, bool) {
 			s.result(request.ID, map[string]any{"thread": map[string]any{"id": "thread-other"}})
 		default:
 			s.thread, _ = request.Params["threadId"].(string)
-			s.result(request.ID, map[string]any{"thread": map[string]any{"id": s.thread}})
+			threadObj := map[string]any{"id": s.thread}
+			if nested := os.Getenv("FAKE_RESUME_THREAD_MODEL_PROVIDER"); nested != "" {
+				threadObj["modelProvider"] = nested
+			}
+			res := map[string]any{"thread": threadObj}
+			if top := os.Getenv("FAKE_RESUME_MODEL_PROVIDER"); top != "" {
+				res["modelProvider"] = top
+			}
+			s.result(request.ID, res)
 		}
 	case "thread/name/set":
 		switch {
@@ -287,16 +297,7 @@ func (s *codexFakeServer) turn(id json.RawMessage, compact bool) (int, bool) {
 		return 0, false
 	}
 	s.current = "turn-" + strconv.Itoa(s.count)
-	ack := map[string]any{"turn": map[string]any{"id": s.current}}
-	if script.NoAckID || compact {
-		ack = map[string]any{}
-	}
-	s.result(id, ack)
-	s.send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": s.thread, "turn": map[string]any{"id": s.current, "status": "inProgress"}}})
-	if s.keyringBlocks() {
-		return 0, false
-	}
-	for _, item := range script.Items {
+	sendScripted := func(item map[string]any) {
 		encoded, _ := json.Marshal(item)
 		encoded = bytes.ReplaceAll(encoded, []byte("$THREAD"), []byte(s.thread))
 		encoded = bytes.ReplaceAll(encoded, []byte("$TURN"), []byte(s.current))
@@ -306,9 +307,35 @@ func (s *codexFakeServer) turn(id json.RawMessage, compact bool) (int, bool) {
 		if message["method"] == "fake/pause" {
 			milliseconds, _ := message["ms"].(float64)
 			time.Sleep(time.Duration(milliseconds) * time.Millisecond)
-			continue
+			return
 		}
 		s.send(message)
+	}
+	ack := map[string]any{"turn": map[string]any{"id": s.current}}
+	if script.NoAckID || compact {
+		ack = map[string]any{}
+	}
+	if len(script.BeforeAck) > 0 {
+		for _, item := range script.PreStart {
+			sendScripted(item)
+		}
+		s.send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": s.thread, "turn": map[string]any{"id": s.current, "status": "inProgress"}}})
+		for _, item := range script.BeforeAck {
+			sendScripted(item)
+		}
+		s.result(id, ack)
+	} else {
+		s.result(id, ack)
+		for _, item := range script.PreStart {
+			sendScripted(item)
+		}
+		s.send(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": s.thread, "turn": map[string]any{"id": s.current, "status": "inProgress"}}})
+	}
+	if s.keyringBlocks() {
+		return 0, false
+	}
+	for _, item := range script.Items {
+		sendScripted(item)
 	}
 	home := os.Getenv("CODEX_HOME")
 	if len(script.Rollout) > 0 {
@@ -431,8 +458,9 @@ type codexFake struct {
 	program  string
 	// skillDigest and configDigest are the delivered inputs the next
 	// runtime() reports.
-	skillDigest  string
-	configDigest string
+	skillDigest   string
+	configDigest  string
+	modelProvider string
 }
 
 func newCodexFake(t *testing.T, turns []codexFakeTurn, env map[string]string) *codexFake {
@@ -469,7 +497,7 @@ func (f *codexFake) runtime(logger *slog.Logger) Runtime {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	rt, err := Open("codex", Profile{Program: f.program, Env: f.env, Logger: logger, ComputerVersion: "test", TaskID: "task-" + f.t.Name(),
-		ResidentSkillDigest: f.skillDigest, CodexConfigDigest: f.configDigest})
+		ResidentSkillDigest: f.skillDigest, CodexConfigDigest: f.configDigest, CodexModelProvider: f.modelProvider})
 	if err != nil {
 		f.t.Fatal(err)
 	}

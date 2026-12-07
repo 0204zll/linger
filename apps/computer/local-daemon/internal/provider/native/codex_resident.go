@@ -38,6 +38,7 @@ func (p *codexProcess) residentAttrs() []any {
 // later wrote them; the account is read again for every check.
 func codexMismatch(profile Profile, spec RunSpec, executable string) func(*codexProcess) []string {
 	home := strings.TrimSpace(profile.Env["CODEX_HOME"])
+	launchConfigArgs := codexLaunchConfigArgs(profile, spec, home, slog.New(slog.DiscardHandler))
 	return func(p *codexProcess) []string {
 		var fields []string
 		add := func(differs bool, name string) {
@@ -45,7 +46,7 @@ func codexMismatch(profile Profile, spec RunSpec, executable string) func(*codex
 				fields = append(fields, name)
 			}
 		}
-		add(!slices.Equal(p.configArgs, profile.CodexConfigArgs), "config_args")
+		add(!slices.Equal(p.configArgs, launchConfigArgs), "config_args")
 		add(p.dir != spec.Dir, "cwd")
 		add(p.model != spec.Model, "model")
 		add(p.effort != spec.Effort, "thinking")
@@ -54,6 +55,7 @@ func codexMismatch(profile Profile, spec RunSpec, executable string) func(*codex
 		add(p.authPrint != codexAuthFingerprint(home), "auth")
 		add(p.skillPrint != profile.ResidentSkillDigest, "skills")
 		add(p.withoutWebTools != spec.WithoutNativeWebTools, "web_tools")
+		add(codexNormalizeModelProvider(p.modelProvider) != codexDeclaredModelProvider(profile, spec), "model_provider")
 		return fields
 	}
 }

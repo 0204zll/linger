@@ -201,7 +201,9 @@ function activityItemLabel(
   if (item.kind === "tool_calls") {
     return toolGroupPresentation(
       t,
-      item.calls.map((call) => toolPresentation(t, call.kind, call.name)),
+      item.calls.map((call) =>
+        toolPresentation(t, call.kind, call.name, call.entries),
+      ),
     ).label;
   }
   if (item.kind === "reply") return t(m.preparedReply);
@@ -386,7 +388,7 @@ function ToolCallsRow({
   const presentedCalls = calls.map((call) => {
     return {
       ...call,
-      ...toolPresentation(t, call.kind, call.name),
+      ...toolPresentation(t, call.kind, call.name, call.entries),
     };
   });
   const { glyph: groupGlyph, label } = toolGroupPresentation(t, presentedCalls);

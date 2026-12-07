@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -433,5 +434,142 @@ func TestEventProjectionBackgroundWaitEventsFollowFeatureGate(t *testing.T) {
 	resumedWire := resumed[0].(map[string]any)
 	if resumedWire["type"] != "run.background_resumed" || resumedWire["observed_at_unix_ms"] != int64(6_000) || resumedWire["trigger"] != "user_input" {
 		t.Fatalf("resumedWire=%v", resumedWire)
+	}
+}
+
+func TestEventProjectionRetryLifecycleThrottlesRedactsAndCloses(t *testing.T) {
+	baseTime := time.UnixMilli(10_000)
+	projection := eventProjection{operationID: "op-retry", requireRunStarted: true}
+
+	diag := &native.RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}
+	// A retry arriving before run.started must be buffered until run.started so
+	// steerable consumers never see activity.started ahead of run.started.
+	preStart := projection.project(native.Event{
+		Kind:        native.EventRetry,
+		Body:        "https://gw.invalid/v1?key=DEMO_ONLY /Volumes/ClientA/plan",
+		Diagnostics: diag,
+		ObservedAt:  baseTime,
+	})
+	if len(preStart) != 0 {
+		t.Fatalf("expected pre-start retry to buffer until run.started, got %v", preStart)
+	}
+	onStart := projection.project(native.Event{
+		Kind:       native.EventStatus,
+		Status:     "running",
+		SessionID:  "thread-1",
+		TurnID:     "turn-1",
+		ObservedAt: baseTime,
+	})
+	if len(onStart) != 2 {
+		t.Fatalf("onStart = %v, want [run.started, activity.started]", onStart)
+	}
+	if onStart[0].(map[string]any)["type"] != "run.started" {
+		t.Fatalf("first event = %v, want run.started", onStart[0])
+	}
+	started := onStart[1].(map[string]any)
+	if started["type"] != "activity.started" || started["kind"] != "recovery" || started["title"] != "model_retry" {
+		t.Fatalf("started = %v", started)
+	}
+	activityID := started["activity_id"].(string)
+	content := started["content"].([]map[string]any)
+	if len(content) != 1 || content[0]["format"] != "json" || !strings.Contains(content[0]["content"].(string), `"retry_reason":"network_error"`) || !strings.Contains(content[0]["content"].(string), `"error_code":"responseStreamDisconnected"`) {
+		t.Fatalf("expected structured-only retry metadata block, got %v", content)
+	}
+	encodedStarted, _ := json.Marshal(started)
+	if strings.Contains(string(encodedStarted), "DEMO_ONLY") || strings.Contains(string(encodedStarted), "ClientA") || strings.Contains(string(encodedStarted), "gw.invalid") {
+		t.Fatalf("raw upstream retry prose leaked into activity.started: %s", encodedStarted)
+	}
+
+	// Burst retries with changing raw prose within 5s must stay strictly throttled.
+	for i := 1; i <= 5; i++ {
+		burst := projection.project(native.Event{
+			Kind:        native.EventRetry,
+			Body:        fmt.Sprintf("attempt %d https://gw.invalid/v1?key=DEMO_ONLY", i+1),
+			Diagnostics: diag,
+			ObservedAt:  baseTime.Add(time.Duration(i*100) * time.Millisecond),
+		})
+		if len(burst) != 0 {
+			t.Fatalf("expected burst retry %d to be throttled, got %v", i, burst)
+		}
+	}
+
+	// After the throttle window, activity.updated emits only structured progress.
+	updated := projection.project(native.Event{
+		Kind:        native.EventRetry,
+		Body:        "https://gw.invalid/v1?key=DEMO_ONLY /Volumes/ClientA/plan",
+		Diagnostics: diag,
+		ObservedAt:  baseTime.Add(retryUpdateMinInterval),
+	})
+	if len(updated) != 1 {
+		t.Fatalf("updated = %v", updated)
+	}
+	upd := updated[0].(map[string]any)
+	detail := upd["detail"].(string)
+	if upd["type"] != "activity.updated" || upd["activity_id"] != activityID || utf8.RuneCountInString(detail) > 200 {
+		t.Fatalf("upd = %v", upd)
+	}
+	if strings.Contains(detail, "DEMO_ONLY") || strings.Contains(detail, "ClientA") || !strings.Contains(detail, "Attempt 7") {
+		t.Fatalf("unexpected activity.updated detail = %q", detail)
+	}
+
+	// Rapid alternating reason within retryReasonSwitchMinInterval stays throttled.
+	status429 := 429
+	rapidSwitch := projection.project(native.Event{
+		Kind:        native.EventRetry,
+		Diagnostics: &native.RuntimeFailureDiagnostics{Code: "rateLimitExceeded", StatusCode: &status429},
+		ObservedAt:  baseTime.Add(retryUpdateMinInterval + 100*time.Millisecond),
+	})
+	if len(rapidSwitch) != 0 {
+		t.Fatalf("expected rapid reason alternation to be throttled, got %v", rapidSwitch)
+	}
+
+	// Switching retry reason after cooldown closes the previous recovery activity
+	// and opens a new one with the updated structured reason.
+	switched := projection.project(native.Event{
+		Kind:        native.EventRetry,
+		Diagnostics: &native.RuntimeFailureDiagnostics{Code: "rateLimitExceeded", StatusCode: &status429},
+		ObservedAt:  baseTime.Add(retryUpdateMinInterval + retryReasonSwitchMinInterval),
+	})
+	if len(switched) != 2 {
+		t.Fatalf("switched = %v, want [activity.finished, activity.started]", switched)
+	}
+	if fin := switched[0].(map[string]any); fin["type"] != "activity.finished" || fin["activity_id"] != activityID || fin["outcome"] != "failed" {
+		t.Fatalf("switched finish = %v", fin)
+	}
+	rateStarted := switched[1].(map[string]any)
+	rateID := rateStarted["activity_id"].(string)
+	if rateStarted["type"] != "activity.started" || rateID == activityID {
+		t.Fatalf("switched start = %v", rateStarted)
+	}
+	rateContent := rateStarted["content"].([]map[string]any)
+	if len(rateContent) != 1 || !strings.Contains(rateContent[0]["content"].(string), `"retry_reason":"rate_limited"`) || !strings.Contains(rateContent[0]["content"].(string), `"http_status":429`) {
+		t.Fatalf("switched content = %v", rateContent)
+	}
+
+	// Resuming working status (e.g. from streamed agentMessage delta) closes the
+	// active retry activity as succeeded before emitting status.changed.
+	resumedWorking := projection.project(native.Event{Kind: native.EventStatus, Status: "working"})
+	if len(resumedWorking) != 2 {
+		t.Fatalf("resumedWorking = %v", resumedWorking)
+	}
+	if fin := resumedWorking[0].(map[string]any); fin["type"] != "activity.finished" || fin["activity_id"] != rateID || fin["outcome"] != "succeeded" {
+		t.Fatalf("finished on working = %v", fin)
+	}
+	if st := resumedWorking[1].(map[string]any); st["type"] != "status.changed" || st["status"] != "working" {
+		t.Fatalf("second event = %v", st)
+	}
+
+	// A later retry episode that ends in timeout/abort closes with failed/canceled.
+	second := projection.project(native.Event{Kind: native.EventRetry, Diagnostics: diag, ObservedAt: baseTime.Add(20 * time.Second)})
+	secondID := second[0].(map[string]any)["activity_id"].(string)
+	if secondID == activityID || secondID == rateID {
+		t.Fatalf("later retry episode reused activity_id %q", secondID)
+	}
+	closed := projection.finishPendingRetry("timeout")
+	if len(closed) != 1 || closed[0].(map[string]any)["outcome"] != "failed" {
+		t.Fatalf("closed on timeout = %v", closed)
+	}
+	if extra := projection.finishPendingRetry("aborted"); len(extra) != 0 {
+		t.Fatalf("double close emitted %v", extra)
 	}
 }

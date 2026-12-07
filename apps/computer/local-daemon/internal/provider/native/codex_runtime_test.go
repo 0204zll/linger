@@ -1030,3 +1030,387 @@ func TestCodexThreadToolOutputLimitFollowsContextWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexResumeRejectsModelProviderMismatch(t *testing.T) {
+	t.Run("top-level modelProvider mismatch triggers session_not_found", func(t *testing.T) {
+		var log codexTestLog
+		fake := newCodexFake(t, nil, map[string]string{"FAKE_RESUME_MODEL_PROVIDER": "custom"})
+		spec := fake.spec()
+		spec.ResumeID = "thread-stale-custom"
+		out, _ := codexDrain(t, fake.runtime(log.logger()), "hi", spec)
+		if out.Status != statusFailed || out.FailureCode != "session_not_found" || out.SessionID != "" || !out.ExitConfirmed {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if out.NativeResume == nil || out.NativeResume.Result != "error" {
+			t.Fatalf("native resume = %+v", out.NativeResume)
+		}
+		if fake.count("turn/start") != 0 || fake.count("thread/start") != 0 {
+			t.Fatalf("unexpected methods = %v", fake.methods())
+		}
+		if !strings.Contains(log.String(), "codex thread resume provider mismatch") {
+			t.Fatalf("missing mismatch warning in log: %s", log.String())
+		}
+	})
+
+	t.Run("nested thread modelProvider mismatch triggers session_not_found", func(t *testing.T) {
+		fake := newCodexFake(t, nil, map[string]string{"FAKE_RESUME_THREAD_MODEL_PROVIDER": "custom"})
+		spec := fake.spec()
+		spec.ResumeID = "thread-stale-custom"
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusFailed || out.FailureCode != "session_not_found" || out.SessionID != "" || !out.ExitConfirmed {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if fake.count("turn/start") != 0 {
+			t.Fatalf("methods = %v", fake.methods())
+		}
+	})
+
+	t.Run("matching active custom provider resumes normally", func(t *testing.T) {
+		fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{codexAgentMessage("m1", "ok", nil)}}}, map[string]string{
+			"FAKE_CONFIG_READ":           `{"config":{"model_provider":"custom","features":{"memories":false,"memory_tool":false}}}`,
+			"FAKE_RESUME_MODEL_PROVIDER": "custom",
+		})
+		fake.modelProvider = "custom"
+		spec := fake.spec()
+		spec.ResumeID = "thread-custom"
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusCompleted || out.Output != "ok" || out.SessionID != "thread-custom" {
+			t.Fatalf("outcome = %+v", out)
+		}
+	})
+
+	t.Run("legacy codex omitting modelProvider resumes normally", func(t *testing.T) {
+		fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{codexAgentMessage("m1", "ok", nil)}}}, nil)
+		spec := fake.spec()
+		spec.ResumeID = "thread-legacy"
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusCompleted || out.Output != "ok" || out.SessionID != "thread-legacy" {
+			t.Fatalf("outcome = %+v", out)
+		}
+	})
+
+	t.Run("switching provider recycles parked resident and refuses mismatched resume", func(t *testing.T) {
+		fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{codexAgentMessage("m1", "first", nil)}}}, map[string]string{
+			"FAKE_CONFIG_READ":           `{"config":{"model_provider":"custom","features":{"memories":false,"memory_tool":false}}}`,
+			"FAKE_RESUME_MODEL_PROVIDER": "custom",
+		})
+		fake.modelProvider = "custom"
+		out, _ := codexDrain(t, fake.runtime(nil), "one", fake.spec())
+		if out.Status != statusCompleted || fake.launchCount() != 1 {
+			t.Fatalf("first = %+v launches = %d", out, fake.launchCount())
+		}
+		// User switches back to default openai while the custom thread remains on disk.
+		fake.env["FAKE_CONFIG_READ"] = `{"config":{"features":{"memories":false,"memory_tool":false}}}`
+		fake.modelProvider = "openai"
+		spec := fake.spec()
+		spec.ResumeID = out.SessionID
+		resumed, _ := codexDrain(t, fake.runtime(nil), "two", spec)
+		if resumed.Status != statusFailed || resumed.FailureCode != "session_not_found" || fake.launchCount() != 2 {
+			t.Fatalf("second = %+v launches = %d", resumed, fake.launchCount())
+		}
+	})
+
+	t.Run("switching provider still rejects resume on older CLI omitting modelProvider", func(t *testing.T) {
+		fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: []map[string]any{codexAgentMessage("m1", "first", nil)}}}, map[string]string{
+			"FAKE_CONFIG_READ": `{"config":{"model_provider":"custom","features":{"memories":false,"memory_tool":false}}}`,
+		})
+		fake.modelProvider = "custom"
+		out, _ := codexDrain(t, fake.runtime(nil), "one", fake.spec())
+		if out.Status != statusCompleted || fake.launchCount() != 1 {
+			t.Fatalf("first = %+v launches = %d", out, fake.launchCount())
+		}
+		fake.env["FAKE_CONFIG_READ"] = `{"config":{"features":{"memories":false,"memory_tool":false}}}`
+		fake.modelProvider = "openai"
+		spec := fake.spec()
+		spec.ResumeID = out.SessionID
+		resumed, _ := codexDrain(t, fake.runtime(nil), "two", spec)
+		if resumed.Status != statusFailed || resumed.FailureCode != "session_not_found" || fake.launchCount() != 2 {
+			t.Fatalf("second = %+v launches = %d", resumed, fake.launchCount())
+		}
+	})
+}
+
+func TestCodexWillRetryDoesNotResetTimersAndEmitsRetryEvent(t *testing.T) {
+	retryNotice := func(message, details string, errorInfo any) map[string]any {
+		errObj := map[string]any{"message": message}
+		if details != "" {
+			errObj["additionalDetails"] = details
+		}
+		if errorInfo != nil {
+			errObj["codexErrorInfo"] = errorInfo
+		}
+		return map[string]any{
+			"method": "error",
+			"params": map[string]any{
+				"threadId":  "$THREAD",
+				"turnId":    "$TURN",
+				"willRetry": true,
+				"error":     errObj,
+			},
+		}
+	}
+	pause := func(ms int) map[string]any { return map[string]any{"method": "fake/pause", "ms": ms} }
+	repeatRetries := func(count, pauseMs int, message, details string, errorInfo any) []map[string]any {
+		items := make([]map[string]any, 0, count*2)
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				items = append(items, pause(pauseMs))
+			}
+			items = append(items, retryNotice(message, details, errorInfo))
+		}
+		return items
+	}
+	userEcho := func(method string) map[string]any {
+		return map[string]any{
+			"method": method,
+			"params": map[string]any{
+				"threadId": "$THREAD",
+				"turnId":   "$TURN",
+				"item":     map[string]any{"id": "u1", "type": "userMessage"},
+			},
+		}
+	}
+
+	t.Run("userMessage echo and continuous willRetry stream hit first-progress timeout without resetting and omit raw retry prose", func(t *testing.T) {
+		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
+		items := []map[string]any{userEcho("item/started"), userEcho("item/completed")}
+		items = append(items, repeatRetries(5, 25, "Reconnecting https://gw.invalid/v1?key=MSG_SECRET /Volumes/ClientA/plan", "https://gw.invalid/v1?key=DEMO_ONLY /Volumes/ClientA/plan", info)...)
+		fake := newCodexFake(t, []codexFakeTurn{{Stall: true, Items: items}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 110 * time.Millisecond
+		spec.SilenceBudget = 5 * time.Second
+		spec.RetryBudget = 5 * time.Second
+		out, events := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusTimeout || out.Error != CodexFirstTurnNoProgressMarker+" after 110ms" || out.FailureCode != "network_error" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if out.Diagnostics.Code != "responseStreamDisconnected" {
+			t.Fatalf("diagnostics = %+v", out.Diagnostics)
+		}
+		if strings.Contains(out.Error, "SECRET") || strings.Contains(out.Error, "DEMO_ONLY") || strings.Contains(out.PublicDetail, "SECRET") || strings.Contains(out.PublicDetail, "ClientA") {
+			t.Fatalf("raw retry prose leaked into outcome error/public detail: %+v", out)
+		}
+		retries := 0
+		for _, ev := range events {
+			if ev.Kind == EventRetry {
+				retries++
+				if ev.Body != "" || ev.Diagnostics == nil || ev.Diagnostics.Code != "responseStreamDisconnected" {
+					t.Fatalf("retry event must carry only structured diagnostics, got %+v", ev)
+				}
+			}
+		}
+		if retries == 0 {
+			t.Fatalf("expected EventRetry emissions, got events = %+v", events)
+		}
+	})
+
+	t.Run("continuous willRetry stream after progress does not reset silence timer", func(t *testing.T) {
+		info := map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": 503}}
+		items := []map[string]any{
+			{"method": "item/reasoning/textDelta", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "itemId": "r1", "delta": "working"}},
+			pause(25),
+		}
+		items = append(items, repeatRetries(5, 25, "Service unavailable", "", info)...)
+		fake := newCodexFake(t, []codexFakeTurn{{Stall: true, Items: items}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 5 * time.Second
+		spec.SilenceBudget = 120 * time.Millisecond
+		spec.RetryBudget = 5 * time.Second
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusTimeout || !strings.HasPrefix(out.Error, CodexSemanticInactivityMarker) || out.FailureCode != "model_service_error" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if out.Diagnostics.StatusCode == nil || *out.Diagnostics.StatusCode != 503 {
+			t.Fatalf("diagnostics = %+v", out.Diagnostics)
+		}
+	})
+
+	t.Run("continuous willRetry stream after progress hits RetryBudget without resetting", func(t *testing.T) {
+		items := []map[string]any{
+			{"method": "item/reasoning/textDelta", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "itemId": "r1", "delta": "working"}},
+			pause(20),
+		}
+		items = append(items, repeatRetries(5, 25, "Rate limit hit", "", "rateLimitExceeded")...)
+		fake := newCodexFake(t, []codexFakeTurn{{Stall: true, Items: items}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 5 * time.Second
+		spec.SilenceBudget = 5 * time.Second
+		spec.RetryBudget = 110 * time.Millisecond
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusTimeout || !strings.HasPrefix(out.Error, CodexRetryTimeoutMarker) || out.FailureCode != "rate_limited" {
+			t.Fatalf("outcome = %+v", out)
+		}
+	})
+
+	t.Run("pre-turn-started retry never emits before turn/started status", func(t *testing.T) {
+		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
+		turn := codexFakeTurn{
+			Status: "completed",
+			PreStart: []map[string]any{
+				retryNotice("Reconnecting", "", info),
+			},
+			Items: []map[string]any{
+				pause(20),
+				codexAgentMessage("m1", "ok after pre-start retry", "final_answer"),
+			},
+		}
+		fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
+		out, events := codexDrain(t, fake.runtime(nil), "hi", fake.spec())
+		if out.Status != statusCompleted || out.Output != "ok after pre-start retry" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if len(events) < 2 || events[0].Kind != EventStatus || events[0].TurnID == "" || events[1].Kind != EventRetry {
+			t.Fatalf("expected EventStatus(turn) before EventRetry, got events = %+v", events)
+		}
+	})
+
+	t.Run("pre-ack progress overflow followed by 429 retry preserves rate_limited", func(t *testing.T) {
+		beforeAck := make([]map[string]any, 0, 301)
+		for i := 0; i < 300; i++ {
+			beforeAck = append(beforeAck, map[string]any{
+				"method": "item/reasoning/textDelta",
+				"params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "itemId": "r1", "delta": "step"},
+			})
+		}
+		beforeAck = append(beforeAck, retryNotice("Rate limited", "", map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": 429}}))
+		fake := newCodexFake(t, []codexFakeTurn{{Stall: true, BeforeAck: beforeAck}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 5 * time.Second
+		spec.SilenceBudget = 5 * time.Second
+		spec.RetryBudget = 100 * time.Millisecond
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusTimeout || !strings.HasPrefix(out.Error, CodexRetryTimeoutMarker) || out.FailureCode != "rate_limited" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if out.Diagnostics.StatusCode == nil || *out.Diagnostics.StatusCode != 429 {
+			t.Fatalf("diagnostics = %+v", out.Diagnostics)
+		}
+	})
+
+	t.Run("agentMessage deltas after retry end retry state and survive past RetryBudget", func(t *testing.T) {
+		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
+		items := []map[string]any{
+			{"method": "item/started", "params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "item": map[string]any{"id": "m1", "type": "agentMessage"}}},
+			retryNotice("Reconnecting", "", info),
+		}
+		for i := 0; i < 8; i++ {
+			items = append(items, pause(35), map[string]any{
+				"method": "item/agentMessage/delta",
+				"params": map[string]any{"threadId": "$THREAD", "turnId": "$TURN", "itemId": "m1", "delta": "chunk "},
+			})
+		}
+		items = append(items, codexAgentMessage("m1", "streamed answer", "final_answer"))
+		fake := newCodexFake(t, []codexFakeTurn{{Status: "completed", Items: items}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 5 * time.Second
+		spec.SilenceBudget = 5 * time.Second
+		spec.RetryBudget = 110 * time.Millisecond
+		out, events := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusCompleted || out.Output != "streamed answer" || out.FailureCode != "" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		sawRetry, sawWorkingAfterRetry := false, false
+		for _, ev := range events {
+			if ev.Kind == EventRetry {
+				sawRetry = true
+			} else if sawRetry && ev.Kind == EventStatus && ev.Status == "working" && ev.TurnID == "" {
+				sawWorkingAfterRetry = true
+			}
+		}
+		if !sawRetry || !sawWorkingAfterRetry {
+			t.Fatalf("expected working status after retry on agentMessage delta, events = %+v", events)
+		}
+	})
+
+	t.Run("duplicate item/completed does not clear active retry diagnostics", func(t *testing.T) {
+		completedReasoning := map[string]any{
+			"method": "item/completed",
+			"params": map[string]any{
+				"threadId": "$THREAD",
+				"turnId":   "$TURN",
+				"item":     map[string]any{"id": "r-dup", "type": "reasoning", "summary": []string{"Thinking"}},
+			},
+		}
+		items := []map[string]any{
+			completedReasoning,
+			retryNotice("Too many requests", "", map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": 429}}),
+			pause(20),
+			completedReasoning,
+		}
+		fake := newCodexFake(t, []codexFakeTurn{{Stall: true, Items: items}}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 5 * time.Second
+		spec.SilenceBudget = 5 * time.Second
+		spec.RetryBudget = 100 * time.Millisecond
+		out, _ := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusTimeout || !strings.HasPrefix(out.Error, CodexRetryTimeoutMarker) || out.FailureCode != "rate_limited" {
+			t.Fatalf("duplicate item/completed cleared retry state: %+v", out)
+		}
+		if out.Diagnostics.StatusCode == nil || *out.Diagnostics.StatusCode != 429 {
+			t.Fatalf("diagnostics = %+v", out.Diagnostics)
+		}
+	})
+
+	t.Run("generic failed turn inherits preceding structured retry diagnostics", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			errorInfo json.RawMessage
+		}{
+			{"empty codexErrorInfo", nil},
+			{"generic other codexErrorInfo", json.RawMessage(`"other"`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				turn := codexFakeTurn{
+					Status:    "failed",
+					Error:     "turn failed after retries",
+					ErrorInfo: tc.errorInfo,
+					Items: []map[string]any{
+						retryNotice("Too many requests", "", map[string]any{"httpConnectionFailed": map[string]any{"httpStatusCode": 429}}),
+						pause(20),
+					},
+				}
+				fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
+				out, _ := codexDrain(t, fake.runtime(nil), "hi", fake.spec())
+				if out.Status != statusFailed || out.FailureCode != "rate_limited" {
+					t.Fatalf("outcome = %+v", out)
+				}
+				if out.Diagnostics.StatusCode == nil || *out.Diagnostics.StatusCode != 429 {
+					t.Fatalf("diagnostics = %+v", out.Diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("transient willRetry error recovers when real progress follows", func(t *testing.T) {
+		info := map[string]any{"responseStreamDisconnected": map[string]any{"httpStatusCode": nil}}
+		turn := codexFakeTurn{
+			Status: "completed",
+			Items: []map[string]any{
+				retryNotice("Reconnecting", "Connection failed", info),
+				pause(25),
+				codexAgentMessage("m1", "recovered", "final_answer"),
+			},
+		}
+		fake := newCodexFake(t, []codexFakeTurn{turn}, nil)
+		spec := fake.spec()
+		spec.FirstProgressBudget = 2 * time.Second
+		spec.SilenceBudget = 2 * time.Second
+		spec.RetryBudget = 2 * time.Second
+		out, events := codexDrain(t, fake.runtime(nil), "hi", spec)
+		if out.Status != statusCompleted || out.Output != "recovered" || out.FailureCode != "" {
+			t.Fatalf("outcome = %+v", out)
+		}
+		retryIdx, textIdx := -1, -1
+		for i, ev := range events {
+			if ev.Kind == EventRetry && retryIdx == -1 {
+				retryIdx = i
+			}
+			if ev.Kind == EventText && textIdx == -1 {
+				textIdx = i
+			}
+		}
+		if retryIdx == -1 || textIdx == -1 || retryIdx >= textIdx {
+			t.Fatalf("expected EventRetry before EventText, got retryIdx=%d textIdx=%d", retryIdx, textIdx)
+		}
+	})
+}

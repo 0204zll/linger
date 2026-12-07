@@ -75,8 +75,10 @@ func codexUnloadsImmediately(home string) bool {
 	return strings.TrimSpace(home) != ""
 }
 
-// codexExecutionArgs builds the full argv of an execution launch.
-func codexExecutionArgs(profile Profile, spec RunSpec, home string, logger *slog.Logger) []string {
+// codexLaunchConfigArgs returns the normalized Codex configuration flags passed
+// to app-server for this Operation (projected config args plus filtered
+// Computer and Agent args), excluding adapter-owned WebSearch/unload flags.
+func codexLaunchConfigArgs(profile Profile, spec RunSpec, home string, logger *slog.Logger) []string {
 	lists := [][]string{spec.ComputerArgs, spec.AgentArgs}
 	for i, list := range lists {
 		if home != "" {
@@ -87,7 +89,12 @@ func codexExecutionArgs(profile Profile, spec RunSpec, home string, logger *slog
 		lists[i] = codexStripFeatureArgs(logger, list)
 	}
 	user := NormalizeCodexLaunchArgs(lists[0], lists[1], logger)
-	launch := append(append([]string{}, profile.CodexConfigArgs...), user...)
+	return append(append([]string(nil), profile.CodexConfigArgs...), user...)
+}
+
+// codexExecutionArgs builds the full argv of an execution launch.
+func codexExecutionArgs(profile Profile, spec RunSpec, home string, logger *slog.Logger) []string {
+	launch := codexLaunchConfigArgs(profile, spec, home, logger)
 	args := CodexAppServerArgs(launch...)
 	if spec.WithoutNativeWebTools {
 		// After every user override, which cannot turn it back on.
@@ -207,7 +214,20 @@ func codexConfigOverride(list []string, i int) (value string, consumed int, ok b
 // codexOverridePath parses the TOML dotted key of key=value and strips a
 // leading profiles.<name>.
 func codexOverridePath(value string) ([]string, bool) {
-	key, ok := codexOverrideKey(value)
+	path, ok := codexOverrideRawPath(value)
+	if !ok {
+		return nil, false
+	}
+	if len(path) > 2 && path[0] == "profiles" {
+		path = path[2:]
+	}
+	return path, true
+}
+
+// codexOverrideRawPath parses the TOML dotted key of key=value without
+// stripping a leading profiles.<name>. prefix.
+func codexOverrideRawPath(value string) ([]string, bool) {
+	key, _, ok := codexOverrideSplit(value)
 	if !ok {
 		return nil, false
 	}
@@ -233,14 +253,31 @@ func codexOverridePath(value string) ([]string, bool) {
 	if len(path) == 0 {
 		return nil, false
 	}
-	if len(path) > 2 && path[0] == "profiles" {
-		path = path[2:]
-	}
 	return path, true
 }
 
-// codexOverrideKey returns the text before the first '=' outside quotes.
-func codexOverrideKey(value string) (string, bool) {
+// codexOverrideStringValue parses the value side of key=value as a TOML string
+// or bare token.
+func codexOverrideStringValue(value string) (string, bool) {
+	_, raw, ok := codexOverrideSplit(value)
+	if !ok {
+		return "", false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	var document struct {
+		Value string `toml:"v"`
+	}
+	if toml.Unmarshal([]byte("v = "+raw+"\n"), &document) == nil {
+		return strings.TrimSpace(document.Value), true
+	}
+	return strings.TrimSpace(stripQuotes(raw)), true
+}
+
+// codexOverrideSplit splits key=value at the first '=' outside quotes.
+func codexOverrideSplit(value string) (key, raw string, ok bool) {
 	var quote byte
 	for i := 0; i < len(value); i++ {
 		c := value[i]
@@ -252,9 +289,9 @@ func codexOverrideKey(value string) (string, bool) {
 		case quote == 0 && (c == '"' || c == '\''):
 			quote = c
 		case quote == 0 && c == '=':
-			key := strings.TrimSpace(value[:i])
-			return key, key != "" && !strings.ContainsAny(key, "\r\n")
+			key = strings.TrimSpace(value[:i])
+			return key, value[i+1:], key != "" && !strings.ContainsAny(key, "\r\n")
 		}
 	}
-	return "", false
+	return "", "", false
 }

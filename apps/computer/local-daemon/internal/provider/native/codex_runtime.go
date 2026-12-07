@@ -14,6 +14,7 @@ const (
 	CodexSemanticInactivityMarker  = "codex semantic inactivity timeout"
 	CodexFirstTurnNoProgressMarker = "codex app-server no progress timeout"
 	CodexHandshakeTimeoutMarker    = "codex app-server handshake timeout"
+	CodexRetryTimeoutMarker        = "codex retry timeout"
 )
 
 const codexMaxAttempts = 2
@@ -288,11 +289,13 @@ func (op *codexOperation) finish(ctx context.Context, failure codexFailure) Outc
 	if !parked {
 		confirmed = codexResidents.retire(proc)
 		out.ExitConfirmed, out.ExitUnconfirmed = confirmed, !confirmed
-		if confirmed && out.Status == statusAborted {
+		if confirmed && (out.Status == statusAborted || out.Status == statusTimeout) {
 			select {
 			case <-op.terminal:
 				terminal := op.terminalFailure()
-				out.Status, out.Error = terminal.status, terminal.err
+				if out.Status == statusAborted || terminal.status == statusCompleted {
+					out.Status, out.Error = terminal.status, terminal.err
+				}
 			default:
 			}
 		}
@@ -307,9 +310,11 @@ func (op *codexOperation) finish(ctx context.Context, failure codexFailure) Outc
 			}
 		}
 	}
-	op.mu.Lock()
-	out.Diagnostics, out.FailureCode = op.turnDiag, op.failureCode
-	op.mu.Unlock()
+	if out.Status != statusCompleted {
+		op.mu.Lock()
+		out.Diagnostics, out.FailureCode = op.turnDiag, op.failureCode
+		op.mu.Unlock()
+	}
 	recordTiming(op.logger, time.Now(), timingCodexCleanupComplete, "thread_id", out.SessionID, "turn_id", out.TurnID, "code", code)
 	if out.Status != statusCompleted {
 		out.PublicDetail = out.Error
