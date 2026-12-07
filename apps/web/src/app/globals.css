@@ -930,6 +930,47 @@ a[href][aria-disabled="true"],
   animation: app-dialog-backdrop 0.1s ease both;
 }
 
+/* Luminous porcelain confirmation dialog (v12 surface + pale warm veil). */
+.app-dialog.porcelain-confirm-dialog {
+  border-radius: 18px;
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 97%) 0%,
+    rgb(248 248 245 / 95%) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 100%),
+    inset 0 0 0 0.5px rgb(255 255 255 / 88%),
+    0 0 0 0.5px rgb(22 22 20 / 9.5%),
+    0 24px 48px -12px rgb(22 22 20 / 14%),
+    0 8px 18px -6px rgb(22 22 20 / 6%);
+}
+
+.app-dialog.porcelain-confirm-dialog::backdrop {
+  background: rgb(250 250 247 / 74%);
+  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  backdrop-filter: blur(16px) saturate(1.25);
+}
+
+.app-dialog.porcelain-confirm-dialog .app-dialog-header {
+  padding: 20px 18px 8px 22px;
+}
+
+.app-dialog.porcelain-confirm-dialog .app-dialog-title {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.app-dialog.porcelain-confirm-dialog .app-dialog-description {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.58;
+}
+
+.app-dialog.porcelain-confirm-dialog .app-dialog-footer {
+  padding: 14px 22px 18px;
+}
+
 /* The chat image viewer fills the screen and shows only the image over a
    dark scrim, so the image keeps its own colours and edges. */
 .app-dialog.chat-image-viewer {
@@ -1389,6 +1430,154 @@ a[href][aria-disabled="true"],
   background: hsl(var(--town-popover));
   color: hsl(var(--town-foreground));
   box-shadow: var(--town-shadow-md);
+}
+
+/* Unified frosted porcelain context / more menu for sidebar Room & Agent rows. */
+.room-nav-action-menu {
+  width: 172px;
+  padding: 5px;
+  border-radius: 11px;
+  background: rgb(255 255 255 / 94%);
+  color: hsl(var(--town-foreground));
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow:
+    inset 0 0.5px 0 rgb(255 255 255 / 95%),
+    0 0 0 0.5px rgb(26 25 23 / 10%),
+    0 12px 30px -8px rgb(26 25 23 / 15%),
+    0 3px 8px -2px rgb(26 25 23 / 6%);
+  animation-duration: 150ms;
+  animation-timing-function: cubic-bezier(0, 0, 0.2, 1);
+}
+
+.room-nav-action-item {
+  display: flex;
+  width: 100%;
+  height: 31px;
+  align-items: center;
+  gap: 9px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 470;
+  text-align: left;
+  outline: none;
+  transition: background-color 120ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.room-nav-action-item:hover,
+.room-nav-action-item:focus-visible {
+  background: rgb(26 25 23 / 5.5%);
+}
+
+.room-nav-action-item.text-destructive:hover,
+.room-nav-action-item.text-destructive:focus-visible {
+  background: rgb(198 56 18 / 6.5%);
+}
+
+.room-nav-action-item:disabled {
+  pointer-events: none;
+  opacity: 0.45;
+}
+
+.room-nav-action-sep {
+  height: 1px;
+  margin: 4px 5px;
+  background: rgb(26 25 23 / 7%);
+}
+
+/* macOS Finder-style inline rename row in sidebar and right detail panel. */
+.room-nav-row-renaming {
+  background: #ffffff;
+  box-shadow:
+    inset 0 0.5px 0 #ffffff,
+    0 0 0 0.5px rgb(26 25 23 / 14%),
+    0 3px 10px -2px rgb(26 25 23 / 7%);
+}
+
+.room-nav-rename-input {
+  height: 20px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 20px;
+  color: hsl(var(--town-foreground));
+  caret-color: hsl(var(--town-foreground));
+}
+
+.room-nav-rename-input::selection,
+.inline-name-input::selection {
+  background: rgb(253 169 70 / 28%);
+}
+
+.room-nav-rename-btn {
+  display: flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: hsl(var(--town-muted-foreground));
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.room-nav-rename-btn:hover {
+  background: rgb(26 25 23 / 7%);
+  color: hsl(var(--town-foreground));
+}
+
+.room-nav-rename-btn-confirm {
+  background: rgb(26 25 23 / 6%);
+  color: hsl(var(--town-foreground));
+}
+
+.room-nav-rename-btn-confirm:hover {
+  background: hsl(var(--town-foreground));
+  color: #ffffff;
+}
+
+.room-nav-rename-btn:disabled {
+  pointer-events: none;
+  opacity: 0.45;
+}
+
+.inline-name-pencil {
+  color: hsl(var(--town-muted-foreground));
+  opacity: 0.42;
+  transition:
+    opacity 140ms ease,
+    color 140ms ease;
+}
+
+.inline-name-trigger:hover .inline-name-pencil,
+.inline-name-trigger:focus-visible .inline-name-pencil {
+  opacity: 1;
+  color: hsl(var(--town-foreground));
+}
+
+.inline-name-input {
+  background: #ffffff;
+  box-shadow:
+    inset 0 0.5px 0 #ffffff,
+    0 0 0 0.5px rgb(26 25 23 / 14%),
+    0 3px 10px -2px rgb(26 25 23 / 7%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-nav-action-menu {
+    animation: none;
+  }
+
+  .room-nav-action-item,
+  .room-nav-rename-btn,
+  .inline-name-pencil {
+    transition: none;
+  }
 }
 
 /* The layer behind an open menu catches outside presses below the menu (z 90

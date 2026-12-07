@@ -37,16 +37,11 @@ import type {
 import { formatLocale, translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
+import { invalidateAgentProfileQueries } from "../room-nav-actions";
 import {
-  anotherMeQueryKey,
   teamHubIdentityQueryOptions,
-  teamHubQueryRoot,
-  tenantActorsQueryKey,
-  tenantAgentAvailabilityQueryKey,
   tenantAgentAvailabilityQueryOptions,
-  tenantAgentsQueryKey,
   tenantAgentsQueryOptions,
-  tenantRoomsQueryKey,
 } from "../room-queries";
 import { ActorAvatar } from "./actor-avatar";
 import { AgentInfoContent } from "./agent-info-content";
@@ -68,7 +63,6 @@ import type {
   AgentRuntimeField,
   AgentRuntimeUpdateInput,
 } from "./edit-agent-runtime-dialog";
-import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
 import {
   reasoningEffortLabel,
   useResolvedAgentModelLabel,
@@ -291,29 +285,7 @@ export function AgentProfileContent({
     onSuccess: async () => {
       setRuntimeDialogOpen(false);
       setProfileDialogOpen(false);
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: tenantActorsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentAvailabilityQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: anotherMeQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantLocalModelsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantRoomsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: [...teamHubQueryRoot, tenantId, "room"],
-        }),
-      ]);
+      await invalidateAgentProfileQueries(queryClient, tenantId);
     },
   });
   const {
@@ -374,10 +346,12 @@ export function AgentProfileContent({
         />
       }
       detailsActions={
-        <PanelAgentInfoActions
-          canDelete={canDeleteAgent}
-          onDelete={() => setDeleteDialogOpen(true)}
-        />
+        canDeleteAgent ? (
+          <PanelAgentInfoActions
+            canDelete={canDeleteAgent}
+            onDelete={() => setDeleteDialogOpen(true)}
+          />
+        ) : undefined
       }
       dialogs={
         <AgentProfileDialogGroup

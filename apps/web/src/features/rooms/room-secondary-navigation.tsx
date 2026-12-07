@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -48,13 +49,20 @@ import { useNavReorderFlip } from "./use-nav-reorder-flip";
 
 import {
   AgentRowMenu,
+  type ContextMenuPoint,
+  NavRowInlineRename,
   pinnedFirst,
-  RoomPinButton,
+  RoomRowMenu,
+  useAgentRename,
   useRoomPin,
+  useRoomRename,
 } from "./room-nav-actions";
 const QuickCreateLocalAgentDialog = lazy(async () => ({
   default: (await import("./quick-create-local-agent-dialog"))
     .QuickCreateLocalAgentDialog,
+}));
+const LazyRoomDeleteDialog = lazy(async () => ({
+  default: (await import("./room-delete-dialog")).RoomDeleteDialog,
 }));
 
 export function RoomSecondaryNavigation({
@@ -115,8 +123,46 @@ export function RoomSecondaryNavigation({
       ),
   );
   const roomPin = useRoomPin(tenant.id);
+  const roomRename = useRoomRename(tenant.id);
+  const agentRename = useAgentRename(tenant.id);
+  const [openMenu, setOpenMenu] = useState<{
+    anchorPoint: ContextMenuPoint | null;
+    roomId: string;
+  } | null>(null);
+  const [renaming, setRenaming] = useState<
+    | { kind: "room"; roomId: string }
+    | {
+        agentId: string;
+        expectedConfigurationRevision: number;
+        kind: "agent";
+        roomId: string;
+      }
+    | null
+  >(null);
+  const [deletingRoom, setDeletingRoom] = useState<{
+    active: boolean;
+    room: TeamHubRoomListItem;
+  } | null>(null);
   function togglePin(room: TeamHubRoomListItem) {
     roomPin.mutate({ pinned: !room.pinned_at, roomId: room.id });
+  }
+  function handleMenuOpenChange(roomId: string, nextOpen: boolean) {
+    setOpenMenu((current) => {
+      if (nextOpen) return { anchorPoint: null, roomId };
+      return current?.roomId === roomId ? null : current;
+    });
+  }
+  function handleRowContextMenu(
+    event: MouseEvent<HTMLDivElement>,
+    roomId: string,
+  ) {
+    if (renaming?.roomId === roomId) return;
+    event.preventDefault();
+    const isKeyboard = event.clientX === 0 && event.clientY === 0;
+    setOpenMenu({
+      anchorPoint: isKeyboard ? null : { x: event.clientX, y: event.clientY },
+      roomId,
+    });
   }
   const visibleAnotherMeRoom =
     anotherMeRoom && visibleRoomIds.has(anotherMeRoom.id)
@@ -296,18 +342,58 @@ export function RoomSecondaryNavigation({
               title={t(roomListMessages.messages)}
             >
               {visibleChats.map((room) => {
-                if (room.kind === "room")
+                const isMenuOpen = openMenu?.roomId === room.id;
+                const menuAnchor = isMenuOpen ? openMenu.anchorPoint : null;
+                const isRenamingRow = renaming?.roomId === room.id;
+                if (room.kind === "room") {
+                  if (isRenamingRow && renaming.kind === "room") {
+                    return (
+                      <NavRowInlineRename
+                        avatar={
+                          <RoomAvatar members={room.member_preview ?? []} />
+                        }
+                        initialName={room.name}
+                        key={room.id}
+                        onCancel={() =>
+                          setRenaming((current) =>
+                            current?.roomId === room.id ? null : current,
+                          )
+                        }
+                        onCommit={(name) =>
+                          roomRename.mutateAsync({ name, roomId: room.id })
+                        }
+                      />
+                    );
+                  }
                   return (
                     <NavRow
                       actions={
-                        <RoomPinButton
-                          name={room.name}
-                          onToggle={() => togglePin(room)}
-                          pinned={Boolean(room.pinned_at)}
+                        <RoomRowMenu
+                          anchorPoint={menuAnchor}
+                          onOpenChange={(nextOpen) =>
+                            handleMenuOpenChange(room.id, nextOpen)
+                          }
+                          onRequestDelete={() =>
+                            setDeletingRoom({
+                              active: room.id === activeRoomId,
+                              room,
+                            })
+                          }
+                          onStartRename={() =>
+                            setRenaming({ kind: "room", roomId: room.id })
+                          }
+                          onTogglePin={() => togglePin(room)}
+                          open={isMenuOpen}
+                          room={room}
+                          tenantId={tenant.id}
                         />
                       }
                       active={room.id === activeRoomId}
                       key={room.id}
+                      menuOpen={isMenuOpen}
+                      onContextMenu={(event) =>
+                        handleRowContextMenu(event, room.id)
+                      }
                     >
                       <Link
                         aria-current={
@@ -339,39 +425,83 @@ export function RoomSecondaryNavigation({
                       </Link>
                     </NavRow>
                   );
-                const name = room.direct_peer!.display_name;
+                }
+                const peer = room.direct_peer!;
+                const name = peer.display_name;
+                const isWorking = runningRooms.has(room.id);
+                if (isRenamingRow && renaming.kind === "agent") {
+                  return (
+                    <NavRowInlineRename
+                      avatar={
+                        <ActorAvatar
+                          actorId={peer.id}
+                          kind={peer.kind}
+                          name={name}
+                          size="nav"
+                        />
+                      }
+                      initialName={name}
+                      key={room.id}
+                      onCancel={() =>
+                        setRenaming((current) =>
+                          current?.roomId === room.id ? null : current,
+                        )
+                      }
+                      onCommit={(nextName) =>
+                        agentRename.mutateAsync({
+                          agentId: renaming.agentId,
+                          expectedConfigurationRevision:
+                            renaming.expectedConfigurationRevision,
+                          name: nextName,
+                        })
+                      }
+                    />
+                  );
+                }
                 return (
                   <NavRow
                     actions={
-                      <>
-                        <RoomPinButton
-                          name={name}
-                          onToggle={() => togglePin(room)}
-                          pinned={Boolean(room.pinned_at)}
-                        />
-                        <AgentRowMenu
-                          agentId={
-                            room.direct_peer_active === false
-                              ? undefined
-                              : room.direct_peer?.id
-                          }
-                          name={name}
-                          onTogglePin={() => togglePin(room)}
-                          pinned={Boolean(room.pinned_at)}
-                          tenantId={tenant.id}
-                        />
-                      </>
+                      <AgentRowMenu
+                        agentId={
+                          room.direct_peer_active === false
+                            ? undefined
+                            : peer.id
+                        }
+                        anchorPoint={menuAnchor}
+                        anotherMeRoomId={anotherMeRoomId}
+                        name={name}
+                        onOpenChange={(nextOpen) =>
+                          handleMenuOpenChange(room.id, nextOpen)
+                        }
+                        onStartRename={(registration) =>
+                          setRenaming({
+                            agentId: registration.actor.id,
+                            expectedConfigurationRevision:
+                              registration.configuration_revision,
+                            kind: "agent",
+                            roomId: room.id,
+                          })
+                        }
+                        onTogglePin={() => togglePin(room)}
+                        open={isMenuOpen}
+                        pinned={Boolean(room.pinned_at)}
+                        tenantId={tenant.id}
+                        working={isWorking}
+                      />
                     }
                     active={room.id === activeRoomId}
-                    fade="64px"
                     key={room.id}
+                    menuOpen={isMenuOpen}
+                    onContextMenu={(event) =>
+                      handleRowContextMenu(event, room.id)
+                    }
                   >
                     <DirectRoomLink
                       active={room.id === activeRoomId}
                       onNavigate={(event) => completeNavigation(event, room.id)}
                       room={room}
                       failed={failedRooms.has(room.id)}
-                      working={runningRooms.has(room.id)}
+                      working={isWorking}
                       tenantId={tenant.id}
                     />
                   </NavRow>
@@ -381,6 +511,21 @@ export function RoomSecondaryNavigation({
           </>
         )}
       </div>
+      {deletingRoom
+        ? createPortal(
+            <Suspense fallback={null}>
+              <LazyRoomDeleteDialog
+                closeAfterNavigation
+                fallbackRoomId={anotherMeRoomId}
+                navigateOnDelete={deletingRoom.active}
+                onClose={() => setDeletingRoom(null)}
+                room={deletingRoom.room}
+                tenantId={tenant.id}
+              />
+            </Suspense>,
+            document.body,
+          )
+        : null}
     </nav>
   );
 }
@@ -437,17 +582,27 @@ function NavRow({
   active,
   children,
   fade = "36px",
+  menuOpen = false,
+  onContextMenu,
 }: {
   actions?: ReactNode;
   active: boolean;
   children: ReactNode;
   fade?: string;
+  menuOpen?: boolean;
+  onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   return (
     <div
       className={`group rounded-lg ${
-        active ? "bg-muted" : "transition-colors duration-300 hover:bg-muted/70"
+        active
+          ? "bg-muted"
+          : menuOpen
+            ? "bg-muted/85"
+            : "transition-colors duration-150 hover:bg-muted/85"
       }`}
+      data-menu-open={menuOpen ? "true" : undefined}
+      onContextMenu={onContextMenu}
       style={{ "--row-reveal-fade": fade } as CSSProperties}
     >
       {children}

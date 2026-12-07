@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -16,6 +17,7 @@ import {
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { AgentInfoContent } from "./agent-info-content";
+import { PanelFooterAction, PanelFooterActions } from "./panel-footer-actions";
 
 async function setup(
   options: {
@@ -24,6 +26,7 @@ async function setup(
     roomId?: string;
     onSaveName?: (name: string) => Promise<unknown>;
     onEditIdentity?: () => void;
+    detailsActions?: ReactNode;
   } = {},
 ) {
   const {
@@ -32,6 +35,7 @@ async function setup(
     roomId,
     onSaveName,
     onEditIdentity,
+    detailsActions,
   } = options;
   const registration = (await readTenantAgents(runtime)).items.find(
     (item) => item.actor.display_name === agentName,
@@ -57,6 +61,7 @@ async function setup(
               active_task_count: 0,
             }}
             details={<p>Read-only Agent details</p>}
+            detailsActions={detailsActions}
             roomId={roomId}
           />
         </MemoryRouter>
@@ -260,6 +265,43 @@ describe("Agent Info", () => {
     expect(input).toBeDisabled();
     setNameBusy(false);
     await waitFor(() => expect(input).toHaveFocus());
+  });
+
+  it("shows a subtle pencil cue, guards IME Enter, and pins footer actions sticky at the bottom", async () => {
+    const onSaveName = vi.fn().mockResolvedValue(undefined);
+    const onDelete = vi.fn();
+    await setup({
+      onSaveName,
+      detailsActions: (
+        <PanelFooterActions label="Agent actions">
+          <PanelFooterAction danger onClick={onDelete}>
+            Delete Agent
+          </PanelFooterAction>
+        </PanelFooterActions>
+      ),
+    });
+
+    const edit = await screen.findByRole("button", { name: "Edit name Codex" });
+    expect(edit.querySelector(".inline-name-pencil")).not.toBeNull();
+
+    const footer = screen.getByRole("group", { name: "Agent actions" });
+    expect(footer).toHaveClass("sticky", "bottom-0", "bg-card", "border-t");
+    fireEvent.click(
+      within(footer).getByRole("button", { name: "Delete Agent" }),
+    );
+    expect(onDelete).toHaveBeenCalledOnce();
+
+    fireEvent.click(edit);
+    const input = screen.getByRole("textbox", { name: "Agent name" });
+    fireEvent.change(input, { target: { value: "Codex Composing" } });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSaveName).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(onSaveName).toHaveBeenCalledWith("Codex Composing"),
+    );
   });
 });
 

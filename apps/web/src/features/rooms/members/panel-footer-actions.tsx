@@ -15,7 +15,7 @@ export function PanelFooterActions({
   return (
     <div
       aria-label={label}
-      className="mt-auto flex flex-wrap items-center justify-center gap-1 px-3 pt-6"
+      className="sticky bottom-0 z-10 mt-auto flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-foreground/[0.07] bg-card px-3.5 py-2.5"
       role="group"
     >
       {children}
@@ -36,10 +36,10 @@ export function PanelFooterAction({
 }) {
   return (
     <button
-      className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         danger
-          ? "text-destructive hover:bg-destructive/5"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+          ? "font-medium text-destructive hover:bg-destructive/[0.065]"
+          : "font-normal text-muted-foreground hover:bg-foreground/[0.055] hover:text-foreground"
       }`}
       data-voice-risk={voiceRisk}
       onClick={onClick}

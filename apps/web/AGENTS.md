@@ -555,6 +555,17 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   editing a recalled message makes it the draft.
 - Room avatar stacks give each tile an opaque surface behind the member's
   portrait or initials so overlapping members never show through one another.
+- Room and Agent rows in `RoomSecondaryNavigation` expose one trailing `···`
+  button plus right-click menu (`Pin/Unpin`, `Rename`, separator, `Delete Room`
+  / `Delete Agent` — `Another Me` is never deletable) inside `.room-nav-action-menu`.
+  Inline rename (`NavRowInlineRename`, `RoomSettingsPanel`, `AgentInfoContent`)
+  guards `Enter` with `isImeComposition` (from `src/lib/ime.ts`), reuses row line 2 for hints/errors
+  inside `min-h-14` without shifting row height, and keeps `PanelFooterActions`
+  sticky (`sticky bottom-0 bg-card border-t`) while lazy-loading
+  `RoomDeleteDialog` and `AgentDeleteDialog` (`.porcelain-confirm-dialog`) so
+  delete dialogs stay off the initial JS bundle budget. Place
+  `-webkit-backdrop-filter` before `backdrop-filter` in `globals.css` so
+  LightningCSS keeps both declarations.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

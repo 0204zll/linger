@@ -71,7 +71,6 @@ import {
   tenantRoomsQueryKey,
 } from "./room-queries";
 import { selectAutoOpenMessageFile } from "./auto-open-message-file";
-import { RoomDeleteDialog } from "./room-delete-dialog";
 import { useRoomPanelSidebar } from "./use-room-panel-sidebar";
 import { useRoomPresence } from "./use-room-presence";
 import { readPanelTabState } from "./task-sidebar/panel-tab-store";
@@ -109,6 +108,10 @@ function prefetchRoomTaskSidebar() {
 }
 const LazyRoomTaskSidebar = lazy(async () => ({
   default: (await loadRoomTaskSidebar()).RoomTaskSidebar,
+}));
+
+const LazyRoomDeleteDialog = lazy(async () => ({
+  default: (await import("./room-delete-dialog")).RoomDeleteDialog,
 }));
 
 // Keep chat message catalogs and computer-readiness helpers out of the initial
@@ -578,11 +581,13 @@ function RoomSurfaceContent({
               </Suspense>
             ) : null}
             {deleteOpen ? (
-              <RoomDeleteDialog
-                onClose={() => setDeleteOpen(false)}
-                room={presentationRoom}
-                tenantId={tenantId}
-              />
+              <Suspense fallback={null}>
+                <LazyRoomDeleteDialog
+                  onClose={() => setDeleteOpen(false)}
+                  room={presentationRoom}
+                  tenantId={tenantId}
+                />
+              </Suspense>
             ) : null}
           </div>
         </div>

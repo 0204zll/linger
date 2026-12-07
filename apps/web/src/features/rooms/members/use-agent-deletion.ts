@@ -18,6 +18,7 @@ export function useAgentDeletion(
   tenantId: string,
   actorId: string,
   onDeleted: () => void,
+  fallbackRoomId?: string,
 ) {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
@@ -44,7 +45,11 @@ export function useAgentDeletion(
         queryClient.removeQueries({
           queryKey: roomQueryKey(tenantId, deletedRoomId),
         });
-        await navigate(`/t/${tenantId}/rooms`, { replace: true });
+        const destination =
+          fallbackRoomId && fallbackRoomId !== deletedRoomId
+            ? `/t/${tenantId}/rooms/${fallbackRoomId}/chat`
+            : `/t/${tenantId}/rooms`;
+        await navigate(destination, { replace: true });
       }
       await Promise.all([
         queryClient.invalidateQueries({

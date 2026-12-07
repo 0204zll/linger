@@ -1,4 +1,6 @@
+import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -21,6 +23,7 @@ export function DeleteAgentDialog({
   const t = useT();
   return (
     <ModalDialog
+      className="porcelain-confirm-dialog"
       description={t(m.removeAgentDescription)}
       onClose={() => {
         if (!isPending) onClose();
@@ -38,6 +41,7 @@ export function DeleteAgentDialog({
             onClick={onDelete}
             tone="danger"
           >
+            <Icon icon={Delete02Icon} size={15} />
             {t(m.removeAgent)}
           </Button>
         </>

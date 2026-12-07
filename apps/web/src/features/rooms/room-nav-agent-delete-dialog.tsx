@@ -3,16 +3,18 @@ import { useAgentDeletion } from "./members/use-agent-deletion";
 
 export function RoomNavAgentDeleteDialog({
   agentId,
+  fallbackRoomId,
   name,
   onClose,
   tenantId,
 }: {
   agentId: string;
+  fallbackRoomId?: string;
   name: string;
   onClose: () => void;
   tenantId: string;
 }) {
-  const deletion = useAgentDeletion(tenantId, agentId, onClose);
+  const deletion = useAgentDeletion(tenantId, agentId, onClose, fallbackRoomId);
   return (
     <DeleteAgentDialog
       agentName={name}

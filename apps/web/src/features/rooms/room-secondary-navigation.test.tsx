@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   fireEvent,
   render as renderInDocument,
@@ -16,12 +20,15 @@ import {
 } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubAnotherMe,
+  TeamHubRoom,
   TeamHubRoomListItem,
+  TeamHubRoomPage,
 } from "@/features/teamhub/teamhub-types";
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
 import { TeamHubTestServer } from "@/test/teamhub-test-server";
 
 import * as avatarImages from "./members/actor-avatar-image";
+import { roomQueryKey, tenantRoomsQueryKey } from "./room-queries";
 import { RoomSecondaryNavigation } from "./room-secondary-navigation";
 
 /** Row actions read the Room list cache and the runtime client. */
@@ -781,21 +788,44 @@ describe("Room navigation pins", () => {
     ).toBeInTheDocument();
   });
 
-  it("pins a Room from its row and offers Pin and Delete for an Agent chat", async () => {
+  it("unifies Room and Agent rows behind a single More menu with Pin, Rename, and Delete", async () => {
     const agent = { ...deletedDirectRoom(), direct_peer_active: true };
     const updateRoomPin = renderPinnedNavigation([
       room("room-plain", 0, 0),
       agent,
     ]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin room-plain" }));
+    // No duplicate standalone pin buttons remain on either Room or Agent rows.
+    expect(screen.queryByRole("button", { name: "Pin room-plain" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pin Codex" })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for room-plain" }),
+    );
+    const roomMenu = await screen.findByRole("menu", {
+      name: "More actions for room-plain",
+    });
+    expect(
+      within(roomMenu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Pin", "Rename", "Delete Room"]);
+    expect(
+      within(roomMenu).getByRole("menuitem", { name: "Rename" }),
+    ).toBeDisabled();
+    expect(
+      within(roomMenu).getByRole("menuitem", { name: "Delete Room" }),
+    ).toBeDisabled();
+    fireEvent.click(within(roomMenu).getByRole("menuitem", { name: "Pin" }));
     await waitFor(() =>
       expect(updateRoomPin).toHaveBeenCalledWith("room-plain", true),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "More actions for Codex" }),
-    );
+    // Right-clicking an Agent row opens the exact same menu.
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Codex" }), {
+      clientX: 120,
+      clientY: 180,
+    });
     const menu = await screen.findByRole("menu", {
       name: "More actions for Codex",
     });
@@ -803,14 +833,346 @@ describe("Room navigation pins", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Pin", "Delete"]);
-    // Only the Human who registered the Agent may remove it.
+    ).toEqual(["Pin", "Rename", "Delete Agent"]);
+    // Only the Human who registered the Agent may rename or remove it.
     expect(
-      within(menu).getByRole("menuitem", { name: "Delete" }),
+      within(menu).getByRole("menuitem", { name: "Rename" }),
+    ).toBeDisabled();
+    expect(
+      within(menu).getByRole("menuitem", { name: "Delete Agent" }),
     ).toBeDisabled();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
     await waitFor(() =>
       expect(updateRoomPin).toHaveBeenCalledWith(agent.id, true),
+    );
+  });
+
+  it("supports Finder-style inline Room rename with IME guard, Escape cancel, and name-conflict feedback", async () => {
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const ownedRoom: TeamHubRoomListItem = {
+      ...room("room-plain", 0, 0),
+      created_by: jenny,
+      name: "Design Ops",
+    };
+    const patchRoom = vi.fn(({ body }: { body: unknown }) => {
+      const nextName = (body as { name: string }).name;
+      if (nextName === "Taken Name") {
+        return new Response(
+          JSON.stringify({
+            error: { code: "ROOM_NAME_TAKEN", message: "Duplicate name" },
+          }),
+          {
+            headers: { "content-type": "application/json" },
+            status: 409,
+          },
+        );
+      }
+      return { ...ownedRoom, name: nextName };
+    });
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/rooms/{roomId}/members", () => ({
+        items: [{ actor: jenny, role: "owner" }],
+        page: { has_more: false },
+      }))
+      .on("PATCH", "/v0/rooms/{roomId}", ({ body }) => patchRoom({ body }))
+      .allowUnhandledRoutes();
+    renderPinnedNavigation([ownedRoom], server);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Design Ops" }),
+    );
+    const renameItem = await screen.findByRole("menuitem", { name: "Rename" });
+    await waitFor(() => expect(renameItem).toBeEnabled());
+    fireEvent.click(renameItem);
+
+    const input = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Rename Design Ops",
+    });
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe("Design Ops".length);
+    expect(screen.getByText("\u21b5 Save \u00b7 Esc Cancel")).toBeVisible();
+
+    // IME Enter while composing must not submit prematurely.
+    fireEvent.change(input, { target: { value: "Product Studio" } });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(patchRoom).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+
+    // Escape cancels and restores the link without calling PATCH.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(patchRoom).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "Design Ops" })).toBeVisible();
+
+    // Conflict surfaces inline alert in line 2, and blurring the same failed value exits cleanly.
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Design Ops" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const retryInput = screen.getByRole("textbox", {
+      name: "Rename Design Ops",
+    });
+    fireEvent.change(retryInput, { target: { value: "Taken Name" } });
+    fireEvent.keyDown(retryInput, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You already have a Room with this name",
+    );
+    expect(patchRoom).toHaveBeenCalledTimes(1);
+    fireEvent.blur(retryInput);
+    expect(patchRoom).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: "Design Ops" })).toBeVisible();
+
+    // Valid name submits on Enter and closes rename mode.
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Design Ops" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const finalInput = screen.getByRole("textbox", {
+      name: "Rename Design Ops",
+    });
+    fireEvent.change(finalInput, { target: { value: "  Product Studio  " } });
+    fireEvent.keyDown(finalInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(patchRoom).toHaveBeenLastCalledWith({
+        body: { name: "Product Studio" },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: "Rename Design Ops" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("renames an owned Agent inline using expected_configuration_revision", async () => {
+    const agent = { ...deletedDirectRoom(), direct_peer_active: true };
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const patchAgent = vi.fn(({ body }: { body: unknown }) => ({
+      actor: {
+        ...agent.direct_peer,
+        display_name: (body as { name: string }).name,
+      },
+      agent_type: "general",
+      configuration_revision: 8,
+      created_by: jenny,
+      status: "active",
+    }));
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/tenants/{tenantId}/agents", () => ({
+        items: [
+          {
+            actor: agent.direct_peer,
+            agent_type: "general",
+            configuration_revision: 7,
+            created_by: jenny,
+            status: "active",
+          },
+        ],
+        page: { has_more: false },
+      }))
+      .on("PATCH", "/v0/tenants/{tenantId}/agents/{agentId}", ({ body }) =>
+        patchAgent({ body }),
+      )
+      .allowUnhandledRoutes();
+    renderPinnedNavigation([agent], server);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Codex" }),
+    );
+    const rename = await screen.findByRole("menuitem", { name: "Rename" });
+    await waitFor(() => expect(rename).toBeEnabled());
+    fireEvent.click(rename);
+
+    const input = screen.getByRole("textbox", { name: "Rename Codex" });
+    fireEvent.change(input, { target: { value: "Architect" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await waitFor(() =>
+      expect(patchAgent).toHaveBeenCalledWith({
+        body: { expected_configuration_revision: 7, name: "Architect" },
+      }),
+    );
+  });
+
+  it("disables inline rename for an Agent while its room is running", async () => {
+    const agent = { ...deletedDirectRoom(), direct_peer_active: true };
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/tenants/{tenantId}/agents", () => ({
+        items: [
+          {
+            actor: agent.direct_peer,
+            agent_type: "general",
+            configuration_revision: 7,
+            created_by: jenny,
+            status: "active",
+          },
+        ],
+        page: { has_more: false },
+      }))
+      .allowUnhandledRoutes();
+    const runtime = {
+      ...liveRuntime(),
+      client: createHttpTeamHubClient({
+        fetchRequest: server.fetch,
+        onAuthenticationRequired: () => undefined,
+      }),
+    };
+    renderInDocument(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <RoomSecondaryNavigation
+              activeRoomId={agent.id}
+              onCloseMobile={() => undefined}
+              onCreateRoom={() => undefined}
+              rooms={[agent]}
+              runningRoomIds={[agent.id]}
+              tenant={{
+                created_at: "2026-07-24T09:00:00Z",
+                id: "tenant-a",
+                name: "Northstar",
+              }}
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Codex" }),
+    );
+    const rename = await screen.findByRole("menuitem", { name: "Rename" });
+    const remove = await screen.findByRole("menuitem", {
+      name: "Delete Agent",
+    });
+    await waitFor(() => expect(remove).toBeEnabled());
+    expect(rename).toBeDisabled();
+  });
+
+  it("deletes an inactive Room from the sidebar without navigating away and falls back to Another Me when active", async () => {
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const anotherMe: TeamHubRoomListItem = {
+      ...deletedDirectRoom(),
+      direct_peer_active: true,
+      id: "room-another-me",
+      name: "Another Me",
+    };
+    const activeRoom: TeamHubRoomListItem = {
+      ...room("room-active", 0, 0),
+      created_by: jenny,
+      name: "Active Room",
+    };
+    const otherRoom: TeamHubRoomListItem = {
+      ...room("room-other", 0, 0),
+      created_by: jenny,
+      name: "Other Room",
+    };
+    const deletedIds: string[] = [];
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/rooms/{roomId}/members", () => ({
+        items: [{ actor: jenny, role: "owner" }],
+        page: { has_more: false },
+      }))
+      .on("DELETE", "/v0/rooms/{roomId}", ({ params }) => {
+        deletedIds.push(params.roomId!);
+        return new Response(null, { status: 204 });
+      })
+      .allowUnhandledRoutes();
+    const runtime = {
+      ...liveRuntime(),
+      client: createHttpTeamHubClient({
+        fetchRequest: server.fetch,
+        onAuthenticationRequired: () => undefined,
+      }),
+    };
+    function PathProbe() {
+      const location = useLocation();
+      return <output aria-label="Current path">{location.pathname}</output>;
+    }
+    renderInDocument(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter initialEntries={["/t/tenant-a/rooms/room-active/chat"]}>
+            <RoomSecondaryNavigation
+              activeRoomId="room-active"
+              anotherMeRoomId="room-another-me"
+              onCloseMobile={() => undefined}
+              onCreateRoom={() => undefined}
+              rooms={[anotherMe, activeRoom, otherRoom]}
+              tenant={{
+                created_at: "2026-07-24T09:00:00Z",
+                id: "tenant-a",
+                name: "Northstar",
+              }}
+            />
+            <PathProbe />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    // Deleting an inactive Room keeps the current route intact.
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Other Room" }),
+    );
+    const deleteOther = await screen.findByRole("menuitem", {
+      name: "Delete Room",
+    });
+    await waitFor(() => expect(deleteOther).toBeEnabled());
+    fireEvent.click(deleteOther);
+    const otherDialog = await screen.findByRole("dialog", {
+      name: "Delete Room",
+    });
+    expect(otherDialog).toHaveClass("porcelain-confirm-dialog");
+    fireEvent.click(
+      within(otherDialog).getByRole("button", { name: "Delete Room" }),
+    );
+    await waitFor(() => expect(deletedIds).toEqual(["room-other"]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByLabelText("Current path")).toHaveTextContent(
+      "/t/tenant-a/rooms/room-active/chat",
+    );
+
+    // Deleting the active Room navigates back to Another Me.
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Active Room" }),
+    );
+    const deleteActive = await screen.findByRole("menuitem", {
+      name: "Delete Room",
+    });
+    await waitFor(() => expect(deleteActive).toBeEnabled());
+    fireEvent.click(deleteActive);
+    const activeDialog = await screen.findByRole("dialog", {
+      name: "Delete Room",
+    });
+    fireEvent.click(
+      within(activeDialog).getByRole("button", { name: "Delete Room" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Current path")).toHaveTextContent(
+        "/t/tenant-a/rooms/room-another-me/chat",
+      ),
     );
   });
 
@@ -829,6 +1191,7 @@ describe("Room navigation pins", () => {
           {
             actor: agent.direct_peer,
             agent_type: "general",
+            configuration_revision: 1,
             created_by: jenny,
             status: "active",
           },
@@ -840,7 +1203,9 @@ describe("Room navigation pins", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "More actions for Codex" }),
     );
-    const remove = await screen.findByRole("menuitem", { name: "Delete" });
+    const remove = await screen.findByRole("menuitem", {
+      name: "Delete Agent",
+    });
     await waitFor(() => expect(remove).toBeEnabled());
     fireEvent.click(remove);
 
@@ -849,9 +1214,347 @@ describe("Room navigation pins", () => {
       expect(element).not.toBeNull();
       return element!;
     });
+    expect(dialog).toHaveClass("porcelain-confirm-dialog");
     // The strip ignores the pointer whenever the row is not hovered, and a
     // dialog inheriting that renders but cannot be clicked.
     expect(dialog.closest(".row-reveal-action")).toBeNull();
+  });
+
+  it("preserves cached room participation on rename and avoids seeding uncached room details", async () => {
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const leftRoom: TeamHubRoomListItem = {
+      ...room("room-left", 0, 0),
+      created_by: jenny,
+      name: "Left Room",
+    };
+    const uncachedRoom: TeamHubRoomListItem = {
+      ...room("room-uncached", 0, 0),
+      created_by: jenny,
+      name: "Uncached Room",
+    };
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/rooms/{roomId}/members", () => ({
+        items: [{ actor: jenny, role: "owner" }],
+        page: { has_more: false },
+      }))
+      .on("PATCH", "/v0/rooms/{roomId}", ({ body, params }) => ({
+        created_at: "2026-07-24T09:00:00Z",
+        created_by: jenny,
+        id: params.roomId!,
+        kind: "room",
+        name: (body as { name: string }).name,
+        tenant_id: "tenant-a",
+      }))
+      .allowUnhandledRoutes();
+    const runtime = {
+      ...liveRuntime(),
+      client: createHttpTeamHubClient({
+        fetchRequest: server.fetch,
+        onAuthenticationRequired: () => undefined,
+      }),
+    };
+    const queryClient = new QueryClient();
+    queryClient.setQueryData<TeamHubRoom>(
+      roomQueryKey("tenant-a", "room-left"),
+      {
+        created_at: "2026-07-24T09:00:00Z",
+        created_by: jenny,
+        id: "room-left",
+        kind: "room",
+        name: "Left Room",
+        participation: "left",
+        tenant_id: "tenant-a",
+        updated_at: "2026-07-24T09:00:00Z",
+      },
+    );
+    renderInDocument(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter initialEntries={["/t/tenant-a/rooms/room-left/chat"]}>
+            <RoomSecondaryNavigation
+              activeRoomId="room-left"
+              onCloseMobile={() => undefined}
+              onCreateRoom={() => undefined}
+              rooms={[leftRoom, uncachedRoom]}
+              tenant={{
+                created_at: "2026-07-24T09:00:00Z",
+                id: "tenant-a",
+                name: "Northstar",
+              }}
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    // Rename cached Room: participation stays "left" even though PATCH omits it.
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Left Room" }),
+    );
+    const renameLeft = await screen.findByRole("menuitem", { name: "Rename" });
+    await waitFor(() => expect(renameLeft).toBeEnabled());
+    fireEvent.click(renameLeft);
+    const leftInput = await screen.findByLabelText("Rename Left Room");
+    fireEvent.change(leftInput, { target: { value: "Left Room v2" } });
+    fireEvent.keyDown(leftInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<TeamHubRoom>(
+          roomQueryKey("tenant-a", "room-left"),
+        ),
+      ).toMatchObject({ name: "Left Room v2", participation: "left" }),
+    );
+
+    // Rename uncached Room: roomQueryKey stays uncached.
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Uncached Room" }),
+    );
+    const renameUncached = await screen.findByRole("menuitem", {
+      name: "Rename",
+    });
+    await waitFor(() => expect(renameUncached).toBeEnabled());
+    fireEvent.click(renameUncached);
+    const uncachedInput = await screen.findByLabelText("Rename Uncached Room");
+    fireEvent.change(uncachedInput, { target: { value: "Uncached Room v2" } });
+    fireEvent.keyDown(uncachedInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Rename Uncached Room")).toBeNull(),
+    );
+    expect(
+      queryClient.getQueryData(roomQueryKey("tenant-a", "room-uncached")),
+    ).toBeUndefined();
+  });
+
+  it("does not commit inline rename when focus moves to its own cancel button", async () => {
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const targetRoom: TeamHubRoomListItem = {
+      ...room("room-focus", 0, 0),
+      created_by: jenny,
+      name: "Focus Room",
+    };
+    let patchCalls = 0;
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/rooms/{roomId}/members", () => ({
+        items: [{ actor: jenny, role: "owner" }],
+        page: { has_more: false },
+      }))
+      .on("PATCH", "/v0/rooms/{roomId}", () => {
+        patchCalls += 1;
+        return targetRoom;
+      })
+      .allowUnhandledRoutes();
+    renderPinnedNavigation([targetRoom], server);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Focus Room" }),
+    );
+    const renameItem = await screen.findByRole("menuitem", { name: "Rename" });
+    await waitFor(() => expect(renameItem).toBeEnabled());
+    fireEvent.click(renameItem);
+
+    const input = await screen.findByLabelText("Rename Focus Room");
+    const cancelBtn = screen.getByRole("button", { name: "Cancel rename" });
+    fireEvent.change(input, { target: { value: "Should Not Save" } });
+    fireEvent.blur(input, { relatedTarget: cancelBtn });
+    expect(patchCalls).toBe(0);
+    expect(screen.getByLabelText("Rename Focus Room")).toBeInTheDocument();
+
+    fireEvent.click(cancelBtn);
+    expect(screen.queryByLabelText("Rename Focus Room")).toBeNull();
+    expect(patchCalls).toBe(0);
+  });
+
+  it("keeps the active Room cache intact until navigation commits when the sidebar reads tenantRoomsQueryKey", async () => {
+    const jenny = {
+      display_name: "Jenny",
+      id: "actor-jenny",
+      kind: "human" as const,
+      tenant_id: "tenant-a",
+    };
+    const anotherMe: TeamHubRoomListItem = {
+      ...deletedDirectRoom(),
+      direct_peer_active: true,
+      id: "room-another-me",
+      name: "Another Me",
+    };
+    const activeRoom: TeamHubRoomListItem = {
+      ...room("room-active", 0, 0),
+      created_by: jenny,
+      name: "Active Room",
+    };
+    let roomRefetchCalls = 0;
+    const server = new TeamHubTestServer()
+      .on("GET", "/v0/me", () => ({ actors: [jenny] }))
+      .on("GET", "/v0/rooms/{roomId}/members", () => ({
+        items: [{ actor: jenny, role: "owner" }],
+        page: { has_more: false },
+      }))
+      .on("GET", "/v0/rooms/{roomId}", ({ params }) => {
+        if (params.roomId === "room-active") {
+          roomRefetchCalls += 1;
+          return new Response(null, { status: 404 });
+        }
+        return anotherMe;
+      })
+      .on(
+        "DELETE",
+        "/v0/rooms/{roomId}",
+        () => new Response(null, { status: 204 }),
+      )
+      .allowUnhandledRoutes();
+    const runtime = {
+      ...liveRuntime(),
+      client: createHttpTeamHubClient({
+        fetchRequest: server.fetch,
+        onAuthenticationRequired: () => undefined,
+      }),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const initialPage: TeamHubRoomPage = {
+      items: [anotherMe, activeRoom],
+      page: { has_more: false },
+    };
+    queryClient.setQueryData(tenantRoomsQueryKey("tenant-a"), initialPage);
+    queryClient.setQueryData<TeamHubRoom>(
+      roomQueryKey("tenant-a", "room-active"),
+      {
+        created_at: "2026-07-24T09:00:00Z",
+        created_by: jenny,
+        id: "room-active",
+        kind: "room",
+        name: "Active Room",
+        tenant_id: "tenant-a",
+        updated_at: "2026-07-24T09:00:00Z",
+      },
+    );
+
+    function ActiveRoomSubscriber() {
+      const { data } = useQuery<TeamHubRoom>({
+        queryFn: () => {
+          roomRefetchCalls += 1;
+          return Promise.reject(
+            new Error("should not refetch deleted active room"),
+          );
+        },
+        queryKey: roomQueryKey("tenant-a", "room-active"),
+        staleTime: Infinity,
+      });
+      return <div data-testid="active-room-surface">{data?.name}</div>;
+    }
+
+    function LiveSidebarShell() {
+      const location = useLocation();
+      const { data } = useQuery({
+        initialData: initialPage,
+        queryFn: async () => initialPage,
+        queryKey: tenantRoomsQueryKey("tenant-a"),
+        staleTime: Infinity,
+      });
+      return (
+        <>
+          <RoomSecondaryNavigation
+            activeRoomId={
+              location.pathname.includes("room-active")
+                ? "room-active"
+                : "room-another-me"
+            }
+            anotherMeRoomId="room-another-me"
+            onCloseMobile={() => undefined}
+            onCreateRoom={() => undefined}
+            rooms={data.items}
+            tenant={{
+              created_at: "2026-07-24T09:00:00Z",
+              id: "tenant-a",
+              name: "Northstar",
+            }}
+          />
+          <Routes>
+            <Route
+              element={<ActiveRoomSubscriber />}
+              path="/t/tenant-a/rooms/room-active/chat"
+            />
+            <Route
+              element={<div data-testid="fallback-surface">Another Me</div>}
+              path="/t/tenant-a/rooms/room-another-me/chat"
+            />
+          </Routes>
+        </>
+      );
+    }
+
+    renderInDocument(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter initialEntries={["/t/tenant-a/rooms/room-active/chat"]}>
+            <LiveSidebarShell />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Active Room" }),
+    );
+    const deleteItem = await screen.findByRole("menuitem", {
+      name: "Delete Room",
+    });
+    await waitFor(() => expect(deleteItem).toBeEnabled());
+    fireEvent.click(deleteItem);
+    const dialog = await screen.findByRole("dialog", { name: "Delete Room" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete Room" }),
+    );
+
+    await screen.findByTestId("fallback-surface");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(roomQueryKey("tenant-a", "room-active")),
+      ).toBeUndefined(),
+    );
+    expect(roomRefetchCalls).toBe(0);
+  });
+
+  it("anchors keyboard-invoked context menus to the trigger instead of viewport origin", async () => {
+    const targetRoom = room("room-kbd", 0, 0);
+    renderPinnedNavigation([targetRoom]);
+    const trigger = screen.getByRole("button", {
+      name: "More actions for room-kbd",
+    });
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
+      bottom: 240,
+      height: 26,
+      left: 220,
+      right: 246,
+      toJSON: () => ({}),
+      top: 214,
+      width: 26,
+      x: 220,
+      y: 214,
+    });
+
+    fireEvent.contextMenu(screen.getByRole("link", { name: "room-kbd" }), {
+      clientX: 0,
+      clientY: 0,
+    });
+    const menu = await screen.findByRole("menu");
+    expect(menu.style.left).not.toBe("0px");
+    expect(menu.style.top).not.toBe("0px");
+    expect(Number.parseFloat(menu.style.top)).toBeGreaterThanOrEqual(100);
   });
 });
 
