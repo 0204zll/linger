@@ -34,7 +34,10 @@ import { readSetupChoice } from "@linger/local-installation/setup-selection";
 import { readByokEnvironment } from "@linger/local-installation/byok-source";
 import { localModelsEnvironment } from "@linger/local-installation/local-models";
 import { managedRuntimeEnvironment } from "@linger/local-installation/managed-codex";
-import { localmodelsComputerTool } from "@linger/local-installation/localmodels-computer";
+import {
+  localmodelsComputerTool,
+  localmodelsToolEnvironment,
+} from "@linger/local-installation/localmodels-computer";
 import {
   formatRuntimeLookupTimings,
   RUNTIME_LOOKUP_TIMINGS_EVENT,
@@ -323,4 +326,143 @@ test("formats runtime lookup timings as one JSON line", () => {
     instance: "desk\ntop",
     timings,
   });
+});
+
+test("skips synchronous localmodels tool download for BYOK and subscription installs while reusing an installed kit", async () => {
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "byok",
+    runtime: "pi",
+    runtimeModel: "openai/gpt-5",
+    environment: { PI_CODING_AGENT_DIR: "/home/runtime/localmodels/state/pi" },
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
+
+  const byokMissing = await instanceRuntime("/home", "local");
+  expect(byokMissing).toEqual({
+    setupChoice: "pi",
+    environment: {
+      LINGER_PI_PATH: "/probed/pi",
+      PI_CODING_AGENT_DIR: "/home/runtime/localmodels/state/pi",
+    },
+  });
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+    installIfMissing: false,
+  });
+
+  // Switching an older local-models setupChoice to BYOK honours model-source.json.
+  vi.mocked(localmodelsComputerTool).mockClear();
+  vi.mocked(readSetupChoice).mockResolvedValueOnce("local-models");
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "byok",
+    runtime: "pi",
+    runtimeModel: "openai/gpt-5",
+    environment: {},
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
+  await instanceRuntime("/home", "local");
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+    installIfMissing: false,
+  });
+
+  // Subscription mode also skips downloading when the kit is absent.
+  vi.mocked(localmodelsComputerTool).mockClear();
+  vi.mocked(readSetupChoice).mockResolvedValueOnce("codex");
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "subscription",
+    runtime: "codex",
+    runtimeModel: "gpt-5",
+    environment: {},
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(undefined);
+  await instanceRuntime("/home", "local");
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+  expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+    installIfMissing: false,
+  });
+
+  // When the kit is already installed, BYOK returns its paths without downloading.
+  vi.mocked(localmodelsComputerTool).mockClear();
+  const cachedTool = {
+    python: "/home/tools/localmodels/abc/python3",
+    moduleDirectory: "/home/tools/localmodels/abc/modules",
+    stateDirectory: "/home/runtime/localmodels/state",
+    baseDirectory: "/home/runtime/localmodels/models",
+  };
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "byok",
+    runtime: "pi",
+    runtimeModel: "openai/gpt-5",
+    environment: {},
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool).mockResolvedValueOnce(cachedTool);
+  vi.mocked(localmodelsToolEnvironment).mockReturnValueOnce({
+    LINGER_LOCALMODELS_PYTHON: cachedTool.python,
+  });
+  const byokCached = await instanceRuntime("/home", "local");
+  expect(byokCached?.environment.LINGER_LOCALMODELS_PYTHON).toBe(
+    cachedTool.python,
+  );
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+});
+
+test("downloads missing localmodels tool synchronously only for local-models installations", async () => {
+  const downloadedTool = {
+    python: "/home/tools/localmodels/xyz/python3",
+    moduleDirectory: "/home/tools/localmodels/xyz/modules",
+    stateDirectory: "/home/runtime/localmodels/state",
+    baseDirectory: "/home/runtime/localmodels/models",
+  };
+
+  // Explicit local mode in model-source.json falls back to synchronous download.
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+    mode: "local",
+    runtime: "pi",
+    runtimeModel: "qwen",
+    environment: {},
+    gatewayUrl: undefined,
+  });
+  vi.mocked(localmodelsComputerTool)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(downloadedTool);
+  vi.mocked(localmodelsToolEnvironment).mockReturnValueOnce({
+    LINGER_LOCALMODELS_PYTHON: downloadedTool.python,
+  });
+  const localResult = await instanceRuntime("/home", "local");
+  expect(localResult?.environment.LINGER_LOCALMODELS_PYTHON).toBe(
+    downloadedTool.python,
+  );
+  expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
+    1,
+    "/home",
+    undefined,
+    {
+      installIfMissing: false,
+    },
+  );
+  expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
+    2,
+    "/home",
+    undefined,
+  );
+
+  // Legacy local-models setupChoice (no model-source.json) also downloads when missing.
+  vi.mocked(localmodelsComputerTool).mockClear();
+  vi.mocked(readSetupChoice).mockResolvedValueOnce("local-models");
+  vi.mocked(readByokEnvironment).mockResolvedValueOnce(undefined);
+  vi.mocked(localmodelsComputerTool)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(downloadedTool);
+  await instanceRuntime("/home", "local");
+  expect(localmodelsComputerTool).toHaveBeenCalledTimes(2);
+  expect(localmodelsComputerTool).toHaveBeenNthCalledWith(
+    2,
+    "/home",
+    undefined,
+  );
 });

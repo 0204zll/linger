@@ -46,7 +46,10 @@ import { stopLocalmodelsWithDaemon } from "@linger/local-installation/daemon-loc
 import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
-import { loadInstance } from "@linger/local-installation/instance";
+import {
+  loadInstance,
+  privateDirectory,
+} from "@linger/local-installation/instance";
 import {
   isStopCoveredByCompletion,
   readStopCompletion,
@@ -55,10 +58,19 @@ import {
   foldersInUse,
   inspectNativeProcess,
 } from "@linger/local-installation/native-process";
-import { isValidSemver } from "@linger/local-installation/localmodels-active";
+import {
+  isValidSemver,
+  resolveEffectiveToolSource,
+} from "@linger/local-installation/localmodels-active";
+import {
+  localmodelsToolEnvironment,
+  localmodelsToolFromEnvironment,
+} from "@linger/local-installation/localmodels-computer";
 import {
   bundledToolArchivePath,
   ensureLocalmodelsTool,
+  localmodelsBaseDirectory,
+  localmodelsStateDirectory,
   readPublishedTool,
 } from "@linger/local-installation/localmodels-tool";
 import {
@@ -761,6 +773,9 @@ export class LocalServerModule implements Module {
   #pruning: Promise<void> = Promise.resolve();
   #preStagedSources = new Map<string, PreStagedSourceState>();
   #stagingSources = new Map<string, Promise<void>>();
+  #backgroundTool:
+    | { home: string; controller: AbortController; promise: Promise<void> }
+    | undefined;
   #abortedStaging = new WeakSet<Promise<void>>();
   #prestage: PrestageTask | undefined;
   readonly #prestageSettling = new Map<string, Promise<unknown>>();
@@ -941,6 +956,7 @@ export class LocalServerModule implements Module {
     this.#offServerChanged = ctx.bus.on("server.changed", (serverUrl) => {
       if (this.#origin && sameOrigin(this.#origin, serverUrl)) return;
       this.#cancelBackgroundReconcile();
+      void this.#cancelBackgroundLocalmodelsTool();
       this.#origin = undefined;
       if (ctx.config.get().localServer !== false)
         ctx.config.update({ localServer: false });
@@ -975,6 +991,7 @@ export class LocalServerModule implements Module {
       this.#hadRunningInstallAtStop || this.#running !== undefined;
     this.#cancelPrestage("stopped");
     this.#cancelBackgroundReconcile();
+    void this.#cancelBackgroundLocalmodelsTool();
     this.#recoveryGraceAbort?.abort();
     this.#runtimes.stopAll();
     this.#background.stop();
@@ -1000,8 +1017,22 @@ export class LocalServerModule implements Module {
     // install job before invoking `stopModels` so in-flight `localmodels
     // prepare` processes exit and release `daemon-localmodels.lock`.
     this.#installAbort?.abort();
+    const backgroundToolStopped = this.#cancelBackgroundLocalmodelsTool();
+    let backgroundToolTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.all([
       this.#background.stopAndWait(QUIT_BACKGROUND_STOP_WAIT_MS),
+      Promise.race([
+        backgroundToolStopped,
+        new Promise<void>((resolve) => {
+          backgroundToolTimer = setTimeout(
+            resolve,
+            QUIT_CANCEL_ACTIVE_TIMEOUT_MS,
+          );
+          backgroundToolTimer.unref?.();
+        }),
+      ]).finally(() => {
+        clearTimeout(backgroundToolTimer);
+      }),
       this.#installer
         ?.cancelActive(AbortSignal.timeout(QUIT_CANCEL_ACTIVE_TIMEOUT_MS))
         .catch(() => undefined),
@@ -2724,6 +2755,7 @@ export class LocalServerModule implements Module {
     if (!status.available)
       throw new Error("Running Linger on this computer is not supported here");
     this.#cancelBackgroundReconcile();
+    void this.#cancelBackgroundLocalmodelsTool();
     const installAbort = new AbortController();
     this.#installAbort = installAbort;
     const signal = AbortSignal.any([this.#abort.signal, installAbort.signal]);
@@ -3038,6 +3070,7 @@ export class LocalServerModule implements Module {
       );
       await prune;
       this.#set("ready", "Linger is running on this computer.");
+      this.#scheduleBackgroundLocalmodelsTool(home);
     } catch (error) {
       this.#endSignIn();
       if (signal.aborted) return;
@@ -5428,6 +5461,7 @@ export class LocalServerModule implements Module {
         if (signal.aborted) return;
       }
       this.#ctx?.bus.emit("local-server.changed");
+      this.#scheduleBackgroundLocalmodelsTool(record.home);
       this.#ctx?.log.info("local_server.resume_succeeded", {
         total_ms: Date.now() - startedAt,
         background: true,
@@ -5668,6 +5702,7 @@ export class LocalServerModule implements Module {
         currentRecord.origin,
       );
       this.#set("ready", "Linger is running on this computer.");
+      this.#scheduleBackgroundLocalmodelsTool(currentRecord.home);
       this.#ctx?.log.info("local_server.resume_succeeded", {
         total_ms: Date.now() - startedAt,
       });
@@ -5732,6 +5767,7 @@ export class LocalServerModule implements Module {
   // is left of that instance.
   async #reset(): Promise<void> {
     this.#cancelBackgroundReconcile();
+    void this.#cancelBackgroundLocalmodelsTool();
     const ctx = this.#ctx!;
     try {
       await rm(this.#recordFile(), { force: true });
@@ -6198,6 +6234,118 @@ export class LocalServerModule implements Module {
     });
     ctx.bus.emit("computer.runtime");
     return true;
+  }
+
+  #cancelBackgroundLocalmodelsTool(): Promise<void> {
+    const active = this.#backgroundTool;
+    if (!active) return Promise.resolve();
+    this.#backgroundTool = undefined;
+    active.controller.abort();
+    return active.promise;
+  }
+
+  // Non-local installs (BYOK / subscription) skip downloading the localmodels
+  // kit during setup and resume so Ready never stalls on the network. Stage the
+  // pinned kit asynchronously afterward and hand its paths to ComputerDaemon
+  // when idle so local models, speech, TTS, and decoupled kit updates still
+  // become available once online.
+  #scheduleBackgroundLocalmodelsTool(home: string): void {
+    const ctx = this.#ctx;
+    if (!ctx || this.#abort.signal.aborted) return;
+    if (localmodelsToolFromEnvironment(ctx.config.get().runtimeEnvironment))
+      return;
+    const normalizedHome = path.resolve(home);
+    if (
+      this.#backgroundTool &&
+      this.#backgroundTool.home === normalizedHome &&
+      !this.#backgroundTool.controller.signal.aborted
+    ) {
+      return;
+    }
+    void this.#cancelBackgroundLocalmodelsTool();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.#abort.signal, controller.signal]);
+    const promise = this.#stageBackgroundLocalmodelsTool(home, signal)
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        this.#ctx?.log.warn("local_server.background_tool_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        if (this.#backgroundTool?.controller === controller) {
+          this.#backgroundTool = undefined;
+        }
+      });
+    this.#backgroundTool = { home: normalizedHome, controller, promise };
+  }
+
+  async #stageBackgroundLocalmodelsTool(
+    home: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const distributionFile = path.join(
+      this.#options.installerDirectory,
+      "distribution.json",
+    );
+    const source = await readPublishedTool(distributionFile);
+    if (!source || signal.aborted) return;
+    const lingerVersion = await this.#resolveAppVersion();
+    if (signal.aborted) return;
+    const effective = await resolveEffectiveToolSource(home, source, {
+      ...(lingerVersion ? { lingerVersion } : {}),
+      retireStale: true,
+    });
+    if (!effective.source || signal.aborted) return;
+    const startedAt = Date.now();
+    const tool = await ensureLocalmodelsTool(
+      home,
+      { signal },
+      {
+        source: effective.source,
+        origin: effective.origin,
+        ...(effective.origin === "bundled"
+          ? { bundledArchivePath: bundledToolArchivePath(distributionFile) }
+          : {}),
+        fetcher: followHttps(this.#options.fetch ?? fetch),
+      },
+    );
+    if (signal.aborted) return;
+    const stateDirectory = localmodelsStateDirectory(home);
+    const baseDirectory = localmodelsBaseDirectory(home);
+    await privateDirectory(stateDirectory);
+    await privateDirectory(baseDirectory);
+    if (signal.aborted) return;
+    const record = await this.#readRecord();
+    if (signal.aborted) return;
+    const currentConfig = this.#ctx?.config.get();
+    if (
+      !this.#ctx ||
+      !currentConfig ||
+      record?.home !== home ||
+      currentConfig.serverUrl === undefined ||
+      !sameOrigin(currentConfig.serverUrl, record.origin) ||
+      !currentConfig.computerId ||
+      localmodelsToolFromEnvironment(currentConfig.runtimeEnvironment)
+    ) {
+      return;
+    }
+    const nextEnvironment = {
+      ...(currentConfig.runtimeEnvironment ?? {}),
+      ...localmodelsToolEnvironment({
+        python: tool.python,
+        moduleDirectory: tool.moduleDir,
+        stateDirectory,
+        baseDirectory,
+      }),
+    };
+    this.#ctx.config.update({ runtimeEnvironment: nextEnvironment });
+    this.#ctx.log.info("local_server.background_tool_ready", {
+      sha256: effective.source.sha256.slice(0, 12),
+      origin: effective.origin,
+      ms: Date.now() - startedAt,
+    });
+    this.#ctx.bus.emit("computer.runtime");
   }
 
   // Reads the desktop instance's current origin from instance.json via the

@@ -1277,7 +1277,15 @@ building a package.
   section, which the daemon's model library runs. Every `--resume` reports
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
-  the daemon knew the tool gains it. Local model startup restore runs inside
+  the daemon knew the tool gains it. Non-local installs (BYOK / subscription)
+  skip downloading a missing `localmodels` kit during setup and resume; once
+  Ready (or post-fast-ready port-move reconcile) completes with no complete
+  `LINGER_LOCALMODELS_*` tool set in `runtimeEnvironment`, `LocalServerModule`
+  stages the effective kit asynchronously (aborting on `stopLocalModelsOnQuit`,
+  `stop`, `#reset`, `server.changed`, and a new `#install`), merges its four
+  paths into `runtimeEnvironment`, logs `local_server.background_tool_ready`
+  (or `local_server.background_tool_failed` on error without leaving Ready),
+  and emits `computer.runtime`. Local model startup restore runs inside
   the Go Computer Daemon itself and republishes snapshots and the Pi model
   catalog in-place without restarting the daemon.
 - `LINGER_BUNDLED_LOCALMODELS_KIT_DIR`: optional packaging-time directory

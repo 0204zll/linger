@@ -88,7 +88,11 @@ export async function instanceRuntime(
           : managedRuntimeEnvironment(home, value.root),
       ),
       timed("localModels", () => localModelsEnvironment(value)),
-      timed("tool", () => localmodelsComputerTool(home, pinnedToolSource())),
+      timed("tool", () =>
+        localmodelsComputerTool(home, pinnedToolSource(), {
+          installIfMissing: false,
+        }),
+      ),
     ]);
     if (setupChoiceResult.status === "rejected") throw setupChoiceResult.reason;
     if (byokResult.status === "rejected") throw byokResult.reason;
@@ -99,7 +103,19 @@ export async function instanceRuntime(
     const byok = byokResult.value;
     const managedEnv = managedEnvResult.value;
     const modelsEnv = modelsEnvResult.value;
-    const tool = toolResult.value;
+    let tool = toolResult.value;
+    // Only installations actively configured for local models block runtime
+    // lookup to download or repair a missing localmodels kit; BYOK and
+    // subscription installs reuse an already-installed kit immediately and let
+    // Desktop stage a missing kit in the background after Ready.
+    const requiresLocalModelsTool = byok
+      ? byok.mode === "local"
+      : setupChoice === "local-models";
+    if (!tool && requiresLocalModelsTool) {
+      tool = await timed("tool", () =>
+        localmodelsComputerTool(home, pinnedToolSource()),
+      );
+    }
     const found: Record<string, string | undefined> = {
       ...managedEnv,
       ...modelsEnv,

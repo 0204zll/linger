@@ -46,9 +46,11 @@ it("names no tool unless all four paths are absolute", () => {
 });
 
 const ensure = vi.hoisted(() => vi.fn());
+const installed = vi.hoisted(() => vi.fn());
 vi.mock("./localmodels-tool.js", () => ({
   configuredDevTool: () => undefined,
   ensureLocalmodelsTool: ensure,
+  installedPinnedTool: installed,
   localmodelsStateDirectory: (home: string) =>
     path.join(home, "runtime", "localmodels", "state"),
   localmodelsBaseDirectory: (home: string) =>
@@ -59,6 +61,7 @@ const homes: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   ensure.mockReset();
+  installed.mockReset();
   await Promise.all(
     homes.splice(0).map((home) => rm(home, { recursive: true, force: true })),
   );
@@ -91,4 +94,42 @@ it("follows the tool source its caller passes, not the process environment", asy
     baseDirectory: path.join(where, "runtime", "localmodels", "models"),
   });
   expect(ensure).toHaveBeenCalledWith(where, {}, { source, origin: "bundled" });
+});
+
+it("skips downloading when installIfMissing is false", async () => {
+  const source = { sha256: "shipped" } as LocalmodelsToolSource;
+  const where = await home();
+
+  installed.mockResolvedValueOnce(undefined);
+  expect(
+    await localmodelsComputerTool(where, source, { installIfMissing: false }),
+  ).toBeUndefined();
+  expect(installed).toHaveBeenCalledWith(where, source, {});
+  expect(ensure).not.toHaveBeenCalled();
+
+  installed.mockResolvedValueOnce({
+    python: path.join(where, "kit", "python3"),
+    moduleDir: path.join(where, "kit"),
+  });
+  expect(
+    await localmodelsComputerTool(where, source, {
+      installIfMissing: false,
+      lingerVersion: "0.2.0",
+    }),
+  ).toEqual({
+    python: path.join(where, "kit", "python3"),
+    moduleDirectory: path.join(where, "kit"),
+    stateDirectory: path.join(where, "runtime", "localmodels", "state"),
+    baseDirectory: path.join(where, "runtime", "localmodels", "models"),
+  });
+  expect(installed).toHaveBeenLastCalledWith(where, source, {
+    lingerVersion: "0.2.0",
+  });
+  expect(ensure).not.toHaveBeenCalled();
+
+  installed.mockRejectedValueOnce(new Error("verification failed"));
+  expect(
+    await localmodelsComputerTool(where, source, { installIfMissing: false }),
+  ).toBeUndefined();
+  expect(ensure).not.toHaveBeenCalled();
 });

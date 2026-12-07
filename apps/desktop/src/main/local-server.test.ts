@@ -7723,6 +7723,336 @@ describe("LocalServerModule after a restart", () => {
     }
   });
 
+  it("stages a missing localmodelsTool in the background after Ready without blocking and emits computer.runtime", async () => {
+    const info = vi.spyOn(silentLog, "info");
+    try {
+      const root = tempDirectory();
+      const tool = buildLocalmodelsArchive(root);
+      const toolSource = {
+        url: "https://cdn.example/localmodels-bg.tgz",
+        sha256: tool.sha256,
+        bytes: tool.bytes.length,
+        sourceCommit: "a".repeat(40),
+        manifestSha256: tool.manifestSha256,
+      };
+      let releaseDownload!: () => void;
+      const downloadStarted = new Promise<void>((resolve) => {
+        const ready = resolve;
+        releaseDownload = ready;
+      });
+      let downloadGateResolve!: () => void;
+      const downloadGate = new Promise<void>((resolve) => {
+        downloadGateResolve = resolve;
+      });
+      let fetchCalls = 0;
+      const fetcher = (async (input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === toolSource.url) {
+          fetchCalls += 1;
+          releaseDownload();
+          await downloadGate;
+          return new Response(tool.bytes, {
+            headers: { "content-length": String(tool.bytes.length) },
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+
+      const f = fixture(
+        { platform: process.platform, arch: process.arch, fetch: fetcher },
+        {
+          ...enrolled,
+          runtimeEnvironment: {
+            LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+          },
+        },
+        (home) => {
+          writeFileSync(
+            path.join(path.dirname(home), "installer", "distribution.json"),
+            JSON.stringify({
+              platform: process.platform,
+              arch: process.arch,
+              nativeSources: [
+                { target: `${process.platform}-${process.arch}` },
+              ],
+              localmodelsTool: toolSource,
+            }),
+          );
+          mkdirSync(path.join(home, "desktop"), { recursive: true });
+          writeFileSync(
+            path.join(home, "region.json"),
+            JSON.stringify({
+              schema: 1,
+              region: "global",
+              resolved_at: new Date().toISOString(),
+              method: "probe",
+            }),
+          );
+          writeFileSync(
+            path.join(home, "desktop", "local-server.json"),
+            JSON.stringify({
+              home,
+              repo: "/source",
+              origin: "http://localhost:3000",
+            }),
+          );
+        },
+      );
+      const runtimeEvents: number[] = [];
+      const offRuntime = f.bus.on("computer.runtime", () => {
+        runtimeEvents.push(Date.now());
+      });
+      try {
+        await f.host.start();
+        await waitForInstaller(() =>
+          expect(f.module.status().phase).toBe("ready"),
+        );
+        await downloadStarted;
+        // Ready already landed while the kit download is still held open.
+        expect(f.module.status().phase).toBe("ready");
+        expect(fetchCalls).toBe(1);
+        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+          undefined,
+        );
+
+        downloadGateResolve();
+        await waitForInstaller(() =>
+          expect(
+            f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+          ).toBe(
+            path.join(
+              f.home,
+              "tools",
+              "localmodels",
+              toolSource.sha256,
+              "modules",
+            ),
+          ),
+        );
+        expect(
+          f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+        ).toBeTruthy();
+        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_STATE).toBe(
+          path.join(f.home, "runtime", "localmodels", "state"),
+        );
+        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_BASE_DIR).toBe(
+          path.join(f.home, "runtime", "localmodels", "models"),
+        );
+        expect(f.config().runtimeEnvironment?.LINGER_PI_PATH).toBe(
+          "/home/runtime/bundled-pi/bin/pi",
+        );
+        expect(runtimeEvents.length).toBeGreaterThanOrEqual(1);
+        expect(info).toHaveBeenCalledWith(
+          "local_server.background_tool_ready",
+          expect.objectContaining({
+            sha256: toolSource.sha256.slice(0, 12),
+            origin: "bundled",
+          }),
+        );
+      } finally {
+        offRuntime();
+        downloadGateResolve();
+        await f.host.stop("quit");
+      }
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("keeps phase ready and logs a warning when background localmodelsTool staging fails offline", async () => {
+    const warn = vi.spyOn(silentLog, "warn");
+    try {
+      const toolSource = {
+        url: "https://cdn.example/localmodels-offline.tgz",
+        sha256: "b".repeat(64),
+        bytes: 128,
+        sourceCommit: "a".repeat(40),
+        manifestSha256: "c".repeat(64),
+      };
+      const fetcher = (async (input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === toolSource.url) {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+
+      const f = fixture(
+        { platform: process.platform, arch: process.arch, fetch: fetcher },
+        enrolled,
+        (home) => {
+          writeFileSync(
+            path.join(path.dirname(home), "installer", "distribution.json"),
+            JSON.stringify({
+              platform: process.platform,
+              arch: process.arch,
+              nativeSources: [
+                { target: `${process.platform}-${process.arch}` },
+              ],
+              localmodelsTool: toolSource,
+            }),
+          );
+          mkdirSync(path.join(home, "desktop"), { recursive: true });
+          writeFileSync(
+            path.join(home, "region.json"),
+            JSON.stringify({
+              schema: 1,
+              region: "global",
+              resolved_at: new Date().toISOString(),
+              method: "probe",
+            }),
+          );
+          writeFileSync(
+            path.join(home, "desktop", "local-server.json"),
+            JSON.stringify({
+              home,
+              repo: "/source",
+              origin: "http://localhost:3000",
+            }),
+          );
+        },
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await waitForInstaller(() =>
+        expect(warn).toHaveBeenCalledWith(
+          "local_server.background_tool_failed",
+          expect.objectContaining({ error: expect.any(String) }),
+        ),
+      );
+      expect(f.module.status().phase).toBe("ready");
+      await f.host.stop("quit");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("cancels in-flight background localmodelsTool staging on stopLocalModelsOnQuit and server.changed", async () => {
+    const toolSource = {
+      url: "https://cdn.example/localmodels-cancel.tgz",
+      sha256: "d".repeat(64),
+      bytes: 128,
+      sourceCommit: "a".repeat(40),
+      manifestSha256: "e".repeat(64),
+    };
+    const observedSignals: AbortSignal[] = [];
+    const makeFixture = () => {
+      let notifyStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        notifyStarted = resolve;
+      });
+      const fetcher = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url === toolSource.url) {
+          const signal = init?.signal;
+          if (signal) observedSignals.push(signal);
+          notifyStarted();
+          await new Promise<never>((_resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new Error("aborted"));
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => reject(signal.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch;
+      const f = fixture(
+        {
+          platform: process.platform,
+          arch: process.arch,
+          fetch: fetcher,
+          stopLocalModels: vi.fn(async () => ({
+            stopped: [],
+            failed: [],
+            skipped: true,
+          })) as never,
+        },
+        enrolled,
+        (home) => {
+          writeFileSync(
+            path.join(path.dirname(home), "installer", "distribution.json"),
+            JSON.stringify({
+              platform: process.platform,
+              arch: process.arch,
+              nativeSources: [
+                { target: `${process.platform}-${process.arch}` },
+              ],
+              localmodelsTool: toolSource,
+            }),
+          );
+          mkdirSync(path.join(home, "desktop"), { recursive: true });
+          writeFileSync(
+            path.join(home, "region.json"),
+            JSON.stringify({
+              schema: 1,
+              region: "global",
+              resolved_at: new Date().toISOString(),
+              method: "probe",
+            }),
+          );
+          writeFileSync(
+            path.join(home, "desktop", "local-server.json"),
+            JSON.stringify({
+              home,
+              repo: "/source",
+              origin: "http://localhost:3000",
+            }),
+          );
+        },
+      );
+      return { f, started };
+    };
+
+    // 1) stopLocalModelsOnQuit aborts staging before host.stop("quit") runs.
+    const quitCase = makeFixture();
+    const quitRuntimeEvents: number[] = [];
+    const offQuit = quitCase.f.bus.on("computer.runtime", () => {
+      quitRuntimeEvents.push(Date.now());
+    });
+    try {
+      await quitCase.f.host.start();
+      await waitForInstaller(() =>
+        expect(quitCase.f.module.status().phase).toBe("ready"),
+      );
+      await quitCase.started;
+      expect(observedSignals[0]?.aborted).toBe(false);
+      await quitCase.f.module.stopLocalModelsOnQuit();
+      expect(observedSignals[0]?.aborted).toBe(true);
+      expect(
+        quitCase.f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+      ).toBe(undefined);
+      expect(quitRuntimeEvents).toHaveLength(0);
+    } finally {
+      offQuit();
+      await quitCase.f.host.stop("quit");
+    }
+
+    // 2) Switching to a remote server (server.changed) aborts staging.
+    const switchCase = makeFixture();
+    try {
+      await switchCase.f.host.start();
+      await waitForInstaller(() =>
+        expect(switchCase.f.module.status().phase).toBe("ready"),
+      );
+      await switchCase.started;
+      expect(observedSignals[1]?.aborted).toBe(false);
+      switchCase.f.bus.emit("server.changed", "https://remote.example");
+      expect(observedSignals[1]?.aborted).toBe(true);
+    } finally {
+      await switchCase.f.host.stop("quit");
+    }
+  });
+
   it("stages incoming Shell bundled kit during prepareUpdateTool without mutating running active.json", async () => {
     const root = tempDirectory();
     const tool = buildLocalmodelsArchive(root);

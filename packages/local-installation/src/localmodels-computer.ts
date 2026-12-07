@@ -5,6 +5,7 @@ import { resolveEffectiveToolSource } from "./localmodels-active.js";
 import {
   configuredDevTool,
   ensureLocalmodelsTool,
+  installedPinnedTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
   type LocalmodelsToolLocation,
@@ -38,13 +39,30 @@ export async function localmodelsComputerTool(
     signal?: AbortSignal;
     lingerVersion?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
+    /** When false, returns an already-installed verified kit without downloading. Defaults to true. */
+    installIfMissing?: boolean;
   } = {},
 ): Promise<LocalmodelsComputerTool | undefined> {
   if (!source) return undefined;
   const devTool = configuredDevTool();
-  let tool: LocalmodelsToolLocation;
+  let tool: LocalmodelsToolLocation | undefined;
   if (devTool && source.url?.startsWith("https://dev.invalid/")) {
     tool = devTool;
+  } else if (options.installIfMissing === false) {
+    try {
+      tool = await installedPinnedTool(home, source, {
+        ...(options.lingerVersion
+          ? { lingerVersion: options.lingerVersion }
+          : {}),
+        ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+      });
+    } catch {
+      // Treat an unreadable or unverified kit as absent during non-blocking
+      // lookup so BYOK/subscription startup never stalls; background staging
+      // or an explicit local-models install repairs it via ensureLocalmodelsTool.
+      return undefined;
+    }
+    if (!tool) return undefined;
   } else {
     const effective = await resolveEffectiveToolSource(home, source, {
       ...(options.lingerVersion
@@ -54,7 +72,8 @@ export async function localmodelsComputerTool(
       retireStale: true,
     });
     if (!effective.source) return undefined;
-    tool = await ensureLocalmodelsTool(home, options, {
+    const { installIfMissing: _installIfMissing, ...ensureOptions } = options;
+    tool = await ensureLocalmodelsTool(home, ensureOptions, {
       source: effective.source,
       origin: effective.origin,
     });

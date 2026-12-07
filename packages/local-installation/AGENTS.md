@@ -739,7 +739,14 @@ verified kits newer than bundled, retiring overtaken or incompatible records
 when `retireStale` is enabled, and enforcing channel gating and
 `LINGER_APP_VERSION` compatibility). `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
-reconcile through `resolveEffectiveToolSource`. `prepareLocalmodelsTool` checks
+reconcile through `resolveEffectiveToolSource`. Passing
+`installIfMissing: false` to `localmodelsComputerTool` returns an
+already-installed verified kit via `installedPinnedTool` without downloading
+(treating an unverified kit as absent); installer `instanceRuntime` uses that
+non-blocking probe first and only downloads synchronously when the active mode
+is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
+leaving BYOK and subscription Desktop installs to warm-stage the kit in the
+background after Ready. `prepareLocalmodelsTool` checks
 for an optional sibling `bundled-localmodels-kit.tgz` beside `distribution.json`
 (via `bundledToolArchivePath` / `LINGER_LOCALMODELS_TOOL_ARCHIVE`) only when
 preparing `origin === "bundled"` (never for independently upgraded `active`
