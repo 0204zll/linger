@@ -133,6 +133,18 @@ is unchanged. Invalid JSON remains `DOCUMENT_SOURCE_INVALID`.
 
 - `pnpm --filter @linger/node-services check`: typecheck and lint
   concurrently, then test. `make check-node-services` runs the same gate.
+- `make check-node-services-static`: run `typecheck` and `lint` concurrently.
+- `make check-node-services-tests [PROJECTS="<project> ..."]`: run Vitest
+  tests, optionally filtered to one or more Vitest projects (`roles`, `agent`,
+  `agent-process`, `document`).
+- `make check-node-services-postgres`: run the PostgreSQL integration tests
+  serially (`--no-file-parallelism --maxWorkers=1`) against dedicated migrated
+  databases; fails closed (exit 2) when `MEMORY_CHUNK_TEST_DATABASE_URL` or
+  `MEMORY_SOURCE_TEST_DATABASE_URL` is unset or empty.
+- In CI, `check (node-services)` aggregates `node-services static`, the
+  project-grouped `node-services tests` matrix (`roles`, `agent` +
+  `agent-process`, `document`), and `node-services postgres`. The PostgreSQL
+  integration job also runs when TeamHub migrations change.
 - `pnpm --filter @linger/node-services exec vitest run <test-file>`: run
   one test.
 - `pnpm dev:node-services` (root): start every role through

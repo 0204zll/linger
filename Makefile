@@ -1,7 +1,7 @@
 .PHONY: contracts-generate contracts-verify computer-release-local source-archive source-dependencies
 .PHONY: check-teamhub-cli check-installer check-desktop check-chrome-extension
 .PHONY: check check-planned check-heavy-lane check-web check-web-static check-web-tests
-.PHONY: check-computer check-computer-go check-computer-release check-node-services check-voice-runtime
+.PHONY: check-computer check-computer-go check-computer-release check-node-services check-node-services-static check-node-services-tests check-node-services-postgres check-voice-runtime
 .PHONY: check-teamhub check-teamhub-tooling check-teamhub-integration
 .PHONY: check-teamhub-integration-process check-teamhub-integration-migrations
 .PHONY: check-contracts check-packages check-scripts check-scripts-fast check-scripts-heavy check-docs check-repository check-repository-gate
@@ -107,8 +107,35 @@ check-web-static:
 check-web-tests:
 	$(WEB_TESTS)$(if $(SHARD), --shard=$(SHARD))
 
+NODE_SERVICES_TYPES = pnpm --filter @linger/node-services typecheck
+NODE_SERVICES_LINT = pnpm --filter @linger/node-services lint
+NODE_SERVICES_POSTGRES_TESTS := \
+	tests/document/bodies.postgres.test.ts \
+	tests/memory/chunk-index-sql.test.ts \
+	tests/memory/scheduler-state.postgres.test.ts \
+	tests/memory/session-facts.postgres.test.ts \
+	tests/memory/session-source-sql.test.ts \
+	tests/memory/source-retention.postgres.test.ts \
+	tests/memory/wiki-index.postgres.test.ts
+
 check-node-services:
 	pnpm --filter @linger/node-services check
+
+# CI runs these as separate jobs; check-node-services stays the local entry point.
+check-node-services-static:
+	pnpm exec concurrently --success all --names types,lint \
+		"$(NODE_SERVICES_TYPES)" \
+		"$(NODE_SERVICES_LINT)"
+
+check-node-services-tests:
+	pnpm --filter @linger/node-services exec vitest run$(foreach project,$(PROJECTS), --project $(project))
+
+check-node-services-postgres:
+	@test -n "$${MEMORY_CHUNK_TEST_DATABASE_URL:-}" && test -n "$${MEMORY_SOURCE_TEST_DATABASE_URL:-}" || { \
+		echo "Set MEMORY_CHUNK_TEST_DATABASE_URL and MEMORY_SOURCE_TEST_DATABASE_URL before running check-node-services-postgres" >&2; \
+		exit 2; \
+	}
+	pnpm --filter @linger/node-services exec vitest run --no-file-parallelism --maxWorkers=1 $(NODE_SERVICES_POSTGRES_TESTS)
 
 check-computer:
 	pnpm --filter @linger/computer typecheck

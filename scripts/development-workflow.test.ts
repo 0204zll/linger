@@ -830,6 +830,13 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
     )?.[1];
     expect(testComposeImage).toBeTruthy();
     const ciWorkflow = await readRepositoryFile(".github/workflows/ci.yml");
-    expect(ciWorkflow).toContain(`image: ${testComposeImage}`);
+    const ciPgvectorImages = Array.from(
+      ciWorkflow.matchAll(/^\s*image:\s*"?(pgvector\/pgvector:[^\s"]+)"?/gm),
+      (match) => match[1],
+    );
+    expect(ciPgvectorImages.length).toBeGreaterThanOrEqual(2);
+    for (const image of ciPgvectorImages) {
+      expect(image).toBe(testComposeImage);
+    }
   });
 });

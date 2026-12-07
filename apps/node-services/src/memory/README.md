@@ -753,7 +753,7 @@ triggers no generation.
 
 ### PostgreSQL tests
 
-`tests/memory/*.postgres.test.ts`, `chunk-index-sql.test.ts` and `session-source-sql.test.ts` are skipped by default
+`tests/document/bodies.postgres.test.ts`, `tests/memory/*.postgres.test.ts`, `tests/memory/chunk-index-sql.test.ts`, and `tests/memory/session-source-sql.test.ts` are skipped by default
 and run only when these variables are set, and only against a dedicated localhost database:
 
 - `MEMORY_SOURCE_TEST_DATABASE_URL`: the database name must be `memory_source_test`. The tests clear its Tenants and Accounts.
@@ -762,11 +762,11 @@ and run only when these variables are set, and only against a dedicated localhos
 
 Initialize each database with the TeamHub migrations first (in `apps/teamhub`, run
 `TEAMHUB_DATABASE_URL=<database URL> go run ./cmd/migrate`). Tests that share a database clear each other's tables,
-so run them serially:
+so run them serially from the repository root with `make check-node-services-postgres` (which fails closed unless both `MEMORY_CHUNK_TEST_DATABASE_URL` and `MEMORY_SOURCE_TEST_DATABASE_URL` are set), or directly:
 
 ```bash
 cd apps/node-services
-pnpm exec vitest run --no-file-parallelism tests/memory/*.postgres.test.ts tests/memory/chunk-index-sql.test.ts tests/memory/session-source-sql.test.ts
+pnpm exec vitest run --no-file-parallelism --maxWorkers=1 tests/document/bodies.postgres.test.ts tests/memory/*.postgres.test.ts tests/memory/chunk-index-sql.test.ts tests/memory/session-source-sql.test.ts
 ```
 
 ### Failure isolation between refresh and indexing

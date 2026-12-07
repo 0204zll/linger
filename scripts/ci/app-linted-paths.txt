@@ -1,5 +1,8 @@
 apps/web/src/
 apps/web/e2e/
+apps/node-services/src/
+apps/node-services/tests/
+apps/node-services/scripts/
 apps/desktop/src/
 apps/desktop/scripts/
 apps/teamhub-cli/

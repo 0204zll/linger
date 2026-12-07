@@ -2,10 +2,14 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { parse } from "yaml";
 
+const repositoryRoot = new URL("../../..", import.meta.url);
+const currentTestFile = fileURLToPath(import.meta.url);
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
 const concurrentlyCli = join(
@@ -84,3 +88,83 @@ const timer = setInterval(() => {
   },
   10_000,
 );
+
+it("keeps node-services CI projects and PostgreSQL test list in sync", async () => {
+  const readRepositoryFile = (repoRelativePath: string) =>
+    readFile(new URL(repoRelativePath, repositoryRoot), "utf8");
+
+  const vitestConfig = await readRepositoryFile(
+    "apps/node-services/vitest.config.ts",
+  );
+  const projectsIndex = vitestConfig.indexOf("projects:");
+  expect(projectsIndex).toBeGreaterThan(-1);
+  const declaredProjects = Array.from(
+    vitestConfig.slice(projectsIndex).matchAll(/\bname:\s*["']([^"']+)["']/g),
+    (match) => match[1] ?? "",
+  ).filter(Boolean);
+  expect(declaredProjects.length).toBeGreaterThan(0);
+
+  const ci = parse(await readRepositoryFile(".github/workflows/ci.yml")) as {
+    jobs: {
+      node_services_tests: {
+        strategy: {
+          matrix: {
+            include: { group: string; projects: string }[];
+          };
+        };
+      };
+    };
+  };
+  const ciProjects =
+    ci.jobs.node_services_tests.strategy.matrix.include.flatMap((entry) =>
+      entry.projects.trim().split(/\s+/).filter(Boolean),
+    );
+  expect(ciProjects.length).toBe(new Set(ciProjects).size);
+  expect([...ciProjects].sort()).toEqual([...declaredProjects].sort());
+
+  const nodeServicesRoot = fileURLToPath(
+    new URL("apps/node-services", repositoryRoot),
+  );
+  const entries = await readdir(join(nodeServicesRoot, "tests"), {
+    recursive: true,
+    withFileTypes: true,
+  });
+  const postgresTestFiles: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.test\.[cm]?[jt]sx?$/.test(entry.name)) {
+      continue;
+    }
+    const absolutePath = join(entry.parentPath, entry.name);
+    if (absolutePath === currentTestFile) {
+      continue;
+    }
+    const source = await readFile(absolutePath, "utf8");
+    if (/\bMEMORY_(?:CHUNK|SOURCE)_TEST_DATABASE_URL\b/.test(source)) {
+      postgresTestFiles.push(
+        relative(nodeServicesRoot, absolutePath).split(sep).join("/"),
+      );
+    }
+  }
+  expect(postgresTestFiles.length).toBeGreaterThan(0);
+
+  const makefile = (await readRepositoryFile("Makefile")).replace(
+    /\r\n/g,
+    "\n",
+  );
+  const listMatch = makefile.match(
+    /^NODE_SERVICES_POSTGRES_TESTS\s*:?=\s*((?:.*\\\n)*.*)$/m,
+  );
+  const rawPostgresTests = listMatch?.[1];
+  expect(rawPostgresTests).toBeTruthy();
+  const makefilePostgresTests = (rawPostgresTests ?? "")
+    .replace(/\\\n/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  expect(makefilePostgresTests.length).toBe(
+    new Set(makefilePostgresTests).size,
+  );
+  expect([...makefilePostgresTests].sort()).toEqual(
+    [...postgresTestFiles].sort(),
+  );
+});

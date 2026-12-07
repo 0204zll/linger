@@ -30,6 +30,16 @@ describe("CI outputs", () => {
       "packages/service-kit/src/index.ts",
       "contracts/generated/typescript/src/index.ts",
     ],
+    "node-services": [
+      "apps/node-services/src/main.ts",
+      "apps/teamhub-cli/src/main.ts",
+      "apps/computer/local-daemon/internal/permission/action.go",
+      "apps/teamhub/internal/permissionreview/service.go",
+      "apps/teamhub/internal/typedcard/decision_runtime_permission.go",
+      "packages/document-model/src/index.ts",
+      "contracts/runner-gateway/envelope.schema.json",
+      "scripts/test-fixtures/example.mjs",
+    ],
     packages: [
       "packages/document-model/src/index.ts",
       "contracts/generated/typescript/src/index.ts",
@@ -77,6 +87,7 @@ describe("CI outputs", () => {
       ".github/workflows/ci.yml",
     ],
     "teamhub-migrations": [
+      "apps/teamhub/cmd/migrate/main.go",
       "apps/teamhub/migrations/00898_voice_settings.sql",
       "apps/teamhub/internal/platform/migrations/migrations.go",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
@@ -102,6 +113,7 @@ describe("CI outputs", () => {
   ];
   const nodeKeys = [
     "web",
+    "node-services",
     "packages",
     "teamhub-cli",
     "chrome-extension",
@@ -141,6 +153,7 @@ describe("CI outputs", () => {
     const outputs = ci(["apps/teamhub/internal/app/app.go"]);
     expect(outputs.teamhub).toBe("true");
     expect(outputs["teamhub-migrations"]).toBe("false");
+    expect(outputs["node-services"]).toBe("false");
   });
 
   it("keeps a nested package.json out of the everything set", () => {
@@ -199,6 +212,7 @@ describe("local plan", () => {
       installer: "true",
       desktop: "true",
       web: "false",
+      "node-services": "false",
       "teamhub-cli": "false",
     });
   });
@@ -207,6 +221,7 @@ describe("local plan", () => {
     expect(ci(["packages/document-model/src/index.ts"])).toMatchObject({
       packages: "true",
       web: "true",
+      "node-services": "true",
       installer: "false",
       desktop: "false",
       "teamhub-cli": "false",

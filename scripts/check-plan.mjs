@@ -159,6 +159,7 @@ export const TARGETS = [
     // TeamHub sources and shared fixtures.
     target: "check-node-services",
     lane: "heavy",
+    ci: "node-services",
     packages: ["apps/node-services"],
     paths: [
       "apps/computer/local-daemon/",
@@ -198,6 +199,7 @@ export const TARGETS = [
     ci: "teamhub-migrations",
     local: false,
     paths: [
+      "apps/teamhub/cmd/migrate/",
       "apps/teamhub/migrations/",
       "apps/teamhub/internal/platform/migrations/",
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
