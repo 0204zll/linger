@@ -221,7 +221,7 @@ func (c *notionConverter) blocks(parent ast.Node, depth int) ([]map[string]any, 
 		return nil, fmt.Errorf("Markdown nesting exceeds the supported depth")
 	}
 	out := []map[string]any{}
-	for n := parent.FirstChild(); n != nil; n = n.NextSibling() {
+	for n := nextNotionBlock(parent.FirstChild()); n != nil; n = nextNotionBlock(n.NextSibling()) {
 		c.count++
 		if c.count > 500 {
 			return nil, fmt.Errorf("too many blocks")
@@ -268,7 +268,7 @@ func (c *notionConverter) blocks(parent ast.Node, depth int) ([]map[string]any, 
 					return nil, fmt.Errorf("list items must start with text")
 				}
 				data := first["paragraph"].(map[string]any)
-				if box, ok := item.FirstChild().FirstChild().(*ext.TaskCheckBox); ok {
+				if box, ok := nextNotionBlock(item.FirstChild()).FirstChild().(*ext.TaskCheckBox); ok {
 					listKind = "to_do"
 					data["checked"] = box.IsChecked
 				}
@@ -342,4 +342,12 @@ func (c *notionConverter) blocks(parent ast.Node, depth int) ([]map[string]any, 
 		out = append(out, block)
 	}
 	return out, nil
+}
+
+// Reference definitions resolve links during parsing and produce no Notion block.
+func nextNotionBlock(n ast.Node) ast.Node {
+	for n != nil && n.Kind() == ast.KindLinkReferenceDefinition {
+		n = n.NextSibling()
+	}
+	return n
 }

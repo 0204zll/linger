@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -70,5 +71,20 @@ func TestNotionLinksAreNotRestrictedLikeExternalImages(t *testing.T) {
 		if _, err := prepareNotionBody(value, true); err == nil {
 			t.Errorf("accepted %s", value)
 		}
+	}
+}
+
+func TestNotionReferenceLinksMatchInlineLinks(t *testing.T) {
+	const url = "https://example.com/guide"
+	referenced, err := prepareNotionBody("[guide]: "+url+"\n\n[Read more][guide]", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline, err := prepareNotionBody("[Read more]("+url+")", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(referenced.Blocks, inline.Blocks) {
+		t.Fatalf("reference blocks = %#v, want %#v", referenced.Blocks, inline.Blocks)
 	}
 }

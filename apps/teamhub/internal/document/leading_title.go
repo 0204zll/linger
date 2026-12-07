@@ -19,7 +19,11 @@ var setextH1Underline = regexp.MustCompile(`^ {0,3}=+[ \t]*$`)
 func stripLeadingTitle(source string) string {
 	raw := []byte(source)
 	root := markdown.Parser().Parse(text.NewReader(raw))
-	heading, ok := root.FirstChild().(*ast.Heading)
+	first := root.FirstChild()
+	for first != nil && first.Kind() == ast.KindLinkReferenceDefinition {
+		first = first.NextSibling()
+	}
+	heading, ok := first.(*ast.Heading)
 	if !ok || heading.Level != 1 || heading.Lines().Len() == 0 {
 		return source
 	}
@@ -27,7 +31,17 @@ func stripLeadingTitle(source string) string {
 	if next := lineEnd(raw, end); next > end && setextH1Underline.Match(bytes.TrimRight(raw[end:next], "\r\n")) {
 		end = next
 	}
-	return string(bytes.TrimLeft(raw[end:], " \t\r\n"))
+	body := string(bytes.TrimLeft(raw[end:], " \t\r\n"))
+	if heading.PreviousSibling() != nil {
+		if body == "" {
+			return ""
+		}
+		// Keep a blank line after leading reference definitions so the remaining
+		// body cannot be parsed as a CommonMark link title or setext underline.
+		start := bytes.LastIndexByte(raw[:heading.Lines().At(0).Start], '\n') + 1
+		return string(bytes.TrimRight(raw[:start], " \t\r\n")) + "\n\n" + body
+	}
+	return body
 }
 
 // lineEnd returns the offset just past the line holding offset.

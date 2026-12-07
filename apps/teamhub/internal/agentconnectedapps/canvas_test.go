@@ -99,6 +99,29 @@ func TestCanvasMailBodyDropsHeaderAndReferencesImagesByCID(t *testing.T) {
 	}
 }
 
+func TestMailMarkdownHTMLKeepsQuoteAndFiltersNonWebDestination(t *testing.T) {
+	markdown := "> Notes\n>\n> See [guide](https://example.com/guide) or [attachment](data&colon;text/plain,hello)."
+	html, err := MailMarkdownHTML(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"<blockquote>", `href="https://example.com/guide">guide</a>`, `href="">attachment</a>`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q in %s", want, html)
+		}
+	}
+}
+
+func TestMailMarkdownHTMLHandlesQuotedTabBacktickWithoutNewline(t *testing.T) {
+	html, err := MailMarkdownHTML("> \t`")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html, "<blockquote>") {
+		t.Fatalf("html=%q, want blockquote", html)
+	}
+}
+
 func TestMailImagesKeepTheirCanvasWidth(t *testing.T) {
 	html := `<p><img src="cid:asset_card.0a1b2c3d@linger" alt="Card"></p>` +
 		`<p><img src="cid:asset_photo.0a1b2c3e@linger" alt="Photo"></p>`
