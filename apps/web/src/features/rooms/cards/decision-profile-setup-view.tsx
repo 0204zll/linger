@@ -35,6 +35,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { translate, type Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { formatBytes } from "@/lib/format-bytes";
+import { isImeComposition } from "@/lib/ime";
 import type {
   TeamHubExternalApp,
   TeamHubExternalConnection,
@@ -589,12 +590,7 @@ function ProfileSetupSources(props: Props) {
                 onKeyDown={(event) => {
                   // Enter while an input method is composing picks a
                   // candidate; it must not add the draft.
-                  if (
-                    event.key !== "Enter" ||
-                    event.nativeEvent.isComposing ||
-                    event.keyCode === 229
-                  )
-                    return;
+                  if (event.key !== "Enter" || isImeComposition(event)) return;
                   event.preventDefault();
                   addLink();
                 }}

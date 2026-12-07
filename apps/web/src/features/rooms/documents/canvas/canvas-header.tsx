@@ -4,6 +4,7 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
+import { isImeComposition } from "@/lib/ime";
 import {
   useEffect,
   useLayoutEffect,
@@ -363,11 +364,7 @@ function CanvasField({
       onKeyDown={(event) => {
         // Enter while an input method is composing picks a candidate; it
         // must not save the draft.
-        if (
-          event.key === "Enter" &&
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229
-        )
+        if (event.key === "Enter" && !isImeComposition(event))
           event.currentTarget.blur();
       }}
       placeholder={editable ? placeholder : t(canvasMessages.none)}

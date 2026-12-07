@@ -19,6 +19,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceCaptureQuestion } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { isImeComposition } from "@/lib/ime";
 import { recordingMessages as m } from "./recording.messages";
 import { formatRecordingTime } from "./recording-time";
 import styles from "./voice-focus.module.css";
@@ -158,14 +159,8 @@ export function RecordingAskBox({
     setQuestion("");
   };
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Enter while an input method is composing picks a candidate; browsers
-    // report it either as isComposing or as the 229 key code.
-    if (
-      event.key !== "Enter" ||
-      event.shiftKey ||
-      event.nativeEvent.isComposing ||
-      event.keyCode === 229
-    )
+    // Enter while an input method is composing picks a candidate.
+    if (event.key !== "Enter" || event.shiftKey || isImeComposition(event))
       return;
     event.preventDefault();
     send();

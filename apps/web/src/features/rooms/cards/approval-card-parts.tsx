@@ -14,6 +14,7 @@ import { Icon } from "@/components/ui/icon";
 import type { VoiceRisk } from "@/features/rooms/chat/voice-mode/voice-ui-bridge";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
+import { isImeComposition } from "@/lib/ime";
 
 import { cardsMessages } from "./cards.messages";
 
@@ -194,11 +195,7 @@ export function DecisionActions({
 
   function onReasonKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     // Enter while an input method is composing picks a candidate.
-    if (
-      event.key === "Enter" &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
-    ) {
+    if (event.key === "Enter" && !isImeComposition(event)) {
       event.preventDefault();
       deny(draft.trim());
     } else if (event.key === "Escape") {

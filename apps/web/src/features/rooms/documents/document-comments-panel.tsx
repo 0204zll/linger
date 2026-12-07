@@ -1,4 +1,5 @@
 import { formatDateTime } from "@/lib/date-format";
+import { isImeComposition } from "@/lib/ime";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowTurnBackwardIcon,
@@ -282,8 +283,7 @@ function DocumentCommentComposer({
               event.key === "Enter" &&
               !event.shiftKey &&
               !isComposing.current &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229
+              !isImeComposition(event)
             ) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();

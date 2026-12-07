@@ -33,6 +33,7 @@ import { translate } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { collectTeamHubCursorPages } from "@/features/teamhub/teamhub-cursor-pages";
+import { isImeComposition } from "@/lib/ime";
 import { roomMembersQueryOptions } from "../room-queries";
 import {
   documentDetailPath,
@@ -455,8 +456,7 @@ export function RoomDocumentBlockNoteEditor({
           // Safari reports the Enter that picks an input method candidate
           // after compositionend as the 229 key code; this capture handler
           // runs before ProseMirror's own guard sees the event.
-          !event.nativeEvent.isComposing &&
-          event.keyCode !== 229 &&
+          !isImeComposition(event) &&
           editor.domElement?.getAttribute("aria-expanded") !== "true" &&
           continueTableCellList(editor)
         ) {

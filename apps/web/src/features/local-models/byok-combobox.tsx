@@ -18,6 +18,7 @@ import { Icon } from "@/components/ui/icon";
 import { useAnchoredSelectPopup } from "@/components/ui/select-popup";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
+import { isImeComposition } from "@/lib/ime";
 
 import { localModelsMessages as m } from "./local-models.messages";
 
@@ -230,10 +231,9 @@ export function ByokCombobox({
         onOpenChange(true);
       }
     } else if (event.key === "Enter") {
-      // Enter while an input method is composing picks a candidate;
-      // browsers report it either as isComposing or as the 229 key code,
-      // and settling then would keep a half-composed value.
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      // Enter while an input method is composing picks a candidate, and
+      // settling then would keep a half-composed value.
+      if (isImeComposition(event)) return;
       // Enter settles the typed value rather than submitting the form.
       event.preventDefault();
       onCommit?.();

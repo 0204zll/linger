@@ -6,6 +6,7 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import type { TeamHubAccountProfile } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { isImeComposition } from "@/lib/ime";
 
 import { accountSettingsMessages } from "./account-settings.messages";
 
@@ -117,10 +118,7 @@ export function ChangeDisplayNameDialog({
                 setName(event.target.value);
               }}
               onKeyDown={(event) => {
-                if (
-                  event.key === "Enter" &&
-                  (event.nativeEvent.isComposing || event.keyCode === 229)
-                ) {
+                if (event.key === "Enter" && isImeComposition(event)) {
                   event.preventDefault();
                 }
               }}

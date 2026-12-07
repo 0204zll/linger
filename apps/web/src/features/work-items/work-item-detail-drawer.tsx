@@ -21,6 +21,7 @@ import type {
 import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale, type Translate } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";
+import { isImeComposition } from "@/lib/ime";
 
 import {
   capitalize,
@@ -58,11 +59,7 @@ export function WorkItemDetailDrawer({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229
-      ) {
+      if (event.defaultPrevented || isImeComposition(event)) {
         return;
       }
       if (event.key === "Escape") onClose();
