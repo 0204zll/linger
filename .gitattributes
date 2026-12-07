@@ -6,11 +6,15 @@ scripts/local-computer-node-distributions.mjs text eol=lf
 # hashbang strip needs LF here too.
 scripts/with-local-env.mjs text eol=lf
 
-# The installer templates are matched line by line when they are rendered.
-scripts/install-linger-computer.sh text eol=lf
-scripts/uninstall-linger-computer.sh text eol=lf
+# The PowerShell installer templates are matched line by line when they are rendered.
 scripts/install-linger-computer.ps1 text eol=lf
 scripts/uninstall-linger-computer.ps1 text eol=lf
+
+# Shell scripts (including CI/Docker build helpers such as
+# scripts/ci/build-web-runtime.sh and installer templates) must stay LF so
+# Linux containers and bash/sh do not fail with CRLF errors on Windows
+# checkouts with core.autocrlf=true.
+*.sh text eol=lf
 
 # Go sources, golden fixtures, and manifest-hashed Skill assets stay LF so
 # gofmt and byte-exact verification match on Windows checkouts with autocrlf.
