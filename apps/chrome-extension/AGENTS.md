@@ -14,6 +14,8 @@
 - Never persist long-lived bearer secrets in URLs or allow unverified pages to
   display an approval prompt. Every pairing request and session ticket must be
   verified with the Local Computer Daemon through Native Messaging.
+- Only the current Native Messaging subscription may forward push events;
+  queued events from a disconnected or replaced port have no effect.
 - `src/cdp-policy.ts` enforces a CDP denylist (blocking browser-wide cookie,
   permission, cross-target, `Extensions.*`, `Storage.*`, and `SystemInfo.*`
   methods) alongside an `http:`/`https:`/`about:blank` navigation URL allowlist.

@@ -24,6 +24,59 @@ class SimpleEvent<TArgs extends unknown[]> implements ChromeEvent<TArgs> {
 }
 
 describe("NativeBridge", () => {
+  it("ignores queued pushes from a replaced or disconnected subscription", () => {
+    function createPort(): ChromePort & { onMessage: SimpleEvent<[unknown]> } {
+      const onMessage = new SimpleEvent<[unknown]>();
+      const onDisconnect = new SimpleEvent<[ChromePort]>();
+      const port: ChromePort & { onMessage: SimpleEvent<[unknown]> } = {
+        name: "com.heylinger.computer",
+        postMessage: () => {},
+        disconnect: () => onDisconnect.emit(port),
+        onMessage,
+        onDisconnect,
+      };
+      return port;
+    }
+    const previous = createPort();
+    const current = createPort();
+    const ports = [previous, current];
+    const received: NativePushEvent[] = [];
+    const bridge = new NativeBridge(
+      {
+        runtime: {
+          getManifest: () => ({ version: "0.1.0", name: "Linger" }),
+          connectNative: () => ports.shift(),
+        },
+      } as unknown as ChromeApi,
+      { onPushEvent: (event) => received.push(event) },
+    );
+    const subscription = {
+      installationId: "install-abc",
+      grantIds: ["grant-1"],
+      fileAccess: false,
+    };
+    const revoked = {
+      event: "disconnect_grant",
+      grant_id: "grant-1",
+    } as const;
+    try {
+      bridge.ensureSubscribed(subscription);
+      previous.disconnect();
+      bridge.ensureSubscribed(subscription);
+      previous.onMessage.emit(revoked);
+      expect(received).toEqual([]);
+      expect(bridge.connected).toBe(true);
+
+      current.onMessage.emit(revoked);
+      expect(received).toEqual([revoked]);
+      bridge.disconnectPort();
+      current.onMessage.emit(revoked);
+      expect(received).toEqual([revoked]);
+    } finally {
+      bridge.disconnectPort();
+    }
+  });
+
   it("opens a persistent subscription port and forwards push events", () => {
     const sent: unknown[] = [];
     const onMessage = new SimpleEvent<[unknown]>();

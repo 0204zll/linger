@@ -245,6 +245,7 @@ export class NativeBridge {
     }
     this.#port = port;
     port.onMessage.addListener((raw) => {
+      if (this.#port !== port) return;
       this.#handlePortMessage(raw);
     });
     port.onDisconnect.addListener(() => {
