@@ -47,6 +47,31 @@ model, and leaving Local model unloads the local models to free memory. When an
 agent is still working, the switch asks first and ends that work only if you
 confirm.
 
+### Reuse a running local model server
+
+The **Local model** setup option checks which models Linger can manage on
+this computer. If setup says "No local model fits this computer" and you
+already run an OpenAI-compatible server such as PolyStrata, choose **BYOK**
+to connect to it.
+
+1. Keep the model server running on the computer where the Agent runs. Copy
+   the model ID from the server. If it exposes `GET /v1/models`, use the `id`
+   of the model you want from the `data` list.
+2. In desktop setup, select **BYOK**. In **Base URL**, enter the chat
+   completions URL, for example `http://127.0.0.1:8081/v1/chat/completions`.
+   Use your server's port and path. Enter its **Model ID** and, if your
+   loopback HTTP server requires one, its **API key**.
+3. Click **Install**. Setup sends a test request to that model before
+   continuing.
+
+On an existing installation, open **Settings › Models › BYOK**. If no
+endpoint is saved yet, enter the same details and click **Test**. If an
+endpoint is already saved, the panel opens on a summary card instead of the
+form: click **Edit** to change it (the web app labels these fields **API URL**
+and **Model**), then **Test** and **Save**. **Test** on the card re-tests the
+saved endpoint. Choose **Save & Switch to BYOK** to use the endpoint, or
+**Save** if BYOK is already active.
+
 ## Web search
 
 On Subscription, Claude Code and Codex keep their own web search, and agents

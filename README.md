@@ -208,6 +208,9 @@ After installing, open **Settings › Models** to install **Qwen4-35B-A3B** from
 the Model Library and choose **Hugging Face** or **ModelScope** as your
 download source.
 
+Already running a local model server? [Connect it through BYOK](docs/local-inference.md#reuse-a-running-local-model-server)
+from setup or **Settings › Models**.
+
 See [Install the desktop app](https://docs.heylinger.com/install/desktop-app)
 for the install steps and for help when setup fails.
 
