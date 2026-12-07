@@ -106,10 +106,12 @@ export function useComposerPicker({
         : null,
     );
     setMentionSelection(0);
-    // A fresh query opens the picker on the first tab. Narrowing an open
-    // query keeps the tab the user chose — the tabs are clickable mid-query,
-    // and losing the choice on every keystroke makes the Docs tab useless.
-    if (!mentionQuery && nextMentionQuery) setMentionTab("all");
+    // A fresh query opens the picker on the first tab, and so does jumping to
+    // a different @ token. Narrowing or editing the same open query keeps the
+    // tab the user chose — the tabs are clickable mid-query, and losing the
+    // choice on every keystroke makes the Docs tab useless.
+    if (nextMentionQuery && mentionQuery?.start !== nextMentionQuery.start)
+      setMentionTab("all");
   }
 
   function closePicker() {

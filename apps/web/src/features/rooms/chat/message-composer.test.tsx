@@ -1075,7 +1075,9 @@ describe("MessageComposer", () => {
     ).not.toBeInTheDocument();
 
     // Narrowing the open query filters Documents and keeps the chosen tab.
-    fireEvent.change(editor, { target: { selectionStart: 3, value: "@La" } });
+    // The query matches both a person and a Document, so the absent Alice
+    // proves the Docs tab really excludes People while narrowing.
+    fireEvent.change(editor, { target: { selectionStart: 2, value: "@a" } });
     expect(screen.getByRole("tab", { name: "docs" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -1085,8 +1087,18 @@ describe("MessageComposer", () => {
       screen.queryByRole("option", { name: /Alice/ }),
     ).not.toBeInTheDocument();
 
+    // Jumping to a different @ token starts on All again.
+    fireEvent.change(editor, {
+      target: { selectionStart: 11, value: "@a hello @Al" },
+    });
+    expect(screen.getByRole("tab", { name: "all" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("option", { name: /Alice/ })).toBeVisible();
+
     // Closing the query and opening a fresh one starts on All again.
-    fireEvent.change(editor, { target: { selectionStart: 0, value: "La" } });
+    fireEvent.change(editor, { target: { selectionStart: 0, value: "a" } });
     fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
     expect(screen.getByRole("tab", { name: "all" })).toHaveAttribute(
       "aria-selected",
