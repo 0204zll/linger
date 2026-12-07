@@ -5,13 +5,10 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
 type Schemas = components["schemas"];
-export type DownloadSourceView = Schemas["DownloadSourceView"];
 export type DownloadSourcePreference = Schemas["DownloadSourcePreference"];
 
 const downloadSourcePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source";
-const redetectPath =
-  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source/redetect";
 
 export function downloadSourceQueryKey(tenantId: string, computerId: string) {
   return ["teamhub", tenantId, "download-source", computerId] as const;
@@ -23,6 +20,7 @@ export function downloadSourceQueryOptions(
   computerId: string,
 ) {
   return queryOptions({
+    gcTime: Number.POSITIVE_INFINITY,
     queryFn: ({ signal }) =>
       teamHubData(
         client.api.GET(downloadSourcePath, {
@@ -31,9 +29,12 @@ export function downloadSourceQueryOptions(
         }),
       ),
     queryKey: downloadSourceQueryKey(tenantId, computerId),
-    refetchOnMount: "always",
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
     retry: false,
-    staleTime: 30_000,
+    retryOnMount: false,
+    staleTime: (query) =>
+      query.state.data?.online ? Number.POSITIVE_INFINITY : 0,
   });
 }
 
@@ -46,18 +47,6 @@ export function setDownloadSourcePreference(
   return teamHubData(
     client.api.PUT(downloadSourcePath, {
       body: { preference },
-      params: { path: { computerId, tenantId } },
-    }),
-  );
-}
-
-export function redetectDownloadSource(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-) {
-  return teamHubData(
-    client.api.POST(redetectPath, {
       params: { path: { computerId, tenantId } },
     }),
   );

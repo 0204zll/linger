@@ -80,8 +80,8 @@ import {
 import { AdvancedDialog } from "./local-model-details";
 import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
-import { DownloadSourceControl } from "./download-source-control";
 import { ModelStorageSummaryRow } from "./model-storage-location";
+import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
   MakeRoomDialog,
   RemoveModelDialog,
@@ -631,6 +631,11 @@ function ComputerModels({
   const canRecheck = Boolean(
     view?.available && view.viewer_is_owner && !offline,
   );
+  useAutoDownloadSource({
+    computerId,
+    enabled: canRecheck,
+    tenantId,
+  });
   const autoRefreshRef = useRef({
     computerId,
     didMountRefresh: false,
@@ -711,13 +716,6 @@ function ComputerModels({
 
   const showHeaderUtilities =
     Boolean(view?.available) && shownTab !== "byok" && shownTab !== "voice";
-  const showDownloadSource = Boolean(
-    shownTab === "local" &&
-    view?.available &&
-    view.models.length > 0 &&
-    view.viewer_is_owner &&
-    !offline,
-  );
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -785,7 +783,7 @@ function ComputerModels({
         ) : null}
       </header>
 
-      {status || showTabsSkeleton || showDownloadSource ? (
+      {status || showTabsSkeleton ? (
         <div
           className="mt-5 flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
           data-models-toolbar=""
@@ -800,7 +798,7 @@ function ComputerModels({
                 voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
                 voiceStatus={voiceStatus}
               />
-            ) : showTabsSkeleton ? (
+            ) : (
               <div
                 aria-hidden
                 className="flex"
@@ -811,14 +809,8 @@ function ComputerModels({
                   <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
                 </div>
               </div>
-            ) : null}
+            )}
           </div>
-          {showDownloadSource ? (
-            <DownloadSourceControl
-              computerId={computerId}
-              tenantId={tenantId}
-            />
-          ) : null}
         </div>
       ) : null}
       {source.isError && !switcher.failure && !offline ? (

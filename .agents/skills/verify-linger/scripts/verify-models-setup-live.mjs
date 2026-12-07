@@ -356,7 +356,7 @@ export const TEST_MAP_CASES = Object.freeze([
     id: "MOD-NET-01",
     group: "mod-net",
     title:
-      "Download source dropdown (Auto/ModelScope/HF), region.json & 409 lock",
+      "Auto-only download source (selector hidden), silent auto convergence & 409 lock",
     platforms: {
       web: "required",
       linux: "required",

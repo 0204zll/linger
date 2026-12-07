@@ -155,12 +155,12 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   OS-labelled local Open/Reveal controls only when `isLocalDesktop` and
   `window.lingerDesktop.localModelsStorage` are present. The Models page itself
   shows only a `Model storage` row that opens the folder, and only on the local
-  Desktop once the folder exists. On the `Local model` tab,
-  `DownloadSourceControl` sits opposite `ModelSourceTabs` in the same row as a
-  right-aligned split dropdown showing the active preference (and resolved
-  mirror from `effective_region` while in `Auto` mode) with a portal popover
-  and an inline `Re-detect` trigger, hiding on `BYOK` and `Voice` without
-  shifting the tabs. Decoupled `localmodels` kit updates live entirely inside
+  Desktop once the folder exists. Manual download source selection is hidden on
+  Settings › Models so users always use automatic mirror selection; when an
+  online owner opens a Computer with an available library that still holds a
+  legacy non-`auto` preference (and `env_forced` is false),
+  `useAutoDownloadSource` silently resets its preference to `auto` once per
+  Computer per session without surfacing transient errors. Decoupled `localmodels` kit updates live entirely inside
   lazy-loaded `local-models-kit-update.tsx` (adding zero bytes to the initial
   bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
   online owners when a supported Computer reports an actionable state

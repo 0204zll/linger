@@ -5621,33 +5621,59 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toHaveTextContent("UD-Q3_K_XL");
   });
 
-  it("supports keyboard arrow switching on ModelSourceTabs and keeps BYOK focused without memory clutter", async () => {
+  it("supports keyboard arrow switching on ModelSourceTabs and hides manual download source controls across Local model, BYOK, and Voice tabs", async () => {
     const fixture = setup([labView()]);
-    fixture.runtime.server.on("GET", switchPath, ({ params }) =>
-      Response.json({
-        computer_id: params.computerId,
-        online: true,
-        status: {
-          byok: { configured: false, key_saved: false },
-          mode: "local",
-          runtime: "pi",
-          runtime_model: "localmodels-library/qwen3-coder-30b",
-        },
-        viewer_is_owner: true,
-      }),
-    );
+    fixture.runtime.server
+      .on("GET", switchPath, ({ params }) =>
+        Response.json({
+          computer_id: params.computerId,
+          online: true,
+          status: {
+            byok: { configured: false, key_saved: false },
+            mode: "local",
+            runtime: "pi",
+            runtime_model: "localmodels-library/qwen3-coder-30b",
+          },
+          viewer_is_owner: true,
+        }),
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        Response.json({
+          active_speech_provider: "local",
+          cloud_speech_configured: false,
+          local_speech_enabled: true,
+          local_speech_ready: false,
+          voice_mode_available: false,
+        }),
+      );
     await renderPage(fixture);
+
+    function expectNoManualDownloadSourceControls() {
+      expect(
+        screen.queryByRole("combobox", { name: "Download source" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Re-detect" }),
+      ).not.toBeInTheDocument();
+      expect(document.querySelector("[data-download-source-split]")).toBeNull();
+      expect(screen.queryByText("ModelScope")).not.toBeInTheDocument();
+      expect(screen.queryByText("Source:")).not.toBeInTheDocument();
+      const toolbar = document.querySelector("[data-models-toolbar]");
+      expect(toolbar).not.toBeNull();
+      expect(toolbar?.textContent).not.toMatch(
+        /ModelScope|Hugging Face|Re-detect|Source:/u,
+      );
+    }
 
     const localTab = await screen.findByRole("tab", {
       name: /Local model/u,
       selected: true,
     });
+    await screen.findByRole("tab", { name: /Voice/u });
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
-    expect(
-      await screen.findByRole("combobox", { name: "Download source" }),
-    ).toBeVisible();
+    expectNoManualDownloadSourceControls();
 
     localTab.focus();
     fireEvent.keyDown(localTab, { key: "ArrowRight" });
@@ -5660,20 +5686,71 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(
       screen.queryByRole("button", { name: "Recheck memory" }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("combobox", { name: "Download source" }),
-    ).not.toBeInTheDocument();
+    expectNoManualDownloadSourceControls();
 
-    fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
+    fireEvent.keyDown(byokTab, { key: "ArrowRight" });
+    const voiceTab = await screen.findByRole("tab", {
+      name: /Voice/u,
+      selected: true,
+    });
+    expect(voiceTab).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: "Recheck memory" }),
+    ).not.toBeInTheDocument();
+    expectNoManualDownloadSourceControls();
+
+    fireEvent.keyDown(voiceTab, { key: "ArrowLeft" });
+    const backToByok = await screen.findByRole("tab", {
+      name: /BYOK/u,
+      selected: true,
+    });
+    fireEvent.keyDown(backToByok, { key: "ArrowLeft" });
     expect(
       await screen.findByRole("tab", { name: /Local model/u, selected: true }),
     ).toHaveFocus();
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
+    expectNoManualDownloadSourceControls();
+  });
+
+  it("silently resets a legacy non-auto download source preference to auto on load without rendering source controls", async () => {
+    const downloadSourcePath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/download-source" as const;
+    const sentBodies: unknown[] = [];
+    const fixture = setup([labView()]);
+    fixture.runtime.server
+      .on("GET", downloadSourcePath, ({ params }) => ({
+        computer_id: params.computerId!,
+        effective_region: "cn" as const,
+        env_forced: false,
+        method: "user" as const,
+        online: true,
+        preference: "cn" as const,
+        viewer_is_owner: true,
+      }))
+      .on("PUT", downloadSourcePath, ({ body, params }) => {
+        sentBodies.push(body);
+        return {
+          computer_id: params.computerId!,
+          env_forced: false,
+          online: true,
+          preference: "auto" as const,
+          viewer_is_owner: true,
+        };
+      });
+
+    await renderPage(fixture);
+    await findModels();
+
+    await waitFor(() => {
+      expect(sentBodies).toHaveLength(1);
+    });
+    expect(sentBodies).toEqual([{ preference: "auto" }]);
     expect(
-      await screen.findByRole("combobox", { name: "Download source" }),
-    ).toBeVisible();
+      screen.queryByRole("combobox", { name: "Download source" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows probing max concurrency label while a loading model runs its post-load probe", async () => {
