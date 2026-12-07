@@ -806,6 +806,10 @@ zero means no observed failed syncs, not that all persisted sources have facts. 
 `failed_windows`, `last_failure_at`, and `last_error_kind` from its latest finished sync. A sync that aborts
 before a complete count reports `failed_windows: null`. Only a successful sync for the same Agent clears
 its failure; partial extraction keeps it visible. Existing sync triggers retry the unfinished windows.
+A window whose facts PostgreSQL refuses (a value or constraint error) counts as one failed window with
+`last_error_kind: "unknown"` and is logged as `memory.session_fact_store_failed` with the `error_code`
+(SQLSTATE or error name), `source_id`, `window_sha256` and `facts` count; the sync stores its other windows.
+Any other store error, such as a lost connection, still aborts the sync.
 The `memory.session_fact_extraction_failed` log includes `error_kind`, `agent_id`, `tenant_id`, `owner_id`,
 and the batch's `windows` count. Error kinds use structured model-call errors (or `unknown`), never text
 matching; these added fields contain no source text or model output.

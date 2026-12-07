@@ -97,6 +97,28 @@ interface PendingWindow {
   readonly item: FactBatchWindow;
 }
 
+/** SQLSTATE of a PostgreSQL error, or the name of another error. */
+const windowErrorCode = (error: unknown): string => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code)
+    ? code
+    : error instanceof Error
+      ? error.name
+      : "unknown";
+};
+
+/**
+ * Whether storing one window failed on that window's own values: a value
+ * PostgreSQL refuses (SQLSTATE class 22), a constraint (class 23), or a
+ * `RangeError` carrying a `query` property (attached by `postgres.js` when
+ * serializing a query parameter such as an invalid date). Unrelated runtime
+ * `RangeError`s (such as stack overflow or buffer bounds) and infrastructure
+ * errors (such as a lost connection) still abort the sync.
+ */
+const isWindowDataError = (error: unknown): boolean =>
+  /^2[23]/u.test(windowErrorCode(error)) ||
+  (error instanceof RangeError && "query" in error);
+
 const present = (value: string | undefined) =>
   value && !/^n\/?a$/iu.test(value.trim()) ? value.trim() : undefined;
 
@@ -380,7 +402,24 @@ export class SessionFactIndex {
           lastErrorKind = "invalid_output";
           continue;
         }
-        await this.#store(source, item.window, facts);
+        try {
+          await this.#store(source, item.window, facts);
+        } catch (error) {
+          if (!isWindowDataError(error)) throw error;
+          // The window is not recorded as done; the others are still stored.
+          result.failed += 1;
+          lastErrorKind = "unknown";
+          memoryLogger().log("error", "memory.session_fact_store_failed", {
+            error_code: windowErrorCode(error),
+            agent_id: agentId,
+            tenant_id: tenantId,
+            owner_id: ownerActorId,
+            source_id: source.id,
+            window_sha256: item.window.sha256,
+            facts: facts.length,
+          });
+          continue;
+        }
         result.extracted += 1;
         result.facts += facts.length;
       }
@@ -458,7 +497,7 @@ export class SessionFactIndex {
             ${sha256Hex(chunk.content)}, ${ordinal}, ${texts[ordinal]!},
             ${message?.speaker ?? null}, ${fact.fact_type},
             ${fact.occurred_start ?? null}, ${fact.occurred_end ?? null},
-            ${message?.mentionedAt ?? `${source.date ?? "1970-01-01"}T00:00:00Z`},
+            ${message?.mentionedAt ?? `${source.date || "1970-01-01"}T00:00:00Z`},
             ${fact.entities},
             setweight(to_tsvector('simple', ${lexical(texts[ordinal]!)}), 'A') ||
               setweight(to_tsvector('simple', ${lexical(fact.entities.join(" "))}), 'B')

@@ -540,6 +540,57 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     ]);
   });
 
+  it("keeps the other windows when one window's facts cannot be stored", async () => {
+    await publishRaw(
+      ["First", "Second", "Third"]
+        .map(
+          (label, index) =>
+            `## 2026-05-24T0${index + 1}:00:00.000Z · Ann\n\n${long(label)}\n`,
+        )
+        .join("\n"),
+    );
+    // A fact type the table refuses, as an extraction that skips
+    // normalizeExtractedFacts could return it.
+    const refused = {
+      ...dog,
+      fact_type: "opinion",
+    } as unknown as ExtractedFact;
+    let refuse = true;
+    const partial = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            // The first window fails after one of its facts was written.
+            refuse && window.text.includes("First") ? [dog, refused] : [dog],
+          ]),
+        ),
+    });
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      windows: 2,
+      extracted: 1,
+      facts: 1,
+      failed: 1,
+    });
+    expect(partial.failures().items).toMatchObject([
+      { failed_windows: 1, last_error_kind: "unknown" },
+    ]);
+    // Nothing of the refused window stayed; the later window was stored.
+    const stored = await sql<{ windows: number }[]>`
+      SELECT count(DISTINCT window_sha256)::int AS windows
+      FROM memory_index.session_facts`;
+    expect(stored[0]!.windows).toBe(1);
+    // Only the refused window is asked again.
+    refuse = false;
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      extracted: 1,
+      facts: 1,
+      failed: 0,
+    });
+    expect(partial.failures().total).toBe(0);
+  });
+
   it("extracts only changed windows and re-binds kept facts to a new Raw version", async () => {
     await publishRaw(longDay);
     expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
