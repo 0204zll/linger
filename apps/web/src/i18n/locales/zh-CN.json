@@ -284,9 +284,6 @@
     "fileCount": {
       "other": "{count} 个文件"
     },
-    "folderCount": {
-      "other": "{count} 个文件夹"
-    },
     "fileTypeArchive": "压缩包",
     "fileTypeAudio": "音频",
     "fileTypeCode": "代码",
@@ -4406,5 +4403,39 @@
     "tryAgain": "重试更新",
     "checkForUpdates": "检查更新",
     "checkingCta": "正在检查…"
+  },
+  "folderFan": {
+    "expand": "展开",
+    "expandFolder": "展开文件夹 {name}",
+    "collapse": "收起",
+    "collapseFolder": "收起文件夹 {name}",
+    "previewEntry": "预览",
+    "previewFolderEntry": "预览 {name}",
+    "previousFiles": "上一组文件",
+    "nextFiles": "下一组文件",
+    "rangeLabel": "{start}–{end} / {total}",
+    "downloadZip": "下载 ZIP",
+    "downloadingZip": "打包中…",
+    "downloadStarted": "开始下载 {name}.zip",
+    "downloadFailed": "ZIP 下载失败，请重试。",
+    "openInFinder": "在访达中打开",
+    "openInExplorer": "在资源管理器中打开",
+    "openFolder": "打开文件夹",
+    "openingFolder": "正在打开…",
+    "openedInFinder": "已在访达中打开 {name}",
+    "openedInExplorer": "已在资源管理器中打开 {name}",
+    "openedFolder": "已打开 {name}",
+    "openFolderFailed": "无法在本地打开该文件夹。",
+    "browseFolder": "浏览目录",
+    "browseFolderTitle": "{name}",
+    "closeBrowser": "关闭",
+    "filterPlaceholder": "筛选文件…",
+    "noMatchingFiles": "没有匹配的文件。",
+    "loadingFiles": "正在加载目录内容…",
+    "loadFailed": "无法加载目录内容。",
+    "retryLoad": "重试",
+    "emptyExcerptBinary": "二进制文件",
+    "openFileItem": "打开 {name}",
+    "folderMeta": "{files} · {size}"
   }
 }

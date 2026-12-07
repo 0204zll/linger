@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import type { TeamHubMessageArtifactTreeSegment } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
@@ -206,16 +205,4 @@ function renderDetailLine({
 /** "Markdown · 12 KB", or just the type when the size is unknown. */
 export function fileItemDetail(typeLabel: string, sizeBytes?: number) {
   return sizeBytes ? `${typeLabel} · ${formatBytes(sizeBytes)}` : typeLabel;
-}
-
-/** "7 files · 3 folders · 80 KB" for a published folder. */
-export function artifactTreeDetail(
-  segment: TeamHubMessageArtifactTreeSegment,
-  t: Translate,
-) {
-  return [
-    t(chatMessages.fileCount, { count: segment.file_count }),
-    t(chatMessages.folderCount, { count: segment.directory_count }),
-    formatBytes(segment.total_bytes),
-  ].join(" · ");
 }

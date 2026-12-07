@@ -41,6 +41,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodDelete, "/v0/document-comments/:documentCommentId/reactions/:emoji", nil, session, a.deleteRoomDocumentCommentReaction),
 		route(http.MethodPut, "/v0/document-comments/:documentCommentId/reactions/:emoji", nil, session, a.putRoomDocumentCommentReaction),
 		route(http.MethodGet, "/v0/document-history/:historyEntryId/content", nil, session, a.getDocumentHistoryContent),
+		route(http.MethodGet, "/v0/document-publication-groups/:publicationGroupId/archive.zip", httpapi.DownloadDocumentPublicationGroupArchiveParams{}, session, a.downloadDocumentPublicationGroupArchive),
+		route(http.MethodGet, "/v0/document-publication-groups/:publicationGroupId/items", httpapi.ListDocumentPublicationGroupItemsParams{}, session, a.listDocumentPublicationGroupItems),
 		route(http.MethodGet, "/v0/document-versions/:documentVersionId", nil, session, a.getDocumentVersion),
 		route(http.MethodGet, "/v0/document-versions/:documentVersionId/content", httpapi.DownloadDocumentVersionParams{}, session, a.downloadDocumentVersion),
 		route(http.MethodHead, "/v0/document-versions/:documentVersionId/content", nil, session, a.headDocumentVersionContent),

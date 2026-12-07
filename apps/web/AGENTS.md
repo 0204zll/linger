@@ -575,6 +575,13 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   delete dialogs stay off the initial JS bundle budget. Place
   `-webkit-backdrop-filter` before `backdrop-filter` in `globals.css` so
   LightningCSS keeps both declarations.
+- Published folder segments (`artifact_tree`) render `FolderFanCard` regardless
+  of whether `entry_document_id` is set, so pure Markdown/file folders stay
+  interactive. Legacy messages lacking `preview_items` degrade to blank
+  paper-lines fan sheets and lazy-fetch `/v0/document-publication-groups/{id}/items`
+  when expanded. Homogeneous folders keep extension badges neutral gray;
+  `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
+  the expanded rail and Web directory modal off the initial JS bundle budget.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

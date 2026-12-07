@@ -124,6 +124,16 @@ func TestStoredArtifactTreeMessageCanBeReadAndForwarded(t *testing.T) {
 	if err != nil || text.Content != "Published delivery" {
 		t.Fatalf("forwarded segment=%+v err=%v", text, err)
 	}
+
+	withPreviews := []byte(`[{"type":"artifact_tree","content":"Published map","publication_group_id":"document_publication_group_2","root_path":"test-map","file_count":4,"directory_count":1,"total_bytes":4096,"preview_items":[{"document_id":"doc_1","document_version_id":"ver_1","relative_path":"00-index.md","name":"00-index.md","media_type":"text/markdown","size_bytes":1024,"excerpt":"Overview index."}]}]`)
+	if _, err := storedMessageContent("Published map", withPreviews); err != nil {
+		t.Fatalf("expected artifact_tree with preview_items to pass: %v", err)
+	}
+
+	tooMany := []byte(`[{"type":"artifact_tree","content":"Too many","publication_group_id":"document_publication_group_3","root_path":"test-map","file_count":4,"directory_count":1,"total_bytes":4096,"preview_items":[{"document_id":"doc_1","document_version_id":"ver_1","relative_path":"a.md","name":"a.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_2","document_version_id":"ver_2","relative_path":"b.md","name":"b.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_3","document_version_id":"ver_3","relative_path":"c.md","name":"c.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_4","document_version_id":"ver_4","relative_path":"d.md","name":"d.md","media_type":"text/markdown","size_bytes":1}]}]`)
+	if _, err := storedMessageContent("Too many", tooMany); err == nil {
+		t.Fatal("expected artifact_tree with >3 preview_items to be rejected")
+	}
 }
 
 func TestStoredMeetingNotesReadAndForwardAsText(t *testing.T) {

@@ -51,11 +51,8 @@ import { MessageFileAttachment } from "../files/message-file-attachment";
 import { MessageMailCanvas } from "./message-mail-canvas";
 import { selectArtifactRenderer } from "../files/artifact-renderer-policy";
 import { chatImageSize, useDecodedImage } from "../files/local-message-images";
-import {
-  artifactTreeDetail,
-  fileItemDetail,
-  MessageFileItem,
-} from "../files/message-file-item";
+import { FolderFanCard } from "../files/folder-fan-card";
+import { fileItemDetail, MessageFileItem } from "../files/message-file-item";
 import { ActorAvatar } from "../members/actor-avatar";
 import { AgentStatusAvatar } from "../members/agent-status-avatar";
 import { useRoomRenderTiming } from "../room-render-timing";
@@ -441,27 +438,12 @@ function ConversationMessageRow({
     block: Exclude<(typeof bodyBlocks)[number], MessageTextBlock>,
   ) => {
     if (block.kind === "artifact_tree") {
-      const {
-        entry_document_id: entryId,
-        entry_document_version_id: entryVersionId,
-      } = block.segment;
       return (
-        <MessageFileItem
-          actionLabel="Preview"
-          detail={artifactTreeDetail(block.segment, t)}
+        <FolderFanCard
           key={block.segment.publication_group_id}
-          name={block.segment.root_path}
-          onOpen={
-            entryId && entryVersionId
-              ? () =>
-                  onOpenArtifact({
-                    current_version: { id: entryVersionId },
-                    id: entryId,
-                    title: block.segment.root_path,
-                  })
-              : undefined
-          }
-          visual={<FileTypeIcon filename={block.segment.root_path} folder />}
+          onOpenArtifact={onOpenArtifact}
+          roomId={message.room_id}
+          segment={block.segment}
         />
       );
     }

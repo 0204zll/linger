@@ -2,7 +2,7 @@ package agentsendmessage
 
 import (
 	"errors"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -31,7 +31,7 @@ func TestNormalizeInputPreservesCanonicalStructuredMessage(t *testing.T) {
 	if normalized.target.kind != "room" || normalized.target.id != "room_target" || normalized.target.raw != "room:room_target" {
 		t.Fatalf("target=%+v", normalized.target)
 	}
-	if normalized.content.RawMessage != "Start @Ada report @Plan" || !slices.Equal(normalized.content.Segments, segments) {
+	if normalized.content.RawMessage != "Start @Ada report @Plan" || !reflect.DeepEqual(normalized.content.Segments, segments) {
 		t.Fatalf("content=%+v", normalized.content)
 	}
 	if normalized.canonicalRequestHash == ([32]byte{}) {

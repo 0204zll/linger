@@ -39,12 +39,14 @@ type AgentTreePublicationInput struct {
 }
 
 type AgentTreeStableFile struct {
-	RelativePath, MediaType, SHA256, ObjectKey string
-	SizeBytes                                  int64
+	RelativePath, MediaType, SHA256, ObjectKey, Excerpt string
+	SizeBytes                                           int64
 }
 
 type AgentTreePublishedDocument struct {
 	RelativePath, DocumentID, DocumentVersionID string
+	Name, MediaType, Excerpt                    string
+	SizeBytes                                   int64
 }
 
 type AgentTreePublicationResult struct {

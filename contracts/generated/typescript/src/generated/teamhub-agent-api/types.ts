@@ -1524,6 +1524,16 @@ export interface components {
       skill_id: components["schemas"]["SkillIdentifier"];
       manifest_version: components["schemas"]["ManifestVersion"];
     };
+    ArtifactTreePreviewItem: {
+      document_id: components["schemas"]["Id"];
+      document_version_id: components["schemas"]["Id"];
+      relative_path: string;
+      name: string;
+      media_type: string;
+      /** Format: int64 */
+      size_bytes: number;
+      excerpt?: string;
+    };
     ArtifactTreeSegment: {
       /**
        * @description discriminator enum property added by openapi-typescript
@@ -1539,6 +1549,7 @@ export interface components {
       total_bytes: number;
       entry_document_id?: components["schemas"]["Id"];
       entry_document_version_id?: components["schemas"]["Id"];
+      preview_items?: components["schemas"]["ArtifactTreePreviewItem"][];
     } & (unknown | unknown);
     /** @description A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it. */
     MeetingNotesSegment: {

@@ -229,6 +229,41 @@ components:
           $ref: "#/components/schemas/SkillIdentifier"
         manifest_version:
           $ref: "#/components/schemas/ManifestVersion"
+    ArtifactTreePreviewItem:
+      type: object
+      additionalProperties: false
+      required:
+        - document_id
+        - document_version_id
+        - relative_path
+        - name
+        - media_type
+        - size_bytes
+      properties:
+        document_id:
+          $ref: "#/components/schemas/Id"
+        document_version_id:
+          $ref: "#/components/schemas/Id"
+        relative_path:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        media_type:
+          type: string
+          minLength: 1
+          maxLength: 255
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 52428800
+        excerpt:
+          type: string
+          maxLength: 240
     ArtifactTreeSegment:
       type: object
       additionalProperties: false
@@ -271,6 +306,11 @@ components:
           $ref: "#/components/schemas/Id"
         entry_document_version_id:
           $ref: "#/components/schemas/Id"
+        preview_items:
+          type: array
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/ArtifactTreePreviewItem"
       oneOf:
         - required: [entry_document_id, entry_document_version_id]
         - not:

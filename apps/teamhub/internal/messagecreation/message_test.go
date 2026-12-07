@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -97,7 +98,7 @@ func TestNormalizePreservesDeliveredDocumentCard(t *testing.T) {
 		Type: "document", Content: "notes.md", DocumentID: "document_notes", Presentation: "card",
 	}
 	content, err := Normalize([]Segment{segment})
-	if err != nil || content.RawMessage != "notes.md" || len(content.Segments) != 1 || content.Segments[0] != segment {
+	if err != nil || content.RawMessage != "notes.md" || len(content.Segments) != 1 || !reflect.DeepEqual(content.Segments[0], segment) {
 		t.Fatalf("content=%+v error=%v", content, err)
 	}
 }
@@ -107,7 +108,7 @@ func TestNormalizePreservesCanvasDocument(t *testing.T) {
 		Type: "document", Content: "Email to Lisa", DocumentID: "document_canvas", Presentation: "canvas",
 	}
 	content, err := Normalize([]Segment{segment})
-	if err != nil || content.RawMessage != "Email to Lisa" || len(content.Segments) != 1 || content.Segments[0] != segment {
+	if err != nil || content.RawMessage != "Email to Lisa" || len(content.Segments) != 1 || !reflect.DeepEqual(content.Segments[0], segment) {
 		t.Fatalf("content=%+v error=%v", content, err)
 	}
 }
@@ -160,7 +161,7 @@ func TestNormalizePreservesArtifactTreeSegment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Normalize: %v", err)
 		}
-		if content.RawMessage != segment.Content || len(content.Segments) != 1 || content.Segments[0] != segment {
+		if content.RawMessage != segment.Content || len(content.Segments) != 1 || !reflect.DeepEqual(content.Segments[0], segment) {
 			t.Fatalf("content=%+v", content)
 		}
 		encoded, err := json.Marshal(content.Segments[0])
@@ -183,6 +184,22 @@ func TestNormalizeRejectsPartialArtifactTreeEntry(t *testing.T) {
 	}
 	if _, err := Normalize([]Segment{base}); err != nil {
 		t.Fatalf("Normalize rejected a complete Artifact Tree: %v", err)
+	}
+	withPreview := base
+	withPreview.PreviewItems = []ArtifactTreePreviewItem{{
+		DocumentID: "doc_1", DocumentVersionID: "ver_1", RelativePath: "00-index.md",
+		Name: "00-index.md", MediaType: "text/markdown", SizeBytes: 128, Excerpt: "Overview.",
+	}}
+	if _, err := Normalize([]Segment{withPreview}); err != nil {
+		t.Fatalf("Normalize rejected artifact_tree preview_items: %v", err)
+	}
+	tooMany := base
+	tooMany.PreviewItems = make([]ArtifactTreePreviewItem, 4)
+	for i := range tooMany.PreviewItems {
+		tooMany.PreviewItems[i] = withPreview.PreviewItems[0]
+	}
+	if _, err := Normalize([]Segment{tooMany}); err == nil {
+		t.Fatal("Normalize accepted >3 artifact_tree preview_items")
 	}
 	withoutTotal := base
 	withoutTotal.TotalBytes = nil

@@ -349,6 +349,22 @@ func validateMessageSegment(segment httpapi.MessageSegment) (string, error) {
 			value.EntryDocumentVersionId != nil && !messageSegmentIDPattern.MatchString(*value.EntryDocumentVersionId) {
 			return "", errors.New("artifact tree segment is invalid")
 		}
+		if value.PreviewItems != nil {
+			if len(*value.PreviewItems) > 3 {
+				return "", errors.New("artifact tree segment is invalid")
+			}
+			for _, item := range *value.PreviewItems {
+				if !messageSegmentIDPattern.MatchString(item.DocumentId) ||
+					!messageSegmentIDPattern.MatchString(item.DocumentVersionId) ||
+					strings.TrimSpace(item.RelativePath) == "" || len(item.RelativePath) > 1024 ||
+					strings.TrimSpace(item.Name) == "" || len(item.Name) > 255 ||
+					strings.TrimSpace(item.MediaType) == "" || len(item.MediaType) > 255 ||
+					item.SizeBytes < 0 || item.SizeBytes > 50<<20 ||
+					item.Excerpt != nil && (!utf8.ValidString(*item.Excerpt) || utf8.RuneCountInString(*item.Excerpt) > 240) {
+					return "", errors.New("artifact tree segment is invalid")
+				}
+			}
+		}
 		return value.Content, nil
 	default:
 		return "", errors.New("message segment type is invalid")

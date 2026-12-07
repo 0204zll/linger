@@ -3525,6 +3525,44 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/document-publication-groups/{publicationGroupId}/items": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        publicationGroupId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** List readable Documents published inside one artifact tree folder. */
+    get: operations["listDocumentPublicationGroupItems"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/document-publication-groups/{publicationGroupId}/archive.zip": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        publicationGroupId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Download readable Documents in one artifact tree folder as a ZIP archive. */
+    get: operations["downloadDocumentPublicationGroupArchive"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/documents/{documentId}/history/{historyEntryId}/restore": {
     parameters: {
       query?: never;
@@ -4541,6 +4579,14 @@ export interface components {
       /** @enum {string} */
       object_status: "pending" | "verified" | "failed";
       created_at: components["schemas"]["Timestamp"];
+    };
+    DocumentPublicationGroupItemsResponse: {
+      publication_group_id: components["schemas"]["Id"];
+      root_path: string;
+      file_count: number;
+      /** Format: int64 */
+      total_bytes: number;
+      items: components["schemas"]["ArtifactTreePreviewItem"][];
     };
     LoginRequest: {
       /** @description The Account's email address, matched case-insensitively. */
@@ -6731,6 +6777,16 @@ export interface components {
       skill_id: components["schemas"]["SkillIdentifier"];
       manifest_version: components["schemas"]["ManifestVersion"];
     };
+    ArtifactTreePreviewItem: {
+      document_id: components["schemas"]["Id"];
+      document_version_id: components["schemas"]["Id"];
+      relative_path: string;
+      name: string;
+      media_type: string;
+      /** Format: int64 */
+      size_bytes: number;
+      excerpt?: string;
+    };
     ArtifactTreeSegment: {
       /**
        * @description discriminator enum property added by openapi-typescript
@@ -6746,6 +6802,7 @@ export interface components {
       total_bytes: number;
       entry_document_id?: components["schemas"]["Id"];
       entry_document_version_id?: components["schemas"]["Id"];
+      preview_items?: components["schemas"]["ArtifactTreePreviewItem"][];
     } & (unknown | unknown);
     /** @description A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it. */
     MeetingNotesSegment: {
@@ -16083,6 +16140,63 @@ export interface operations {
       };
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
+    };
+  };
+  listDocumentPublicationGroupItems: {
+    parameters: {
+      query?: {
+        /** @description Optional Room ID hint used to scope legacy folders published before group indexing. */
+        room_id?: components["schemas"]["Id"];
+      };
+      header?: never;
+      path: {
+        publicationGroupId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Ordered list of active, readable files in the folder. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DocumentPublicationGroupItemsResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  downloadDocumentPublicationGroupArchive: {
+    parameters: {
+      query?: {
+        /** @description Optional Room ID hint used to scope legacy folders published before group indexing. */
+        room_id?: components["schemas"]["Id"];
+      };
+      header?: never;
+      path: {
+        publicationGroupId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Streamed ZIP archive nested beneath the folder's sanitized root directory. */
+      200: {
+        headers: {
+          "Content-Disposition"?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/zip": string;
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      413: components["responses"]["PayloadTooLarge"];
+      422: components["responses"]["BadRequest"];
     };
   };
   restoreDocumentHistoryEntry: {

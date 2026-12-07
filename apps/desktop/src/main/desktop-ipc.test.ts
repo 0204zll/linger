@@ -139,6 +139,13 @@ const fixture = async (
     openFolder: vi.fn(async () => ({ ok: true as const })),
     revealPath: vi.fn(async () => ({ ok: true as const })),
   };
+  const artifactFolders = {
+    openFolder: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/artifact-folders/group_1/docs",
+    })),
+    dispose: vi.fn(),
+  };
   const piPrewarmer = {
     prewarm: vi.fn(),
   };
@@ -173,6 +180,7 @@ const fixture = async (
         permissions,
         driverUpdater,
         localModelsStorage,
+        artifactFolders,
         piPrewarmer,
         ...(options.changelog ? { changelog: options.changelog } : {}),
       }),
@@ -220,6 +228,7 @@ const fixture = async (
     diagnostics,
     driverUpdater,
     localModelsStorage,
+    artifactFolders,
     piPrewarmer,
     permissionCalls,
     permissions,
@@ -780,6 +789,55 @@ describe("DesktopIpcModule localModelsStorage", () => {
     expect(f.localModelsStorage.openFolder).not.toHaveBeenCalled();
     expect(f.localModelsStorage.revealPath).not.toHaveBeenCalled();
     await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule artifactFolders", () => {
+  it("validates requests, forwards trusted main-frame opens, and disposes on stop", async () => {
+    const f = await fixture();
+    expect(
+      await f.invoke(IPC.artifactFoldersOpen, SERVER, {
+        publicationGroupId: "document_publication_group_1",
+        roomId: "room_1",
+        rootPath: "linger-test-map-v3.8",
+      }),
+    ).toEqual({ ok: true, path: "/tmp/artifact-folders/group_1/docs" });
+    expect(f.artifactFolders.openFolder).toHaveBeenCalledExactlyOnceWith({
+      publicationGroupId: "document_publication_group_1",
+      roomId: "room_1",
+      rootPath: "linger-test-map-v3.8",
+    });
+
+    expect(
+      await f.invoke(IPC.artifactFoldersOpen, SERVER, {
+        publicationGroupId: "../evil",
+        rootPath: "docs",
+      }),
+    ).toEqual({ code: "INVALID_REQUEST", ok: false });
+    expect(
+      await f.invoke(IPC.artifactFoldersOpen, SERVER, {
+        publicationGroupId: "group_1",
+        rootPath: "docs",
+        extra: true,
+      }),
+    ).toEqual({ code: "INVALID_REQUEST", ok: false });
+    expect(f.artifactFolders.openFolder).toHaveBeenCalledOnce();
+
+    expect(() =>
+      f.invoke(IPC.artifactFoldersOpen, "https://evil.example.com", {
+        publicationGroupId: "group_1",
+        rootPath: "docs",
+      }),
+    ).toThrow("Not allowed");
+    expect(() =>
+      f.invokeSubframe(IPC.artifactFoldersOpen, SERVER, {
+        publicationGroupId: "group_1",
+        rootPath: "docs",
+      }),
+    ).toThrow("Not allowed");
+
+    await f.host.stop("quit");
+    expect(f.artifactFolders.dispose).toHaveBeenCalledOnce();
   });
 });
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // CreateMessageTreeTx publishes an Agent's directory as new Documents inside
@@ -70,7 +71,17 @@ func (s *Service) CreateMessageTreeTx(ctx context.Context, tx pgx.Tx, input Agen
 	if err := Lock(ctx, tx, documentIDs); err != nil {
 		return AgentTreePublicationResult{}, err
 	}
-	for _, item := range published {
+	queries := store.New(tx)
+	if err := queries.InsertDocumentPublicationGroup(ctx, store.InsertDocumentPublicationGroupParams{
+		ID:               groupID,
+		TenantID:         principal.TenantID,
+		RoomID:           roomID,
+		RootPath:         output.RootPlacementPath,
+		CreatedByActorID: principal.AgentActorID,
+	}); err != nil {
+		return AgentTreePublicationResult{}, err
+	}
+	for ordinal, item := range published {
 		var exists bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1)`,
 			item.DocumentID).Scan(&exists); err != nil {
@@ -90,8 +101,21 @@ func (s *Service) CreateMessageTreeTx(ctx context.Context, tx pgx.Tx, input Agen
 			principal.AgentActorID, item.VersionID, "publication_item", "document.created"); err != nil {
 			return AgentTreePublicationResult{}, err
 		}
+		excerpt := SanitizeExcerpt(item.File.Excerpt)
+		if err := queries.InsertDocumentPublicationGroupItem(ctx, store.InsertDocumentPublicationGroupItemParams{
+			PublicationGroupID: groupID,
+			TenantID:           principal.TenantID,
+			Ordinal:            int32(ordinal),
+			RelativePath:       item.File.RelativePath,
+			DocumentID:         item.DocumentID,
+			DocumentVersionID:  item.VersionID,
+			Excerpt:            excerpt,
+		}); err != nil {
+			return AgentTreePublicationResult{}, err
+		}
 		output.Documents = append(output.Documents, AgentTreePublishedDocument{
 			RelativePath: item.File.RelativePath, DocumentID: item.DocumentID, DocumentVersionID: item.VersionID,
+			Name: item.Filename, MediaType: item.File.MediaType, SizeBytes: item.File.SizeBytes, Excerpt: excerpt,
 		})
 		if item.File.RelativePath == entryPath {
 			output.EntryDocumentID, output.EntryDocumentVersionID = item.DocumentID, item.VersionID

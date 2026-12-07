@@ -417,7 +417,17 @@ func (s *Service) prepareAtomic(ctx context.Context, tx pgx.Tx, authorization ag
 					entry.MediaType = u.MediaType
 					entry.SHA256 = u.SHA256
 					entry.SizeBytes = u.SizeBytes
-					files = append(files, document.AgentTreeStableFile{RelativePath: e.RelativePath, MediaType: u.MediaType, SHA256: u.SHA256, SizeBytes: u.SizeBytes, ObjectKey: u.ObjectKey})
+					excerpt := ""
+					if s.objects != nil && u.SizeBytes > 0 && document.IsExcerptableText(u.MediaType, e.RelativePath) {
+						if reader, openErr := s.objects.Open(ctx, u.ObjectKey); openErr == nil {
+							prefix, readErr := io.ReadAll(io.LimitReader(reader, document.ExcerptMaxReadBytes))
+							_ = reader.Close()
+							if readErr == nil {
+								excerpt = document.ExtractTextExcerpt(u.MediaType, e.RelativePath, prefix)
+							}
+						}
+					}
+					files = append(files, document.AgentTreeStableFile{RelativePath: e.RelativePath, MediaType: u.MediaType, SHA256: u.SHA256, SizeBytes: u.SizeBytes, ObjectKey: u.ObjectKey, Excerpt: excerpt})
 				}
 				treeInput.Entries = append(treeInput.Entries, entry)
 			}
@@ -426,15 +436,28 @@ func (s *Service) prepareAtomic(ctx context.Context, tx pgx.Tx, authorization ag
 				return messagecreation.Content{}, nil, nil, err
 			}
 			resource := Resource{Kind: "tree", SegmentIndex: index, Status: "published", PublicationGroupID: tree.PublicationGroupID, RootPlacementPath: tree.RootPlacementPath, FileCount: &tree.FileCount, DirectoryCount: &tree.DirectoryCount, TotalBytes: &tree.TotalBytes, EntryDocumentID: tree.EntryDocumentID, EntryDocumentVersionID: tree.EntryDocumentVersionID, Documents: []TreeResourceDocument{}}
-			for _, d := range tree.Documents {
+			previewCount := min(len(tree.Documents), document.ArtifactTreeMaxPreviewItems)
+			previewItems := make([]messagecreation.ArtifactTreePreviewItem, 0, previewCount)
+			for i, d := range tree.Documents {
 				resource.Documents = append(resource.Documents, TreeResourceDocument{RelativePath: d.RelativePath, DocumentID: d.DocumentID, DocumentVersionID: d.DocumentVersionID})
+				if i < previewCount {
+					previewItems = append(previewItems, messagecreation.ArtifactTreePreviewItem{
+						DocumentID:        d.DocumentID,
+						DocumentVersionID: d.DocumentVersionID,
+						RelativePath:      d.RelativePath,
+						Name:              d.Name,
+						MediaType:         d.MediaType,
+						SizeBytes:         d.SizeBytes,
+						Excerpt:           d.Excerpt,
+					})
+				}
 			}
 			resources = append(resources, resource)
 			label := prepared.Content
 			if label == "" {
 				label = prepared.RootName
 			}
-			segments = append(segments, messagecreation.Segment{Type: "artifact_tree", Content: label, PublicationGroupID: tree.PublicationGroupID, RootPath: tree.RootPlacementPath, FileCount: tree.FileCount, DirectoryCount: tree.DirectoryCount, TotalBytes: &tree.TotalBytes, EntryDocumentID: tree.EntryDocumentID, EntryDocumentVersionID: tree.EntryDocumentVersionID})
+			segments = append(segments, messagecreation.Segment{Type: "artifact_tree", Content: label, PublicationGroupID: tree.PublicationGroupID, RootPath: tree.RootPlacementPath, FileCount: tree.FileCount, DirectoryCount: tree.DirectoryCount, TotalBytes: &tree.TotalBytes, EntryDocumentID: tree.EntryDocumentID, EntryDocumentVersionID: tree.EntryDocumentVersionID, PreviewItems: previewItems})
 			continue
 		}
 		upload := uploads[prepared.UploadID]

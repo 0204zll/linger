@@ -158,6 +158,10 @@ const api: LingerDesktopApi = {
     revealPath: (targetPath) =>
       ipcRenderer.invoke(IPC.localModelsStorageRevealPath, targetPath),
   },
+  artifactFolders: {
+    openFolder: (request) =>
+      ipcRenderer.invoke(IPC.artifactFoldersOpen, request),
+  },
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
   },

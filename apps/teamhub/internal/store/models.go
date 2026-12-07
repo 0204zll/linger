@@ -618,6 +618,25 @@ type DocumentPlacement struct {
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 }
 
+type DocumentPublicationGroup struct {
+	ID               string             `json:"id"`
+	TenantID         string             `json:"tenant_id"`
+	RoomID           string             `json:"room_id"`
+	RootPath         string             `json:"root_path"`
+	CreatedByActorID string             `json:"created_by_actor_id"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
+type DocumentPublicationGroupItem struct {
+	PublicationGroupID string `json:"publication_group_id"`
+	TenantID           string `json:"tenant_id"`
+	Ordinal            int32  `json:"ordinal"`
+	RelativePath       string `json:"relative_path"`
+	DocumentID         string `json:"document_id"`
+	DocumentVersionID  string `json:"document_version_id"`
+	Excerpt            string `json:"excerpt"`
+}
+
 type DocumentRecentOpen struct {
 	TenantID     string             `json:"tenant_id"`
 	DocumentID   string             `json:"document_id"`

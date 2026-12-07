@@ -1221,6 +1221,16 @@ Gateway and runs Agents. The daemon exits with the app.
   file or directory below it with `shell.showItemInFolder` (a macOS `.app`
   bundle is never launched), and reports a headless Linux session or a
   failing `xdg-open` as `OPEN_FAILED`.
+- `artifactFolders` (`src/main/artifact-folders.ts`, exposed on
+  `window.lingerDesktop.artifactFolders`) also requires the trusted main window
+  `mainFrame` and caches downloaded publication-group ZIP archives strictly
+  under `<userData>/artifact-folders/<publicationGroupId>/` (never accepting a
+  filesystem path or URL from the renderer). It fetches `/archive.zip` from the
+  configured `serverUrl` via the window session, enforces zip-slip, symlink,
+  count (`<= 64`), single-file (`<= 50 MiB`), and total-size (`<= 512 MiB`)
+  limits during extraction, cancels in-flight fetches on `DesktopIpcModule.stop()`,
+  and reveals macOS executable package extensions / `Contents/Info.plist` folders
+  in Finder via `shell.showItemInFolder` instead of `shell.openPath`.
 - Keep Electron imports out of files with unit tests; inject Electron APIs.
 
 ## Local Full Stack

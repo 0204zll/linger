@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -805,7 +805,7 @@ func (fixture *sendMessagePostgresFixture) assertRoomMessageShape(t *testing.T, 
 		t.Fatalf("decode stored Message segments: %v", err)
 	}
 	if body != "Hello @Reference report" || author != fixture.agentActorID ||
-		!slices.Equal(storedSegments, []messagecreation.Segment{
+		!reflect.DeepEqual(storedSegments, []messagecreation.Segment{
 			{Type: "text", Content: "Hello "},
 			{Type: "reference", Content: "@Reference", Target: fixture.ownerActorID, TargetType: "user"},
 			{Type: "document", Content: " report", DocumentID: fixture.publishedDocumentID},
@@ -885,7 +885,7 @@ func (fixture *sendMessagePostgresFixture) assertDocumentReferenceAdmission(t *t
 			if err := json.Unmarshal(segments, &stored); err != nil {
 				t.Fatalf("decode Document reference Message: %v", err)
 			}
-			if !slices.Equal(stored, []messagecreation.Segment{{Type: "document", Content: "@Plan", DocumentID: test.documentID}}) {
+			if !reflect.DeepEqual(stored, []messagecreation.Segment{{Type: "document", Content: "@Plan", DocumentID: test.documentID}}) {
 				t.Fatalf("stored Document segments=%+v want exact document_id=%q and no Document Version", stored, test.documentID)
 			}
 		})
@@ -907,7 +907,7 @@ func (fixture *sendMessagePostgresFixture) assertDocumentReferenceAdmission(t *t
 	if err := json.Unmarshal(cardSegments, &storedCard); err != nil {
 		t.Fatalf("decode native Document card Message: %v", err)
 	}
-	if !slices.Equal(storedCard, []messagecreation.Segment{{
+	if !reflect.DeepEqual(storedCard, []messagecreation.Segment{{
 		Type: "document", Content: "notes.md", DocumentID: fixture.roomDocumentID, Presentation: "card",
 	}}) {
 		t.Fatalf("native Document card changed during admission: %+v", storedCard)
@@ -929,7 +929,7 @@ func (fixture *sendMessagePostgresFixture) assertDocumentReferenceAdmission(t *t
 	if err := json.Unmarshal(taskSegments, &taskStored); err != nil {
 		t.Fatalf("decode Task Document reference Message: %v", err)
 	}
-	if !slices.Equal(taskStored, []messagecreation.Segment{{
+	if !reflect.DeepEqual(taskStored, []messagecreation.Segment{{
 		Type: "document", Content: "Task Plan", DocumentID: fixture.taskDocumentID,
 	}}) {
 		t.Fatalf("Task Document reference changed without a matching Room Version: %+v", taskStored)

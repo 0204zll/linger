@@ -6486,6 +6486,20 @@ type AnotherMePlacementRuntimeStatus struct {
 	Type       LocalRuntimeType             `json:"type"`
 }
 
+// ArtifactTreePreviewItem defines model for ArtifactTreePreviewItem.
+type ArtifactTreePreviewItem struct {
+	// DocumentId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	DocumentId Id `json:"document_id"`
+
+	// DocumentVersionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	DocumentVersionId Id      `json:"document_version_id"`
+	Excerpt           *string `json:"excerpt,omitempty"`
+	MediaType         string  `json:"media_type"`
+	Name              string  `json:"name"`
+	RelativePath      string  `json:"relative_path"`
+	SizeBytes         int64   `json:"size_bytes"`
+}
+
 // ArtifactTreeSegment defines model for ArtifactTreeSegment.
 type ArtifactTreeSegment struct {
 	Content        string `json:"content"`
@@ -6495,8 +6509,9 @@ type ArtifactTreeSegment struct {
 	EntryDocumentId *Id `json:"entry_document_id,omitempty"`
 
 	// EntryDocumentVersionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	EntryDocumentVersionId *Id `json:"entry_document_version_id,omitempty"`
-	FileCount              int `json:"file_count"`
+	EntryDocumentVersionId *Id                        `json:"entry_document_version_id,omitempty"`
+	FileCount              int                        `json:"file_count"`
+	PreviewItems           *[]ArtifactTreePreviewItem `json:"preview_items,omitempty"`
 
 	// PublicationGroupId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	PublicationGroupId Id     `json:"publication_group_id"`
@@ -7700,6 +7715,17 @@ type DocumentPreviewSession struct {
 
 	// PreviewUrl Service-signed short-lived capability URL. Its path begins with /v0/document-previews/ and the bearer capability is returned only in this URL; clients must not construct it. The entry serves the selected Document Version; relative paths resolve at request time against the entry's current parent folder and serve each Document's current Version. It cannot be revoked before expires_at, except by the caller losing read access to the previewed Document.
 	PreviewUrl string `json:"preview_url"`
+}
+
+// DocumentPublicationGroupItemsResponse defines model for DocumentPublicationGroupItemsResponse.
+type DocumentPublicationGroupItemsResponse struct {
+	FileCount int                       `json:"file_count"`
+	Items     []ArtifactTreePreviewItem `json:"items"`
+
+	// PublicationGroupId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	PublicationGroupId Id     `json:"publication_group_id"`
+	RootPath           string `json:"root_path"`
+	TotalBytes         int64  `json:"total_bytes"`
 }
 
 // DocumentRevisionInputAsset defines model for DocumentRevisionInputAsset.
@@ -12708,6 +12734,18 @@ type VoiceProviderKeyRefused = VoiceProviderKeyErrorResponse
 // sessionCookieContextKey is the context key for sessionCookie security scheme
 type sessionCookieContextKey string
 
+// DownloadDocumentPublicationGroupArchiveParams defines parameters for DownloadDocumentPublicationGroupArchive.
+type DownloadDocumentPublicationGroupArchiveParams struct {
+	// RoomId Optional Room ID hint used to scope legacy folders published before group indexing.
+	RoomId *Id `form:"room_id,omitempty" json:"room_id,omitempty"`
+}
+
+// ListDocumentPublicationGroupItemsParams defines parameters for ListDocumentPublicationGroupItems.
+type ListDocumentPublicationGroupItemsParams struct {
+	// RoomId Optional Room ID hint used to scope legacy folders published before group indexing.
+	RoomId *Id `form:"room_id,omitempty" json:"room_id,omitempty"`
+}
+
 // DownloadDocumentVersionParams defines parameters for DownloadDocumentVersion.
 type DownloadDocumentVersionParams struct {
 	// Range A single RFC 9110 byte range. Multipart ranges are not supported.
@@ -13723,6 +13761,13 @@ func (t ArtifactTreeSegment) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("error marshaling 'file_count': %w", err)
 	}
 
+	if t.PreviewItems != nil {
+		object["preview_items"], err = json.Marshal(t.PreviewItems)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'preview_items': %w", err)
+		}
+	}
+
 	object["publication_group_id"], err = json.Marshal(t.PublicationGroupId)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling 'publication_group_id': %w", err)
@@ -13790,6 +13835,13 @@ func (t *ArtifactTreeSegment) UnmarshalJSON(b []byte) error {
 		err = json.Unmarshal(raw, &t.FileCount)
 		if err != nil {
 			return fmt.Errorf("error reading 'file_count': %w", err)
+		}
+	}
+
+	if raw, found := object["preview_items"]; found {
+		err = json.Unmarshal(raw, &t.PreviewItems)
+		if err != nil {
+			return fmt.Errorf("error reading 'preview_items': %w", err)
 		}
 	}
 

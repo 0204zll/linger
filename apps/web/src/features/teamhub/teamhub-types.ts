@@ -213,6 +213,10 @@ export type TeamHubScheduledRoutine = TeamHubRoutine & {
 export type TeamHubMessageCreateInput =
   components["schemas"]["MessageCreateRequest"];
 export type TeamHubMessageFileSegment = components["schemas"]["FileSegment"];
+export type TeamHubArtifactTreePreviewItem =
+  components["schemas"]["ArtifactTreePreviewItem"];
+export type TeamHubDocumentPublicationGroupItemsResponse =
+  components["schemas"]["DocumentPublicationGroupItemsResponse"];
 export type TeamHubMessageArtifactTreeSegment =
   components["schemas"]["ArtifactTreeSegment"];
 export type TeamHubMessageHtmlFragmentSegment =

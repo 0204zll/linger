@@ -26,7 +26,6 @@ export const chatMessages = defineMessages("chat", {
   downloadFileFailed: "Could not download {name}",
   imageViewer: "Image {name}",
   fileCount: { one: "{count} file", other: "{count} files" },
-  folderCount: { one: "{count} folder", other: "{count} folders" },
   fileTypeArchive: "Archive",
   fileTypeAudio: "Audio",
   fileTypeCode: "Code",

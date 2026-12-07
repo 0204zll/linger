@@ -4443,6 +4443,70 @@ paths:
               schema: { type: string, enum: [bytes] }
             Content-Range:
               schema: { type: string }
+  /v0/document-publication-groups/{publicationGroupId}/items:
+    parameters:
+      - name: publicationGroupId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    get:
+      tags: [Documents]
+      operationId: listDocumentPublicationGroupItems
+      summary: List readable Documents published inside one artifact tree folder.
+      parameters:
+        - name: room_id
+          in: query
+          required: false
+          description: Optional Room ID hint used to scope legacy folders published before group indexing.
+          schema:
+            $ref: '../components/common.yaml#/components/schemas/Id'
+      responses:
+        '200':
+          description: Ordered list of active, readable files in the folder.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentPublicationGroupItemsResponse'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/document-publication-groups/{publicationGroupId}/archive.zip:
+    parameters:
+      - name: publicationGroupId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    get:
+      tags: [Documents]
+      operationId: downloadDocumentPublicationGroupArchive
+      summary: Download readable Documents in one artifact tree folder as a ZIP archive.
+      parameters:
+        - name: room_id
+          in: query
+          required: false
+          description: Optional Room ID hint used to scope legacy folders published before group indexing.
+          schema:
+            $ref: '../components/common.yaml#/components/schemas/Id'
+      responses:
+        '200':
+          description: Streamed ZIP archive nested beneath the folder's sanitized root directory.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '413':
+          $ref: '../components/common.yaml#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
   /v0/documents/{documentId}/history/{historyEntryId}/restore:
     parameters:
       - $ref: '#/components/parameters/DocumentId'
@@ -5636,6 +5700,35 @@ components:
       $ref: '../components/room-documents.yaml#/components/schemas/DocumentVersion'
     DocumentRevisionInput:
       $ref: '../components/room-documents.yaml#/components/schemas/DocumentRevisionInput'
+    DocumentPublicationGroupItemsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - publication_group_id
+        - root_path
+        - file_count
+        - total_bytes
+        - items
+      properties:
+        publication_group_id:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+        root_path:
+          type: string
+          maxLength: 1024
+        file_count:
+          type: integer
+          minimum: 1
+          maximum: 64
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 536870912
+        items:
+          type: array
+          maxItems: 64
+          items:
+            $ref: '../components/common.yaml#/components/schemas/ArtifactTreePreviewItem'
   securitySchemes:
     sessionCookie:
       type: apiKey

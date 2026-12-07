@@ -12,6 +12,7 @@ import {
   type WorkspaceGrantView,
 } from "../shared/api.js";
 import { LANGUAGES } from "../i18n/language.js";
+import type { ArtifactFoldersHost } from "./artifact-folders.js";
 import type { BundleStoreModule } from "./bundle-store.js";
 import type { BundleUpdaterModule } from "./bundle-updater.js";
 import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
@@ -112,6 +113,26 @@ const storageTargetPathInput = z
   .max(4096)
   .refine((value) => !value.includes("\0"), "Path must not contain NUL bytes");
 
+const artifactFolderOpenInput = z
+  .object({
+    publicationGroupId: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+    rootPath: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1024)
+      .refine((value) => !value.includes("\0")),
+    roomId: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
+      .optional(),
+  })
+  .strict();
+
 const piPrewarmReasonInput = z.enum(["byok", "local", "pi"]);
 
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
@@ -139,6 +160,7 @@ export class DesktopIpcModule implements Module {
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #artifactFolders: ArtifactFoldersHost | undefined;
   readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
   readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
@@ -149,6 +171,7 @@ export class DesktopIpcModule implements Module {
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    artifactFolders?: ArtifactFoldersHost;
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
   }) {
@@ -157,6 +180,7 @@ export class DesktopIpcModule implements Module {
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
+    this.#artifactFolders = options.artifactFolders;
     this.#piPrewarmer = options.piPrewarmer;
     this.#changelog = options.changelog;
   }
@@ -462,6 +486,17 @@ export class DesktopIpcModule implements Module {
       });
     }
 
+    const artifactFolders = this.#artifactFolders;
+    if (artifactFolders) {
+      handleMainFrame(IPC.artifactFoldersOpen, (request) => {
+        const parsed = artifactFolderOpenInput.safeParse(request);
+        if (!parsed.success) {
+          return { ok: false, code: "INVALID_REQUEST" } as const;
+        }
+        return artifactFolders.openFolder(parsed.data);
+      });
+    }
+
     const piPrewarmer = this.#piPrewarmer;
     if (piPrewarmer) {
       handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
@@ -506,6 +541,7 @@ export class DesktopIpcModule implements Module {
   }
 
   async stop(): Promise<void> {
+    this.#artifactFolders?.dispose();
     for (const off of this.#unsubscribe.splice(0)) off();
   }
 }

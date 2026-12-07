@@ -33,6 +33,18 @@ var (
 	manifestPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 )
 
+// ArtifactTreePreviewItem holds one embedded file preview inside an
+// artifact_tree message segment (at most three items per segment).
+type ArtifactTreePreviewItem struct {
+	DocumentID        string `json:"document_id"`
+	DocumentVersionID string `json:"document_version_id"`
+	RelativePath      string `json:"relative_path"`
+	Name              string `json:"name"`
+	MediaType         string `json:"media_type"`
+	SizeBytes         int64  `json:"size_bytes"`
+	Excerpt           string `json:"excerpt,omitempty"`
+}
+
 type Segment struct {
 	Type               string `json:"type"`
 	Content            string `json:"content"`
@@ -51,9 +63,10 @@ type Segment struct {
 	FileCount          int    `json:"file_count,omitempty"`
 	DirectoryCount     int    `json:"directory_count,omitempty"`
 	// TotalBytes is a pointer so an empty tree keeps its required zero.
-	TotalBytes             *int64 `json:"total_bytes,omitempty"`
-	EntryDocumentID        string `json:"entry_document_id,omitempty"`
-	EntryDocumentVersionID string `json:"entry_document_version_id,omitempty"`
+	TotalBytes             *int64                    `json:"total_bytes,omitempty"`
+	EntryDocumentID        string                    `json:"entry_document_id,omitempty"`
+	EntryDocumentVersionID string                    `json:"entry_document_version_id,omitempty"`
+	PreviewItems           []ArtifactTreePreviewItem `json:"preview_items,omitempty"`
 	// CaptureID is a meeting_notes segment's recording.
 	CaptureID string `json:"capture_id,omitempty"`
 }
@@ -374,7 +387,7 @@ func validateSegment(segment Segment) error {
 	}
 	hasArtifactTreeMetadata := segment.PublicationGroupID != "" || segment.RootPath != "" ||
 		segment.FileCount != 0 || segment.DirectoryCount != 0 || segment.TotalBytes != nil ||
-		segment.EntryDocumentID != "" || segment.EntryDocumentVersionID != ""
+		segment.EntryDocumentID != "" || segment.EntryDocumentVersionID != "" || len(segment.PreviewItems) > 0
 	if segment.Type != "artifact_tree" && hasArtifactTreeMetadata {
 		return ErrInvalid
 	}
@@ -430,9 +443,21 @@ func validateSegment(segment Segment) error {
 			segment.DirectoryCount < 1 || segment.DirectoryCount > 10001 || segment.TotalBytes == nil ||
 			*segment.TotalBytes < 0 || *segment.TotalBytes > 512<<20 ||
 			hasEntry && (!identifierPattern.MatchString(segment.EntryDocumentID) || !identifierPattern.MatchString(segment.EntryDocumentVersionID)) ||
+			len(segment.PreviewItems) > 3 ||
 			segment.Target != "" || segment.TargetType != "" || segment.DocumentID != "" ||
 			segment.DocumentVersionID != "" || segment.Presentation != "" || segment.SkillID != "" || segment.ManifestVersion != "" || segment.Html != "" {
 			return ErrInvalid
+		}
+		for _, item := range segment.PreviewItems {
+			if !identifierPattern.MatchString(item.DocumentID) ||
+				!identifierPattern.MatchString(item.DocumentVersionID) ||
+				strings.TrimSpace(item.RelativePath) == "" || len(item.RelativePath) > 1024 ||
+				strings.TrimSpace(item.Name) == "" || len(item.Name) > 255 ||
+				strings.TrimSpace(item.MediaType) == "" || len(item.MediaType) > 255 ||
+				item.SizeBytes < 0 || item.SizeBytes > 50<<20 ||
+				!utf8.ValidString(item.Excerpt) || utf8.RuneCountInString(item.Excerpt) > 240 {
+				return ErrInvalid
+			}
 		}
 	default:
 		return ErrInvalid
