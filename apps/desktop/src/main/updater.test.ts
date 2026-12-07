@@ -2720,6 +2720,406 @@ describe("UpdaterModule deferred startup cleanup", () => {
   });
 });
 
+describe("UpdaterModule ready-state re-check", () => {
+  const createMutableFeed = (defaultTarget = "darwin-arm64") => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const files: Record<string, Buffer> = {};
+    const requested: string[] = [];
+    let failMode: "none" | "network" | "no-manifest" | "bad-checksum" = "none";
+    const publish = (
+      version: string,
+      options: {
+        body?: Buffer;
+        file?: string;
+        target?: string;
+        packages?: Record<string, { file: string; body: Buffer }>;
+      } = {},
+    ) => {
+      const target = options.target ?? defaultTarget;
+      const entries = options.packages ?? {
+        [target]: {
+          file:
+            options.file ??
+            (target.startsWith("win32")
+              ? `Linger-${version}-windows-x64-setup.exe`
+              : `Linger-${version}-macos-arm64.app.tar.gz`),
+          body: options.body ?? Buffer.from(`payload-${version}`),
+        },
+      };
+      const manifestPackages: Record<
+        string,
+        { file: string; sha256: string; size: number }
+      > = {};
+      for (const [key, pkg] of Object.entries(entries)) {
+        manifestPackages[key] = {
+          file: pkg.file,
+          sha256: createHash("sha256").update(pkg.body).digest("hex"),
+          size: pkg.body.length,
+        };
+        files[`${RELEASES}/download/desktop-v${version}/${pkg.file}`] =
+          pkg.body;
+      }
+      const manifest = Buffer.from(
+        JSON.stringify({ schema: 2, version, packages: manifestPackages }),
+      );
+      files[`${RELEASES}/latest/download/manifest.json`] = manifest;
+      files[`${RELEASES}/latest/download/manifest.json.sig`] = Buffer.from(
+        sign(null, manifest, privateKey).toString("base64"),
+      );
+    };
+    const fetch = (async (url: URL) => {
+      const href = url.toString();
+      requested.push(href);
+      if (failMode === "network") {
+        throw new Error("network unreachable");
+      }
+      if (
+        failMode === "no-manifest" &&
+        (href.endsWith("/manifest.json") || href.endsWith("/manifest.json.sig"))
+      ) {
+        return new Response("missing", { status: 404 });
+      }
+      const content = files[href];
+      if (!content) return new Response("missing", { status: 404 });
+      if (failMode === "bad-checksum" && href.includes("/download/desktop-v")) {
+        return new Response(new Uint8Array(Buffer.from("corrupted")));
+      }
+      return new Response(new Uint8Array(content));
+    }) as unknown as typeof globalThis.fetch;
+    return {
+      fetch,
+      files,
+      publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      publish,
+      requested,
+      setFailMode: (next: typeof failMode) => {
+        failMode = next;
+      },
+    };
+  };
+
+  it("re-checks from ready, skips re-download on same version, upgrades directly to a newer version, and removes the old stage", async () => {
+    const feed = createMutableFeed();
+    feed.publish("0.2.0");
+    const prepared: string[] = [];
+    const { updater, bundle, downloads, host, announced, restarts } =
+      await setup(feed, {
+        version: "0.1.14",
+        prepareUpdate: async (stagedPath) => {
+          prepared.push(path.basename(path.dirname(stagedPath)));
+        },
+      });
+    const emitted: string[] = [];
+    host.ctx.bus.on("update.changed", (kind) => emitted.push(kind));
+
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    expect(announced).toEqual([{ kind: "ready", version: "0.2.0" }]);
+    expect(prepared).toEqual([".Linger-update-0.2.0"]);
+
+    // Same version re-check reads manifest only, emits no state flicker, and skips download.
+    emitted.length = 0;
+    const beforeSame = feed.requested.length;
+    await updater.check();
+    expect(feed.requested.slice(beforeSame)).toEqual([
+      `${RELEASES}/latest/download/manifest.json`,
+      `${RELEASES}/latest/download/manifest.json.sig`,
+    ]);
+    expect(emitted).toEqual([]);
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(announced).toEqual([{ kind: "ready", version: "0.2.0" }]);
+
+    // Newer version 0.2.2 replaces 0.2.0 silently without dropping ready, then removes 0.2.0.
+    feed.publish("0.2.2");
+    await updater.check();
+    expect(emitted).toEqual(["ready"]);
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.2" });
+    expect(announced).toEqual([
+      { kind: "ready", version: "0.2.0" },
+      { kind: "ready", version: "0.2.2" },
+    ]);
+    expect(prepared).toEqual([".Linger-update-0.2.0", ".Linger-update-0.2.2"]);
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.2"]);
+
+    await updater.install();
+    expect(restarts()).toBe(1);
+    expect(readFileSync(path.join(bundle, "version"), "utf8")).toBe(
+      "payload-0.2.2",
+    );
+    await host.stop("quit");
+  });
+
+  it("keeps the staged ready update intact on offline errors, bad checksums, 404 manifests, or older versions", async () => {
+    const feed = createMutableFeed();
+    feed.publish("0.2.0");
+    const { updater, downloads, host } = await setup(feed, {
+      version: "0.1.14",
+    });
+
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+
+    feed.setFailMode("network");
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+
+    feed.setFailMode("no-manifest");
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+
+    // Older/rolled-back feed leaves the verified 0.2.0 stage untouched.
+    feed.setFailMode("none");
+    feed.publish("0.1.19");
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+
+    // Bad checksum on newer 0.2.2 keeps 0.2.0 ready and removes the corrupt download.
+    feed.publish("0.2.2");
+    feed.setFailMode("bad-checksum");
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+
+    // Subsequent clean check promotes straight to 0.2.2.
+    feed.setFailMode("none");
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.2" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.2"]);
+    await host.stop("quit");
+  });
+
+  it("re-downloads when the staged bundle is deleted externally and coalesces concurrent ready re-checks", async () => {
+    const feed = createMutableFeed();
+    feed.publish("0.2.0");
+    let releaseManifest: (() => void) | undefined;
+    let holdManifest = false;
+    const controlledFetch = (async (url: URL) => {
+      if (holdManifest && url.pathname.endsWith("/manifest.json")) {
+        await new Promise<void>((resolve) => {
+          releaseManifest = resolve;
+        });
+      }
+      return feed.fetch(url);
+    }) as unknown as typeof globalThis.fetch;
+
+    const { updater, downloads, host } = await setup(feed, {
+      version: "0.1.14",
+      fetch: controlledFetch,
+    });
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+
+    // Coalesce concurrent re-checks while state stays ready.
+    holdManifest = true;
+    const before = feed.requested.length;
+    const first = updater.check();
+    const second = updater.check();
+    expect(second).toBe(first);
+    await waitFor(() => releaseManifest !== undefined);
+    holdManifest = false;
+    releaseManifest!();
+    await Promise.all([first, second]);
+    expect(
+      feed.requested.slice(before).filter((u) => u.endsWith("/manifest.json"))
+        .length,
+    ).toBe(1);
+
+    // Deleting the staged folder externally drops out of ready immediately and re-stages it.
+    const recoveryStates: string[] = [];
+    const offRecovery = host.ctx.bus.on("update.changed", (kind) =>
+      recoveryStates.push(kind),
+    );
+    rmSync(path.join(downloads, ".Linger-update-0.2.0"), {
+      recursive: true,
+      force: true,
+    });
+    await updater.check();
+    offRecovery();
+    expect(recoveryStates).toEqual(["checking", "downloading", "ready"]);
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+    expect(readdirSync(downloads)).toEqual([".Linger-update-0.2.0"]);
+    await host.stop("quit");
+  });
+
+  it("lets install() apply the prior ready version if clicked mid-prepareUpdate of a newer version and discards the superseded stage", async () => {
+    const feed = createMutableFeed();
+    feed.publish("0.2.0");
+    let releaseSecondPrepare!: () => void;
+    let secondPrepareSignal: AbortSignal | undefined;
+    let prepareCount = 0;
+    const { updater, bundle, downloads, host, announced, restarts } =
+      await setup(feed, {
+        version: "0.1.14",
+        prepareUpdate: async (_stagedPath, signal) => {
+          prepareCount += 1;
+          if (prepareCount === 2) {
+            secondPrepareSignal = signal;
+            await new Promise<void>((resolve) => {
+              releaseSecondPrepare = resolve;
+            });
+          }
+        },
+      });
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+
+    feed.publish("0.2.2");
+    const upgradeCheck = updater.check();
+    await waitFor(() => secondPrepareSignal !== undefined);
+
+    // User clicks Restart to Update while 0.2.2 is still preparing.
+    await updater.install();
+    expect(secondPrepareSignal!.aborted).toBe(true);
+    expect(restarts()).toBe(1);
+    expect(readFileSync(path.join(bundle, "version"), "utf8")).toBe(
+      "payload-0.2.0",
+    );
+
+    releaseSecondPrepare();
+    await upgradeCheck;
+    expect(updater.state()).toEqual({ kind: "installing", version: "0.2.0" });
+    expect(announced).toEqual([{ kind: "ready", version: "0.2.0" }]);
+    expect(existsSync(path.join(downloads, ".Linger-update-0.2.2"))).toBe(
+      false,
+    );
+    await host.stop("quit");
+  });
+
+  it("replaces and cleans up older Windows archive and colliding setup.exe stages", async () => {
+    // 1. windows-archive mode beside installDir.
+    const archFeed = createMutableFeed("win32-x64-archive");
+    archFeed.publish("0.2.0", { file: "Linger-0.2.0-windows-x64.zip" });
+    const winRoot = tempDirectory();
+    const installDir = path.join(winRoot, "Linger");
+    mkdirSync(installDir, { recursive: true });
+    const winDownloads = path.join(winRoot, "updates");
+    const archRun = await setup(archFeed, {
+      version: "0.1.14",
+      platform: "win32",
+      arch: "x64",
+      install: { kind: "windows-setup", installDir },
+      downloadDirectory: winDownloads,
+      extract: async (archive, directory) => {
+        const compDir = path.join(directory, "resources", "computer");
+        mkdirSync(compDir, { recursive: true });
+        writeFileSync(
+          path.join(directory, "Linger.exe"),
+          readFileSync(archive),
+        );
+        writeFileSync(
+          path.join(compDir, "linger-computer-daemon.exe"),
+          "helper",
+        );
+      },
+    });
+    await archRun.updater.check();
+    expect(archRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.2.0",
+    });
+    expect(existsSync(path.join(winRoot, ".Linger-update-0.2.0"))).toBe(true);
+
+    archFeed.publish("0.2.2", { file: "Linger-0.2.2-windows-x64.zip" });
+    await archRun.updater.check();
+    expect(archRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.2.2",
+    });
+    expect(existsSync(path.join(winRoot, ".Linger-update-0.2.0"))).toBe(false);
+    expect(existsSync(path.join(winRoot, ".Linger-update-0.2.2"))).toBe(true);
+    await archRun.host.stop("quit");
+
+    // 2. windows-setup fallback with unversioned colliding filename.
+    const setupFeed = createMutableFeed("win32-x64");
+    setupFeed.publish("0.2.0", { file: "Linger-setup.exe" });
+    const spawned: string[] = [];
+    const spawnMock: SpawnSetup = (file) => {
+      spawned.push(file);
+      const child = new EventEmitter() as EventEmitter & { unref: () => void };
+      child.unref = () => undefined;
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    };
+    const setupRun = await setup(setupFeed, {
+      version: "0.1.14",
+      platform: "win32",
+      arch: "x64",
+      install: { kind: "windows-setup" },
+      spawn: spawnMock,
+    });
+    await setupRun.updater.check();
+    expect(readdirSync(setupRun.downloads)).toEqual(["Linger-setup.exe"]);
+
+    setupFeed.publish("0.2.2", { file: "Linger-setup.exe" });
+    await setupRun.updater.check();
+    expect(setupRun.updater.state()).toEqual({
+      kind: "ready",
+      version: "0.2.2",
+    });
+    expect(readdirSync(setupRun.downloads)).toEqual(["0.2.2-Linger-setup.exe"]);
+    await setupRun.updater.install();
+    expect(spawned).toEqual([
+      path.join(setupRun.downloads, "0.2.2-Linger-setup.exe"),
+    ]);
+    await setupRun.host.stop("quit");
+  });
+
+  it("advances staged version automatically on the periodic check timer and retries on backoff after ready-state errors", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const feed = createMutableFeed();
+      feed.publish("0.2.0");
+      const { updater, host } = await setup(feed, {
+        version: "0.1.14",
+        checkDelayMs: 1000,
+        checkIntervalMs: 60_000,
+        retryDelayMs: 5_000,
+      });
+
+      const waitRealIo = async (predicate: () => boolean): Promise<void> => {
+        for (let i = 0; i < 100; i++) {
+          if (predicate()) return;
+          await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+        }
+        throw new Error("Timed out waiting for async update I/O");
+      };
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await waitRealIo(
+        () =>
+          updater.state().kind === "ready" &&
+          (updater.state() as { version?: string }).version === "0.2.0",
+      );
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+
+      // Next periodic check hits a transient network error -> keeps 0.2.0 ready and schedules 5s retry.
+      const beforeFail = feed.requested.length;
+      feed.publish("0.2.2");
+      feed.setFailMode("network");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitRealIo(() => feed.requested.length > beforeFail);
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.2.0" });
+
+      // Recovers after retryDelayMs (5s), well before the 60s normal interval.
+      feed.setFailMode("none");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await waitRealIo(
+        () =>
+          updater.state().kind === "ready" &&
+          (updater.state() as { version?: string }).version === "0.2.2",
+      );
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.2.2" });
+      await host.stop("quit");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("updateInstallFor", () => {
   it("swaps the macOS bundle, runs the Windows setup and links elsewhere", () => {
     const none = () => false;

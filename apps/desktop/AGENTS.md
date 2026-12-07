@@ -693,7 +693,17 @@ Gateway and runs Agents. The daemon exits with the app.
   until 5 s after `local-server.busy` clears (pausing while busy, with a 60 s
   fallback when no busy event arrives), runs it at most once via a memoized
   promise, and flushes or coalesces onto any in-flight cleanup before
-  downloading in `check()`. On installed Windows builds (`windows-setup` with
+  downloading in `check()`. While an update is already staged (`ready`),
+  `check()` still re-checks the signed feed (coalesced on a single in-flight
+  promise), keeps `ready` intact across transient fetch/checksum/404 errors
+  with exponential backoff retries (`#consecutiveCheckFailures > 0`), drops to
+  `checking` immediately before re-staging if the staged artifact vanished from
+  disk, stages strictly newer releases alongside the prior stage
+  (disambiguating colliding unversioned `windows-setup` filenames with
+  `${version}-`), atomically swaps and deletes the superseded stage once
+  `prepareUpdate` completes, and aborts in-flight `prepareUpdate` while
+  discarding the newer stage if `install()` enters `waiting`/`installing`
+  first. On installed Windows builds (`windows-setup` with
   `installDir`), when the signed manifest includes `win32-x64-archive`
   (`archivePackageFor`, pointing to `Linger-<ver>-windows-x64-portable.zip`
   while keeping `win32-x64` at `setup.exe` for older clients), it downloads and
