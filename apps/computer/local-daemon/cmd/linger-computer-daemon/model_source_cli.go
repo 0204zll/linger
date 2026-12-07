@@ -33,6 +33,7 @@ type cliByokInput struct {
 	ModelIDSnake  string  `json:"model_id"`
 	ContextWindow *uint64 `json:"contextWindow"`
 	ContextWinSnk *uint64 `json:"context_window"`
+	Concurrency   *uint64 `json:"concurrency"`
 	ReuseSavedKey *bool   `json:"reuseSavedKey"`
 	ReuseSavedSnk *bool   `json:"reuse_saved_key"`
 }
@@ -77,6 +78,7 @@ func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
 		APIKey:        apiKey,
 		ModelID:       modelID,
 		ContextWindow: contextWindow,
+		Concurrency:   payload.Concurrency,
 		ReuseSavedKey: reuseSavedKey,
 	}, nil
 }

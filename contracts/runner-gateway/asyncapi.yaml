@@ -137,7 +137,12 @@ info:
     with an explicit protocol, and the Computer sends one request there; the
     service sends a BYOK input only to a Computer release that decodes it.
     The Computer's BYOK summary carries path and endpoint only after a
-    runner.welcome whose service_features names byok_endpoint.
+    runner.welcome whose service_features names byok_endpoint. An explicit BYOK
+    concurrency limit (1 to 32) on a BYOK input goes only to Computer 0.77.0
+    and later; the Computer reports BYOK concurrency on ByokSummary and
+    RuntimeModel only after a runner.welcome whose service_features names
+    byok_concurrency (runner.hello always strips concurrency so older Agent
+    Services accept the connection).
     Reasoning efforts beyond the legacy 7-value set travel in
     runner.runtime_diagnostics and ModelSourceStatus only after a
     runner.welcome whose service_features names dynamic_reasoning_efforts;

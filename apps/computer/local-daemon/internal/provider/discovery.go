@@ -60,6 +60,10 @@ type RuntimeModel struct {
 	Link string `json:"link,omitempty"`
 	// IsDefault marks the model the Runtime runs when none is selected.
 	IsDefault bool `json:"is_default,omitempty"`
+	// Concurrency is an explicitly configured or statically probed maximum
+	// concurrent request limit (for example from BYOK settings or private
+	// llama.cpp /props); zero when automatic.
+	Concurrency int `json:"concurrency,omitempty"`
 	// resolved is the concrete model an alias runs, which a gateway lists.
 	resolved string
 }
@@ -531,6 +535,11 @@ const (
 // reports, as the Runner Gateway schema bounds it.
 const MaxRuntimeModelContextWindow = maxModelContextWindow
 
+// MaxRuntimeModelConcurrency is the largest explicit or statically probed
+// concurrency limit a catalog model reports, as the Runner Gateway schema
+// bounds it.
+const MaxRuntimeModelConcurrency = 32
+
 // ValidRuntimeModel reports whether model has the shape normalizeRuntimeModels
 // gives every catalog entry, which the Runner Gateway schema accepts: an ID
 // and a label within the bound, known and distinct reasoning efforts with
@@ -551,6 +560,9 @@ func ValidRuntimeModel(model RuntimeModel) bool {
 		return false
 	}
 	if model.ContextWindow < 0 || model.ContextWindow > maxModelContextWindow {
+		return false
+	}
+	if model.Concurrency < 0 || model.Concurrency > MaxRuntimeModelConcurrency {
 		return false
 	}
 	return model.Link == "" || model.Link == linkAPI || model.Link == linkSubscription
@@ -614,6 +626,34 @@ func FilterLegacyReasoningEfforts(observations []RuntimeDiagnostic) ([]RuntimeDi
 		return observations, false
 	}
 	return filtered, true
+}
+
+// StripRuntimeModelConcurrency returns a copy of observations with every
+// model's explicit concurrency cleared to zero so older Agent Services that do
+// not accept RuntimeModel.concurrency can decode the frame, and reports whether
+// anything was stripped.
+func StripRuntimeModelConcurrency(observations []RuntimeDiagnostic) ([]RuntimeDiagnostic, bool) {
+	changed := false
+	stripped := make([]RuntimeDiagnostic, len(observations))
+	for i, diagnostic := range observations {
+		stripped[i] = diagnostic
+		if diagnostic.Models == nil {
+			continue
+		}
+		models := make([]RuntimeModel, len(diagnostic.Models))
+		for j, model := range diagnostic.Models {
+			models[j] = model
+			if model.Concurrency != 0 {
+				models[j].Concurrency = 0
+				changed = true
+			}
+		}
+		stripped[i].Models = models
+	}
+	if !changed {
+		return observations, false
+	}
+	return stripped, true
 }
 func truncateRunes(value string, limit int) string {
 	characters := []rune(value)

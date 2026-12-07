@@ -1975,4 +1975,200 @@ describe("endpointConcurrency", () => {
       endpointConcurrency([{ id: piModel, link: "api" }], legacyLoadedSnapshot),
     ).toEqual({ initial: 1, max: 8 });
   });
+
+  it("classifies BYOK endpoints into fixed and batch_tps buckets without hijacking coexisting local models", () => {
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels-byok/demo",
+          link: "api",
+          isDefault: true,
+          concurrency: 4,
+          concurrencyFixed: true,
+        },
+      ]),
+    ).toEqual({ initial: 4, max: 4, fixed: true });
+
+    expect(
+      endpointConcurrency([
+        { id: "localmodels-byok/demo", link: "api", isDefault: true },
+      ]),
+    ).toEqual({ initial: 1, max: 8, strategy: "batch_tps" });
+
+    // Coexisting BYOK entry must never override a local default model's concurrency.
+    expect(
+      endpointConcurrency([
+        {
+          id: "localmodels/qwen",
+          link: "api",
+          isDefault: true,
+          concurrency: 1,
+        },
+        {
+          id: "localmodels-byok/demo",
+          link: "api",
+          isDefault: false,
+          concurrency: 8,
+          concurrencyFixed: true,
+        },
+      ]),
+    ).toEqual({ initial: 1, max: 1 });
+  });
+});
+
+describe("ModelQueue BYOK scheduling", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("holds BYOK admissions in a shared 429 cooldown and admits one high-priority half-open probe", async () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const queue = new ModelQueue(() => ({ initial: 4, max: 4, fixed: true }));
+
+    const active1 = await queue.acquire(pi, run("chat-0"), signal);
+    const active2 = await queue.acquire(pi, call("memory", "m0"), signal);
+
+    queue.observe(pi, { type: "overload", reason: "rate_limit" });
+    active1.release({ outcome: "failed" });
+
+    const bgWait = track(queue.acquire(pi, call("memory", "m1"), signal));
+    const chatWait = track(queue.acquire(pi, run("chat-1"), signal));
+    await flush();
+    expect(bgWait.value).toBeUndefined();
+    expect(chatWait.value).toBeUndefined();
+
+    // A stale already-in-flight sibling succeeding during cooldown must not clear the gate.
+    await vi.advanceTimersByTimeAsync(1_000);
+    queue.observe(pi, callLatency(200), { deferDrain: true });
+    active2.release(done);
+    await flush();
+    expect(chatWait.value).toBeUndefined();
+    expect(bgWait.value).toBeUndefined();
+
+    // Once the 5s cooldown expires, only the highest-priority waiter (chat) runs as half-open probe.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(chatWait.value).toBeDefined();
+    expect(bgWait.value).toBeUndefined();
+
+    // A failed half-open probe doubles the backoff to 10s.
+    queue.observe(pi, { type: "overload", reason: "rate_limit" });
+    chatWait.value!.release({ outcome: "failed" });
+    const chatRetry = track(queue.acquire(pi, run("chat-2"), signal));
+    await flush();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(chatRetry.value).toBeUndefined();
+    expect(bgWait.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(chatRetry.value).toBeDefined();
+    expect(bgWait.value).toBeUndefined();
+
+    // Once the half-open probe succeeds, fixed=4 concurrency resumes immediately.
+    queue.observe(pi, latency(200), { deferDrain: true });
+    chatRetry.value!.release(done);
+    const extra1 = track(queue.acquire(pi, run("chat-3"), signal));
+    const extra2 = track(queue.acquire(pi, run("chat-4"), signal));
+    const extra3 = track(queue.acquire(pi, run("chat-5"), signal));
+    await flush();
+    expect(bgWait.value).toBeDefined();
+    expect(extra1.value).toBeDefined();
+    expect(extra2.value).toBeDefined();
+    expect(extra3.value).toBeDefined();
+    bgWait.value!.release(done);
+    extra1.value!.release(done);
+    extra2.value!.release(done);
+    extra3.value!.release(done);
+  });
+
+  it("promotes unfixed BYOK concurrency via comparable batch TPS cohorts and aborts on arriving chat", async () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const yields: number[] = [];
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 4, strategy: "batch_tps" }),
+      Date.now,
+      (_endpoint, _priority, count) => yields.push(count),
+    );
+    const batchKey = "memory|localmodels-byok/demo|low";
+    const bgWork = (key: string) => ({
+      ...call("memory", key),
+      batchKey,
+    });
+    const batchSignal = (latencyMs: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens: 1_500,
+      batchKey,
+      inputTokens: 500,
+      outputTokens: 100,
+    });
+
+    // Baseline cohort at L=1: 2 calls serialized, 1000ms each => 2000ms wall, 100 tok/s.
+    const b1 = track(queue.acquire(pi, bgWork("b1"), signal));
+    const b2 = track(queue.acquire(pi, bgWork("b2"), signal));
+    await flush();
+    expect(b1.value).toBeDefined();
+    expect(b2.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    queue.observe(pi, batchSignal(1_000), { deferDrain: true });
+    b1.value!.release(done);
+    await flush();
+    expect(b2.value).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    queue.observe(pi, batchSignal(1_000), { deferDrain: true });
+    b2.value!.release(done);
+    await flush();
+
+    // Arriving chat during an active trial cohort aborts the cohort without setting a ceiling.
+    const abortA = track(queue.acquire(pi, bgWork("a1"), signal));
+    const abortB = track(queue.acquire(pi, bgWork("a2"), signal));
+    await flush();
+    expect(abortA.value).toBeDefined();
+    expect(abortB.value).toBeDefined();
+
+    const chatInterrupt = track(
+      queue.acquire(pi, run("chat-interrupt"), signal),
+    );
+    await flush();
+    expect(chatInterrupt.value).toBeUndefined();
+    expect(yields.length).toBeGreaterThan(0);
+    abortA.value!.release({ outcome: "canceled" });
+    abortB.value!.release({ outcome: "canceled" });
+    await flush();
+    expect(chatInterrupt.value).toBeDefined();
+    chatInterrupt.value!.release(done);
+    await flush();
+
+    // Two winning trial cohorts at L=2 (1.6x slower per call: 1600ms each => 125 tok/s, +25%) promote 1 -> 2.
+    for (let round = 1; round <= 2; round += 1) {
+      const t1 = track(queue.acquire(pi, bgWork(`t${round}-1`), signal));
+      const t2 = track(queue.acquire(pi, bgWork(`t${round}-2`), signal));
+      await flush();
+      expect(t1.value).toBeDefined();
+      expect(t2.value).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(1_600);
+      queue.observe(pi, batchSignal(1_600), { deferDrain: true });
+      t1.value!.release(done);
+      queue.observe(pi, batchSignal(1_600), { deferDrain: true });
+      t2.value!.release(done);
+      await flush();
+    }
+
+    // Confirmed limit is now 2, so two chats run concurrently.
+    const chat1 = track(queue.acquire(pi, run("c1"), signal));
+    const chat2 = track(queue.acquire(pi, run("c2"), signal));
+    const chat3 = track(queue.acquire(pi, run("c3"), signal));
+    await flush();
+    expect(chat1.value).toBeDefined();
+    expect(chat2.value).toBeDefined();
+    expect(chat3.value).toBeUndefined();
+    chat1.value!.release(done);
+    chat2.value!.release(done);
+    await flush();
+    expect(chat3.value).toBeDefined();
+    chat3.value!.release(done);
+  });
 });

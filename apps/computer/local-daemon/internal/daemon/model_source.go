@@ -202,6 +202,10 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 			// An Agent Service that predates BYOK paths rejects the unknown keys.
 			status.Byok.Path, status.Byok.Endpoint = "", ""
 		}
+		if !d.byokConcurrency.Load() {
+			// An Agent Service that predates BYOK concurrency rejects the unknown key.
+			status.Byok.Concurrency = nil
+		}
 		if d.directPiModelSource.Load() {
 			directPi := true
 			status.DirectPi = &directPi

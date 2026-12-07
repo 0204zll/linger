@@ -152,6 +152,9 @@ type Daemon struct {
 	// byokEndpoint holds whether the current Agent Service declared
 	// serviceFeatureByokEndpoint in its welcome.
 	byokEndpoint atomic.Bool
+	// byokConcurrency holds whether the current Agent Service declared
+	// serviceFeatureByokConcurrency in its welcome.
+	byokConcurrency atomic.Bool
 	// directPiModelSource holds whether the current Agent Service declared
 	// serviceFeatureDirectPiModelSource in its welcome.
 	directPiModelSource atomic.Bool

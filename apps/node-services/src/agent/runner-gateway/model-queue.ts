@@ -9,6 +9,7 @@ import {
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   AdaptiveLimit,
+  BATCH_MIN_OUTPUT_TOKENS,
   Occupancy,
   type ConcurrencyRange,
   type ModelSignal,
@@ -32,6 +33,8 @@ export interface ModelWork {
   readonly kind: string;
   /** Names the work in the log. */
   readonly key: string;
+  /** Comparable background workload key for BYOK batch throughput probing. */
+  readonly batchKey?: string;
 }
 
 /** How long interactive work waits for a place before the log says who
@@ -43,6 +46,35 @@ const SUBSCRIPTION_CONCURRENCY: ConcurrencyRange = { initial: 10, max: 10 };
 /** A Runtime that reaches its models through an API link, or whose models
  * are unknown. */
 const API_CONCURRENCY: ConcurrencyRange = { initial: 1, max: 8 };
+/** An unfixed BYOK endpoint starts at 1 and probes up to 8 via batch TPS. */
+const BYOK_AUTO_CONCURRENCY: ConcurrencyRange = {
+  initial: 1,
+  max: 8,
+  strategy: "batch_tps",
+};
+const GATE_BACKOFF_INITIAL_MS = 5_000;
+const GATE_BACKOFF_MAX_MS = 60_000;
+/** Maximum age of already-active matching background leases that may join a
+ * freshly formed comparable batch cohort (e.g., Promise.all fan-out). */
+const COHORT_JOIN_WINDOW_MS = 250;
+
+/** Whether a Pi Runtime model ID belongs to the BYOK model source. */
+export function isByokModelId(id: string | undefined): boolean {
+  if (!id) return false;
+  return (
+    id === "localmodels-byok" ||
+    id === "localmodels/localmodels-byok" ||
+    id.startsWith("localmodels-byok/")
+  );
+}
+
+function isValidConcurrency(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isByokManagedRange(range: ConcurrencyRange): boolean {
+  return Boolean(range.fixed) || range.strategy === "batch_tps";
+}
 
 function probedConcurrencyRange(limit: number): ConcurrencyRange {
   if (limit <= 1) {
@@ -53,17 +85,20 @@ function probedConcurrencyRange(limit: number): ConcurrencyRange {
 
 /**
  * Units an endpoint runs at once, from where it starts to how far probing may
- * take it. The signed-in account serves many requests and starts high. Local
- * library models on Computers supporting concurrency probing carry a verified
- * post-load concurrency (`concurrency`): a verified 1 stays capped at 1, while
- * verified >= 2 starts at that limit and still allows adaptive probing up to
- * the API ceiling. Other API links start at one and grow only while requests
- * stay as fast.
+ * take it. The signed-in account serves many requests and starts high.
+ * BYOK endpoints follow three buckets: pinned manual or trusted private
+ * `/props` concurrency (`fixed: true`), or unfixed auto probing (`1..8` via
+ * comparable batch TPS). Local library models on Computers supporting
+ * concurrency probing keep their verified post-load concurrency behavior.
  */
 export function endpointConcurrency(
   models:
-    | readonly (Pick<LocalComputerModel, "link" | "concurrency"> & {
+    | readonly (Pick<
+        LocalComputerModel,
+        "link" | "concurrency" | "concurrencyFixed"
+      > & {
         readonly id?: string;
+        readonly isDefault?: boolean;
       })[]
     | undefined,
   localModels?: LocalModelsSnapshot,
@@ -71,15 +106,24 @@ export function endpointConcurrency(
   if (models?.length && models.every(({ link }) => link === "subscription")) {
     return SUBSCRIPTION_CONCURRENCY;
   }
+  const defaultModel = models?.length
+    ? (models.find((model) => model.isDefault) ?? models[0])
+    : undefined;
+  if (defaultModel && isByokModelId(defaultModel.id)) {
+    if (isValidConcurrency(defaultModel.concurrency)) {
+      return {
+        initial: defaultModel.concurrency,
+        max: defaultModel.concurrency,
+        fixed: true,
+      };
+    }
+    return BYOK_AUTO_CONCURRENCY;
+  }
   const explicitConcurrencies =
     models
-      ?.map((model) => model.concurrency)
-      .filter(
-        (concurrency): concurrency is number =>
-          concurrency !== undefined &&
-          Number.isSafeInteger(concurrency) &&
-          concurrency >= 1,
-      ) ?? [];
+      ?.filter((model) => !isByokModelId(model.id) && !model.concurrencyFixed)
+      .map((model) => model.concurrency)
+      .filter(isValidConcurrency) ?? [];
   if (explicitConcurrencies.length > 0) {
     return probedConcurrencyRange(Math.min(...explicitConcurrencies));
   }
@@ -88,12 +132,7 @@ export function endpointConcurrency(
     const loadedConcurrencies = libraryRows
       .filter((row) => row.state === "loaded")
       .map((row) => row.concurrency)
-      .filter(
-        (concurrency): concurrency is number =>
-          concurrency !== undefined &&
-          Number.isSafeInteger(concurrency) &&
-          concurrency >= 1,
-      );
+      .filter(isValidConcurrency);
     if (loadedConcurrencies.length > 0) {
       return probedConcurrencyRange(Math.min(...loadedConcurrencies));
     }
@@ -103,6 +142,7 @@ export function endpointConcurrency(
 
 interface Waiter {
   readonly kind: string;
+  readonly batchKey?: string;
   readonly priority: () => number;
   readonly seq: number;
   readonly signal: AbortSignal;
@@ -122,6 +162,29 @@ interface ProbeWave {
   readonly leases: Set<symbol>;
 }
 
+interface BatchCohort {
+  readonly mode: "baseline" | "trial";
+  readonly batchKey: string;
+  readonly concurrency: number;
+  readonly targetSize: number;
+  readonly readyAt: number;
+  admitted: number;
+  sampled: number;
+  completed: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  lastEndedAt: number;
+  readonly leases: Set<symbol>;
+}
+
+interface EndpointCooldownGate {
+  cooldownUntil: number;
+  backoffMs: number;
+  halfOpenPending: boolean;
+  halfOpenLeaseId?: symbol;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 interface EndpointState {
   readonly key: string;
   readonly endpoint: ModelEndpoint;
@@ -131,7 +194,13 @@ interface EndpointState {
   /** Active units that are not yieldable background calls. */
   activeNonBackground: number;
   readonly activeLeases: Set<symbol>;
+  /** Active yieldable background leases carrying a batchKey, with admit time. */
+  readonly activeBatchLeases: Map<
+    symbol,
+    { readonly batchKey: string; readonly startedAt: number }
+  >;
   probeWave?: ProbeWave;
+  batchCohort?: BatchCohort;
   /** A timed request lies within its unit's place, so the history never
    * needs to outlive an idle endpoint. */
   readonly occupancy: Occupancy;
@@ -152,6 +221,8 @@ export class ModelQueue {
   readonly #endpoints = new Map<string, EndpointState>();
   /** Outlives idle endpoints, so what was learned is kept. */
   readonly #limits = new Map<string, AdaptiveLimit>();
+  /** Shared BYOK overload cooldown gate per endpoint. */
+  readonly #gates = new Map<string, EndpointCooldownGate>();
   #seq = 0;
 
   constructor(
@@ -203,6 +274,41 @@ export class ModelQueue {
       now,
     });
     if (state && limit.probing === undefined) state.probeWave = undefined;
+    let gateCleared = false;
+    if (isByokManagedRange(limit.range)) {
+      if (signal.type === "overload") {
+        if (state?.batchCohort) state.batchCohort = undefined;
+        this.#recordGateOverload(key, state, endpoint, signal, now);
+      } else {
+        const gate = this.#gates.get(key);
+        if (gate && now >= gate.cooldownUntil) {
+          gateCleared = this.#clearGate(key, endpoint);
+        }
+      }
+    }
+    if (state?.batchCohort && limit.range.strategy === "batch_tps") {
+      if (signal.type === "latency") {
+        if (
+          signal.source === "call" &&
+          signal.batchKey === state.batchCohort.batchKey
+        ) {
+          const outputTokens = signal.outputTokens ?? 0;
+          if (outputTokens < BATCH_MIN_OUTPUT_TOKENS) {
+            this.#abortBatchCohort(state, limit);
+          } else {
+            state.batchCohort.sampled += 1;
+            state.batchCohort.totalInputTokens += signal.inputTokens ?? 0;
+            state.batchCohort.totalOutputTokens += outputTokens;
+            state.batchCohort.lastEndedAt = Math.max(
+              state.batchCohort.lastEndedAt,
+              ended,
+            );
+          }
+        } else if (signal.source !== "call") {
+          this.#abortBatchCohort(state, limit);
+        }
+      }
+    }
     if (latency)
       logAgentEvent("debug", "model_queue.latency_sampled", {
         computer_id: endpoint.computerId,
@@ -254,8 +360,7 @@ export class ModelQueue {
     if (
       state &&
       !options?.deferDrain &&
-      !limit.probing &&
-      limit.canStartProbe(now)
+      (gateCleared || (!limit.probing && limit.canStartProbe(now)))
     )
       this.#drain(state);
   }
@@ -313,6 +418,7 @@ export class ModelQueue {
         };
         const waiter: Waiter = {
           kind: work.kind,
+          ...(work.batchKey ? { batchKey: work.batchKey } : {}),
           priority: value,
           seq: this.#seq++,
           signal,
@@ -386,7 +492,13 @@ export class ModelQueue {
         waiter.signal.removeEventListener("abort", waiter.onAbort);
         waiter.reject(error);
       }
+      this.#clearGate(state.key);
       this.#prune(state);
+    }
+    for (const key of [...this.#gates.keys()]) {
+      if (key.startsWith(`${computerId}\n`)) {
+        this.#clearGate(key);
+      }
     }
   }
 
@@ -401,6 +513,7 @@ export class ModelQueue {
         suspended: 0,
         activeNonBackground: 0,
         activeLeases: new Set(),
+        activeBatchLeases: new Map(),
         occupancy: new Occupancy(this.now()),
         waiting: [],
       };
@@ -416,10 +529,13 @@ export class ModelQueue {
     if (
       !limit ||
       limit.range.initial !== range.initial ||
-      limit.range.max !== range.max
+      limit.range.max !== range.max ||
+      Boolean(limit.range.fixed) !== Boolean(range.fixed) ||
+      (limit.range.strategy ?? "latency") !== (range.strategy ?? "latency")
     ) {
       limit = new AdaptiveLimit(range);
       this.#limits.set(key, limit);
+      this.#clearGate(key);
     }
     return limit;
   }
@@ -443,7 +559,10 @@ export class ModelQueue {
       } else {
         state.active -= 1;
         state.activeLeases.delete(leaseId);
+        state.activeBatchLeases.delete(leaseId);
         if (nonBackground) state.activeNonBackground -= 1;
+        this.#releaseHalfOpenLease(state, leaseId, result.outcome);
+        this.#releaseBatchCohortLease(state, leaseId, result.outcome);
         this.#releaseProbeWaveLease(state, leaseId);
         state.occupancy.record(this.now(), state.active);
       }
@@ -479,8 +598,14 @@ export class ModelQueue {
         suspended = true;
         state.active -= 1;
         state.activeLeases.delete(leaseId);
+        state.activeBatchLeases.delete(leaseId);
         state.suspended += 1;
         if (nonBackground) state.activeNonBackground -= 1;
+        if (state.batchCohort?.leases.has(leaseId)) {
+          const limit = this.#limits.get(state.key);
+          if (limit) this.#abortBatchCohort(state, limit);
+          else state.batchCohort = undefined;
+        }
         this.#releaseProbeWaveLease(state, leaseId);
         state.occupancy.record(this.now(), state.active);
         this.#drain(state);
@@ -494,7 +619,11 @@ export class ModelQueue {
         if (nonBackground) {
           state.activeNonBackground += 1;
           const limit = this.#limits.get(state.key);
-          if (limit?.probing !== undefined) this.#abortProbe(state, limit);
+          if (limit && state.batchCohort) {
+            this.#abortBatchCohort(state, limit);
+          } else if (limit?.probing !== undefined) {
+            this.#abortProbe(state, limit);
+          }
         }
         state.occupancy.record(this.now(), state.active);
       },
@@ -519,6 +648,190 @@ export class ModelQueue {
       });
   }
 
+  #abortBatchCohort(state: EndpointState, limit: AdaptiveLimit): void {
+    state.batchCohort = undefined;
+    if (limit.probing !== undefined) {
+      this.#abortProbe(state, limit);
+    }
+  }
+
+  #releaseBatchCohortLease(
+    state: EndpointState,
+    leaseId: symbol,
+    outcome: string,
+  ): void {
+    const cohort = state.batchCohort;
+    if (!cohort?.leases.has(leaseId)) return;
+    cohort.leases.delete(leaseId);
+    cohort.completed += 1;
+    const limit = this.#limits.get(state.key);
+    if (
+      (outcome !== "completed" && outcome !== "output_limited") ||
+      cohort.sampled < cohort.completed
+    ) {
+      if (limit) this.#abortBatchCohort(state, limit);
+      else state.batchCohort = undefined;
+      return;
+    }
+    if (cohort.completed === cohort.targetSize && cohort.leases.size === 0) {
+      state.batchCohort = undefined;
+      if (!limit) return;
+      const now = this.now();
+      const wallMs = Math.max(1, cohort.lastEndedAt - cohort.readyAt);
+      const decision = limit.observeBatch({
+        batchKey: cohort.batchKey,
+        concurrency: cohort.concurrency,
+        sampleCount: cohort.completed,
+        totalInputTokens: cohort.totalInputTokens,
+        totalOutputTokens: cohort.totalOutputTokens,
+        wallMs,
+        now,
+      });
+      logAgentEvent("debug", "model_queue.batch_observed", {
+        computer_id: state.endpoint.computerId,
+        runtime_type: state.endpoint.runtimeType,
+        mode: cohort.mode,
+        batch_key: cohort.batchKey,
+        concurrency: cohort.concurrency,
+        sample_count: cohort.completed,
+        wall_ms: wallMs,
+        outcome: decision.outcome,
+        ...(decision.batchTps === undefined
+          ? {}
+          : { batch_tps: Math.round(decision.batchTps * 10) / 10 }),
+        ...(decision.baselineTps === undefined
+          ? {}
+          : { baseline_tps: Math.round(decision.baselineTps * 10) / 10 }),
+        ...(decision.ratio === undefined
+          ? {}
+          : { ratio: Math.round(decision.ratio * 100) / 100 }),
+        limit: limit.value,
+      });
+      if (decision.probeFailure) {
+        logAgentEvent("info", "model_queue.probe_stopped", {
+          computer_id: state.endpoint.computerId,
+          runtime_type: state.endpoint.runtimeType,
+          limit: limit.value,
+          probing: decision.probeFailure.probing,
+          outcome: "failed",
+          reason: decision.probeFailure.reason,
+          ...(limit.ceiling === undefined ? {} : { ceiling: limit.ceiling }),
+          ...(decision.probeFailure.ratio === undefined
+            ? {}
+            : { ratio: Math.round(decision.probeFailure.ratio * 100) / 100 }),
+        });
+      }
+      if (decision.change) {
+        logAgentEvent("info", "model_queue.limit_changed", {
+          computer_id: state.endpoint.computerId,
+          runtime_type: state.endpoint.runtimeType,
+          from: decision.change.from,
+          to: decision.change.to,
+          reason: decision.change.reason,
+          ...(limit.ceiling === undefined ? {} : { ceiling: limit.ceiling }),
+          ...(decision.change.ratio === undefined
+            ? {}
+            : { ratio: Math.round(decision.change.ratio * 100) / 100 }),
+        });
+      }
+    }
+  }
+
+  #recordGateOverload(
+    key: string,
+    state: EndpointState | undefined,
+    endpoint: ModelEndpoint,
+    signal: Extract<ModelSignal, { readonly type: "overload" }>,
+    now: number,
+  ): void {
+    const reason = signal.reason ?? "transient";
+    if (reason === "quota_exhausted") {
+      this.#clearGate(key);
+      return;
+    }
+    let gate = this.#gates.get(key);
+    if (!gate) {
+      gate = {
+        cooldownUntil: 0,
+        backoffMs: GATE_BACKOFF_INITIAL_MS,
+        halfOpenPending: false,
+      };
+      this.#gates.set(key, gate);
+    }
+    let delayMs: number;
+    if (signal.retryAfterMs !== undefined && signal.retryAfterMs > 0) {
+      delayMs = Math.min(signal.retryAfterMs, GATE_BACKOFF_MAX_MS);
+    } else if (now < gate.cooldownUntil) {
+      delayMs = gate.backoffMs;
+    } else {
+      if (gate.halfOpenPending) {
+        gate.backoffMs = Math.min(gate.backoffMs * 2, GATE_BACKOFF_MAX_MS);
+      } else {
+        gate.backoffMs = GATE_BACKOFF_INITIAL_MS;
+      }
+      delayMs = gate.backoffMs;
+    }
+    gate.cooldownUntil = Math.max(gate.cooldownUntil, now + delayMs);
+    gate.halfOpenPending = true;
+    gate.halfOpenLeaseId = undefined;
+    logAgentEvent("info", "model_queue.cooldown_activated", {
+      computer_id: endpoint.computerId,
+      runtime_type: endpoint.runtimeType,
+      reason,
+      cooldown_ms: Math.max(0, gate.cooldownUntil - now),
+    });
+    if (state && state.waiting.length > 0) {
+      this.#armCooldownTimer(state, gate, now);
+    }
+  }
+
+  #armCooldownTimer(
+    state: EndpointState,
+    gate: EndpointCooldownGate,
+    now: number,
+  ): void {
+    if (gate.timer) clearTimeout(gate.timer);
+    const delayMs = Math.max(1, gate.cooldownUntil - now);
+    const timer = setTimeout(() => {
+      gate.timer = undefined;
+      if (this.#endpoints.get(state.key) === state) {
+        this.#drain(state);
+      }
+    }, delayMs);
+    timer.unref?.();
+    gate.timer = timer;
+  }
+
+  #releaseHalfOpenLease(
+    state: EndpointState,
+    leaseId: symbol,
+    outcome: string,
+  ): void {
+    const gate = this.#gates.get(state.key);
+    if (!gate || gate.halfOpenLeaseId !== leaseId) return;
+    gate.halfOpenLeaseId = undefined;
+    if (outcome === "completed" || outcome === "output_limited") {
+      this.#clearGate(state.key, state.endpoint);
+    }
+  }
+
+  #clearGate(key: string, endpoint?: ModelEndpoint): boolean {
+    const gate = this.#gates.get(key);
+    if (!gate) return false;
+    if (gate.timer) {
+      clearTimeout(gate.timer);
+      gate.timer = undefined;
+    }
+    this.#gates.delete(key);
+    if (endpoint) {
+      logAgentEvent("info", "model_queue.cooldown_cleared", {
+        computer_id: endpoint.computerId,
+        runtime_type: endpoint.runtimeType,
+      });
+    }
+    return true;
+  }
+
   #releaseProbeWaveLease(state: EndpointState, leaseId: symbol): void {
     if (!state.probeWave) return;
     state.probeWave.leases.delete(leaseId);
@@ -529,14 +842,178 @@ export class ModelQueue {
     }
   }
 
+  #admitWaiter(state: EndpointState, next: Waiter, now: number): symbol {
+    const leaseId = Symbol();
+    state.active += 1;
+    state.activeLeases.add(leaseId);
+    if (isBackgroundModelCall(next.kind) && next.batchKey) {
+      state.activeBatchLeases.set(leaseId, {
+        batchKey: next.batchKey,
+        startedAt: now,
+      });
+    } else if (!isBackgroundModelCall(next.kind)) {
+      state.activeNonBackground += 1;
+    }
+    state.occupancy.record(now, state.active);
+    state.waiting.shift();
+    next.admit(leaseId);
+    return leaseId;
+  }
+
   #drain(state: EndpointState): void {
     state.waiting.sort((a, b) => a.priority() - b.priority() || a.seq - b.seq);
     const limit = this.#limit(state.key, state.endpoint);
     const now = this.now();
+    const gate = isByokManagedRange(limit.range)
+      ? this.#gates.get(state.key)
+      : undefined;
+    if (gate) {
+      if (now < gate.cooldownUntil) {
+        if (state.batchCohort) this.#abortBatchCohort(state, limit);
+        if (state.waiting.length > 0) this.#armCooldownTimer(state, gate, now);
+        this.#notifyQueuePositions(state);
+        this.#prune(state);
+        return;
+      }
+      if (gate.halfOpenPending) {
+        if (gate.timer) {
+          clearTimeout(gate.timer);
+          gate.timer = undefined;
+        }
+        if (state.batchCohort) this.#abortBatchCohort(state, limit);
+        if (gate.halfOpenLeaseId !== undefined) {
+          this.#notifyQueuePositions(state);
+          this.#prune(state);
+          return;
+        }
+        if (state.waiting.length > 0) {
+          const next = state.waiting[0]!;
+          const cap = admissionLimit(limit.value, next.priority());
+          if (state.active < cap) {
+            gate.halfOpenLeaseId = this.#admitWaiter(state, next, now);
+          }
+        }
+        this.#notifyQueuePositions(state);
+        this.recheckInteractiveWait(state.endpoint);
+        this.#prune(state);
+        return;
+      }
+    }
     const backgroundOnly =
       state.activeNonBackground === 0 &&
       !state.waiting.some((waiter) => !isBackgroundModelCall(waiter.kind)) &&
       this.canYieldBackground(state.endpoint);
+    if (limit.range.strategy === "batch_tps") {
+      if (!backgroundOnly && state.batchCohort) {
+        this.#abortBatchCohort(state, limit);
+      }
+      if (state.batchCohort?.mode === "trial" && limit.probing === undefined) {
+        state.batchCohort = undefined;
+      }
+      if (
+        backgroundOnly &&
+        !state.batchCohort &&
+        limit.value < limit.range.max &&
+        state.active + state.waiting.length >= limit.value + 1
+      ) {
+        const targetSize = limit.value + 1;
+        const firstKey = state.waiting[0]?.batchKey;
+        const neededWaiters = targetSize - state.active;
+        let earliestActive = now;
+        const activeMatch =
+          state.activeBatchLeases.size === state.active &&
+          [...state.activeBatchLeases.values()].every((entry) => {
+            if (entry.startedAt < earliestActive) {
+              earliestActive = entry.startedAt;
+            }
+            return (
+              entry.batchKey === firstKey &&
+              now - entry.startedAt <= COHORT_JOIN_WINDOW_MS
+            );
+          });
+        if (
+          firstKey &&
+          neededWaiters > 0 &&
+          activeMatch &&
+          state.waiting
+            .slice(0, neededWaiters)
+            .every(
+              (waiter) =>
+                isBackgroundModelCall(waiter.kind) &&
+                waiter.batchKey === firstKey,
+            )
+        ) {
+          const readyAt = state.active > 0 ? earliestActive : now;
+          if (!limit.hasBatchBaseline(firstKey)) {
+            state.batchCohort = {
+              mode: "baseline",
+              batchKey: firstKey,
+              concurrency: limit.value,
+              targetSize,
+              readyAt,
+              admitted: state.active,
+              sampled: 0,
+              completed: 0,
+              totalInputTokens: 0,
+              totalOutputTokens: 0,
+              lastEndedAt: readyAt,
+              leases: new Set(state.activeLeases),
+            };
+          } else if (limit.canStartBatchProbe(now, firstKey)) {
+            const probing = limit.startProbe();
+            if (probing !== undefined) {
+              state.batchCohort = {
+                mode: "trial",
+                batchKey: firstKey,
+                concurrency: probing,
+                targetSize: probing,
+                readyAt,
+                admitted: state.active,
+                sampled: 0,
+                completed: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                lastEndedAt: readyAt,
+                leases: new Set(state.activeLeases),
+              };
+              logAgentEvent("info", "model_queue.probe_started", {
+                computer_id: state.endpoint.computerId,
+                runtime_type: state.endpoint.runtimeType,
+                strategy: "batch_tps",
+                batch_key: firstKey,
+                limit: limit.value,
+                probing,
+              });
+            }
+          }
+        }
+      }
+      while (state.waiting.length > 0) {
+        const next = state.waiting[0]!;
+        if (state.batchCohort) {
+          if (state.batchCohort.admitted >= state.batchCohort.targetSize) break;
+          if (
+            !isBackgroundModelCall(next.kind) ||
+            next.batchKey !== state.batchCohort.batchKey
+          ) {
+            this.#abortBatchCohort(state, limit);
+          } else {
+            if (state.active >= state.batchCohort.concurrency) break;
+            const leaseId = this.#admitWaiter(state, next, now);
+            state.batchCohort.admitted += 1;
+            state.batchCohort.leases.add(leaseId);
+            continue;
+          }
+        }
+        const cap = admissionLimit(limit.value, next.priority());
+        if (state.active >= cap) break;
+        this.#admitWaiter(state, next, now);
+      }
+      this.#notifyQueuePositions(state);
+      this.recheckInteractiveWait(state.endpoint);
+      this.#prune(state);
+      return;
+    }
     if (!backgroundOnly && limit.probing !== undefined) {
       this.#abortProbe(state, limit);
     }
@@ -575,18 +1052,12 @@ export class ModelQueue {
         ? probing
         : admissionLimit(confirmed, next.priority());
       if (state.active >= cap) break;
-      const leaseId = Symbol();
-      state.active += 1;
-      state.activeLeases.add(leaseId);
+      const leaseId = this.#admitWaiter(state, next, now);
       if (state.probeWave && !state.probeWave.filled) {
         state.probeWave.leases.add(leaseId);
         if (state.active >= state.probeWave.target)
           state.probeWave.filled = true;
       }
-      if (!isBackgroundModelCall(next.kind)) state.activeNonBackground += 1;
-      state.occupancy.record(now, state.active);
-      state.waiting.shift();
-      next.admit(leaseId);
     }
     this.#notifyQueuePositions(state);
     this.recheckInteractiveWait(state.endpoint);
@@ -612,8 +1083,21 @@ export class ModelQueue {
       this.#endpoints.get(state.key) === state
     ) {
       const limit = this.#limits.get(state.key);
-      if (limit) this.#abortProbe(state, limit);
-      else state.probeWave = undefined;
+      if (limit) {
+        if (state.batchCohort) this.#abortBatchCohort(state, limit);
+        else this.#abortProbe(state, limit);
+      } else {
+        state.probeWave = undefined;
+        state.batchCohort = undefined;
+      }
+      const gate = this.#gates.get(state.key);
+      if (gate?.timer) {
+        clearTimeout(gate.timer);
+        gate.timer = undefined;
+      }
+      if (gate && gate.cooldownUntil <= this.now() && !gate.halfOpenPending) {
+        this.#gates.delete(state.key);
+      }
       this.#endpoints.delete(state.key);
     }
   }

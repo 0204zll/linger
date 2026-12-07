@@ -101,6 +101,7 @@ interface InFlightCall {
   readonly runtimeType: ModelInvoke["runtime_type"];
   readonly kind: string;
   readonly requestedModel?: string;
+  readonly batchKey?: string;
   readonly priority: number;
   /** Background work nobody waits on, which may be swapped out. */
   readonly yieldable: boolean;
@@ -147,6 +148,11 @@ export class RunnerModelInvocation {
     this.#assertAvailable(computerId, request.runtimeType);
     const endpoint = { computerId, runtimeType: request.runtimeType };
     const { queue } = request;
+    const batchKey = isBackgroundModelCall(queue.kind)
+      ? (queue.batchKey ??
+        `${queue.kind}|${request.model ?? ""}|${request.reasoningEffort}`)
+      : undefined;
+    const queueWork: ModelWork = batchKey ? { ...queue, batchKey } : queue;
     const borrowed =
       request.callLease?.borrow() ??
       (queue.kind === "approval"
@@ -156,7 +162,7 @@ export class RunnerModelInvocation {
         : undefined);
     const lease =
       borrowed ??
-      (await this.owners.queue().acquire(endpoint, queue, request.signal));
+      (await this.owners.queue().acquire(endpoint, queueWork, request.signal));
     let sent = false;
     try {
       request.signal.throwIfAborted();
@@ -171,7 +177,13 @@ export class RunnerModelInvocation {
         request,
         wakeLocalModel,
       );
-      const outcome = this.#wait(command, request, lease, wakeLocalModel);
+      const outcome = this.#wait(
+        command,
+        request,
+        lease,
+        wakeLocalModel,
+        batchKey,
+      );
       sent = true;
       try {
         await connections.sendToCurrentRunner(command);
@@ -387,6 +399,7 @@ export class RunnerModelInvocation {
     request: RunnerModelInvokeRequest,
     lease: Pick<ModelLease, "release">,
     wakeLocalModel: boolean,
+    batchKey?: string,
   ): Promise<RunnerModelInvokeOutcome> {
     return new Promise<RunnerModelInvokeOutcome>((resolve, reject) => {
       const { signal } = request;
@@ -421,6 +434,7 @@ export class RunnerModelInvocation {
         runtimeType: command.runtime_type,
         kind,
         ...(requestedModel !== undefined ? { requestedModel } : {}),
+        ...(batchKey !== undefined ? { batchKey } : {}),
         priority,
         yieldable: isBackgroundModelCall(kind),
         lease,
@@ -451,7 +465,7 @@ export class RunnerModelInvocation {
     // Each Runtime reply supplies a latency sample, including a borrowed approval.
     const signal =
       "outcome" in result
-        ? modelSignal(result.outcome, call.runtimeType)
+        ? modelSignal(result.outcome, call.runtimeType, call.batchKey)
         : undefined;
     if (signal)
       this.owners
@@ -491,10 +505,12 @@ const OUTPUT_TOKEN_WEIGHT = 10;
 export function modelSignal(
   outcome: RunnerModelInvokeOutcome,
   runtimeType?: ModelInvoke["runtime_type"],
+  batchKey?: string,
 ): ModelSignal | undefined {
   // A call out of time waited on a busy endpoint; other failures say
   // nothing about its load.
-  if (outcome.outcome === "timed_out") return { type: "overload" };
+  if (outcome.outcome === "timed_out")
+    return { type: "overload", reason: "transient" };
   if (
     (outcome.outcome !== "completed" && outcome.outcome !== "output_limited") ||
     !outcome.usage
@@ -515,5 +531,12 @@ export function modelSignal(
     latencyMs: outcome.duration_ms,
     endedMsAgo: 0,
     workTokens: uncachedPrompt + OUTPUT_TOKEN_WEIGHT * output_tokens,
+    ...(batchKey
+      ? {
+          batchKey,
+          inputTokens: uncachedPrompt,
+          outputTokens: output_tokens,
+        }
+      : {}),
   };
 }

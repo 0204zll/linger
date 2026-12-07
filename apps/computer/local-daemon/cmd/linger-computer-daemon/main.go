@@ -1607,7 +1607,8 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 // provider lookup sees the same shaped catalog.
 func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
-	diagnostics := byokRuntimeCatalogs(result.Diagnostics, source)
+	byokCreds, _ := localmodels.LoadByokCredentials(localModelsStateDir)
+	diagnostics := byokRuntimeCatalogs(result.Diagnostics, source, byokCreds)
 	diagnostics = piCatalog.Merge(diagnostics, source, snapshot)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,
@@ -1616,12 +1617,15 @@ func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir 
 }
 
 // byokRuntimeCatalogs shapes Pi's BYOK catalog entries across every source mode
-// (display label and default reasoning effort disabled until explicitly chosen)
-// so coexisting BYOK entries in local or subscription modes never inherit an
-// unsupported reasoning level. In BYOK mode it also marks the active BYOK model
-// default and preserves loaded local models alongside it. External subscription
-// Runtimes (Codex, Claude, Antigravity) are never modified.
-func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState) []provider.RuntimeDiagnostic {
+// (display label, default reasoning effort disabled until explicitly chosen,
+// and effective manual or probed concurrency) so coexisting BYOK entries in
+// local or subscription modes never inherit an unsupported reasoning level and
+// carry their configured or probed concurrency. In BYOK mode it also marks the
+// active BYOK model default and preserves loaded local models alongside it.
+// External subscription Runtimes (Codex, Claude, Antigravity) are never
+// modified.
+func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState, byokCreds *localmodels.ByokCredentials) []provider.RuntimeDiagnostic {
+	byokConcurrency := min(int(byokCreds.EffectiveConcurrency()), provider.MaxRuntimeModelConcurrency)
 	shaped := append([]provider.RuntimeDiagnostic(nil), diagnostics...)
 	changed := false
 	for index, diagnostic := range shaped {
@@ -1633,6 +1637,7 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 				byokModel := diagnostic.Models[i]
 				byokModel.Label, byokModel.IsDefault = source.ModelLabel, true
 				byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort = byokReasoningEfforts(byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort)
+				byokModel.Concurrency = byokConcurrency
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
@@ -1662,6 +1667,7 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 				updated.Label = suffix
 			}
 			updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated.AllowedReasoningEffort, updated.DefaultReasoningEffort)
+			updated.Concurrency = byokConcurrency
 			models[idx] = updated
 		}
 		if models != nil {

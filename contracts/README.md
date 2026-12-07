@@ -121,7 +121,7 @@ Progress and outcomes travel back only as snapshots:
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
    `model_gateway_unavailable`, `byok_authentication_failed`,
-   `dynamic_reasoning_efforts`,
+   `dynamic_reasoning_efforts`, `byok_concurrency`,
    `antigravity_usage_provider`, `pi_usage_provider`,
    `model_invoke_usage_details`, `session_compact_usage`, and
    `windows_git_bash` to every Computer

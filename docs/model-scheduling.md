@@ -9,10 +9,27 @@ their requests would reach the model beside the Run's own without waiting.
 | Endpoint                                                       | Starts at | Grows to |
 | -------------------------------------------------------------- | --------- | -------- |
 | A runtime whose models go through a gateway or key             | 1         | 8        |
+| A BYOK endpoint with configured concurrency or `/props` slots  | `N`       | `N`      |
+| A BYOK endpoint without explicit or probed slots               | 1         | 8        |
 | A runtime whose every model is on your account                 | 10        | 10       |
 | A computer that does not say how it reaches them               | 1         | 8        |
 | A local library model probed as single-slot (`concurrency: 1`) | 1         | 1        |
 | A local library model probed at `N >= 2`                       | `N`       | 8        |
+
+BYOK scheduling uses three buckets:
+
+1. Operator-configured `concurrency` (`1..32` in `byok.json` / Daemon CLI) pins
+   the endpoint to `{ initial: N, max: N, fixed: true }`, disabling adaptive
+   probing and latency/TPS downgrades.
+2. When no explicit concurrency is configured on a private BYOK endpoint, the
+   Daemon probes `GET <baseURL>/props` for llama.cpp's static `total_slots`
+   (`1..32`) and pins that endpoint to `{ initial: N, max: N, fixed: true }`.
+3. Other BYOK endpoints start at `1` and grow up to `8` via comparable-batch
+   one-shot background TPS probing (`output_tokens / (last_end - ready_at)`),
+   requiring two consecutive comparable trial batches to improve aggregate
+   throughput before promoting one step. Rate-limit overloads pause dispatch
+   through an endpoint-wide cooldown gate with a single high-priority half-open
+   probe without lowering `L`.
 
 When a Computer loads a local library model whose configured concurrency
 exceeds one, its Daemon runs a one-time loopback concurrency probe before

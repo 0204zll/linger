@@ -542,6 +542,7 @@ export class RunnerGateway
     }
     if (loadedConcurrency.size === 0) return models;
     return models.map((model) => {
+      if (model.concurrencyFixed) return model;
       const concurrency = loadedConcurrency.get(
         normalizeLocalPiModel(model.id),
       );

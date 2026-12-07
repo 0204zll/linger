@@ -1,7 +1,22 @@
+/** How an unfixed endpoint probes and adapts its concurrency. */
+export type AdaptiveStrategy = "latency" | "batch_tps";
+
+/** Structured reason carried by an overload signal. */
+export type OverloadReason =
+  | "rate_limit"
+  | "concurrency"
+  | "quota_exhausted"
+  | "transient";
+
 /** Where an endpoint's concurrency starts and how far it may grow. */
 export interface ConcurrencyRange {
   readonly initial: number;
   readonly max: number;
+  /** True when the concurrency is pinned by a user override or a trusted
+   * server slot count, keeping adaptive probing and limit drops disabled. */
+  readonly fixed?: boolean;
+  /** Probing strategy for unfixed endpoints; defaults to `"latency"`. */
+  readonly strategy?: AdaptiveStrategy;
 }
 
 /**
@@ -19,8 +34,44 @@ export type ModelSignal =
       /** How long before the report the timed span ended. */
       readonly endedMsAgo: number;
       readonly workTokens: number;
+      /** Comparable workload key for batch throughput probing. */
+      readonly batchKey?: string;
+      /** Uncached prompt tokens reported by the call, when known. */
+      readonly inputTokens?: number;
+      /** Generated output tokens reported by the call, when known. */
+      readonly outputTokens?: number;
     }
-  | { readonly type: "overload" };
+  | {
+      readonly type: "overload";
+      readonly reason?: OverloadReason;
+      readonly retryAfterMs?: number;
+    };
+
+/** One completed comparable background batch observed under `batch_tps`. */
+export interface BatchSample {
+  readonly batchKey: string;
+  readonly concurrency: number;
+  readonly sampleCount: number;
+  readonly totalInputTokens: number;
+  readonly totalOutputTokens: number;
+  readonly wallMs: number;
+  readonly now: number;
+}
+
+/** Result of evaluating one completed background batch under `batch_tps`. */
+export interface BatchDecision {
+  readonly outcome:
+    | "baseline_recorded"
+    | "win_recorded"
+    | "promoted"
+    | "failed"
+    | "unknown";
+  readonly batchTps?: number;
+  readonly baselineTps?: number;
+  readonly ratio?: number;
+  readonly change?: LimitChange;
+  readonly probeFailure?: ProbeFailure;
+}
 
 /** Units running on the endpoint while one request was timed, the request
  * itself included. */
@@ -84,11 +135,31 @@ const RETRY_CEILING_MS = 5 * 60_000;
 const RETRY_CEILING_MAX_MS = 30 * 60_000;
 /** Below this, fixed per-request overhead dominates the latency. */
 const MIN_WORK_TOKENS = 1_000;
+/** Minimum generated output tokens per call required to trust a batch TPS sample. */
+export const BATCH_MIN_OUTPUT_TOKENS = 32;
+/** Minimum batch throughput gain (10%) needed for a trial batch to beat baseline. */
+const BATCH_TPS_MIN_GAIN = 1.1;
+/** Maximum allowed ratio between trial and baseline average prompt/output sizes. */
+const BATCH_SCALE_TOLERANCE = 2.0;
+/** Consecutive winning trial batches required before promoting the limit. */
+const BATCH_CONFIRM_WINS = 2;
+/** Deduplication window for concurrency-overload step-downs within one wave. */
+const CONCURRENCY_DROP_DEDUPE_MS = 10_000;
+/** Consecutive transient overloads required before stepping down a confirmed limit. */
+const TRANSIENT_DROP_THRESHOLD = 2;
 
 interface Latencies {
   readonly baseline: number[];
   window: number[];
   probeWindow: number[];
+}
+
+interface BatchBaseline {
+  readonly level: number;
+  readonly batchTps: number;
+  readonly avgInputTokens: number;
+  readonly avgOutputTokens: number;
+  wins: number;
 }
 
 /**
@@ -112,7 +183,11 @@ export class AdaptiveLimit {
   #ceiling: number | undefined;
   #retryAt = 0;
   #retryAfterMs = RETRY_CEILING_MS;
+  #probingPaused = false;
+  #lastConcurrencyDropAt = -Infinity;
+  #consecutiveTransientOverloads = 0;
   readonly #latencies = new Map<string, Latencies>();
+  readonly #batchBaselines = new Map<string, BatchBaseline>();
 
   constructor(readonly range: ConcurrencyRange) {
     this.#limit = range.initial;
@@ -132,8 +207,14 @@ export class AdaptiveLimit {
     return this.#ceiling;
   }
 
+  /** Whether a comparable baseline batch has been recorded at the current limit. */
+  hasBatchBaseline(batchKey: string): boolean {
+    return this.#batchBaselines.get(batchKey)?.level === this.#limit;
+  }
+
   /** Whether a background probe for one more unit may start now. */
   canStartProbe(now: number): boolean {
+    if (this.range.fixed || this.range.strategy === "batch_tps") return false;
     if (this.#probing !== undefined || this.#limit >= this.range.max)
       return false;
     const calls = this.#latencies.get("call");
@@ -147,9 +228,32 @@ export class AdaptiveLimit {
     );
   }
 
+  /** Whether a `batch_tps` trial cohort may start for `batchKey` now. */
+  canStartBatchProbe(now: number, batchKey: string): boolean {
+    if (this.range.fixed || this.range.strategy !== "batch_tps") return false;
+    if (
+      this.#probing !== undefined ||
+      this.#limit >= this.range.max ||
+      this.#probingPaused
+    )
+      return false;
+    if (now < this.#cooldownUntil) return false;
+    if (!this.hasBatchBaseline(batchKey)) return false;
+    const next = this.#limit + 1;
+    return (
+      this.#ceiling === undefined ||
+      next < this.#ceiling ||
+      now >= this.#retryAt
+    );
+  }
+
   /** Enters a background probe for one more unit above the confirmed limit. */
   startProbe(): number | undefined {
-    if (this.#probing !== undefined || this.#limit >= this.range.max)
+    if (
+      this.range.fixed ||
+      this.#probing !== undefined ||
+      this.#limit >= this.range.max
+    )
       return undefined;
     this.#probing = this.#limit + 1;
     this.#clearProbeWindows();
@@ -166,6 +270,108 @@ export class AdaptiveLimit {
     return probing;
   }
 
+  /** Evaluates one completed comparable background batch under `batch_tps`. */
+  observeBatch(sample: BatchSample): BatchDecision {
+    if (this.range.fixed || this.range.strategy !== "batch_tps") {
+      return { outcome: "unknown" };
+    }
+    if (
+      sample.sampleCount <= 0 ||
+      sample.wallMs <= 0 ||
+      sample.totalOutputTokens < BATCH_MIN_OUTPUT_TOKENS * sample.sampleCount
+    ) {
+      if (this.#probing !== undefined && sample.concurrency === this.#probing) {
+        this.abortProbe();
+      }
+      return { outcome: "unknown" };
+    }
+    this.#consecutiveTransientOverloads = 0;
+    const batchTps = sample.totalOutputTokens / (sample.wallMs / 1000);
+    const avgInputTokens = sample.totalInputTokens / sample.sampleCount;
+    const avgOutputTokens = sample.totalOutputTokens / sample.sampleCount;
+
+    if (sample.concurrency === this.#limit && this.#probing === undefined) {
+      this.#batchBaselines.set(sample.batchKey, {
+        level: this.#limit,
+        batchTps,
+        avgInputTokens,
+        avgOutputTokens,
+        wins: 0,
+      });
+      return { outcome: "baseline_recorded", batchTps };
+    }
+
+    if (this.#probing !== undefined && sample.concurrency === this.#probing) {
+      const baseline = this.#batchBaselines.get(sample.batchKey);
+      if (!baseline || baseline.level !== this.#limit) {
+        this.abortProbe();
+        return { outcome: "unknown", batchTps };
+      }
+      const outputScale = avgOutputTokens / baseline.avgOutputTokens;
+      const outputComparable =
+        outputScale >= 1 / BATCH_SCALE_TOLERANCE &&
+        outputScale <= BATCH_SCALE_TOLERANCE;
+      let inputComparable: boolean;
+      if (baseline.avgInputTokens === 0 && avgInputTokens === 0) {
+        inputComparable = true;
+      } else if (baseline.avgInputTokens > 0 && avgInputTokens > 0) {
+        const inputScale = avgInputTokens / baseline.avgInputTokens;
+        inputComparable =
+          inputScale >= 1 / BATCH_SCALE_TOLERANCE &&
+          inputScale <= BATCH_SCALE_TOLERANCE;
+      } else {
+        inputComparable = false;
+      }
+      if (!outputComparable || !inputComparable) {
+        this.abortProbe();
+        return {
+          outcome: "unknown",
+          batchTps,
+          baselineTps: baseline.batchTps,
+        };
+      }
+      const ratio = batchTps / baseline.batchTps;
+      if (ratio >= BATCH_TPS_MIN_GAIN) {
+        baseline.wins += 1;
+        if (baseline.wins >= BATCH_CONFIRM_WINS) {
+          const target = this.#probing;
+          this.#probing = undefined;
+          this.#clearProbeWindows();
+          if (this.#ceiling !== undefined && target >= this.#ceiling) {
+            this.#ceiling = undefined;
+            this.#retryAfterMs = RETRY_CEILING_MS;
+          }
+          const change = this.#set(target, "faster", ratio);
+          return {
+            outcome: "promoted",
+            batchTps,
+            baselineTps: baseline.batchTps,
+            ratio,
+            ...(change ? { change } : {}),
+          };
+        }
+        this.#probing = undefined;
+        this.#clearProbeWindows();
+        return {
+          outcome: "win_recorded",
+          batchTps,
+          baselineTps: baseline.batchTps,
+          ratio,
+        };
+      }
+      baseline.wins = 0;
+      return {
+        outcome: "failed",
+        batchTps,
+        baselineTps: baseline.batchTps,
+        ratio,
+        probeFailure: this.#failProbe("slower", sample.now, ratio),
+      };
+    }
+
+    return { outcome: "unknown", batchTps };
+  }
+
   observe(
     signal: ModelSignal,
     endpoint: {
@@ -175,6 +381,17 @@ export class AdaptiveLimit {
       readonly now: number;
     },
   ): Observation {
+    if (this.range.fixed) {
+      if (signal.type === "overload") return {};
+      return { latency: this.#recordTelemetry(signal, endpoint.concurrency) };
+    }
+    if (this.range.strategy === "batch_tps") {
+      if (signal.type === "overload") {
+        return this.#observeBatchOverload(signal, endpoint.now);
+      }
+      this.#consecutiveTransientOverloads = 0;
+      return { latency: this.#recordTelemetry(signal, endpoint.concurrency) };
+    }
     if (signal.type === "overload") {
       this.#cooldownUntil = endpoint.now + OVERLOAD_COOLDOWN_MS;
       if (this.#probing !== undefined) {
@@ -340,6 +557,86 @@ export class AdaptiveLimit {
       latencies.probeWindow = [];
   }
 
+  #recordTelemetry(
+    signal: Extract<ModelSignal, { readonly type: "latency" }>,
+    concurrency: Concurrency,
+  ): LatencySample {
+    const perThousand =
+      signal.latencyMs / (Math.max(signal.workTokens, MIN_WORK_TOKENS) / 1000);
+    let latencies = this.#latencies.get(signal.source);
+    if (!latencies) {
+      latencies = { baseline: [], window: [], probeWindow: [] };
+      this.#latencies.set(signal.source, latencies);
+    }
+    if (concurrency.peak <= 1) {
+      keepLast(latencies.baseline, perThousand, BASELINE_SAMPLES);
+    }
+    if (Math.round(concurrency.mean) === this.#limit) {
+      keepLast(latencies.window, perThousand, WINDOW);
+    }
+    const baseline =
+      latencies.baseline.length >= BASELINE_MIN_SAMPLES
+        ? median(latencies.baseline)
+        : undefined;
+    const window =
+      latencies.window.length >= WINDOW ? median(latencies.window) : undefined;
+    return {
+      source: signal.source,
+      perThousand,
+      ...(baseline === undefined ? {} : { baseline }),
+      ...(window === undefined ? {} : { window }),
+    };
+  }
+
+  #observeBatchOverload(
+    signal: Extract<ModelSignal, { readonly type: "overload" }>,
+    now: number,
+  ): Observation {
+    const reason = signal.reason ?? "transient";
+    if (reason === "quota_exhausted") {
+      this.#probingPaused = true;
+      this.abortProbe();
+      return {};
+    }
+    const cooldownMs = Math.max(OVERLOAD_COOLDOWN_MS, signal.retryAfterMs ?? 0);
+    this.#cooldownUntil = Math.max(this.#cooldownUntil, now + cooldownMs);
+    if (reason === "rate_limit") {
+      this.abortProbe();
+      return {};
+    }
+    if (reason === "concurrency") {
+      this.#consecutiveTransientOverloads = 0;
+      if (this.#probing !== undefined) {
+        return { probeFailure: this.#failProbe("overload", now) };
+      }
+      if (
+        this.#limit > 1 &&
+        now - this.#lastConcurrencyDropAt >= CONCURRENCY_DROP_DEDUPE_MS
+      ) {
+        this.#lastConcurrencyDropAt = now;
+        return {
+          change: this.#lower(this.#limit - 1, "overload", now),
+        };
+      }
+      return {};
+    }
+    if (this.#probing !== undefined) {
+      this.#consecutiveTransientOverloads = 0;
+      return { probeFailure: this.#failProbe("overload", now) };
+    }
+    this.#consecutiveTransientOverloads += 1;
+    if (
+      this.#consecutiveTransientOverloads >= TRANSIENT_DROP_THRESHOLD &&
+      this.#limit > 1
+    ) {
+      this.#consecutiveTransientOverloads = 0;
+      return {
+        change: this.#lower(this.#limit - 1, "overload", now),
+      };
+    }
+    return {};
+  }
+
   #set(
     to: number,
     reason: LimitChange["reason"],
@@ -348,6 +645,8 @@ export class AdaptiveLimit {
     if (to === this.#limit) return undefined;
     const from = this.#limit;
     this.#limit = to;
+    this.#batchBaselines.clear();
+    this.#consecutiveTransientOverloads = 0;
     // Requests timed at the old limit say nothing about the new one.
     for (const latencies of this.#latencies.values()) latencies.window = [];
     return { from, to, reason, ...(ratio === undefined ? {} : { ratio }) };

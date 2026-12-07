@@ -775,3 +775,191 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 		t.Fatalf("upstream 3xx status = %d, want 502", respRedirect.StatusCode)
 	}
 }
+
+func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
+	stateDir := t.TempDir()
+	u64 := func(v uint64) *uint64 { return &v }
+
+	for _, bad := range []uint64{0, 33, 100} {
+		_, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			BaseURL:     "http://127.0.0.1:8080",
+			Path:        "/v1",
+			Endpoint:    "/chat/completions",
+			Protocol:    "openai-chat",
+			APIKey:      "sk-test",
+			ModelID:     "demo",
+			Concurrency: u64(bad),
+		}, true, true)
+		var msErr *ModelSourceError
+		if !errors.As(err, &msErr) || msErr.Code != "BYOK_INVALID_CONFIG" {
+			t.Fatalf("concurrency=%d error = %+v (%v), want BYOK_INVALID_CONFIG", bad, msErr, err)
+		}
+	}
+
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:     "http://127.0.0.1:8080",
+		Path:        "/v1",
+		Endpoint:    "/chat/completions",
+		Protocol:    "openai-chat",
+		APIKey:      "sk-test",
+		ModelID:     "demo",
+		Concurrency: u64(4),
+	}, true, true)
+	if err != nil {
+		t.Fatalf("ResolveByokEndpoint valid concurrency error: %v", err)
+	}
+	if ep.Concurrency != 4 {
+		t.Fatalf("ep.Concurrency = %d, want 4", ep.Concurrency)
+	}
+
+	creds := ByokCredentials{
+		BaseURL:     ep.BaseURL,
+		Path:        ep.Path,
+		Endpoint:    ep.Endpoint,
+		Protocol:    ep.Protocol,
+		APIKey:      ep.APIKey,
+		ModelID:     ep.ModelID,
+		Concurrency: ep.Concurrency,
+		KeySaved:    true,
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatalf("SaveByokCredentials: %v", err)
+	}
+	loaded, err := LoadByokCredentials(stateDir)
+	if err != nil || loaded == nil {
+		t.Fatalf("LoadByokCredentials = %+v, %v", loaded, err)
+	}
+	if loaded.Concurrency != 4 || loaded.EffectiveConcurrency() != 4 {
+		t.Fatalf("loaded concurrency = (%d, effective=%d), want (4, 4)", loaded.Concurrency, loaded.EffectiveConcurrency())
+	}
+	summary := ByokSummaryFrom(loaded)
+	if summary.Concurrency == nil || *summary.Concurrency != 4 {
+		t.Fatalf("ByokSummary.Concurrency = %v, want 4", summary.Concurrency)
+	}
+
+	// Omitting Concurrency resets it back to auto (0).
+	clearedEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:  "http://127.0.0.1:8080",
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: "openai-chat",
+		ModelID:  "demo",
+	}, true, true)
+	if err != nil {
+		t.Fatalf("ResolveByokEndpoint clear concurrency error: %v", err)
+	}
+	if clearedEp.Concurrency != 0 {
+		t.Fatalf("clearedEp.Concurrency = %d, want 0", clearedEp.Concurrency)
+	}
+}
+
+func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
+	var propsHits int
+	propsBody := `{"total_slots":4,"default_generation_settings":{"n_ctx":8192}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"demo","context_length":32768}]}`)
+		case "/props":
+			propsHits++
+			_, _ = io.WriteString(w, propsBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+
+	// 1. Private endpoint without manual concurrency probes llama.cpp /props.
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:  srv.URL,
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: "openai-chat",
+		APIKey:   "sk-private",
+		ModelID:  "demo",
+	}, true, true)
+	if err != nil {
+		t.Fatalf("ResolveByokEndpoint: %v", err)
+	}
+	creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream: %v", err)
+	}
+	if propsHits != 1 {
+		t.Fatalf("propsHits = %d, want 1", propsHits)
+	}
+	if creds.Concurrency != 0 || creds.ProbedSlots != 4 || creds.EffectiveConcurrency() != 4 {
+		t.Fatalf("creds concurrency=(%d, probed=%d, effective=%d), want (0, 4, 4)", creds.Concurrency, creds.ProbedSlots, creds.EffectiveConcurrency())
+	}
+	// Summary exposes only manual overrides, never probed_slots.
+	if summary := ByokSummaryFrom(&creds); summary.Concurrency != nil {
+		t.Fatalf("ByokSummary.Concurrency = %d, want nil for probed-only slots", *summary.Concurrency)
+	}
+
+	// 2. Non-llama.cpp /props payload without discriminator keys is ignored.
+	propsBody = `{"total_slots":4,"service":"other"}`
+	creds, err = ProbeByokUpstream(t.Context(), srv.Client(), ep)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream non-llama: %v", err)
+	}
+	if creds.ProbedSlots != 0 || creds.EffectiveConcurrency() != 0 {
+		t.Fatalf("non-llama /props should be ignored, got probed=%d", creds.ProbedSlots)
+	}
+
+	// 3. Out-of-range total_slots is ignored.
+	propsBody = `{"total_slots":64,"default_generation_settings":{}}`
+	creds, err = ProbeByokUpstream(t.Context(), srv.Client(), ep)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream out-of-range: %v", err)
+	}
+	if creds.ProbedSlots != 0 {
+		t.Fatalf("out-of-range total_slots should be ignored, got probed=%d", creds.ProbedSlots)
+	}
+
+	// 4. Manual concurrency skips /props and takes precedence.
+	propsBody = `{"total_slots":4,"default_generation_settings":{}}`
+	hitsBeforeManual := propsHits
+	manual := uint64(2)
+	manualEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:     srv.URL,
+		Path:        "/v1",
+		Endpoint:    "/chat/completions",
+		Protocol:    "openai-chat",
+		APIKey:      "sk-private",
+		ModelID:     "demo",
+		Concurrency: &manual,
+	}, true, true)
+	if err != nil {
+		t.Fatalf("ResolveByokEndpoint manual: %v", err)
+	}
+	creds, err = ProbeByokUpstream(t.Context(), srv.Client(), manualEp)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream manual: %v", err)
+	}
+	if propsHits != hitsBeforeManual {
+		t.Fatalf("manual concurrency must skip /props, hits %d -> %d", hitsBeforeManual, propsHits)
+	}
+	if creds.Concurrency != 2 || creds.ProbedSlots != 0 || creds.EffectiveConcurrency() != 2 {
+		t.Fatalf("manual creds = (%d, probed=%d, effective=%d), want (2, 0, 2)", creds.Concurrency, creds.ProbedSlots, creds.EffectiveConcurrency())
+	}
+
+	// 5. Public endpoint never probes /props.
+	hitsBeforePublic := propsHits
+	publicEp := ep
+	publicEp.Private = false
+	creds, err = ProbeByokUpstream(t.Context(), srv.Client(), publicEp)
+	if err != nil {
+		t.Fatalf("ProbeByokUpstream public: %v", err)
+	}
+	if propsHits != hitsBeforePublic {
+		t.Fatalf("public endpoint must not probe /props, hits %d -> %d", hitsBeforePublic, propsHits)
+	}
+	if creds.ProbedSlots != 0 {
+		t.Fatalf("public endpoint ProbedSlots = %d, want 0", creds.ProbedSlots)
+	}
+}

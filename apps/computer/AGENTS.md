@@ -43,6 +43,13 @@
   - `linger-computer-daemon model-source apply` is the sole atomic writer of
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     and `--bundled-pi-path` to filter and persist non-harness `runtime_paths`.
+    Explicit BYOK `concurrency` (`1..32`) and private llama.cpp `/props`
+    `probed_slots` (`1..32`) are persisted in `byok.json`, reported on
+    `ByokSummary` (manual `concurrency` only) and Pi `RuntimeModel`
+    (effective manual or probed slot count) when `runner.welcome`'s
+    `service_features` declares `byok_concurrency`, and stripped from
+    `runner.hello` and for older Agent Services that do not advertise the
+    feature.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in

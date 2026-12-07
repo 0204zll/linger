@@ -183,7 +183,9 @@ take precedence.
   and the envelope; it is never logged, stored or returned. A command with a
   BYOK input goes only to Computer 0.56.0 or later
   (`FIRST_BYOK_ENDPOINT_COMPUTER_VERSION`), whose welcome also names the
-  `byok_endpoint` service feature.
+  `byok_endpoint` service feature. A BYOK input carrying `concurrency` goes only
+  to Computer 0.77.0 or later (`FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION`), whose
+  welcome also names the `byok_concurrency` service feature.
 - Runtime stop-hook bridging (`stop_hook` on `provider.prepare`,
   `operation.prepare`, and `operation.start`) goes only to Computer 0.57.0 or
   later (`FIRST_STOP_HOOK_COMPUTER_VERSION`), because an older Computer rejects

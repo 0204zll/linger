@@ -121,4 +121,72 @@ describe("Runner Gateway model source", () => {
     ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
     expect(sent.some(isModelSourceCommand)).toBe(false);
   });
+
+  it("advertises byok_concurrency in runner.welcome and gates byok.concurrency at 0.77.0", async () => {
+    const legacy = await connect("0.76.0");
+    const legacyWelcome = legacy.sent.find(
+      (frame) => frame.type === "runner.welcome",
+    );
+    expect(
+      legacyWelcome && "service_features" in legacyWelcome
+        ? legacyWelcome.service_features
+        : [],
+    ).toContain("byok_concurrency");
+
+    await expect(
+      legacy.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "byok",
+        runtime: "pi",
+        byok: {
+          base_url: "http://127.0.0.1:8080",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "demo",
+          concurrency: 4,
+        },
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(legacy.sent.some(isModelSourceCommand)).toBe(false);
+
+    for (const version of ["0.77.0", "dev"]) {
+      const current = await connect(version);
+      const pending = current.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "byok",
+        runtime: "pi",
+        byok: {
+          base_url: "http://127.0.0.1:8080",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "demo",
+          concurrency: 4,
+        },
+      });
+      await vi.waitFor(() =>
+        expect(current.sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = current.sent.find(isModelSourceCommand);
+      if (!request) throw new Error("Missing model source command");
+      expect(request.byok?.concurrency).toBe(4);
+      await current.connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "apply",
+      });
+      await expect(pending).resolves.toEqual({});
+    }
+  });
 });

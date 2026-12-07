@@ -24,6 +24,12 @@ const serviceFeatureLocalModels = "local_models"
 // Agent Service accepts a BYOK summary's path and endpoint.
 const serviceFeatureByokEndpoint = "byok_endpoint"
 
+// serviceFeatureByokConcurrency in runner.welcome's service_features says the
+// Agent Service accepts BYOK concurrency on ByokSummary and RuntimeModel.
+// Older services reject unknown properties on those objects, so the Daemon
+// strips concurrency when absent and always omits it in runner.hello.
+const serviceFeatureByokConcurrency = "byok_concurrency"
+
 // serviceFeatureDirectPiModelSource in runner.welcome's service_features says
 // the Agent Service accepts direct_pi on ModelSourceStatus. Older services
 // reject unknown properties on ModelSourceStatus, so the Daemon omits it when

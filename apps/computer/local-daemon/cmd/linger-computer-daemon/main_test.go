@@ -330,7 +330,7 @@ func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {
 	}
 	byok := &localmodels.OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/vendor/model", ModelLabel: "vendor/model"}
 
-	shaped := byokRuntimeCatalogs(diagnostics, byok)
+	shaped := byokRuntimeCatalogs(diagnostics, byok, nil)
 	wantPi := []provider.RuntimeModel{
 		{ID: "localmodels-byok/vendor/model", Label: "vendor/model", IsDefault: true},
 		{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: false},
@@ -348,7 +348,7 @@ func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {
 		t.Fatalf("input diagnostics were modified: %+v", diagnostics[0].Models)
 	}
 	for _, source := range []*localmodels.OverlayState{nil, {Mode: "local", RuntimeModel: "localmodels-byok/vendor/model", ModelLabel: "x"}} {
-		if got := byokRuntimeCatalogs(diagnostics, source); len(got[0].Models) != 3 {
+		if got := byokRuntimeCatalogs(diagnostics, source, nil); len(got[0].Models) != 3 {
 			t.Fatalf("source %+v reshaped the catalog: %+v", source, got[0].Models)
 		}
 	}
@@ -371,7 +371,7 @@ func TestByokRuntimeCatalogsShapesCoexistingByokInLocalAndSubscriptionModes(t *t
 		{"subscription mode", &localmodels.OverlayState{Mode: "subscription", Runtime: "pi"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := byokRuntimeCatalogs(diagnostics, tc.source)
+			got := byokRuntimeCatalogs(diagnostics, tc.source, nil)
 			if len(got[0].Models) != 2 {
 				t.Fatalf("models count = %d, want 2: %+v", len(got[0].Models), got[0].Models)
 			}
@@ -460,7 +460,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: piEfforts, DefaultReasoningEffort: "medium", IsDefault: true},
 	}}}
 
-	model := byokRuntimeCatalogs(diagnostics, byok)[0].Models[0]
+	model := byokRuntimeCatalogs(diagnostics, byok, nil)[0].Models[0]
 	if model.DefaultReasoningEffort != "none" || !reflect.DeepEqual(model.AllowedReasoningEffort, piEfforts) {
 		t.Fatalf("BYOK efforts = %v default %q, want %v default none", model.AllowedReasoningEffort, model.DefaultReasoningEffort, piEfforts)
 	}
@@ -469,7 +469,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 	}
 	// The catalog a model-source switch reads starts the model at none and
 	// still offers the levels a person can pick.
-	catalog := runtimeModelCatalogs(byokRuntimeCatalogs(diagnostics, byok))["pi"]
+	catalog := runtimeModelCatalogs(byokRuntimeCatalogs(diagnostics, byok, nil))["pi"]
 	if catalog[0].DefaultReasoningEffort != "none" || !slices.Contains(catalog[0].AllowedReasoningEffort, "medium") {
 		t.Fatalf("switch catalog = %+v", catalog[0])
 	}
@@ -478,7 +478,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 	withoutNone := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{
 		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high"},
 	}}}
-	if got := byokRuntimeCatalogs(withoutNone, byok)[0].Models[0]; got.DefaultReasoningEffort != "none" || !reflect.DeepEqual(got.AllowedReasoningEffort, []string{"none", "low", "high"}) {
+	if got := byokRuntimeCatalogs(withoutNone, byok, nil)[0].Models[0]; got.DefaultReasoningEffort != "none" || !reflect.DeepEqual(got.AllowedReasoningEffort, []string{"none", "low", "high"}) {
 		t.Fatalf("efforts without none = %v default %q", got.AllowedReasoningEffort, got.DefaultReasoningEffort)
 	}
 	if len(withoutNone[0].Models[0].AllowedReasoningEffort) != 2 {
@@ -487,7 +487,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 	noEfforts := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{
 		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: []string{}},
 	}}}
-	if got := byokRuntimeCatalogs(noEfforts, byok)[0].Models[0]; got.DefaultReasoningEffort != "" || len(got.AllowedReasoningEffort) != 0 {
+	if got := byokRuntimeCatalogs(noEfforts, byok, nil)[0].Models[0]; got.DefaultReasoningEffort != "" || len(got.AllowedReasoningEffort) != 0 {
 		t.Fatalf("a model without efforts gained one: %+v", got)
 	}
 }
@@ -533,7 +533,7 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 
 	current := input
 	for pass := range 3 {
-		current = byokRuntimeCatalogs(current, overlay)
+		current = byokRuntimeCatalogs(current, overlay, nil)
 		if !reflect.DeepEqual(current[0].Models, wantPiModels) {
 			t.Fatalf("pass %d Pi models = %+v, want %+v", pass+1, current[0].Models, wantPiModels)
 		}
@@ -543,6 +543,41 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 		if !reflect.DeepEqual(input, snapshot) {
 			t.Fatalf("pass %d mutated input diagnostics: %+v", pass+1, input)
 		}
+	}
+}
+
+func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *testing.T) {
+	diagnostics := []provider.RuntimeDiagnostic{{
+		Type: "pi",
+		Models: []provider.RuntimeModel{
+			{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: true},
+			{ID: "localmodels-byok/vendor/model", Label: "localmodels-byok"},
+		},
+	}}
+	byok := &localmodels.OverlayState{
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: "localmodels-byok/vendor/model",
+		ModelLabel:   "vendor/model",
+	}
+
+	// Manual concurrency takes precedence over probed_slots and never touches local models.
+	manual := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{Concurrency: 6, ProbedSlots: 4})
+	if manual[0].Models[0].Concurrency != 6 || manual[0].Models[1].Concurrency != 0 {
+		t.Fatalf("manual concurrency models = %+v, want BYOK=6 local=0", manual[0].Models)
+	}
+
+	// Probed slots are used when manual concurrency is unset.
+	probed := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{ProbedSlots: 4})
+	if probed[0].Models[0].Concurrency != 4 || probed[0].Models[1].Concurrency != 0 {
+		t.Fatalf("probed concurrency models = %+v, want BYOK=4 local=0", probed[0].Models)
+	}
+
+	// Coexisting BYOK in local mode receives concurrency only on the BYOK entry.
+	localOverlay := &localmodels.OverlayState{Mode: "local", Runtime: "pi", RuntimeModel: "localmodels-lib-qwen3-4b/Qwen3-4B"}
+	coexisting := byokRuntimeCatalogs(diagnostics, localOverlay, &localmodels.ByokCredentials{Concurrency: 3})
+	if coexisting[0].Models[0].Concurrency != 0 || coexisting[0].Models[1].Concurrency != 3 {
+		t.Fatalf("coexisting concurrency models = %+v, want local=0 BYOK=3", coexisting[0].Models)
 	}
 }
 

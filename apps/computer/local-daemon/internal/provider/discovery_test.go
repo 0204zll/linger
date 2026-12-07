@@ -1257,3 +1257,36 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		}
 	})
 }
+
+func TestValidRuntimeModelConcurrencyAndStrip(t *testing.T) {
+	for _, concurrency := range []int{0, 1, MaxRuntimeModelConcurrency} {
+		if !ValidRuntimeModel(RuntimeModel{ID: "localmodels-byok/demo", Label: "demo", AllowedReasoningEffort: []string{}, Concurrency: concurrency}) {
+			t.Fatalf("ValidRuntimeModel rejected valid concurrency=%d", concurrency)
+		}
+	}
+	if ValidRuntimeModel(RuntimeModel{ID: "localmodels-byok/demo", Label: "demo", AllowedReasoningEffort: []string{}, Concurrency: MaxRuntimeModelConcurrency + 1}) {
+		t.Fatalf("ValidRuntimeModel accepted concurrency=%d above max", MaxRuntimeModelConcurrency+1)
+	}
+
+	in := []RuntimeDiagnostic{{
+		Type: "pi",
+		Models: []RuntimeModel{
+			{ID: "localmodels-byok/demo", Concurrency: 4},
+			{ID: "localmodels/local", Concurrency: 0},
+		},
+	}}
+	stripped, changed := StripRuntimeModelConcurrency(in)
+	if !changed {
+		t.Fatal("StripRuntimeModelConcurrency reported changed=false, want true")
+	}
+	if stripped[0].Models[0].Concurrency != 0 {
+		t.Fatalf("stripped concurrency = %d, want 0", stripped[0].Models[0].Concurrency)
+	}
+	if in[0].Models[0].Concurrency != 4 {
+		t.Fatalf("input diagnostics mutated: %+v", in[0].Models[0])
+	}
+	_, changedAgain := StripRuntimeModelConcurrency(stripped)
+	if changedAgain {
+		t.Fatal("StripRuntimeModelConcurrency reported changed=true on already stripped input")
+	}
+}

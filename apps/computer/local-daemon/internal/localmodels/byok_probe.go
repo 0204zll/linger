@@ -32,6 +32,9 @@ const (
 
 	defaultByokContextWindow = uint64(131072)
 	maxByokContextWindow     = uint64(2147483647)
+	minByokConcurrency       = uint64(1)
+	maxByokConcurrency       = uint64(32)
+	byokPropsProbeTimeout    = 2 * time.Second
 	maxByokURLBytes          = 2048
 	maxByokURLPathBytes      = 256
 	maxByokAPIKeyBytes       = 4096
@@ -69,7 +72,25 @@ type ByokCredentials struct {
 	APIKey        string `json:"api_key"`
 	ModelID       string `json:"model_id"`
 	ContextWindow uint64 `json:"context_window"`
+	Concurrency   uint64 `json:"concurrency,omitempty"`
+	ProbedSlots   uint64 `json:"probed_slots,omitempty"`
 	KeySaved      bool   `json:"key_saved"`
+}
+
+// EffectiveConcurrency returns the operator-configured BYOK concurrency when
+// set, otherwise the statically probed slot count from a private llama.cpp
+// /props endpoint, or zero when automatic dynamic scheduling applies.
+func (c *ByokCredentials) EffectiveConcurrency() uint64 {
+	if c == nil {
+		return 0
+	}
+	if c.Concurrency >= minByokConcurrency {
+		return min(c.Concurrency, maxByokConcurrency)
+	}
+	if c.ProbedSlots >= minByokConcurrency {
+		return min(c.ProbedSlots, maxByokConcurrency)
+	}
+	return 0
 }
 
 // ByokEndpoint is a validated BYOK target ready for probing, model listing, or
@@ -83,6 +104,7 @@ type ByokEndpoint struct {
 	ModelID               string
 	ContextWindow         uint64
 	ExplicitContextWindow bool
+	Concurrency           uint64
 	Private               bool
 }
 
@@ -242,6 +264,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		APIKey        string `json:"api_key"`
 		ModelID       string `json:"model_id"`
 		ContextWindow uint64 `json:"context_window"`
+		Concurrency   uint64 `json:"concurrency"`
+		ProbedSlots   uint64 `json:"probed_slots"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -277,6 +301,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	if window == 0 || window > maxByokContextWindow {
 		window = defaultByokContextWindow
 	}
+	concurrency := min(doc.Concurrency, maxByokConcurrency)
+	probedSlots := min(doc.ProbedSlots, maxByokConcurrency)
 	creds := &ByokCredentials{
 		Schema:        byokCredentialsSchema,
 		Protocol:      doc.Protocol,
@@ -286,6 +312,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		APIKey:        doc.APIKey,
 		ModelID:       modelID,
 		ContextWindow: window,
+		Concurrency:   concurrency,
+		ProbedSlots:   probedSlots,
 		KeySaved:      doc.APIKey != "",
 	}
 	if converted {
@@ -314,7 +342,7 @@ func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 		return wire.ByokSummary{Configured: false, KeySaved: false}
 	}
 	window := creds.ContextWindow
-	return wire.ByokSummary{
+	summary := wire.ByokSummary{
 		Configured:    true,
 		Protocol:      creds.Protocol,
 		BaseURL:       creds.BaseURL,
@@ -324,6 +352,11 @@ func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 		ContextWindow: &window,
 		KeySaved:      creds.KeySaved,
 	}
+	if creds.Concurrency >= minByokConcurrency && creds.Concurrency <= maxByokConcurrency {
+		c := creds.Concurrency
+		summary.Concurrency = &c
+	}
+	return summary
 }
 
 // ResolveByokEndpoint validates incoming BYOK input, falling back to saved
@@ -354,6 +387,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 			APIKey:        saved.APIKey,
 			ModelID:       saved.ModelID,
 			ContextWindow: saved.ContextWindow,
+			Concurrency:   saved.Concurrency,
 			Private:       private,
 		}, nil
 	}
@@ -391,6 +425,15 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		window = *input.ContextWindow
 		explicitWindow = true
 	}
+	// Omitting concurrency on an explicit BYOK input resets to automatic
+	// concurrency (0) rather than inheriting a previously saved manual limit.
+	var concurrency uint64
+	if input.Concurrency != nil {
+		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
+			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}
+		}
+		concurrency = *input.Concurrency
+	}
 	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
 	if err != nil {
 		return ByokEndpoint{}, err
@@ -404,6 +447,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		ModelID:               modelID,
 		ContextWindow:         window,
 		ExplicitContextWindow: explicitWindow,
+		Concurrency:           concurrency,
 		Private:               private,
 	}, nil
 }
@@ -695,6 +739,8 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		}
 	}
 
+	probedSlots := probeByokStaticSlots(ctx, client, endpoint)
+
 	return ByokCredentials{
 		Schema:        byokCredentialsSchema,
 		Protocol:      endpoint.Protocol,
@@ -704,8 +750,47 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		APIKey:        endpoint.APIKey,
 		ModelID:       endpoint.ModelID,
 		ContextWindow: window,
+		Concurrency:   endpoint.Concurrency,
+		ProbedSlots:   probedSlots,
 		KeySaved:      endpoint.APIKey != "",
 	}, nil
+}
+
+// probeByokStaticSlots performs a best-effort GET <baseURL>/props check on
+// private BYOK endpoints without an explicit concurrency override to read
+// llama.cpp's static total_slots setting. Non-llama.cpp servers, public hosts,
+// and errors silently return 0 so automatic scheduling applies instead.
+func probeByokStaticSlots(ctx context.Context, client *http.Client, endpoint ByokEndpoint) uint64 {
+	if !endpoint.Private || endpoint.Concurrency >= minByokConcurrency {
+		return 0
+	}
+	budget := byokPropsProbeTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining < budget {
+			budget = remaining
+		}
+	}
+	if budget < 200*time.Millisecond {
+		return 0
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	doc, err := callByokJSON(probeCtx, client, http.MethodGet, endpoint.BaseURL+"/props", endpoint.Protocol, endpoint.APIKey, endpoint.Private, nil)
+	if err != nil || doc == nil {
+		return 0
+	}
+	_, hasGenSettings := doc["default_generation_settings"].(map[string]any)
+	modelPath, _ := doc["model_path"].(string)
+	buildInfo, _ := doc["build_info"].(string)
+	if !hasGenSettings && strings.TrimSpace(modelPath) == "" && strings.TrimSpace(buildInfo) == "" {
+		return 0
+	}
+	slots, ok := parsePositiveUint64(doc["total_slots"], maxByokConcurrency)
+	if !ok {
+		return 0
+	}
+	return slots
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted

@@ -616,9 +616,10 @@ export class RunnerOperations {
     const usage = operation.usage;
     const failureCode = operation.failureCode;
     if (failureCode && OVERLOAD_FAILURES.has(failureCode))
-      this.owners
-        .queue()
-        .observe(operationEndpoint(operation), { type: "overload" });
+      this.owners.queue().observe(operationEndpoint(operation), {
+        type: "overload",
+        reason: failureCode === "rate_limited" ? "rate_limit" : "transient",
+      });
     this.#leases.get(operationId)?.release({
       outcome,
       ...(usage ? { usage } : {}),
