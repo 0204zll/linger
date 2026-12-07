@@ -30,6 +30,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useTranslation } from "@/i18n/use-translation";
+import { writeClipboardText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format-bytes";
 
@@ -366,11 +367,13 @@ function useLocalModelsKitAction(tenantId: string, computerId: string) {
 }
 
 function KitUpdateBannerBody({
+  detailsOpen,
   isAutoRollback,
   notes,
   status,
   t,
 }: {
+  detailsOpen: boolean;
   isAutoRollback: boolean;
   notes: readonly string[];
   status: LocalModelsKitUpdateStatus;
@@ -401,7 +404,12 @@ function KitUpdateBannerBody({
               </span>
             ) : null}
           </div>
-          <p className="truncate text-xs text-muted-foreground">
+          <p
+            className={cn(
+              "text-xs text-muted-foreground",
+              !detailsOpen && "truncate",
+            )}
+          >
             {bannerSummaryCopy(notes, t)}
           </p>
         </>
@@ -472,7 +480,7 @@ function KitUpdateBannerBody({
           >
             {t(m.kitUpdateVerifyingTitle)}
           </p>
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t(m.kitUpdateVerifyingBody)}
           </p>
         </>
@@ -486,7 +494,7 @@ function KitUpdateBannerBody({
           >
             {t(m.kitUpdateWaitingForJobsTitle)}
           </p>
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t(m.kitUpdateWaitingForJobsBody)}
           </p>
         </>
@@ -500,7 +508,7 @@ function KitUpdateBannerBody({
           >
             {t(m.kitUpdateActivatingTitle)}
           </p>
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {t(m.kitUpdateActivatingBody)}
           </p>
         </>
@@ -744,6 +752,7 @@ export function LocalModelsKitUpdateBanner({
 
           <div className="min-w-0 flex-1 space-y-0.5">
             <KitUpdateBannerBody
+              detailsOpen={detailsOpen}
               isAutoRollback={isAutoRollback}
               notes={notes}
               status={status}
@@ -982,15 +991,13 @@ function KitRuntimeEnginesDrawer({
   const voiceEngines = entries.filter((entry) => entry.group === "voice");
 
   function copyVersions() {
-    const clipboard = navigator.clipboard;
-    if (!clipboard?.writeText) return;
     const diagnosticText = formatRuntimeEnginesDiagnosticText({
       computerName,
       entries,
       originLabel,
       version,
     });
-    void clipboard.writeText(diagnosticText).then(
+    void writeClipboardText(diagnosticText).then(
       () => {
         window.clearTimeout(timerRef.current);
         setCopiedFor(computerId);

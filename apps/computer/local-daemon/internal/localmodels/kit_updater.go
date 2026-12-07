@@ -1342,11 +1342,12 @@ func (u *KitUpdater) commitActivationLocked(
 			snap := u.failStatus(abortErr.code, abortErr.Error(), prevVersion, prevOrigin)
 			return snap, fmt.Errorf("kit activation aborted and restored to %s: %w", prevVersion, liveErr)
 		}
+		restoredEngines := u.inspectCurrentEngines()
 		snap := u.updateStatus(func(s *KitUpdateStatus) {
 			s.State = KitUpdateStateRolledBack
 			s.CurrentVersion = prevVersion
 			s.CurrentOrigin = prevOrigin
-			s.CurrentEngines = u.inspectCurrentEngines()
+			s.CurrentEngines = restoredEngines
 			s.AvailableVersion = ""
 			s.AvailableEngines = nil
 			s.ReleaseNotes = nil
@@ -1704,11 +1705,12 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 	u.candidate = nil
 	u.mu.Unlock()
 
+	restoredEngines := u.inspectCurrentEngines()
 	snap := u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateRolledBack
 		s.CurrentVersion = targetVersion
 		s.CurrentOrigin = targetOrigin
-		s.CurrentEngines = u.inspectCurrentEngines()
+		s.CurrentEngines = restoredEngines
 		s.AvailableVersion = ""
 		s.AvailableEngines = nil
 		s.ReleaseNotes = nil

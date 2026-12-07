@@ -86,6 +86,53 @@ func TestToolEnginesFromDiskEngineFamiliesLayout(t *testing.T) {
 	}
 }
 
+func TestToolEnginesFromDiskUnmappedForkDoesNotOverwriteCanonicalFamily(t *testing.T) {
+	modDir := t.TempDir()
+	lmDir := filepath.Join(modDir, "localmodels")
+
+	writeEngineFixture(t, lmDir, "engine-families.json", `{
+  "schema": "localmodels.engine-families/v1",
+  "families": {
+    "llama.cpp": { "active_tag": "b12977", "lock": "engines.json", "source_repo": "ggml-org/llama.cpp" },
+    "prism": { "active_tag": "prism-b12178-03ec600", "lock": "engines-prism.json", "source_repo": "prismml-eng/llama.cpp" },
+    "z-llama-fork": { "active_tag": "b99999-fork", "lock": "engines-z-fork.json", "source_repo": "other-org/llama.cpp" },
+    "z-lock-only-fork": { "active_tag": "b88888-lock", "lock": "engines-z-lock.json" }
+  }
+}`)
+	writeEngineFixture(t, lmDir, "engines.json", `{
+  "tag": "b12977",
+  "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b12977",
+  "builds": [{"platform":"linux","arch":"x64"}]
+}`)
+	writeEngineFixture(t, lmDir, "engines-prism.json", `{
+  "tag": "prism-b12178-03ec600",
+  "source": "https://github.com/prismml-eng/llama.cpp/releases/tag/prism-b12178-03ec600",
+  "builds": [{"platform":"linux","arch":"x64"}]
+}`)
+	writeEngineFixture(t, lmDir, "engines-z-fork.json", `{
+  "tag": "b99999-fork",
+  "source": "https://github.com/other-org/llama.cpp/releases/tag/b99999-fork",
+  "builds": [{"platform":"linux","arch":"x64"}]
+}`)
+	writeEngineFixture(t, lmDir, "engines-z-lock.json", `{
+  "tag": "b88888-lock",
+  "source": "https://github.com/another-org/llama.cpp/releases/tag/b88888-lock",
+  "builds": [{"platform":"linux","arch":"x64"}]
+}`)
+
+	tool := &Tool{ModuleDirectory: modDir}
+	got := tool.EnginesFromDisk("linux-x64")
+	want := map[string]string{
+		"llama.cpp":        "b12977",
+		"llama.cpp-prism":  "prism-b12178-03ec600",
+		"z-llama-fork":     "b99999-fork",
+		"z-lock-only-fork": "b88888-lock",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unmapped fork mismatch:\n got=%v\nwant=%v", got, want)
+	}
+}
+
 func TestToolEnginesFromDiskCatalogFallbackLayout(t *testing.T) {
 	modDir := t.TempDir()
 	lmDir := filepath.Join(modDir, "localmodels")

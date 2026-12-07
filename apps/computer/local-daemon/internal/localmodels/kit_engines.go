@@ -129,6 +129,22 @@ func stripEngineVersion(tag string) string {
 	return cleaned
 }
 
+func knownEngineFamilyFromRepo(repo string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(repo))
+	if trimmed == "" {
+		return ""
+	}
+	return kitEngineFamilyByRepo[trimmed]
+}
+
+func repoFromLock(lock engineLockDoc) string {
+	match := kitEngineGitHubSourcePattern.FindStringSubmatch(strings.TrimSpace(lock.Source))
+	if len(match) < 2 {
+		return ""
+	}
+	return match[1]
+}
+
 func engineFamilyFromRepo(repo string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(repo))
 	if trimmed == "" {
@@ -144,11 +160,7 @@ func engineFamilyFromRepo(repo string) string {
 }
 
 func engineFamilyFromLock(lock engineLockDoc) string {
-	match := kitEngineGitHubSourcePattern.FindStringSubmatch(strings.TrimSpace(lock.Source))
-	if len(match) < 2 {
-		return ""
-	}
-	return engineFamilyFromRepo(match[1])
+	return engineFamilyFromRepo(repoFromLock(lock))
 }
 
 func engineLockSupportsTarget(builds []engineLockBuildDoc, target string) bool {
@@ -202,12 +214,18 @@ func readEnginesFromFamilies(locksDir, target string) map[string]string {
 		if version == "" {
 			continue
 		}
-		family := engineFamilyFromRepo(spec.SourceRepo)
+		family := knownEngineFamilyFromRepo(spec.SourceRepo)
 		if family == "" {
-			family = engineFamilyFromLock(lock)
+			family = knownEngineFamilyFromRepo(repoFromLock(lock))
 		}
 		if family == "" {
 			family = strings.TrimSpace(name)
+		}
+		if family == "" {
+			family = engineFamilyFromRepo(spec.SourceRepo)
+		}
+		if family == "" {
+			family = engineFamilyFromLock(lock)
 		}
 		if family == "" {
 			continue

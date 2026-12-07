@@ -128,11 +128,11 @@ describe("LocalModelsKitUpdateBanner", () => {
       await screen.findByText("Engine update available"),
     ).toBeInTheDocument();
     expect(screen.getByText("20.2 MB")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Faster local inference and runtime stability improvements.",
-      ),
-    ).toBeInTheDocument();
+    const summary = screen.getByText(
+      "Faster local inference and runtime stability improvements.",
+    );
+    expect(summary).toBeInTheDocument();
+    expect(summary).toHaveClass("truncate");
 
     // Main surface must not expose raw build string or engine version hashes while collapsed.
     expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
@@ -147,6 +147,8 @@ describe("LocalModelsKitUpdateBanner", () => {
 
     fireEvent.click(detailsButton);
     expect(detailsButton).toHaveAttribute("aria-expanded", "true");
+    // Expanding Details allows the first summary bullet to wrap without clipping.
+    expect(summary).not.toHaveClass("truncate");
     expect(
       screen.getByText("Included runtime components (7)"),
     ).toBeInTheDocument();
@@ -163,6 +165,7 @@ describe("LocalModelsKitUpdateBanner", () => {
     // Collapsing hides the disclosure panel cleanly.
     fireEvent.click(detailsButton);
     expect(detailsButton).toHaveAttribute("aria-expanded", "false");
+    expect(summary).toHaveClass("truncate");
     expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
@@ -305,11 +308,23 @@ describe("LocalModelsKitUpdateBanner", () => {
     expect(screen.getByText("64%")).toBeInTheDocument();
   });
 
-  it("renders verifying, waiting_for_jobs, and activating states cleanly", async () => {
-    for (const [state, headline] of [
-      ["verifying", "Verifying engine update\u2026"],
-      ["waiting_for_jobs", "Waiting for active tasks to finish\u2026"],
-      ["activating", "Activating updated engine\u2026"],
+  it("renders verifying, waiting_for_jobs, and activating states cleanly without clipping body copy", async () => {
+    for (const [state, headline, body] of [
+      [
+        "verifying",
+        "Verifying engine update\u2026",
+        "Checking package integrity before activating.",
+      ],
+      [
+        "waiting_for_jobs",
+        "Waiting for active tasks to finish\u2026",
+        "Running models stay active and switch automatically once idle.",
+      ],
+      [
+        "activating",
+        "Activating updated engine\u2026",
+        "Applying the updated runtime without restarting Linger.",
+      ],
     ] as const) {
       const runtime = createTestTeamHubRuntime();
       runtime.server.on(
@@ -335,6 +350,9 @@ describe("LocalModelsKitUpdateBanner", () => {
         runtime,
       );
       expect(await screen.findByText(headline)).toBeInTheDocument();
+      const bodyElement = screen.getByText(body);
+      expect(bodyElement).toBeInTheDocument();
+      expect(bodyElement).not.toHaveClass("truncate");
       cleanup();
     }
   });
@@ -749,6 +767,89 @@ describe("LocalModelsKitDetailsSection", () => {
         Object.defineProperty(navigator, "clipboard", originalClipboard);
       } else {
         Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("falls back to execCommand copy inside an open dialog when navigator.clipboard is unavailable", async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      "execCommand",
+    );
+    let copiedValue = "";
+    const execCommand = vi.fn((command: string) => {
+      if (command !== "copy") return false;
+      const textarea = document.querySelector("dialog[open] textarea");
+      copiedValue =
+        textarea instanceof HTMLTextAreaElement ? textarea.value : "";
+      return true;
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+      writable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: execCommand,
+      writable: true,
+    });
+    try {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            current_engines: sevenAvailableEngines,
+            current_origin: "active",
+            current_version: "0.1.0.dev113",
+            state: "up_to_date",
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+
+      renderWithRuntime(
+        <dialog open>
+          <LocalModelsKitDetailsSection
+            tenantId={tenantId}
+            view={sampleModelsView}
+          />
+        </dialog>,
+        runtime,
+      );
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Runtime engines/i }),
+      );
+      const copyButton = screen.getByRole("button", { name: "Copy versions" });
+      copyButton.focus();
+      fireEvent.click(copyButton);
+
+      await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+      expect(copiedValue).toContain("Computer: Jenny Mac");
+      expect(copiedValue).toContain("PolyStrata: 0.2.20-poly.10-hotfix");
+      expect(await screen.findByText("Copied")).toBeInTheDocument();
+      expect(document.activeElement).toBe(copyButton);
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, "execCommand", originalExecCommand);
+      } else {
+        Reflect.deleteProperty(document, "execCommand");
       }
     }
   });
