@@ -1359,7 +1359,10 @@ describe("VoiceSettingsPage", () => {
     expect(enabledLiveRadio).toHaveAttribute("aria-checked", "true");
     expect(enabledStandardRadio).toHaveAttribute("aria-checked", "false");
     expect(screen.getByText("Meetings only")).toBeInTheDocument();
-    expect(screen.getByText("Read aloud only")).toBeInTheDocument();
+    const ttsSectionLive = screen.getByRole("region", {
+      name: "Text-to-speech",
+    });
+    expect(within(ttsSectionLive).getByText("Off")).toBeInTheDocument();
 
     // Turning Speech-to-text off while Live voice is active dims Model/Language but keeps Microphone active (not dimmed).
     const speechSectionLive = screen.getByRole("region", {

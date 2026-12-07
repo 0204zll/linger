@@ -50,7 +50,6 @@ export function RoomChatTimelineSection({
     mentionOptions,
     onboarding,
     presentedMessages,
-    readAloud,
     settledLiveReplyMessageIds,
     timeline,
     voiceLiveDraft,
@@ -110,11 +109,6 @@ export function RoomChatTimelineSection({
       onCardDecision={actions.timelineActions.onCardDecision}
       onCloseLinkedSource={navigation.closeLinkedMessage}
       onToggleReaction={conversation.toggleReaction}
-      onToggleReadAloud={readAloud.toggleMessage}
-      readAloudDisabled={readAloud.manualDisabled}
-      readAloudPhase={readAloud.active?.phase}
-      readingAloudMessageId={readAloud.active?.messageId ?? null}
-      showReadAloudButton={readAloud.showButton}
       actorKinds={actions.actorKinds}
       onForwardMessage={setForwardMessage}
       onMentionAuthor={interactions.mentionAuthor}

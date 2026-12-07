@@ -89,7 +89,6 @@ import {
   MessageTimelineEmptyState,
 } from "./message-timeline-placeholders";
 import { useMessageFilePreview } from "./use-message-file-preview";
-import type { RoomReadAloudPhase } from "./use-room-read-aloud";
 import { useTimelineMessageGroups } from "./use-timeline-message-groups";
 
 const EMPTY_LABELS: Readonly<Record<string, string>> = {};
@@ -165,11 +164,6 @@ interface MessageTimelineProps {
     message: TeamHubMessage,
     reactionId: TeamHubMessageReactionId,
   ) => Promise<void>;
-  onToggleReadAloud?: (message: TeamHubMessage) => void;
-  readAloudDisabled?: boolean;
-  readAloudPhase?: RoomReadAloudPhase;
-  readingAloudMessageId?: string | null;
-  showReadAloudButton?: boolean;
   actorKinds?: Readonly<Record<string, "human" | "agent">>;
   onRetry: (clientId: string) => void;
   pendingMessages: PendingRoomMessage[];
@@ -221,11 +215,6 @@ export function MessageTimeline({
   onForwardMessage,
   onReply,
   onToggleReaction,
-  onToggleReadAloud,
-  readAloudDisabled,
-  readAloudPhase,
-  readingAloudMessageId,
-  showReadAloudButton = true,
   actorKinds = EMPTY_ACTOR_KINDS,
   onRetry,
   pendingMessages,
@@ -344,7 +333,6 @@ export function MessageTimeline({
   const renderMessage = (message: TeamHubMessage, index: number) => {
     const previous = candidateMessages[index - 1];
     const startsConversation = messageStartsConversation(message, previous);
-    const isReadingAloud = readingAloudMessageId === message.id;
     return (
       <Fragment key={message.id}>
         {startsConversation ? (
@@ -384,14 +372,6 @@ export function MessageTimeline({
           onForwardMessage={onForwardMessage}
           onReply={onReply}
           onToggleReaction={onToggleReaction}
-          onToggleReadAloud={
-            showReadAloudButton || isReadingAloud
-              ? onToggleReadAloud
-              : undefined
-          }
-          readAloudDisabled={readAloudDisabled}
-          readAloudPhase={isReadingAloud ? readAloudPhase : undefined}
-          readingAloud={isReadingAloud}
           actorKinds={actorKinds}
           selectedAsContext={selectedContextMessageIds.has(message.id)}
           tenantId={tenantId}

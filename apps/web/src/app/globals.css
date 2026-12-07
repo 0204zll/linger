@@ -2460,11 +2460,6 @@ a[href][aria-disabled="true"],
   transition: background-color var(--app-micro-duration) ease;
 }
 
-/* Four 24px targets, three 2px gaps, 4px padding and a 4px bubble gap. */
-.room-message-card[data-has-read-aloud="true"] {
-  --message-actions-room: 112px;
-}
-
 .room-message-card:hover,
 .room-message-card:focus-within {
   background: transparent;
@@ -4235,64 +4230,9 @@ button.question-choice:focus-visible {
 
 .message-row:hover .message-row-actions,
 .message-row:focus-within .message-row-actions,
-.message-row[data-selected-context="true"] .message-row-actions,
-.message-row[data-reading-aloud="true"] .message-row-actions {
+.message-row[data-selected-context="true"] .message-row-actions {
   pointer-events: auto;
   opacity: 1;
-}
-
-.message-row[data-reading-aloud="true"] .room-message-bubble {
-  box-shadow:
-    inset 2.5px 0 0 var(--app-info),
-    0 0 0 1px hsl(var(--town-info) / 0.24);
-  background: color-mix(
-    in srgb,
-    var(--room-bubble-background) 93%,
-    var(--app-info) 7%
-  );
-}
-
-.message-row-actions .message-inline-action-button.message-read-aloud-active {
-  background: hsl(var(--town-info) / 0.12);
-  color: var(--app-info);
-}
-
-.message-row-actions
-  .message-inline-action-button.message-read-aloud-active:hover {
-  background: hsl(var(--town-info) / 0.18);
-  color: var(--app-info);
-}
-
-@keyframes read-aloud-wave {
-  0%,
-  100% {
-    transform: scaleY(0.38);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
-
-.read-aloud-wave-bar {
-  transform-origin: center bottom;
-}
-
-.read-aloud-wave-animated .read-aloud-wave-bar:nth-child(1) {
-  animation: read-aloud-wave 0.9s ease-in-out infinite;
-}
-
-.read-aloud-wave-animated .read-aloud-wave-bar:nth-child(2) {
-  animation: read-aloud-wave 0.9s ease-in-out 0.18s infinite;
-}
-
-.read-aloud-wave-animated .read-aloud-wave-bar:nth-child(3) {
-  animation: read-aloud-wave 0.9s ease-in-out 0.36s infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .read-aloud-wave-animated .read-aloud-wave-bar {
-    animation: none;
-  }
 }
 
 .room-message-author:hover {
@@ -4499,8 +4439,7 @@ button.question-choice:focus-visible {
     font-size: 16px;
   }
 
-  .room-message-card,
-  .room-message-card[data-has-read-aloud="true"] {
+  .room-message-card {
     --message-actions-room: 0px;
   }
 
@@ -4585,15 +4524,6 @@ button.question-choice:focus-visible {
     inset: 6px;
     border-radius: 8px;
     content: "";
-  }
-
-  .message-row-actions .message-inline-action-button.message-read-aloud-active {
-    color: var(--app-info);
-  }
-
-  .message-row-actions
-    .message-inline-action-button.message-read-aloud-active::before {
-    background: hsl(var(--town-info) / 0.14);
   }
 
   .message-row-actions

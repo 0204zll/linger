@@ -28,14 +28,9 @@ import {
 } from "./voice-mode/voice-live-draft";
 import { voiceModeStatusLabel } from "./voice-mode/voice-mode-presentation";
 import { useOptionalVoiceModeSession } from "./voice-mode/voice-mode-session";
-import {
-  useOptionalVoiceControl,
-  type VoiceCaptureState,
-} from "../voice-control/voice-control-context";
 import { createDirectRoomMessagePresenter } from "./direct-room-message";
 import { useRoomBackgroundTasks } from "./use-room-background-tasks";
 import { useRoomMentionOptions } from "./use-room-mention-options";
-import { useRoomReadAloud } from "./use-room-read-aloud";
 import {
   orderRoomMessages,
   useRoomConversation,
@@ -49,14 +44,6 @@ const EMPTY_LIVE_REPLY_IDS: ReadonlySet<string> = new Set();
 // Matches TeamHub's 60s post-close acceptance window for live-worker reply
 // persistence retries so late-arriving spoken replies are still recognized.
 const POST_CLOSE_LIVE_REPLY_WINDOW_MS = 60_000;
-
-function isMeetingRecordingActive(
-  status: VoiceCaptureState["status"] | undefined,
-): boolean {
-  return (
-    status === "starting" || status === "recording" || status === "finalizing"
-  );
-}
 
 interface RetainedClosedLiveSession {
   readonly actor: TeamHubActorRef | undefined;
@@ -177,7 +164,6 @@ export function useRoomChatConversationState({
     (actor) => actor.tenant_id === tenantId && actor.id === currentActorId,
   );
   const voiceSession = useOptionalVoiceModeSession()?.session;
-  const voiceControl = useOptionalVoiceControl();
   const roomVoiceSession =
     voiceSession?.entered &&
     !voiceSession.closing &&
@@ -187,14 +173,6 @@ export function useRoomChatConversationState({
   const voiceSessionActive = Boolean(
     voiceSession && (voiceSession.entered || voiceSession.closing),
   );
-  const meetingRecordingActive = isMeetingRecordingActive(
-    voiceControl?.captureState.status,
-  );
-  const composerMicrophoneActive = Boolean(
-    voiceControl?.composerMicrophoneActive,
-  );
-  const audioInputActive =
-    voiceSessionActive || meetingRecordingActive || composerMicrophoneActive;
   const roomLiveSession = roomVoiceSession?.live ? roomVoiceSession : undefined;
   const activeRoomLiveSession =
     voiceSession?.live &&
@@ -315,8 +293,7 @@ export function useRoomChatConversationState({
       liveCarryover.active?.key !== activeSnapshotKey ||
       liveCarryover.closed !== null
     ) {
-      // Every message already present while Voice Mode is active has been
-      // marked seen under suppressAutoRead, so exclude all of them from
+      // Exclude every message already present while Voice Mode is active from
       // post-close matching (even if an earlier turn spoke identical text).
       const existingIds = new Set(
         presentedMessages.map((message) => message.id),
@@ -388,25 +365,6 @@ export function useRoomChatConversationState({
     activeRoomLiveSession?.live
       ? (activeLiveResolution?.settledMessageIds ?? EMPTY_LIVE_REPLY_IDS)
       : (closedLiveResolution?.settledMessageIds ?? EMPTY_LIVE_REPLY_IDS);
-  const memberDisplayNames = useMemo(
-    () =>
-      Object.fromEntries(
-        members.items.map((member) => [
-          member.actor.id,
-          member.actor.display_name,
-        ]),
-      ),
-    [members.items],
-  );
-  const readAloud = useRoomReadAloud({
-    actorDisplayNames: memberDisplayNames,
-    disableManualPlayback: audioInputActive,
-    messages: presentedMessages,
-    roomId,
-    skippedAutoReadMessageIds: settledLiveReplyMessageIds,
-    suppressAutoRead: audioInputActive,
-    tenantId,
-  });
   const [voiceLiveDraft, setVoiceLiveDraft] = useState<VoiceLiveDraft | null>(
     null,
   );
@@ -480,7 +438,6 @@ export function useRoomChatConversationState({
     onboarding,
     orderedMessages,
     presentedMessages,
-    readAloud,
     reserveDockSlot,
     settledLiveReplyMessageIds,
     skillOptions,

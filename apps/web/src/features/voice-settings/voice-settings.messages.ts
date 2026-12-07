@@ -32,7 +32,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   computerOfflineBadge: "Offline",
   scopeVoiceModeActive: "Voice Mode",
   scopeMeetingsOnly: "Meetings only",
-  scopeReadAloudOnly: "Read aloud only",
   scopeOff: "Off",
   tabLocal: "On this computer",
   voiceSettingsLink: "Voice settings",
