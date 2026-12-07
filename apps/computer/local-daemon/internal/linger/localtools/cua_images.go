@@ -83,9 +83,9 @@ func compactPNG(encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	decoded, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return "", err
+	decoded, format, err := decodeImageBounded(raw)
+	if err != nil || format != "png" {
+		return "", errors.New("invalid or oversized PNG")
 	}
 	return compactDecodedPNG(decoded, len(raw))
 }
@@ -124,7 +124,11 @@ func (cache *windowFrame) prepare(part json.RawMessage) (json.RawMessage, frameF
 	if json.Unmarshal(part, &block) != nil {
 		return nil, frameFingerprint{}, false
 	}
-	decoded, format, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Data)))
+	rawBytes, err := base64.StdEncoding.DecodeString(block.Data)
+	if err != nil {
+		return nil, frameFingerprint{}, false
+	}
+	decoded, format, err := decodeImageBounded(rawBytes)
 	if err != nil {
 		return nil, frameFingerprint{}, false
 	}
@@ -320,13 +324,19 @@ func normalizeWindowScreenshot(result json.RawMessage) (json.RawMessage, windowC
 			continue
 		}
 		sawImage = true
-		decoded, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(imgPart.Data)))
+		rawBytes, err := base64.StdEncoding.DecodeString(imgPart.Data)
+		if err != nil {
+			continue
+		}
+		decoded, _, err := decodeImageBounded(rawBytes)
 		if err != nil {
 			continue
 		}
 		srcW, srcH := decoded.Bounds().Dx(), decoded.Bounds().Dy()
 		// Only downscale when physical screenshot exceeds logical window bounds
-		// (e.g. Retina 2x or capped 1366px). Never upscale larger windows.
+		// (e.g. Retina 2x or capped 1366px). Keep 1:1 logical dimensions here so
+		// native click({x, y}) coordinates remain exact and retainImages retains
+		// full logical pixels for zoom crops before <=1280px display scaling.
 		if float64(srcW) <= float64(logicalW)*1.05 || float64(srcH) <= float64(logicalH)*1.05 {
 			scale = windowCoordScale{1, 1}
 			continue

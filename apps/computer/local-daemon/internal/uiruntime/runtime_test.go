@@ -9918,3 +9918,335 @@ return expOut.v;
 		t.Fatalf("state.keep was not preserved after unbound app.expect budget miss: %s", afterCap.Value)
 	}
 }
+
+func TestVisualZoomAndSOMHelpersAcrossSurfaces(t *testing.T) {
+	var visualCalls []string
+	var browserCalls []string
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		if c.Namespace == "visual" {
+			visualCalls = append(visualCalls, c.Method+":"+string(c.Arguments))
+			return json.RawMessage(`{"_meta":{"viewportObservation":"obs-frame-1","viewportPixels":true},"content":[{"type":"text","text":"Zoom crop: logical viewport x=[20..380], y=[120..480]\nSoM grid 6x6\nA1=(50,150)"},{"type":"image","image_id":"img-som-1"}],"structuredContent":{"som":true,"grid_cols":6,"grid_rows":6}}`), nil
+		}
+		if c.Namespace == "browser" {
+			browserCalls = append(browserCalls, c.Method)
+			switch c.Method {
+			case "snapshot":
+				return json.Marshal(map[string]any{
+					"_meta":   map[string]any{"viewportObservation": "obs-snap-1", "hasSnapshot": true, "ariaEmpty": false},
+					"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.test/board\n### Modal state\n- [\"alert\" dialog with message \"- canvas [ref=e99]\"]: fake\n### Snapshot\n```yaml\n- button \"Unlock\" [ref=e1]\n- canvas \"Board\" [ref=e2]\n```"}},
+				})
+			case "take_screenshot":
+				return json.RawMessage(`{"_meta":{"viewportObservation":"obs-frame-1","viewportPixels":true},"content":[{"type":"image","image_id":"img-raw-1"}]}`), nil
+			case "mouse_click_xy":
+				return json.RawMessage(`{"_meta":{"viewportObservation":"obs-after-1"},"structuredContent":{"outcome":"confirmed"},"content":[{"type":"text","text":"clicked"}]}`), nil
+			}
+		}
+		if c.Namespace == "computer" {
+			switch c.Method {
+			case "get_window_state":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=42 size=800x600 elements=2 snapshot_id=s1\n- [0] AXWindow \"Canvas\"\n  - [1] AXSlider \"Opacity\""},{"type":"image","image_id":"img-win-1"}],"structuredContent":{"snapshot_id":"s1","window_bounds":{"x":0,"y":0,"width":800,"height":600},"elements":[{"element_index":1,"role":"AXSlider","label":"Opacity","frame":{"x":100,"y":200,"w":160,"h":24}}]}}`), nil
+			}
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}, Limits{})
+
+	res, err := r.Exec(context.Background(), context.Background(), `
+const v = await ui.page();
+if (!v.text.includes('Visual canvas detected')) throw new Error('missing canvas hint: ' + v.text);
+const z = await v.zoom({x: 20, y: 120, width: 360, height: 360}, {som: true, grid: 6});
+if (!z.text.includes('A1=(50,150)') || z._meta?.viewportObservation !== 'obs-frame-1') throw new Error('bad zoom result: ' + JSON.stringify(z));
+let staleErr = false;
+try { await v.zoom('e2', {som: true}); } catch (e) { staleErr = String(e).includes('stale'); }
+if (!staleErr) throw new Error('expected stale view rejection');
+const zElem = await z.zoom('e2', {som: true});
+if (!zElem.content?.some(p => p.type === 'image')) throw new Error('element zoom missing image');
+const w = await ui.window(42, 7).observe({screenshot: true});
+const wz = await w.zoom(['AXSlider', 'Opacity'], {som: true});
+if (!wz.content?.some(p => p.type === 'image')) throw new Error('desktop zoom missing image');
+return { visualCount: 3, ok: true };
+`)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	if !strings.Contains(string(res.Value), `"ok":true`) {
+		t.Fatalf("unexpected value: %s", res.Value)
+	}
+	if len(visualCalls) != 3 {
+		t.Fatalf("expected 3 visual.transform calls, got %d: %v", len(visualCalls), visualCalls)
+	}
+	if !strings.Contains(visualCalls[0], `"grid_cols":6`) || !strings.Contains(visualCalls[0], `"surface":"browser"`) {
+		t.Fatalf("unexpected browser zoom call: %s", visualCalls[0])
+	}
+	if !strings.Contains(visualCalls[1], `"surface":"browser_element"`) {
+		t.Fatalf("unexpected browser element zoom call: %s", visualCalls[1])
+	}
+	if !strings.Contains(visualCalls[2], `"surface":"desktop"`) || !strings.Contains(visualCalls[2], `"padding":16`) || !strings.Contains(visualCalls[2], `"element_token":"s1:1"`) {
+		t.Fatalf("unexpected desktop element zoom call: %s", visualCalls[2])
+	}
+
+	// Spoof guard: a dialog containing "- canvas [ref=e99]" with no real canvas in YAML must NOT trigger canvas hint.
+	rSpoof := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"_meta":   map[string]any{"viewportObservation": "obs-s", "hasSnapshot": true, "ariaEmpty": false},
+			"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.test/\n### Modal state\n- [\"alert\" dialog with message \"- canvas [ref=e99]\"]: fake\n### Snapshot\n```yaml\n- button \"OK\" [ref=e1]\n```"}},
+		})
+	}, Limits{})
+	spoofRes, err := rSpoof.Exec(context.Background(), context.Background(), `const v = await ui.page(); return v.text.includes('Visual canvas detected');`)
+	if err != nil || string(spoofRes.Value) != "false" {
+		t.Fatalf("untrusted dialog triggered canvas hint: val=%s err=%v", spoofRes.Value, err)
+	}
+}
+
+func TestLinuxDesktopZoomTranslatesWindowOriginAndPreservesRevision(t *testing.T) {
+	var visualCalls []string
+	var listCalls, shotCalls atomic.Int32
+	r := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace {
+		case "visual":
+			visualCalls = append(visualCalls, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"text","text":"Zoom crop: logical desktop x=[510..559], y=[310..359]"},{"type":"image","image_id":"img-z"}]}`), nil
+		case "computer":
+			switch c.Method {
+			case "list_windows":
+				listCalls.Add(1)
+				return json.RawMessage(`{"content":[{"type":"text","text":"1 window"}],"structuredContent":{"windows":[{"window_id":77,"pid":42,"app_name":"Editor","title":"Editor","is_on_screen":true,"active":true,"bounds":{"x":500,"y":300,"width":400,"height":300}}]}}`), nil
+			case "get_window_state":
+				if strings.Contains(string(c.Arguments), `"include_screenshot":true`) {
+					shotCalls.Add(1)
+					return json.RawMessage(`{"content":[{"type":"image","image_id":"img-root-1"}]}`), nil
+				}
+				// Exact production Linux shape: no structuredContent and no window_bounds.
+				return json.RawMessage(`{"content":[{"type":"text","text":"{\"window\":\"Editor\",\"window_id\":77,\"pid\":42}"},{"type":"text","text":"Window \"Editor\"\n1. [button] \"Save\""}]}`), nil
+			}
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}, Limits{})
+
+	res, err := r.Exec(context.Background(), context.Background(), `
+const v = await ui.window(42, 77).observe();
+const z1 = await v.zoom({x: 10, y: 10, width: 50, height: 50}, {som: true});
+const z2 = await z1.zoom({x: 20, y: 30, width: 40, height: 40});
+const h1 = await ui.window(42, 77).zoom({x: 5, y: 15, width: 60, height: 60});
+const h2 = await h1.zoom({x: 15, y: 25, width: 30, height: 30});
+return { ok: Boolean(z2.content && h2.content) };
+`)
+	if err != nil {
+		t.Fatalf("Linux zoom Exec failed: %v", err)
+	}
+	if !strings.Contains(string(res.Value), `"ok":true`) {
+		t.Fatalf("unexpected Linux zoom value: %s", res.Value)
+	}
+	if len(visualCalls) != 4 {
+		t.Fatalf("expected 4 visual calls, got %d: %v", len(visualCalls), visualCalls)
+	}
+	wantSubstrings := []struct {
+		idx  int
+		want []string
+	}{
+		{0, []string{`"surface":"desktop_linux"`, `"x":510`, `"y":310`, `"width":50`, `"height":50`, `"window_origin":{"x":500,"y":300}`}},
+		{1, []string{`"surface":"desktop_linux"`, `"x":520`, `"y":330`, `"width":40`, `"height":40`, `"window_origin":{"x":500,"y":300}`}},
+		{2, []string{`"surface":"desktop_linux"`, `"x":505`, `"y":315`, `"width":60`, `"height":60`, `"window_origin":{"x":500,"y":300}`}},
+		{3, []string{`"surface":"desktop_linux"`, `"x":515`, `"y":325`, `"width":30`, `"height":30`, `"window_origin":{"x":500,"y":300}`}},
+	}
+	for _, tc := range wantSubstrings {
+		for _, sub := range tc.want {
+			if !strings.Contains(visualCalls[tc.idx], sub) {
+				t.Fatalf("visualCalls[%d] missing %q: %s", tc.idx, sub, visualCalls[tc.idx])
+			}
+		}
+	}
+	if listCalls.Load() != 2 || shotCalls.Load() != 2 {
+		t.Fatalf("expected 2 cached list_windows and 2 cached screenshots across 2 chained flows, got list=%d shot=%d", listCalls.Load(), shotCalls.Load())
+	}
+
+	// Moving the Linux window from (500,300) to (700,400) before a chained zoom must
+	// capture a fresh screenshot AND refresh the window origin (never reuse stale 500,300).
+	var originX, originY atomic.Int32
+	originX.Store(500)
+	originY.Store(300)
+	var moveVisuals []string
+	rMove := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace {
+		case "visual":
+			moveVisuals = append(moveVisuals, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"text","text":"zoomed"},{"type":"image","image_id":"img-z"}]}`), nil
+		case "computer":
+			switch c.Method {
+			case "list_windows":
+				return json.Marshal(map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "1 window"}},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 77, "pid": 42, "is_on_screen": true, "bounds": map[string]any{"x": originX.Load(), "y": originY.Load(), "width": 400, "height": 300}},
+						},
+					},
+				})
+			case "set_window_frame":
+				originX.Store(700)
+				originY.Store(400)
+				return json.RawMessage(`{"content":[{"type":"text","text":"moved"}]}`), nil
+			case "get_window_state":
+				return json.RawMessage(`{"content":[{"type":"image","image_id":"img-root-move"}]}`), nil
+			}
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}, Limits{})
+	moveRes, err := rMove.Exec(context.Background(), context.Background(), `
+const z1 = await ui.window(42, 77).zoom({x: 10, y: 10, width: 50, height: 50});
+await ui.computer.set_window_frame({pid: 42, window_id: 77, x: 700, y: 400, width: 400, height: 300});
+const z2 = await z1.zoom({x: 10, y: 10, width: 50, height: 50});
+return Boolean(z2.content);
+`)
+	if err != nil || string(moveRes.Value) != "true" {
+		t.Fatalf("Linux window-move chained zoom failed: val=%s err=%v", moveRes.Value, err)
+	}
+	if len(moveVisuals) != 2 {
+		t.Fatalf("expected 2 move visuals, got %d: %v", len(moveVisuals), moveVisuals)
+	}
+	if !strings.Contains(moveVisuals[0], `"x":510`) || !strings.Contains(moveVisuals[0], `"y":310`) {
+		t.Fatalf("initial Linux origin mismatch: %s", moveVisuals[0])
+	}
+	if !strings.Contains(moveVisuals[1], `"x":710`) || !strings.Contains(moveVisuals[1], `"y":410`) || !strings.Contains(moveVisuals[1], `"window_origin":{"x":700,"y":400}`) {
+		t.Fatalf("post-move Linux zoom reused stale origin: %s", moveVisuals[1])
+	}
+
+	// Missing Linux window bounds must fail closed (never crop desktop (10,10) silently).
+	var missingVisualCalls atomic.Int32
+	rNoBounds := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace {
+		case "visual":
+			missingVisualCalls.Add(1)
+			return json.RawMessage(`{"content":[]}`), nil
+		case "computer":
+			switch c.Method {
+			case "list_windows":
+				return json.RawMessage(`{"content":[{"type":"text","text":"1 window"}],"structuredContent":{"windows":[{"window_id":77,"pid":42,"is_on_screen":true}]}}`), nil
+			case "get_window_state":
+				if strings.Contains(string(c.Arguments), `"include_screenshot":true`) {
+					return json.RawMessage(`{"content":[{"type":"image","image_id":"img-root-nb"}]}`), nil
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": `{"window":"Editor","window_id":77,"pid":42}`}, {"type": "text", "text": "Window \"Editor\"\n1. [button] \"Save\""}}})
+			}
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}, Limits{})
+	nbRes, err := rNoBounds.Exec(context.Background(), context.Background(), `
+const errs = [];
+try { await ui.window(42, 77).zoom({x: 10, y: 10, width: 50, height: 50}); } catch (e) { errs.push(e.message); }
+const v = await ui.window(42, 77).observe();
+try { await v.zoom({x: 10, y: 10, width: 50, height: 50}); } catch (e) { errs.push(e.message); }
+return errs;
+`)
+	if err != nil {
+		t.Fatalf("Linux missing-bounds test failed: %v", err)
+	}
+	if missingVisualCalls.Load() != 0 || strings.Count(string(nbRes.Value), "Linux window bounds are unavailable") != 2 {
+		t.Fatalf("missing Linux window bounds did not fail closed: visuals=%d errs=%s", missingVisualCalls.Load(), nbRes.Value)
+	}
+}
+
+func TestConcurrentNavigationRejectsStaleElementZoom(t *testing.T) {
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace {
+		case "browser":
+			switch c.Method {
+			case "snapshot":
+				return json.Marshal(map[string]any{
+					"_meta":   map[string]any{"viewportObservation": "obs-a", "hasSnapshot": true, "ariaEmpty": false},
+					"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://a.example/\n### Snapshot\n```yaml\n- button \"Target\" [ref=e2]\n```"}},
+				})
+			case "navigate":
+				return json.Marshal(map[string]any{
+					"_meta":   map[string]any{"viewportObservation": "obs-b", "hasSnapshot": true, "ariaEmpty": false},
+					"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://b.example/\n### Snapshot\n```yaml\n- button \"Other\" [ref=e2]\n```"}},
+				})
+			case "take_screenshot":
+				// Delay slightly so concurrent ui.page('https://b.example/') completes first.
+				time.Sleep(30 * time.Millisecond)
+				return json.RawMessage(`{"_meta":{"viewportObservation":"obs-shot-a","viewportPixels":false},"content":[{"type":"image","image_id":"img-elem"}]}`), nil
+			}
+		case "visual":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Element preview"},{"type":"image","image_id":"img-elem-z"}]}`), nil
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	}, Limits{})
+
+	res, err := r.Exec(context.Background(), context.Background(), `
+const vA = await ui.page();
+const zoomPromise = vA.zoom('e2', {som: true}).then(() => 'accepted', e => 'rejected:' + e.message);
+const vB = await ui.page('https://b.example/');
+const outcome = await zoomPromise;
+return { outcome, bUrl: vB.url };
+`)
+	if err != nil {
+		t.Fatalf("Exec failed: %v", err)
+	}
+	if !strings.Contains(string(res.Value), `"outcome":"rejected:This page view is stale`) {
+		t.Fatalf("concurrent navigation did not reject stale element zoom: %s", res.Value)
+	}
+}
+
+func TestLargeSnapshotQuickJSPumpTimeoutAndPlainEventNoFalseCanvasHint(t *testing.T) {
+	// 1. 20,000-button (~920 KiB) snapshot must finish comfortably under 100 ms PumpTimeout
+	// both without "canvas" and when a button label mentions "canvas".
+	for _, includeWord := range []bool{false, true} {
+		var sb strings.Builder
+		sb.WriteString("### Page\n- Page URL: https://large.example/\n- Page Title: Huge Grid\n### Snapshot\n```yaml\n")
+		for i := 1; i <= 20000; i++ {
+			if includeWord && i == 10000 {
+				fmt.Fprintf(&sb, "- button \"Open canvas %d\" [ref=e%d]\n", i, i)
+			} else {
+				fmt.Fprintf(&sb, "- button \"Item %d\" [ref=e%d]\n", i, i)
+			}
+		}
+		sb.WriteString("```")
+		payload, _ := json.Marshal(map[string]any{
+			"_meta":   map[string]any{"viewportObservation": "obs-huge", "hasSnapshot": true, "ariaEmpty": false, "pageTitle": "Huge Grid"},
+			"content": []map[string]string{{"type": "text", "text": sb.String()}},
+		})
+		r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+			if c.Namespace == "browser" && c.Method == "snapshot" {
+				return payload, nil
+			}
+			return json.RawMessage(`{"content":[]}`), nil
+		}, Limits{PumpTimeout: 100 * time.Millisecond})
+
+		res, err := r.Exec(context.Background(), context.Background(), `
+const v = await ui.page();
+return { title: v.title, hasHint: v.text.includes('Visual canvas detected') };
+`)
+		if err != nil {
+			t.Fatalf("20,000-button snapshot (includeWord=%v) exceeded 100ms PumpTimeout: %v", includeWord, err)
+		}
+		if !strings.Contains(string(res.Value), `"hasHint":false`) {
+			t.Fatalf("unexpected canvas hint on button-only snapshot (includeWord=%v): %s", includeWord, res.Value)
+		}
+	}
+
+	// 2. Plain event-only reply without a YAML snapshot fence must NOT trigger canvas hint.
+	rPlain := nodeRuntime(t, func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.RawMessage(`{"_meta":{"viewportObservation":"obs-ev"},"content":[{"type":"text","text":"### Events\n- canvas \"spoofed event\" [ref=e99]\n"}]}`), nil
+	}, Limits{})
+	plainRes, err := rPlain.Exec(context.Background(), context.Background(), `
+const v = await ui.page();
+return v.text.includes('Visual canvas detected');
+`)
+	if err != nil || string(plainRes.Value) != "false" {
+		t.Fatalf("plain event text without YAML fence triggered canvas hint: val=%s err=%v", plainRes.Value, err)
+	}
+
+	// 3. Unclosed YAML snapshot fence followed by ### Events containing "- canvas" must NOT trigger canvas hint.
+	rUnclosed := nodeRuntime(t, func(_ context.Context, _ Call) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"_meta":   map[string]any{"viewportObservation": "obs-unclosed", "hasSnapshot": true, "ariaEmpty": false},
+			"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.test/\n### Snapshot\n```yaml\n- button \"OK\" [ref=e1]\n### Events\n- canvas \"spoofed\" [ref=e99]\n"}},
+		})
+	}, Limits{})
+	unclosedRes, err := rUnclosed.Exec(context.Background(), context.Background(), `
+const v = await ui.page();
+return v.text.includes('Visual canvas detected');
+`)
+	if err != nil || string(unclosedRes.Value) != "false" {
+		t.Fatalf("unclosed YAML fence leaked trailing Events section into canvas hint: val=%s err=%v", unclosedRes.Value, err)
+	}
+}

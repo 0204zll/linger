@@ -1245,13 +1245,21 @@ For a browser row `generic [ref=...] [cursor=pointer]: text`, use
 `view.click('generic', exactVisibleText)`. The role and visible text must
 match exactly one control.
 
-For coordinate input, capture a PNG CSS-pixel viewport and save its token:
-`const f = await view.capture(); state.viewport = f._meta.viewportObservation; return f`.
-Returning the image or selecting it with `ui.emit` authorizes a single click
-once the successful reply includes the image. Text snapshots, discarded
+For coordinate input, capture a PNG CSS-pixel viewport (`return await view.capture()`,
+or pass `{som: true}` / `{grid: N}` for non-destructive host-rendered coordinate
+rulers and labeled Set-of-Mark grid cells `A1..`, or call
+`return await view.zoom({x, y, width, height}, {som: true})` for a zoomed crop
+with full-viewport logical coordinates). Oversized captures (`>1280px` long edge)
+are downscaled aspect-ratio-preserving for delivery while retaining full-resolution
+source pixels for `zoom()`. Returning the image or zoomed viewport crop (or
+selecting it with `ui.emit`) authorizes a single click within the delivered region
+once the successful reply includes the image (`clickAt(x, y, {visual: 'always', som: true})`
+overlays the post-click frame directly; desktop `v.zoom(rectOrControl, {som: true})`
+supports both rectangles and AX element targets). Text snapshots, discarded
 images, element or full-page screenshots, and device-pixel screenshots cannot
-authorize a click. In the next call use
-`const v = await ui.page({viewportObservation: state.viewport}); return await v.clickAt(x, y, {visual: 'always'})`.
+authorize a click. In the next call click directly via
+`return await ui.clickAt(x, y, {visual: 'always'})` (or pass an explicit
+captured token via `await ui.page({viewportObservation: state.viewport}).clickAt(x, y, {visual: 'always'})`).
 Coordinates are nonnegative integers from the viewport's top-left corner.
 The raw `ui.browser.mouse_click_xy({x, y, expectedObservation})` uses the same
 guard. The driver checks a clipped 17-by-17 CSS-pixel area against the

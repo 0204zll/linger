@@ -49,9 +49,11 @@ type Options struct {
 
 type Manager struct {
 	// liveSlot admits one Live browser call at a time; see lockLive.
-	liveSlot           chan struct{}
-	liveSessions       map[string]*liveBrowserSession
-	options            Options
+	liveSlot     chan struct{}
+	liveSessions map[string]*liveBrowserSession
+	options      Options
+	// goos overrides runtime.GOOS in tests.
+	goos               string
 	env                []string
 	journal            *actionJournal
 	mu                 sync.Mutex

@@ -3,9 +3,12 @@ package localtools
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"io"
 	"net"
 	"net/http"
@@ -39,6 +42,11 @@ func newUIRuntimeFixture(t *testing.T, required bool, callback func(context.Cont
 
 func newUIRuntimeDriverFixture(t *testing.T, required bool, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error)) *uiRuntimeFixture {
 	t.Helper()
+	return newUIRuntimeDriverFixtureForOS(t, "", required, namespace, names, callback)
+}
+
+func newUIRuntimeDriverFixtureForOS(t *testing.T, goos string, required bool, namespace string, names []string, callback func(context.Context, string, json.RawMessage) (json.RawMessage, error)) *uiRuntimeFixture {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +77,7 @@ func newUIRuntimeDriverFixture(t *testing.T, required bool, namespace string, na
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}}
+	m := &Manager{options: Options{NodePath: node, PlaywrightEntry: entry}, goos: goos}
 	if err = m.BindUI(t.Context(), provider.OperationSpec{PermissionReview: required}, identity, set); err != nil {
 		t.Fatal(err)
 	}
@@ -3054,5 +3062,688 @@ return await v.expect("Dashboard Ready", { timeout: 0, soft: true });
 `)
 	if strings.Contains(string(rawCompSoft), linTailSecret) {
 		t.Fatalf("focused.text_tail leaked in desktop soft-fail ui_exec reply: %s", rawCompSoft)
+	}
+}
+
+func TestUnifiedUIVisualZoomScalingSOMAndViewportSecurity(t *testing.T) {
+	// Create a 1920x1080 browser viewport PNG so optimal grounding scaling triggers (1920x1080 -> 1280x720)
+	// while full-res pixels remain cached for v.zoom crops.
+	rawHD := solidBoardPNG(t, 1920, 1080, func(img *image.RGBA) {
+		for y := 700; y < 820; y++ {
+			for x := 1400; x < 1560; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: 220, G: 38, B: 38, A: 255})
+			}
+		}
+	})
+	encodedHD := base64.StdEncoding.EncodeToString(rawHD)
+
+	var shotCount atomic.Int32
+	var clickArgs []string
+	names := []string{"browser_snapshot", "browser_take_screenshot", "browser_mouse_click_xy"}
+	f := newUIRuntimeDriverFixture(t, false, "browser", names, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_snapshot":
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "snap-hd-1", "hasSnapshot": true, "ariaEmpty": false},
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://board.example/\n### Snapshot\n```yaml\n- button \"Unlock\" [ref=e1]\n- canvas \"Grid\" [ref=e2]\n```"}},
+			})
+		case "browser_take_screenshot":
+			n := shotCount.Add(1)
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": fmt.Sprintf("frame-hd-%d", n), "viewportPixels": true},
+				"content": []map[string]string{{"type": "image", "mimeType": "image/png", "data": encodedHD}},
+			})
+		case "browser_mouse_click_xy":
+			clickArgs = append(clickArgs, string(args))
+			return json.RawMessage(`{"_meta":{"viewportObservation":"after-click-hd"},"structuredContent":{"outcome":"confirmed"},"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, errors.New("unexpected " + name)
+		}
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Canvas ARIA role attaches concise 1-line visual grounding hint, while v.capture() scales 1920x1080 -> 1280x720.
+	cap1 := f.execute(t, `const v = await ui.page(); return await v.capture();`)
+	if strings.Contains(string(cap1), `"isError":true`) {
+		t.Fatalf("capture failed: %s", cap1)
+	}
+	if !strings.Contains(string(cap1), "Visual canvas detected: call v.capture({som: true})") {
+		t.Fatalf("expected canvas hint in capture reply: %s", cap1)
+	}
+	if !strings.Contains(string(cap1), "logical 1920x1080 CSS px (delivered scaled to 1280x720") {
+		t.Fatalf("expected logical scale note for 1920x1080 capture: %s", cap1)
+	}
+	var capReply struct {
+		Content []struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(cap1, &capReply); err != nil {
+		t.Fatal(err)
+	}
+	var decodedImg image.Image
+	for _, part := range capReply.Content {
+		if part.Type == "image" {
+			rawBytes, decErr := base64.StdEncoding.DecodeString(part.Data)
+			if decErr != nil {
+				t.Fatal(decErr)
+			}
+			decodedImg, _, decErr = image.Decode(bytes.NewReader(rawBytes))
+			if decErr != nil {
+				t.Fatal(decErr)
+			}
+		}
+	}
+	if decodedImg == nil || decodedImg.Bounds().Dx() != 1280 || decodedImg.Bounds().Dy() != 720 {
+		t.Fatalf("expected delivered scaled 1280x720 image, got %v", decodedImg)
+	}
+
+	// 2. Chained v.capture({som:true}) -> f.zoom(rect1) -> z1.zoom(rect2) uses only ONE browser_take_screenshot
+	// and crops cleanly from the full-res 1920x1080 un-annotated source!
+	beforeShots := shotCount.Load()
+	zoomed := f.execute(t, `
+const v = await ui.page();
+const f = await v.capture({som: true});
+const z1 = await f.zoom({x: 100, y: 100, width: 300, height: 300}, {som: true});
+const z2 = await z1.zoom({x: 1360, y: 660, width: 240, height: 240}, {som: true, grid: 4});
+return z2;
+`)
+	if strings.Contains(string(zoomed), `"isError":true`) {
+		t.Fatalf("chained zoom failed: %s", zoomed)
+	}
+	if gotShots := shotCount.Load() - beforeShots; gotShots != 1 {
+		t.Fatalf("chained capture({som:true}).zoom().zoom() made %d screenshot calls, want 1", gotShots)
+	}
+	if !strings.Contains(string(zoomed), "Zoom crop: logical viewport x=[1360..1599], y=[660..899]") || !strings.Contains(string(zoomed), "A1=(1390,690)") {
+		t.Fatalf("zoom legend missing full-res logical coordinates: %s", zoomed)
+	}
+
+	// 3. Security invariant: clicking OUTSIDE the delivered zoomed crop [1360..1600, 660..900] is blocked BEFORE dispatch!
+	outside := f.execute(t, `return await ui.clickAt(200, 200);`)
+	if !strings.Contains(string(outside), "outside the delivered zoomed viewport region") || len(clickArgs) != 0 {
+		t.Fatalf("click outside zoomed crop was not blocked before dispatch: reply=%s clicks=%v", outside, clickArgs)
+	}
+
+	// 4. Clicking INSIDE the delivered zoomed crop succeeds with exact expectedObservation + post-click SoM capture!
+	inside := f.execute(t, `return await ui.clickAt(1450, 750, {visual: 'always', som: true});`)
+	if strings.Contains(string(inside), `"isError":true`) || len(clickArgs) != 1 {
+		t.Fatalf("click inside zoomed crop failed: reply=%s clicks=%v", inside, clickArgs)
+	}
+	if !strings.Contains(clickArgs[0], `"x":1450`) || !strings.Contains(clickArgs[0], `"y":750`) || !strings.Contains(clickArgs[0], `"expectedObservation":"frame-hd-2"`) {
+		t.Fatalf("unexpected click args: %s", clickArgs[0])
+	}
+	if !strings.Contains(string(inside), "SoM grid") {
+		t.Fatalf("expected post-click SoM legend on {visual:'always', som:true}: %s", inside)
+	}
+
+	// 5. Security invariant: stashing v.zoom() before throwing or returning text-only NEVER retroactively authorizes clickAt!
+	_ = f.execute(t, `const v = await ui.page(); state.sneakyZoom = await v.zoom([100, 100, 200, 200], {som: true}); throw new Error("fail before return");`)
+	_ = f.execute(t, `return state.sneakyZoom;`)
+	blocked := f.execute(t, `return await ui.clickAt(150, 150);`)
+	if !strings.Contains(string(blocked), "observation expired") || len(clickArgs) != 1 {
+		t.Fatalf("stashed zoom retroactively authorized clickAt: reply=%s clicks=%v", blocked, clickArgs)
+	}
+
+	// 6. Strict pre-dispatch validation rejects bad visual options without calling the driver.
+	badShots := shotCount.Load()
+	for _, bad := range []string{
+		`const v = await ui.page(); return await v.capture({unknown: true});`,
+		`const v = await ui.page(); return await v.capture({som: false, grid: 4});`,
+		`const v = await ui.page(); return await v.zoom({x: 0, y: 0, width: -10, height: 100});`,
+		`const v = await ui.page(); return await v.zoom({x: 0, y: 0, width: 100, height: 100}, {grid: 20});`,
+		`return await ui.clickAt(10, 10, {som: true});`,
+	} {
+		out := f.execute(t, bad)
+		if !strings.Contains(string(out), `"isError":true`) {
+			t.Fatalf("invalid script %q unexpectedly succeeded: %s", bad, out)
+		}
+	}
+	if shotCount.Load() != badShots || len(clickArgs) != 1 {
+		t.Fatalf("invalid visual calls dispatched driver RPCs: shots=%d->%d clicks=%d", badShots, shotCount.Load(), len(clickArgs))
+	}
+
+	// 7. Playbook and description guards: uiExecDescription stays compact, playbook documents som & zoom.
+	for _, targetOS := range []string{"darwin", "windows", "linux"} {
+		desc := uiExecDescription(targetOS)
+		if words := len(strings.Fields(desc)); words < 110 || words > 175 {
+			t.Fatalf("uiExecDescription(%s) words=%d out of range", targetOS, words)
+		}
+		pb := buildUIPlaybook(targetOS, true, true)
+		if !strings.Contains(pb, "v.capture({som: true})") || !strings.Contains(pb, "v.zoom(") {
+			t.Fatalf("playbook(%s) missing visual grounding guidance", targetOS)
+		}
+	}
+
+	// 8. Desktop ui.window / ui.app zoom by AX element index + explicit rect on wide normalized window.
+	winImg := solidBoardPNG(t, 1280, 720, nil)
+	winEncoded := base64.StdEncoding.EncodeToString(winImg)
+	deskF := newUIRuntimeDriverFixtureForOS(t, "darwin", false, "computer", []string{"get_window_state", "list_windows"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "list_windows" {
+			return json.RawMessage(`{"content":[{"type":"text","text":"windows=1"}],"structuredContent":{"windows":[{"window_id":7,"pid":42,"app_name":"Preview","title":"Adjust Color","is_on_screen":true,"bounds":{"x":100,"y":50,"width":1920,"height":1080}}]}}`), nil
+		}
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "window_id=7 pid=42 size=1280x720 elements=2 snapshot_id=s0001\n- [0] AXWindow \"Adjust Color\"\n  - [2] AXSlider \"Exposure\" = \"0\""},
+				{"type": "image", "mimeType": "image/png", "data": winEncoded},
+			},
+			"structuredContent": map[string]any{
+				"snapshot_id":   "s0001",
+				"window_bounds": map[string]any{"x": 100.0, "y": 50.0, "width": 1920.0, "height": 1080.0},
+				"elements": []map[string]any{
+					{"element_index": 2, "role": "AXSlider", "label": "Exposure", "frame": map[string]any{"x": 400.0, "y": 200.0, "w": 300.0, "h": 60.0}},
+				},
+			},
+		})
+	})
+	clearDesk, err := deskF.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearDesk()
+
+	deskZoom := deskF.execute(t, `
+const w = ui.window(42, 7);
+const v = await w.observe({screenshot: true});
+return await v.zoom(2, {som: true, grid: 4});
+`)
+	if strings.Contains(string(deskZoom), `"isError":true`) {
+		t.Fatalf("desktop element zoom failed: %s", deskZoom)
+	}
+	// Element frame rel=(300,150,300,60) in 1920x1080 scaled to 1280x720 => (200,100,200,40), plus 16px default padding => x=[184..415], y=[84..155].
+	if !strings.Contains(string(deskZoom), "Zoom crop: logical window x=[184..415], y=[84..155]") {
+		t.Fatalf("desktop element zoom crop mismatch: %s", deskZoom)
+	}
+
+	// 9. Linux desktop zoom refuses element-index zoom while allowing explicit rect zoom with window_bounds.
+	linF := newUIRuntimeDriverFixtureForOS(t, "linux", false, "computer", []string{"get_window_state", "screenshot"}, func(_ context.Context, name string, rawArgs json.RawMessage) (json.RawMessage, error) {
+		if name == "screenshot" || strings.Contains(string(rawArgs), `"include_screenshot":true`) {
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "text", "text": "Captured 1280x720 screenshot"},
+					{"type": "image", "mimeType": "image/png", "data": winEncoded},
+				},
+				"structuredContent": map[string]any{
+					"window_bounds": map[string]any{"x": 50.0, "y": 40.0, "width": 800.0, "height": 600.0},
+				},
+			})
+		}
+		return json.Marshal(map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "Window \"Editor\" (pid=42, window_id=7)\n  [2] push button \"Apply\""},
+			},
+			"structuredContent": map[string]any{
+				"window_bounds": map[string]any{"x": 50.0, "y": 40.0, "width": 800.0, "height": 600.0},
+			},
+		})
+	})
+	clearLin, err := linF.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearLin()
+
+	linElemErr := linF.execute(t, `
+const v = await ui.window(42, 7).observe();
+return await v.zoom(2, {som: true});
+`)
+	if !strings.Contains(string(linElemErr), `"isError":true`) || !strings.Contains(string(linElemErr), "Linux desktop zoom requires explicit") {
+		t.Fatalf("expected Linux v.zoom(2) to fail closed, got: %s", linElemErr)
+	}
+	linRectZoom := linF.execute(t, `
+const v = await ui.window(42, 7).observe();
+return await v.zoom({x: 100, y: 80, width: 240, height: 180}, {som: true});
+`)
+	if strings.Contains(string(linRectZoom), `"isError":true`) || !strings.Contains(string(linRectZoom), "Zoom crop: logical desktop x=[150..389], y=[120..299]") || !strings.Contains(string(linRectZoom), "window origin +50,+40") {
+		t.Fatalf("Linux explicit rect zoom with window_bounds failed: %s", linRectZoom)
+	}
+}
+
+func TestMouseClickXYStrictCaseAndDuplicateKeyGuard(t *testing.T) {
+	// 1. Unit checks on parseStrictMouseClickXY covering mixed-case aliases, duplicate keys,
+	// non-canonical casing, trailing data, non-integer coordinates, and canonical normalization.
+	badInputs := []string{
+		`{"x":999,"X":50,"y":50}`,
+		`{"x":50,"y":999,"Y":50}`,
+		`{"x":999,"x":50,"y":50}`,
+		`{"X":50,"Y":50}`,
+		`{"x":50,"y":50,"EXPECTEDOBSERVATION":"obs-1"}`,
+		`{"x":50,"y":50,"expectedObservation":"a","expectedObservation":"b"}`,
+		`{"x":50,"y":50} {"x":999}`,
+		`{"x":"100","y":50}`,
+		`{"x":50,"y":"100"}`,
+		`{"x":true,"y":50}`,
+		`{"x":-1,"y":50}`,
+		`{"x":50.5,"y":50}`,
+		`{"y":50}`,
+	}
+	for _, raw := range badInputs {
+		if _, _, _, err := parseStrictMouseClickXY(json.RawMessage(raw), "obs-1"); err == nil {
+			t.Fatalf("parseStrictMouseClickXY unexpectedly accepted %s", raw)
+		}
+	}
+	gx, gy, canonical, err := parseStrictMouseClickXY(json.RawMessage(`{"x":50,"y":60}`), "obs-1")
+	if err != nil || gx != 50 || gy != 60 {
+		t.Fatalf("canonical parse failed: x=%d y=%d err=%v", gx, gy, err)
+	}
+	if string(canonical) != `{"expectedObservation":"obs-1","x":50,"y":60}` {
+		t.Fatalf("unexpected canonical args: %s", canonical)
+	}
+
+	// 2. End-to-end uiExecution.dispatch guard: after delivering ONLY zoomed crop [0..99, 0..99],
+	// raw mouse_click_xy with {"x":999,"X":50,"y":50} or duplicate "x" or exclusive right edge x=100
+	// MUST be rejected before dispatch with zero driver clicks, while (99, 99) dispatches canonical args.
+	rawPNG := solidBoardPNG(t, 400, 400, nil)
+	encodedPNG := base64.StdEncoding.EncodeToString(rawPNG)
+	var clickCalls []string
+	f := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_snapshot", "browser_take_screenshot", "browser_mouse_click_xy"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_snapshot":
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "obs-s1", "hasSnapshot": true, "ariaEmpty": false},
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.test/\n### Snapshot\n```yaml\n- button \"Go\" [ref=e1]\n```"}},
+			})
+		case "browser_take_screenshot":
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "obs-crop-1", "viewportPixels": true},
+				"content": []map[string]string{{"type": "image", "mimeType": "image/png", "data": encodedPNG}},
+			})
+		case "browser_mouse_click_xy":
+			clickCalls = append(clickCalls, string(args))
+			return json.RawMessage(`{"_meta":{"viewportObservation":"obs-after"},"structuredContent":{"outcome":"confirmed"},"content":[{"type":"text","text":"clicked"}]}`), nil
+		}
+		return json.RawMessage(`{"content":[]}`), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	zoomOut := f.execute(t, `const v = await ui.page(); return await v.zoom({x: 0, y: 0, width: 100, height: 100}, {som: true});`)
+	if strings.Contains(string(zoomOut), `"isError":true`) {
+		t.Fatalf("zoom setup failed: %s", zoomOut)
+	}
+
+	// Ambiguous mixed-case {"x":999,"X":50,"y":50} via raw ui.browser.mouse_click_xy must be blocked.
+	for _, script := range []string{
+		`return await ui.browser.mouse_click_xy({x: 999, X: 50, y: 50});`,
+		`return await ui.browser.mouse_click_xy({X: 50, Y: 50});`,
+		`return await ui.browser.mouse_click_xy({x: 100, y: 50});`,
+		`return await ui.browser.mouse_click_xy({x: 50, y: 100});`,
+		`return await ui.browser.mouse_click_xy({x: "50", y: 50});`,
+	} {
+		out := f.execute(t, script)
+		if !strings.Contains(string(out), `"isError":true`) || len(clickCalls) != 0 {
+			t.Fatalf("blocked script %q was not rejected before dispatch: out=%s clicks=%v", script, out, clickCalls)
+		}
+	}
+
+	// Direct duplicate-key JSON through dispatch must also fail closed before calling any endpoint.
+	dupExec := &uiExecution{
+		endpoints:              map[string]mcpproxy.ToolEndpoint{"browser": {Name: "browser", URL: "http://127.0.0.1:1/unreachable"}},
+		catalogs:               map[string][]tool{"browser": {{Name: "browser_mouse_click_xy"}}},
+		viewportObservation:    "obs-crop-1",
+		viewportDelivered:      true,
+		viewportDeliveredRects: []image.Rectangle{image.Rect(0, 0, 100, 100)},
+	}
+	if _, dErr := dupExec.dispatch(context.Background(), uiruntime.Call{
+		Namespace: "browser",
+		Method:    "mouse_click_xy",
+		Arguments: json.RawMessage(`{"x":999,"x":50,"y":50,"expectedObservation":"obs-crop-1"}`),
+	}); dErr == nil || !strings.Contains(dErr.Error(), "duplicate mouse_click_xy field") {
+		t.Fatalf("duplicate-key raw JSON was not rejected: err=%v", dErr)
+	}
+
+	// Valid inclusive boundary coordinate (99, 99) succeeds and dispatches canonical lowercase keys.
+	okClick := f.execute(t, `return await ui.browser.mouse_click_xy({x: 99, y: 99});`)
+	if strings.Contains(string(okClick), `"isError":true`) || len(clickCalls) != 1 {
+		t.Fatalf("valid boundary click (99,99) failed: out=%s clicks=%v", okClick, clickCalls)
+	}
+	if clickCalls[0] != `{"expectedObservation":"obs-crop-1","x":99,"y":99}` {
+		t.Fatalf("dispatched args not canonical: %s", clickCalls[0])
+	}
+}
+
+func TestDesktopElementZoomWorksWithProductionWithoutStructuredWireShape(t *testing.T) {
+	// Build a full 1920x1080 native desktop window frame with a crisp red marker at element #2
+	// window-relative (300..600, 150..210) => screen-absolute (400..700, 200..260).
+	fullWinPNG := solidBoardPNG(t, 1920, 1080, func(img *image.RGBA) {
+		for y := 165; y < 195; y++ {
+			for x := 430; x < 470; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: 239, G: 68, B: 68, A: 255})
+			}
+		}
+	})
+	rawWire, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{
+			{"type": "text", "text": "window_id=7 pid=42 size=1920x1080 elements=2 snapshot_id=s0042\n- [0] AXWindow \"Editor\"\n  - [2] AXSlider \"Contrast\" = \"50\""},
+			{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(fullWinPNG)},
+		},
+		"structuredContent": map[string]any{
+			"snapshot_id":   "s0042",
+			"window_bounds": map[string]any{"x": 100.0, "y": 50.0, "width": 1920.0, "height": 1080.0},
+			"elements": []map[string]any{
+				{"element_index": 2, "role": "AXSlider", "label": "Contrast", "frame": map[string]any{"x": 400.0, "y": 200.0, "w": 300.0, "h": 60.0}},
+			},
+		},
+	})
+	// Pass through the exact production cua.go pipeline: normalizeWindowScreenshot -> withWindowGeometry -> withoutStructured!
+	normWire, coordScale, sawImg := normalizeWindowScreenshot(rawWire)
+	if !sawImg || coordScale.scaleX != 1 || coordScale.scaleY != 1 {
+		t.Fatalf("1x 1920x1080 window mutated coordScale: saw=%v scale=%+v", sawImg, coordScale)
+	}
+	prodWire := withoutStructured(withWindowGeometry(normWire))
+	if strings.Contains(string(prodWire), `"structuredContent"`) {
+		t.Fatalf("expected withoutStructured to remove structuredContent: %s", prodWire[:min(len(prodWire), 240)])
+	}
+
+	deskF := newUIRuntimeDriverFixtureForOS(t, "darwin", false, "computer", []string{"get_window_state", "list_windows"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "list_windows" {
+			return json.RawMessage(`{"content":[{"type":"text","text":"windows=1"}],"structuredContent":{"windows":[{"window_id":7,"pid":42,"app_name":"Editor","title":"Editor","is_on_screen":true,"bounds":{"x":100,"y":50,"width":1920,"height":1080}}]}}`), nil
+		}
+		return prodWire, nil
+	})
+	clear, err := deskF.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// 1. Observe must strip _window_geometry from guest/model output and scale delivered frame to 1280x720.
+	obsOut := deskF.execute(t, `
+const v = await ui.window(42, 7).observe({screenshot: true});
+if ('_window_geometry' in v) throw new Error('_window_geometry leaked to guest');
+return v;
+`)
+	if strings.Contains(string(obsOut), `"isError":true`) || strings.Contains(string(obsOut), "_window_geometry") {
+		t.Fatalf("observe failed or leaked _window_geometry: %s", obsOut)
+	}
+	if !strings.Contains(string(obsOut), "logical 1920x1080 px (delivered scaled to 1280x720") {
+		t.Fatalf("expected optimal 1280x720 scaling note on 1920x1080 observe: %s", obsOut)
+	}
+
+	// 2. v.zoom(2, {som: true}) works WITHOUT structuredContent and crops true 1920x1080 logical coordinates
+	// (300-16=284 .. 300+300+16-1=615, 150-16=134 .. 150+60+16-1=225) from retained full-res source pixels!
+	zoomOut := deskF.execute(t, `
+const v = await ui.window(42, 7).observe({screenshot: true});
+return await v.zoom(2, {som: true, grid: 4});
+`)
+	if strings.Contains(string(zoomOut), `"isError":true`) {
+		t.Fatalf("production desktop v.zoom(2) failed: %s", zoomOut)
+	}
+	if !strings.Contains(string(zoomOut), "Zoom crop: logical window x=[284..615], y=[134..225] (332x92 px") {
+		t.Fatalf("expected full 1920x1080 logical crop [284..615, 134..225], got: %s", zoomOut)
+	}
+
+	// 3. Single 9 MiB source buffer fits within empty 16 MiB zoom source cache (no hidden 8 MiB cliff).
+	u := &uiExecution{images: map[string]retainedImage{"img-9m": {}}}
+	bigBuf := make([]byte, 9*1024*1024)
+	u.storeZoomSource("img-9m", bigBuf)
+	if len(u.images["img-9m"].rawBytes) != len(bigBuf) || u.zoomSourceBytes != len(bigBuf) {
+		t.Fatalf("expected 9 MiB source to be retained in 16 MiB cache, got len=%d total=%d", len(u.images["img-9m"].rawBytes), u.zoomSourceBytes)
+	}
+}
+
+func TestVisualScreenshotWebPSurfaceZeroOverheadAndChainedDesktopZoom(t *testing.T) {
+	hdPNG := solidBoardPNG(t, 1920, 1080, nil)
+	encodedHD := base64.StdEncoding.EncodeToString(hdPNG)
+	var shotArgs []string
+	bf := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_snapshot", "browser_take_screenshot"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		if name == "browser_snapshot" {
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "obs-w1", "hasSnapshot": true, "ariaEmpty": false},
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://example.test/\n### Snapshot\n```yaml\n- button \"Tiny\" [ref=e1]\n```"}},
+			})
+		}
+		shotArgs = append(shotArgs, string(args))
+		return json.Marshal(map[string]any{
+			"_meta":   map[string]any{"viewportObservation": "obs-shot", "viewportPixels": false},
+			"content": []map[string]string{{"type": "image", "mimeType": "image/png", "data": encodedHD}},
+		})
+	})
+	clearB, err := bf.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearB()
+
+	// 1. WebP screenshot normalizes to JPEG (or PNG when som:true) and scales 1920x1080 -> 1280x720.
+	webpOut := bf.execute(t, `const v = await ui.page(); return await v.screenshot({type: 'webp'});`)
+	if strings.Contains(string(webpOut), `"isError":true`) || !strings.Contains(string(webpOut), "delivered scaled to 1280x720") {
+		t.Fatalf("webp screenshot did not scale cleanly: %s", webpOut)
+	}
+	if len(shotArgs) != 1 || !strings.Contains(shotArgs[0], `"type":"jpeg"`) {
+		t.Fatalf("expected webp screenshot to request jpeg, got %v", shotArgs)
+	}
+
+	// 2. Explicit {som: false} keeps zero-overhead raw screenshot semantics (jpeg, zero visual.transform).
+	somFalseOut := bf.execute(t, `const v = await ui.page(); return await v.screenshot({som: false});`)
+	if strings.Contains(string(somFalseOut), `"isError":true`) || strings.Contains(string(somFalseOut), "Screenshot preview:") {
+		t.Fatalf("v.screenshot({som:false}) unexpectedly ran visual transform: %s", somFalseOut)
+	}
+	if len(shotArgs) != 2 || !strings.Contains(shotArgs[1], `"type":"jpeg"`) {
+		t.Fatalf("v.screenshot({som:false}) requested wrong type: %v", shotArgs)
+	}
+
+	// 3. Preview surfaces with {som: true} emit truthful non-clickAt legends (fullPage, device, element, plain preview).
+	for _, tc := range []struct {
+		expr string
+		want string
+	}{
+		{`v.screenshot({som: true})`, "Previews cannot authorize ui.clickAt"},
+		{`v.screenshot({fullPage: true, som: true})`, "Full-page screenshots are for visual inspection only"},
+		{`v.screenshot({scale: 'device', som: true})`, "Device-pixel preview"},
+		{`v.screenshot({fullPage: true, scale: 'device', som: true})`, "Full-page device-pixel preview"},
+		{`v.screenshot({target: 'e1', som: true})`, "Element previews are for inspection only"},
+	} {
+		out := bf.execute(t, `const v = await ui.page(); return await `+tc.expr+`;`)
+		if strings.Contains(string(out), `"isError":true`) || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), "Click directly via ui.clickAt") {
+			t.Fatalf("%s produced misleading legend: %s", tc.expr, out)
+		}
+	}
+
+	// 3b. Plain .webp filename save keeps type:'webp' consistent; annotated .webp filename fails before screenshot.
+	webpFileOut := bf.execute(t, `const v = await ui.page(); return await v.screenshot({filename: 'view.webp'});`)
+	if strings.Contains(string(webpFileOut), `"isError":true`) {
+		t.Fatalf("plain view.webp screenshot failed: %s", webpFileOut)
+	}
+	if lastShot := shotArgs[len(shotArgs)-1]; !strings.Contains(lastShot, `"filename":"view.webp"`) || !strings.Contains(lastShot, `"type":"webp"`) {
+		t.Fatalf("view.webp save did not keep type:webp consistent: %s", lastShot)
+	}
+
+	// 4. Browser element zoom rejects padding > 0, oversized 1e20 coords, and annotated .webp filename BEFORE calling take_screenshot.
+	shotsBeforeBad := len(shotArgs)
+	for _, bad := range []string{
+		`const v = await ui.page(); return await v.zoom('e1', {padding: 12});`,
+		`const v = await ui.page(); return await v.zoom({x: 0, y: 0, width: 1e20, height: 100});`,
+		`const v = await ui.page(); return await v.zoom([0, 0, 1e20, 100]);`,
+		`const v = await ui.page(); return await v.screenshot({filename: 'view.webp', som: true});`,
+	} {
+		out := bf.execute(t, bad)
+		if !strings.Contains(string(out), `"isError":true`) {
+			t.Fatalf("bad script %q unexpectedly succeeded: %s", bad, out)
+		}
+	}
+	if len(shotArgs) != shotsBeforeBad {
+		t.Fatalf("bad zoom validation triggered %d screenshot RPCs before failing", len(shotArgs)-shotsBeforeBad)
+	}
+
+	// 5. Desktop chained zoom from ui.window().zoom() and text-only observe().zoom() reuses ONE screenshot.
+	var winShots atomic.Int32
+	winPNG := base64.StdEncoding.EncodeToString(solidBoardPNG(t, 800, 600, nil))
+	df := newUIRuntimeDriverFixtureForOS(t, "darwin", false, "computer", []string{"get_window_state"}, func(_ context.Context, _ string, args json.RawMessage) (json.RawMessage, error) {
+		if strings.Contains(string(args), `"include_screenshot":true`) {
+			winShots.Add(1)
+			return json.Marshal(map[string]any{
+				"content": []map[string]string{
+					{"type": "text", "text": "window_id=7 pid=42 size=800x600 elements=1 snapshot_id=s1"},
+					{"type": "image", "mimeType": "image/png", "data": winPNG},
+				},
+			})
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=42 size=800x600 elements=1 snapshot_id=s1\n- [0] AXWindow \"Canvas\""}]}`), nil
+	})
+	clearD, err := df.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearD()
+
+	chainHandle := df.execute(t, `
+const z1 = await ui.window(42, 7).zoom({x: 0, y: 0, width: 400, height: 300});
+return await z1.zoom({x: 400, y: 300, width: 200, height: 200}, {som: true});
+`)
+	if strings.Contains(string(chainHandle), `"isError":true`) || !strings.Contains(string(chainHandle), "x=[400..599], y=[300..499]") {
+		t.Fatalf("chained ui.window().zoom().zoom() failed: %s", chainHandle)
+	}
+	if winShots.Load() != 1 {
+		t.Fatalf("chained ui.window().zoom().zoom() took %d screenshots, want 1", winShots.Load())
+	}
+
+	winShots.Store(0)
+	chainView := df.execute(t, `
+const v = await ui.window(42, 7).observe();
+const z1 = await v.zoom({x: 10, y: 10, width: 200, height: 200});
+return await z1.zoom({x: 300, y: 200, width: 150, height: 150}, {som: true});
+`)
+	if strings.Contains(string(chainView), `"isError":true`) || !strings.Contains(string(chainView), "x=[300..449], y=[200..349]") {
+		t.Fatalf("chained text-only observe().zoom().zoom() failed: %s", chainView)
+	}
+	if winShots.Load() != 1 {
+		t.Fatalf("chained text-only observe().zoom().zoom() took %d screenshots, want 1", winShots.Load())
+	}
+}
+
+func TestWindowsGetWindowStateRequestsBothTreeFormatForControlZoom(t *testing.T) {
+	// Verify applyDefaultWindowStateArgs sets tree_format="both" on full Windows reads,
+	// omits it on incremental since="latest" diffs and screenshot-only reads, and never mutates Linux.
+	winFull := map[string]any{"pid": 42.0, "window_id": 7.0}
+	if !applyDefaultWindowStateArgs("windows", winFull) || winFull["tree_format"] != "both" {
+		t.Fatalf("Windows full read did not request tree_format=both: %+v", winFull)
+	}
+	winDiff := map[string]any{"pid": 42.0, "window_id": 7.0, "since": "latest"}
+	applyDefaultWindowStateArgs("windows", winDiff)
+	if _, hasFmt := winDiff["tree_format"]; hasFmt {
+		t.Fatalf("Windows since=latest diff must omit tree_format: %+v", winDiff)
+	}
+	winShotOnly := map[string]any{"pid": 42.0, "window_id": 7.0, "include_accessibility_tree": false, "include_screenshot": true}
+	applyDefaultWindowStateArgs("windows", winShotOnly)
+	if _, hasFmt := winShotOnly["tree_format"]; hasFmt {
+		t.Fatalf("Windows screenshot-only read must omit tree_format: %+v", winShotOnly)
+	}
+
+	// Simulate strict Windows cua-driver-rs-v0.35.4 behavior: structured elements are returned ONLY
+	// when the request includes tree_format:"both" (default returns markdown-only with no elements).
+	winPNG := base64.StdEncoding.EncodeToString(solidBoardPNG(t, 1280, 720, nil))
+	var sawBoth bool
+	deskF := newUIRuntimeDriverFixtureForOS(t, "windows", false, "computer", []string{"get_window_state"}, func(_ context.Context, _ string, rawArgs json.RawMessage) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(rawArgs, &args)
+		applyDefaultWindowStateArgs("windows", args)
+		var sc map[string]any
+		if args["tree_format"] == "both" {
+			sawBoth = true
+			sc = map[string]any{
+				"snapshot_id":   "s0099",
+				"window_bounds": map[string]any{"x": 0.0, "y": 0.0, "width": 1280.0, "height": 720.0},
+				"elements": []map[string]any{
+					{"element_index": 2, "role": "Button", "label": "Apply", "frame": map[string]any{"x": 200.0, "y": 120.0, "w": 120.0, "h": 40.0}},
+				},
+			}
+		} else {
+			sc = map[string]any{
+				"snapshot_id":   "s0099",
+				"window_bounds": map[string]any{"x": 0.0, "y": 0.0, "width": 1280.0, "height": 720.0},
+			}
+		}
+		reply, _ := json.Marshal(map[string]any{
+			"content": []map[string]string{
+				{"type": "text", "text": "window_id=7 pid=42 size=1280x720 elements=2 snapshot_id=s0099\n- [0] Window \"Settings\"\n  - [2] Button \"Apply\""},
+				{"type": "image", "mimeType": "image/png", "data": winPNG},
+			},
+			"structuredContent": sc,
+		})
+		return withoutStructured(withWindowGeometry(reply)), nil
+	})
+	clear, err := deskF.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	out := deskF.execute(t, `
+const v = await ui.window(42, 7).observe({screenshot: true});
+return await v.zoom(2, {som: true, grid: 4});
+`)
+	if !sawBoth {
+		t.Fatal("Windows get_window_state never sent tree_format=both")
+	}
+	if strings.Contains(string(out), `"isError":true`) || !strings.Contains(string(out), "Zoom crop: logical window x=[184..335], y=[104..175]") {
+		t.Fatalf("Windows v.zoom(2) failed under strict tree_format=both contract: %s", out)
+	}
+}
+
+func TestOversizedPixelBudgetImageStrippedFromFinalDelivery(t *testing.T) {
+	hugeHeader := syntheticOversizedPNGHeader(4096, 16384)
+	encodedHuge := base64.StdEncoding.EncodeToString(hugeHeader)
+	f := newUIRuntimeDriverFixture(t, false, "browser", []string{"browser_snapshot", "browser_take_screenshot", "browser_mouse_click_xy"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "browser_snapshot" {
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "obs-huge-snap", "hasSnapshot": true, "ariaEmpty": false},
+				"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://huge.example/\n### Snapshot\n```yaml\n- button \"Go\" [ref=e1]\n```"}},
+			})
+		}
+		if name == "browser_take_screenshot" {
+			return json.Marshal(map[string]any{
+				"_meta":   map[string]any{"viewportObservation": "obs-huge-shot", "viewportPixels": true},
+				"content": []map[string]string{{"type": "image", "mimeType": "image/png", "data": encodedHuge}},
+			})
+		}
+		return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	capOut := f.execute(t, `const v = await ui.page(); return await v.capture();`)
+	if strings.Contains(string(capOut), `"type":"image"`) || strings.Contains(string(capOut), encodedHuge) {
+		t.Fatalf("oversized >25M pixel image leaked into final delivery: %s", capOut)
+	}
+	if !strings.Contains(string(capOut), "Image omitted: image dimensions exceed decode pixel budget") {
+		t.Fatalf("expected explicit pixel-budget omission note, got: %s", capOut)
+	}
+	// An omitted oversized image must never authorize coordinate clickAt.
+	clickOut := f.execute(t, `return await ui.clickAt(50, 50);`)
+	if !strings.Contains(string(clickOut), "observation expired") {
+		t.Fatalf("omitted oversized image unexpectedly authorized clickAt: %s", clickOut)
+	}
+
+	// Fingerprinted post-click 1920x1080 desktop frame also scales to 1280x720 on delivery.
+	widePostPNG := base64.StdEncoding.EncodeToString(solidBoardPNG(t, 1920, 1080, nil))
+	df := newUIRuntimeDriverFixture(t, false, "computer", []string{"click"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"_window_frame": frameFingerprint{Width: 1920, Height: 1080, Pixels: "fp-wide-1"},
+			"content": []map[string]string{
+				{"type": "text", "text": "clicked"},
+				{"type": "image", "mimeType": "image/png", "data": widePostPNG},
+			},
+		})
+	})
+	clearD, err := df.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearD()
+
+	postClickOut := df.execute(t, `return await ui.computer.click({pid: 42, window_id: 7, x: 100, y: 100, visual: 'always'});`)
+	if !strings.Contains(string(postClickOut), "delivered scaled to 1280x720") {
+		t.Fatalf("fingerprinted 1920x1080 post-click frame was not scaled to 1280x720: %s", postClickOut)
 	}
 }

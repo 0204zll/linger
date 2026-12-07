@@ -1724,6 +1724,7 @@ const bridgeBytecode =
       if (wmHas(viewWireText, sourceView)) wmSet(viewWireText, targetObj, wmGet(viewWireText, sourceView));
       if (wmHas(viewCompactWire, sourceView)) wmSet(viewCompactWire, targetObj, wmGet(viewCompactWire, sourceView));
       if (wmHas(pageViewInlineRows, sourceView)) wmSet(pageViewInlineRows, targetObj, wmGet(pageViewInlineRows, sourceView));
+      if (wmHas(viewDriverFlags, sourceView)) wmSet(viewDriverFlags, targetObj, wmGet(viewDriverFlags, sourceView));
       return targetObj;
     };
     const parseWaitForTarget = targetOrPredicate => {
@@ -3440,8 +3441,207 @@ const bridgeBytecode =
       }
       throwExpectationFailed(spec, evalRes, 0, null, '', 'desktop');
     };
+    const VISUAL_OVERLAY_KEYS = new Set(['som', 'grid', 'rulers']);
+    const VISUAL_ZOOM_KEYS = new Set(['som', 'grid', 'rulers', 'padding']);
+    const VISUAL_RECT_KEYS = new Set(['x', 'y', 'width', 'height', 'w', 'h']);
+    const MAX_VISUAL_COORD = 1000000;
+    const parseVisualOverlayOpts = (opts, allowPadding) => {
+      if (opts === undefined || opts === null) {
+        return { wantTransform: false, som: false, gridCols: 0, gridRows: 0, rulers: undefined, padding: 0, hasPadding: false };
+      }
+      if (typeof opts !== 'object' || Array.isArray(opts)) {
+        throw new Error('Visual overlay options must be an object');
+      }
+      const allowed = allowPadding ? VISUAL_ZOOM_KEYS : VISUAL_OVERLAY_KEYS;
+      for (const k of Object.keys(opts)) {
+        if (!allowed.has(k)) throw new Error('Unsupported visual option: ' + k);
+      }
+      let som = false;
+      if (opts.som !== undefined) {
+        if (typeof opts.som !== 'boolean') throw new Error('som option must be a boolean');
+        som = opts.som;
+      }
+      let gridCols = 0;
+      let gridRows = 0;
+      if (opts.grid !== undefined) {
+        if (opts.som === false) throw new Error('Conflicting visual options: som=false cannot be combined with grid');
+        if (typeof opts.grid === 'number') {
+          if (!Number.isSafeInteger(opts.grid) || opts.grid < 2 || opts.grid > 12) {
+            throw new Error('grid option must be an integer between 2 and 12');
+          }
+          gridCols = opts.grid;
+          gridRows = opts.grid;
+          som = true;
+        } else if (opts.grid && typeof opts.grid === 'object' && !Array.isArray(opts.grid)) {
+          for (const gk of Object.keys(opts.grid)) {
+            if (gk !== 'cols' && gk !== 'rows') throw new Error('Unsupported grid option key: ' + gk);
+          }
+          if (opts.grid.cols !== undefined) {
+            if (!Number.isSafeInteger(opts.grid.cols) || opts.grid.cols < 2 || opts.grid.cols > 12) {
+              throw new Error('grid.cols must be an integer between 2 and 12');
+            }
+            gridCols = opts.grid.cols;
+          }
+          if (opts.grid.rows !== undefined) {
+            if (!Number.isSafeInteger(opts.grid.rows) || opts.grid.rows < 2 || opts.grid.rows > 12) {
+              throw new Error('grid.rows must be an integer between 2 and 12');
+            }
+            gridRows = opts.grid.rows;
+          }
+          if (gridCols === 0 && gridRows === 0) throw new Error('grid object must specify cols and/or rows');
+          som = true;
+        } else {
+          throw new Error('grid option must be an integer (2..12) or {cols, rows}');
+        }
+      }
+      let rulers;
+      if (opts.rulers !== undefined) {
+        if (typeof opts.rulers !== 'boolean') throw new Error('rulers option must be a boolean');
+        rulers = opts.rulers;
+      }
+      let padding = 0;
+      let hasPadding = false;
+      if (allowPadding && opts.padding !== undefined) {
+        if (!Number.isSafeInteger(opts.padding) || opts.padding < 0 || opts.padding > 200) {
+          throw new Error('padding option must be an integer between 0 and 200');
+        }
+        padding = opts.padding;
+        hasPadding = true;
+      }
+      // Explicitly passing {som: false} or {rulers: false} without a grid must
+      // keep zero-overhead raw screenshot semantics without invoking transform.
+      const wantTransform = som || gridCols > 0 || gridRows > 0 || rulers === true;
+      return { wantTransform, som, gridCols, gridRows, rulers, padding, hasPadding };
+    };
+    const validateBoundedVisualRect = (x, y, width, height, shapeLabel) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+        throw new Error('zoom rect requires finite numeric ' + shapeLabel);
+      }
+      if (Math.abs(x) > MAX_VISUAL_COORD || Math.abs(y) > MAX_VISUAL_COORD || width > MAX_VISUAL_COORD || height > MAX_VISUAL_COORD) {
+        throw new Error('zoom rect coordinates exceed safe bounds (+/-' + MAX_VISUAL_COORD + ')');
+      }
+      const rx = Math.round(x), ry = Math.round(y), rw = Math.round(width), rh = Math.round(height);
+      if (rw <= 0 || rh <= 0) throw new Error('zoom rect requires positive width and height');
+      return { x: rx, y: ry, width: rw, height: rh };
+    };
+    const parseVisualRectArg = rect => {
+      if (Array.isArray(rect)) {
+        if (rect.length !== 4) return null;
+        const [x, y, width, height] = rect;
+        if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number') return null;
+        return validateBoundedVisualRect(x, y, width, height, '[x, y, width, height]');
+      }
+      if (rect && typeof rect === 'object' && ('x' in rect || 'y' in rect || 'width' in rect || 'height' in rect || 'w' in rect || 'h' in rect)) {
+        for (const k of Object.keys(rect)) {
+          if (!VISUAL_RECT_KEYS.has(k)) throw new Error('Unsupported zoom rect key: ' + k);
+        }
+        const x = rect.x;
+        const y = rect.y;
+        const width = rect.width !== undefined ? rect.width : rect.w;
+        const height = rect.height !== undefined ? rect.height : rect.h;
+        if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number') {
+          throw new Error('zoom rect requires finite numeric {x, y, width, height}');
+        }
+        return validateBoundedVisualRect(x, y, width, height, '{x, y, width, height}');
+      }
+      return null;
+    };
+    const extractImageIDFromResult = res => {
+      const parts = Array.isArray(res?.content) ? res.content : [];
+      for (const p of parts) {
+        if (p && p.type === 'image' && typeof p.image_id === 'string' && p.image_id) return p.image_id;
+      }
+      return '';
+    };
+    const hasCanvasRoleInSnapshot = (snapshot, rawText) => {
+      if (snapshot?._meta?.hasSnapshot === false || snapshot?._meta?.ariaEmpty === true) return false;
+      // Fast substring precheck keeps huge 20,000-row snapshots O(1) inside QuickJS-WASI.
+      if (!rawText || (!rawText.includes('canvas') && !rawText.includes('Canvas') && !rawText.includes('CANVAS'))) return false;
+      const snap = findLastSnapshotYaml(normalizeLF(rawText));
+      if (!snap || !snap.body) return false;
+      // Stop at any subsequent markdown section heading so an unclosed YAML fence
+      // cannot let trailing event or modal lines trigger the canvas hint.
+      const nextSection = /(?:^|\\n)###[ \\t]+/.exec(snap.body);
+      const yamlBody = nextSection ? snap.body.slice(0, nextSection.index) : snap.body;
+      return /(?:^|\\n)[ \\t]*-[ \\t]+'?canvas(?:'?[ \\t"':\\[]|$)/i.test(yamlBody);
+    };
+    const runVisualTransform = async (imageId, crop, parsedOpts, surface, extra = null) => {
+      if (!imageId) throw new Error('Visual transform requires a captured image; observe or capture again');
+      const args = { image_id: imageId, surface };
+      if (crop) args.crop = crop;
+      if (extra?.element_token) args.element_token = extra.element_token;
+      if (extra?.window_origin) args.window_origin = extra.window_origin;
+      if (parsedOpts.padding > 0) args.padding = parsedOpts.padding;
+      if (parsedOpts.som) args.som = true;
+      if (parsedOpts.gridCols > 0) args.grid_cols = parsedOpts.gridCols;
+      if (parsedOpts.gridRows > 0) args.grid_rows = parsedOpts.gridRows;
+      if (parsedOpts.rulers !== undefined) args.rulers = parsedOpts.rulers;
+      return await call(owner, 'visual', 'transform', args);
+    };
+    const resolveLinuxWindowBounds = async (pid, windowId, baseResult) => {
+      const wb = baseResult?.structuredContent?.window_bounds;
+      if (wb && Number.isFinite(Number(wb.x)) && Number.isFinite(Number(wb.y))) {
+        return {
+          x: Math.round(Number(wb.x)),
+          y: Math.round(Number(wb.y)),
+          width: Number.isFinite(Number(wb.width)) ? Math.round(Number(wb.width)) : 0,
+          height: Number.isFinite(Number(wb.height)) ? Math.round(Number(wb.height)) : 0,
+        };
+      }
+      if (!(windowId > 0)) return null;
+      try {
+        const listed = await c.list_windows(pid > 0 ? { pid } : {});
+        const wins = Array.isArray(listed?.structuredContent?.windows) ? listed.structuredContent.windows : [];
+        const match = wins.find(w => w && Number(w.window_id) === Number(windowId));
+        const bnd = match?.bounds;
+        if (bnd && Number.isFinite(Number(bnd.x)) && Number.isFinite(Number(bnd.y))) {
+          return {
+            x: Math.round(Number(bnd.x)),
+            y: Math.round(Number(bnd.y)),
+            width: Number.isFinite(Number(bnd.width ?? bnd.w)) ? Math.round(Number(bnd.width ?? bnd.w)) : 0,
+            height: Number.isFinite(Number(bnd.height ?? bnd.h)) ? Math.round(Number(bnd.height ?? bnd.h)) : 0,
+          };
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    };
+    const translateLinuxWindowRect = (rect, winBounds, requireBounds = false, windowId = 0) => {
+      if (!winBounds) {
+        if (requireBounds) {
+          throw new Error(
+            'Linux window bounds are unavailable' +
+              (windowId > 0 ? ' for window_id ' + windowId : '') +
+              '; cannot safely map window-local zoom coordinates onto the root desktop screenshot'
+          );
+        }
+        return { crop: rect, origin: null };
+      }
+      let rx0 = rect.x;
+      let ry0 = rect.y;
+      let rx1 = rect.x + rect.width;
+      let ry1 = rect.y + rect.height;
+      if (winBounds.width > 0 && winBounds.height > 0) {
+        if (rx0 >= winBounds.width || ry0 >= winBounds.height || rx1 <= 0 || ry1 <= 0) {
+          throw new Error('zoom rect lies outside the ' + winBounds.width + 'x' + winBounds.height + ' Linux window bounds');
+        }
+        rx0 = Math.max(0, rx0);
+        ry0 = Math.max(0, ry0);
+        rx1 = Math.min(winBounds.width, rx1);
+        ry1 = Math.min(winBounds.height, ry1);
+      }
+      return {
+        crop: { x: winBounds.x + rx0, y: winBounds.y + ry0, width: Math.max(1, rx1 - rx0), height: Math.max(1, ry1 - ry0) },
+        origin: { x: winBounds.x, y: winBounds.y },
+      };
+    };
     const buildPageView = (snapshot, revision, ui, viewOpts = null) => {
-      const wantCompact = !(viewOpts && typeof viewOpts === 'object' && viewOpts.compact === false);
+      const resolvedViewOpts = typeof viewOpts === 'string'
+        ? { capturedImageId: viewOpts, compact: true }
+        : (viewOpts && typeof viewOpts === 'object' ? viewOpts : {});
+      const wantCompact = resolvedViewOpts.compact !== false;
+      const capturedImageId = typeof resolvedViewOpts.capturedImageId === 'string' ? resolvedViewOpts.capturedImageId : '';
       const read = async (obsOpts) => {
         const nextCompact = (obsOpts && typeof obsOpts === 'object' && typeof obsOpts.compact === 'boolean')
           ? obsOpts.compact
@@ -3450,7 +3650,13 @@ const bridgeBytecode =
         const nextRevision = revisions.browser;
         return buildPageView(await pending, nextRevision, ui, { compact: nextCompact });
       };
-      const snapshotText = ui.text(snapshot);
+      const rawSnapshotText = ui.text(snapshot);
+      const canvasHint = hasCanvasRoleInSnapshot(snapshot, rawSnapshotText)
+        ? '[Visual canvas detected: call v.capture({som: true}) or v.zoom({x, y, width, height}, {som: true}) and v.clickAt(x, y) for pixel-accurate targeting.]'
+        : '';
+      const snapshotText = canvasHint && !rawSnapshotText.includes(canvasHint)
+        ? (rawSnapshotText ? rawSnapshotText + '\\n' + canvasHint : canvasHint)
+        : rawSnapshotText;
       const pageURL = typeof snapshot?._meta?.pageURL === 'string'
         ? snapshot._meta.pageURL.trim()
         : typeof snapshot?.structuredContent?.url === 'string'
@@ -3475,24 +3681,133 @@ const bridgeBytecode =
         if (name === undefined && isRoleNameTuple(roleOrRef)) return ui.ref(snapshot, roleOrRef[0], roleOrRef[1]);
         return ui.ref(snapshot, roleOrRef, name);
       };
-      const capture = async () => {
+      const wrapVisualPageFrame = (baseSnapshot, baseRevision, transformed, includeBaseText) => {
+        const legend = textOf(transformed);
+        const newImgId = extractImageIDFromResult(transformed);
+        const nextMeta = {
+          ...(baseSnapshot?._meta && typeof baseSnapshot._meta === 'object' ? baseSnapshot._meta : {}),
+          ...(transformed?._meta && typeof transformed._meta === 'object' ? transformed._meta : {}),
+        };
+        const nextSnapshot = {...baseSnapshot, _meta: nextMeta};
+        if (wmHas(rawReplyCompact, baseSnapshot)) wmSet(rawReplyCompact, nextSnapshot, wmGet(rawReplyCompact, baseSnapshot));
+        const baseView = buildPageView(nextSnapshot, baseRevision, ui, { compact: wantCompact, capturedImageId: newImgId });
+        const combinedText = includeBaseText && baseView.text
+          ? (legend ? legend + '\\n\\n' + baseView.text : baseView.text)
+          : (legend || baseView.text);
+        const wrapped = Object.freeze({
+          ...transformed,
+          ...baseView,
+          text: combinedText,
+          content: transformed.content,
+          ...(transformed.structuredContent ? { structuredContent: transformed.structuredContent } : {}),
+          ...(Object.keys(nextMeta).length > 0 ? { _meta: nextMeta } : {}),
+        });
+        if (includeBaseText && wmHas(viewCompactWire, baseView)) {
+          const baseCw = wmGet(viewCompactWire, baseView);
+          const cwText = legend ? (baseCw.text ? legend + '\\n\\n' + baseCw.text : legend) : baseCw.text;
+          wmSet(viewCompactWire, wrapped, { ...baseCw, text: cwText });
+        }
+        if (wmHas(pageViewInlineRows, baseView)) wmSet(pageViewInlineRows, wrapped, wmGet(pageViewInlineRows, baseView));
+        if (wmHas(viewDriverFlags, baseView)) wmSet(viewDriverFlags, wrapped, wmGet(viewDriverFlags, baseView));
+        return wrapped;
+      };
+      const capture = async opts => {
         checkRevision();
+        const overlay = parseVisualOverlayOpts(opts, false);
         if (!expectedObservation) throw new Error('Capture requires a current viewport observation');
         const pending = b.take_screenshot({type: 'png', expectedObservation});
         const nextRevision = revisions.browser;
         const frame = await pending;
         if (nextRevision !== revisions.browser || !frame._meta?.viewportObservation || !frame.content.some(p => p.type === 'image'))
           throw new Error('Viewport capture unavailable; observe again');
+        const frameImgId = extractImageIDFromResult(frame);
         const nextSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta.viewportObservation}};
         if (wmHas(rawReplyCompact, snapshot)) wmSet(rawReplyCompact, nextSnapshot, wmGet(rawReplyCompact, snapshot));
-        const nextView = buildPageView(nextSnapshot, nextRevision, ui, { compact: wantCompact });
-        return carryPageWireMeta(Object.freeze({...frame, ...nextView}), nextView);
+        if (overlay.wantTransform) {
+          const transformed = await runVisualTransform(frameImgId, null, overlay, 'browser');
+          if (nextRevision !== revisions.browser) throw new Error('Viewport capture unavailable; observe again');
+          return wrapVisualPageFrame(nextSnapshot, nextRevision, transformed, true);
+        }
+        const scaleNote = textOf(frame);
+        const baseView = buildPageView(nextSnapshot, nextRevision, ui, { compact: wantCompact, capturedImageId: frameImgId });
+        const mergedText = scaleNote && !baseView.text.includes(scaleNote)
+          ? (baseView.text ? scaleNote + '\\n\\n' + baseView.text : scaleNote)
+          : baseView.text;
+        const wrapped = Object.freeze({...frame, ...baseView, text: mergedText});
+        if (wmHas(viewCompactWire, baseView)) {
+          const baseCw = wmGet(viewCompactWire, baseView);
+          const nextCwText = scaleNote && !baseCw.text.includes(scaleNote)
+            ? (baseCw.text ? scaleNote + '\\n\\n' + baseCw.text : scaleNote)
+            : baseCw.text;
+          wmSet(viewCompactWire, wrapped, { ...baseCw, text: nextCwText });
+        }
+        if (wmHas(pageViewInlineRows, baseView)) wmSet(pageViewInlineRows, wrapped, wmGet(pageViewInlineRows, baseView));
+        if (wmHas(viewDriverFlags, baseView)) wmSet(viewDriverFlags, wrapped, wmGet(viewDriverFlags, baseView));
+        return wrapped;
       };
-      const clickAt = async (x, y, {visual} = {}) => {
+      const zoom = async (rectOrTarget, opts) => {
+        checkRevision();
+        const overlay = parseVisualOverlayOpts(opts, true);
+        const rect = parseVisualRectArg(rectOrTarget);
+        if (rect) {
+          let sourceImgId = capturedImageId;
+          let activeSnapshot = snapshot;
+          let activeRev = revision;
+          if (!sourceImgId) {
+            const frame = await capture();
+            sourceImgId = extractImageIDFromResult(frame);
+            activeSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta?.viewportObservation}};
+            activeRev = revisions.browser;
+          }
+          const transformed = await runVisualTransform(sourceImgId, rect, overlay, 'browser');
+          if (activeRev !== revisions.browser) throw new Error('Viewport capture unavailable; observe again');
+          return wrapVisualPageFrame(activeSnapshot, activeRev, transformed, true);
+        }
+        if (overlay.padding > 0) {
+          throw new Error('padding is only supported for rectangle or desktop control zoom; pass {x, y, width, height} to pad a browser region');
+        }
+        let targetRef = '';
+        if (isDirectPageRef(rectOrTarget)) {
+          targetRef = verifyPageRef(snapshot, rectOrTarget);
+        } else if (isRoleNameTuple(rectOrTarget)) {
+          targetRef = ui.ref(snapshot, rectOrTarget[0], rectOrTarget[1]);
+        } else if (rectOrTarget && typeof rectOrTarget === 'object' && !Array.isArray(rectOrTarget) && typeof rectOrTarget.role === 'string') {
+          targetRef = ui.ref(snapshot, rectOrTarget.role, rectOrTarget.name ?? '');
+        } else {
+          throw new Error('zoom requires {x, y, width, height}, [x, y, width, height], a ref such as "e4", or [role, name]');
+        }
+        const expectedRev = revision;
+        const shot = await b.take_screenshot({type: 'png', target: targetRef});
+        if (revisions.browser !== expectedRev) {
+          throw new Error('This page view is stale: page changed during element zoom; observe again');
+        }
+        const shotImgId = extractImageIDFromResult(shot);
+        const elemOverlay = {...overlay, rulers: overlay.rulers !== undefined ? overlay.rulers : false};
+        const transformed = await runVisualTransform(shotImgId, null, elemOverlay, 'browser_element');
+        if (revisions.browser !== expectedRev) {
+          throw new Error('This page view is stale: page changed during element zoom; observe again');
+        }
+        return wrapVisualPageFrame(snapshot, expectedRev, transformed, false);
+      };
+      const clickAt = async (x, y, opts = {}) => {
         checkRevision();
         if (!Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(y) || y < 0)
           throw new Error('Click requires nonnegative integer CSS coordinates');
+        if (opts !== undefined && (typeof opts !== 'object' || opts === null || Array.isArray(opts)))
+          throw new Error('clickAt options must be an object');
+        const optsObj = opts || {};
+        const {visual, som, grid, rulers, ...extra} = optsObj;
+        const extraKeys = Object.keys(extra);
+        if (extraKeys.length > 0) throw new Error('Unsupported clickAt option: ' + extraKeys[0]);
         if (visual !== undefined && visual !== 'always') throw new Error('Unsupported viewport visual mode');
+        const hasOverlayKey = som !== undefined || grid !== undefined || rulers !== undefined;
+        let overlayParsed = null;
+        if (hasOverlayKey) {
+          overlayParsed = parseVisualOverlayOpts({som, grid, rulers}, false);
+          if (overlayParsed.wantTransform && visual !== 'always') {
+            throw new Error('clickAt overlay options (som/grid/rulers) require {visual: "always"}');
+          }
+        }
         const args = expectedObservation ? {x, y, expectedObservation} : {x, y};
         const pending = b.mouse_click_xy(args);
         const nextRevision = revisions.browser;
@@ -3501,7 +3816,7 @@ const bridgeBytecode =
         if (receipt._meta?.viewportObservation && nextRevision === revisions.browser) {
           if (!visual) return carryPageWireMeta(Object.freeze({...receipt, ...next}), next);
           try {
-            return await next.capture();
+            return await next.capture(overlayParsed?.wantTransform ? {som, grid, rulers} : undefined);
           } catch (error) {
             return carryPageWireMeta(Object.freeze({...receipt, text: next.text, visual_status: 'unavailable', visual_error: errorText(error)}), next);
           }
@@ -3625,8 +3940,40 @@ const bridgeBytecode =
         wait_for: waitFor,
         expect,
         capture,
+        zoom,
         clickAt,
-        screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
+        screenshot: async opts => {
+          const optsObj = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+          const {som, grid, rulers, ...shotOpts} = optsObj;
+          const overlay = parseVisualOverlayOpts(
+            som !== undefined || grid !== undefined || rulers !== undefined ? {som, grid, rulers} : undefined,
+            false,
+          );
+          const wantTransform = overlay.wantTransform;
+          const rawType = typeof shotOpts.type === 'string' ? shotOpts.type.toLowerCase() : '';
+          const rawFilename = typeof shotOpts.filename === 'string' ? shotOpts.filename.trim() : '';
+          const isWebpFilename = /\\.webp$/i.test(rawFilename);
+          if (isWebpFilename && wantTransform) {
+            throw new Error('Visual overlays (som/grid/rulers) cannot write to a .webp filename; use a .png/.jpg filename or omit filename');
+          }
+          if (isWebpFilename && !wantTransform) {
+            return await b.take_screenshot({...shotOpts, type: 'webp'});
+          }
+          const reqType = wantTransform
+            ? 'png'
+            : (rawType === 'webp' || !rawType ? 'jpeg' : shotOpts.type);
+          const shot = await b.take_screenshot({...shotOpts, type: reqType});
+          if (!wantTransform) return shot;
+          let previewSurface = 'browser_preview';
+          if (shotOpts.target) previewSurface = 'browser_element';
+          else if (shotOpts.scale === 'device' && shotOpts.fullPage === true) previewSurface = 'browser_fullpage_device';
+          else if (shotOpts.scale === 'device') previewSurface = 'browser_device';
+          else if (shotOpts.fullPage === true) previewSurface = 'browser_fullpage';
+          const effectiveOverlay = previewSurface === 'browser_element' && overlay.rulers === undefined
+            ? {...overlay, rulers: false}
+            : overlay;
+          return await runVisualTransform(extractImageIDFromResult(shot), null, effectiveOverlay, previewSurface);
+        },
         click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', () => {
           const opts = (maybeOpts && typeof maybeOpts === 'object')
             ? maybeOpts
@@ -3693,8 +4040,11 @@ const bridgeBytecode =
       }
       if (wantCompact && wmHas(rawReplyCompact, snapshot)) {
         const info = wmGet(rawReplyCompact, snapshot);
+        const compactPageText = canvasHint && !info.text.includes(canvasHint)
+          ? (info.text ? info.text + '\\n' + canvasHint : canvasHint)
+          : info.text;
         wmSet(viewCompactWire, pageView, {
-          text: info.text,
+          text: compactPageText,
           partText: info.partText,
           rawPartText: info.rawPartText,
           ...(Array.isArray(info.compactParts) ? { compactParts: info.compactParts } : {}),
@@ -4136,8 +4486,35 @@ const bridgeBytecode =
           waitFor,
           wait_for: waitFor,
           expect,
-          screenshot: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
-          capture: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
+          screenshot: async o => {
+            if (!sess.linuxActive) return ui.window(sess.pid, sess.window_id).screenshot(o);
+            const overlay = parseVisualOverlayOpts(o, false);
+            const shot = await c.screenshot({});
+            if (!overlay.wantTransform) return shot;
+            return await runVisualTransform(extractImageIDFromResult(shot), null, overlay, 'desktop_linux');
+          },
+          capture: async o => {
+            if (!sess.linuxActive) return ui.window(sess.pid, sess.window_id).screenshot(o);
+            const overlay = parseVisualOverlayOpts(o, false);
+            const shot = await c.screenshot({});
+            if (!overlay.wantTransform) return shot;
+            return await runVisualTransform(extractImageIDFromResult(shot), null, overlay, 'desktop_linux');
+          },
+          zoom: async (rectOrTarget, o) => {
+            if (!sess.linuxActive) {
+              if (typeof baseView?.zoom === 'function') return baseView.zoom(rectOrTarget, o);
+              return ui.window(sess.pid, sess.window_id).zoom(rectOrTarget, o);
+            }
+            const overlay = parseVisualOverlayOpts(o, true);
+            const rect = parseVisualRectArg(rectOrTarget);
+            if (!rect) throw new Error('Linux humanPage.zoom requires {x, y, width, height} or [x, y, width, height]');
+            const existingImg = extractImageIDFromResult(baseView);
+            const shotRes = existingImg ? baseView : await c.screenshot({});
+            const imgId = existingImg || extractImageIDFromResult(shotRes);
+            const winBounds = await resolveLinuxWindowBounds(sess.pid, sess.window_id, shotRes);
+            const { crop, origin } = translateLinuxWindowRect(rect, winBounds, sess.window_id > 0, sess.window_id);
+            return await runVisualTransform(imgId, crop, overlay, 'desktop_linux', origin ? { window_origin: origin } : null);
+          },
           click,
           type: (a, bArg, cArg) => setText('type', a, bArg, cArg),
           setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
@@ -4404,7 +4781,77 @@ const bridgeBytecode =
         const revision = revisions.computer;
         return hydrateView(await pending, revision, fallbackOpts, !isFiltered, false, canAutoDiff, wantCompact);
       };
-      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+      const desktopSurface = platform === 'linux' ? 'desktop_linux' : 'desktop';
+      const screenshot = async opts => {
+        const overlay = parseVisualOverlayOpts(opts, false);
+        const shot = await c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+        if (!overlay.wantTransform) return shot;
+        return await runVisualTransform(extractImageIDFromResult(shot), null, overlay, desktopSurface);
+      };
+      const buildHandleZoomView = (baseImgId, baseRev, transformed, cachedLinuxBounds) => {
+        const chainedZoom = async (rectArg, opts) => {
+          const overlay = parseVisualOverlayOpts(opts, true);
+          const rect = parseVisualRectArg(rectArg);
+          if (!rect) throw new Error('ui.window().zoom requires {x, y, width, height} or [x, y, width, height]; call observe() first to zoom a named control');
+          const reuseCachedFrame = Boolean(baseImgId && baseRev === revisions.computer);
+          let useImgId = reuseCachedFrame ? baseImgId : '';
+          let useRev = baseRev;
+          let winBounds = reuseCachedFrame ? cachedLinuxBounds : null;
+          if (!useImgId) {
+            const shot = await c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+            useImgId = extractImageIDFromResult(shot);
+            if (platform === 'linux') {
+              winBounds = await resolveLinuxWindowBounds(pid, window_id, shot);
+            }
+            useRev = revisions.computer;
+          } else if (platform === 'linux' && !winBounds) {
+            const revBefore = revisions.computer;
+            winBounds = await resolveLinuxWindowBounds(pid, window_id, null);
+            if (useRev === revBefore && revisions.computer === revBefore + 1) {
+              useRev = revisions.computer;
+            }
+          }
+          let crop = rect;
+          let origin = null;
+          if (platform === 'linux') {
+            const translated = translateLinuxWindowRect(rect, winBounds, true, window_id);
+            crop = translated.crop;
+            origin = translated.origin;
+          }
+          const nextTransformed = await runVisualTransform(useImgId, crop, overlay, desktopSurface, origin ? { window_origin: origin } : null);
+          return buildHandleZoomView(useImgId, useRev, nextTransformed, winBounds);
+        };
+        return Object.freeze({
+          ...transformed,
+          pid,
+          window_id,
+          windowId: window_id,
+          text: textOf(transformed),
+          observe,
+          screenshot,
+          capture: screenshot,
+          zoom: chainedZoom,
+        });
+      };
+      const handleZoom = async (rectArg, opts) => {
+        const overlay = parseVisualOverlayOpts(opts, true);
+        const rect = parseVisualRectArg(rectArg);
+        if (!rect) throw new Error('ui.window().zoom requires {x, y, width, height} or [x, y, width, height]; call observe() first to zoom a named control');
+        const shot = await c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+        const imgId = extractImageIDFromResult(shot);
+        let crop = rect;
+        let origin = null;
+        let winBounds = null;
+        if (platform === 'linux') {
+          winBounds = await resolveLinuxWindowBounds(pid, window_id, shot);
+          const translated = translateLinuxWindowRect(rect, winBounds, true, window_id);
+          crop = translated.crop;
+          origin = translated.origin;
+        }
+        const baseRev = revisions.computer;
+        const transformed = await runVisualTransform(imgId, crop, overlay, desktopSurface, origin ? { window_origin: origin } : null);
+        return buildHandleZoomView(imgId, baseRev, transformed, winBounds);
+      };
       let linuxBringToFrontProbeCalls = 0;
       const bringToFront = async () => {
         linuxBringToFrontProbeCalls = 0;
@@ -4698,6 +5145,71 @@ const bridgeBytecode =
           full: fullWindow,
           screenshot,
           capture: screenshot,
+          zoom: (() => {
+            let cachedShotImgId = extractImageIDFromResult(result);
+            let cachedLinuxBounds = null;
+            const doViewZoom = async (rectOrTarget, opts) => {
+              if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+              const overlay = parseVisualOverlayOpts(opts, true);
+              let rect = parseVisualRectArg(rectOrTarget);
+              let resolvedToken = '';
+              if (!rect) {
+                if (platform === 'linux') {
+                  throw new Error('Linux desktop zoom requires explicit {x, y, width, height} or [x, y, width, height]');
+                }
+                if (isRoleNameTuple(rectOrTarget)) {
+                  resolvedToken = resolveWindowTarget(parsed.snapshotId, parsed.rows, rectOrTarget[0], rectOrTarget[1], parsed.unchangedFrom);
+                } else if (rectOrTarget && typeof rectOrTarget === 'object' && !Array.isArray(rectOrTarget) && typeof rectOrTarget.role === 'string') {
+                  resolvedToken = resolveWindowTarget(parsed.snapshotId, parsed.rows, rectOrTarget.role, rectOrTarget.name, parsed.unchangedFrom);
+                } else if (isNumericIndex(rectOrTarget)) {
+                  resolvedToken = resolveWindowTarget(parsed.snapshotId, parsed.rows, rectOrTarget, undefined, parsed.unchangedFrom);
+                } else {
+                  throw new Error('zoom requires {x, y, width, height}, [x, y, width, height], a numeric control index, or [role, name]');
+                }
+                if (!overlay.hasPadding) overlay.padding = 16;
+              }
+              if (!cachedShotImgId) {
+                const shotResult = await c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+                if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+                cachedShotImgId = extractImageIDFromResult(shotResult);
+                if (rect && platform === 'linux') {
+                  const revBefore = revisions.computer;
+                  cachedLinuxBounds = await resolveLinuxWindowBounds(pid, window_id, shotResult);
+                  if (activeRevision === revBefore && revisions.computer === revBefore + 1) {
+                    activeRevision = revisions.computer;
+                  }
+                }
+              } else if (rect && platform === 'linux' && !cachedLinuxBounds) {
+                const revBefore = revisions.computer;
+                cachedLinuxBounds = await resolveLinuxWindowBounds(pid, window_id, result);
+                if (activeRevision === revBefore && revisions.computer === revBefore + 1) {
+                  activeRevision = revisions.computer;
+                }
+              }
+              let origin = null;
+              if (rect && platform === 'linux') {
+                const translated = translateLinuxWindowRect(rect, cachedLinuxBounds, true, window_id);
+                rect = translated.crop;
+                origin = translated.origin;
+              }
+              const extra = {};
+              if (resolvedToken) extra.element_token = resolvedToken;
+              if (origin) extra.window_origin = origin;
+              const transformed = await runVisualTransform(cachedShotImgId, rect, overlay, desktopSurface, extra);
+              const legend = textOf(transformed);
+              return Object.freeze({
+                ...viewObj,
+                ...transformed,
+                pid,
+                window_id,
+                windowId: window_id,
+                content: transformed.content,
+                text: legend ? legend + '\\n\\n' + text : text,
+                zoom: doViewZoom,
+              });
+            };
+            return doViewZoom;
+          })(),
           bringToFront: viewBringToFront,
           bring_to_front: viewBringToFront,
           raiseToFront: viewBringToFront,
@@ -5077,6 +5589,7 @@ const bridgeBytecode =
         },
         screenshot,
         capture: screenshot,
+        zoom: handleZoom,
         bringToFront,
         bring_to_front: bringToFront,
         raiseToFront: bringToFront,
@@ -5625,11 +6138,11 @@ const bridgeBytecode =
         const keepExplicit = Boolean(coordObservation?.explicit && coordObservation.windowId === currentWindowId);
         return recordAppActionResult(await v[method](...args), keepExplicit);
       };
-      const screenshot = async () => {
+      const screenshot = async opts => {
         let shotWid = 0;
         const out = await runWithAppWindow(0, (p, w) => {
           shotWid = w;
-          return ui.window(p, w).screenshot();
+          return ui.window(p, w).screenshot(opts);
         });
         if (shotWid > 0) {
           coordObservation = { windowId: shotWid, revision: revisions.computer, explicit: false };
@@ -5701,6 +6214,28 @@ const bridgeBytecode =
           }
           throw err;
         }
+      };
+      const zoom = async (rectOrTarget, opts) => {
+        parseVisualOverlayOpts(opts, true);
+        if (parseVisualRectArg(rectOrTarget)) {
+          let shotWid = 0;
+          const out = await runWithAppWindow(0, (p, w) => {
+            shotWid = w;
+            return ui.window(p, w).zoom(rectOrTarget, opts);
+          });
+          if (shotWid > 0) {
+            coordObservation = { windowId: shotWid, revision: revisions.computer, explicit: false };
+          } else {
+            coordObservation = null;
+          }
+          return out;
+        }
+        const v = await ensureView();
+        const out = await v.zoom(rectOrTarget, opts);
+        if (currentWindowId > 0) {
+          coordObservation = { windowId: currentWindowId, revision: revisions.computer, explicit: false };
+        }
+        return out;
       };
       const invokeMenu = async (...args) => {
         if (platform !== 'darwin') {
@@ -6472,6 +7007,7 @@ const bridgeBytecode =
         },
         screenshot,
         capture: screenshot,
+        zoom,
         bringToFront,
         bring_to_front: bringToFront,
         raiseToFront: bringToFront,
@@ -6752,7 +7288,7 @@ function annotateGuestError(errMessage) {
     return `${errMessage} (v.text, v.url, and v.title are plain strings, not functions; read them without ())`;
   }
   if (
-    /(?:^|[^\w$.])ui\.(?:click|doubleClick|double_click|rightClick|right_click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|bring_to_front|bringToFront|invoke_menu|invokeMenu|list_windows|get_window_state)\s*\(/.test(
+    /(?:^|[^\w$.])ui\.(?:click|doubleClick|double_click|rightClick|right_click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|zoom|bring_to_front|bringToFront|invoke_menu|invokeMenu|list_windows|get_window_state)\s*\(/.test(
       currentCode,
     )
   ) {

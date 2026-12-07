@@ -1328,33 +1328,8 @@ func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments ma
 	// Like Codex's getAXState, macOS and Windows reads are text unless the
 	// Agent asks for pixels. A window without a readable tree is read again
 	// with them.
-	if name == "get_window_state" && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
-		if _, ok := arguments["include_screenshot"]; !ok && arguments["include_accessibility_tree"] != false {
-			arguments["include_screenshot"], textRead = false, true
-		}
-		// On macOS full reads, ask cua-driver for both markdown and structured
-		// elements so we can annotate untitled window chrome buttons
-		// (AXCloseButton/AXMinimizeButton/AXZoomButton) before stripping
-		// structuredContent. Incremental diffs omit tree_format because Cua
-		// requires default markdown format for since="latest".
-		if runtime.GOOS == "darwin" && arguments["include_accessibility_tree"] != false {
-			if _, hasFormat := arguments["tree_format"]; !hasFormat {
-				if since, _ := arguments["since"].(string); since == "" {
-					arguments["tree_format"] = "both"
-				}
-			}
-		}
-		// Cua stops at 250 nodes, which cuts a Finder or Windows tree; the
-		// Agent then navigates blindly or misses controls.
-		if _, ok := arguments["max_elements"]; !ok {
-			arguments["max_elements"] = float64(500)
-		}
-		// Cua's 1000 ms walk budget cuts a browser page or rich UIA tree,
-		// and a cut tree reads as degraded, so the read fell back to a
-		// screenshot the model then had to read again as text.
-		if _, ok := arguments["timeout_ms"]; !ok {
-			arguments["timeout_ms"] = float64(windowReadTimeoutMs)
-		}
+	if name == "get_window_state" {
+		textRead = applyDefaultWindowStateArgs(runtime.GOOS, arguments)
 	}
 	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && arguments["scope"] != "desktop" {
 		c.scalePointerArgs(name, arguments)
@@ -2992,6 +2967,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		result = compactScriptResult(result)
 	}
 	if err == nil && textResultTools[name] {
+		result = withWindowGeometry(result)
 		result = withoutStructured(result)
 	}
 	if err == nil {
@@ -3009,6 +2985,99 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 // call log. list_windows keeps it: its text only counts the windows.
 var textResultTools = map[string]bool{"get_window_state": true, "run_script": true, "click": true, "double_click": true, "right_click": true,
 	"drag": true, "scroll": true, "type_text": true, "set_value": true, "press_key": true, "hotkey": true, "invoke_menu": true}
+
+// applyDefaultWindowStateArgs configures full get_window_state arguments on
+// macOS and Windows, including tree_format="both" on non-diff tree reads so
+// structured element bounds are available for chrome button annotation and
+// desktop control zoom before withoutStructured strips structuredContent.
+func applyDefaultWindowStateArgs(goos string, arguments map[string]any) (textRead bool) {
+	if goos != "darwin" && goos != "windows" {
+		return false
+	}
+	if _, ok := arguments["include_screenshot"]; !ok && arguments["include_accessibility_tree"] != false {
+		arguments["include_screenshot"], textRead = false, true
+	}
+	if arguments["include_accessibility_tree"] != false {
+		if _, hasFormat := arguments["tree_format"]; !hasFormat {
+			if since, _ := arguments["since"].(string); since == "" {
+				arguments["tree_format"] = "both"
+			}
+		}
+	}
+	if _, ok := arguments["max_elements"]; !ok {
+		arguments["max_elements"] = float64(500)
+	}
+	if _, ok := arguments["timeout_ms"]; !ok {
+		arguments["timeout_ms"] = float64(windowReadTimeoutMs)
+	}
+	return textRead
+}
+
+type windowElementGeometry struct {
+	Index int     `json:"i"`
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	W     float64 `json:"w"`
+	H     float64 `json:"h"`
+}
+
+type windowGeometry struct {
+	SnapshotID string                  `json:"snapshot_id"`
+	Bounds     cuaWindowBounds         `json:"window_bounds"`
+	Elements   []windowElementGeometry `json:"elements"`
+}
+
+// withWindowGeometry copies compact snapshot element bounding boxes from
+// structuredContent into internal _window_geometry before withoutStructured
+// strips structuredContent for text-first tool clients. uiExecution consumes
+// and strips _window_geometry before guest code or the model sees the reply.
+func withWindowGeometry(result json.RawMessage) json.RawMessage {
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			SnapshotID   string             `json:"snapshot_id"`
+			WindowBounds *cuaWindowBounds   `json:"window_bounds"`
+			Elements     []cuaElementRecord `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError || parsed.Structured.SnapshotID == "" || parsed.Structured.WindowBounds == nil {
+		return result
+	}
+	if parsed.Structured.WindowBounds.Width <= 0 || parsed.Structured.WindowBounds.Height <= 0 {
+		return result
+	}
+	elems := make([]windowElementGeometry, 0, len(parsed.Structured.Elements))
+	for _, el := range parsed.Structured.Elements {
+		if el.Frame == nil || el.Frame.W <= 0 || el.Frame.H <= 0 {
+			continue
+		}
+		elems = append(elems, windowElementGeometry{
+			Index: el.ElementIndex,
+			X:     el.Frame.X,
+			Y:     el.Frame.Y,
+			W:     el.Frame.W,
+			H:     el.Frame.H,
+		})
+	}
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	encodedGeom, err := json.Marshal(windowGeometry{
+		SnapshotID: parsed.Structured.SnapshotID,
+		Bounds:     *parsed.Structured.WindowBounds,
+		Elements:   elems,
+	})
+	if err != nil {
+		return result
+	}
+	reply["_window_geometry"] = encodedGeom
+	out, err := json.Marshal(reply)
+	if err != nil {
+		return result
+	}
+	return out
+}
 
 // withoutStructured drops a result's structuredContent.
 func withoutStructured(result json.RawMessage) json.RawMessage {

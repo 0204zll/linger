@@ -61,7 +61,7 @@ func TestUnifiedUIBrowserLive(t *testing.T) {
 	if port == "" {
 		t.Fatal("Chrome did not open debugging port")
 	}
-	var submits, gridClicks, childCloses, parentClicks, expectSaves atomic.Int32
+	var submits, gridClicks, childCloses, parentClicks, expectSaves, canvasSOMClicks atomic.Int32
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
@@ -90,6 +90,27 @@ document.querySelector('canvas').onclick=e=>{navigator.sendBeacon(window.opener?
 			parentClicks.Add(1)
 		case "/next":
 			_, _ = fmt.Fprint(w, `<h1>Second page</h1><form id="f"><label>Note: Jo's order<input name="note"></label><button>Save #42</button></form><script>f.onsubmit=async e=>{e.preventDefault();await fetch('/saved',{method:'POST'});setTimeout(()=>document.body.innerHTML='<h1>Saved</h1>',150)}</script>`)
+		case "/canvas-som":
+			_, _ = fmt.Fprint(w, `<!doctype html><title>Canvas SOM Fixture</title><body style="margin:0;background:#f8fafc">
+<div id="hdr" style="height:40px;padding:10px 20px">Canvas Target: <span id="hit">none</span> | DOM mutations: <span id="mutations">0</span></div>
+<canvas id="board" width="240" height="240" style="position:absolute;left:20px;top:60px;background:#ffffff"></canvas>
+<script>
+const cv=document.getElementById('board'), ctx=cv.getContext('2d');
+for(let r=0;r<6;r++){for(let c=0;c<6;c++){ctx.fillStyle=(r+c)%2?'#e2e8f0':'#f1f5f9';ctx.fillRect(c*40,r*40,40,40);}}
+// Highlight target tile (row=3, col=2) -> canvas x=[80..120], y=[120..160] -> viewport x=[100..140], y=[180..220], center (120,200)
+ctx.fillStyle='#dc2626';ctx.fillRect(84,124,32,32);
+let muts=0;
+new MutationObserver(records=>{for(const rec of records){if(rec.target.id!=='hit'&&rec.target.id!=='mutations')muts++;}}).observe(document.body,{childList:true,subtree:true,attributes:true});
+cv.onclick=async e=>{
+  const col=Math.floor(e.offsetX/40), row=Math.floor(e.offsetY/40);
+  await fetch('/canvas-som-hit?r='+row+'&c='+col,{method:'POST'});
+  document.getElementById('mutations').textContent=String(muts);
+  document.getElementById('hit').textContent=row+','+col;
+};
+</script></body>`)
+		case "/canvas-som-hit":
+			canvasSOMClicks.Add(1)
+			_, _ = fmt.Fprint(w, "ok")
 		case "/saved":
 			submits.Add(1)
 			_, _ = fmt.Fprint(w, "ok")
@@ -651,7 +672,49 @@ return { url: v.url, title: v.title };
 	if !strings.Contains(string(validExpect), "#confirmed") || expectSaves.Load() != 1 {
 		t.Fatalf("live post-write expect did not verify single async save: saves=%d out=%s", expectSaves.Load(), validExpect)
 	}
-	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; post-write v.expect; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
+	// Live HTML5 <canvas> v.zoom(rect, {som: true, grid: 6}) + zero-DOM-mutation + exact clickAt hit.
+	canvasURL, _ := json.Marshal(fixture.URL + "/canvas-som")
+	zoomedCanvas := check(`const v = await ui.page(` + string(canvasURL) + `); return await v.zoom({x: 20, y: 60, width: 240, height: 240}, {som: true, grid: 6});`)
+	if !strings.Contains(string(zoomedCanvas), `"type":"image"`) || !strings.Contains(string(zoomedCanvas), "C4=(120,200)") {
+		t.Fatalf("live canvas zoom missing PNG or C4=(120,200) legend: %s", zoomedCanvas)
+	}
+	var zoomReply struct {
+		Content []struct{ Type, MimeType, Data string }
+	}
+	if err := json.Unmarshal(zoomedCanvas, &zoomReply); err != nil {
+		t.Fatal(err)
+	}
+	foundZoomPNG := false
+	for _, part := range zoomReply.Content {
+		if part.Type == "image" {
+			rawPNG, decErr := base64.StdEncoding.DecodeString(part.Data)
+			if decErr != nil {
+				t.Fatal(decErr)
+			}
+			img, decErr := png.Decode(bytes.NewReader(rawPNG))
+			if decErr != nil {
+				t.Fatal(decErr)
+			}
+			if img.Bounds().Dx() != 720 || img.Bounds().Dy() != 720 {
+				t.Fatalf("live canvas zoom PNG = %v, want 720x720", img.Bounds())
+			}
+			foundZoomPNG = true
+		}
+	}
+	if !foundZoomPNG {
+		t.Fatal("live canvas zoom did not deliver PNG")
+	}
+	// Clicking outside the delivered zoom crop [20..260, 60..300] must fail before dispatch.
+	outsideZoom := f.execute(t, `return await ui.clickAt(500, 200);`)
+	if !strings.Contains(string(outsideZoom), "outside the delivered zoomed viewport region") || canvasSOMClicks.Load() != 0 {
+		t.Fatalf("click outside live zoom crop was not blocked: %s (clicks=%d)", outsideZoom, canvasSOMClicks.Load())
+	}
+	// Clicking exact C4=(120,200) hits canvas cell (row=3, col=2) with zero DOM mutations from zoom/SoM.
+	hitCanvas := check(`return await ui.clickAt(120, 200, {visual: 'always', som: true});`)
+	if canvasSOMClicks.Load() != 1 || !strings.Contains(string(hitCanvas), "3,2") || !strings.Contains(string(hitCanvas), "DOM mutations: 0") || !strings.Contains(string(hitCanvas), "SoM grid") {
+		t.Fatalf("live canvas zoom+clickAt failed: clicks=%d reply=%s", canvasSOMClicks.Load(), hitCanvas)
+	}
+	t.Log("public ui_exec/ui_reset; actual MCP two-page async form; post-write v.expect; visual zoom/SoM; state retained; one submit; native image; pre-click occlusion & freshness matrix; reset retained page/profile")
 }
 
 func runBrowserPreClickOcclusionLiveChecks(

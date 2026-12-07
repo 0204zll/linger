@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -62,9 +65,22 @@ type deliveredWindowFrame struct {
 	frameFingerprint
 }
 
+type viewportImageScope struct {
+	rect image.Rectangle
+	full bool
+}
+
 type retainedImage struct {
-	part   json.RawMessage
-	window deliveredWindowFrame
+	part          json.RawMessage
+	window        deliveredWindowFrame
+	rawBytes      []byte
+	sourceImageID string
+	logicalW      int
+	logicalH      int
+	deliveredW    int
+	deliveredH    int
+	viewportObs   string
+	viewportScope viewportImageScope
 }
 
 // uiExecution keeps script state for one Operation and execution lease.
@@ -89,18 +105,25 @@ type uiExecution struct {
 	// browserDispatched records whether this execution dispatched a browser call
 	// past token validation; pure pre-dispatch JS throws keep an already
 	// delivered viewportObservation valid for the next retry.
-	browserDispatched   bool
-	viewportObservation string
-	viewportImageID     string
-	viewportDelivered   bool
+	browserDispatched      bool
+	visualTransformed      bool
+	viewportObservation    string
+	viewportImageIDs       map[string]viewportImageScope
+	viewportDelivered      bool
+	viewportDeliveredFull  bool
+	viewportDeliveredRects []image.Rectangle
 	// unknown keeps every unknown-outcome receipt for the Operation; a lost
 	// response or a reset must not hide which action may have applied.
-	unknown     []uiDispatchReceipt
-	lastResults map[string]json.RawMessage
-	images      map[string]retainedImage
-	delivered   deliveredWindowFrame
-	imageBytes  int
-	generation  uint64
+	unknown             []uiDispatchReceipt
+	lastResults         map[string]json.RawMessage
+	images              map[string]retainedImage
+	delivered           deliveredWindowFrame
+	imageBytes          int
+	zoomSourceBytes     int
+	zoomSourceOrder     []string
+	windowGeometries    map[string]windowGeometry
+	windowGeometryOrder []string
+	generation          uint64
 	// Loop guard across ui_exec calls (intentionally NOT cleared by ui_reset).
 	lastFailCodeHash string
 	lastFailErrSig   string
@@ -128,7 +151,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return errors.New("managed UI JavaScript runtime is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}}
+	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, goos: m.goos}
 	for _, endpoint := range endpoints {
 		if endpoint.Name != "computer" && endpoint.Name != "browser" {
 			cancel()
@@ -137,13 +160,13 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
 	}
 	u.engine = engine
-	server, err := openToolServer(ctx, identity, unifiedUITools(), u.call, unifiedToolTimeout)
+	server, err := openToolServer(ctx, identity, unifiedUIToolsForOS(u.targetOS()), u.call, unifiedToolTimeout)
 	if err != nil {
 		return errors.Join(err, u.close())
 	}
@@ -158,10 +181,14 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 }
 
 func unifiedUITools() []tool {
+	return unifiedUIToolsForOS(runtime.GOOS)
+}
+
+func unifiedUIToolsForOS(goos string) []tool {
 	return []tool{
 		{
 			Name:        "ui_exec",
-			Description: uiExecDescription(runtime.GOOS),
+			Description: uiExecDescription(goos),
 			InputSchema: schema(map[string]any{
 				"code": map[string]any{"type": "string", "minLength": 1, "maxLength": 65536, "description": "Async JavaScript body. Put repeated decisions in a for loop: inspect v.text, stop on completion or ambiguity, derive values from that view, then assign each awaited action back to v. " +
 					"Return what you read, e.g. return v (or extracted data). Do not yield between known stages. Single-step tasks need no loop."},
@@ -278,6 +305,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	u.lastDriverCode = ""
 	u.lastDriverOccluder = nil
 	u.browserDispatched = false
+	u.visualTransformed = false
 	u.lastResults = map[string]json.RawMessage{}
 	u.syncImageGeneration(u.engine.Generation(), false)
 	result, err := u.engine.Exec(ctx, scheduling, input.Code)
@@ -287,7 +315,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if len(u.receipts) > 0 {
 		u.anyDriverAction = true
 	}
-	hasRetainedImage := outputHasRetainedImage(result.Output)
+	hasRetainedImage := outputHasRetainedImage(result.Output) || u.visualTransformed
 	isPureHelp := u.helpCalled && isPureUIHelpScript(input.Code)
 	// console.log() and plain-text ui.emit() populate result.Output without
 	// executing any browser/desktop action; only driver receipts, retained
@@ -406,13 +434,15 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	expandedBytes := 0
 	hasImage := false
 	deliveredViewport := false
+	deliveredViewportFull := false
+	var deliveredViewportRects []image.Rectangle
 	lastWindow := u.delivered
 	emittedTextBytes := 0
 	expand := func(outputs []json.RawMessage) bool {
 		for _, output := range outputs {
 			var outputHasImage bool
 			candidate := lastWindow
-			parts, expandErr := u.expandContent(output, 0, &outputHasImage, &deliveredViewport, &candidate, &emittedTextBytes)
+			parts, expandErr := u.expandContent(output, 0, &outputHasImage, &deliveredViewport, &deliveredViewportFull, &deliveredViewportRects, &candidate, &emittedTextBytes)
 			for _, part := range parts {
 				expandedBytes += len(part)
 			}
@@ -480,18 +510,22 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.delivered = lastWindow
 		if deliveredViewport {
 			u.viewportDelivered = true
+			u.viewportDeliveredFull = deliveredViewportFull
+			u.viewportDeliveredRects = deliveredViewportRects
 		}
 	} else {
 		if u.browserDispatched {
 			u.viewportObservation = ""
 			u.viewportDelivered = false
+			u.viewportDeliveredFull = false
+			u.viewportDeliveredRects = nil
 		}
 		if hasImage {
 			// A partial error response cannot establish which frames were shown.
 			u.delivered = deliveredWindowFrame{}
 		}
 	}
-	u.viewportImageID = ""
+	u.viewportImageIDs = nil
 	return encodedReply, encodeErr
 }
 
@@ -1550,6 +1584,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		u.helpCalled = true
 		return u.help(ctx, call.Method)
 	}
+	if call.Namespace == "visual" {
+		skipDriverFailed = true
+		return u.handleVisualCall(call.Method, call.Arguments)
+	}
 	endpoint, ok := u.endpoints[call.Namespace]
 	if !ok {
 		return nil, errUIModalityUnsupported
@@ -1595,6 +1633,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 	}
 	if call.Namespace == "browser" {
+		rawCallArgs := call.Arguments
 		token, bound := object["expectedObservation"]
 		if call.Method == "mouse_click_xy" && !bound {
 			if u.viewportObservation == "" || !u.viewportDelivered {
@@ -1612,8 +1651,20 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 				return nil, errViewportExpired
 			}
 		}
+		if call.Method == "mouse_click_xy" {
+			x, y, canonicalArgs, parseErr := parseStrictMouseClickXY(rawCallArgs, u.viewportObservation)
+			if parseErr != nil {
+				u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
+				return nil, parseErr
+			}
+			if !u.viewportDeliveredFull && !pointInAnyRect(x, y, u.viewportDeliveredRects) {
+				u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
+				return nil, errors.New("click coordinates fall outside the delivered zoomed viewport region; capture the full viewport or zoom into the target region first")
+			}
+			call.Arguments = canonicalArgs
+		}
 		u.browserDispatched = true
-		u.viewportObservation, u.viewportImageID, u.viewportDelivered = "", "", false
+		u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
 	}
 	if call.Namespace == "computer" && name == "launch_app" {
 		var launchArgs map[string]any
@@ -1928,13 +1979,17 @@ func (u *uiExecution) syncImageGeneration(generation uint64, preserveViewport bo
 		return
 	}
 	u.generation = generation
-	u.viewportImageID = ""
+	u.viewportImageIDs = nil
 	if !preserveViewport {
-		u.viewportObservation, u.viewportDelivered = "", false
+		u.viewportObservation, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", false, false, nil
 	}
 	u.images = map[string]retainedImage{}
 	u.delivered = deliveredWindowFrame{}
 	u.imageBytes = 0
+	u.zoomSourceBytes = 0
+	u.zoomSourceOrder = nil
+	u.windowGeometries = nil
+	u.windowGeometryOrder = nil
 }
 
 func (u *uiExecution) availableNamespaces() []string {
@@ -2149,16 +2204,314 @@ func (u *uiExecution) rpc(ctx context.Context, endpoint mcpproxy.ToolEndpoint, m
 	return envelope.Result, nil
 }
 
-func (u *uiExecution) retainImages(raw json.RawMessage, call uiruntime.Call) (json.RawMessage, error) {
-	if call.Namespace == "browser" {
-		raw = compactScreenshots(raw)
+func pointInAnyRect(x, y int, rects []image.Rectangle) bool {
+	for _, r := range rects {
+		if x >= r.Min.X && x < r.Max.X && y >= r.Min.Y && y < r.Max.Y {
+			return true
+		}
 	}
+	return false
+}
+
+const maxRetainedWindowGeometries = 16
+
+// parseStrictMouseClickXY validates top-level mouse_click_xy JSON arguments
+// with exact case-sensitive key uniqueness (rejecting mixed-case aliases such
+// as "X"/"Y" or duplicate keys) and rebuilds canonical lowercase arguments so
+// the driver receives the exact coordinates verified against delivered crops.
+func parseStrictMouseClickXY(raw json.RawMessage, expectedObs string) (int, int, json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return 0, 0, nil, errors.New("mouse_click_xy arguments must be a JSON object")
+	}
+	seenExact := map[string]bool{}
+	seenFold := map[string]string{}
+	fields := map[string]json.RawMessage{}
+	for dec.More() {
+		keyTok, kErr := dec.Token()
+		if kErr != nil {
+			return 0, 0, nil, errors.New("invalid mouse_click_xy arguments")
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return 0, 0, nil, errors.New("invalid mouse_click_xy argument key")
+		}
+		lower := strings.ToLower(key)
+		if seenExact[key] {
+			return 0, 0, nil, fmt.Errorf("duplicate mouse_click_xy field %q", key)
+		}
+		if prev, dupFold := seenFold[lower]; dupFold {
+			return 0, 0, nil, fmt.Errorf("ambiguous mouse_click_xy fields %q and %q", prev, key)
+		}
+		if (lower == "x" && key != "x") || (lower == "y" && key != "y") || (lower == "expectedobservation" && key != "expectedObservation") {
+			return 0, 0, nil, fmt.Errorf("mouse_click_xy field %q must use canonical casing", key)
+		}
+		seenExact[key] = true
+		seenFold[lower] = key
+		var val json.RawMessage
+		if vErr := dec.Decode(&val); vErr != nil {
+			return 0, 0, nil, errors.New("invalid mouse_click_xy field value")
+		}
+		fields[key] = val
+	}
+	if endTok, endErr := dec.Token(); endErr != nil || endTok != json.Delim('}') {
+		return 0, 0, nil, errors.New("malformed mouse_click_xy arguments")
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return 0, 0, nil, errors.New("trailing data in mouse_click_xy arguments")
+	}
+	parseCoord := func(key string) (int, error) {
+		rawVal, ok := fields[key]
+		if !ok {
+			return 0, fmt.Errorf("mouse_click_xy requires integer %q", key)
+		}
+		trimmed := bytes.TrimSpace(rawVal)
+		if len(trimmed) == 0 || trimmed[0] == '"' {
+			return 0, fmt.Errorf("mouse_click_xy %q must be a nonnegative JSON integer", key)
+		}
+		d := json.NewDecoder(bytes.NewReader(trimmed))
+		d.UseNumber()
+		tok, err := d.Token()
+		num, isNum := tok.(json.Number)
+		if err != nil || !isNum || d.Decode(new(any)) != io.EOF {
+			return 0, fmt.Errorf("mouse_click_xy %q must be a nonnegative JSON integer", key)
+		}
+		v, err := strconv.ParseInt(num.String(), 10, 64)
+		if err != nil || v < 0 || v > math.MaxInt32 {
+			return 0, fmt.Errorf("mouse_click_xy %q must be a nonnegative JSON integer", key)
+		}
+		return int(v), nil
+	}
+	x, err := parseCoord("x")
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	y, err := parseCoord("y")
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	fields["x"], _ = json.Marshal(x)
+	fields["y"], _ = json.Marshal(y)
+	if expectedObs != "" {
+		fields["expectedObservation"], _ = json.Marshal(expectedObs)
+	}
+	canonical, err := json.Marshal(fields)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return x, y, canonical, nil
+}
+
+func (u *uiExecution) storeWindowGeometry(geom windowGeometry) {
+	if geom.SnapshotID == "" || geom.Bounds.Width <= 0 || geom.Bounds.Height <= 0 {
+		return
+	}
+	if u.windowGeometries == nil {
+		u.windowGeometries = map[string]windowGeometry{}
+	}
+	if _, exists := u.windowGeometries[geom.SnapshotID]; !exists {
+		for len(u.windowGeometryOrder) >= maxRetainedWindowGeometries {
+			old := u.windowGeometryOrder[0]
+			u.windowGeometryOrder = u.windowGeometryOrder[1:]
+			delete(u.windowGeometries, old)
+		}
+		u.windowGeometryOrder = append(u.windowGeometryOrder, geom.SnapshotID)
+	}
+	u.windowGeometries[geom.SnapshotID] = geom
+}
+
+func (u *uiExecution) resolveWindowElementCrop(token string, logicalW, logicalH int) (*visualRect, error) {
+	colon := strings.LastIndexByte(token, ':')
+	if colon <= 0 || colon >= len(token)-1 {
+		return nil, errors.New("invalid element_token; observe again or pass explicit {x, y, width, height} to v.zoom()")
+	}
+	snapID := token[:colon]
+	idx, err := strconv.Atoi(token[colon+1:])
+	if err != nil {
+		return nil, errors.New("invalid element index in element_token")
+	}
+	geom, ok := u.windowGeometries[snapID]
+	if !ok || geom.Bounds.Width <= 0 || geom.Bounds.Height <= 0 {
+		return nil, errors.New("control bounding box is unavailable for this snapshot; observe with {full: true} or pass explicit {x, y, width, height} to v.zoom()")
+	}
+	for _, el := range geom.Elements {
+		if el.Index != idx {
+			continue
+		}
+		relX := el.X - geom.Bounds.X
+		relY := el.Y - geom.Bounds.Y
+		sx := 1.0
+		sy := 1.0
+		if logicalW > 0 && logicalH > 0 {
+			sx = float64(logicalW) / geom.Bounds.Width
+			sy = float64(logicalH) / geom.Bounds.Height
+		}
+		return &visualRect{
+			X:      int(math.Round(relX * sx)),
+			Y:      int(math.Round(relY * sy)),
+			Width:  max(1, int(math.Round(el.W*sx))),
+			Height: max(1, int(math.Round(el.H*sy))),
+		}, nil
+	}
+	return nil, errors.New("control bounding box is unavailable for this element; observe with {full: true} or pass explicit {x, y, width, height} to v.zoom()")
+}
+
+func (u *uiExecution) storeZoomSource(id string, raw []byte) {
+	if len(raw) == 0 || len(raw) > maxZoomSourceBytes {
+		return
+	}
+	img, ok := u.images[id]
+	if !ok {
+		return
+	}
+	for len(u.zoomSourceOrder) > 0 && u.zoomSourceBytes+len(raw) > maxZoomSourceBytes {
+		oldID := u.zoomSourceOrder[0]
+		u.zoomSourceOrder = u.zoomSourceOrder[1:]
+		if old, exists := u.images[oldID]; exists && len(old.rawBytes) > 0 {
+			u.zoomSourceBytes -= len(old.rawBytes)
+			old.rawBytes = nil
+			u.images[oldID] = old
+		}
+	}
+	if u.zoomSourceBytes < 0 {
+		u.zoomSourceBytes = 0
+	}
+	img.rawBytes = raw
+	u.images[id] = img
+	u.zoomSourceBytes += len(raw)
+	u.zoomSourceOrder = append(u.zoomSourceOrder, id)
+}
+
+func (u *uiExecution) handleVisualCall(method string, rawArgs json.RawMessage) (json.RawMessage, error) {
+	if method != "transform" {
+		return nil, fmt.Errorf("UI method is unavailable: visual.%s", method)
+	}
+	var req visualTransformRequest
+	if err := decodeUI(rawArgs, &req); err != nil {
+		return nil, fmt.Errorf("invalid visual.transform arguments: %w", err)
+	}
+	if strings.TrimSpace(req.ImageID) == "" {
+		return nil, errors.New("visual.transform requires a non-empty image_id")
+	}
+	src, ok := u.images[req.ImageID]
+	if !ok || len(src.part) == 0 {
+		return nil, errors.New("UI image handle is stale or unavailable; capture or observe again")
+	}
+	// Always read pixels from the clean un-annotated root capture so chaining
+	// capture({som:true}).zoom(...) or zoom(...).zoom(...) never double-draws
+	// overlays or misinterprets sub-crop coordinates.
+	rootID := req.ImageID
+	pixelSrc := src
+	if src.sourceImageID != "" {
+		if root, exists := u.images[src.sourceImageID]; exists && len(root.part) > 0 {
+			rootID = src.sourceImageID
+			pixelSrc = root
+		} else {
+			return nil, errors.New("UI image handle is stale or unavailable; capture or observe again")
+		}
+	}
+	srcBytes := pixelSrc.rawBytes
+	if len(srcBytes) == 0 {
+		var imgPart struct {
+			Data string `json:"data"`
+		}
+		if json.Unmarshal(pixelSrc.part, &imgPart) == nil && imgPart.Data != "" {
+			if decoded, err := base64.StdEncoding.DecodeString(imgPart.Data); err == nil {
+				srcBytes = decoded
+			}
+		}
+	}
+	if req.Crop == nil && strings.TrimSpace(req.ElementToken) != "" {
+		resolvedCrop, resolveErr := u.resolveWindowElementCrop(strings.TrimSpace(req.ElementToken), pixelSrc.logicalW, pixelSrc.logicalH)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		req.Crop = resolvedCrop
+	}
+	res, err := renderVisualTransform(srcBytes, pixelSrc.logicalW, pixelSrc.logicalH, req)
+	if err != nil {
+		return nil, err
+	}
+	if u.imageBytes+len(res.ImagePart) > uiImageBudget {
+		return nil, errors.New("Image omitted: the UI image budget is exhausted. Call ui_reset to capture more images.")
+	}
+	u.visualTransformed = true
+	newID := rand.Text()
+	entry := retainedImage{
+		part:          res.ImagePart,
+		sourceImageID: rootID,
+		logicalW:      res.LogicalWidth,
+		logicalH:      res.LogicalHeight,
+		deliveredW:    res.DeliveredWidth,
+		deliveredH:    res.DeliveredHeight,
+	}
+	var meta map[string]any
+	rootScope, validRoot := u.viewportImageIDs[rootID]
+	if _, validReq := u.viewportImageIDs[req.ImageID]; validReq && validRoot && u.viewportObservation != "" && pixelSrc.viewportObs == u.viewportObservation {
+		newScope := viewportImageScope{rect: res.LogicalCrop, full: req.Crop == nil && rootScope.full}
+		if !newScope.full && !rootScope.rect.Empty() {
+			newScope.rect = res.LogicalCrop.Intersect(rootScope.rect)
+		}
+		if !newScope.rect.Empty() {
+			if u.viewportImageIDs == nil {
+				u.viewportImageIDs = map[string]viewportImageScope{}
+			}
+			u.viewportImageIDs[newID] = newScope
+			entry.viewportObs = src.viewportObs
+			entry.viewportScope = newScope
+			meta = map[string]any{
+				"viewportObservation": src.viewportObs,
+				"viewportPixels":      true,
+			}
+		}
+	}
+	u.images[newID] = entry
+	u.imageBytes += len(res.ImagePart)
+	structured := map[string]any{
+		"logical_width":  res.LogicalWidth,
+		"logical_height": res.LogicalHeight,
+		"image_width":    res.DeliveredWidth,
+		"image_height":   res.DeliveredHeight,
+		"crop": map[string]int{
+			"x":      res.LogicalCrop.Min.X,
+			"y":      res.LogicalCrop.Min.Y,
+			"width":  res.LogicalCrop.Dx(),
+			"height": res.LogicalCrop.Dy(),
+		},
+		"som": res.HasSOM,
+	}
+	if res.HasSOM {
+		structured["grid_cols"] = res.GridCols
+		structured["grid_rows"] = res.GridRows
+	}
+	payload := map[string]any{
+		"content": []any{
+			map[string]string{"type": "text", "text": res.LegendText},
+			map[string]string{"type": "image", "image_id": newID},
+		},
+		"structuredContent": structured,
+	}
+	if meta != nil {
+		payload["_meta"] = meta
+	}
+	return json.Marshal(payload)
+}
+
+func (u *uiExecution) retainImages(raw json.RawMessage, call uiruntime.Call) (json.RawMessage, error) {
 	var result map[string]json.RawMessage
 	if json.Unmarshal(raw, &result) != nil {
 		return nil, errors.New("invalid UI result")
 	}
 	var content []json.RawMessage
 	if len(result["content"]) == 0 {
+		if result["_window_geometry"] != nil {
+			delete(result, "_window_geometry")
+			if cleaned, mErr := json.Marshal(result); mErr == nil {
+				return cleaned, nil
+			}
+		}
 		return raw, nil
 	}
 	if err := json.Unmarshal(result["content"], &content); err != nil {
@@ -2170,17 +2523,43 @@ func (u *uiExecution) retainImages(raw json.RawMessage, call uiruntime.Call) (js
 		WindowID int64 `json:"window_id"`
 		Visual   string
 	}
+	if geomRaw := result["_window_geometry"]; geomRaw != nil {
+		delete(result, "_window_geometry")
+		var geom windowGeometry
+		if json.Unmarshal(geomRaw, &geom) == nil {
+			u.storeWindowGeometry(geom)
+		}
+	} else if call.Namespace == "computer" && len(result["structuredContent"]) > 0 {
+		var sc struct {
+			SnapshotID   string             `json:"snapshot_id"`
+			WindowBounds *cuaWindowBounds   `json:"window_bounds"`
+			Elements     []cuaElementRecord `json:"elements"`
+		}
+		if json.Unmarshal(result["structuredContent"], &sc) == nil && sc.SnapshotID != "" && sc.WindowBounds != nil && sc.WindowBounds.Width > 0 && sc.WindowBounds.Height > 0 {
+			elems := make([]windowElementGeometry, 0, len(sc.Elements))
+			for _, el := range sc.Elements {
+				if el.Frame == nil || el.Frame.W <= 0 || el.Frame.H <= 0 {
+					continue
+				}
+				elems = append(elems, windowElementGeometry{Index: el.ElementIndex, X: el.Frame.X, Y: el.Frame.Y, W: el.Frame.W, H: el.Frame.H})
+			}
+			u.storeWindowGeometry(windowGeometry{SnapshotID: sc.SnapshotID, Bounds: *sc.WindowBounds, Elements: elems})
+		}
+	}
 	if frame := result["_window_frame"]; frame != nil {
 		delete(result, "_window_frame")
 		if call.Namespace == "computer" && call.Method == "click" && json.Unmarshal(call.Arguments, &options) == nil && json.Unmarshal(frame, &window.frameFingerprint) == nil {
 			window.pid, window.windowID = options.PID, options.WindowID
 		}
 	}
-	var meta struct{ ViewportPixels bool }
+	var meta struct {
+		ViewportObservation string `json:"viewportObservation"`
+		ViewportPixels      bool   `json:"viewportPixels"`
+	}
 	if call.Namespace == "browser" && call.Method == "take_screenshot" {
 		_ = json.Unmarshal(result["_meta"], &meta)
 	}
-	kept := content[:0]
+	kept := make([]json.RawMessage, 0, len(content))
 	for _, part := range content {
 		var kind struct{ Type string }
 		if json.Unmarshal(part, &kind) != nil {
@@ -2203,6 +2582,30 @@ func (u *uiExecution) retainImages(raw json.RawMessage, call uiruntime.Call) (js
 				continue
 			}
 		}
+		var info imageScaleInfo
+		var rawSource []byte
+		var scaleNote string
+		var decodedOK bool
+		var prepErr error
+		switch {
+		case call.Namespace == "browser":
+			part, info, rawSource, scaleNote, decodedOK, prepErr = prepareOptimalImagePart(part, optimalScreenshotMaxEdge, "browser", meta.ViewportPixels)
+		default:
+			// Scale wide (>1280px) desktop frames for delivery after retaining
+			// full logical source bytes for zoom crops (cua_images already fingerprinted).
+			part, info, rawSource, scaleNote, decodedOK, prepErr = prepareOptimalImagePart(part, optimalScreenshotMaxEdge, "desktop", false)
+		}
+		if prepErr != nil {
+			if window.Pixels != "" {
+				result["visual_status"] = json.RawMessage(`"unavailable"`)
+			}
+			note, _ := json.Marshal(map[string]string{
+				"type": "text",
+				"text": "Image omitted: " + prepErr.Error() + ". Capture a smaller viewport or region.",
+			})
+			kept = append(kept, note)
+			continue
+		}
 		if u.imageBytes+len(part) > uiImageBudget {
 			if window.Pixels != "" {
 				result["visual_status"] = json.RawMessage(`"unavailable"`)
@@ -2212,11 +2615,35 @@ func (u *uiExecution) retainImages(raw json.RawMessage, call uiruntime.Call) (js
 			continue
 		}
 		id := rand.Text()
-		if meta.ViewportPixels {
-			u.viewportImageID = id
+		entry := retainedImage{
+			part:       part,
+			window:     window,
+			logicalW:   info.LogicalWidth,
+			logicalH:   info.LogicalHeight,
+			deliveredW: info.ImageWidth,
+			deliveredH: info.ImageHeight,
 		}
-		u.images[id] = retainedImage{part, window}
+		if meta.ViewportPixels {
+			scope := viewportImageScope{full: true}
+			if decodedOK && info.LogicalWidth > 0 && info.LogicalHeight > 0 {
+				scope.rect = image.Rect(0, 0, info.LogicalWidth, info.LogicalHeight)
+			}
+			if u.viewportImageIDs == nil {
+				u.viewportImageIDs = map[string]viewportImageScope{}
+			}
+			u.viewportImageIDs[id] = scope
+			entry.viewportObs = meta.ViewportObservation
+			entry.viewportScope = scope
+		}
+		u.images[id] = entry
 		u.imageBytes += len(part)
+		if decodedOK && len(rawSource) > 0 {
+			u.storeZoomSource(id, rawSource)
+		}
+		if scaleNote != "" {
+			notePart, _ := json.Marshal(map[string]string{"type": "text", "text": scaleNote})
+			kept = append(kept, notePart)
+		}
 		handle, _ := json.Marshal(map[string]string{"type": "image", "image_id": id})
 		kept = append(kept, handle)
 	}
@@ -2271,7 +2698,7 @@ func capEmittedText(text string, emittedTextBytes *int) (string, bool) {
 	return capped, true
 }
 
-func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, deliveredViewport *bool, lastWindow *deliveredWindowFrame, emittedTextBytes *int) ([]json.RawMessage, error) {
+func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, deliveredViewport, deliveredViewportFull *bool, deliveredViewportRects *[]image.Rectangle, lastWindow *deliveredWindowFrame, emittedTextBytes *int) ([]json.RawMessage, error) {
 	if depth > 1 {
 		return nil, errors.New("UI content envelopes cannot be nested")
 	}
@@ -2304,8 +2731,13 @@ func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, de
 			return nil, errors.New("UI image handle is stale or unavailable")
 		}
 		*hasImage = true
-		if object.ImageID == u.viewportImageID {
+		if scope, ok := u.viewportImageIDs[object.ImageID]; ok {
 			*deliveredViewport = true
+			if scope.full {
+				*deliveredViewportFull = true
+			} else if !scope.rect.Empty() {
+				*deliveredViewportRects = append(*deliveredViewportRects, scope.rect)
+			}
 		}
 		if image.window.Pixels != "" {
 			*lastWindow = image.window
@@ -2315,7 +2747,7 @@ func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, de
 	if object.Content != nil {
 		var out []json.RawMessage
 		for _, c := range object.Content {
-			parts, err := u.expandContent(c, depth+1, hasImage, deliveredViewport, lastWindow, emittedTextBytes)
+			parts, err := u.expandContent(c, depth+1, hasImage, deliveredViewport, deliveredViewportFull, deliveredViewportRects, lastWindow, emittedTextBytes)
 			if err != nil {
 				return nil, err
 			}

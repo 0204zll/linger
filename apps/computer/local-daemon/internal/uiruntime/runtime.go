@@ -131,8 +131,11 @@ type Options struct {
 	// QuickJSDirectory belongs to the verified Computer tool bundle.
 	QuickJSDirectory string
 	NodePath         string
-	Dispatch         func(context.Context, Call) (json.RawMessage, error)
-	Limits           Limits
+	// Platform overrides runtime.GOOS for OS-specific UI runtime behavior;
+	// empty defaults to runtime.GOOS.
+	Platform string
+	Dispatch func(context.Context, Call) (json.RawMessage, error)
+	Limits   Limits
 }
 
 // Result contains opaque JSON values. Image handles are resolved by the caller.
@@ -170,7 +173,7 @@ func New(lifetime context.Context, opts Options) (*Runtime, error) {
 		return nil, err
 	}
 	life, cancel := context.WithCancel(lifetime)
-	return &Runtime{life: life, cancel: cancel, opts: opts, slot: make(chan struct{}, 1), generation: 1}, nil
+	return &Runtime{life: life, cancel: cancel, opts: opts, platform: opts.Platform, slot: make(chan struct{}, 1), generation: 1}, nil
 }
 
 func defaultLimits(l *Limits) error {
@@ -319,7 +322,7 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 		}
 		switch msg.Type {
 		case "call":
-			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
+			if msg.ID != lastID+1 || msg.ID > uint64(r.opts.Limits.MaxCalls) || (msg.Namespace != "computer" && msg.Namespace != "browser" && msg.Namespace != "help" && msg.Namespace != "visual") || (msg.Method == "" && msg.Namespace != "help") || len(msg.Method) > 256 || len(msg.Arguments) == 0 || !json.Valid(msg.Arguments) {
 				return result, errors.New("invalid UI callback request")
 			}
 			lastID = msg.ID

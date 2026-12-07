@@ -343,6 +343,19 @@ return next;
 				if gridErr {
 					results["browser_viewport_click_at_err"] = truncateBench(string(rawGrid), 280)
 				}
+
+				rawZoom, zoomErr, zoomMs := execTimed(f1, `
+const v = await ui.page();
+return await v.zoom({x: 16, y: 64, width: 120, height: 120}, {som: true, grid: 3});
+`)
+				results["browser_visual_zoom_som_ms"] = zoomMs
+				results["browser_visual_zoom_som_ok"] = !zoomErr &&
+					strings.Contains(string(rawZoom), `"type":"image"`) &&
+					strings.Contains(string(rawZoom), "Zoom crop: logical viewport x=[16..135], y=[64..183]") &&
+					strings.Contains(string(rawZoom), "B2=(76,124)")
+				if zoomErr {
+					results["browser_visual_zoom_som_err"] = truncateBench(string(rawZoom), 280)
+				}
 			}
 
 			// Pre-click hit-test occlusion fast-fail (< 2s) + dismiss & save recovery.
@@ -487,6 +500,7 @@ func assertBenchStrict(t *testing.T, results map[string]any) {
 			"browser_local_file_ok",
 			"browser_generic_pointer_ok",
 			"browser_viewport_click_at_ok",
+			"browser_visual_zoom_som_ok",
 			"browser_preclick_occlusion_ok",
 			"browser_op2_reuse_ok",
 		)
