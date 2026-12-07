@@ -424,6 +424,7 @@ func TestHandleLocalModelsKitCommandDispatchAndValidation(t *testing.T) {
 			State:            localmodels.KitUpdateStateAvailable,
 			CurrentVersion:   "0.1.0",
 			CurrentOrigin:    localmodels.KitOriginBundled,
+			CurrentEngines:   map[string]string{"polystrata": "0.2.20-poly.9", "": "ignored"},
 			AvailableEngines: map[string]string{"llama.cpp": "b5000", "": "ignored"},
 			ReleaseNotes: map[string][]string{
 				"zh-CN": {"\u4f18\u5316\u63a8\u7406\u901f\u5ea6"},
@@ -432,9 +433,20 @@ func TestHandleLocalModelsKitCommandDispatchAndValidation(t *testing.T) {
 			CheckedAt:        "not-a-timestamp",
 			AutoCheckEnabled: true,
 		}
-		out := kitUpdateStatusToWire(in)
+		legacyOut := kitUpdateStatusToWire(in, false)
+		if len(legacyOut.CurrentEngines) != 0 {
+			t.Fatalf("expected current_engines stripped for legacy Agent Service, got %s", legacyOut.CurrentEngines)
+		}
+		out := kitUpdateStatusToWire(in, true)
 		if out.CheckedAt != "" {
 			t.Fatalf("expected invalid timestamp omitted, got %q", out.CheckedAt)
+		}
+		var currentEngines map[string]string
+		if err := json.Unmarshal(out.CurrentEngines, &currentEngines); err != nil {
+			t.Fatalf("unmarshal current_engines: %v", err)
+		}
+		if len(currentEngines) != 1 || currentEngines["polystrata"] != "0.2.20-poly.9" {
+			t.Fatalf("unexpected current_engines: %+v", currentEngines)
 		}
 		var engines map[string]string
 		if err := json.Unmarshal(out.AvailableEngines, &engines); err != nil {

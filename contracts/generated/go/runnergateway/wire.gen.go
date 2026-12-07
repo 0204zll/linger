@@ -1880,6 +1880,7 @@ type LocalModelsKitUpdateStatus struct {
 	Channel            string          `json:"channel,omitempty"`
 	CurrentVersion     string          `json:"current_version,omitempty"`
 	CurrentOrigin      string          `json:"current_origin,omitempty"`
+	CurrentEngines     json.RawMessage `json:"current_engines,omitempty"`
 	AvailableVersion   string          `json:"available_version,omitempty"`
 	AvailableEngines   json.RawMessage `json:"available_engines,omitempty"`
 	ReleaseNotes       json.RawMessage `json:"release_notes,omitempty"`

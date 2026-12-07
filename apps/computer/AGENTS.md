@@ -88,7 +88,12 @@
     `runner.local_models_kit` status frames (on welcome, immediately on state
     changes, and throttled every 1.5s while downloading) and handles
     owner-verified `execute` `local_models_kit` commands only after
-    `runner.welcome.service_features` names `local_models_kit_update`.
+    `runner.welcome.service_features` names `local_models_kit_update`, and
+    includes installed per-engine runtime versions (`current_engines`, read
+    from verified `active.json` manifest engines or passively from
+    `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
+    `engines*.json` locks via `kit_engines.go`) only when
+    `local_models_kit_current_engines` is advertised.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

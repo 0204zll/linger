@@ -165,9 +165,17 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   bundle): `LocalModelsKitUpdateBanner` mounts on the `Local model` tab for
   online owners when a supported Computer reports an actionable state
   (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
-  `activating`, `rolled_back`, `failed`), and `LocalModelsKitDetailsSection`
-  mounts inside `AdvancedDialog` with version, origin badge, manual update
-  check, and owner-confirmed rollback when running an `active` override. Its
+  `activating`, `rolled_back`, `failed`), using a recessed single-row strip with
+  human-readable copy (no raw build string or engine hash list on the main
+  surface), a restrained light `Update` pill, and a collapsed-by-default
+  `Details` disclosure revealing the kit version and 2-column runtime component
+  grid; `LocalModelsKitDetailsSection` mounts inside `AdvancedDialog` with
+  version, origin badge, a collapsed-by-default `Runtime engines` drawer
+  grouping installed text/voice engine versions from `current_engines` (with
+  `current → target` diff when an update is available and one-click plain-text
+  Copy, omitted gracefully when older Daemons do not report `current_engines`),
+  manual update check, and owner-confirmed rollback when running an `active`
+  override. Its
   query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
   `local-models` and `computers` SSE hints refresh it automatically. Per-model
   in-place inference engine upgrades live in lazy-loaded

@@ -1,9 +1,12 @@
 import {
   Alert02Icon,
   AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowUp02Icon,
   Cancel01Icon,
-  InformationCircleIcon,
+  Copy01Icon,
   RefreshIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import {
@@ -12,11 +15,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
+import { Spinner } from "@/components/ui/spinner";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -44,6 +49,22 @@ export type LocalModelsKitUpdateActionResponse =
   Schemas["LocalModelsKitUpdateActionResponse"];
 export type LocalModelsKitOrigin = Schemas["LocalModelsKitOrigin"];
 
+type RuntimeEngineGroup = "text" | "voice";
+
+interface RuntimeEngineMeta {
+  readonly group: RuntimeEngineGroup;
+  readonly label: string;
+  readonly order: number;
+}
+
+interface RuntimeEngineEntry {
+  readonly availableVersion?: string;
+  readonly group: RuntimeEngineGroup;
+  readonly key: string;
+  readonly label: string;
+  readonly version: string;
+}
+
 const kitUpdatePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update";
 const kitUpdateActionsPath =
@@ -67,6 +88,24 @@ const BUSY_STATES = new Set<LocalModelsKitUpdateStatus["state"]>([
   "waiting_for_jobs",
   "activating",
 ]);
+
+const TRANSFER_STATES = new Set<LocalModelsKitUpdateStatus["state"]>([
+  "downloading",
+  "verifying",
+  "waiting_for_jobs",
+  "activating",
+]);
+
+const ENGINE_DISPLAY_META: Readonly<Record<string, RuntimeEngineMeta>> = {
+  polystrata: { group: "text", label: "PolyStrata", order: 1 },
+  "llama.cpp": { group: "text", label: "llama.cpp", order: 2 },
+  "llama.cpp-mix": { group: "text", label: "llama.cpp-mix", order: 3 },
+  "llama.cpp-prism": { group: "text", label: "llama.cpp-prism", order: 4 },
+  strata: { group: "text", label: "Strata", order: 5 },
+  mlx: { group: "text", label: "MLX", order: 6 },
+  "whisper.cpp": { group: "voice", label: "whisper.cpp", order: 101 },
+  "speech.cpp": { group: "voice", label: "speech.cpp", order: 102 },
+};
 
 const kitActionRefusals: Record<
   Schemas["LocalModelsKitErrorCode"],
@@ -163,17 +202,78 @@ function selectReleaseNotes(
   return [];
 }
 
-function formatEngineHighlights(
-  engines: Record<string, string> | undefined,
-): string | null {
-  if (!engines) return null;
-  const parts: string[] = [];
-  for (const [name, version] of Object.entries(engines)) {
-    if (name.trim() !== "" && version.trim() !== "") {
-      parts.push(`${name} ${version}`);
-    }
+function engineMetaFor(rawKey: string): RuntimeEngineMeta {
+  const normalized = rawKey.trim().toLowerCase();
+  if (Object.hasOwn(ENGINE_DISPLAY_META, normalized)) {
+    return ENGINE_DISPLAY_META[normalized]!;
   }
-  return parts.length > 0 ? parts.join(" · ") : null;
+  return { group: "text", label: rawKey.trim(), order: 50 };
+}
+
+function buildRuntimeEngineEntries(
+  engines: Record<string, string> | undefined,
+  availableEngines?: Record<string, string>,
+): readonly RuntimeEngineEntry[] {
+  if (!engines) return [];
+  const entries: (RuntimeEngineEntry & { readonly order: number })[] = [];
+  for (const [rawKey, rawVersion] of Object.entries(engines)) {
+    const key = rawKey.trim();
+    const version = rawVersion.trim();
+    if (key === "" || version === "") continue;
+    const meta = engineMetaFor(key);
+    const rawTarget = availableEngines?.[rawKey] ?? availableEngines?.[key];
+    const targetVersion = rawTarget?.trim();
+    entries.push({
+      ...(targetVersion && targetVersion !== version
+        ? { availableVersion: targetVersion }
+        : {}),
+      group: meta.group,
+      key,
+      label: meta.label,
+      order: meta.order,
+      version,
+    });
+  }
+  entries.sort((left, right) =>
+    left.order !== right.order
+      ? left.order - right.order
+      : left.label.localeCompare(right.label),
+  );
+  return entries;
+}
+
+function bannerSummaryCopy(notes: readonly string[], t: Translate): string {
+  const firstNote = notes[0]?.replace(/^[\s•*-]+/u, "").trim();
+  return firstNote || t(m.kitUpdateAvailableSummaryFallback);
+}
+
+function formatRuntimeEnginesDiagnosticText({
+  computerName,
+  entries,
+  originLabel,
+  version,
+}: {
+  computerName: string;
+  entries: readonly RuntimeEngineEntry[];
+  originLabel?: string;
+  version?: string;
+}): string {
+  const lines = [`Computer: ${computerName}`];
+  if (version) {
+    lines.push(
+      originLabel
+        ? `Local models engine: ${version} (${originLabel})`
+        : `Local models engine: ${version}`,
+    );
+  }
+  lines.push("Runtime engines:");
+  for (const entry of entries) {
+    const versionText = entry.availableVersion
+      ? `${entry.version} -> ${entry.availableVersion}`
+      : entry.version;
+    lines.push(`  ${entry.label}: ${versionText}`);
+  }
+  return lines.join("\n");
 }
 
 function kitOriginLabel(origin: LocalModelsKitOrigin, t: Translate): string {
@@ -267,17 +367,15 @@ function useLocalModelsKitAction(tenantId: string, computerId: string) {
 
 function KitUpdateBannerBody({
   isAutoRollback,
-  language,
+  notes,
   status,
   t,
 }: {
   isAutoRollback: boolean;
-  language: string;
+  notes: readonly string[];
   status: LocalModelsKitUpdateStatus;
   t: Translate;
 }) {
-  const notes = selectReleaseNotes(status.release_notes, language);
-  const engineSummary = formatEngineHighlights(status.available_engines);
   const totalBytes = status.download_bytes ?? 0;
   const downloadedBytes = status.downloaded_bytes ?? 0;
   const speedBps = status.speed_bps ?? 0;
@@ -293,43 +391,26 @@ function KitUpdateBannerBody({
     case "available":
       return (
         <>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <p className="text-sm font-medium text-foreground">
-              {status.available_version
-                ? t(m.kitUpdateAvailableTitle, {
-                    version: status.available_version,
-                  })
-                : t(m.kitUpdateAvailableTitleGeneric)}
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
+              {t(m.kitUpdateAvailableTitle)}
             </p>
             {totalBytes > 0 ? (
-              <span className="text-xs text-muted-foreground">
-                {t(m.kitUpdateDownloadSize, {
-                  size: formatBytes(totalBytes),
-                })}
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {formatBytes(totalBytes)}
               </span>
             ) : null}
           </div>
-          {engineSummary ? (
-            <p className="text-xs text-muted-foreground">{engineSummary}</p>
-          ) : null}
-          {notes.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-              {notes.slice(0, 3).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          ) : null}
+          <p className="truncate text-xs text-muted-foreground">
+            {bannerSummaryCopy(notes, t)}
+          </p>
         </>
       );
     case "incompatible":
       return (
         <>
-          <p className="text-sm font-medium text-foreground">
-            {status.available_version
-              ? t(m.kitUpdateIncompatibleTitle, {
-                  version: status.available_version,
-                })
-              : t(m.kitUpdateIncompatibleTitleGeneric)}
+          <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
+            {t(m.kitUpdateIncompatibleTitle)}
           </p>
           <p className="text-xs text-muted-foreground">
             {status.min_linger_version
@@ -343,15 +424,11 @@ function KitUpdateBannerBody({
     case "downloading":
       return (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium text-foreground">
-              {status.available_version
-                ? t(m.kitUpdateDownloadingTitle, {
-                    version: status.available_version,
-                  })
-                : t(m.kitUpdateDownloadingTitleGeneric)}
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+            <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
+              {t(m.kitUpdateDownloadingTitle)}
             </p>
-            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
               {totalBytes > 0 ? (
                 <span>
                   {t(m.kitUpdateDownloadProgress, {
@@ -361,7 +438,9 @@ function KitUpdateBannerBody({
                 </span>
               ) : null}
               {progressPct !== undefined ? (
-                <span>{t(m.percent, { percent: String(progressPct) })}</span>
+                <span className="font-medium text-foreground/80">
+                  {t(m.percent, { percent: String(progressPct) })}
+                </span>
               ) : null}
               {speedBps > 0 ? (
                 <span>{t(m.perSecond, { size: formatBytes(speedBps) })}</span>
@@ -373,11 +452,11 @@ function KitUpdateBannerBody({
               aria-valuemax={100}
               aria-valuemin={0}
               aria-valuenow={progressPct}
-              className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              className="mt-2 h-1 w-full overflow-hidden rounded-full bg-border/80"
               role="progressbar"
             >
               <div
-                className="h-full w-full origin-left rounded-full bg-primary transition-transform duration-300"
+                className="h-full w-full origin-left rounded-full bg-primary transition-transform duration-300 motion-reduce:transition-none"
                 style={{ transform: `scaleX(${progressPct / 100})` }}
               />
             </div>
@@ -386,26 +465,50 @@ function KitUpdateBannerBody({
       );
     case "verifying":
       return (
-        <p className="text-sm font-medium text-foreground" role="status">
-          {t(m.kitUpdateVerifyingTitle)}
-        </p>
+        <>
+          <p
+            className="text-sm font-medium tracking-[-0.01em] text-foreground"
+            role="status"
+          >
+            {t(m.kitUpdateVerifyingTitle)}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {t(m.kitUpdateVerifyingBody)}
+          </p>
+        </>
       );
     case "waiting_for_jobs":
       return (
-        <p className="text-sm font-medium text-foreground" role="status">
-          {t(m.kitUpdateWaitingForJobsTitle)}
-        </p>
+        <>
+          <p
+            className="text-sm font-medium tracking-[-0.01em] text-foreground"
+            role="status"
+          >
+            {t(m.kitUpdateWaitingForJobsTitle)}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {t(m.kitUpdateWaitingForJobsBody)}
+          </p>
+        </>
       );
     case "activating":
       return (
-        <p className="text-sm font-medium text-foreground" role="status">
-          {t(m.kitUpdateActivatingTitle)}
-        </p>
+        <>
+          <p
+            className="text-sm font-medium tracking-[-0.01em] text-foreground"
+            role="status"
+          >
+            {t(m.kitUpdateActivatingTitle)}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {t(m.kitUpdateActivatingBody)}
+          </p>
+        </>
       );
     case "rolled_back":
       return isAutoRollback ? (
         <>
-          <p className="text-sm font-medium text-foreground">
+          <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
             {status.rolled_back_from && status.rolled_back_to
               ? t(m.kitUpdateRolledBackTitle, {
                   from: status.rolled_back_from,
@@ -419,7 +522,7 @@ function KitUpdateBannerBody({
         </>
       ) : (
         <>
-          <p className="text-sm font-medium text-foreground">
+          <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
             {status.rolled_back_from && status.rolled_back_to
               ? t(m.kitUpdateManualRolledBackTitle, {
                   from: status.rolled_back_from,
@@ -439,7 +542,7 @@ function KitUpdateBannerBody({
     case "failed":
       return (
         <>
-          <p className="text-sm font-medium text-foreground">
+          <p className="text-sm font-medium tracking-[-0.01em] text-foreground">
             {t(m.kitUpdateFailedTitle)}
           </p>
           <p className="text-xs text-muted-foreground">
@@ -450,6 +553,91 @@ function KitUpdateBannerBody({
     default:
       return null;
   }
+}
+
+function KitUpdateDisclosurePanel({
+  availableVersion,
+  engines,
+  extraNotes,
+  panelId,
+  t,
+}: {
+  availableVersion?: string;
+  engines: readonly RuntimeEngineEntry[];
+  extraNotes: readonly string[];
+  panelId: string;
+  t: Translate;
+}) {
+  return (
+    <div
+      className="mt-3 border-t border-border/70 pt-3"
+      data-kit-update-details=""
+      id={panelId}
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted-foreground">
+          {engines.length > 0
+            ? t(m.kitUpdateIncludedComponents, { count: engines.length })
+            : t(m.kitUpdateDetailsHeading)}
+        </span>
+        {availableVersion ? (
+          <span className="rounded-md bg-card px-2 py-0.5 font-(family-name:--app-font-mono) text-[11px] tabular-nums text-muted-foreground ring-1 ring-border/70">
+            {availableVersion}
+          </span>
+        ) : null}
+      </div>
+
+      {extraNotes.length > 0 ? (
+        <ul className="mb-2.5 space-y-1 text-xs text-muted-foreground">
+          {extraNotes.map((line) => (
+            <li className="flex items-start gap-2" key={line}>
+              <span
+                aria-hidden
+                className="mt-1.5 size-1 shrink-0 rounded-full bg-muted-foreground/50"
+              />
+              <span>{line}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {engines.length > 0 ? (
+        <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
+          <dl className="grid grid-cols-1 divide-y divide-border/50 sm:grid-cols-2 sm:divide-y-0">
+            {engines.map((entry, index) => (
+              <div
+                className={cn(
+                  "flex min-w-0 items-center justify-between gap-3 px-3 py-2",
+                  index >= 2 && "sm:border-t sm:border-border/50",
+                  index % 2 === 1 && "sm:border-l sm:border-border/50",
+                )}
+                key={entry.key}
+              >
+                <dt className="shrink-0 text-xs font-medium text-foreground">
+                  {entry.label}
+                </dt>
+                <dd
+                  className="min-w-0 truncate text-right font-(family-name:--app-font-mono) text-xs tabular-nums text-muted-foreground"
+                  title={entry.version}
+                >
+                  {entry.version}
+                </dd>
+              </div>
+            ))}
+            {engines.length % 2 === 1 ? (
+              <div
+                aria-hidden
+                className={cn(
+                  "hidden sm:block sm:border-l sm:border-border/50",
+                  engines.length > 2 && "sm:border-t sm:border-border/50",
+                )}
+              />
+            ) : null}
+          </dl>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -473,6 +661,8 @@ export function LocalModelsKitUpdateBanner({
     localModelsKitUpdateQueryOptions(client, tenantId, computerId),
   );
   const action = useLocalModelsKitAction(tenantId, computerId);
+  const [detailsOpenFor, setDetailsOpenFor] = useState<string | null>(null);
+  const detailsPanelId = useId();
 
   const view = query.data;
   const status = view?.status;
@@ -498,63 +688,108 @@ export function LocalModelsKitUpdateBanner({
     status.state === "rolled_back" && Boolean(status.error_code);
   const isWarning = status.state === "incompatible" || isAutoRollback;
   const isFailure = status.state === "failed";
+  const isTransferring = TRANSFER_STATES.has(status.state);
+
+  const notes = selectReleaseNotes(status.release_notes, translation.language);
+  const availableEngines = buildRuntimeEngineEntries(status.available_engines);
+  const extraNotes = notes.slice(1, 4);
+  const hasDisclosure =
+    status.state === "available" &&
+    (Boolean(status.available_version) ||
+      availableEngines.length > 0 ||
+      extraNotes.length > 0);
+  const detailsOpen = hasDisclosure && detailsOpenFor === computerId;
 
   return (
     <section
       aria-label={t(m.kitUpdateBannerRegion)}
       className={cn(
-        "mt-4 rounded-2xl border px-4 py-3.5",
+        "mt-4 rounded-2xl border px-4 py-3",
         isFailure
-          ? "border-destructive/30 bg-destructive/5"
+          ? "border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)]"
           : isWarning
             ? "border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)]"
-            : "border-border/70 bg-card shadow-sm",
+            : "border-border/80 bg-muted/50",
       )}
       data-kit-update-banner={status.state}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <Icon
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div
+            aria-hidden
             className={cn(
-              "mt-0.5 shrink-0",
+              "flex size-8 shrink-0 items-center justify-center rounded-xl border",
               isFailure
-                ? "text-destructive"
+                ? "border-[var(--app-status-danger-border)] bg-card text-destructive"
                 : isWarning
-                  ? "text-app-warning"
-                  : "text-muted-foreground",
+                  ? "border-[var(--app-status-warning-border)] bg-card text-app-warning"
+                  : "border-border/70 bg-card text-foreground shadow-outline",
             )}
-            icon={
-              isFailure
-                ? AlertCircleIcon
-                : isWarning
-                  ? Alert02Icon
-                  : InformationCircleIcon
-            }
-            size={16}
-          />
-          <div className="min-w-0 flex-1 space-y-1.5">
+          >
+            {isTransferring ? (
+              <Spinner size={14} />
+            ) : (
+              <Icon
+                icon={
+                  isFailure
+                    ? AlertCircleIcon
+                    : isWarning
+                      ? Alert02Icon
+                      : ArrowUp02Icon
+                }
+                size={15}
+              />
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-0.5">
             <KitUpdateBannerBody
               isAutoRollback={isAutoRollback}
-              language={translation.language}
+              notes={notes}
               status={status}
               t={t}
             />
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {status.state === "available" ? (
-            <Button
-              disabled={action.isPending}
-              loading={pendingAction === "apply"}
-              onClick={() => action.mutate({ action: "apply" })}
-              size="compact"
-              tone="primary"
+        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
+          {hasDisclosure ? (
+            <button
+              aria-controls={detailsPanelId}
+              aria-expanded={detailsOpen}
+              className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+              onClick={() =>
+                setDetailsOpenFor((current) =>
+                  current === computerId ? null : computerId,
+                )
+              }
+              type="button"
             >
+              <span>{t(m.kitUpdateActionDetails)}</span>
+              <Icon
+                className={cn(
+                  "transition-transform duration-150 motion-reduce:transition-none",
+                  detailsOpen && "rotate-180",
+                )}
+                icon={ArrowDown01Icon}
+                size={13}
+              />
+            </button>
+          ) : null}
+
+          {status.state === "available" ? (
+            <button
+              aria-busy={pendingAction === "apply" || undefined}
+              className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border border-border-hover bg-card px-3.5 text-xs font-medium text-foreground shadow-outline transition-[color,background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary hover:text-primary-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none motion-reduce:active:scale-100 disabled:pointer-events-none disabled:opacity-50"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ action: "apply" })}
+              type="button"
+            >
+              {pendingAction === "apply" ? <Spinner size={13} /> : null}
               {pendingAction === "apply"
                 ? t(m.kitUpdateActionUpdating)
                 : t(m.kitUpdateActionUpdate)}
-            </Button>
+            </button>
           ) : null}
 
           {isAutoRollback ? (
@@ -589,7 +824,7 @@ export function LocalModelsKitUpdateBanner({
           status.state === "failed" ? (
             <button
               aria-label={t(m.kitUpdateActionDismiss)}
-              className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               data-voice-close=""
               disabled={action.isPending}
               onClick={() => action.mutate({ action: "dismiss" })}
@@ -600,6 +835,18 @@ export function LocalModelsKitUpdateBanner({
           ) : null}
         </div>
       </div>
+
+      {detailsOpen ? (
+        <AutoHeight appear>
+          <KitUpdateDisclosurePanel
+            availableVersion={status.available_version}
+            engines={availableEngines}
+            extraNotes={extraNotes}
+            panelId={detailsPanelId}
+            t={t}
+          />
+        </AutoHeight>
+      ) : null}
 
       {action.isError ? (
         <div className="mt-2.5">
@@ -636,10 +883,204 @@ function KitDetailFact({
   );
 }
 
+function RuntimeEngineGroupRows({
+  action,
+  bordered,
+  entries,
+  heading,
+}: {
+  action?: ReactNode;
+  bordered: boolean;
+  entries: readonly RuntimeEngineEntry[];
+  heading: string;
+}) {
+  return (
+    <div className={cn(bordered && "border-t border-border/60")}>
+      <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2.5">
+        <span className="text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground/80">
+          {heading}
+        </span>
+        {action}
+      </div>
+      <dl className="divide-y divide-border/40">
+        {entries.map((entry) => (
+          <div
+            className="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5"
+            key={entry.key}
+          >
+            <dt className="shrink-0 text-xs font-medium text-foreground">
+              {entry.label}
+            </dt>
+            <dd className="flex min-w-0 items-center justify-end gap-1.5 font-(family-name:--app-font-mono) text-xs tabular-nums">
+              {entry.availableVersion ? (
+                <>
+                  <span
+                    className="truncate text-muted-foreground/80"
+                    title={entry.version}
+                  >
+                    {entry.version}
+                  </span>
+                  <span
+                    aria-hidden
+                    className="shrink-0 text-muted-foreground/60"
+                  >
+                    →
+                  </span>
+                  <span
+                    className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground ring-1 ring-border/80"
+                    title={entry.availableVersion}
+                  >
+                    {entry.availableVersion}
+                  </span>
+                </>
+              ) : (
+                <span
+                  className="truncate text-muted-foreground"
+                  title={entry.version}
+                >
+                  {entry.version}
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function KitRuntimeEnginesDrawer({
+  computerId,
+  computerName,
+  entries,
+  originLabel,
+  t,
+  version,
+}: {
+  computerId: string;
+  computerName: string;
+  entries: readonly RuntimeEngineEntry[];
+  originLabel?: string;
+  t: Translate;
+  version?: string;
+}) {
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [copiedFor, setCopiedFor] = useState<string | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+  const panelId = useId();
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const open = openFor === computerId;
+  const copied = copiedFor === computerId;
+  const textEngines = entries.filter((entry) => entry.group === "text");
+  const voiceEngines = entries.filter((entry) => entry.group === "voice");
+
+  function copyVersions() {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) return;
+    const diagnosticText = formatRuntimeEnginesDiagnosticText({
+      computerName,
+      entries,
+      originLabel,
+      version,
+    });
+    void clipboard.writeText(diagnosticText).then(
+      () => {
+        window.clearTimeout(timerRef.current);
+        setCopiedFor(computerId);
+        timerRef.current = window.setTimeout(() => setCopiedFor(null), 1_500);
+      },
+      () => undefined,
+    );
+  }
+
+  const copyButton = (
+    <button
+      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={copyVersions}
+      type="button"
+    >
+      <Icon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+      <span>
+        {copied ? t(m.kitDetailsCopiedVersions) : t(m.kitDetailsCopyVersions)}
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="border-t border-border/50" data-kit-runtime-engines="">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-4 py-2.5 text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() =>
+          setOpenFor((current) => (current === computerId ? null : computerId))
+        }
+        type="button"
+      >
+        <div className="min-w-0">
+          <p className="text-sm text-foreground">
+            {t(m.kitDetailsRuntimeEngines)}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t(m.kitDetailsRuntimeEnginesSublabel)}
+          </p>
+        </div>
+        <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
+          <span>
+            {t(m.kitDetailsRuntimeEnginesInstalled, {
+              count: entries.length,
+            })}
+          </span>
+          <Icon
+            className={cn(
+              "transition-transform duration-150 motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+            icon={ArrowDown01Icon}
+            size={14}
+          />
+        </span>
+      </button>
+
+      {open ? (
+        <AutoHeight appear>
+          <div className="pb-3" id={panelId}>
+            <div className="overflow-hidden rounded-xl border border-border/60 bg-card pb-1">
+              {textEngines.length > 0 ? (
+                <RuntimeEngineGroupRows
+                  action={copyButton}
+                  bordered={false}
+                  entries={textEngines}
+                  heading={t(m.kitDetailsEngineGroupText)}
+                />
+              ) : null}
+              {voiceEngines.length > 0 ? (
+                <RuntimeEngineGroupRows
+                  action={textEngines.length === 0 ? copyButton : undefined}
+                  bordered={textEngines.length > 0}
+                  entries={voiceEngines}
+                  heading={t(m.kitDetailsEngineGroupVoice)}
+                />
+              ) : null}
+            </div>
+          </div>
+        </AutoHeight>
+      ) : null}
+    </div>
+  );
+}
+
 /**
- * Localmodels kit version, origin, and manual update/rollback controls shown
- * inside the Computer Details dialog when the Computer supports decoupled kit
- * updates.
+ * Localmodels kit version, origin, installed runtime engine versions, and
+ * manual update/rollback controls shown inside the Computer Details dialog
+ * when the Computer supports decoupled kit updates.
  */
 export function LocalModelsKitDetailsSection({
   tenantId,
@@ -679,6 +1120,16 @@ export function LocalModelsKitDetailsSection({
       : undefined
     : undefined;
 
+  const hasUpdateDiffTarget =
+    status.state === "available" || Boolean(status.available_version);
+  const currentEngines = buildRuntimeEngineEntries(
+    status.current_engines,
+    hasUpdateDiffTarget ? status.available_engines : undefined,
+  );
+  const originLabel = status.current_origin
+    ? kitOriginLabel(status.current_origin, t)
+    : undefined;
+
   return (
     <section data-kit-details-section="">
       <h3 className="mb-2 text-xs font-medium text-muted-foreground">
@@ -689,9 +1140,9 @@ export function LocalModelsKitDetailsSection({
           <span className="tabular-nums">
             {status.current_version || t(m.kitDetailsVersionUnknown)}
           </span>
-          {status.current_origin ? (
+          {originLabel ? (
             <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
-              {kitOriginLabel(status.current_origin, t)}
+              {originLabel}
             </span>
           ) : null}
         </KitDetailFact>
@@ -707,6 +1158,16 @@ export function LocalModelsKitDetailsSection({
           <KitDetailFact label={t(m.kitDetailsLastUpdated)}>
             {relativeTime(status.last_applied_at, translation)}
           </KitDetailFact>
+        ) : null}
+        {currentEngines.length > 0 ? (
+          <KitRuntimeEnginesDrawer
+            computerId={computerId}
+            computerName={view.computer.display_name}
+            entries={currentEngines}
+            originLabel={originLabel}
+            t={t}
+            version={status.current_version}
+          />
         ) : null}
       </div>
 

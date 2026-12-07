@@ -287,7 +287,11 @@ take precedence.
   (`localModelsKitRevision > 0`), refusing older Daemons with
   `409 LOCAL_MODELS_KIT_UNSUPPORTED`. TeamHub must accept
   `/v0/agent-runtime/local-computers/local-models-kit` before an Agent Service
-  advertises this feature.
+  advertises this feature. `local_models_kit_current_engines` is likewise
+  advertised so newer Daemons include `current_engines` (installed per-engine
+  runtime versions from the active/bundled kit) on `LocalModelsKitUpdateStatus`
+  without breaking older Agent Services that enforce
+  `additionalProperties: false`.
 - `local_models_engine_upgrade` is advertised in `runner.welcome`'s
   `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
   per-model `engine_update` drift/upgrade metadata and `ENGINE_UPGRADE_UNSUPPORTED`

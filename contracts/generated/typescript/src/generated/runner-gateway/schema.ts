@@ -315,6 +315,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_speech_forward_compat",
         "windows_git_bash",
         "local_models_kit_update",
+        "local_models_kit_current_engines",
         "local_models_engine_upgrade",
       ],
     },
@@ -3997,6 +3998,21 @@ export const runnerGatewayEnvelopeSchema = {
         },
         current_origin: {
           $ref: "#/$defs/LocalModelsKitOrigin",
+        },
+        current_engines: {
+          description:
+            "Installed inference and voice runtime engine versions in the active localmodels kit. Sent only when runner.welcome service_features names local_models_kit_current_engines.",
+          type: "object",
+          maxProperties: 32,
+          propertyNames: {
+            minLength: 1,
+            maxLength: 64,
+          },
+          additionalProperties: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64,
+          },
         },
         available_version: {
           type: "string",

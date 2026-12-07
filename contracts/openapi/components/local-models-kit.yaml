@@ -74,6 +74,18 @@ components:
           maxLength: 64
         current_origin:
           $ref: "#/components/schemas/LocalModelsKitOrigin"
+        current_engines:
+          description: >-
+            Installed inference and voice runtime engine versions included in the
+            Computer's active localmodels kit (for example llama.cpp, polystrata,
+            whisper.cpp, speech.cpp). Sent only when service_features declares
+            local_models_kit_current_engines.
+          type: object
+          maxProperties: 32
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 64
         available_version:
           type: string
           minLength: 1

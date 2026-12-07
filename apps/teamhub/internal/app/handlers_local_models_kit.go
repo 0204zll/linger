@@ -273,15 +273,9 @@ func validLocalModelsKitStatus(status teamhubinternal.LocalModelsKitUpdateStatus
 		!validOptionalNonNegativeInt64(status.SpeedBps) {
 		return false
 	}
-	if status.AvailableEngines != nil {
-		if len(*status.AvailableEngines) > 32 {
-			return false
-		}
-		for k, v := range *status.AvailableEngines {
-			if !validBoundedString(k, 64) || !validBoundedString(v, 64) {
-				return false
-			}
-		}
+	if !validKitEnginesMap(status.CurrentEngines) ||
+		!validKitEnginesMap(status.AvailableEngines) {
+		return false
 	}
 	if status.ReleaseNotes != nil {
 		if len(*status.ReleaseNotes) > 16 {
@@ -314,6 +308,21 @@ func validBoundedString(value string, maxRunes int) bool {
 
 func validOptionalNonNegativeInt64(value *int64) bool {
 	return value == nil || *value >= 0
+}
+
+func validKitEnginesMap(engines *map[string]string) bool {
+	if engines == nil {
+		return true
+	}
+	if len(*engines) > 32 {
+		return false
+	}
+	for k, v := range *engines {
+		if !validBoundedString(k, 64) || !validBoundedString(v, 64) {
+			return false
+		}
+	}
+	return true
 }
 
 func publicLocalModelsKitStatusFromInternal(status *nodeservicesinternal.LocalModelsKitUpdateStatus) *httpapi.LocalModelsKitUpdateStatus {

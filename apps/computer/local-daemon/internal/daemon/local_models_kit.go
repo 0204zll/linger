@@ -22,6 +22,13 @@ import (
 // unknown frames with 1002.
 const serviceFeatureLocalModelsKitUpdate = "local_models_kit_update"
 
+// serviceFeatureLocalModelsKitCurrentEngines in runner.welcome's
+// service_features says the Agent Service accepts current_engines on
+// LocalModelsKitUpdateStatus. Older Agent Services enforce
+// additionalProperties: false and close the connection with 1002 on unknown
+// fields.
+const serviceFeatureLocalModelsKitCurrentEngines = "local_models_kit_current_engines"
+
 const localModelsKitDownloadThrottle = 1500 * time.Millisecond
 
 const (
@@ -72,6 +79,9 @@ func (d *Daemon) currentKitTime() time.Time {
 // the new connection.
 func (d *Daemon) setLocalModelsKitStream(stream transport.Stream, enabled bool) {
 	d.localModelsKitUpdate.Store(enabled)
+	if !enabled {
+		d.localModelsKitCurrentEngines.Store(false)
+	}
 	d.connectionMu.Lock()
 	if enabled {
 		d.localModelsKitStream = stream
@@ -127,7 +137,7 @@ func (d *Daemon) PublishLocalModelsKit(status localmodels.KitUpdateStatus) {
 	d.localModelsKitLastState = status.State
 	d.localModelsKitLastSent = now
 
-	wireStatus := kitUpdateStatusToWire(status)
+	wireStatus := kitUpdateStatusToWire(status, d.localModelsKitCurrentEngines.Load())
 	ts := now.Format(time.RFC3339Nano)
 	frame := wire.RunnerLocalModelsKit{
 		Type:            wire.TypeRunnerLocalModelsKit,
@@ -213,7 +223,7 @@ func (d *Daemon) handleLocalModelsKitCommand(ctx context.Context, stream transpo
 			})
 		}
 		updated := updater.Dismiss()
-		wireStatus := kitUpdateStatusToWire(updated)
+		wireStatus := kitUpdateStatusToWire(updated, d.localModelsKitCurrentEngines.Load())
 		return d.sendLocalModelsKitAccepted(ctx, stream, request, &wireStatus)
 	}
 
@@ -395,7 +405,7 @@ func (d *Daemon) sendLocalModelsKitRefused(
 	})
 }
 
-func kitUpdateStatusToWire(status localmodels.KitUpdateStatus) wire.LocalModelsKitUpdateStatus {
+func kitUpdateStatusToWire(status localmodels.KitUpdateStatus, includeCurrentEngines bool) wire.LocalModelsKitUpdateStatus {
 	out := wire.LocalModelsKitUpdateStatus{
 		State:              validKitWireState(status.State),
 		Channel:            clampUTF8String(strings.TrimSpace(status.Channel), 32),
@@ -423,6 +433,14 @@ func kitUpdateStatusToWire(status localmodels.KitUpdateStatus) wire.LocalModelsK
 	if status.SpeedBps > 0 {
 		v := uint64(status.SpeedBps)
 		out.SpeedBps = &v
+	}
+	if includeCurrentEngines && len(status.CurrentEngines) > 0 {
+		engines := sanitizeKitEngines(status.CurrentEngines)
+		if len(engines) > 0 {
+			if encoded, err := json.Marshal(engines); err == nil {
+				out.CurrentEngines = encoded
+			}
+		}
 	}
 	if len(status.AvailableEngines) > 0 {
 		engines := sanitizeKitEngines(status.AvailableEngines)

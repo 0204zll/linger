@@ -46,6 +46,7 @@ const availableStatus: LocalModelsKitUpdateStatus = {
   channel: "stable",
   current_version: "0.1.0",
   current_origin: "bundled",
+  current_engines: { "llama.cpp": "b4900", polystrata: "0.2.20-poly.9" },
   available_version: "0.2.0",
   available_engines: { "llama.cpp": "b5000" },
   release_notes: { en: ["Faster decoding"] },
@@ -125,6 +126,9 @@ describe("RunnerLocalModelsKit", () => {
     expect(welcome?.type).toBe("runner.welcome");
     if (welcome?.type === "runner.welcome") {
       expect(welcome.service_features).toContain("local_models_kit_update");
+      expect(welcome.service_features).toContain(
+        "local_models_kit_current_engines",
+      );
     }
   });
 

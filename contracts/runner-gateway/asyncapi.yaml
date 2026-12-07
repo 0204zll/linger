@@ -115,7 +115,10 @@ info:
     dismisses a decoupled localmodels kit update on the Computer. The Computer
     answers executed with outcome accepted or refused at once and pushes
     runner.local_models_kit status frames only after a runner.welcome whose
-    service_features names local_models_kit_update.
+    service_features names local_models_kit_update. Installed per-engine
+    versions (LocalModelsKitUpdateStatus.current_engines) travel only after a
+    runner.welcome whose service_features names local_models_kit_current_engines,
+    which an Agent Service advertises only after TeamHub accepts the field.
     Per-model inference engine drift and in-place upgrade state
     (LocalModel.engine_update) plus ENGINE_UPGRADE_UNSUPPORTED and MODEL_BUSY
     refusal codes travel only after a runner.welcome whose service_features

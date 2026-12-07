@@ -752,9 +752,15 @@ export const localModelsMessages = defineMessages("localModels", {
 
   // Decoupled localmodels kit updates.
   kitUpdateBannerRegion: "Local models engine update",
-  kitUpdateAvailableTitle: "Local models engine {version} is available",
-  kitUpdateAvailableTitleGeneric: "A local models engine update is available",
-  kitUpdateDownloadSize: "{size} download",
+  kitUpdateAvailableTitle: "Engine update available",
+  kitUpdateAvailableSummaryFallback:
+    "Faster local inference and runtime stability improvements.",
+  kitUpdateActionDetails: "Details",
+  kitUpdateIncludedComponents: {
+    one: "Included runtime component ({count})",
+    other: "Included runtime components ({count})",
+  },
+  kitUpdateDetailsHeading: "Update details",
   kitUpdateActionUpdate: "Update",
   kitUpdateActionUpdating: "Updating…",
   kitUpdateActionCheck: "Check for updates",
@@ -763,21 +769,21 @@ export const localModelsMessages = defineMessages("localModels", {
   kitUpdateActionRollback: "Roll back to previous",
   kitUpdateActionRollingBack: "Rolling back…",
   kitUpdateActionDismiss: "Dismiss",
-  kitUpdateIncompatibleTitle:
-    "Local models engine {version} requires a newer version of Linger",
-  kitUpdateIncompatibleTitleGeneric:
-    "A local models engine update requires a newer version of Linger",
+  kitUpdateIncompatibleTitle: "Engine update requires a newer Linger",
   kitUpdateIncompatibleBody:
-    "Update Linger to {minVersion} or newer to install this local models engine update.",
+    "Update Linger to {minVersion} or newer to install this update.",
   kitUpdateIncompatibleBodyGeneric:
-    "Update Linger on this computer to install this local models engine update.",
-  kitUpdateDownloadingTitle: "Downloading local models engine {version}…",
-  kitUpdateDownloadingTitleGeneric: "Downloading local models engine update…",
+    "Update Linger on this computer to install this update.",
+  kitUpdateDownloadingTitle: "Downloading engine update…",
   kitUpdateDownloadProgress: "{downloaded} / {total}",
-  kitUpdateVerifyingTitle: "Verifying local models engine update…",
-  kitUpdateWaitingForJobsTitle:
-    "Waiting for active local model tasks to finish before switching…",
-  kitUpdateActivatingTitle: "Activating new local models engine…",
+  kitUpdateVerifyingTitle: "Verifying engine update…",
+  kitUpdateVerifyingBody: "Checking package integrity before activating.",
+  kitUpdateWaitingForJobsTitle: "Waiting for active tasks to finish…",
+  kitUpdateWaitingForJobsBody:
+    "Running models stay active and switch automatically once idle.",
+  kitUpdateActivatingTitle: "Activating updated engine…",
+  kitUpdateActivatingBody:
+    "Applying the updated runtime without restarting Linger.",
   kitUpdateRolledBackTitle:
     "Rolled back local models engine from {from} to {to}",
   kitUpdateRolledBackTitleGeneric:
@@ -799,7 +805,7 @@ export const localModelsMessages = defineMessages("localModels", {
     "Revert to the previous version and skip the current version until a newer release is available.",
   kitRollbackConfirmAction: "Confirm rollback",
   kitRollbackCancelAction: "Cancel",
-  kitUpdateFailedTitle: "Local models engine update failed",
+  kitUpdateFailedTitle: "Engine update failed",
   kitUpdateFailedBody:
     "The update could not finish on this computer. Try again.",
   kitDetailsHeading: "Local models engine",
@@ -808,6 +814,16 @@ export const localModelsMessages = defineMessages("localModels", {
   kitDetailsStatus: "Status",
   kitDetailsLastChecked: "Last checked",
   kitDetailsLastUpdated: "Last updated",
+  kitDetailsRuntimeEngines: "Runtime engines",
+  kitDetailsRuntimeEnginesSublabel: "Installed versions on this computer",
+  kitDetailsRuntimeEnginesInstalled: {
+    one: "{count} installed",
+    other: "{count} installed",
+  },
+  kitDetailsEngineGroupText: "Text inference",
+  kitDetailsEngineGroupVoice: "Voice & audio",
+  kitDetailsCopyVersions: "Copy versions",
+  kitDetailsCopiedVersions: "Copied",
   kitOriginBundled: "Bundled",
   kitOriginActive: "Updated",
   kitOriginDev: "Dev",

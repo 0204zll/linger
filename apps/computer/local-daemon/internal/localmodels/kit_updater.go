@@ -116,6 +116,7 @@ type KitUpdateStatus struct {
 	Channel            string              `json:"channel,omitempty"`
 	CurrentVersion     string              `json:"current_version,omitempty"`
 	CurrentOrigin      KitOrigin           `json:"current_origin,omitempty"`
+	CurrentEngines     map[string]string   `json:"current_engines,omitempty"`
 	AvailableVersion   string              `json:"available_version,omitempty"`
 	AvailableEngines   map[string]string   `json:"available_engines,omitempty"`
 	ReleaseNotes       map[string][]string `json:"release_notes,omitempty"`
@@ -135,6 +136,9 @@ type KitUpdateStatus struct {
 
 func cloneKitUpdateStatus(src KitUpdateStatus) KitUpdateStatus {
 	out := src
+	if src.CurrentEngines != nil {
+		out.CurrentEngines = maps.Clone(src.CurrentEngines)
+	}
 	if src.AvailableEngines != nil {
 		out.AvailableEngines = maps.Clone(src.AvailableEngines)
 	}
@@ -470,6 +474,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		initialState = KitUpdateStateDisabled
 	}
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
+	curEngines := u.inspectCurrentEngines()
 	if devMode {
 		curOrig = KitOriginDev
 	}
@@ -477,6 +482,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		State:            initialState,
 		CurrentVersion:   curVer,
 		CurrentOrigin:    curOrig,
+		CurrentEngines:   curEngines,
 		AutoCheckEnabled: u.autoCheckEnabled,
 	}
 	return u
@@ -500,6 +506,7 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 		return KitUpdateStatus{State: KitUpdateStateDisabled}
 	}
 	curVer, curOrig, _, _ := u.inspectCurrentKit()
+	curEngines := u.inspectCurrentEngines()
 	u.mu.Lock()
 	snap := cloneKitUpdateStatus(u.status)
 	if curVer != "" {
@@ -507,6 +514,9 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	}
 	if curOrig != "" {
 		snap.CurrentOrigin = curOrig
+	}
+	if len(curEngines) > 0 {
+		snap.CurrentEngines = curEngines
 	}
 	u.mu.Unlock()
 	return snap
@@ -653,12 +663,16 @@ func (u *KitUpdater) Check(ctx context.Context, opts KitCheckOptions) (KitUpdate
 
 func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (KitUpdateStatus, error) {
 	curVer, curOrig, activeSeq, activeChan := u.inspectCurrentKit()
+	curEngines := u.inspectCurrentEngines()
 	baselineVer := u.effectiveBaselineVersion(curVer)
 
 	u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateChecking
 		s.CurrentVersion = curVer
 		s.CurrentOrigin = curOrig
+		if len(curEngines) > 0 {
+			s.CurrentEngines = maps.Clone(curEngines)
+		}
 		s.ErrorCode = ""
 		s.ErrorMessage = ""
 		s.DownloadBytes = 0
@@ -1332,6 +1346,7 @@ func (u *KitUpdater) commitActivationLocked(
 			s.State = KitUpdateStateRolledBack
 			s.CurrentVersion = prevVersion
 			s.CurrentOrigin = prevOrigin
+			s.CurrentEngines = u.inspectCurrentEngines()
 			s.AvailableVersion = ""
 			s.AvailableEngines = nil
 			s.ReleaseNotes = nil
@@ -1372,11 +1387,16 @@ func (u *KitUpdater) commitActivationLocked(
 	}
 
 	appliedAt := u.now().UTC().Format(time.RFC3339)
+	newEngines := extractTargetEngines(cand.manifest.Engines, cand.target)
+	if len(newEngines) == 0 {
+		newEngines = u.inspectCurrentEngines()
+	}
 	snap := u.updateStatus(func(s *KitUpdateStatus) {
 		s.State = KitUpdateStateUpToDate
 		s.Channel = cand.manifest.Channel
 		s.CurrentVersion = cand.manifest.Version
 		s.CurrentOrigin = KitOriginActive
+		s.CurrentEngines = newEngines
 		s.AvailableVersion = ""
 		s.AvailableEngines = nil
 		s.ReleaseNotes = nil
@@ -1688,6 +1708,7 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		s.State = KitUpdateStateRolledBack
 		s.CurrentVersion = targetVersion
 		s.CurrentOrigin = targetOrigin
+		s.CurrentEngines = u.inspectCurrentEngines()
 		s.AvailableVersion = ""
 		s.AvailableEngines = nil
 		s.ReleaseNotes = nil
@@ -2502,6 +2523,30 @@ func (u *KitUpdater) inspectCurrentKit() (version string, origin KitOrigin, acti
 		version = u.bundledVersion
 	}
 	return version, origin, 0, ""
+}
+
+func (u *KitUpdater) inspectCurrentEngines() map[string]string {
+	if u == nil {
+		return nil
+	}
+	origin := u.toolHandle.ActiveOrigin()
+	if origin == KitOriginActive && u.toolsRoot != "" {
+		if active, err := ReadVerifiedActiveKit(u.toolsRoot, u.verifyManifestOptions()); err == nil && active != nil {
+			target := active.Target
+			if target == "" {
+				target = u.target
+			}
+			if engines := extractTargetEngines(active.Manifest.Engines, target); len(engines) > 0 {
+				return engines
+			}
+		}
+	}
+	if tool := u.toolHandle.Current(); tool != nil {
+		if engines := tool.EnginesFromDisk(u.target); len(engines) > 0 {
+			return engines
+		}
+	}
+	return nil
 }
 
 func (u *KitUpdater) effectiveBaselineVersion(currentVersion string) string {

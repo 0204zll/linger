@@ -8964,6 +8964,9 @@ type LocalModelsKitUpdateStatus struct {
 	// CheckedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CheckedAt *Timestamp `json:"checked_at,omitempty"`
 
+	// CurrentEngines Installed inference and voice runtime engine versions included in the Computer's active localmodels kit (for example llama.cpp, polystrata, whisper.cpp, speech.cpp). Sent only when service_features declares local_models_kit_current_engines.
+	CurrentEngines *map[string]string `json:"current_engines,omitempty"`
+
 	// CurrentOrigin Where the Computer's active localmodels kit comes from: active (signed override), bundled (shipped with Linger), or dev (developer override).
 	CurrentOrigin      *LocalModelsKitOrigin `json:"current_origin,omitempty"`
 	CurrentVersion     *string               `json:"current_version,omitempty"`

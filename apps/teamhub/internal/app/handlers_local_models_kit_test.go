@@ -38,7 +38,7 @@ func TestLocalModelsKitUpdateViewProjection(t *testing.T) {
 
 	t.Run("supported when snapshot exists, including when offline", func(t *testing.T) {
 		stale := now.Add(-10 * time.Minute)
-		raw := json.RawMessage(`{"state":"available","channel":"stable","current_version":"0.1.0","current_origin":"bundled","available_version":"0.2.0","available_engines":{"llama.cpp":"b5000"},"release_notes":{"en":["Faster"],"zh-CN":["\u66f4\u5feb"]},"download_bytes":2048,"auto_check_enabled":true}`)
+		raw := json.RawMessage(`{"state":"available","channel":"stable","current_version":"0.1.0","current_origin":"bundled","current_engines":{"llama.cpp":"b4900","polystrata":"0.2.20-poly.9"},"available_version":"0.2.0","available_engines":{"llama.cpp":"b5000"},"release_notes":{"en":["Faster"],"zh-CN":["\u66f4\u5feb"]},"download_bytes":2048,"auto_check_enabled":true}`)
 		record := agentruntimestate.LocalModelsKitRecord{
 			ComputerID: "computer_1",
 			Status:     "online",
@@ -56,7 +56,8 @@ func TestLocalModelsKitUpdateViewProjection(t *testing.T) {
 		}
 		if view.Status.State != httpapi.LocalModelsKitUpdateStateAvailable ||
 			view.Status.AvailableVersion == nil || *view.Status.AvailableVersion != "0.2.0" ||
-			view.Status.CurrentOrigin == nil || *view.Status.CurrentOrigin != httpapi.LocalModelsKitOriginBundled {
+			view.Status.CurrentOrigin == nil || *view.Status.CurrentOrigin != httpapi.LocalModelsKitOriginBundled ||
+			view.Status.CurrentEngines == nil || (*view.Status.CurrentEngines)["llama.cpp"] != "b4900" {
 			t.Fatalf("unexpected status: %+v", view.Status)
 		}
 	})
@@ -160,6 +161,20 @@ func TestValidLocalModelsKitStatus(t *testing.T) {
 	badLen.AvailableVersion = &tooLong
 	if validLocalModelsKitStatus(badLen) {
 		t.Fatalf("expected >64 available_version rejected")
+	}
+
+	goodCurrentEngines := valid
+	ce := map[string]string{"llama.cpp": "b12977", "polystrata": "0.2.20-poly.10-hotfix"}
+	goodCurrentEngines.CurrentEngines = &ce
+	if !validLocalModelsKitStatus(goodCurrentEngines) {
+		t.Fatalf("expected valid current_engines accepted")
+	}
+
+	badCurrentEngines := valid
+	badCE := map[string]string{"llama.cpp": tooLong}
+	badCurrentEngines.CurrentEngines = &badCE
+	if validLocalModelsKitStatus(badCurrentEngines) {
+		t.Fatalf("expected oversize current_engines value rejected")
 	}
 }
 

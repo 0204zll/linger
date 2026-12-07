@@ -73,6 +73,7 @@ export type ServiceFeature =
   | "local_speech_forward_compat"
   | "windows_git_bash"
   | "local_models_kit_update"
+  | "local_models_kit_current_engines"
   | "local_models_engine_upgrade";
 export type JsonValue =
   | null
@@ -2758,6 +2759,12 @@ export interface LocalModelsKitUpdateStatus {
   channel?: string;
   current_version?: string;
   current_origin?: LocalModelsKitOrigin;
+  /**
+   * Installed inference and voice runtime engine versions in the active localmodels kit. Sent only when runner.welcome service_features names local_models_kit_current_engines.
+   */
+  current_engines?: {
+    [k: string]: string;
+  };
   available_version?: string;
   available_engines?: {
     [k: string]: string;

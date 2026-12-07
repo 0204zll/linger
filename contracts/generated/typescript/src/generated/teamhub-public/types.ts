@@ -5192,6 +5192,10 @@ export interface components {
       channel?: string;
       current_version?: string;
       current_origin?: components["schemas"]["LocalModelsKitOrigin"];
+      /** @description Installed inference and voice runtime engine versions included in the Computer's active localmodels kit (for example llama.cpp, polystrata, whisper.cpp, speech.cpp). Sent only when service_features declares local_models_kit_current_engines. */
+      current_engines?: {
+        [key: string]: string;
+      };
       available_version?: string;
       available_engines?: {
         [key: string]: string;

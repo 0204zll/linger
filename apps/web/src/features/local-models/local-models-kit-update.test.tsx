@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
@@ -39,6 +39,26 @@ const sampleModelsView: LocalModelsView = {
   viewer_is_owner: true,
 };
 
+const sevenAvailableEngines = {
+  "llama.cpp": "b12977",
+  "llama.cpp-mix": "b12757-mix-ef2df21",
+  "llama.cpp-prism": "prism-b12178-03ec600",
+  polystrata: "0.2.20-poly.10-hotfix",
+  "speech.cpp": "0.11.3",
+  strata: "0.1.59.1",
+  "whisper.cpp": "b5454",
+};
+
+const sevenCurrentEnginesPrev = {
+  "llama.cpp": "b12973",
+  "llama.cpp-mix": "b12757-mix-ef2df21",
+  "llama.cpp-prism": "prism-b12178-03ec600",
+  polystrata: "0.2.20-poly.9",
+  "speech.cpp": "0.11.3",
+  strata: "0.1.49.2",
+  "whisper.cpp": "b5454",
+};
+
 function renderWithRuntime(
   element: React.ReactNode,
   runtime = createTestTeamHubRuntime(),
@@ -60,9 +80,10 @@ describe("LocalModelsKitUpdateBanner", () => {
   afterEach(() => {
     cleanup();
     resetLanguageForTest();
+    vi.restoreAllMocks();
   });
 
-  it("renders available update with engines, release notes, download size, and sends apply on Update click", async () => {
+  it("renders collapsed single-row banner without raw hashes, expands Details on click, and sends apply on Update", async () => {
     const runtime = createTestTeamHubRuntime();
     const receivedActions: unknown[] = [];
     runtime.server.on(
@@ -73,19 +94,12 @@ describe("LocalModelsKitUpdateBanner", () => {
         online: true,
         status: {
           auto_check_enabled: true,
-          available_engines: {
-            "llama.cpp": "b5120",
-            polystrata: "0.3.0",
-          },
-          available_version: "0.2.0",
-          channel: "stable",
+          available_engines: sevenAvailableEngines,
+          available_version: "0.1.0.dev113",
+          channel: "next",
           current_origin: "bundled",
-          current_version: "0.1.0",
-          download_bytes: 52_428_800,
-          release_notes: {
-            en: ["Faster prompt prefill", "Updated llama.cpp backend"],
-            "zh-CN": ["\u66f4\u5feb\u7684\u9884\u586b\u901f\u5ea6"],
-          },
+          current_version: "0.1.0.dev112",
+          download_bytes: 21_181_235,
           state: "available",
         },
         supported: true,
@@ -111,20 +125,54 @@ describe("LocalModelsKitUpdateBanner", () => {
     );
 
     expect(
-      await screen.findByText("Local models engine 0.2.0 is available"),
+      await screen.findByText("Engine update available"),
     ).toBeInTheDocument();
+    expect(screen.getByText("20.2 MB")).toBeInTheDocument();
     expect(
-      screen.getByText("llama.cpp b5120 \u00b7 polystrata 0.3.0"),
+      screen.getByText(
+        "Faster local inference and runtime stability improvements.",
+      ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Faster prompt prefill")).toBeInTheDocument();
+
+    // Main surface must not expose raw build string or engine version hashes while collapsed.
+    expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
+    expect(screen.queryByText(/b12757-mix-ef2df21/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/0\.2\.20-poly\.10-hotfix/),
+    ).not.toBeInTheDocument();
+
+    const detailsButton = screen.getByRole("button", { name: "Details" });
+    expect(detailsButton).toHaveAttribute("aria-expanded", "false");
+    expect(detailsButton).toHaveAttribute("aria-controls");
+
+    fireEvent.click(detailsButton);
+    expect(detailsButton).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText("Included runtime components (7)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("0.1.0.dev113")).toBeInTheDocument();
+    expect(screen.getByText("PolyStrata")).toBeInTheDocument();
+    expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
+    expect(screen.getByText("llama.cpp")).toBeInTheDocument();
+    expect(screen.getByText("b12977")).toBeInTheDocument();
+    expect(screen.getByText("whisper.cpp")).toBeInTheDocument();
+    expect(screen.getByText("b5454")).toBeInTheDocument();
+    expect(screen.getByText("speech.cpp")).toBeInTheDocument();
+    expect(screen.getByText("0.11.3")).toBeInTheDocument();
+
+    // Collapsing hides the disclosure panel cleanly.
+    fireEvent.click(detailsButton);
+    expect(detailsButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() => expect(receivedActions).toEqual([{ action: "apply" }]));
   });
 
-  it("selects localized zh-CN release notes when UI language is zh-CN", async () => {
+  it("shows localized single-line release notes summary when UI language is zh-CN", async () => {
     const runtime = createTestTeamHubRuntime();
-    const zhBullet = "\u66f4\u5feb\u7684\u9884\u586b\u901f\u5ea6";
+    const zhFirst = "\u66f4\u5feb\u7684\u9884\u586b\u901f\u5ea6";
+    const zhSecond = "\u66f4\u65b0 PolyStrata \u5f15\u64ce";
     runtime.server.on(
       "GET",
       kitUpdatePath,
@@ -137,8 +185,8 @@ describe("LocalModelsKitUpdateBanner", () => {
           current_origin: "bundled",
           current_version: "0.1.0",
           release_notes: {
-            en: ["Faster prompt prefill"],
-            "zh-CN": [zhBullet],
+            en: ["Faster prompt prefill", "Updated PolyStrata engine"],
+            "zh-CN": [zhFirst, zhSecond],
           },
           state: "available",
         },
@@ -157,11 +205,15 @@ describe("LocalModelsKitUpdateBanner", () => {
       runtime,
     );
 
-    expect(await screen.findByText(zhBullet)).toBeInTheDocument();
+    expect(await screen.findByText(zhFirst)).toBeInTheDocument();
     expect(screen.queryByText("Faster prompt prefill")).not.toBeInTheDocument();
+    expect(screen.queryByText(zhSecond)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "\u8be6\u60c5" }));
+    expect(screen.getByText(zhSecond)).toBeInTheDocument();
   });
 
-  it("renders incompatible notice with min Linger version and no Update button", async () => {
+  it("renders incompatible notice with warning tokens and no Update button", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.server.on(
       "GET",
@@ -193,8 +245,11 @@ describe("LocalModelsKitUpdateBanner", () => {
     );
 
     expect(
-      await screen.findByText(
-        "Update Linger to 0.2.0 or newer to install this local models engine update.",
+      await screen.findByText("Engine update requires a newer Linger"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Update Linger to 0.2.0 or newer to install this update.",
       ),
     ).toBeInTheDocument();
     const region = screen.getByRole("region", {
@@ -211,7 +266,7 @@ describe("LocalModelsKitUpdateBanner", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders determinate progress bar during downloading", async () => {
+  it("renders determinate 4px progress bar and tabular readout during downloading", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.server.on(
       "GET",
@@ -221,10 +276,10 @@ describe("LocalModelsKitUpdateBanner", () => {
         online: true,
         status: {
           auto_check_enabled: true,
-          available_version: "0.2.0",
-          download_bytes: 100_000_000,
-          downloaded_bytes: 40_000_000,
-          speed_bps: 10_000_000,
+          available_version: "0.1.0.dev113",
+          download_bytes: 21_181_235,
+          downloaded_bytes: 13_556_000,
+          speed_bps: 4_823_449,
           state: "downloading",
         },
         supported: true,
@@ -241,9 +296,47 @@ describe("LocalModelsKitUpdateBanner", () => {
       runtime,
     );
 
-    const progress = await screen.findByRole("progressbar");
-    expect(progress).toHaveAttribute("aria-valuenow", "40");
-    expect(screen.getByText("40%")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Downloading engine update\u2026"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("0.1.0.dev113")).not.toBeInTheDocument();
+    const progress = screen.getByRole("progressbar");
+    expect(progress).toHaveAttribute("aria-valuenow", "64");
+    expect(screen.getByText("64%")).toBeInTheDocument();
+  });
+
+  it("renders verifying, waiting_for_jobs, and activating states cleanly", async () => {
+    for (const [state, headline] of [
+      ["verifying", "Verifying engine update\u2026"],
+      ["waiting_for_jobs", "Waiting for active tasks to finish\u2026"],
+      ["activating", "Activating updated engine\u2026"],
+    ] as const) {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            state,
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+      renderWithRuntime(
+        <LocalModelsKitUpdateBanner
+          computerId={computerId}
+          offline={false}
+          tenantId={tenantId}
+        />,
+        runtime,
+      );
+      expect(await screen.findByText(headline)).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("renders rolled_back banner with Retry (force_retry) and Dismiss", async () => {
@@ -414,9 +507,7 @@ describe("LocalModelsKitUpdateBanner", () => {
       runtime,
     );
 
-    expect(
-      await screen.findByText("Local models engine update failed"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Engine update failed")).toBeInTheDocument();
     expect(screen.getByText("Manifest request timed out")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -484,6 +575,7 @@ describe("LocalModelsKitDetailsSection", () => {
   afterEach(() => {
     cleanup();
     resetLanguageForTest();
+    vi.restoreAllMocks();
   });
 
   it("shows version, origin badge, Check for updates, and Roll back only when active", async () => {
@@ -527,6 +619,10 @@ describe("LocalModelsKitDetailsSection", () => {
     expect(await screen.findByText("0.2.0")).toBeInTheDocument();
     expect(screen.getByText("Updated")).toBeInTheDocument();
     expect(screen.getByText("Up to date")).toBeInTheDocument();
+    // Gracefully omits Runtime engines drawer when older Daemon does not report current_engines.
+    expect(
+      screen.queryByRole("button", { name: /Runtime engines/i }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     await waitFor(() => expect(actions).toContainEqual({ action: "check" }));
@@ -577,6 +673,127 @@ describe("LocalModelsKitDetailsSection", () => {
     expect(confirmRollback).toHaveAttribute("data-voice-risk", "confirm");
     fireEvent.click(confirmRollback);
     await waitFor(() => expect(actions).toContainEqual({ action: "rollback" }));
+  });
+
+  it("renders collapsed-by-default Runtime engines drawer with grouped versions and Copy in up_to_date state", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+      writable: true,
+    });
+    try {
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        kitUpdatePath,
+        (): LocalModelsKitUpdateView => ({
+          computer_id: computerId,
+          online: true,
+          status: {
+            auto_check_enabled: true,
+            current_engines: sevenAvailableEngines,
+            current_origin: "active",
+            current_version: "0.1.0.dev113",
+            state: "up_to_date",
+          },
+          supported: true,
+          viewer_is_owner: true,
+        }),
+      );
+
+      renderWithRuntime(
+        <LocalModelsKitDetailsSection
+          tenantId={tenantId}
+          view={sampleModelsView}
+        />,
+        runtime,
+      );
+
+      const toggle = await screen.findByRole("button", {
+        name: /Runtime engines/i,
+      });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText("7 installed")).toBeInTheDocument();
+      expect(screen.queryByText("Text inference")).not.toBeInTheDocument();
+
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("Text inference")).toBeInTheDocument();
+      expect(screen.getByText("Voice & audio")).toBeInTheDocument();
+      expect(screen.getByText("PolyStrata")).toBeInTheDocument();
+      expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
+      expect(screen.getByText("whisper.cpp")).toBeInTheDocument();
+      expect(screen.getByText("b5454")).toBeInTheDocument();
+      expect(screen.getByText("speech.cpp")).toBeInTheDocument();
+      expect(screen.getByText("0.11.3")).toBeInTheDocument();
+      // Up-to-date view renders no update arrow diff.
+      expect(screen.queryByText("\u2192")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy versions" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      const copiedText = String(writeText.mock.calls[0]?.[0] ?? "");
+      expect(copiedText).toContain("Computer: Jenny Mac");
+      expect(copiedText).toContain(
+        "Local models engine: 0.1.0.dev113 (Updated)",
+      );
+      expect(copiedText).toContain("PolyStrata: 0.2.20-poly.10-hotfix");
+      expect(copiedText).toContain("whisper.cpp: b5454");
+      expect(await screen.findByText("Copied")).toBeInTheDocument();
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    }
+  });
+
+  it("shows current -> target diff in Runtime engines drawer when an update is available", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      kitUpdatePath,
+      (): LocalModelsKitUpdateView => ({
+        computer_id: computerId,
+        online: true,
+        status: {
+          auto_check_enabled: true,
+          available_engines: sevenAvailableEngines,
+          available_version: "0.1.0.dev113",
+          current_engines: sevenCurrentEnginesPrev,
+          current_origin: "bundled",
+          current_version: "0.1.0.dev112",
+          state: "available",
+        },
+        supported: true,
+        viewer_is_owner: true,
+      }),
+    );
+
+    renderWithRuntime(
+      <LocalModelsKitDetailsSection
+        tenantId={tenantId}
+        view={sampleModelsView}
+      />,
+      runtime,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Runtime engines/i }),
+    );
+    expect(screen.getByText("0.2.20-poly.9")).toBeInTheDocument();
+    expect(screen.getByText("0.2.20-poly.10-hotfix")).toBeInTheDocument();
+    expect(screen.getByText("b12973")).toBeInTheDocument();
+    expect(screen.getByText("b12977")).toBeInTheDocument();
+    expect(screen.getByText("0.1.49.2")).toBeInTheDocument();
+    expect(screen.getByText("0.1.59.1")).toBeInTheDocument();
+    // Exactly 3 engines changed (PolyStrata, llama.cpp, Strata).
+    expect(screen.getAllByText("\u2192")).toHaveLength(3);
   });
 
   it("hides Roll back when origin is bundled and shows localized error on refusal", async () => {
