@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Cross-platform (Linux x64, macOS arm64, Windows x64) helper and live harness
 // for the First-Run Local Model Setup (SETUP-01..12) and Settings -> Models
-// (MOD-CAT/DL/INT/NET/LIFE/BYOK/VOICE/WEB-*) Test Maps.
+// (MOD-CAT/DL/INT/NET/LIFE/BYOK/VOICE/WEB/XPAGE-*) Test Maps.
 //
 // Provides:
-//   - Authoritative 56-case permanent Case ID inventory and platform matrix
+//   - Authoritative 57-case permanent Case ID inventory and platform matrix
 //   - Isolated sandbox path resolution (macOS /private/tmp check, default-home guard)
 //   - GPU/VRAM probing and highest-free-VRAM CUDA device selection
 //   - Sealed localmodels kit (.verified.json + 0500/0400) & redacted sandbox state inspection
@@ -39,7 +39,7 @@ import {
 } from "./host-helpers.mjs";
 import { isDefaultUserHome } from "./verify-desktop-upgrade.mjs";
 
-// --- Authoritative 56-Case Permanent Test Map Inventory --------------------
+// --- Authoritative 57-Case Permanent Test Map Inventory --------------------
 
 export const TEST_MAP_CASES = Object.freeze([
   // First-Run Local Model Setup (features/first-run-local-model-setup.md)
@@ -688,6 +688,20 @@ export const TEST_MAP_CASES = Object.freeze([
       "OS-specific invariants (Linux CUDA/0500, macOS Metal/TCC, Windows CUDA/DACL)",
     platforms: {
       web: "na",
+      linux: "required",
+      darwin: "required",
+      win32: "required",
+    },
+  },
+
+  // Cross-Page Cache & Non-Interference (MOD-XPAGE-01)
+  {
+    id: "MOD-XPAGE-01",
+    group: "mod-xpage",
+    title:
+      "SPA navigation between Settings Models (absent-first cache) and non-Pi Agent chat preserves pill, tooltip, dialog & profile",
+    platforms: {
+      web: "required",
       linux: "required",
       darwin: "required",
       win32: "required",

@@ -3,6 +3,7 @@ export const roomE2ESpecs = [
   "room-startup-production.spec.ts",
   "room-startup.spec.ts",
   "room-creation.spec.ts",
+  "room-models-cross-page.spec.ts",
 ] as const;
 
 export const roomDocumentE2ESpecs = [
@@ -25,6 +26,7 @@ export const roomDocumentE2EShards = [
   [
     "room-document-collaboration.spec.ts", // 38
     "room-document-frontmatter.spec.ts", // 17
+    "room-models-cross-page.spec.ts", // ~10
     "room-startup-production.spec.ts", // ~0
   ],
   [

@@ -1366,9 +1366,10 @@ describe("verify-linger CLI --help smoke", () => {
 });
 
 describe("verify-models-setup-live helpers", () => {
-  it("exposes all 56 unique permanent Case IDs and filters by platform and group", () => {
-    expect(ALL_TEST_MAP_CASE_IDS).toHaveLength(56);
-    expect(new Set(ALL_TEST_MAP_CASE_IDS).size).toBe(56);
+  it("exposes all 57 unique permanent Case IDs and filters by platform and group", () => {
+    expect(ALL_TEST_MAP_CASE_IDS).toHaveLength(57);
+    expect(new Set(ALL_TEST_MAP_CASE_IDS).size).toBe(57);
+    expect(ALL_TEST_MAP_CASE_IDS).toContain("MOD-XPAGE-01");
 
     const linuxCases = filterCasesForPlatform({ platform: "linux" });
     expect(linuxCases.some((c) => c.id === "SETUP-01")).toBe(true);

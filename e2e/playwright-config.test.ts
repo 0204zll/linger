@@ -77,6 +77,7 @@ describe("Playwright suite layering", () => {
     expect(config.testMatch).toEqual(realServiceE2ESpecs);
     expect(roomE2ESpecs).toContain("room-startup-production.spec.ts");
     expect(roomE2ESpecs).toContain("room-routines.spec.ts");
+    expect(roomE2ESpecs).toContain("room-models-cross-page.spec.ts");
     expect(
       roomDocumentE2ESpecs.every((spec) => spec.startsWith("room-document-")),
     ).toBe(true);
