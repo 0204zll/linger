@@ -85,7 +85,10 @@ line breaks into its opening line.
   resolve through `src/model-packages.ts`: from node_modules in development
   and images, downloaded on first use where the offline runtime lists them in
   `models.json`. The `voice` role starts its download when the role starts,
-  before any provider key exists, so the first worker start does not wait for it.
+  before any provider key exists, so the first worker start does not wait for it,
+  and keeps `/readyz` ready while those listed model packages are not yet
+  installed (`POST /v1/voice/workers:reconcile` still waits for installed models
+  and registered workers).
   At process start, downloaded packages `models.json` no longer lists are
   deleted, so a retired feature's model data leaves the machine.
 - Roles log through the `JsonLogger` the host passes to `start*Service`

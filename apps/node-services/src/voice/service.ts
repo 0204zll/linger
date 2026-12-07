@@ -187,6 +187,7 @@ export async function startVoiceService(options: {
   environment?: NodeJS.ProcessEnv;
   spawnWorker?: (worker: VoiceWorker, spec: VoiceWorkerSpawn) => ChildProcess;
   installModels?: () => Promise<void>;
+  modelsInstalled?: () => boolean;
   fetch?: typeof fetch;
   probeWorker?: (port: number) => Promise<boolean>;
   allocatePort?: () => Promise<number>;
@@ -199,6 +200,8 @@ export async function startVoiceService(options: {
   // The VAD model's native package, when the runtime ships it separately: the
   // workers wait for its first download and find it on NODE_PATH.
   const models = modelPackageNames("voice");
+  const areModelsInstalled =
+    options.modelsInstalled ?? (() => modelPackagesInstalled(models, env));
   const installModels =
     options.installModels ??
     (() => installModelPackages(models, env, { region: config.region }));
@@ -293,9 +296,14 @@ export async function startVoiceService(options: {
         Math.min(30_000, 1_000 * 2 ** Math.min(entry.failures - 1, 5)),
       );
     }
-    if (worker !== "bridge" && !modelPackagesInstalled(models, env)) {
+    if (worker !== "bridge" && !areModelsInstalled()) {
       install().then(() => {
-        if (current()) start(worker);
+        if (!current()) return;
+        if (!areModelsInstalled()) {
+          restart(new Error("Voice model packages are still not installed"));
+          return;
+        }
+        start(worker);
       }, restart);
       return;
     }
@@ -431,7 +439,7 @@ export async function startVoiceService(options: {
   };
   // Download the models before any key exists, so the first worker start after
   // a key is saved fits TeamHub's media start timeout. A worker start retries.
-  if (!modelPackagesInstalled(models, env))
+  if (!areModelsInstalled())
     install().catch((error: unknown) => {
       options.logger.log("warn", "voice.model_install_failed", { error });
     });
@@ -535,6 +543,13 @@ export async function startVoiceService(options: {
       return reconcileAndWait().then((ready) => Response.json({ ready }));
     },
     readiness: async () => {
+      // Optional voice inference model packages download asynchronously on
+      // first use in offline desktop bundles. Keep /readyz ready while that
+      // background download is pending or retrying so cold-restart waitHealthy
+      // and warm-resume probes do not stall behind voice models;
+      // reconcileAndWait() still checks workersReady() directly for voice
+      // session dispatch.
+      if (!areModelsInstalled()) return { ready: true };
       return (await workersReady())
         ? { ready: true }
         : { ready: false, reason: "voice_worker_reconnecting" };

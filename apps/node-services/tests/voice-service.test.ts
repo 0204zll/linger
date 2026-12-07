@@ -34,6 +34,8 @@ async function harness(
     env?: NodeJS.ProcessEnv;
     failure?: "network" | number | "json";
     healthy?: boolean;
+    modelsInstalled?: () => boolean;
+    installModels?: () => Promise<void>;
   } = {},
 ) {
   vi.useFakeTimers();
@@ -88,7 +90,10 @@ async function harness(
     } as unknown as HttpHost,
     environment: { ...environment, ...options.env },
     fetch: fetchImpl as unknown as typeof fetch,
-    installModels: async () => undefined,
+    installModels: options.installModels ?? (async () => undefined),
+    ...(options.modelsInstalled
+      ? { modelsInstalled: options.modelsInstalled }
+      : {}),
     probeWorker: async (port) => {
       probed.push(port);
       return health.healthy;
@@ -714,4 +719,141 @@ describe("voice worker reconcile", () => {
       await shutdown();
     },
   );
+
+  it("keeps readiness ready while voice model packages download, without bypassing reconcile readiness", async () => {
+    let installed = false;
+    let finishInstall!: () => void;
+    const installModels = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = () => {
+            installed = true;
+            resolve();
+          };
+        }),
+    );
+    const { spawned, route, health, shutdown } = await harness({
+      keys: { local_asr_enabled: true },
+      healthy: false,
+      modelsInstalled: () => installed,
+      installModels,
+    });
+
+    expect(installModels).toHaveBeenCalledTimes(1);
+    expect(spawned).toHaveLength(0);
+    expect(await route.readiness!()).toEqual({ ready: true });
+
+    let reconcileAnswer: unknown;
+    const pendingReconcile = Promise.resolve(
+      route.fetch(reconcileRequest()),
+    ).then(async (response) => {
+      reconcileAnswer = await response.json();
+    });
+    await vi.advanceTimersByTimeAsync(VOICE_READY_WAIT_MS);
+    await pendingReconcile;
+    expect(reconcileAnswer).toEqual({ ready: false });
+    expect(await route.readiness!()).toEqual({ ready: true });
+
+    finishInstall();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawned.map(({ worker }) => worker)).toEqual(["asr", "recorder"]);
+    expect(await route.readiness!()).toEqual({
+      ready: false,
+      reason: "voice_worker_reconnecting",
+    });
+
+    health.healthy = true;
+    expect(await route.readiness!()).toEqual({ ready: true });
+    const afterInstall = await route.fetch(reconcileRequest());
+    expect(await afterInstall.json()).toEqual({ ready: true });
+    await shutdown();
+  });
+
+  it("keeps /readyz returning 200 across failed voice model downloads and starts workers after retry succeeds", async () => {
+    let installed = false;
+    let shouldFail = true;
+    const installModels = vi.fn(async () => {
+      if (shouldFail) throw new Error("registry unreachable");
+      installed = true;
+    });
+    const { spawned, route, shutdown, log } = await harness({
+      keys: { local_asr_enabled: true },
+      modelsInstalled: () => installed,
+      installModels,
+    });
+
+    expect(spawned).toHaveLength(0);
+    expect(await route.readiness!()).toEqual({ ready: true });
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "voice.model_install_failed",
+      expect.objectContaining({ error: expect.any(Error) }),
+    );
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(spawned).toHaveLength(0);
+    expect(await route.readiness!()).toEqual({ ready: true });
+
+    shouldFail = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(spawned.map(({ worker }) => worker)).toEqual(["asr", "recorder"]);
+    expect(await route.readiness!()).toEqual({ ready: true });
+    await shutdown();
+  });
+
+  it("answers HTTP 200 on HttpHost /readyz while voice model packages are not installed", async () => {
+    const host = await startHttpHost({ host: "127.0.0.1", port: 0 });
+    const children: Worker[] = [];
+    let nextPort = 42_000;
+    const neverInstalled = new Promise<void>(() => {});
+    const service = await startVoiceService({
+      logger: { log: vi.fn() } as unknown as JsonLogger,
+      http: host,
+      environment,
+      fetch: vi.fn(async () => Response.json({ local_asr_enabled: true })),
+      modelsInstalled: () => false,
+      installModels: () => neverInstalled,
+      probeWorker: async () => false,
+      allocatePort: async () => nextPort++,
+      spawnWorker: () => {
+        const child = new Worker();
+        children.push(child);
+        return child as unknown as ChildProcess;
+      },
+    });
+    host.finishStartup();
+    try {
+      await service.reconcile();
+      const readyz = await fetch(`${host.url}/readyz`);
+      expect(readyz.status).toBe(200);
+      expect(await readyz.json()).toEqual({ status: "ok" });
+    } finally {
+      const stopped = service.stop();
+      for (const child of children) child.emit("exit", 0, null);
+      await stopped;
+      await host.close();
+    }
+  });
+
+  it("backs off instead of spinning when installModels resolves without installing the package", async () => {
+    const installModels = vi.fn(async () => undefined);
+    const { spawned, route, shutdown } = await harness({
+      keys: { xai_api_key: XAI },
+      modelsInstalled: () => false,
+      installModels,
+    });
+
+    expect(spawned).toHaveLength(0);
+    // One eager startup prefetch plus one worker-start attempt before backoff.
+    expect(installModels).toHaveBeenCalledTimes(2);
+    expect(await route.readiness!()).toEqual({ ready: true });
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(installModels).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(installModels).toHaveBeenCalledTimes(3);
+    expect(spawned).toHaveLength(0);
+    await shutdown();
+  });
 });
