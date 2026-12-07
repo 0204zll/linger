@@ -9,7 +9,8 @@ import (
 )
 
 // The diagnostics are what codexErrorDiagnostics decodes from codex-cli
-// 0.163.0 codexErrorInfo payloads (see TestCodexErrorDiagnostics).
+// codexErrorInfo payloads (see TestCodexErrorDiagnostics); modelNotFound and
+// rateLimitExceeded are values of the codex-cli 0.166.0 app-server schema.
 func TestExecutionFailureClassificationUsesStructuredSignals(t *testing.T) {
 	status := func(code int) *int { return &code }
 	for _, test := range []struct {
@@ -26,6 +27,9 @@ func TestExecutionFailureClassificationUsesStructuredSignals(t *testing.T) {
 		{"usage limit", "failed", "", native.RuntimeFailureDiagnostics{Code: "usageLimitExceeded"}, "rate_limited"},
 		{"rate limit", "failed", "", native.RuntimeFailureDiagnostics{Code: "rateLimitExceeded"}, "rate_limited"},
 		{"unauthorized", "failed", "", native.RuntimeFailureDiagnostics{Code: "unauthorized"}, "authentication_required"},
+		{"refused model", "failed", "", native.RuntimeFailureDiagnostics{Code: "modelNotFound"}, "model_unavailable"},
+		{"bad request is not a refused model", "failed", "", native.RuntimeFailureDiagnostics{Code: "badRequest", StatusCode: status(400)}, "execution_failed"},
+		{"unclassified Codex error", "failed", "", native.RuntimeFailureDiagnostics{Code: "other"}, "execution_failed"},
 		{"stream connection", "failed", "", native.RuntimeFailureDiagnostics{Code: "responseStreamConnectionFailed"}, "network_error"},
 		{"stream disconnected", "failed", "", native.RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, "network_error"},
 		{"too many failed attempts", "failed", "", native.RuntimeFailureDiagnostics{Code: "responseTooManyFailedAttempts"}, "network_error"},

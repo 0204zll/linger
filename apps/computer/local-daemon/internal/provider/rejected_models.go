@@ -14,10 +14,10 @@ const rejectedModelTTL = 24 * time.Hour
 
 // RejectedModels remembers the models a Runtime's current login refused, so
 // the Computer stops offering them. A Run whose Runtime reported a structured
-// model-unavailable signal (Claude's model_not_found) marks the model; Codex
-// has no such signal, so its refusals are not detected. A changed login file
-// or the time limit makes the model selectable again; a restarted Daemon
-// offers every model again.
+// model-unavailable signal (Claude's model_not_found, Codex's modelNotFound
+// codexErrorInfo) marks the model; a Codex CLI that does not send that value
+// reports no refusal. A changed login file or the time limit makes the model
+// selectable again; a restarted Daemon offers every model again.
 type RejectedModels struct {
 	mu          sync.Mutex
 	now         func() time.Time
