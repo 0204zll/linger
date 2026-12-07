@@ -138,35 +138,19 @@ function ProfileTimeline({ groups }: { groups: TimelineGroup[] }) {
             <h3 className="wiki-profile-timeline-heading">{group.heading}</h3>
           ) : null}
           <ol aria-label={group.label} className="wiki-profile-timeline">
-            {group.entries.map(({ key, entry, details }) => (
+            {group.entries.map(({ key, entry }) => (
               <li className="wiki-profile-timeline-entry" key={key}>
                 <span className="wiki-profile-timeline-period">
                   {formatTimelinePeriod(entry.period)}
                 </span>
                 <div className="min-w-0">
                   <p className="wiki-profile-timeline-organization">
-                    {entry.organization}
-                    {entry.place ? (
-                      <span className="wiki-profile-timeline-place">
-                        {" "}
-                        · {entry.place}
-                      </span>
-                    ) : null}
+                    {entry.place
+                      ? `${entry.organization} · ${entry.place}`
+                      : entry.organization}
                   </p>
                   {entry.role ? (
                     <p className="wiki-profile-timeline-role">{entry.role}</p>
-                  ) : null}
-                  {entry.description ? (
-                    <p className="wiki-profile-timeline-detail">
-                      {entry.description}
-                    </p>
-                  ) : null}
-                  {details.length ? (
-                    <ul className="wiki-profile-timeline-highlights">
-                      {details.map((detail) => (
-                        <li key={detail.key}>{detail.text}</li>
-                      ))}
-                    </ul>
                   ) : null}
                 </div>
               </li>

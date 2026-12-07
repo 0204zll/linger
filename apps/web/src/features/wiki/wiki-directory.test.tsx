@@ -301,9 +301,13 @@ describe("Wiki directory", () => {
       ...timeline.querySelectorAll(".wiki-profile-timeline-entry"),
     ].map((entry) => entry.textContent);
     expect(entries).toEqual([
-      `2026.02–PresentExample Co · ${place}Product ManagerLeads the voice product.Owns the voice assistant launch.Works with the agent team.`,
-      "2019.06–2020.01Example LabBuilt screening models.",
+      `2026.02–PresentExample Co · ${place}Product Manager`,
+      "2019.06–2020.01Example Lab",
     ]);
+    expect(within(content).queryByText("Leads the voice product.")).toBeNull();
+    expect(
+      within(content).queryByText("Owns the voice assistant launch."),
+    ).toBeNull();
     const overview = within(content).getByText("Avery leads research.");
     expect(
       overview.compareDocumentPosition(timeline) &
@@ -472,6 +476,12 @@ describe("Wiki directory", () => {
       ["\u22642019\u2013\u22642024", "2019\u20132024"],
       ["\u22642019-2024", "2019-2024"],
       ["\u22642019\u2013Present", "2019\u2013Present"],
+      ["2018\u20132018", "2018"],
+      ["2018-2018", "2018"],
+      ["2018 - 2018", "2018"],
+      ["2018\u2013\u22642018", "2018"],
+      ["\u22642018\u20132018", "2018"],
+      ["\u22642018\u2013\u22642018", "2018"],
       ["2019\u20132024", "2019\u20132024"],
       ["\u20132018", "\u20132018"],
       ["2020", "2020"],

@@ -5,7 +5,6 @@ import { wikiMessages as m } from "./wiki.messages";
 export interface TimelineDisplayEntry {
   key: string;
   entry: TeamHubPersonalProfileTimelineEntry;
-  details: { key: string; text: string }[];
 }
 
 export interface TimelineGroup {
@@ -26,22 +25,29 @@ const RANGE_UPPER_BOUND = /(\S)\s*[–—-]\s*(?:[≤≦]|<=)\s*/g;
 const LEADING_UPPER_BOUND = /^(?:[–—-]\s*)?(?:[≤≦]|<=)\s*/;
 const PERIOD_RANGE_START =
   /^\d{4}(?:[./-]\d{1,2})?\s*[–—-]\s*(?:\d{4}|[A-Za-z])/;
+const SAME_YEAR_RANGE = /^(\d{4})\s*[–—-]\s*\1$/;
 const ONGOING_PERIOD = /\bpresent\b/i;
 
-// Strips upper-bound qualifiers (≤ / <=) for reading display while keeping the
-// stored period and editor Markdown untouched so date certainty is retained.
+// Strips upper-bound qualifiers (≤ / <=) and collapses identical start/end
+// years (2018–2018 → 2018) for reading display while keeping the stored period
+// and editor Markdown untouched so date certainty is retained.
 export function formatTimelinePeriod(period: string): string {
   const trimmed = period.trim();
-  if (!UPPER_BOUND_MARKER.test(trimmed)) return period;
-  let formatted = trimmed.replace(RANGE_UPPER_BOUND, "$1–");
-  if (LEADING_UPPER_BOUND.test(formatted)) {
-    const stripped = formatted.replace(LEADING_UPPER_BOUND, "");
-    formatted =
-      /^\d{4}/.test(stripped) && !PERIOD_RANGE_START.test(stripped)
-        ? `–${stripped}`
-        : stripped;
+  let formatted = trimmed;
+  if (UPPER_BOUND_MARKER.test(formatted)) {
+    formatted = formatted.replace(RANGE_UPPER_BOUND, "$1–");
+    if (LEADING_UPPER_BOUND.test(formatted)) {
+      const stripped = formatted.replace(LEADING_UPPER_BOUND, "");
+      formatted =
+        /^\d{4}/.test(stripped) && !PERIOD_RANGE_START.test(stripped)
+          ? `–${stripped}`
+          : stripped;
+    }
+    formatted = formatted.replace(/(?:[≤≦]|<=)\s*/g, "");
   }
-  return formatted.replace(/(?:[≤≦]|<=)\s*/g, "");
+  const sameYear = SAME_YEAR_RANGE.exec(formatted);
+  if (sameYear) return sameYear[1]!;
+  return formatted === trimmed ? period : formatted;
 }
 
 // Orders entries newest first, whatever order the model wrote: ongoing roles
@@ -99,13 +105,7 @@ function toDisplayEntries(
     const base = `${entry.period}|${entry.organization}|${entry.role}`;
     const seen = (entryCounts.get(base) ?? 0) + 1;
     entryCounts.set(base, seen);
-    const detailCounts = new Map<string, number>();
-    const details = entry.details.map((text) => {
-      const count = (detailCounts.get(text) ?? 0) + 1;
-      detailCounts.set(text, count);
-      return { key: `${text}#${count}`, text };
-    });
-    return { key: `${base}#${seen}`, entry, details };
+    return { key: `${base}#${seen}`, entry };
   });
 }
 

@@ -140,7 +140,7 @@
 }
 
 .wiki-profile-body [data-knowledge-presentation] .bn-container .bn-editor {
-  font-size: 15px;
+  font-size: 14px;
   letter-spacing: 0;
   line-height: 1.6;
 }
@@ -152,9 +152,9 @@
   margin-top: 20px;
   margin-bottom: 6px;
   padding-bottom: 3px;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 580;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.015em;
   line-height: 1.4;
 }
 
@@ -170,14 +170,15 @@
   margin-top: 20px;
 }
 
-/* Sub-points inside a module: smaller and bold, so they never read as a module. */
+/* Sub-points inside a module share the body size so the reading surface keeps
+   two typography levels (18px headings and 14px body). */
 .wiki-profile-body [data-knowledge-presentation] .bn-editor h3 {
   margin-top: 14px;
   margin-bottom: 2px;
   color: var(--app-ink);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 580;
-  letter-spacing: -0.2px;
+  letter-spacing: 0;
   line-height: 1.45;
 }
 
@@ -185,32 +186,29 @@
   margin-top: 10px;
   margin-bottom: 0;
   color: var(--app-ink);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 580;
   line-height: 1.5;
 }
 
 /* Background timeline: a Swiss editorial résumé grid. Employment and Education
-   render as separate ruled sections when typed; each row pairs a tabular
-   period column with its organization, role, summary, and highlights, separated
-   by subtle horizontal hairlines. */
+   render as separate sections when typed; each row pairs a tabular period
+   column with its organization (with optional place) and role, separated by
+   clean vertical spacing with no horizontal dividers. */
 .wiki-profile-timeline-groups {
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  margin: 20px 0 8px;
+  gap: 20px;
+  margin: 18px 0 12px;
 }
 
 .wiki-profile-timeline-heading {
-  margin: 0 0 2px;
-  padding-bottom: 6px;
-  border-bottom: 1.5px solid
-    color-mix(in srgb, var(--app-link) 62%, var(--app-ink));
-  color: color-mix(in srgb, var(--app-link) 72%, var(--app-ink));
-  font-size: 17.5px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.35;
+  margin: 0 0 8px;
+  color: var(--app-ink);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
 }
 
 .wiki-profile-timeline {
@@ -223,8 +221,7 @@
   display: grid;
   grid-template-columns: 108px minmax(0, 1fr);
   column-gap: 20px;
-  padding: 14px 0;
-  border-bottom: 1px solid hsl(var(--town-border) / 0.6);
+  padding: 9px 0;
 }
 
 .wiki-profile-timeline-group:not(:has(> .wiki-profile-timeline-heading))
@@ -234,68 +231,29 @@
 
 .wiki-profile-timeline-entry:last-child {
   padding-bottom: 0;
-  border-bottom: none;
 }
 
 .wiki-profile-timeline-period {
-  color: var(--app-muted);
-  font-size: 13px;
+  color: var(--app-ink);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
-  line-height: 24px;
+  line-height: 22px;
   white-space: nowrap;
 }
 
 .wiki-profile-timeline-organization {
   margin: 0;
   color: var(--app-ink);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 24px;
-}
-
-.wiki-profile-timeline-place {
-  color: var(--app-muted);
-  font-weight: 400;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
 }
 
 .wiki-profile-timeline-role {
   margin: 0;
   color: var(--app-ink);
-  font-size: 15px;
-  line-height: 24px;
-}
-
-.wiki-profile-timeline-detail {
-  margin: 0;
-  color: var(--app-muted);
   font-size: 14px;
-  line-height: 24px;
-}
-
-.wiki-profile-timeline-highlights {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--app-muted);
-  font-size: 14px;
-  line-height: 24px;
-}
-
-.wiki-profile-timeline-highlights li {
-  position: relative;
-  padding-left: 14px;
-}
-
-.wiki-profile-timeline-highlights li::before {
-  position: absolute;
-  top: 10px;
-  left: 2px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.55;
-  content: "";
+  line-height: 22px;
 }
 
 /* Phones: the period moves above the organization on its own line. */

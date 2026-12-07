@@ -27,11 +27,17 @@
 
 - Profile timeline renders newest first (ongoing `Present` entries first, then
   finished entries from most recent to oldest) in a Swiss editorial two-column
-  grid. When entries carry a structured `kind` (`employment` / `education`),
-  `Employment` and `Education` render as separate ruled sections (only showing
-  sections that have entries); legacy untyped timelines render as one unheaded
-  list without guessing categories from text. Upper bounds (`≤` / `<=`) are
-  stripped on display (`≤2020` / `<=2020` / `–≤2020` → `–2020`, `2019–≤2024` →
-  `2019–2024`) while keeping the stored period and editor Markdown intact so
-  date certainty is retained. Sorting uses the stored period, treating
-  standalone upper bounds as end years.
+  grid showing only period, organization (with `· place` when present), and
+  role, omitting `description` and `details` on display while keeping the
+  stored profile and editor Markdown intact. When entries carry a structured
+  `kind` (`employment` / `education`), `Employment` and `Education` render as
+  separate borderless sections (bold `14px` ink subheadings with no horizontal
+  dividers, only showing sections that have entries); legacy untyped timelines
+  render as one unheaded list without guessing categories from text. The
+  Profile reading view uses a two-size typography scale (`18px` section
+  headings and `14px` body, timeline, and infobox).
+  Upper bounds (`≤` / `<=`) are stripped and identical start/end years are
+  collapsed (`2018–2018` → `2018`) on display (`≤2020` / `<=2020` / `–≤2020` →
+  `–2020`, `2019–≤2024` → `2019–2024`) while keeping the stored period and
+  editor Markdown intact so date certainty is retained. Sorting uses the stored
+  period, treating standalone upper bounds as end years.
