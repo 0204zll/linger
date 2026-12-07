@@ -1432,4 +1432,42 @@ describe("VoiceSettingsPage", () => {
     expect(disconnectDevice).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(deviceStorageKey(tenantId))).toBeNull();
   });
+
+  it("keeps main and the collapsible Advanced & hardware section non-shrinking inside the Settings scroll container", async () => {
+    const fixture = setupFixture();
+    const baseComputer = fixture.runtime.seed.localComputers[0]!;
+    fixture.runtime.seed.localComputers = [
+      baseComputer,
+      {
+        ...baseComputer,
+        computer_id: "comp-workstation",
+        display_name: "Workstation Linux",
+        status: "online",
+      },
+    ];
+    renderVoicePage(fixture);
+
+    const advancedSection = await screen.findByRole("region", {
+      name: "Advanced & hardware",
+    });
+    const main = screen.getByRole("main");
+    expect(main).not.toHaveClass("min-h-0");
+    expect(main).toHaveClass("shrink-0");
+    expect(advancedSection).toHaveClass("overflow-hidden", "shrink-0");
+
+    const toggle = within(advancedSection).getByRole("button", {
+      name: /Advanced & hardware/u,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      within(advancedSection).getByRole("button", { name: /Studio Mac/u }),
+    ).toBeVisible();
+    const gpuSwitch = within(advancedSection).getByRole("switch", {
+      name: "Use GPU",
+    });
+    expect(gpuSwitch).toBeChecked();
+  });
 });

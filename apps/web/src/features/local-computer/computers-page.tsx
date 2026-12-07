@@ -206,8 +206,9 @@ export function ComputersPage() {
     <>
       <main
         aria-hidden={setupOpen ? true : undefined}
-        // Settings owns the scrolling, so this page never nests a second bar.
-        className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col pb-10"
+        // Keeps its content's height so the Settings viewport owns scrolling
+        // without shrinking main below overflowing detail cards.
+        className="mx-auto flex w-full max-w-(--app-settings-width) shrink-0 flex-col pb-10"
       >
         <header className="space-y-1.5">
           {showBackButton ? (

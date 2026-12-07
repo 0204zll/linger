@@ -751,6 +751,16 @@ describe("ComputersPage", () => {
       ).toBeVisible();
     });
   });
+
+  it("keeps main non-shrinking inside the Settings scroll container", async () => {
+    const fixture = await authenticatedFixture();
+
+    await renderPage(fixture);
+
+    const main = await screen.findByRole("main");
+    expect(main).not.toHaveClass("min-h-0");
+    expect(main).toHaveClass("shrink-0");
+  });
 });
 
 async function authenticatedFixture() {

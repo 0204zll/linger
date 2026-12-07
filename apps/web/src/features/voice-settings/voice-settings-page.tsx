@@ -493,7 +493,9 @@ export function VoiceSettingsPage() {
   ].filter(Boolean);
 
   return (
-    <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col gap-7 pb-8">
+    // Keeps its content's height so the Settings viewport scrolls it instead
+    // of squeezing the cards inside.
+    <main className="mx-auto flex w-full max-w-(--app-settings-width) shrink-0 flex-col gap-7 pb-8">
       <SettingsPageHeading title={t(m.title)} />
 
       {saveError ? (
@@ -697,7 +699,7 @@ export function VoiceSettingsPage() {
       {localSpeech ? (
         <section
           aria-label={t(m.advancedHardwareHeading)}
-          className="overflow-hidden rounded-2xl bg-card shadow-sm"
+          className="shrink-0 overflow-hidden rounded-2xl bg-card shadow-sm"
         >
           <button
             aria-expanded={advancedOpen}
