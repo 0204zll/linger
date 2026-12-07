@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -763,20 +764,11 @@ func TestCodexEffectiveAndDeclaredModelProvider(t *testing.T) {
 		})
 	}
 
-	if got := codexDeclaredModelProvider(Profile{}, RunSpec{}); got != "openai" {
-		t.Fatalf("default declared provider = %q", got)
+	if got := codexNormalizeModelProvider(""); got != "openai" {
+		t.Fatalf("default model provider = %q", got)
 	}
-	if got := codexDeclaredModelProvider(Profile{CodexModelProvider: "custom"}, RunSpec{}); got != "custom" {
-		t.Fatalf("projected custom provider = %q", got)
-	}
-	if got := codexDeclaredModelProvider(Profile{CodexModelProvider: "custom"}, RunSpec{AgentArgs: []string{"-c", `model_provider="openai"`}}); got != "openai" {
-		t.Fatalf("cli override provider = %q", got)
-	}
-	if got := codexDeclaredModelProvider(Profile{}, RunSpec{AgentArgs: []string{"-c", `profiles.other.model_provider="custom"`}}); got != "openai" {
-		t.Fatalf("inactive profile override leaked = %q", got)
-	}
-	if got := codexDeclaredModelProvider(Profile{}, RunSpec{AgentArgs: []string{"-c", `profile="work"`, "-c", `profiles.work.model_provider="custom"`}}); got != "custom\x00profile:work" {
-		t.Fatalf("active profile config override = %q", got)
+	if got := codexNormalizeModelProvider(" custom "); got != "custom" {
+		t.Fatalf("trimmed custom provider = %q", got)
 	}
 
 	spec := RunSpec{Dir: "/work", Model: "gpt-5"}
@@ -805,7 +797,7 @@ func TestCodexEffectiveAndDeclaredModelProvider(t *testing.T) {
 	overrideSpec := RunSpec{Dir: "/work", Model: "gpt-5", AgentArgs: []string{"-c", `profiles.work.model_provider="custom"`}}
 	overrideProc := &codexProcess{
 		configArgs:    codexLaunchConfigArgs(Profile{CodexModelProvider: "openai"}, overrideSpec, "", slog.New(slog.DiscardHandler)),
-		modelProvider: codexDeclaredModelProvider(Profile{CodexModelProvider: "openai"}, overrideSpec),
+		modelProvider: codexNormalizeModelProvider("openai"),
 		dir:           "/work",
 		model:         "gpt-5",
 	}
@@ -816,12 +808,27 @@ func TestCodexEffectiveAndDeclaredModelProvider(t *testing.T) {
 	urlSpecB := RunSpec{Dir: "/work", Model: "gpt-5", AgentArgs: []string{"-c", `model_providers.custom.base_url="http://127.0.0.1:2222/v1"`}}
 	urlProc := &codexProcess{
 		configArgs:    codexLaunchConfigArgs(Profile{CodexModelProvider: "custom"}, urlSpecA, "", slog.New(slog.DiscardHandler)),
-		modelProvider: codexDeclaredModelProvider(Profile{CodexModelProvider: "custom"}, urlSpecA),
+		modelProvider: codexNormalizeModelProvider("custom"),
 		dir:           "/work",
 		model:         "gpt-5",
 	}
 	if fields := codexMismatch(Profile{CodexModelProvider: "custom"}, urlSpecB, "")(urlProc); !slices.Contains(fields, "config_args") {
 		t.Fatalf("changing -c model_providers.custom.base_url must mismatch config_args, got %v", fields)
+	}
+}
+
+func TestCodexUnhandledItemAfterRetryEmitsWorking(t *testing.T) {
+	proc := &codexProcess{home: "/home"}
+	op := newCodexOperation(proc, Profile{}, RunSpec{}, "hi", 1, true, false, slog.New(slog.DiscardHandler))
+	op.noteRetry(time.Now(), "reconnecting", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, Event{Kind: EventRetry})
+	op.item("item/started", &codexItem{ID: "plan-1", Type: "plan"})
+	select {
+	case ev := <-op.events:
+		if ev.Kind != EventStatus || ev.Status != "working" || ev.TurnID != "" {
+			t.Fatalf("unexpected event after plan item: %+v", ev)
+		}
+	default:
+		t.Fatal("expected working status event when an unhandled non-input item ends a retry")
 	}
 }
 
@@ -873,118 +880,129 @@ func TestCodexWaitTurnRetryNeverResetsTimers(t *testing.T) {
 	}
 
 	t.Run("first-progress deadline does not reset under continuous retries", func(t *testing.T) {
-		op := newWaitOp(RunSpec{
-			FirstProgressBudget: 80 * time.Millisecond,
-			SilenceBudget:       5 * time.Second,
-			RetryBudget:         5 * time.Second,
+		synctest.Test(t, func(t *testing.T) {
+			op := newWaitOp(RunSpec{
+				FirstProgressBudget: 80 * time.Millisecond,
+				SilenceBudget:       5 * time.Second,
+				RetryBudget:         5 * time.Second,
+			})
+			op.turnStarted(&codexNotification{Turn: struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Error  *struct {
+					Message        string          `json:"message"`
+					CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+				} `json:"error"`
+				Usage json.RawMessage `json:"usage"`
+			}{ID: "turn-1"}})
+			stop := make(chan struct{})
+			streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"})
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			failure := op.waitTurn(ctx)
+			elapsed := time.Since(start)
+			close(stop)
+			<-streamDone
+			if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexFirstTurnNoProgressMarker) {
+				t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
+			}
+			if elapsed != 80*time.Millisecond {
+				t.Fatalf("first-progress timer elapsed = %v, want exact 80ms", elapsed)
+			}
 		})
-		op.turnStarted(&codexNotification{Turn: struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-			Error  *struct {
-				Message        string          `json:"message"`
-				CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
-			} `json:"error"`
-			Usage json.RawMessage `json:"usage"`
-		}{ID: "turn-1"}})
-		stop := make(chan struct{})
-		streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"})
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		failure := op.waitTurn(ctx)
-		elapsed := time.Since(start)
-		close(stop)
-		<-streamDone
-		if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexFirstTurnNoProgressMarker) {
-			t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
-		}
-		if elapsed > 250*time.Millisecond {
-			t.Fatalf("first-progress timer reset under continuous retries: elapsed=%v", elapsed)
-		}
 	})
 
 	t.Run("silence deadline does not reset under continuous retries", func(t *testing.T) {
-		op := newWaitOp(RunSpec{
-			FirstProgressBudget: 5 * time.Second,
-			SilenceBudget:       90 * time.Millisecond,
-			RetryBudget:         5 * time.Second,
+		synctest.Test(t, func(t *testing.T) {
+			op := newWaitOp(RunSpec{
+				FirstProgressBudget: 5 * time.Second,
+				SilenceBudget:       90 * time.Millisecond,
+				RetryBudget:         5 * time.Second,
+			})
+			op.noteProgress(time.Now())
+			stop := make(chan struct{})
+			status503 := 503
+			streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status503})
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			failure := op.waitTurn(ctx)
+			elapsed := time.Since(start)
+			close(stop)
+			<-streamDone
+			if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexSemanticInactivityMarker) {
+				t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
+			}
+			if elapsed != 90*time.Millisecond {
+				t.Fatalf("silence timer elapsed = %v, want exact 90ms", elapsed)
+			}
 		})
-		op.noteProgress(time.Now())
-		stop := make(chan struct{})
-		status503 := 503
-		streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status503})
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		failure := op.waitTurn(ctx)
-		elapsed := time.Since(start)
-		close(stop)
-		<-streamDone
-		if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexSemanticInactivityMarker) {
-			t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
-		}
-		if elapsed > 260*time.Millisecond {
-			t.Fatalf("silence timer reset under continuous retries: elapsed=%v", elapsed)
-		}
 	})
 
 	t.Run("retry budget does not reset under continuous retries", func(t *testing.T) {
-		op := newWaitOp(RunSpec{
-			FirstProgressBudget: 5 * time.Second,
-			SilenceBudget:       5 * time.Second,
-			RetryBudget:         80 * time.Millisecond,
+		synctest.Test(t, func(t *testing.T) {
+			op := newWaitOp(RunSpec{
+				FirstProgressBudget: 5 * time.Second,
+				SilenceBudget:       5 * time.Second,
+				RetryBudget:         80 * time.Millisecond,
+			})
+			op.noteProgress(time.Now())
+			stop := make(chan struct{})
+			streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "rateLimitExceeded"})
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			failure := op.waitTurn(ctx)
+			elapsed := time.Since(start)
+			close(stop)
+			<-streamDone
+			if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexRetryTimeoutMarker) {
+				t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
+			}
+			if elapsed != 80*time.Millisecond {
+				t.Fatalf("retry budget timer elapsed = %v, want exact 80ms", elapsed)
+			}
 		})
-		op.noteProgress(time.Now())
-		stop := make(chan struct{})
-		streamDone := streamRetries(op, stop, 15*time.Millisecond, RuntimeFailureDiagnostics{Code: "rateLimitExceeded"})
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		failure := op.waitTurn(ctx)
-		elapsed := time.Since(start)
-		close(stop)
-		<-streamDone
-		if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexRetryTimeoutMarker) {
-			t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
-		}
-		if elapsed > 250*time.Millisecond {
-			t.Fatalf("retry budget timer reset under continuous retries: elapsed=%v", elapsed)
-		}
 	})
 
 	t.Run("progress ends first retry episode and arms fresh budget for second retry episode", func(t *testing.T) {
-		op := newWaitOp(RunSpec{
-			FirstProgressBudget: 5 * time.Second,
-			SilenceBudget:       5 * time.Second,
-			RetryBudget:         90 * time.Millisecond,
-		})
-		op.noteProgress(time.Now())
-		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		defer cancel()
-		go func() {
-			op.noteRetry(time.Now(), "network blip", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, Event{Kind: EventRetry})
-			time.Sleep(40 * time.Millisecond)
+		synctest.Test(t, func(t *testing.T) {
+			op := newWaitOp(RunSpec{
+				FirstProgressBudget: 5 * time.Second,
+				SilenceBudget:       5 * time.Second,
+				RetryBudget:         90 * time.Millisecond,
+			})
 			op.noteProgress(time.Now())
-			time.Sleep(70 * time.Millisecond)
-			// Past the original 90ms window; must still be running and start a fresh 90ms episode.
-			status429 := 429
-			op.noteRetry(time.Now(), "rate limit", RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status429}, Event{Kind: EventRetry})
-		}()
-		start := time.Now()
-		failure := op.waitTurn(ctx)
-		elapsed := time.Since(start)
-		if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexRetryTimeoutMarker) {
-			t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
-		}
-		if elapsed < 170*time.Millisecond {
-			t.Fatalf("second retry episode inherited stale deadline: elapsed=%v", elapsed)
-		}
-		op.mu.Lock()
-		code, diag := op.failureCode, op.turnDiag
-		op.mu.Unlock()
-		if code != "rate_limited" || diag.StatusCode == nil || *diag.StatusCode != 429 {
-			t.Fatalf("code/diag = %q / %+v, want rate_limited/429", code, diag)
-		}
+			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer cancel()
+			driverDone := make(chan struct{})
+			go func() {
+				defer close(driverDone)
+				op.noteRetry(time.Now(), "network blip", RuntimeFailureDiagnostics{Code: "responseStreamDisconnected"}, Event{Kind: EventRetry})
+				time.Sleep(40 * time.Millisecond)
+				op.noteProgress(time.Now())
+				time.Sleep(70 * time.Millisecond)
+				// Past the original 90ms window; must still be running and start a fresh 90ms episode.
+				status429 := 429
+				op.noteRetry(time.Now(), "rate limit", RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: &status429}, Event{Kind: EventRetry})
+			}()
+			start := time.Now()
+			failure := op.waitTurn(ctx)
+			elapsed := time.Since(start)
+			<-driverDone
+			if failure.status != statusTimeout || !strings.HasPrefix(failure.err, CodexRetryTimeoutMarker) {
+				t.Fatalf("failure = %+v (elapsed=%v)", failure, elapsed)
+			}
+			if elapsed != 200*time.Millisecond {
+				t.Fatalf("second retry episode elapsed = %v, want exact 200ms", elapsed)
+			}
+			op.mu.Lock()
+			code, diag := op.failureCode, op.turnDiag
+			op.mu.Unlock()
+			if code != "rate_limited" || diag.StatusCode == nil || *diag.StatusCode != 429 {
+				t.Fatalf("code/diag = %q / %+v, want rate_limited/429", code, diag)
+			}
+		})
 	})
 }

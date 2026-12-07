@@ -107,7 +107,7 @@ func newCodexOperation(proc *codexProcess, profile Profile, spec RunSpec, prompt
 	}
 	return &codexOperation{
 		proc: proc, spec: spec, prompt: prompt, logger: logger, taskID: profile.TaskID,
-		configDigest: profile.CodexConfigDigest, modelProvider: codexDeclaredModelProvider(profile, spec),
+		configDigest: profile.CodexConfigDigest, modelProvider: codexNormalizeModelProvider(profile.CodexModelProvider),
 		launchConfigArgs: codexLaunchConfigArgs(profile, spec, home, slog.New(slog.DiscardHandler)),
 		attempt:          attempt, startedAt: time.Now(), fresh: fresh, reused: reused,
 		reviewed: spec.CodexPermissionHook != nil && spec.CodexPermissionHook.ReviewPermissions, bridge: spec.HumanInteraction,
@@ -217,7 +217,7 @@ func (op *codexOperation) timeoutFailure(marker string, budget time.Duration) co
 		op.turnDiag = retryDiag
 	}
 	if op.failureCode == "" {
-		if code := codexRetryFailureCode(retryDiag); code != "" {
+		if code := retryDiag.FailureCode(); code != "" {
 			op.failureCode = code
 		}
 	}
@@ -228,33 +228,6 @@ func (op *codexOperation) timeoutFailure(marker string, budget time.Duration) co
 	return codexFailure{status: statusTimeout, err: fmt.Sprintf("%s after %s", marker, budget)}
 }
 
-func codexRetryFailureCode(diagnostics RuntimeFailureDiagnostics) string {
-	if status := diagnostics.StatusCode; status != nil {
-		switch *status {
-		case 401, 403:
-			return "authentication_required"
-		case 402, 429:
-			return "rate_limited"
-		}
-		if *status >= 500 {
-			return "model_service_error"
-		}
-	}
-	switch diagnostics.Code {
-	case "unauthorized":
-		return "authentication_required"
-	case "usageLimitExceeded", "rateLimitExceeded":
-		return "rate_limited"
-	case "internalServerError", "serverOverloaded":
-		return "model_service_error"
-	case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts":
-		if diagnostics.StatusCode == nil {
-			return "network_error"
-		}
-	}
-	return ""
-}
-
 func codexGenericDiagnostic(diagnostics RuntimeFailureDiagnostics) bool {
 	return diagnostics.empty() || (diagnostics.Code == "other" && diagnostics.StatusCode == nil && diagnostics.ExitCode == nil && diagnostics.Signal == "")
 }
@@ -263,7 +236,7 @@ func (op *codexOperation) recordTurnFailure(message, failureCode string, diagnos
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	if codexGenericDiagnostic(diagnostics) && !op.lastRetryDiag.empty() {
-		if retryCode := codexRetryFailureCode(op.lastRetryDiag); retryCode != "" {
+		if retryCode := op.lastRetryDiag.FailureCode(); retryCode != "" {
 			diagnostics = op.lastRetryDiag
 			if failureCode == "" {
 				failureCode = retryCode

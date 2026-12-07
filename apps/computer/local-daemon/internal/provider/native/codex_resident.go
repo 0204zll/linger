@@ -55,7 +55,7 @@ func codexMismatch(profile Profile, spec RunSpec, executable string) func(*codex
 		add(p.authPrint != codexAuthFingerprint(home), "auth")
 		add(p.skillPrint != profile.ResidentSkillDigest, "skills")
 		add(p.withoutWebTools != spec.WithoutNativeWebTools, "web_tools")
-		add(codexNormalizeModelProvider(p.modelProvider) != codexDeclaredModelProvider(profile, spec), "model_provider")
+		add(codexNormalizeModelProvider(p.modelProvider) != codexNormalizeModelProvider(profile.CodexModelProvider), "model_provider")
 		return fields
 	}
 }

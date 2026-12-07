@@ -51,32 +51,8 @@ func ClassifyExecutionFailure(runtimeType, version, status, failureCode string, 
 }
 
 func diagnosticFailureCode(diagnostics native.RuntimeFailureDiagnostics) string {
-	if status := diagnostics.StatusCode; status != nil {
-		switch *status {
-		case 401, 403:
-			return "authentication_required"
-		case 402, 429:
-			return "rate_limited"
-		}
-		if *status >= 500 {
-			return "model_service_error"
-		}
-	}
-	switch diagnostics.Code {
-	case "unauthorized":
-		return "authentication_required"
-	case "usageLimitExceeded", "rateLimitExceeded":
-		return "rate_limited"
-	case "contextWindowExceeded":
-		return "context_too_long"
-	case "internalServerError", "serverOverloaded":
-		return "model_service_error"
-	case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts":
-		// A connection failure that carries an HTTP status reached the
-		// service; only one without a status is a network failure.
-		if diagnostics.StatusCode == nil {
-			return "network_error"
-		}
+	if code := diagnostics.FailureCode(); code != "" {
+		return code
 	}
 	return "execution_failed"
 }

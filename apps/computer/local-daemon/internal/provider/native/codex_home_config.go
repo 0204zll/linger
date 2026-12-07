@@ -249,54 +249,6 @@ func codexNormalizeModelProvider(value string) string {
 	return value
 }
 
-// codexDeclaredModelProvider derives the effective model_provider identity
-// from Daemon-declared inputs (projected config.toml plus -c/--config launch
-// args). It never reads mutable files that Codex itself may rewrite during a
-// turn.
-func codexDeclaredModelProvider(profile Profile, spec RunSpec) string {
-	provider := codexNormalizeModelProvider(profile.CodexModelProvider)
-	explicitProvider := ""
-	activeProfile := ""
-	profileProviders := map[string]string{}
-	for _, list := range [][]string{profile.CodexConfigArgs, spec.ComputerArgs, spec.AgentArgs} {
-		for i := 0; i < len(list); i++ {
-			override, consumed, ok := codexConfigOverride(list, i)
-			if !ok {
-				continue
-			}
-			i += consumed - 1
-			path, parsed := codexOverrideRawPath(override)
-			if !parsed {
-				continue
-			}
-			val, hasVal := codexOverrideStringValue(override)
-			if !hasVal {
-				continue
-			}
-			switch {
-			case len(path) == 1 && path[0] == "model_provider":
-				explicitProvider = val
-			case len(path) == 1 && path[0] == "profile":
-				activeProfile = val
-			case len(path) == 3 && path[0] == "profiles" && path[2] == "model_provider":
-				profileProviders[path[1]] = val
-			}
-		}
-	}
-	if explicitProvider != "" {
-		provider = explicitProvider
-	}
-	if activeProfile != "" {
-		if explicitProvider == "" {
-			if profileProvider := profileProviders[activeProfile]; profileProvider != "" {
-				provider = profileProvider
-			}
-		}
-		return provider + "\x00profile:" + activeProfile
-	}
-	return provider
-}
-
 // codexBindingFingerprint certifies that a loaded thread was bound under
 // the same inputs: the declared ones and the digest of the configuration
 // the Daemon projected. A file Codex writes into its home later is not an

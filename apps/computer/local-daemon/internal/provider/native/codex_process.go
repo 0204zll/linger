@@ -180,7 +180,7 @@ func codexLaunch(profile Profile, spec RunSpec, executable, home, key string, at
 		key:     key, home: home, executable: executable, pathEnv: profile.Env["PATH"],
 		configArgs:      codexLaunchConfigArgs(profile, spec, home, slog.New(slog.DiscardHandler)),
 		withoutWebTools: spec.WithoutNativeWebTools,
-		modelProvider:   codexDeclaredModelProvider(profile, spec),
+		modelProvider:   codexNormalizeModelProvider(profile.CodexModelProvider),
 		dir:             spec.Dir, model: spec.Model, effort: spec.Effort,
 		authPrint: authPrint, skillPrint: skillPrint,
 		stdoutDone: make(chan struct{}), waitDone: make(chan struct{}),

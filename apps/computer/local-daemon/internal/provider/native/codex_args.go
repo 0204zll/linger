@@ -214,21 +214,29 @@ func codexConfigOverride(list []string, i int) (value string, consumed int, ok b
 // codexOverridePath parses the TOML dotted key of key=value and strips a
 // leading profiles.<name>.
 func codexOverridePath(value string) ([]string, bool) {
-	path, ok := codexOverrideRawPath(value)
-	if !ok {
+	var quote byte
+	split := -1
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quote == 0 && c == '=':
+			split = i
+		}
+		if split >= 0 {
+			break
+		}
+	}
+	if split <= 0 {
 		return nil, false
 	}
-	if len(path) > 2 && path[0] == "profiles" {
-		path = path[2:]
-	}
-	return path, true
-}
-
-// codexOverrideRawPath parses the TOML dotted key of key=value without
-// stripping a leading profiles.<name>. prefix.
-func codexOverrideRawPath(value string) ([]string, bool) {
-	key, _, ok := codexOverrideSplit(value)
-	if !ok {
+	key := strings.TrimSpace(value[:split])
+	if key == "" || strings.ContainsAny(key, "\r\n") {
 		return nil, false
 	}
 	var document map[string]any
@@ -250,48 +258,11 @@ func codexOverrideRawPath(value string) ([]string, bool) {
 			node = child
 		}
 	}
+	if len(path) > 2 && path[0] == "profiles" {
+		path = path[2:]
+	}
 	if len(path) == 0 {
 		return nil, false
 	}
 	return path, true
-}
-
-// codexOverrideStringValue parses the value side of key=value as a TOML string
-// or bare token.
-func codexOverrideStringValue(value string) (string, bool) {
-	_, raw, ok := codexOverrideSplit(value)
-	if !ok {
-		return "", false
-	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", false
-	}
-	var document struct {
-		Value string `toml:"v"`
-	}
-	if toml.Unmarshal([]byte("v = "+raw+"\n"), &document) == nil {
-		return strings.TrimSpace(document.Value), true
-	}
-	return strings.TrimSpace(stripQuotes(raw)), true
-}
-
-// codexOverrideSplit splits key=value at the first '=' outside quotes.
-func codexOverrideSplit(value string) (key, raw string, ok bool) {
-	var quote byte
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		switch {
-		case quote == '"' && c == '\\':
-			i++
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '=':
-			key = strings.TrimSpace(value[:i])
-			return key, value[i+1:], key != "" && !strings.ContainsAny(key, "\r\n")
-		}
-	}
-	return "", "", false
 }

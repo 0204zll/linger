@@ -286,7 +286,7 @@ func (op *codexOperation) turnFinished(n *codexNotification) {
 		}
 		failureCode := ""
 		if codexGenericDiagnostic(diagnostics) && !op.lastRetryDiag.empty() {
-			if retryCode := codexRetryFailureCode(op.lastRetryDiag); retryCode != "" {
+			if retryCode := op.lastRetryDiag.FailureCode(); retryCode != "" {
 				diagnostics = op.lastRetryDiag
 				failureCode = retryCode
 			}
@@ -463,6 +463,12 @@ func (op *codexOperation) item(method string, item *codexItem) {
 			output += "\nerror: " + sanitizeDiagnostic(*item.Error.Message)
 		}
 		op.emit(Event{Kind: EventToolOutput, ToolName: name, InvocationID: item.ID, Output: output, Status: status, ActivityKind: kind})
+	default:
+		// Any other non-input item (such as "plan") already cleared op.inRetry
+		// via noteProgress; emit working so the Room closes the retry banner.
+		if wasRetry {
+			op.emit(Event{Kind: EventStatus, Status: "working"})
+		}
 	}
 }
 

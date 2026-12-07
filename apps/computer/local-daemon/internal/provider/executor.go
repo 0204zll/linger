@@ -862,11 +862,11 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 			for _, projected := range projection.finishPendingRetry(providerResult.Status) {
 				payload, marshalErr := json.Marshal(projected)
 				if marshalErr != nil {
-					slog.Warn("marshal final retry status failed", "operation_id", spec.TaskID, "error", marshalErr)
+					logger.Warn("runtime.operation.retry_close_marshal_failed", "operation_id", spec.TaskID, "error", marshalErr)
 					continue
 				}
 				if emitErr := emit(ctx, protocol.Event{Type: protocol.EventOperationEvent, SentAt: time.Now().UTC(), Payload: payload}); emitErr != nil {
-					slog.Warn("emit final retry status failed", "operation_id", spec.TaskID, "error", emitErr)
+					logger.Warn("runtime.operation.retry_close_emit_failed", "operation_id", spec.TaskID, "error", emitErr)
 				}
 			}
 		}
