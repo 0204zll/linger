@@ -29,6 +29,7 @@ import { parseArgs } from "node:util";
 import {
   alive,
   isDirectRun,
+  redactObject,
   snapshotHostProcesses,
   verifySha256,
   waitFor,
@@ -38,8 +39,6 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "../../../..");
 const DEFAULT_PHASES = ["baseline", "upgrade", "quit-reopen", "cold-restart"];
 const COMPLETED_OUTCOMES = ["room_observed", "verified"];
-const SECRET_KEY_RE =
-  /(?:password|passwd|secret|token|cookie|api[_-]?key|credential|authorization)/i;
 
 // --- Exported pure helpers ------------------------------------------------
 
@@ -336,19 +335,7 @@ export function evaluateUpgradeCheckpoint({
 // --- Runtime helpers (used only in CLI execution) -------------------------
 
 function redactForEvidence(value) {
-  if (Array.isArray(value)) return value.map(redactForEvidence);
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [key, item] of Object.entries(value)) {
-      if (SECRET_KEY_RE.test(key)) {
-        out[key] = "[REDACTED]";
-      } else {
-        out[key] = redactForEvidence(item);
-      }
-    }
-    return out;
-  }
-  return value;
+  return redactObject(value, "[REDACTED]");
 }
 
 function readLocalServerRecord(home) {

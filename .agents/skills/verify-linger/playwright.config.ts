@@ -19,6 +19,7 @@ const productionStartupProof =
 const connectorProof = process.env.VERIFY_CONNECTOR_CLI === "1";
 const appsProof = process.env.VERIFY_CONNECTED_APPS === "1" || connectorProof;
 const voiceProof = process.env.VERIFY_VOICE === "1";
+const modelsSetupProof = process.env.VERIFY_MODELS_SETUP === "1";
 const providerPort = process.env.VERIFY_COMPOSIO_PORT ?? "28087";
 const backendEnv = {
   COMPOSIO_API_KEY: "disposable-provider-key",
@@ -36,10 +37,10 @@ const voiceEnv = {
   TEAMHUB_VOICE_MEDIA: "on",
 };
 const webServerEnv =
-  appsProof || voiceProof
+  appsProof || voiceProof || modelsSetupProof
     ? {
         ...(appsProof ? backendEnv : {}),
-        ...(voiceProof ? voiceEnv : {}),
+        ...(voiceProof || modelsSetupProof ? voiceEnv : {}),
       }
     : undefined;
 
@@ -91,7 +92,9 @@ export default defineConfig({
           ? "apps.spec.ts"
           : voiceProof
             ? "voice.spec.ts"
-            : "document.spec.ts",
+            : modelsSetupProof
+              ? "models-setup.spec.ts"
+              : "document.spec.ts",
   timeout: 120_000,
   workers: 1,
   retries: 0,

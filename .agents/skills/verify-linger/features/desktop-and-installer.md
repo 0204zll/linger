@@ -5,6 +5,7 @@ Verify installation, packaging, first-run setup, lifecycle, auto-updates, permis
 Use the [shared execution and evidence rules](README.md).
 Standalone CLI Computer installation (`linger-computer.sh` / `linger-computer.ps1`), Docker Compose self-hosting, Runner smokes, and detailed desktop/browser MCP tool probes live in [Local Computer](local-computer.md).
 Local model hardware planning, downloads, library actions, and BYOK model-source configuration live in [Local Models and BYOK](local-models-and-byok.md).
+Cold-start first-run local model onboarding (`SETUP-01`..`SETUP-12`) lives in [First-Run Local Model Setup](first-run-local-model-setup.md).
 Independent `localmodels` kit hot-swaps and in-place inference engine upgrades live in [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md).
 
 Authoritative references:

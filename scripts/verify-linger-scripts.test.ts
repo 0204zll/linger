@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,6 +24,7 @@ import {
   isDirectRun,
   parseWindowsCimProcesses,
   parseWindowsNetstatListeners,
+  redactObject,
   snapshotHostProcesses,
 } from "../.agents/skills/verify-linger/scripts/host-helpers.mjs";
 import {
@@ -43,11 +46,30 @@ import {
   shouldScanHomeFileForCanaries,
 } from "../.agents/skills/verify-linger/scripts/verify-local-client.mjs";
 import {
+  resolveEvidenceBase,
   runSelfTest,
   startFaultProxy,
   verifySha256,
 } from "../.agents/skills/verify-linger/scripts/verify-network-faults.mjs";
 import { selectSupervisedServiceChild } from "../.agents/skills/verify-linger/scripts/verify-sleep-quit.mjs";
+import {
+  ALL_TEST_MAP_CASE_IDS,
+  buildWindowsPrivateAclScript,
+  evaluateBreakpointResume,
+  evaluateWindowsPrivateAcl,
+  filterCasesForPlatform,
+  formatBaselineReportMarkdown,
+  inspectPartialFiles,
+  inspectSandboxState,
+  inspectSealedKit,
+  resolveSandboxPaths,
+  safeRemoveSandbox,
+  selectBestCudaGpu,
+  startMockByokServer,
+  statPrivateFileOnly,
+  sumPartRangesBytes,
+  TEST_MAP_CASES,
+} from "../.agents/skills/verify-linger/scripts/verify-models-setup-live.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..");
@@ -1277,6 +1299,7 @@ describe("verify-linger CLI --help smoke", () => {
     "verify-sleep-quit.mjs",
     "verify-network-faults.mjs",
     "verify-local-client.mjs",
+    "verify-models-setup-live.mjs",
   ];
 
   for (const scriptName of scripts) {
@@ -1340,4 +1363,898 @@ describe("verify-linger CLI --help smoke", () => {
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("Usage:");
   }, 10_000);
+});
+
+describe("verify-models-setup-live helpers", () => {
+  it("exposes all 56 unique permanent Case IDs and filters by platform and group", () => {
+    expect(ALL_TEST_MAP_CASE_IDS).toHaveLength(56);
+    expect(new Set(ALL_TEST_MAP_CASE_IDS).size).toBe(56);
+
+    const linuxCases = filterCasesForPlatform({ platform: "linux" });
+    expect(linuxCases.some((c) => c.id === "SETUP-01")).toBe(true);
+    expect(linuxCases.some((c) => c.id === "MOD-WEB-03")).toBe(false);
+
+    const webRequired = filterCasesForPlatform({
+      platform: "web",
+      includePartial: false,
+    });
+    expect(webRequired.some((c) => c.id === "MOD-WEB-03")).toBe(true);
+    expect(webRequired.some((c) => c.id === "SETUP-01")).toBe(false);
+
+    const setupOnly = filterCasesForPlatform({
+      platform: "macos",
+      filter: "setup",
+    });
+    expect(setupOnly).toHaveLength(12);
+    expect(setupOnly.every((c) => c.id.startsWith("SETUP-"))).toBe(true);
+
+    const explicitList = filterCasesForPlatform({
+      platform: "windows",
+      filter: "MOD-INT-01,MOD-BYOK-02",
+    });
+    expect(explicitList.map((c) => c.id)).toEqual([
+      "MOD-INT-01",
+      "MOD-BYOK-02",
+    ]);
+  });
+
+  it("enforces macOS /private/tmp canonicalization and refuses default user homes", () => {
+    const mac = resolveSandboxPaths({
+      sandboxDir: "/tmp/linger-mac-test",
+      platform: "darwin",
+      homeDir: "/Users/alice",
+    });
+    expect(mac.root).toBe("/private/tmp/linger-mac-test");
+    expect(mac.lingerHome).toBe("/private/tmp/linger-mac-test/home");
+
+    expect(() =>
+      resolveSandboxPaths({
+        sandboxDir: "/Users/alice/.simplexai",
+        platform: "darwin",
+        homeDir: "/Users/alice",
+      }),
+    ).toThrow(/default Linger\/Simplex user home/i);
+  });
+
+  it("selects the NVIDIA GPU with highest free VRAM MiB", () => {
+    const parsed = selectBestCudaGpu(
+      [
+        "0, RTX PRO 6000, 97887, 82467, 14782",
+        "1, RTX PRO 6000, 97887, 51933, 45316",
+        "2, RTX PRO 6000, 97887, 88516, 8733",
+      ].join("\n"),
+    );
+    expect(parsed.gpus).toHaveLength(3);
+    expect(parsed.best?.index).toBe(1);
+    expect(parsed.best?.freeMiB).toBe(45316);
+  });
+
+  it("inventories partial files (including .part.ranges and allocatedBytes) and evaluates breakpoint resume without reset to zero", () => {
+    const dir = makeTempDir("linger-partials-");
+    mkdirSync(path.join(dir, "models"), { recursive: true });
+    writeFileSync(
+      path.join(dir, "models", "weights.gguf.part"),
+      Buffer.alloc(4096),
+    );
+    writeFileSync(
+      path.join(dir, "models", "weights.gguf.part.ranges"),
+      "0-4096\n",
+    );
+    writeFileSync(path.join(dir, "config.json"), '{"ok":true}');
+
+    const inv = inspectPartialFiles(dir);
+    expect(inv.exists).toBe(true);
+    expect(inv.partialBytes).toBe(4096 + 7);
+    expect(inv.totalBytes).toBe(4096 + 7 + 11);
+    expect(inv.partialAllocatedBytes).toBeGreaterThan(0);
+    expect(
+      inv.files.find((f) => f.relativePath.endsWith(".part.ranges")),
+    ).toMatchObject({ isPartial: true, isRangeFile: true });
+
+    expect(
+      evaluateBreakpointResume({
+        preKillBytes: 4096,
+        firstResumeBytes: 4096,
+        finalBytes: 16384,
+        finalState: "idle",
+      }).passed,
+    ).toBe(true);
+
+    expect(
+      evaluateBreakpointResume({
+        preKillBytes: 4096,
+        firstResumeBytes: 0,
+        finalBytes: 16384,
+        finalState: "idle",
+      }).passed,
+    ).toBe(false);
+  });
+
+  it("inspects sealed kits, redacts secrets in sandbox inspection, and safely cleans read-only kits", () => {
+    const sandbox = makeTempDir("linger-sandbox-");
+    const paths = resolveSandboxPaths({ sandboxDir: sandbox });
+    const kitDir = path.join(paths.toolsDir, "95fe1b05abcdef01");
+    mkdirSync(kitDir, { recursive: true });
+    mkdirSync(path.join(paths.toolsDir, "lock"), { recursive: true });
+    mkdirSync(paths.stateDir, { recursive: true });
+    mkdirSync(path.dirname(paths.credentialJson), { recursive: true });
+
+    writeFileSync(
+      `${kitDir}.verified.json`,
+      JSON.stringify({ version: "0.1.0.dev111", sha256: "95fe1b05" }),
+    );
+    writeFileSync(
+      paths.configJson,
+      JSON.stringify({
+        serverUrl: "http://127.0.0.1:8080",
+        token: "secret-abc",
+      }),
+    );
+    writeFileSync(paths.byokJson, '{"api_key":"sk-super-secret"}');
+    writeFileSync(paths.credentialJson, '{"token":"cred-secret"}');
+    if (process.platform !== "win32") {
+      chmodSync(paths.byokJson, 0o600);
+      chmodSync(`${kitDir}.verified.json`, 0o600);
+      chmodSync(kitDir, 0o500);
+    }
+
+    const kit = inspectSealedKit(paths.lingerHome);
+    expect(kit.found).toBe(true);
+    expect(kit.kits).toHaveLength(1);
+    expect(kit.kits[0]?.hasVerifiedStamp).toBe(true);
+    expect(kit.kits[0]?.sealed).toBe(true);
+
+    const state = inspectSandboxState(sandbox);
+    expect(state.config.data?.token).toBe("<redacted>");
+    expect(state.byokFile.exists).toBe(true);
+    expect("data" in state.byokFile).toBe(false);
+    expect(JSON.stringify(state)).not.toContain("sk-super-secret");
+    expect(JSON.stringify(state)).not.toContain("cred-secret");
+
+    const cleanup = safeRemoveSandbox(sandbox);
+    expect(cleanup.removed).toBe(true);
+  });
+
+  it("serves OpenAI-compatible 401/404/200 responses from mock BYOK server and formats reports", async () => {
+    const mock = await startMockByokServer({
+      validApiKey: "sk-test-valid",
+      modelId: "mock-gpt-test",
+    });
+    try {
+      const badAuth = await fetch(mock.modelsUrl, {
+        headers: { Authorization: "Bearer wrong-key" },
+      });
+      expect(badAuth.status).toBe(401);
+
+      const goodModels = await fetch(mock.modelsUrl, {
+        headers: { Authorization: "Bearer sk-test-valid" },
+      });
+      expect(goodModels.status).toBe(200);
+      const modelsBody = (await goodModels.json()) as {
+        data: Array<{ id: string }>;
+      };
+      expect(modelsBody.data[0]?.id).toBe("mock-gpt-test");
+
+      const badModel = await fetch(mock.chatUrl, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer sk-test-valid",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ model: "missing-model", messages: [] }),
+      });
+      expect(badModel.status).toBe(404);
+
+      const goodChat = await fetch(mock.chatUrl, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer sk-test-valid",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "mock-gpt-test",
+          messages: [{ role: "user", content: "ping" }],
+        }),
+      });
+      expect(goodChat.status).toBe(200);
+      const chatBody = (await goodChat.json()) as {
+        choices: Array<{ message: { content: string } }>;
+      };
+      expect(chatBody.choices[0]?.message.content).toContain("BYOK-MOCK-OK");
+    } finally {
+      await mock.close();
+    }
+
+    const md = formatBaselineReportMarkdown({
+      title: "Sample Report",
+      metadata: { platform: "linux", sha: "95095a7a4" },
+      results: [
+        {
+          id: "SETUP-01",
+          platform: "linux",
+          status: "PASS",
+          detail: "Kit sealed 0500",
+          evidence: "setup-01.png",
+        },
+      ],
+    });
+    expect(md).toContain("PASS=1, FAIL=0");
+    expect(md).toContain("PASS=1, FAIL=0");
+    expect(md).toContain("`SETUP-01`");
+  });
+
+  it("blocks unsafe sandbox roots, home/temp directories, default-home descendants, and out-of-tree cleanup --linger-home", () => {
+    for (const dangerous of [
+      "/",
+      "/tmp",
+      "/private/tmp",
+      "/var",
+      "/private",
+      "/var/folders/ab/cd/T",
+      "/private/var/folders/ab/cd/T",
+      "/Users/alice",
+      "/Users",
+      "/Users/alice/.simplexai",
+      "/Users/alice/.simplexai/runtime",
+      "/Users/alice/.linger/models",
+    ]) {
+      expect(() =>
+        resolveSandboxPaths({
+          sandboxDir: dangerous,
+          platform: "darwin",
+          homeDir: "/Users/alice",
+          tmpDir: "/var/folders/ab/cd/T",
+        }),
+      ).toThrow(/Refusing/i);
+    }
+
+    // Also reject /var, /private/var, and /var/tmp even when os.tmpdir() is /tmp.
+    for (const varDangerous of [
+      "/var",
+      "/private/var",
+      "/var/tmp",
+      "/private/var/tmp",
+    ]) {
+      expect(() =>
+        resolveSandboxPaths({
+          sandboxDir: varDangerous,
+          platform: "darwin",
+          homeDir: "/Users/alice",
+          tmpDir: "/tmp",
+        }),
+      ).toThrow(/Refusing/i);
+    }
+
+    // A dedicated subdirectory under macOS TMPDIR (including ..-prefixed names) is allowed.
+    const macUnderTmp = resolveSandboxPaths({
+      sandboxDir: "/var/folders/ab/cd/T/..linger-sb",
+      platform: "darwin",
+      homeDir: "/Users/alice",
+      tmpDir: "/var/folders/ab/cd/T",
+    });
+    expect(macUnderTmp.root).toBe("/private/var/folders/ab/cd/T/..linger-sb");
+
+    for (const winDangerous of [
+      "C:\\",
+      "C:\\Temp",
+      "C:\\Windows",
+      "C:\\Windows\\Temp",
+      "C:\\Users\\Alice",
+      "C:\\Users\\Alice\\AppData",
+      "C:\\Users\\Alice\\AppData\\Local\\Temp",
+      "C:\\Users\\Alice\\.simplexai\\runtime",
+    ]) {
+      expect(() =>
+        resolveSandboxPaths({
+          sandboxDir: winDangerous,
+          platform: "win32",
+          homeDir: "C:\\Users\\Alice",
+          tmpDir: "C:\\Users\\Alice\\AppData\\Local\\Temp",
+        }),
+      ).toThrow(/Refusing/i);
+    }
+
+    const sbA = makeTempDir("linger-sb-a-");
+    const sbB = makeTempDir("linger-sb-b-");
+    expect(() =>
+      safeRemoveSandbox(sbA, { lingerHome: path.join(sbB, "home") }),
+    ).toThrow(/out-of-tree --linger-home/i);
+  });
+
+  it("guards empty appExe in snapshotHostProcesses so unrelated host processes and ports are never matched", () => {
+    const processes = [
+      { pid: 10, ppid: 1, cmd: "/usr/bin/unrelated-app --secret=topsecret" },
+      {
+        pid: 11,
+        ppid: 10,
+        cmd: "/usr/local/bin/linger-computer-daemon --config /other/daemon.json",
+      },
+      {
+        pid: 20,
+        ppid: 1,
+        cmd: "/tmp/sb/home/tools/localmodels/abc/python/bin/python3.12 -m localmodels",
+      },
+      {
+        pid: 21,
+        ppid: 1,
+        cmd: "node /tmp/sb/home/desktop/source/native-process-worker.js",
+      },
+    ];
+    const ports = new Map<number, Set<number>>([
+      [10, new Set([9999])],
+      [20, new Set([18101])],
+      [21, new Set([19703])],
+    ]);
+    const snap = snapshotHostProcesses({
+      appExe: "",
+      home: "/tmp/sb/home",
+      processes,
+      ports,
+      platform: "linux",
+    });
+    expect(snap.main).toEqual([]);
+    expect(snap.app).toEqual([]);
+    expect(snap.daemon).toEqual([]);
+    expect(snap.ports.app).toEqual([]);
+    expect(snap.localModels.map((p) => p.pid)).toEqual([20]);
+    expect(snap.services.map((p) => p.pid)).toEqual([21]);
+    expect(snap.ports.localModels).toEqual([18101]);
+    expect(snap.ports.services).toEqual([19703]);
+  });
+
+  it("parses { manifestSha256, stamps }, Windows SID DACLs via PowerShell Get-Acl, Windows tool.json sealing, sparse .part.ranges/null allocatedBytes, and win32 attrib cleanup", () => {
+    const sandbox = makeTempDir("linger-custom-home-");
+    const customHome = path.join(sandbox, "home", ".simplexai");
+    const paths = resolveSandboxPaths({
+      sandboxDir: sandbox,
+      lingerHome: customHome,
+    });
+    expect(paths.lingerHome).toBe(customHome);
+    expect(paths.toolsDir).toBe(path.join(customHome, "tools", "localmodels"));
+
+    const macCustom = resolveSandboxPaths({
+      sandboxDir: "/tmp/linger-mac-sb",
+      lingerHome: "/tmp/linger-mac-sb/home/.simplexai",
+      platform: "darwin",
+      homeDir: "/Users/alice",
+    });
+    expect(macCustom.lingerHome).toBe(
+      "/private/tmp/linger-mac-sb/home/.simplexai",
+    );
+
+    const kitDir = path.join(paths.toolsDir, "a60ca71911eb0001");
+    mkdirSync(kitDir, { recursive: true });
+    mkdirSync(path.dirname(paths.piModelsJson), { recursive: true });
+    const toolJson = path.join(kitDir, "tool.json");
+    writeFileSync(toolJson, '{"version":"0.1.0.dev111"}\n');
+    writeFileSync(
+      `${kitDir}.verified.json`,
+      JSON.stringify({
+        manifestSha256: "dba88a28deadbeef",
+        stamps: {
+          "python/python.exe": [1024, 1796415000000],
+          "kit.py": [2048, 1796415000000],
+        },
+      }),
+    );
+    writeFileSync(paths.piModelsJson, '{"apiKey":"sk-pi-secret"}');
+
+    // On win32, writable tool.json must report sealed: false even when .verified.json exists.
+    expect(inspectSealedKit(customHome, "win32").kits[0]?.sealed).toBe(false);
+    if (process.platform !== "win32") {
+      chmodSync(toolJson, 0o400);
+      expect(inspectSealedKit(customHome, "win32").kits[0]?.sealed).toBe(true);
+      chmodSync(paths.piModelsJson, 0o600);
+      chmodSync(`${kitDir}.verified.json`, 0o600);
+      chmodSync(kitDir, 0o500);
+    }
+
+    const state = inspectSandboxState(sandbox, { lingerHome: customHome });
+    expect(state.lingerHome).toBe(customHome);
+    expect(state.sealedKit.kits[0]?.stampSummary).toEqual({
+      manifestSha256: "dba88a28deadbeef",
+      stampCount: 2,
+      version: null,
+      sha256: "dba88a28deadbeef",
+      stampFile: "a60ca71911eb0001.verified.json",
+    });
+    expect(state.piModelsFile.exists).toBe(true);
+    expect(state.piModelsFile.ownerPrivate).toBe(true);
+    expect(JSON.stringify(state)).not.toContain("sk-pi-secret");
+
+    // Windows PowerShell SID allowlist script & evaluator (matching windows-private.ts)
+    const psScript = buildWindowsPrivateAclScript();
+    expect(
+      Buffer.from(
+        Buffer.from(psScript, "utf16le").toString("base64"),
+        "base64",
+      ).toString("utf16le"),
+    ).toBe(psScript);
+    expect(psScript).toContain(
+      "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')",
+    );
+    expect(psScript).toContain(
+      "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)",
+    );
+    expect(psScript).toContain("[Security.Principal.SecurityIdentifier]");
+
+    const userSid = "S-1-5-21-100-200-300-1001";
+    const strictAcl = evaluateWindowsPrivateAcl(
+      JSON.stringify({
+        currentUserSid: userSid,
+        areAccessRulesProtected: true,
+        allowSids: [userSid, "S-1-5-18"],
+        denySids: [],
+      }),
+    );
+    expect(strictAcl.checked).toBe(true);
+    expect(strictAcl.ownerPrivate).toBe(true);
+    expect(strictAcl.unexpectedAllowSids).toEqual([]);
+
+    // Reject BUILTIN\Administrators (S-1-5-32-544), Everyone (S-1-1-0), or another user SID
+    for (const sharedSid of [
+      "S-1-5-32-544",
+      "S-1-1-0",
+      "S-1-5-32-545",
+      "S-1-5-21-100-200-300-1002",
+    ]) {
+      const shared = evaluateWindowsPrivateAcl(
+        JSON.stringify({
+          currentUserSid: userSid,
+          areAccessRulesProtected: true,
+          allowSids: [userSid, "S-1-5-18", sharedSid],
+        }),
+      );
+      expect(shared.ownerPrivate).toBe(false);
+      expect(shared.unexpectedAllowSids).toEqual([sharedSid]);
+    }
+
+    const psCalls: Array<{
+      cmd: string;
+      args: string[];
+      input?: string;
+    }> = [];
+    const winStat = statPrivateFileOnly(paths.piModelsJson, {
+      platform: "win32",
+      runCommandFn: (cmd: string, args: string[], opts: { input?: string }) => {
+        psCalls.push({ cmd, args, input: opts?.input });
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            currentUserSid: userSid,
+            areAccessRulesProtected: true,
+            allowSids: [userSid, "S-1-5-18"],
+          }),
+          stderr: "",
+        };
+      },
+    });
+    expect(winStat.ownerPrivatePosix).toBeNull();
+    expect(winStat.ownerPrivate).toBe(true);
+    expect(psCalls[0]?.cmd.toLowerCase()).toContain("powershell.exe");
+    expect(psCalls[0]?.input).toBe(paths.piModelsJson);
+
+    // Sparse .part on Windows (undefined st.blocks): uses .part.ranges sum when present, null when absent
+    const winPartialDir = makeTempDir("linger-win-partials-");
+    mkdirSync(path.join(winPartialDir, "models"), { recursive: true });
+    const partA = path.join(winPartialDir, "models", "a.gguf.part");
+    const partB = path.join(winPartialDir, "models", "b.gguf.part");
+    writeFileSync(partA, Buffer.alloc(16384));
+    writeFileSync(
+      `${partA}.ranges`,
+      JSON.stringify({
+        ranges: [
+          [0, 1024],
+          [2048, 4096],
+        ],
+      }),
+    );
+    writeFileSync(partB, Buffer.alloc(16384));
+    expect(sumPartRangesBytes(`${partA}.ranges`)).toBe(3072);
+
+    const noBlocksLstat = (target: string) => {
+      const st = statSync(target);
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => st.isDirectory(),
+        isFile: () => st.isFile(),
+        size: st.size,
+        blocks: undefined,
+        mtimeMs: st.mtimeMs,
+      };
+    };
+    const winInv = inspectPartialFiles(winPartialDir, {
+      lstatFn: noBlocksLstat,
+    });
+    expect(
+      winInv.files.find((f) => f.relativePath === "models/a.gguf.part")
+        ?.allocatedBytes,
+    ).toBe(3072);
+    expect(
+      winInv.files.find((f) => f.relativePath === "models/b.gguf.part")
+        ?.allocatedBytes,
+    ).toBeNull();
+    expect(winInv.partialAllocatedBytes).toBeNull();
+
+    // Shared redactObject helper
+    expect(
+      redactObject({ token: "x", nested: { api_key: "y", ok: 1 } }),
+    ).toEqual({
+      token: "<redacted>",
+      nested: { api_key: "<redacted>", ok: 1 },
+    });
+    expect(redactObject({ secret: "z" }, "[REDACTED]")).toEqual({
+      secret: "[REDACTED]",
+    });
+
+    const attribCalls: Array<{ cmd: string; args: string[] }> = [];
+    const removedRoots: string[] = [];
+    const winCleanup = safeRemoveSandbox("C:\\Temp\\linger-win-clean", {
+      platform: "win32",
+      homeDir: "C:\\Users\\Alice",
+      existsFn: () => true,
+      rmFn: (target: string) => {
+        removedRoots.push(target);
+      },
+      runCommandFn: (cmd: string, args: string[]) => {
+        attribCalls.push({ cmd, args });
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(winCleanup.removed).toBe(true);
+    expect(removedRoots).toEqual(["C:\\Temp\\linger-win-clean"]);
+    expect(attribCalls).toEqual([
+      {
+        cmd: "attrib",
+        args: [
+          "-R",
+          "-S",
+          "-H",
+          "C:\\Temp\\linger-win-clean\\*",
+          "/S",
+          "/D",
+          "/L",
+        ],
+      },
+      {
+        cmd: "attrib",
+        args: ["-R", "-S", "-H", "C:\\Temp\\linger-win-clean", "/L"],
+      },
+    ]);
+
+    const posixCleanup = safeRemoveSandbox(sandbox, { lingerHome: customHome });
+    expect(posixCleanup.removed).toBe(true);
+  });
+
+  it("validates Linux 0700 and decoupled active.json kits, rejects world-readable modes, and filters staging dirs", () => {
+    const sandbox = makeTempDir("linger-kit-modes-");
+    const toolsDir = path.join(sandbox, "tools", "localmodels");
+    const linuxKit = path.join(toolsDir, "1111222233334444");
+    const activeKit = path.join(toolsDir, "5555666677778888");
+    const worldReadableKit = path.join(toolsDir, "9999aaaabbbbcccc");
+    mkdirSync(linuxKit, { recursive: true });
+    mkdirSync(activeKit, { recursive: true });
+    mkdirSync(worldReadableKit, { recursive: true });
+    mkdirSync(path.join(toolsDir, ".staging"), { recursive: true });
+    mkdirSync(path.join(toolsDir, "pending-123456"), { recursive: true });
+    mkdirSync(path.join(toolsDir, "lock"), { recursive: true });
+
+    writeFileSync(
+      `${linuxKit}.verified.json`,
+      JSON.stringify({ version: "0.1.0.dev113", sha256: "11112222" }),
+    );
+    writeFileSync(
+      path.join(toolsDir, "active.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-active/v1",
+        kitDir: activeKit,
+      }),
+    );
+
+    if (process.platform !== "win32") {
+      chmodSync(linuxKit, 0o700);
+      chmodSync(activeKit, 0o700);
+      chmodSync(worldReadableKit, 0o555);
+
+      const linuxInspect = inspectSealedKit(sandbox, "linux");
+      expect(linuxInspect.found).toBe(true);
+      expect(linuxInspect.kits.map((k) => k.dirName).sort()).toEqual([
+        "1111222233334444",
+        "5555666677778888",
+        "9999aaaabbbbcccc",
+      ]);
+      expect(
+        linuxInspect.kits.find((k) => k.dirName === "1111222233334444"),
+      ).toMatchObject({
+        sealed: true,
+        hasVerifiedStamp: true,
+        inActiveRecord: false,
+      });
+      expect(
+        linuxInspect.kits.find((k) => k.dirName === "5555666677778888"),
+      ).toMatchObject({
+        sealed: true,
+        inActiveRecord: true,
+      });
+      expect(
+        linuxInspect.kits.find((k) => k.dirName === "9999aaaabbbbcccc"),
+      ).toMatchObject({
+        sealed: false,
+      });
+
+      // On macOS, a non-active 0700 pinned kit is rejected while a 0700 kit in
+      // active.json (Go decoupled unpack) and a 0500 pinned kit are accepted.
+      const darwinInspect = inspectSealedKit(sandbox, "darwin");
+      expect(
+        darwinInspect.kits.find((k) => k.dirName === "1111222233334444")
+          ?.sealed,
+      ).toBe(false);
+      expect(
+        darwinInspect.kits.find((k) => k.dirName === "5555666677778888")
+          ?.sealed,
+      ).toBe(true);
+      expect(
+        darwinInspect.kits.find((k) => k.dirName === "9999aaaabbbbcccc")
+          ?.sealed,
+      ).toBe(false);
+
+      chmodSync(linuxKit, 0o500);
+      expect(
+        inspectSealedKit(sandbox, "darwin").kits.find(
+          (k) => k.dirName === "1111222233334444",
+        )?.sealed,
+      ).toBe(true);
+      chmodSync(linuxKit, 0o700);
+      chmodSync(worldReadableKit, 0o700);
+    }
+
+    // Windows decoupled active.json kit: writable tool.json + differently-cased
+    // path in active.json uses case-insensitive matching and NTFS ACL inspection.
+    const winToolJson = path.join(activeKit, "tool.json");
+    writeFileSync(winToolJson, '{"version":"0.1.0.dev113"}\n');
+    writeFileSync(
+      path.join(toolsDir, "active.json"),
+      JSON.stringify({
+        schema: "linger.localmodels-active/v1",
+        kitDir: activeKit.toUpperCase(),
+      }),
+    );
+    const winUserSid = "S-1-5-21-100-200-300-1001";
+    const winAclTargets: string[] = [];
+    const winPrivateInspect = inspectSealedKit(sandbox, "win32", {
+      runCommandFn: (
+        _cmd: string,
+        _args: string[],
+        opts: { input?: string },
+      ) => {
+        if (opts?.input) winAclTargets.push(opts.input);
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            currentUserSid: winUserSid,
+            areAccessRulesProtected: true,
+            allowSids: [winUserSid, "S-1-5-18"],
+          }),
+          stderr: "",
+        };
+      },
+    });
+    expect(
+      winPrivateInspect.kits.find((k) => k.dirName === "5555666677778888"),
+    ).toMatchObject({
+      inActiveRecord: true,
+      sealed: true,
+    });
+    expect(winAclTargets).toContain(winToolJson);
+
+    const winSharedInspect = inspectSealedKit(sandbox, "win32", {
+      runCommandFn: () => ({
+        status: 0,
+        stdout: JSON.stringify({
+          currentUserSid: winUserSid,
+          areAccessRulesProtected: true,
+          allowSids: [winUserSid, "S-1-5-18", "S-1-1-0"],
+        }),
+        stderr: "",
+      }),
+    });
+    expect(
+      winSharedInspect.kits.find((k) => k.dirName === "5555666677778888"),
+    ).toMatchObject({
+      inActiveRecord: true,
+      sealed: false,
+    });
+  });
+
+  it("resolves symlinks across platforms in canonicalizePath so safeRemoveSandbox cannot bypass home guards", () => {
+    if (process.platform !== "win32") {
+      // Real POSIX symlink test: /tmp/.../home-link -> fakeHome, then try to delete home-link/.simplexai.
+      const base = makeTempDir("linger-symlink-guard-");
+      const realDataHome = path.join(base, "data-home");
+      const fakeHome = path.join(realDataHome, "alice");
+      const fakeSimplex = path.join(fakeHome, ".simplexai");
+      mkdirSync(fakeSimplex, { recursive: true });
+      const sentinel = path.join(fakeSimplex, "keep.txt");
+      writeFileSync(sentinel, "do-not-delete");
+
+      const symlinkedHomeParent = path.join(base, "home-alias");
+      symlinkSync(realDataHome, symlinkedHomeParent);
+      const aliasedHome = path.join(symlinkedHomeParent, "alice");
+
+      const sneakLink = path.join(base, "sneaky-sb");
+      symlinkSync(fakeHome, sneakLink);
+
+      for (const dangerous of [
+        path.join(sneakLink, ".simplexai"),
+        path.join(sneakLink, ".simplexai", "nonexistent-child"),
+        path.join(aliasedHome, ".simplexai"),
+        sneakLink,
+      ]) {
+        expect(() =>
+          safeRemoveSandbox(dangerous, {
+            homeDir: aliasedHome,
+            tmpDir: base,
+          }),
+        ).toThrow(/Refusing/i);
+      }
+      expect(existsSync(sentinel)).toBe(true);
+
+      // Symlinked ~/.simplexai and ~/.linger targets (e.g., ~/.simplexai -> /mnt/data/simplexai)
+      // must also be protected against direct deletion and deletion through symlinks.
+      const bobHome = path.join(base, "bob-home");
+      const externalSimplex = path.join(base, "data-vol", "simplexai");
+      const externalLinger = path.join(base, "data-vol", "linger");
+      mkdirSync(bobHome, { recursive: true });
+      mkdirSync(externalSimplex, { recursive: true });
+      mkdirSync(externalLinger, { recursive: true });
+      const externalSentinel = path.join(externalSimplex, "keep-external.txt");
+      writeFileSync(externalSentinel, "do-not-delete");
+      symlinkSync(externalSimplex, path.join(bobHome, ".simplexai"));
+      symlinkSync(externalLinger, path.join(bobHome, ".linger"));
+      const aliasToSimplex = path.join(base, "alias-to-simplex");
+      symlinkSync(path.join(bobHome, ".simplexai"), aliasToSimplex);
+
+      for (const dangerous of [
+        path.join(bobHome, ".simplexai"),
+        path.join(bobHome, ".simplexai", "runtime"),
+        externalSimplex,
+        aliasToSimplex,
+        path.join(bobHome, ".linger"),
+      ]) {
+        expect(() =>
+          safeRemoveSandbox(dangerous, {
+            homeDir: bobHome,
+            tmpDir: base,
+          }),
+        ).toThrow(/Refusing/i);
+      }
+      expect(existsSync(externalSentinel)).toBe(true);
+    }
+
+    // Simulated macOS symlink under /tmp/<link>/.simplexai (must resolve after /tmp -> /private/tmp).
+    const darwinRealpath = (candidate: string) => {
+      if (candidate === "/private/tmp/sneak") return "/Users/alice";
+      if (candidate === "/private/tmp") return "/private/tmp";
+      if (candidate === "/Users/alice") return "/Users/alice";
+      const err = new Error(`ENOENT: ${candidate}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    };
+    expect(() =>
+      safeRemoveSandbox("/tmp/sneak/.simplexai/runtime", {
+        platform: "darwin",
+        homeDir: "/Users/alice",
+        tmpDir: "/tmp",
+        realpathFn: darwinRealpath,
+        existsFn: () => true,
+        rmFn: () => {
+          throw new Error("rmFn must never be called on symlinked home");
+        },
+      }),
+    ).toThrow(/Refusing/i);
+
+    // Simulated Windows junction under C:\Temp\link\.simplexai -> C:\Users\Alice\.simplexai.
+    const winRealpath = (candidate: string) => {
+      if (candidate.toLowerCase() === "c:\\temp\\link") {
+        return "C:\\Users\\Alice";
+      }
+      if (candidate.toLowerCase() === "c:\\users\\alice") {
+        return "C:\\Users\\Alice";
+      }
+      const err = new Error(`ENOENT: ${candidate}`) as NodeJS.ErrnoException;
+      err.code = "ENOENT";
+      throw err;
+    };
+    expect(() =>
+      safeRemoveSandbox("C:\\Temp\\link\\.simplexai", {
+        platform: "win32",
+        homeDir: "C:\\Users\\Alice",
+        tmpDir: "C:\\Temp",
+        realpathFn: winRealpath,
+        existsFn: () => true,
+        rmFn: () => {
+          throw new Error("rmFn must never be called on junctioned home");
+        },
+      }),
+    ).toThrow(/Refusing/i);
+  });
+
+  it("keeps TEST_MAP_CASES IDs and platform matrices in exact parity with the Markdown feature maps", () => {
+    function parseMatrixLevels(markdownPath: string, offset: number) {
+      const text = readFileSync(markdownPath, "utf8");
+      const map = new Map<
+        string,
+        { web: string; linux: string; darwin: string; win32: string }
+      >();
+      const normLevel = (cell: string) => {
+        const lower = cell.trim().toLowerCase();
+        if (lower.startsWith("required")) return "required";
+        if (lower.startsWith("partial")) return "partial";
+        if (lower === "n/a") return "na";
+        throw new Error(`Unexpected platform level cell: ${cell}`);
+      };
+      for (const line of text.split(/\r?\n/)) {
+        const match = /^\| `([A-Z]+(?:-[A-Z0-9]+)+)`\s+\|/.exec(line);
+        if (!match) continue;
+        const cells = line
+          .split("|")
+          .slice(1, -1)
+          .map((c) => c.trim());
+        map.set(match[1], {
+          web: normLevel(cells[offset]),
+          linux: normLevel(cells[offset + 1]),
+          darwin: normLevel(cells[offset + 2]),
+          win32: normLevel(cells[offset + 3]),
+        });
+      }
+      return map;
+    }
+
+    const setupMd = parseMatrixLevels(
+      path.join(
+        repoRoot,
+        ".agents",
+        "skills",
+        "verify-linger",
+        "features",
+        "first-run-local-model-setup.md",
+      ),
+      2,
+    );
+    const modelsMd = parseMatrixLevels(
+      path.join(
+        repoRoot,
+        ".agents",
+        "skills",
+        "verify-linger",
+        "features",
+        "local-models-and-byok.md",
+      ),
+      3,
+    );
+    const combined = new Map([...setupMd, ...modelsMd]);
+    expect(combined.size).toBe(TEST_MAP_CASES.length);
+    for (const item of TEST_MAP_CASES) {
+      expect(combined.get(item.id)).toEqual(item.platforms);
+    }
+  });
+
+  it("resolves verify-network-faults evidenceBase explicitly, inside repo, and standalone tmpdir fallback", () => {
+    const explicit = resolveEvidenceBase({
+      evidenceDir: "/tmp/custom-nf-evidence",
+    });
+    expect(explicit).toBe(path.resolve("/tmp/custom-nf-evidence"));
+
+    const inRepo = resolveEvidenceBase({ baseDir: skillsScriptDir });
+    expect(inRepo).toBe(path.join(repoRoot, "test-results", "verify-linger"));
+
+    const standaloneBase = makeTempDir("linger-nf-standalone-");
+    const fakeTmp = path.join(standaloneBase, "tmp");
+    const standalone = resolveEvidenceBase({
+      baseDir: standaloneBase,
+      tmpDir: fakeTmp,
+    });
+    expect(standalone).toBe(path.join(fakeTmp, "linger-verify-network-faults"));
+    expect(standalone).not.toBe("/test-results/verify-linger");
+  });
 });

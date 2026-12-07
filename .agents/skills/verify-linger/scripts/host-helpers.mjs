@@ -24,6 +24,25 @@ function resolveCanonicalPath(filePath) {
   }
 }
 
+export const SECRET_KEY_RE =
+  /(?:password|passwd|secret|token|cookie|api[_-]?key|credential|authorization)/i;
+
+export function redactObject(value, placeholder = "<redacted>") {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactObject(item, placeholder));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[key] = SECRET_KEY_RE.test(key)
+        ? placeholder
+        : redactObject(item, placeholder);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function isDirectRun(
   metaUrl,
   entryArg = process.argv[1],
@@ -420,11 +439,12 @@ export function snapshotHostProcesses({
     }
     return all.filter((p) => seen.has(p.pid));
   };
-  const homeText = lower(home);
-  const appText = lower(appExe);
+  const homeText = lower(home ?? "");
+  const appText = lower(appExe ?? "");
   const exeOf = (cmd) => lower(cmd.replace(/^"([^"]+)".*$/, "$1"));
   const isApp = (p) =>
-    exeOf(p.cmd).startsWith(appText) || lower(p.cmd).startsWith(appText);
+    Boolean(appText) &&
+    (exeOf(p.cmd).startsWith(appText) || lower(p.cmd).startsWith(appText));
   const main = all.filter((p) => isApp(p) && !p.cmd.includes("--type="));
   const mainPids = new Set(main.map((p) => p.pid));
   // The app's own daemon: other Computers on the host run the same binary.
@@ -433,11 +453,11 @@ export function snapshotHostProcesses({
       mainPids.has(p.ppid) &&
       /linger-computer-daemon(\.exe)?"?\s+--config/.test(p.cmd),
   );
-  const mine = (p) => lower(p.cmd).includes(homeText);
+  const mine = (p) => Boolean(homeText) && lower(p.cmd).includes(homeText);
   // Legacy pre-direct-Pi installs may keep a Bifrost gateway or foundations
   // controller process alive during release-to-release upgrades; keep matching
   // them alongside current direct local-model engine processes under tools/runtime.
-  const userText = lower(pathApi.dirname(home));
+  const userText = homeText ? lower(pathApi.dirname(home)) : "";
   const services = descendants(
     all.filter((p) => mine(p) && p.cmd.includes("native-process-worker")),
   );
@@ -446,6 +466,7 @@ export function snapshotHostProcesses({
     (p) => mine(p) && /localmodels\s+foundations\b/.test(p.cmd),
   );
   const isGateway = (p) =>
+    Boolean(userText) &&
     /^bifrost-http/i.test(pathApi.basename(exeOf(p.cmd).split(" ")[0])) &&
     lower(p.cmd).includes(userText);
   const isModelTool = (p) =>

@@ -7,9 +7,16 @@
 // Evidence goes to test-results/verify-linger/network-faults.<random>/.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -17,8 +24,28 @@ import { parseArgs } from "node:util";
 import { isDirectRun, verifySha256 } from "./host-helpers.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(scriptDir, "../../../..");
 const isWindows = process.platform === "win32";
+
+export function resolveEvidenceBase({
+  evidenceDir,
+  baseDir = scriptDir,
+  tmpDir = tmpdir(),
+} = {}) {
+  if (typeof evidenceDir === "string" && evidenceDir.trim().length > 0) {
+    return path.resolve(evidenceDir);
+  }
+  const candidateRoot = path.resolve(baseDir, "../../../..");
+  const insideRepo =
+    existsSync(path.join(candidateRoot, ".git")) ||
+    (existsSync(path.join(candidateRoot, "package.json")) &&
+      existsSync(
+        path.join(candidateRoot, ".agents", "skills", "verify-linger"),
+      ));
+  if (insideRepo) {
+    return path.join(candidateRoot, "test-results", "verify-linger");
+  }
+  return path.join(tmpDir, "linger-verify-network-faults");
+}
 
 const FAULT_MODES = new Set([
   "pass",
@@ -772,7 +799,7 @@ function httpViaProxy(
 }
 
 export async function runSelfTest({
-  evidenceBase = path.join(repoRoot, "test-results", "verify-linger"),
+  evidenceBase = resolveEvidenceBase(),
 } = {}) {
   mkdirSync(evidenceBase, { recursive: true, mode: 0o700 });
   const evidenceDir = mkdtempSync(path.join(evidenceBase, "network-faults."));
@@ -1072,11 +1099,15 @@ function printUsage() {
   process.stdout.write(
     [
       "Usage: node .agents/skills/verify-linger/scripts/verify-network-faults.mjs \\",
-      "  [--mode self-test|proxy] [--port <n>] [--control-port <n>]",
+      "  [--mode self-test|proxy] [--port <n>] [--control-port <n>] [--evidence-dir <dir>]",
       "",
       "Modes:",
       "  self-test  Run all 6 deterministic loopback fault-injection proofs (default).",
       "  proxy      Start the loopback HTTP/CONNECT fault proxy and Bearer-authenticated control API.",
+      "",
+      "Options:",
+      "  --evidence-dir <dir>  Directory for proof/token artifacts (defaults to repo test-results/verify-linger",
+      "                        when run inside a checkout, or os.tmpdir()/linger-verify-network-faults standalone).",
       "",
       "Fault modes accepted by POST /fault:",
       "  pass, offline, rate_limit, error_503, timeout, drop_after_bytes, corrupt_body",
@@ -1091,6 +1122,7 @@ async function main() {
       mode: { type: "string", default: "self-test" },
       port: { type: "string", default: "0" },
       "control-port": { type: "string", default: "0" },
+      "evidence-dir": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -1100,8 +1132,12 @@ async function main() {
     process.exit(0);
   }
 
+  const evidenceBase = resolveEvidenceBase({
+    evidenceDir: options["evidence-dir"],
+  });
+
   if (options.mode === "self-test") {
-    const result = await runSelfTest();
+    const result = await runSelfTest({ evidenceBase });
     process.stdout.write(
       `${JSON.stringify({ status: result.status, evidenceDir: result.evidenceDir, passed: result.checks.filter((c) => c.passed).length, total: result.checks.length })}\n`,
     );
@@ -1120,7 +1156,6 @@ async function main() {
       process.stderr.write("Invalid --port or --control-port.\n");
       process.exit(2);
     }
-    const evidenceBase = path.join(repoRoot, "test-results", "verify-linger");
     mkdirSync(evidenceBase, { recursive: true, mode: 0o700 });
     const runtimeDir = mkdtempSync(
       path.join(evidenceBase, "network-faults-proxy."),

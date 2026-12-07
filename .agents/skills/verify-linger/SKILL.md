@@ -101,7 +101,7 @@ VERIFY_CONNECTED_APPS=1 .agents/skills/verify-linger/scripts/verify.sh
 
 The callback origin uses `WEB_PUBLIC_ORIGIN` from the isolated Web port. The proof adds `VERIFY_COMPOSIO_PORT` (default `28087`) to the owned ports, injects a disposable provider key and environment key into TeamHub, and starts TeamHub with `-composio-base-url` pointing at the provider. It runs [apps.spec.ts](apps.spec.ts) against the fixed list of managed apps: filter the Connectors categories, check the mobile layout, connect Linear through the provider popup, reopen it in a fresh session, and disconnect. The page shows only apps listed in its groups (unless already connected), so Google Drive and Facebook stay in the TeamHub catalog without a card by default. Pending authorization reconciles immediately when the popup completes on `/oauth/composio-complete` (with a 5-second fallback poll for 3 minutes, then 1 minute thereafter). The provider is an existing adapter-boundary simulation; real OAuth and Agent tool execution are out of scope and the proof must say so in `proof.json`.
 
-The Connector CLI proof uses the same isolated stack plus an actual Computer Use session:
+The Connector CLI proof ([connector-cli.spec.ts](connector-cli.spec.ts)) uses the same isolated stack plus an actual Computer Use session:
 
 ```bash
 connector_proof_dir=$(mktemp -d "${TMPDIR:-/tmp}/teamhub-connector-proof.XXXXXX")
@@ -140,6 +140,15 @@ LINGER_LOCAL_SPEECH=off VERIFY_VOICE=1 .agents/skills/verify-linger/scripts/veri
 ```
 
 It runs [voice.spec.ts](voice.spec.ts): verifies `GET /v0/tenants/{tenantId}/voice-media-policy`, `GET/PUT /v0/tenants/{tenantId}/voice-settings` validation, legacy timing normalization, and fresh-browser-context persistence (including Read aloud settings), checks the redesigned 4-section Settings › Voice page (`Voice Mode engine`, `Speech-to-text` + `Manage…` modal + `Language`/`Input`, `Text-to-speech` + `Manage…` modal + `System speech` persistence, collapsible `Advanced & hardware` with `Use GPU`, and `?tab=cloud` opening `Manage…` with `Soniox Cloud` expanded), checks Settings › Account › API keys (`Soniox` and `xAI` rows and both `Voice settings` cross-links), verifies Room composer `Start Voice Mode`, sidebar `Meetings`, and Pocket Note `Dictate` open `VoiceKeyDialog`, checks `LINGER_LOCAL_SPEECH=off` `503 LOCAL_SPEECH_SERVICE_UNAVAILABLE` and `503 LOCAL_TTS_SERVICE_UNAVAILABLE` gating (plus omitting `Advanced & hardware` and TTS `Manage…`), and verifies Settings › Phones' default gated placeholder (`mobile_enabled: false`). Enrolled local-speech and local-TTS model downloads/synthesis, LiveKit media, physical microphones, and external Soniox/xAI inference remain out of scope for the isolated stack and are recorded as `verified-unreachable` in `proof.json` (see [Voice, speech recognition, and recording](features/voice.md)).
+
+The Web Settings › Models and Setup baseline proof uses the same real isolated stack:
+
+```bash
+VERIFY_MODELS_SETUP=1 .agents/skills/verify-linger/scripts/verify.sh
+LINGER_LOCAL_SPEECH=off VERIFY_MODELS_SETUP=1 .agents/skills/verify-linger/scripts/verify.sh
+```
+
+It runs [models-setup.spec.ts](models-setup.spec.ts): verifies `/t/:tenantId/settings/local-models?computer=...` redirect parity, Settings › Models empty state and missing-Computer error recovery, `404`/`400`/`503` API envelopes across `/local-models`, `/local-models/download-source`, `/model-source`, `/local-speech`, and `/local-tts`, `Settings › Voice` `Manage…` modal cross-links to `Settings › Models`, and desktop (`1440×900`) + mobile (`390×844`) zero-overflow layout parity. Hardware-dependent Setup and Local Models cases (`SETUP-01`..`SETUP-12`, `MOD-DL-*`, `MOD-INT-*`, `MOD-NET-*`, `MOD-LIFE-*`, `MOD-BYOK-*`, `MOD-VOICE-02..04`) run against real Desktop builds using `verify-models-setup-live.mjs` (see [First-Run Local Model Setup](features/first-run-local-model-setup.md) and [Local Models and BYOK](features/local-models-and-byok.md)).
 
 For production-bundle startup measurements against the same owned real services:
 
@@ -193,11 +202,18 @@ node .agents/skills/verify-linger/scripts/verify-local-client.mjs \
   --audit-host --audit-home <dir> --diagnostics-zip <zip> --canary-file <file>
 
 # Network resilience: deterministic self-test and live Desktop fault-injecting proxy (P0 #3)
-node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode self-test
-node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode proxy
+node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode self-test [--evidence-dir <dir>]
+node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode proxy [--evidence-dir <dir>]
 
 # Previous-release upgrade, Quit -> Reopen, cold restart and Room proof (P0 #1)
 node .agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs --help
+
+# Cross-platform First-Run Setup & Settings -> Models Test Map helper (Linux, macOS, Windows)
+node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --mode list-cases --platform linux --json
+node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --mode gpu-probe --json
+node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --mode inspect-sandbox --sandbox <dir> [--linger-home <dir>]
+node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --mode mock-byok --port 0
+node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --mode cleanup-sandbox --sandbox <dir>
 
 # Mid-Run force-quit and supervised service kill recovery against a live Desktop install (P0 #2)
 node .agents/skills/verify-linger/scripts/verify-sleep-quit.mjs \
@@ -265,6 +281,7 @@ Substitute the recorded ports if overridden. If teardown was interrupted, report
 - `scripts/verify-sleep-quit.mjs` attaches to an installed Desktop running local models to exercise process-tree freeze/thaw, `crash-mid-run`, `engine-kill`, `service-kill`, `quit`, and `relaunch` recovery with real Room Runs (`test-results/verify-linger/sleep-quit.XXXXXX/`).
 - `scripts/verify-network-faults.mjs` verifies network resilience via `--mode self-test` (deterministic proxy blocking, HTTP Range download resume, and SHA-256 verification) and `--mode proxy` (live Desktop offline local-model execution and transient disconnect recovery).
 - `scripts/verify-desktop-upgrade.mjs` drives release-to-release Desktop upgrades on a disposable host/VM (artifact SHA-256 verification, baseline Room and Document creation, upgrade over running services, old-path process leak check, Quit → Reopen, cold restart, and `room-journey.mjs` proof).
+- `scripts/verify-models-setup-live.mjs` provides the cross-platform First-Run Setup (`SETUP-01`..`SETUP-12`) and Settings › Models (`MOD-*`) Test Map case inventory, GPU/VRAM probing, macOS `/private/tmp` & default-home sandbox guards, sealed-kit & redacted on-disk inspection, partial-file & breakpoint-resume evaluators, ephemeral loopback mock BYOK server, safe read-only kit cleanup, and standardized Markdown report rendering.
 
 Invoke these helpers as shown above. Config and spec files run through Playwright, not as standalone scripts.
 
