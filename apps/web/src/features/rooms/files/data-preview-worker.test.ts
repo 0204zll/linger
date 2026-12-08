@@ -5,17 +5,6 @@ import {
   type DataPreviewResponse,
 } from "./data-preview-protocol";
 
-class BlobReader {
-  onload?: (event: { target: { result: string } }) => void;
-  onerror?: (error: unknown) => void;
-  readAsText(blob: Blob) {
-    void blob.text().then(
-      (result) => this.onload?.({ target: { result } }),
-      (error: unknown) => this.onerror?.(error),
-    );
-  }
-}
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetModules();
@@ -27,7 +16,6 @@ async function preview(source: string, sourceSizeBytes?: number) {
   const response = new Promise<DataPreviewResponse>((resolve) => {
     deliver = resolve;
   });
-  vi.stubGlobal("FileReader", BlobReader);
   vi.stubGlobal("self", {
     addEventListener: (_name: string, handler: typeof receive) => {
       receive = handler;
@@ -73,3 +61,23 @@ it("keeps all complete rows when the row limit stops before the byte boundary", 
     "value",
   ]);
 });
+
+it.each(["é", "\u4e2d", "😀"])(
+  "preserves %s when its UTF-8 bytes straddle a parser chunk",
+  async (character) => {
+    const prefix =
+      `${"x".repeat(dataPreviewLimits.chunkBytes / 8 - 2)}\n`.repeat(8);
+    const finalRow = `1234567${character},value`;
+    expect(new TextEncoder().encode(prefix + "1234567").byteLength).toBe(
+      dataPreviewLimits.chunkBytes - 1,
+    );
+
+    const response = await preview(`${prefix}${finalRow}\n`);
+
+    expect(response.kind).toBe("parsed");
+    if (response.kind !== "parsed") throw new Error(response.message);
+    expect(response.rows).toHaveLength(9);
+    expect(response.rows.at(-1)).toEqual([`1234567${character}`, "value"]);
+    expect(response.truncated).toBe(false);
+  },
+);

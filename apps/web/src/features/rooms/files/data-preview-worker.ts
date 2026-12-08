@@ -21,15 +21,15 @@ self.addEventListener("message", (event: MessageEvent<DataPreviewRequest>) => {
 async function parseData(request: DataPreviewRequest) {
   const rows: string[][] = [];
   const previewBlob = request.blob.slice(0, dataPreviewLimits.maxBytes);
-  const source = new File([previewBlob], "preview-data", {
-    type: "text/plain",
-  });
+  // Decode the bounded preview once: FileReader chunks can split a UTF-8
+  // character and replace each half before Papa can join the partial record.
+  const source = await previewBlob.text();
   let cells = 0;
   let completed = false;
   let incompleteQuotedRecordRemoved = false;
   let stoppedAtDisplayLimit = false;
   const sourceByteTruncated = request.sourceSizeBytes > previewBlob.size;
-  const tail = await previewBlob.slice(-2).text();
+  const tail = source.slice(-2);
   let truncated = sourceByteTruncated;
   let truncation: DataPreviewTruncation | undefined = truncated
     ? "bytes"
@@ -138,7 +138,6 @@ async function parseData(request: DataPreviewRequest) {
     },
     delimiter: request.delimiter,
     dynamicTyping: false,
-    encoding: "UTF-8",
     skipEmptyLines: "greedy",
   });
 }
