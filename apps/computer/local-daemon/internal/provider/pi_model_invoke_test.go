@@ -321,6 +321,25 @@ func TestClassifyPiModelInvokeFailureSanitizesAndDistinguishesCauses(t *testing.
 			wantReason:  "Pi background runtime failed to start",
 		},
 		{
+			name:        "structured JSON rate_limit_exceeded returns rate_limited",
+			answerError: `POST https://secret.example/v1/chat/completions: {"error":{"code":"rate_limit_exceeded","message":"too many requests"}}`,
+			wantOutcome: ModelInvokeRateLimited,
+			wantReason:  "Pi background model request was rate limited",
+		},
+		{
+			name:        "status-only 429 maps through diagnosticFailureCode to rate_limited",
+			answerError: "429: too many requests on https://secret.example/v1",
+			wantOutcome: ModelInvokeRateLimited,
+			wantReason:  "Pi background model request was rate limited",
+		},
+		{
+			name:        "structured failureCode rate_limited without raw JSON returns rate_limited",
+			failureCode: "rate_limited",
+			answerError: "upstream rejected request",
+			wantOutcome: ModelInvokeRateLimited,
+			wantReason:  "Pi background model request was rate limited",
+		},
+		{
 			name:        "generic per-request model failure stays sanitized",
 			answerError: "400 Bad Request: schema mismatch on https://secret.example/v1",
 			wantOutcome: ModelInvokeFailed,

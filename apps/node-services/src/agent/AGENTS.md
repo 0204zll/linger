@@ -222,7 +222,9 @@ take precedence.
   `unsupported`, gated by `model_invoke_outcomes` in `runner.welcome`'s
   `service_features`) are advertised only to Computer 0.60.0 or later
   (`FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION`); otherwise a Daemon
-  downgrades them to `failed` and `runtime_unavailable`.
+  downgrades them to `failed` and `runtime_unavailable`. The `rate_limited`
+  `model_invoke` outcome is gated by `byok_concurrency` and downgraded to
+  `failed` for older Agent Services.
 - Per-model local inference engine metadata (`local_models_engine` in
   `runner.welcome`'s `service_features`) is advertised only to Computer 0.61.0
   or later (`FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION`); a Daemon talking to

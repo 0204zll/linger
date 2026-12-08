@@ -54,6 +54,14 @@ const BYOK_AUTO_CONCURRENCY: ConcurrencyRange = {
 };
 const GATE_BACKOFF_INITIAL_MS = 5_000;
 const GATE_BACKOFF_MAX_MS = 60_000;
+/** Outcomes that prove a half-open recovery probe reached and completed on the endpoint. */
+const HALF_OPEN_SUCCESS_OUTCOMES: ReadonlySet<string> = new Set([
+  "completed",
+  "output_limited",
+  "operation.completed",
+  "compacted",
+  "nothing_to_compact",
+]);
 /** Maximum age of already-active matching background leases that may join a
  * freshly formed comparable batch cohort (e.g., Promise.all fan-out). */
 const COHORT_JOIN_WINDOW_MS = 250;
@@ -107,7 +115,10 @@ export function endpointConcurrency(
     return SUBSCRIPTION_CONCURRENCY;
   }
   const defaultModel = models?.length
-    ? (models.find((model) => model.isDefault) ?? models[0])
+    ? (models.find((model) => model.isDefault) ??
+      (models.every((model) => isByokModelId(model.id))
+        ? models[0]
+        : undefined))
     : undefined;
   if (defaultModel && isByokModelId(defaultModel.id)) {
     if (isValidConcurrency(defaultModel.concurrency)) {
@@ -556,6 +567,7 @@ export class ModelQueue {
       if (!result || borrowers > 0) return;
       if (suspended) {
         state.suspended -= 1;
+        this.#releaseHalfOpenLease(state, leaseId, result.outcome);
       } else {
         state.active -= 1;
         state.activeLeases.delete(leaseId);
@@ -601,6 +613,10 @@ export class ModelQueue {
         state.activeBatchLeases.delete(leaseId);
         state.suspended += 1;
         if (nonBackground) state.activeNonBackground -= 1;
+        const gate = this.#gates.get(state.key);
+        if (gate?.halfOpenLeaseId === leaseId) {
+          gate.halfOpenLeaseId = undefined;
+        }
         if (state.batchCohort?.leases.has(leaseId)) {
           const limit = this.#limits.get(state.key);
           if (limit) this.#abortBatchCohort(state, limit);
@@ -745,10 +761,6 @@ export class ModelQueue {
     now: number,
   ): void {
     const reason = signal.reason ?? "transient";
-    if (reason === "quota_exhausted") {
-      this.#clearGate(key);
-      return;
-    }
     let gate = this.#gates.get(key);
     if (!gate) {
       gate = {
@@ -759,9 +771,7 @@ export class ModelQueue {
       this.#gates.set(key, gate);
     }
     let delayMs: number;
-    if (signal.retryAfterMs !== undefined && signal.retryAfterMs > 0) {
-      delayMs = Math.min(signal.retryAfterMs, GATE_BACKOFF_MAX_MS);
-    } else if (now < gate.cooldownUntil) {
+    if (now < gate.cooldownUntil) {
       delayMs = gate.backoffMs;
     } else {
       if (gate.halfOpenPending) {
@@ -810,7 +820,7 @@ export class ModelQueue {
     const gate = this.#gates.get(state.key);
     if (!gate || gate.halfOpenLeaseId !== leaseId) return;
     gate.halfOpenLeaseId = undefined;
-    if (outcome === "completed" || outcome === "output_limited") {
+    if (HALF_OPEN_SUCCESS_OUTCOMES.has(outcome)) {
       this.#clearGate(state.key, state.endpoint);
     }
   }
@@ -1094,9 +1104,6 @@ export class ModelQueue {
       if (gate?.timer) {
         clearTimeout(gate.timer);
         gate.timer = undefined;
-      }
-      if (gate && gate.cooldownUntil <= this.now() && !gate.halfOpenPending) {
-        this.#gates.delete(state.key);
       }
       this.#endpoints.delete(state.key);
     }

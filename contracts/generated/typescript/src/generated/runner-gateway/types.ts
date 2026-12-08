@@ -3552,7 +3552,7 @@ export interface ModelInvoked {
   runner_id: Id;
   invoke_id: Id;
   /**
-   * context_too_long and unsupported are sent only after a runner.welcome whose service_features names model_invoke_outcomes; otherwise the Daemon downgrades them to failed and runtime_unavailable.
+   * context_too_long and unsupported are sent only after a runner.welcome whose service_features names model_invoke_outcomes (otherwise downgraded to failed and runtime_unavailable); rate_limited is sent only after a runner.welcome whose service_features names byok_concurrency (otherwise downgraded to failed).
    */
   outcome:
     | "completed"
@@ -3565,6 +3565,7 @@ export interface ModelInvoked {
     | "runtime_incompatible"
     | "context_too_long"
     | "unsupported"
+    | "rate_limited"
     | "failed";
   /**
    * The reply of a completed call. For a session call that timed_out, was output_limited or canceled, what the model had streamed so far, when anything.

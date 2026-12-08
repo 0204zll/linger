@@ -507,8 +507,10 @@ export function modelSignal(
   runtimeType?: ModelInvoke["runtime_type"],
   batchKey?: string,
 ): ModelSignal | undefined {
-  // A call out of time waited on a busy endpoint; other failures say
+  // Rate limits and timeouts reflect endpoint overload; other failures say
   // nothing about its load.
+  if (outcome.outcome === "rate_limited")
+    return { type: "overload", reason: "rate_limit" };
   if (outcome.outcome === "timed_out")
     return { type: "overload", reason: "transient" };
   if (

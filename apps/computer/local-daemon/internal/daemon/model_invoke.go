@@ -299,6 +299,9 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 			outcome = provider.ModelInvokeRuntimeUnavailable
 		}
 	}
+	if outcome == provider.ModelInvokeRateLimited && !d.byokConcurrency.Load() {
+		outcome = provider.ModelInvokeFailed
+	}
 	payload := map[string]any{
 		"type": wire.TypeExecuted, "kind": wire.KindModelInvoke, "command_id": command.CommandID, "runner_id": command.RunnerID,
 		"invoke_id": invokeID, "outcome": outcome, "duration_ms": duration.Milliseconds(),

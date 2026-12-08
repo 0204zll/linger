@@ -2,11 +2,7 @@
 export type AdaptiveStrategy = "latency" | "batch_tps";
 
 /** Structured reason carried by an overload signal. */
-export type OverloadReason =
-  | "rate_limit"
-  | "concurrency"
-  | "quota_exhausted"
-  | "transient";
+export type OverloadReason = "rate_limit" | "transient";
 
 /** Where an endpoint's concurrency starts and how far it may grow. */
 export interface ConcurrencyRange {
@@ -44,7 +40,6 @@ export type ModelSignal =
   | {
       readonly type: "overload";
       readonly reason?: OverloadReason;
-      readonly retryAfterMs?: number;
     };
 
 /** One completed comparable background batch observed under `batch_tps`. */
@@ -143,8 +138,6 @@ const BATCH_TPS_MIN_GAIN = 1.1;
 const BATCH_SCALE_TOLERANCE = 2.0;
 /** Consecutive winning trial batches required before promoting the limit. */
 const BATCH_CONFIRM_WINS = 2;
-/** Deduplication window for concurrency-overload step-downs within one wave. */
-const CONCURRENCY_DROP_DEDUPE_MS = 10_000;
 /** Consecutive transient overloads required before stepping down a confirmed limit. */
 const TRANSIENT_DROP_THRESHOLD = 2;
 
@@ -183,8 +176,6 @@ export class AdaptiveLimit {
   #ceiling: number | undefined;
   #retryAt = 0;
   #retryAfterMs = RETRY_CEILING_MS;
-  #probingPaused = false;
-  #lastConcurrencyDropAt = -Infinity;
   #consecutiveTransientOverloads = 0;
   readonly #latencies = new Map<string, Latencies>();
   readonly #batchBaselines = new Map<string, BatchBaseline>();
@@ -231,11 +222,7 @@ export class AdaptiveLimit {
   /** Whether a `batch_tps` trial cohort may start for `batchKey` now. */
   canStartBatchProbe(now: number, batchKey: string): boolean {
     if (this.range.fixed || this.range.strategy !== "batch_tps") return false;
-    if (
-      this.#probing !== undefined ||
-      this.#limit >= this.range.max ||
-      this.#probingPaused
-    )
+    if (this.#probing !== undefined || this.#limit >= this.range.max)
       return false;
     if (now < this.#cooldownUntil) return false;
     if (!this.hasBatchBaseline(batchKey)) return false;
@@ -323,6 +310,7 @@ export class AdaptiveLimit {
         inputComparable = false;
       }
       if (!outputComparable || !inputComparable) {
+        this.#batchBaselines.delete(sample.batchKey);
         this.abortProbe();
         return {
           outcome: "unknown",
@@ -593,31 +581,12 @@ export class AdaptiveLimit {
     now: number,
   ): Observation {
     const reason = signal.reason ?? "transient";
-    if (reason === "quota_exhausted") {
-      this.#probingPaused = true;
-      this.abortProbe();
-      return {};
-    }
-    const cooldownMs = Math.max(OVERLOAD_COOLDOWN_MS, signal.retryAfterMs ?? 0);
-    this.#cooldownUntil = Math.max(this.#cooldownUntil, now + cooldownMs);
+    this.#cooldownUntil = Math.max(
+      this.#cooldownUntil,
+      now + OVERLOAD_COOLDOWN_MS,
+    );
     if (reason === "rate_limit") {
       this.abortProbe();
-      return {};
-    }
-    if (reason === "concurrency") {
-      this.#consecutiveTransientOverloads = 0;
-      if (this.#probing !== undefined) {
-        return { probeFailure: this.#failProbe("overload", now) };
-      }
-      if (
-        this.#limit > 1 &&
-        now - this.#lastConcurrencyDropAt >= CONCURRENCY_DROP_DEDUPE_MS
-      ) {
-        this.#lastConcurrencyDropAt = now;
-        return {
-          change: this.#lower(this.#limit - 1, "overload", now),
-        };
-      }
       return {};
     }
     if (this.#probing !== undefined) {

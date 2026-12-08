@@ -7732,7 +7732,7 @@ export const runnerGatewayEnvelopeSchema = {
         },
         outcome: {
           description:
-            "context_too_long and unsupported are sent only after a runner.welcome whose service_features names model_invoke_outcomes; otherwise the Daemon downgrades them to failed and runtime_unavailable.",
+            "context_too_long and unsupported are sent only after a runner.welcome whose service_features names model_invoke_outcomes (otherwise downgraded to failed and runtime_unavailable); rate_limited is sent only after a runner.welcome whose service_features names byok_concurrency (otherwise downgraded to failed).",
           enum: [
             "completed",
             "timed_out",
@@ -7744,6 +7744,7 @@ export const runnerGatewayEnvelopeSchema = {
             "runtime_incompatible",
             "context_too_long",
             "unsupported",
+            "rate_limited",
             "failed",
           ],
         },

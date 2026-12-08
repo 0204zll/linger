@@ -642,6 +642,7 @@ func TestModelInvokeOutcomesFollowWelcomeServiceFeature(t *testing.T) {
 		name            string
 		result          provider.ModelInvokeResult
 		featureAccepted bool
+		byokConcurrency bool
 		wantOutcome     string
 	}{
 		{
@@ -668,12 +669,27 @@ func TestModelInvokeOutcomesFollowWelcomeServiceFeature(t *testing.T) {
 			featureAccepted: true,
 			wantOutcome:     provider.ModelInvokeUnsupported,
 		},
+		{
+			name:            "rate_limited downgrades to failed without byok_concurrency",
+			result:          provider.ModelInvokeResult{Outcome: provider.ModelInvokeRateLimited, Reason: "Pi background model request was rate limited"},
+			featureAccepted: true,
+			byokConcurrency: false,
+			wantOutcome:     provider.ModelInvokeFailed,
+		},
+		{
+			name:            "rate_limited passes through when service accepts byok_concurrency",
+			result:          provider.ModelInvokeResult{Outcome: provider.ModelInvokeRateLimited, Reason: "Pi background model request was rate limited"},
+			featureAccepted: true,
+			byokConcurrency: true,
+			wantOutcome:     provider.ModelInvokeRateLimited,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d, stream := modelInvokeFixture(t, fixedOutcomeModelInvoker{result: tc.result})
 			d.modelInvokeOutcomes.Store(tc.featureAccepted)
+			d.byokConcurrency.Store(tc.byokConcurrency)
 			if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-outcome", nil)); err != nil {
 				t.Fatal(err)
 			}

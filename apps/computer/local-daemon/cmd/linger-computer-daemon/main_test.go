@@ -573,11 +573,22 @@ func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *test
 		t.Fatalf("probed concurrency models = %+v, want BYOK=4 local=0", probed[0].Models)
 	}
 
-	// Coexisting BYOK in local mode receives concurrency only on the BYOK entry.
+	// Coexisting BYOK in local mode receives concurrency only on the BYOK entry
+	// and never keeps IsDefault=true.
 	localOverlay := &localmodels.OverlayState{Mode: "local", Runtime: "pi", RuntimeModel: "localmodels-lib-qwen3-4b/Qwen3-4B"}
-	coexisting := byokRuntimeCatalogs(diagnostics, localOverlay, &localmodels.ByokCredentials{Concurrency: 3})
-	if coexisting[0].Models[0].Concurrency != 0 || coexisting[0].Models[1].Concurrency != 3 {
-		t.Fatalf("coexisting concurrency models = %+v, want local=0 BYOK=3", coexisting[0].Models)
+	localWithStaleByokDefault := []provider.RuntimeDiagnostic{{
+		Type: "pi",
+		Models: []provider.RuntimeModel{
+			{ID: "localmodels-byok/vendor/model", Label: "localmodels-byok", IsDefault: true},
+			{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: false},
+		},
+	}}
+	coexisting := byokRuntimeCatalogs(localWithStaleByokDefault, localOverlay, &localmodels.ByokCredentials{Concurrency: 3})
+	if coexisting[0].Models[0].Concurrency != 3 || coexisting[0].Models[0].IsDefault {
+		t.Fatalf("coexisting BYOK model = %+v, want concurrency=3 is_default=false", coexisting[0].Models[0])
+	}
+	if coexisting[0].Models[1].Concurrency != 0 {
+		t.Fatalf("coexisting local model = %+v, want concurrency=0", coexisting[0].Models[1])
 	}
 }
 

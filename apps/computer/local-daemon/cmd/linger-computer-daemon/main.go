@@ -1661,6 +1661,9 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 				models = append([]provider.RuntimeModel(nil), diagnostic.Models...)
 			}
 			updated := model
+			if source != nil && source.Mode != "byok" {
+				updated.IsDefault = false
+			}
 			if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
 				updated.Label = source.ModelLabel
 			} else if suffix, ok := strings.CutPrefix(model.ID, "localmodels-byok/"); ok && suffix != "" {

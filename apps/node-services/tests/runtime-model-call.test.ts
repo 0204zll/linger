@@ -724,14 +724,21 @@ describe("Model chains", () => {
       acquireModelCall.mock.calls.map(([endpoint, work]) => [
         endpoint.runtimeType,
         work.key,
+        work.batchKey,
       ]),
     ).toEqual([
-      ["codex", "wiki:refresh:1"],
-      ["codex", "wiki:refresh:1/b"],
+      ["codex", "wiki:refresh:1", "wiki||chain"],
+      ["codex", "wiki:refresh:1/b", "wiki||chain"],
     ]);
     expect(
-      invokeModel.mock.calls.map(([, request]) => request.callLease),
-    ).toEqual([first, second]);
+      invokeModel.mock.calls.map(([, request]) => [
+        request.callLease,
+        request.queue.batchKey,
+      ]),
+    ).toEqual([
+      [first, "wiki||chain"],
+      [second, "wiki||chain"],
+    ]);
     expect(first.release).toHaveBeenCalledExactlyOnceWith({
       outcome: "completed",
       usage: { input_tokens: 3 },

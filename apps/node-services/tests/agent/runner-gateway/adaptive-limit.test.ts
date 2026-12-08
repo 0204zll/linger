@@ -11,7 +11,7 @@ describe("AdaptiveLimit", () => {
       expect(limit.startProbe()).toBeUndefined();
 
       const overload = limit.observe(
-        { type: "overload", reason: "concurrency" },
+        { type: "overload", reason: "rate_limit" },
         { concurrency: { mean: 4, peak: 4 }, saturated: true, now: 2_000 },
       );
       expect(overload.change).toBeUndefined();
@@ -155,7 +155,7 @@ describe("AdaptiveLimit", () => {
       expect(limit.startProbe()).toBeUndefined();
     });
 
-    it("returns unknown without recording a ceiling when prompt or output scale differs by >2x", () => {
+    it("clears the stale baseline on an incomparable trial so the next batch refreshes it at L", () => {
       const limit = new AdaptiveLimit({
         initial: 1,
         max: 4,
@@ -170,6 +170,7 @@ describe("AdaptiveLimit", () => {
         wallMs: 2_000,
         now: 1_000,
       });
+      expect(limit.hasBatchBaseline(batchKey)).toBe(true);
       expect(limit.startProbe()).toBe(2);
       // Average output is 500 vs baseline 100 (5x > 2x) -> incomparable.
       const decision = limit.observeBatch({
@@ -185,9 +186,25 @@ describe("AdaptiveLimit", () => {
       expect(limit.ceiling).toBeUndefined();
       expect(limit.probing).toBeUndefined();
       expect(limit.value).toBe(1);
+      expect(limit.hasBatchBaseline(batchKey)).toBe(false);
+      expect(limit.canStartBatchProbe(4_000, batchKey)).toBe(false);
+
+      // Next batch at L=1 refreshes the baseline for the new output scale.
+      const refreshed = limit.observeBatch({
+        batchKey,
+        concurrency: 1,
+        sampleCount: 2,
+        totalInputTokens: 1_000,
+        totalOutputTokens: 1_000,
+        wallMs: 4_000,
+        now: 6_000,
+      });
+      expect(refreshed.outcome).toBe("baseline_recorded");
+      expect(limit.hasBatchBaseline(batchKey)).toBe(true);
+      expect(limit.canStartBatchProbe(6_000, batchKey)).toBe(true);
     });
 
-    it("keeps L on rate_limit, deduplicates concurrency drops per wave, and pauses probing on quota_exhausted", () => {
+    it("keeps L on rate_limit with probe cooldown and steps down after repeated transient overloads", () => {
       const limit = new AdaptiveLimit({
         initial: 3,
         max: 4,
@@ -203,51 +220,38 @@ describe("AdaptiveLimit", () => {
         now: 1_000,
       });
 
-      // rate_limit does not lower L, and aborts an active probe without setting a ceiling.
+      // rate_limit does not lower L, aborts an active probe without setting a ceiling,
+      // and holds probing off for the overload cooldown window.
       expect(limit.startProbe()).toBe(4);
       const rateLimited = limit.observe(
-        { type: "overload", reason: "rate_limit", retryAfterMs: 5_000 },
+        { type: "overload", reason: "rate_limit" },
         { concurrency: { mean: 4, peak: 4 }, saturated: false, now: 2_000 },
       );
       expect(rateLimited.change).toBeUndefined();
       expect(rateLimited.probeFailure).toBeUndefined();
       expect(limit.value).toBe(3);
       expect(limit.ceiling).toBeUndefined();
+      expect(limit.canStartBatchProbe(30_000, batchKey)).toBe(false);
+      expect(limit.canStartBatchProbe(65_000, batchKey)).toBe(true);
 
-      // concurrency drops L once per 10s wave.
-      const drop1 = limit.observe(
-        { type: "overload", reason: "concurrency" },
-        { concurrency: { mean: 3, peak: 3 }, saturated: true, now: 10_000 },
+      // A single transient overload keeps L; two consecutive transient overloads step down by 1.
+      const transient1 = limit.observe(
+        { type: "overload", reason: "transient" },
+        { concurrency: { mean: 3, peak: 3 }, saturated: true, now: 70_000 },
       );
-      expect(drop1.change).toMatchObject({
+      expect(transient1.change).toBeUndefined();
+      expect(limit.value).toBe(3);
+
+      const transient2 = limit.observe(
+        { type: "overload", reason: "transient" },
+        { concurrency: { mean: 3, peak: 3 }, saturated: true, now: 75_000 },
+      );
+      expect(transient2.change).toMatchObject({
         from: 3,
         to: 2,
         reason: "overload",
       });
-      const deduped = limit.observe(
-        { type: "overload", reason: "concurrency" },
-        { concurrency: { mean: 2, peak: 2 }, saturated: true, now: 12_000 },
-      );
-      expect(deduped.change).toBeUndefined();
       expect(limit.value).toBe(2);
-
-      // quota_exhausted halts probing without lowering L.
-      limit.observeBatch({
-        batchKey,
-        concurrency: 2,
-        sampleCount: 3,
-        totalInputTokens: 1_500,
-        totalOutputTokens: 300,
-        wallMs: 2_000,
-        now: 80_000,
-      });
-      const quota = limit.observe(
-        { type: "overload", reason: "quota_exhausted" },
-        { concurrency: { mean: 2, peak: 2 }, saturated: false, now: 85_000 },
-      );
-      expect(quota.change).toBeUndefined();
-      expect(limit.value).toBe(2);
-      expect(limit.canStartBatchProbe(500_000, batchKey)).toBe(false);
     });
   });
 });
