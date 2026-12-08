@@ -339,6 +339,12 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 					op.cancel()
 				}
 			})
+			if m.features().PiP {
+				watcher.setPiPEnabled(true)
+				if op.pauseGate != nil {
+					watcher.setOnPauseToggled(op.pauseGate.SetPaused)
+				}
+			}
 		}
 		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, permittedAt: permittedAt, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
 		client.setObserve(session.snapshots.observe)
@@ -637,6 +643,13 @@ func (c *cuaSession) permissions(ctx context.Context) (json.RawMessage, error) {
 }
 
 func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
+	if c.op != nil && c.op.pauseGate != nil {
+		if _, resumed, waitErr := c.op.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		} else if resumed {
+			c.invalidateSnapshotsAfterPause()
+		}
+	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
 	if err != nil {
 		return nil, err
@@ -1387,6 +1400,9 @@ func (c *cuaSession) prepareInput(ctx context.Context, name string, arguments ma
 	// with them.
 	if name == "get_window_state" {
 		textRead = applyDefaultWindowStateArgs(runtime.GOOS, arguments)
+	}
+	if runtime.GOOS == "darwin" && arguments["scope"] != "desktop" {
+		c.notifyPiPActivity(name, arguments)
 	}
 	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && arguments["scope"] != "desktop" {
 		c.scalePointerArgs(name, arguments)
@@ -7538,6 +7554,46 @@ var windowPointerTools = map[string]bool{
 	"move_cursor":  true,
 	"drag":         true,
 	"scroll":       true,
+}
+
+func (c *cuaSession) invalidateSnapshotsAfterPause() {
+	if c == nil {
+		return
+	}
+	if c.snapshots != nil {
+		c.snapshots.invalidateAll()
+	}
+	c.mu.Lock()
+	clear(c.panelCache)
+	c.mu.Unlock()
+}
+
+func (c *cuaSession) notifyPiPActivity(name string, arguments map[string]any) {
+	if c == nil || c.windowShare == nil || !windowPointerTools[name] || !c.uiFeatures().PiP {
+		return
+	}
+	var windowID uint32
+	if rawWin, ok := asFloat64(arguments["window_id"]); ok && rawWin > 0 {
+		windowID = uint32(rawWin)
+	}
+	if windowID == 0 {
+		return
+	}
+	if token, ok := arguments["element_token"].(string); ok && token != "" && c.snapshots != nil {
+		if nx, ny, sx, sy, found := c.snapshots.elementScreenCenter(token); found {
+			c.windowShare.sendActivity(windowID, name, nx, ny, sx, sy, true)
+			return
+		}
+	}
+	if x, okX := asFloat64(arguments["x"]); okX {
+		if y, okY := asFloat64(arguments["y"]); okY && c.snapshots != nil {
+			if winX, winY, winW, winH, found := c.snapshots.windowBounds(arguments["pid"], arguments["window_id"]); found && winW > 0 && winH > 0 {
+				nx := math.Max(0, math.Min(1, x/winW))
+				ny := math.Max(0, math.Min(1, y/winH))
+				c.windowShare.sendActivity(windowID, name, nx, ny, winX+x, winY+y, true)
+			}
+		}
+	}
 }
 
 func (c *cuaSession) scalePointerArgs(name string, arguments map[string]any) {

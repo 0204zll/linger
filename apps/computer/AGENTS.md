@@ -420,13 +420,25 @@
   `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
   supervised by `internal/linger/localtools/window_share_darwin.go` to hold
   native ScreenCaptureKit per-window capture streams (displaying macOS's
-  system menu bar screen-sharing indicator with no custom border overlay) and
-  report active apps and stop commands to the Desktop purple tray indicator
-  (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`). The same
-  helper binary also exposes a ScreenCaptureKit-free `--query-daemon` JSON-line
-  mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
-  embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
-  automatic fallback to `/usr/bin/osascript`).
+  system menu bar screen-sharing indicator with no custom border overlay),
+  optionally render a same-process non-activating floating PiP preview panel
+  (`--pip`, controlled by the `pip` feature flag, with click ripples,
+  auto-dodge away from target clicks, multi-window tabs, and lock-free
+  tool-boundary pause/resume via `pauseGate` with timeout budget extension and
+  snapshot revision invalidation), and report active apps and stop commands to
+  the Desktop purple tray indicator (`apps/desktop/src/main/tray.ts`,
+  `tray-icon.ts`, `tray-menu.ts`). The same helper binary also exposes a
+  ScreenCaptureKit-free `--query-daemon` JSON-line mode used by
+  `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in embedded
+  `mac_cg_query_darwin.swift` for unbundled developer runs, with automatic
+  fallback to `/usr/bin/osascript`).
+- `LINGER_COMPUTER_UI_FEATURES` (parsed in `internal/computerconfig/ui_features.go`,
+  default `"all"`) provides a unified runtime rollback switch across the 10
+  CUA/Browser-Use optimization flags (`guide_v2`, `settle_v2`, `save_v2`,
+  `ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
+  `app_hints`, `pip`). Prefix any flag with `-` to disable it individually
+  (for example `"-pip,-think_gears"`), or set `"off"` to restore legacy
+  pre-overhaul behavior across Daemon, QuickJS runtime, and Pi extension.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

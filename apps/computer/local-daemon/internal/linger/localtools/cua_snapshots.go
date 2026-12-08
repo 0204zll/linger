@@ -47,6 +47,8 @@ type snapshotRead struct {
 	window     string
 	rows       map[string]string
 	centers    map[string]elementCenter
+	winX       float64
+	winY       float64
 	winW       float64
 	winH       float64
 	scaleX     float64
@@ -125,10 +127,12 @@ func (s *snapshotRows) record(read windowRead) {
 	window := fmt.Sprintf("%g:%g", read.PID, read.Window)
 	rows := map[string]string{}
 	var centers map[string]elementCenter
-	var winW, winH float64
+	var winX, winY, winW, winH float64
 	effBounds := effectiveWindowBounds(read.WindowBounds, read.Elements)
 	hasReadBounds := effBounds != nil && effBounds.Width > 0 && effBounds.Height > 0
 	if hasReadBounds {
+		winX = effBounds.X
+		winY = effBounds.Y
 		winW = effBounds.Width
 		winH = effBounds.Height
 	}
@@ -146,6 +150,8 @@ func (s *snapshotRows) record(read windowRead) {
 		if !resized && len(base.centers) > 0 {
 			centers = maps.Clone(base.centers)
 			if !hasReadBounds {
+				winX = base.winX
+				winY = base.winY
 				winW = base.winW
 				winH = base.winH
 			}
@@ -220,6 +226,8 @@ func (s *snapshotRows) record(read windowRead) {
 		window:     window,
 		rows:       rows,
 		centers:    centers,
+		winX:       winX,
+		winY:       winY,
 		winW:       winW,
 		winH:       winH,
 		scaleX:     scaleX,
@@ -421,6 +429,70 @@ func (s *snapshotRows) forgetWindow(pid, window any) {
 	s.mu.Lock()
 	delete(s.current, key)
 	s.mu.Unlock()
+}
+
+// invalidateAll clears all remembered snapshots and advances the shared
+// desktop generation so pre-pause tokens are rejected and the next observation
+// performs a fresh full read.
+func (s *snapshotRows) invalidateAll() {
+	if s == nil {
+		return
+	}
+	if s.generation != nil {
+		s.generation.Add(1)
+	}
+	s.mu.Lock()
+	clear(s.current)
+	clear(s.reads)
+	s.order = nil
+	s.mu.Unlock()
+}
+
+// windowBounds returns the latest recorded screen bounds for (pid, window).
+func (s *snapshotRows) windowBounds(pid, window any) (winX, winY, winW, winH float64, ok bool) {
+	if s == nil {
+		return 0, 0, 0, 0, false
+	}
+	key := windowSnapshotKey(pid, window)
+	if key == "" {
+		return 0, 0, 0, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, hasCur := s.current[key]
+	if !hasCur || cur.id == "" {
+		return 0, 0, 0, 0, false
+	}
+	read, hasRead := s.reads[cur.id]
+	if !hasRead || read.winW <= 0 || read.winH <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	return read.winX, read.winY, read.winW, read.winH, true
+}
+
+// elementScreenCenter resolves a token to normalized window coordinates (0..1)
+// and top-left screen coordinates for floating PiP ripple and auto-dodge.
+func (s *snapshotRows) elementScreenCenter(token string) (nx, ny, sx, sy float64, ok bool) {
+	if s == nil {
+		return 0, 0, 0, 0, false
+	}
+	id, idx, found := strings.Cut(token, ":")
+	if !found || id == "" || idx == "" {
+		return 0, 0, 0, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read, known := s.reads[id]
+	if !known || read.winW <= 0 || read.winH <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	center, hasCenter := read.centers[idx]
+	if !hasCenter {
+		return 0, 0, 0, 0, false
+	}
+	nx = math.Max(0, math.Min(1, center.relX/read.winW))
+	ny = math.Max(0, math.Min(1, center.relY/read.winH))
+	return nx, ny, read.winX + center.relX, read.winY + center.relY, true
 }
 
 // currentRows returns a copy of the latest remembered tree rows for

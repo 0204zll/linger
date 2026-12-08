@@ -37,15 +37,17 @@ type watchedWindow struct {
 // windows can be watched concurrently. When the helper is not installed, all
 // operations gracefully no-op.
 type windowShareWatcher struct {
-	mu          sync.Mutex
-	helperPath  string
-	onStopped   func(windowShareStoppedEvent)
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	done        chan struct{}
-	watched     map[uint32]watchedWindow
-	closed      bool
-	startFailed bool
+	mu             sync.Mutex
+	helperPath     string
+	pipEnabled     bool
+	onStopped      func(windowShareStoppedEvent)
+	onPauseToggled func(bool)
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	done           chan struct{}
+	watched        map[uint32]watchedWindow
+	closed         bool
+	startFailed    bool
 }
 
 func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedEvent)) *windowShareWatcher {
@@ -57,6 +59,49 @@ func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedE
 		onStopped:  onStopped,
 		watched:    map[uint32]watchedWindow{},
 	}
+}
+
+func (w *windowShareWatcher) setPiPEnabled(enabled bool) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.pipEnabled = enabled
+	w.mu.Unlock()
+}
+
+func (w *windowShareWatcher) setOnPauseToggled(fn func(bool)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.onPauseToggled = fn
+	w.mu.Unlock()
+}
+
+func (w *windowShareWatcher) sendActivity(windowID uint32, kind string, nx, ny, sx, sy float64, hasScreen bool) {
+	if w == nil || windowID == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || !w.pipEnabled || w.stdin == nil {
+		return
+	}
+	if _, ok := w.watched[windowID]; !ok {
+		return
+	}
+	activity := map[string]any{
+		"window_id": windowID,
+		"kind":      kind,
+		"nx":        nx,
+		"ny":        ny,
+	}
+	if hasScreen {
+		activity["sx"] = sx
+		activity["sy"] = sy
+	}
+	w.sendLocked(map[string]any{"activity": activity})
 }
 
 func discoverWindowShareHelper() string {
@@ -257,7 +302,11 @@ func (w *windowShareWatcher) close() {
 }
 
 func (w *windowShareWatcher) startLocked() bool {
-	cmd := exec.CommandContext(context.Background(), w.helperPath)
+	var args []string
+	if w.pipEnabled {
+		args = append(args, "--pip")
+	}
+	cmd := exec.CommandContext(context.Background(), w.helperPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.startFailed = true
@@ -308,8 +357,19 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 			Stopped       uint32 `json:"stopped"`
 			PID           int    `json:"pid"`
 			BundleID      string `json:"bundle_id"`
+			PauseToggled  bool   `json:"pause_toggled"`
+			Paused        bool   `json:"paused"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		if event.PauseToggled {
+			w.mu.Lock()
+			pauseCB := w.onPauseToggled
+			w.mu.Unlock()
+			if pauseCB != nil {
+				pauseCB(event.Paused)
+			}
 			continue
 		}
 		windowID := event.StoppedByUser

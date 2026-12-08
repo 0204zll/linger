@@ -236,6 +236,13 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             continue
         }
         let appName = (w[kCGWindowOwnerName as String] as? String) ?? ""
+        let lowerApp = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lowerApp {
+        case "cua-driver", "linger-window-share", "lingerwindowshare", "linger window share", "window server", "windowserver", "screencapturekit":
+            continue
+        default:
+            break
+        }
         out.append([
             "window_id": windowNumber,
             "pid": pid,

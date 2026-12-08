@@ -279,6 +279,7 @@ type operation struct {
 	// client.
 	cuaMu          sync.Mutex
 	cuaUnconfirmed bool
+	pauseGate      *pauseGate
 	unknown        bool
 	// chromeInputs counts the inputs this task sent the Computer's own
 	// Chrome, chromeBlocked names the check it reported there, and
@@ -316,7 +317,11 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 		return err
 	}
 	opCtx, cancel := context.WithCancel(ctx)
-	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text()}
+	var gate *pauseGate
+	if m.features().PiP {
+		gate = newPauseGate(defaultMaxPauseBudget)
+	}
+	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text(), pauseGate: gate}
 	var err error
 	// The owner's saved connection, read now, applies to this whole task.
 	// Capture the owner's disconnect generation under browserMu so a disconnect
@@ -377,6 +382,32 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	m.operations[op] = true
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *Manager) operationForIdentity(identity mcpproxy.OperationIdentity) *operation {
+	if m == nil || identity.OperationID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for op := range m.operations {
+		if op.identity.OperationID == identity.OperationID && op.identity.ExecutionLeaseID == identity.ExecutionLeaseID {
+			return op
+		}
+	}
+	return nil
+}
+
+func (op *operation) invalidateCuaSnapshotsAfterPause() {
+	if op == nil {
+		return
+	}
+	op.cuaMu.Lock()
+	session := op.cua
+	op.cuaMu.Unlock()
+	if session != nil {
+		session.invalidateSnapshotsAfterPause()
+	}
 }
 
 // Prewarm discovers the tool catalog outside any Operation, so the first Bind
@@ -834,6 +865,9 @@ func (op *operation) close() error {
 		}
 		op.manager.mu.Unlock()
 		op.manager.clearComputerUseOperation(op)
+		if op.pauseGate != nil {
+			op.pauseGate.Close()
+		}
 		op.cancel()
 		for _, server := range op.servers {
 			_ = server.server.Close()

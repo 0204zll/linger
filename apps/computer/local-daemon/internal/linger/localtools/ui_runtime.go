@@ -144,6 +144,8 @@ type uiExecution struct {
 	features         computerconfig.UIFeatures
 	saveReceipts     saveReceiptTracker
 	ledger           uiStateLedger
+	pauseGate        *pauseGate
+	onPauseResumed   func()
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -160,6 +162,10 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
+	if op := m.operationForIdentity(identity); op != nil && op.pauseGate != nil {
+		u.pauseGate = op.pauseGate
+		u.onPauseResumed = op.invalidateCuaSnapshotsAfterPause
+	}
 	for _, endpoint := range endpoints {
 		if endpoint.Name != "computer" && endpoint.Name != "browser" {
 			cancel()
@@ -351,7 +357,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		// receives the full requested script time before dispatch stops.
 		budget = min(time.Duration(*input.TimeoutMS)*time.Millisecond+uiDispatchReserve, 9*time.Minute)
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := pauseAwareBudgetContext(ctx, budget, defaultMaxPauseBudget, u.pauseGate)
 	defer cancel()
 	scheduling, stop := schedulingContext(ctx)
 	defer stop()
@@ -1817,6 +1823,16 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if write && u.blocked[endpoint.Name] {
 		return nil, errUnknownActionBlocked
 	}
+	if u.pauseGate != nil {
+		if _, resumed, waitErr := u.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		} else if resumed {
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
+	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: insufficient response budget")
 	}
@@ -1838,6 +1854,16 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	if err = schedulingError(ctx); err != nil {
 		return nil, err
+	}
+	if u.pauseGate != nil {
+		if _, resumed, waitErr := u.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		} else if resumed {
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: permission review exhausted the response budget")

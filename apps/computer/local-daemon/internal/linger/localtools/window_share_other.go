@@ -12,8 +12,12 @@ type windowShareStoppedEvent struct {
 type windowShareWatcher struct{}
 
 func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWatcher { return nil }
-func (*windowShareWatcher) watchWindow(uint32, int, string, string)                   {}
-func (*windowShareWatcher) stopWindow(uint32)                                         {}
-func (*windowShareWatcher) stopApp(string, int)                                       {}
-func (*windowShareWatcher) stopAll()                                                  {}
-func (*windowShareWatcher) close()                                                    {}
+func (*windowShareWatcher) setPiPEnabled(bool)                                        {}
+func (*windowShareWatcher) setOnPauseToggled(func(bool))                              {}
+func (*windowShareWatcher) sendActivity(uint32, string, float64, float64, float64, float64, bool) {
+}
+func (*windowShareWatcher) watchWindow(uint32, int, string, string) {}
+func (*windowShareWatcher) stopWindow(uint32)                       {}
+func (*windowShareWatcher) stopApp(string, int)                     {}
+func (*windowShareWatcher) stopAll()                                {}
+func (*windowShareWatcher) close()                                  {}

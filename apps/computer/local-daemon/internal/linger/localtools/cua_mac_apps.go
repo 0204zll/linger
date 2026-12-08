@@ -887,7 +887,7 @@ type macWindowVisibility struct {
 func isHelperMacWindow(item listedWindow) bool {
 	app := strings.ToLower(strings.TrimSpace(item.AppName))
 	switch app {
-	case "cua-driver", "linger-window-share", "window server", "windowserver", "screencapturekit":
+	case "cua-driver", "linger-window-share", "lingerwindowshare", "linger window share", "window server", "windowserver", "screencapturekit":
 		return true
 	}
 	if strings.TrimSpace(item.Title) == "Window" && (item.Layer != 0 || app == "" || app == "control center" || app == "systemuiserver") {
