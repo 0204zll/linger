@@ -229,13 +229,17 @@ func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth i
 	if err != nil {
 		return err
 	}
-	disposition, dispositionParams, _ := mime.ParseMediaType(header.Get("Content-Disposition"))
+	rawDisposition := strings.TrimSpace(header.Get("Content-Disposition"))
+	disposition, dispositionParams, dispositionErr := mime.ParseMediaType(rawDisposition)
+	// Require a valid parse so malformed inline parameters (for example an
+	// unquoted filename with spaces) stay attachments rather than body text.
+	inlineDisposition := disposition == "inline" && dispositionErr == nil
 	name := dispositionParams["filename"]
 	if name == "" {
 		name = params["name"]
 	}
 	contentID := strings.Trim(header.Get("Content-ID"), "<> ")
-	if disposition == "" && name == "" && contentID == "" && (mediaType == "text/plain" || mediaType == "text/html") {
+	if (rawDisposition == "" || inlineDisposition) && name == "" && contentID == "" && (mediaType == "text/plain" || mediaType == "text/html") {
 		// Mail carries CRLF line breaks; TeamHub's bodies use LF.
 		text := strings.ReplaceAll(string(content), "\r\n", "\n")
 		if mediaType == "text/html" && msg.HTML == "" {
@@ -246,7 +250,7 @@ func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth i
 		return nil
 	}
 	msg.Attachments = append(msg.Attachments, Attachment{
-		Name: name, ContentType: mediaType, ContentID: contentID, Inline: disposition == "inline", Data: content,
+		Name: name, ContentType: mediaType, ContentID: contentID, Inline: inlineDisposition, Data: content,
 	})
 	return nil
 }

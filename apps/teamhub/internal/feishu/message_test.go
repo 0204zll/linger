@@ -134,3 +134,132 @@ func TestAttachmentContentTypeHandlesParametersAndInvalidValues(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineTextBodiesSurviveDraftRebuild(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		wantText string
+		wantHTML string
+	}{
+		{
+			name:     "plain",
+			raw:      "To: alice@example.com\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline\r\n\r\nBody to preserve",
+			wantText: "Body to preserve",
+		},
+		{
+			name:     "html",
+			raw:      "To: alice@example.com\r\nContent-Type: text/html; charset=utf-8\r\nContent-Disposition: inline\r\n\r\n<p>Body to preserve</p>",
+			wantHTML: "<p>Body to preserve</p>",
+		},
+		{
+			name: "multipart_alternative",
+			raw: "To: alice@example.com\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n" +
+				"--alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline\r\n\r\nPlain body\r\n" +
+				"--alt\r\nContent-Type: text/html; charset=utf-8\r\nContent-Disposition: inline\r\n\r\n<p>HTML body</p>\r\n" +
+				"--alt--\r\n",
+			wantText: "Plain body",
+			wantHTML: "<p>HTML body</p>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := ParseMessage([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msg.Text != tc.wantText || msg.HTML != tc.wantHTML || len(msg.Attachments) != 0 {
+				t.Fatalf("parsed = %+v", msg)
+			}
+			rebuilt, err := BuildMessage(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := ParseMessage(rebuilt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Text != tc.wantText || parsed.HTML != tc.wantHTML || len(parsed.Attachments) != 0 {
+				t.Fatalf("rebuilt = %+v", parsed)
+			}
+		})
+	}
+}
+
+func TestInlineTextPartsWithAttachmentMetadataStayAttachments(t *testing.T) {
+	cases := []struct {
+		name          string
+		raw           string
+		wantText      string
+		wantName      string
+		wantContentID string
+		wantInline    bool
+		wantData      string
+	}{
+		{
+			name:       "disposition_filename",
+			raw:        "Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline; filename=notes.txt\r\n\r\nFile contents",
+			wantName:   "notes.txt",
+			wantInline: true,
+			wantData:   "File contents",
+		},
+		{
+			name:       "malformed_disposition_params",
+			raw:        "Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline; filename=my notes.txt\r\n\r\nAttachment notes",
+			wantInline: false,
+			wantData:   "Attachment notes",
+		},
+		{
+			name: "malformed_disposition_does_not_overwrite_body",
+			raw: "To: alice@example.com\r\nContent-Type: multipart/mixed; boundary=mix\r\n\r\n" +
+				"--mix\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline; filename=my notes.txt\r\n\r\nAttachment notes\r\n" +
+				"--mix\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline\r\n\r\nReal body\r\n" +
+				"--mix--\r\n",
+			wantText:   "Real body",
+			wantInline: false,
+			wantData:   "Attachment notes",
+		},
+		{
+			name:          "content_id",
+			raw:           "Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: inline\r\nContent-ID: <note-1>\r\n\r\nCID text",
+			wantContentID: "note-1",
+			wantInline:    true,
+			wantData:      "CID text",
+		},
+		{
+			name:       "content_type_name",
+			raw:        "Content-Type: text/plain; charset=utf-8; name=\"note.txt\"\r\nContent-Disposition: inline\r\n\r\nNamed text",
+			wantName:   "note.txt",
+			wantInline: true,
+			wantData:   "Named text",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := ParseMessage([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(label string, got Message) {
+				t.Helper()
+				if got.Text != tc.wantText || got.HTML != "" || len(got.Attachments) != 1 {
+					t.Fatalf("%s = %+v", label, got)
+				}
+				att := got.Attachments[0]
+				if att.Name != tc.wantName || att.ContentID != tc.wantContentID || att.Inline != tc.wantInline || string(att.Data) != tc.wantData {
+					t.Fatalf("%s attachment = %+v", label, att)
+				}
+			}
+			check("parsed", msg)
+			rebuilt, err := BuildMessage(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := ParseMessage(rebuilt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("rebuilt", parsed)
+		})
+	}
+}
