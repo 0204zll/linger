@@ -322,6 +322,27 @@ describe("MessageComposer", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("never sends the confirming Enter Safari reports after compositionend", () => {
+    const onSend = vi.fn();
+    render(<MessageComposer onSend={onSend} />);
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    fireEvent.compositionStart(editor);
+    fireEvent.change(editor, { target: { value: "A message" } });
+    fireEvent.compositionEnd(editor);
+    // Safari reports the Enter that picks a candidate as key code 229 after
+    // compositionend, when isComposing is already false.
+    fireEvent.keyDown(editor, { key: "Enter", keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith({
+      body: "A message",
+      files: [],
+      mentions: [],
+    });
+  });
+
   it("keeps local input but blocks send and attachment commands while disconnected", () => {
     const onSend = vi.fn();
     render(<MessageComposer disabled onSend={onSend} />);

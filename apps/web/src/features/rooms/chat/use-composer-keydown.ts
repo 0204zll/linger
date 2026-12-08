@@ -1,5 +1,6 @@
 import type { KeyboardEvent } from "react";
 
+import { isImeComposition } from "@/lib/ime";
 import type { ComposerDraft } from "./use-composer-draft";
 import type { ComposerHistory } from "./use-composer-history";
 import {
@@ -19,8 +20,9 @@ export interface ComposerKeyDownInput {
 }
 
 /**
- * Picker navigation, sent-message history and Enter-to-send, deferring to an
- * open IME composition.
+ * Picker navigation, sent-message history and Enter-to-send, deferring all
+ * composer keydown handling during IME composition, including Safari's
+ * post-compositionend confirming Enter (key code 229).
  */
 export function useComposerKeyDown({
   draft: { isComposing },
@@ -44,7 +46,9 @@ export function useComposerKeyDown({
   sending: { send },
 }: ComposerKeyDownInput) {
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (isComposing.current || event.nativeEvent.isComposing) {
+    // Defer Enter, picker navigation, and history while an IME owns the key,
+    // including Safari's post-compositionend key code 229.
+    if (isComposing.current || isImeComposition(event)) {
       return;
     }
 
