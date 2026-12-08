@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -44,7 +45,9 @@ type Options struct {
 	// WindowShareHelperPath optionally points to the macOS ScreenCaptureKit
 	// window-share watcher helper; empty auto-discovers next to the daemon.
 	WindowShareHelperPath string
-	Environment           map[string]string
+	// UIFeatures overrides rollout toggles; nil resolves from Environment.
+	UIFeatures  *computerconfig.UIFeatures
+	Environment map[string]string
 }
 
 type Manager struct {
@@ -52,6 +55,7 @@ type Manager struct {
 	liveSlot     chan struct{}
 	liveSessions map[string]*liveBrowserSession
 	options      Options
+	uiFeatures   computerconfig.UIFeatures
 	// goos overrides runtime.GOOS in tests.
 	goos               string
 	env                []string
@@ -148,7 +152,11 @@ func New(options Options) (*Manager, error) {
 	if !filepath.IsAbs(options.StateDirectory) {
 		return nil, errors.New("local tools require a state directory")
 	}
-	m := &Manager{options: options, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}, noEverydayChrome: runtime.GOOS == "linux"}
+	features := computerconfig.UIFeaturesFromEnv(options.Environment)
+	if options.UIFeatures != nil {
+		features = *options.UIFeatures
+	}
+	m := &Manager{options: options, uiFeatures: features, operations: map[*operation]bool{}, browsers: map[string]*nativeBrowser{}, chromeProfiles: map[string]chan struct{}{}, noEverydayChrome: runtime.GOOS == "linux"}
 	// In particular, do not inherit NODE_OPTIONS, Playwright MCP overrides,
 	// model keys, Gateway credentials, or ambient browser profiles.
 	m.env = childEnvironment(options.Environment)
@@ -168,6 +176,14 @@ func New(options Options) (*Manager, error) {
 		}
 	}
 	return m, nil
+}
+
+// features returns the resolved UI rollout toggle set for this Manager.
+func (m *Manager) features() computerconfig.UIFeatures {
+	if m == nil {
+		return computerconfig.DefaultUIFeatures()
+	}
+	return m.uiFeatures
 }
 
 type operation struct {

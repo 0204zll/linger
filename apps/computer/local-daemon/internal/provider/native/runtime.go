@@ -140,6 +140,9 @@ type RunSpec struct {
 	// TeamHub command whose text the shell would rewrite. Claude checks the
 	// same rule in its own tool policy. Empty runs no hook.
 	ShellTextHook string
+	// UIFeatures is the canonical LINGER_COMPUTER_UI_FEATURES encoding passed
+	// to the managed Pi extension at startup.
+	UIFeatures string
 	// ContextWindow is the model's context length in tokens; zero when
 	// unknown.
 	ContextWindow int

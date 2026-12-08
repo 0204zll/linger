@@ -443,12 +443,14 @@ func run(args []string) (resultErr error) {
 		if computer.Desktop != nil {
 			cuaSocket = computer.Desktop.CuaSocket
 		}
+		uiFeatures := computer.UIFeatures
 		toolManager, err = localtools.New(localtools.Options{
 			StateDirectory: computer.StateDirectory, Environment: providerEnvironment,
 			NodePath: toolInstallation.NodePath, PlaywrightEntry: toolInstallation.PlaywrightEntry, CuaPath: cuaPath,
 			ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
 			NativeHostExecutable: localtools.ResolveNativeHostExecutable(executable),
 			CuaEmbedded:          cuaSocket != "", CuaSocket: cuaSocket,
+			UIFeatures:           &uiFeatures,
 		})
 		if err != nil {
 			return err
@@ -604,6 +606,7 @@ func run(args []string) (resultErr error) {
 			ManagedPiRoots:        managedPiRoots.Roots,
 			WithPiSettingsSync:    withPiSettingsSync,
 			ShellTextHook:         executable,
+			UIFeatures:            computer.UIFeatures.Encode(),
 		}, OperationResolver: resolver,
 		Ledger: daemon.NewMemoryLedger(), Registrations: registrationStore, Assignments: assignmentStore, ContextViews: views,
 		LocalSkills: localSkills, LocalTools: toolBinder,

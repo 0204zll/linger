@@ -312,6 +312,25 @@ return { ok: true, missDiffLen: softMiss.diff.length };
 				results["browser_expect_post_write_err"] = truncateBench(string(rawExpect), 300)
 			}
 
+			rawSkipFlow, skipFlowErr, skipFlowMs := execTimed(f1, fmt.Sprintf(`
+let p = await ui.page(%q);
+const noteRef = /textbox "Note" \[ref=(e\d+)\]/.exec(p.text)?.[1];
+const routeRef = /combobox "Route" \[ref=(e\d+)\]/.exec(p.text)?.[1];
+const saveRef = /button "Save #42" \[ref=(e\d+)\]/.exec(p.text)?.[1];
+if (!noteRef || !routeRef || !saveRef) throw new Error("missing form refs");
+p = await p.type(noteRef, 'fast flow', { observe: false });
+p = await p.select(routeRef, 'East', { observe: false });
+p = await p.click(saveRef);
+await ui.browser.wait_for({text: 'Saved OK (East)'});
+const done = await ui.page();
+return done.text;
+`, fixture.URL+"/next"))
+			results["browser_skip_observe_flow_ms"] = skipFlowMs
+			results["browser_skip_observe_flow_ok"] = !skipFlowErr && submits.Load() == 2 && strings.Contains(string(rawSkipFlow), "Saved OK (East)")
+			if skipFlowErr {
+				results["browser_skip_observe_flow_err"] = truncateBench(string(rawSkipFlow), 300)
+			}
+
 			rawShot, shotErr, shotMs := execTimed(f1, `const p = await ui.page(); const s = await p.screenshot(); return s;`)
 			results["browser_page_screenshot_ms"] = shotMs
 			results["browser_page_screenshot_ok"] = !shotErr && strings.Contains(string(rawShot), `"type":"image"`)
@@ -850,6 +869,21 @@ return {hasImage: Array.isArray(v.content) && v.content.some(p => p.type === 'im
 		if json.Unmarshal(rawObs, &wrap) == nil {
 			results["mac_observe_detail"] = wrap.Structured.Value
 		}
+	}
+
+	rawClickMany, clickManyErr, clickManyMs := execTimed(f, `
+const app = await ui.app("Calculator");
+let v = await app.observe();
+const seq = ["1","2","8","×","3","7","+","4","5","6","="];
+const labels = seq.filter((label) => v.text.includes('"' + label + '"'));
+if (labels.length < 4) return { skipped: true, matched: labels.length };
+v = await v.clickMany(labels.map((label) => ({ role: "button", name: label })));
+return { skipped: false, steps: labels.length, textLen: v.text.length };
+`)
+	results["click_many_12_ms"] = clickManyMs
+	results["click_many_12_ok"] = !clickManyErr
+	if clickManyErr {
+		results["click_many_12_err"] = truncateBench(string(rawClickMany), 300)
 	}
 }
 

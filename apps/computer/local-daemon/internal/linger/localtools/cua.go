@@ -814,9 +814,20 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	}
 	// timing splits one call into its phases, so a slow input names its cause.
 	started := time.Now()
-	var focusMs, driverMs int64
+	var focusMs, driverMs, rereadMs, finishMs int64
 	defer func() {
-		slog.Info("cua.call.timing", "tool", name, "pid", arguments["pid"], "window_id", arguments["window_id"], "since", arguments["since"] != nil, "focus_ms", focusMs, "driver_ms", driverMs, "total_ms", time.Since(started).Milliseconds(), "failed", callErr != nil)
+		slog.Info("cua.call.timing",
+			"tool", name,
+			"pid", arguments["pid"],
+			"window_id", arguments["window_id"],
+			"since", arguments["since"] != nil,
+			"focus_ms", focusMs,
+			"driver_ms", driverMs,
+			"reread_ms", rereadMs,
+			"finish_ms", finishMs,
+			"total_ms", time.Since(started).Milliseconds(),
+			"failed", callErr != nil,
+		)
 	}()
 	// Only the retained original transport can drain an older cancelled call.
 	// This never constructs a new client to clear an unknown prior action.
@@ -1029,7 +1040,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if err == nil {
 		result = c.annotateInputResult(name, result)
 	}
+	rereadStarted := time.Now()
 	result, err = c.rereadWindow(ctx, name, arguments, result, err, owner, picked, textRead)
+	rereadMs = time.Since(rereadStarted).Milliseconds()
 	confirmed = !errors.Is(err, errOutcomeUnknown) && !errors.Is(err, errUnconfirmedSession)
 	if paced && name == "run_script" && err == nil {
 		c.countScriptInputs(result)
@@ -1061,7 +1074,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			err = scriptInputError(result)
 		}
 	}
+	finishStarted := time.Now()
 	result, err = c.finishInput(ctx, name, arguments, appKeys, namedWindow, visual, result, err)
+	finishMs = time.Since(finishStarted).Milliseconds()
 	if err == nil && prevFrontPID > 0 && !appKeys && !activatedForeground && !foregroundInput(name, arguments) && !inBatch {
 		// Re-check after finishInput's post-action settle/readback window so
 		// delayed self-activation (e.g. wxWidgets dialogs/dropdowns popping up

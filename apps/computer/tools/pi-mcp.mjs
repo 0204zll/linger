@@ -23,6 +23,74 @@ delete process.env.LINGER_PI_GIT_BASH_PATH;
 // immediately so child processes never observe it.
 const strataPinEnvRaw = process.env.LINGER_PI_STRATA_PIN;
 delete process.env.LINGER_PI_STRATA_PIN;
+// Rollout toggles forwarded from the Daemon; consumed once at extension load
+// so child shells never inherit internal control variables.
+const uiFeaturesEnvRaw = process.env.LINGER_PI_UI_FEATURES;
+delete process.env.LINGER_PI_UI_FEATURES;
+
+const UI_FEATURE_KEYS = [
+  "guide_v2",
+  "settle_v2",
+  "save_v2",
+  "ax_boost",
+  "browser_fast",
+  "mask",
+  "think_gears",
+  "micro_prefix",
+  "app_hints",
+  "pip",
+];
+
+/**
+ * Parses the canonical LINGER_COMPUTER_UI_FEATURES specification into boolean
+ * flags matching Go's computerconfig.ParseUIFeatures semantics.
+ */
+export function parseUiFeatures(raw) {
+  const all = (value) => {
+    const out = {};
+    for (const key of UI_FEATURE_KEYS) out[key] = value;
+    return out;
+  };
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return all(true);
+  const tokens = trimmed
+    .split(/[,;\s]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.length === 0) return all(true);
+  const hasPositive = tokens.some((token) => !token.startsWith("-"));
+  let features = all(!hasPositive);
+  for (const token of tokens) {
+    let enable = true;
+    let name = token;
+    if (name.startsWith("-")) {
+      enable = false;
+      name = name.slice(1);
+    } else if (name.startsWith("+")) {
+      name = name.slice(1);
+    }
+    if (name === "all" || name === "on" || name === "true" || name === "1") {
+      features = all(enable);
+    } else if (
+      name === "off" ||
+      name === "none" ||
+      name === "false" ||
+      name === "0"
+    ) {
+      if (enable) features = all(false);
+    } else if (Object.prototype.hasOwnProperty.call(features, name)) {
+      features[name] = enable;
+    }
+  }
+  return features;
+}
+
+const activeUiFeatures = parseUiFeatures(uiFeaturesEnvRaw);
+
+/** Returns the active rollout feature flags resolved when the extension loaded. */
+export function getActiveUiFeatures() {
+  return { ...activeUiFeatures };
+}
 // An installed Pi may alias bare package imports to its own version. Resolve
 // the pinned public entry by URL so this adapter keeps its shipped API.
 const {
