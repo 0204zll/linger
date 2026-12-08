@@ -2096,6 +2096,24 @@ func (e RecordAnotherMeBackgroundCallRequestOutcome) Valid() bool {
 	}
 }
 
+// Defines values for RoomChannel.
+const (
+	Imessage RoomChannel = "imessage"
+	Wechat   RoomChannel = "wechat"
+)
+
+// Valid indicates whether the value is a known member of the RoomChannel enum.
+func (e RoomChannel) Valid() bool {
+	switch e {
+	case Imessage:
+		return true
+	case Wechat:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RuntimeHumanInteractionCreatedStatus.
 const (
 	RuntimeHumanInteractionCreatedStatusPending RuntimeHumanInteractionCreatedStatus = "pending"
@@ -3065,6 +3083,9 @@ type AgentExecutionContext struct {
 	MembershipEpochId *string                `json:"membership_epoch_id,omitempty"`
 	NextInputSequence AgentRuntimeInt64      `json:"next_input_sequence"`
 	Ref               AgentRuntimeContextRef `json:"ref"`
+
+	// RoomChannel External messaging channel bridged to this Room.
+	RoomChannel *RoomChannel `json:"room_channel,omitempty"`
 
 	// RoomKind Trusted TeamHub Room shape. Present only for a Room-bound Meta Context and derived from TeamHub Room authority.
 	RoomKind *AgentExecutionContextRoomKind `json:"room_kind,omitempty"`
@@ -5308,6 +5329,9 @@ type RequeueAgentLocalRunRequest struct {
 	Epoch AgentServiceEpoch `json:"epoch"`
 	RunId string            `json:"run_id"`
 }
+
+// RoomChannel External messaging channel bridged to this Room.
+type RoomChannel string
 
 // RuntimeHumanInteractionCreated defines model for RuntimeHumanInteractionCreated.
 type RuntimeHumanInteractionCreated struct {

@@ -5,6 +5,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
+import { ChannelBrandIcon } from "../channel-icon";
 import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
 import { roomDocumentsQueryKey } from "../room-queries";
 import { ChatComposerNotice, ChatNoticeRetryButton } from "./chat-notice-bar";
@@ -132,7 +133,25 @@ export function RoomChatComposerSection({
     shareableDocuments.isError &&
     dismissedDocsErrorKey !== shareableDocuments.errorUpdatedAt;
 
-  return room.participation === "left" ? null : (
+  if (room.participation === "left") {
+    return null;
+  }
+  if (room.channel) {
+    return (
+      <div className="shrink-0">
+        <BackgroundTasksIndicator
+          client={client}
+          dockVisible={dockVisible}
+          roomId={roomId}
+          tasks={backgroundTasks}
+          tenantId={tenantId}
+        />
+        <AgentStreamingStatusDock {...dock} />
+        <ChannelViewOnlyBanner channel={room.channel} roomName={room.name} />
+      </div>
+    );
+  }
+  return (
     <RoomComposerDock
       onRetry={() => void agentDirectory.refetch()}
       outboxError={delivery.outboxError}
@@ -347,4 +366,42 @@ async function resolveRoomDocumentLink(
   } catch {
     throw new Error(translate(composerMessages.documentCannotBeShared));
   }
+}
+interface ChannelViewOnlyBannerProps {
+  channel: string;
+  roomName: string;
+}
+
+/** View-only footer shown in external channel Rooms instead of a composer. */
+export function ChannelViewOnlyBanner({
+  channel,
+  roomName,
+}: ChannelViewOnlyBannerProps) {
+  const t = useT();
+  const channelLabel =
+    channel === "imessage"
+      ? t(composerMessages.channelIMessage)
+      : channel === "wechat"
+        ? t(composerMessages.channelWeChat)
+        : roomName;
+  return (
+    <div className="px-4 pb-4 pt-2">
+      <div
+        className="mx-auto flex max-w-3xl items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-sm shadow-xs"
+        data-testid="channel-view-only-banner"
+      >
+        <ChannelBrandIcon channel={channel} size={28} />
+        <div className="min-w-0">
+          <p className="font-medium text-foreground">
+            {t(composerMessages.channelViewOnlyTitle)}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t(composerMessages.channelViewOnlyDescription, {
+              channel: channelLabel,
+            })}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -19,7 +19,9 @@ func (a *App) createOrGetMessageThread(c *gin.Context) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		a.writeError(c, http.StatusNotFound, "NOT_FOUND", "room or message was not found")
-	case errors.Is(err, collaboration.ErrThreadNested), errors.Is(err, collaboration.ErrThreadRootInvalid):
+	case errors.Is(err, collaboration.ErrThreadNested),
+		errors.Is(err, collaboration.ErrThreadChannelRoom),
+		errors.Is(err, collaboration.ErrThreadRootInvalid):
 		a.writeError(c, http.StatusBadRequest, "INVALID_THREAD_ROOT", "a Thread can only be created from a parent-timeline conversation Message")
 	case err != nil:
 		a.internalError(c, "create or get message thread", err)

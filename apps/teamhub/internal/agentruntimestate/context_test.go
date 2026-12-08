@@ -41,7 +41,7 @@ func TestContextCompactionStateValidationAndDecoding(t *testing.T) {
 		NextInputSequence: 1,
 		CompactionState:   []byte(`{"succeeded_runs":3,"period_started_at_ms":1000,"last_run_at_ms":2000,"notice_pending":true,"notice_message_id":"msg-1"}`),
 	}
-	decoded, err := contextFromRowWithTaskMetadata(row, nil)
+	decoded, err := contextFromRowWithTaskMetadata(row, nil, nil)
 	if err != nil {
 		t.Fatalf("decode valid compaction state: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestContextCompactionStateValidationAndDecoding(t *testing.T) {
 	}
 
 	row.CompactionState = []byte(`{"succeeded_runs":-1,"notice_pending":false}`)
-	if _, err := contextFromRowWithTaskMetadata(row, nil); err == nil {
+	if _, err := contextFromRowWithTaskMetadata(row, nil, nil); err == nil {
 		t.Fatal("expected error for negative succeeded_runs in stored compaction state")
 	}
 

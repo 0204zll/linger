@@ -3,7 +3,7 @@ import type {
   AgentSponsorIdentity,
   AgentType,
 } from "../executor/types.js";
-import type { MetaRoomKind } from "../executor/context-ref.js";
+import type { MetaRoomChannel, MetaRoomKind } from "../executor/context-ref.js";
 import {
   connectableAppsOnly,
   connectableAppsRule,
@@ -29,6 +29,7 @@ export interface MetaInstructionsInput {
   readonly representedHuman: AgentRepresentedHuman | AgentSponsorIdentity;
   readonly roomId: string;
   readonly roomKind: MetaRoomKind;
+  readonly roomChannel?: MetaRoomChannel;
   /** TeamHub has a Composio API key, so the connected app commands work. */
   readonly connectedApps: boolean;
   /** Keys of the apps with an account granted to this Agent. */
@@ -333,10 +334,30 @@ const authority = (agentType: AgentType, roomKind: MetaRoomKind): string => {
   ].join("\n\n");
 };
 
+export const EXTERNAL_CHANNEL_LABELS: Record<MetaRoomChannel, string> = {
+  imessage: "iMessage",
+  wechat: "WeChat",
+};
+
+const externalChannelNote = (channel: MetaRoomChannel | undefined): string => {
+  if (!channel) return "";
+  const label = EXTERNAL_CHANNEL_LABELS[channel];
+  const fileDeliveryLine =
+    channel === "imessage"
+      ? `- When delivering reports, slides, images, or other artifacts, send them as file attachments or Document cards so they are delivered directly to ${label}. (Transport note: iMessage delivers Document cards as PDF files and uploaded file attachments unchanged; avoid raw .md attachments unless the Human asks for Markdown.)`
+      : `- When delivering reports, slides, images, or other artifacts, send them as file attachments or Document cards so they are delivered directly to ${label}.`;
+  return `External messaging channel (${label}): the Human is messaging you from ${label}, not the Linger desktop or web app.
+- Do not send interactive HTML chat cards (html_fragment); ${label} cannot render them. Present results in plain text, Documents, or attached files instead.
+- Do not use teamhub message emoji; ${label} cannot display message emoji reactions. When acknowledging or replying briefly, send a short text message instead.
+- Question cards (single or multi-question) and approval cards work via text replies in ${label}. If an action requires OAuth sign-in, API keys, browser pairing, or local computer permissions, let the Human know they need to finish that step in Linger on their computer.
+${fileDeliveryLine}`;
+};
+
 const currentContext = (input: MetaInstructionsInput): string => {
   const where = `## Current context
 This conversation is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat between you and one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep this conversation's files in ./playground/${input.roomId}/.`;
   const register = input.roomKind === "direct" ? IN_DIRECT_CHAT : IN_ROOM;
+  const channelNote = externalChannelNote(input.roomChannel);
   const apps = input.connectedApps
     ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${mailCanvasRule(input.connectedAppKeys)}${connectableAppsRule(input.connectableAppKeys)}`
     : connectableAppsOnly(input.connectableAppKeys).trimStart();
@@ -344,7 +365,9 @@ This conversation is Room ${input.roomId}, ${input.roomKind === "direct" ? "a di
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, apps, sources].filter(Boolean).join("\n\n");
+  return [where, register, channelNote, apps, sources]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 /**

@@ -22,6 +22,9 @@ type LatestDownloadContent struct {
 	InlineBytes                            []byte
 	Filename, MediaType, ObjectKey, SHA256 string
 	SizeBytes                              int64
+	// IsProjection is true when the bytes are a rendered projection of a
+	// native online Document rather than an immutable uploaded file version.
+	IsProjection bool
 }
 
 type latestProjectionReadMiss struct {
@@ -170,6 +173,8 @@ func (s *Service) getLatestDownloadContent(
 	cacheResult := "hit"
 	if err != nil {
 		cacheResult = "error"
+	} else {
+		content.IsProjection = true
 	}
 	observeLatestRead(ctx, "human", projectionRepresentationFormat, cacheResult, input.DocumentID, projectionRevisionID)
 	return content, err

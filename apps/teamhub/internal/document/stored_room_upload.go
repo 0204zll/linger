@@ -58,7 +58,7 @@ func (s *Service) CreateStoredRoomUploadTx(
 		versionID = input.ReservedVersionID
 	}
 	var directAgentID, directHumanID string
-	directErr := tx.QueryRow(ctx, `SELECT direct_agent_actor_id,direct_human_actor_id FROM rooms WHERE id=$1 AND tenant_id=$2 AND direct_agent_actor_id IS NOT NULL`, roomID, tenantID).Scan(&directAgentID, &directHumanID)
+	directErr := tx.QueryRow(ctx, `SELECT COALESCE(direct_agent_actor_id, channel_agent_actor_id), COALESCE(direct_human_actor_id, channel_human_actor_id) FROM rooms WHERE id=$1 AND tenant_id=$2 AND (direct_agent_actor_id IS NOT NULL OR channel_agent_actor_id IS NOT NULL)`, roomID, tenantID).Scan(&directAgentID, &directHumanID)
 	if directErr != nil && !errors.Is(directErr, pgx.ErrNoRows) {
 		return Version{}, directErr
 	}

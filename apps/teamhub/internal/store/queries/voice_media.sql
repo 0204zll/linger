@@ -12,9 +12,9 @@ WITH authority AS (
     -- Dictation sends ordinary chat Messages, so any member Room accepts it
     -- except an Agent direct Room whose Agent is no longer active.
     AND (sqlc.arg(purpose)::text='hardware_control'
-      OR room.direct_agent_actor_id IS NULL
+      OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
       OR EXISTS (SELECT 1 FROM agent_registrations registration
-        WHERE registration.actor_id=room.direct_agent_actor_id
+        WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
           AND registration.tenant_id=room.tenant_id AND registration.status='active'))
 )
 INSERT INTO voice_sessions(
@@ -38,11 +38,13 @@ JOIN active_room_members membership
   ON membership.room_id=voice.room_id AND membership.actor_id=caller.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=sqlc.arg(id)::text
-  AND (voice.purpose='hardware_control' OR room.direct_agent_actor_id IS NULL OR EXISTS (
-    SELECT 1 FROM agent_registrations registration
-    WHERE registration.actor_id=room.direct_agent_actor_id
-      AND registration.tenant_id=room.tenant_id AND registration.status='active'
-  ));
+  AND (voice.purpose='hardware_control'
+    OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
+    OR EXISTS (
+      SELECT 1 FROM agent_registrations registration
+      WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
+        AND registration.tenant_id=room.tenant_id AND registration.status='active'
+    ));
 
 -- name: GetActiveRecordingSessionForAuthSessionRoom :one
 -- The recording window resumes only this login session's recording session;
@@ -664,11 +666,13 @@ JOIN actors actor
 JOIN active_room_members member ON member.room_id=voice.room_id AND member.actor_id=actor.id
 JOIN rooms room ON room.id=voice.room_id AND room.deleted_at IS NULL
 WHERE voice.id=$1 AND voice.status IN ('provisioning','connected','reconnecting','closing')
-  AND (voice.purpose='hardware_control' OR room.direct_agent_actor_id IS NULL OR EXISTS (
-    SELECT 1 FROM agent_registrations registration
-    WHERE registration.actor_id=room.direct_agent_actor_id
-      AND registration.tenant_id=room.tenant_id AND registration.status='active'
-  ));
+  AND (voice.purpose='hardware_control'
+    OR coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id) IS NULL
+    OR EXISTS (
+      SELECT 1 FROM agent_registrations registration
+      WHERE registration.actor_id=coalesce(room.direct_agent_actor_id,room.channel_agent_actor_id)
+        AND registration.tenant_id=room.tenant_id AND registration.status='active'
+    ));
 
 -- name: CreateVoiceTranscriptSegment :one
 -- The caller holds LockVoiceSession until commit, so seq (the column default)

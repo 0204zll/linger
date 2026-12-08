@@ -1,6 +1,9 @@
 import type { AgentType } from "../executor/types.js";
 import type { MetaRoomKind } from "../executor/context-ref.js";
-import type { MetaInstructionsInput } from "./meta-instructions.js";
+import {
+  EXTERNAL_CHANNEL_LABELS,
+  type MetaInstructionsInput,
+} from "./meta-instructions.js";
 import {
   connectableAppsOnly,
   connectableAppsRule,
@@ -228,10 +231,23 @@ const authority = (agentType: AgentType, roomKind: MetaRoomKind): string => {
   ].join("\n\n");
 };
 
+const compactExternalChannelNote = (
+  channel: MetaInstructionsInput["roomChannel"],
+): string => {
+  if (!channel) return "";
+  const label = EXTERNAL_CHANNEL_LABELS[channel];
+  const iMessageDocNote =
+    channel === "imessage"
+      ? " (iMessage delivers Document cards as PDF and uploaded file attachments unchanged; avoid raw .md attachments unless asked.)"
+      : "";
+  return `External channel (${label}): do not send HTML chat cards (html_fragment); use plain text, Documents, or attached files instead. Do not use teamhub message emoji (reactions are not shown in ${label}); reply with text instead. Question and approval cards work via text reply; OAuth, API keys, and computer permissions must be finished in Linger on the computer.${iMessageDocNote}`;
+};
+
 const currentContext = (input: MetaInstructionsInput): string => {
   const where = `## Current context
 This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat with one Human" : "a collaboration Room"} (room_kind=${input.roomKind}). Keep files in ./playground/${input.roomId}/.`;
   const register = input.roomKind === "direct" ? IN_DIRECT_CHAT : IN_ROOM;
+  const channelNote = compactExternalChannelNote(input.roomChannel);
   const apps = input.connectedApps
     ? `- Connected apps: when this Run started, ${connectedAppsAtRunStart(input.connectedAppKeys)}.${mailCanvasRule(input.connectedAppKeys)}${connectableAppsRule(input.connectableAppKeys)}`
     : connectableAppsOnly(input.connectableAppKeys).trimStart();
@@ -239,7 +255,9 @@ This is Room ${input.roomId}, ${input.roomKind === "direct" ? "a direct chat wit
     input.connectedApps,
     input.connectedAppKeys,
   );
-  return [where, register, apps, sources].filter(Boolean).join("\n\n");
+  return [where, register, channelNote, apps, sources]
+    .filter(Boolean)
+    .join("\n\n");
 };
 
 /** Compact Room Meta recipe split into static prefix and dynamic tail. */

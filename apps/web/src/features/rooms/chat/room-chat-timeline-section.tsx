@@ -56,6 +56,7 @@ export function RoomChatTimelineSection({
     voiceLiveDraft,
     voiceLiveReplies,
   } = state;
+  const isChannelRoom = Boolean(room.channel);
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -105,15 +106,19 @@ export function RoomChatTimelineSection({
       scopeKey={dock.scopeKey}
       terminalNotice={terminalNotice}
       waitingDecisionSince={dock.waitingDecisionSince}
-      mentionableActorIds={new Set(mentionOptions.map((actor) => actor.id))}
+      mentionableActorIds={
+        isChannelRoom
+          ? undefined
+          : new Set(mentionOptions.map((actor) => actor.id))
+      }
       memberActorIds={new Set(members.items.map((member) => member.actor.id))}
       onCancel={delivery.cancelMessage}
       onCardDecision={actions.timelineActions.onCardDecision}
       onCloseLinkedSource={navigation.closeLinkedMessage}
-      onToggleReaction={conversation.toggleReaction}
+      onToggleReaction={isChannelRoom ? undefined : conversation.toggleReaction}
       actorKinds={actions.actorKinds}
       onForwardMessage={setForwardMessage}
-      onMentionAuthor={interactions.mentionAuthor}
+      onMentionAuthor={isChannelRoom ? undefined : interactions.mentionAuthor}
       onOpenMessageFile={navigation.openMessageFile}
       onOpenArtifact={navigation.previewArtifact}
       onOpenProfile={actions.openActorProfile}
@@ -127,8 +132,8 @@ export function RoomChatTimelineSection({
       }}
       onOpenDirectChat={actions.openDirectChat}
       onOpenUrl={actions.timelineActions.onOpenUrl}
-      onOpenThread={navigation.openThread}
-      onReply={interactions.replyToMessage}
+      onOpenThread={isChannelRoom ? undefined : navigation.openThread}
+      onReply={isChannelRoom ? undefined : interactions.replyToMessage}
       onRetry={delivery.retryMessage}
       pendingMessages={conversation.pendingMessages}
       presentations={actions.resolvedPresentations}

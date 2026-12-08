@@ -96,7 +96,8 @@ describe("RoomSecondaryNavigation attention", () => {
     const assertOrder = () => {
       const links = screen
         .getAllByRole("link")
-        .map((link) => link.getAttribute("href"));
+        .map((link) => link.getAttribute("href"))
+        .filter((href) => href?.startsWith("/t/tenant-a/rooms/"));
       expect(links).toEqual(
         [
           "another-me",
@@ -1620,5 +1621,59 @@ describe("Room navigation composer focus", () => {
       "/t/tenant-a/rooms/room-other/chat|null",
     );
     matchMedia.mockRestore();
+  });
+
+  it("groups channel Rooms under Channels and excludes them from Messages", () => {
+    const iMessageRoom: TeamHubRoomListItem = {
+      ...room("room-imessage", 1, 0),
+      name: "iMessage",
+      channel: "imessage",
+    };
+    const weChatRoom: TeamHubRoomListItem = {
+      ...room("room-wechat", 0, 0),
+      name: "WeChat",
+      channel: "wechat",
+    };
+    const regularRoom = room("room-regular", 0, 0);
+    render(
+      <MemoryRouter initialEntries={["/t/tenant-a/rooms/room-imessage/chat"]}>
+        <RoomSecondaryNavigation
+          activeRoomId="room-imessage"
+          onCloseMobile={() => undefined}
+          onCreateRoom={() => undefined}
+          rooms={[iMessageRoom, weChatRoom, regularRoom]}
+          tenant={{
+            created_at: "2026-07-24T09:00:00Z",
+            id: "tenant-a",
+            name: "Northstar",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    const channelsSection = screen
+      .getByRole("button", { name: "Channels" })
+      .closest("section")!;
+    expect(
+      within(channelsSection).getByRole("link", { name: "Connect channel" }),
+    ).toHaveAttribute("href", "/t/tenant-a/settings/channels");
+    expect(
+      within(channelsSection).getByRole("link", { name: "iMessage" }),
+    ).toHaveAttribute("href", "/t/tenant-a/rooms/room-imessage/chat");
+    expect(
+      within(channelsSection).getByRole("link", { name: "WeChat" }),
+    ).toHaveAttribute("href", "/t/tenant-a/rooms/room-wechat/chat");
+    const messagesSection = screen
+      .getByRole("button", { name: "Messages" })
+      .closest("section")!;
+    expect(
+      within(messagesSection).queryByRole("link", { name: "iMessage" }),
+    ).toBeNull();
+    expect(
+      within(messagesSection).queryByRole("link", { name: "WeChat" }),
+    ).toBeNull();
+    expect(
+      within(messagesSection).getByRole("link", { name: "room-regular" }),
+    ).toBeVisible();
   });
 });

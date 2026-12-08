@@ -2081,6 +2081,11 @@ export interface components {
           document_id: components["schemas"]["Id"];
         };
     AgentRuntimeContextKey: string;
+    /**
+     * @description External messaging channel bridged to this Room.
+     * @enum {string}
+     */
+    RoomChannel: "imessage" | "wechat";
     /** @enum {string} */
     TaskSkillThinkingEffort:
       | "none"
@@ -2127,6 +2132,7 @@ export interface components {
        * @enum {string}
        */
       room_kind?: "direct" | "collaboration";
+      room_channel?: components["schemas"]["RoomChannel"];
       /** @description Skill pointers frozen for an AlterEgo's Task generation. */
       task_skills?: components["schemas"]["AgentRuntimeTaskSkill"][];
       /** @description Highest thinking effort declared by the AlterEgo's selected Skills. */

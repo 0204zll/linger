@@ -614,17 +614,21 @@ function ConversationMessageRow({
                   onClick={() => onMentionAuthor?.(message.author)}
                   disabled={!onMentionAuthor || !canMentionAuthor}
                   title={
-                    canMentionAuthor
-                      ? t(chatMessages.mentionAuthor, { name: authorName })
-                      : isAuthorMember
-                        ? t(chatMessages.authorUnavailable, {
-                            name: authorName,
-                          })
-                        : t(chatMessages.authorNotInRoom, { name: authorName })
+                    !onMentionAuthor
+                      ? undefined
+                      : canMentionAuthor
+                        ? t(chatMessages.mentionAuthor, { name: authorName })
+                        : isAuthorMember
+                          ? t(chatMessages.authorUnavailable, {
+                              name: authorName,
+                            })
+                          : t(chatMessages.authorNotInRoom, {
+                              name: authorName,
+                            })
                   }
                   type="button"
                 >
-                  {canMentionAuthor ? (
+                  {onMentionAuthor && canMentionAuthor ? (
                     <Icon
                       icon={AtIcon}
                       className="room-message-mention-icon shrink-0"

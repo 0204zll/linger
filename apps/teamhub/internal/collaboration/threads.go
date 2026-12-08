@@ -15,6 +15,8 @@ import (
 var (
 	// ErrThreadNested reports a Thread started inside a Thread.
 	ErrThreadNested = errors.New("thread rooms cannot contain nested threads")
+	// ErrThreadChannelRoom reports a Thread started inside an external Channel Room.
+	ErrThreadChannelRoom = errors.New("channel rooms cannot contain threads")
 	// ErrThreadRootInvalid reports a Thread root that is not a parent-timeline conversation Message.
 	ErrThreadRootInvalid = errors.New("thread root message is invalid")
 )
@@ -34,6 +36,9 @@ func (s *Service) CreateOrGetMessageThread(ctx context.Context, accountID, paren
 	parent, err := queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: parentRoomID, AccountID: textValue(accountID)})
 	if err != nil {
 		return httpapi.ThreadRoom{}, false, err
+	}
+	if parent.ChannelKind.Valid {
+		return httpapi.ThreadRoom{}, false, ErrThreadChannelRoom
 	}
 	if isThread, err := queries.IsThreadRoom(ctx, parent.ID); err != nil {
 		return httpapi.ThreadRoom{}, false, err

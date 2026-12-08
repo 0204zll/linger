@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import qrcode from "qrcode-generator";
-import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -21,11 +20,10 @@ import {
   removePairedPhone,
 } from "./phone-queries";
 import { phonesMessages as m } from "./phones-settings.messages";
+import { QrCodeGraphic } from "./qr-code-graphic";
 
 // The phone gives no sign to this page when it pairs; only the list shows it.
 const pairedPollMs = 2_000;
-// A scanner needs four light modules around the code.
-const quietZoneModules = 4;
 const qrSizePx = 240;
 
 /**
@@ -124,8 +122,10 @@ export function PhonePairingDialog({
                 </Button>
               </div>
             ) : (
-              <PairingQrCode
+              <QrCodeGraphic
+                errorCorrection="L"
                 label={t(m.qrLabel)}
+                sizePx={qrSizePx}
                 value={code.data.pairing_uri}
               />
             )}
@@ -263,36 +263,6 @@ function CopyPairingLink({ value }: { value: string }) {
         </div>
       ) : null}
     </div>
-  );
-}
-
-/** Black on white in every theme, so any phone camera reads it. */
-function PairingQrCode({ label, value }: { label: string; value: string }) {
-  const { path, size } = useMemo(() => {
-    const qr = qrcode(0, "L");
-    qr.addData(value);
-    qr.make();
-    const count = qr.getModuleCount();
-    let modules = "";
-    for (let row = 0; row < count; row += 1)
-      for (let column = 0; column < count; column += 1)
-        if (qr.isDark(row, column))
-          modules += `M${column + quietZoneModules} ${row + quietZoneModules}h1v1h-1z`;
-    return { path: modules, size: count + quietZoneModules * 2 };
-  }, [value]);
-  return (
-    <svg
-      aria-label={label}
-      className="rounded-lg"
-      height={qrSizePx}
-      role="img"
-      shapeRendering="crispEdges"
-      viewBox={`0 0 ${size} ${size}`}
-      width={qrSizePx}
-    >
-      <rect className="fill-white" height={size} width={size} />
-      <path className="fill-black" d={path} />
-    </svg>
   );
 }
 

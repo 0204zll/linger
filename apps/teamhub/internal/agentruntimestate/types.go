@@ -44,6 +44,7 @@ type Context struct {
 	TenantID           string      `json:"tenant_id"`
 	AgentActorID       string      `json:"agent_actor_id"`
 	RoomKind           string      `json:"room_kind,omitempty"`
+	RoomChannel        string      `json:"room_channel,omitempty"`
 	TaskSkills         []TaskSkill `json:"task_skills,omitempty"`
 	TaskThinkingEffort string      `json:"task_thinking_effort,omitempty"`
 	MembershipEpochID  string      `json:"membership_epoch_id,omitempty"`

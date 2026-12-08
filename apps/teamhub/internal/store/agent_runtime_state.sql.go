@@ -1671,7 +1671,8 @@ SELECT
                 SELECT 1 FROM rooms direct
                 WHERE direct.id=$4::text
                   AND direct.tenant_id=registration.tenant_id
-                  AND direct.direct_agent_actor_id IS NOT NULL
+                  AND (direct.direct_agent_actor_id IS NOT NULL
+                    OR direct.channel_agent_actor_id IS NOT NULL)
             ) THEN 'direct' ELSE 'collaboration' END
         ELSE NULL
     END,
@@ -3120,6 +3121,38 @@ func (q *Queries) ListRetirableWorkRoomPerRoomMetaContexts(ctx context.Context, 
 			return nil, err
 		}
 		items = append(items, context_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRoomChannelsByIDs = `-- name: ListRoomChannelsByIDs :many
+SELECT id, channel_kind::text AS channel_kind
+FROM rooms
+WHERE id = ANY($1::text[])
+  AND channel_kind IS NOT NULL
+`
+
+type ListRoomChannelsByIDsRow struct {
+	ID          string `json:"id"`
+	ChannelKind string `json:"channel_kind"`
+}
+
+func (q *Queries) ListRoomChannelsByIDs(ctx context.Context, roomIds []string) ([]ListRoomChannelsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listRoomChannelsByIDs, roomIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRoomChannelsByIDsRow{}
+	for rows.Next() {
+		var i ListRoomChannelsByIDsRow
+		if err := rows.Scan(&i.ID, &i.ChannelKind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

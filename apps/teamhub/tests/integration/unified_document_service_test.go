@@ -2824,10 +2824,12 @@ func TestUnifiedDocumentNativeUploadsCreateDraftAndRetainHTMLSourceVersion(t *te
 				if imports != 0 || drafts != 0 || assets != 0 {
 					t.Fatalf("HTML upload imports=%d drafts=%d assets=%d", imports, drafts, assets)
 				}
-				downloadStatus, _, downloaded := env.request(alice, http.MethodGet,
+				downloadStatus, downloadHeaders, downloaded := env.request(alice, http.MethodGet,
 					"/v0/documents/"+created.ID+"/downloads", nil, "")
-				if downloadStatus != http.StatusOK || !bytes.Equal(downloaded, []byte(testCase.content)) {
-					t.Fatalf("styled HTML download status=%d bytes=%q", downloadStatus, downloaded)
+				if downloadStatus != http.StatusOK || !bytes.Equal(downloaded, []byte(testCase.content)) ||
+					downloadHeaders.Get("X-Linger-Document-Projection") != "false" {
+					t.Fatalf("styled HTML download status=%d projection=%q bytes=%q",
+						downloadStatus, downloadHeaders.Get("X-Linger-Document-Projection"), downloaded)
 				}
 				var previewDocument previewDocumentResponse
 				decode(t, body, &previewDocument)
@@ -2886,6 +2888,12 @@ func TestUnifiedDocumentNativeUploadsCreateDraftAndRetainHTMLSourceVersion(t *te
 			if revisions != 1 || drafts != 1 || versions != 0 || history != 0 || placements != 1 || bindings != 0 || assets != 0 {
 				t.Fatalf("native aggregate revisions=%d drafts=%d versions=%d history=%d placements=%d bindings=%d assets=%d",
 					revisions, drafts, versions, history, placements, bindings, assets)
+			}
+			nativeStatus, nativeHeaders, _ := env.request(alice, http.MethodGet,
+				"/v0/documents/"+created.ID+"/downloads", nil, "")
+			if nativeStatus != http.StatusOK || nativeHeaders.Get("X-Linger-Document-Projection") != "true" {
+				t.Fatalf("native online document download status=%d projection=%q",
+					nativeStatus, nativeHeaders.Get("X-Linger-Document-Projection"))
 			}
 		})
 	}

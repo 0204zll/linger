@@ -558,6 +558,39 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
         '404':
           $ref: '../components/common.yaml#/components/responses/NotFound'
+  /v0/tenants/{tenantId}/another-me/channels/{channel}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/RoomChannel'
+    post:
+      tags: [Rooms]
+      operationId: openAnotherMeChannel
+      summary: Open or create the Human's Another Me channel Room for an external messaging channel.
+      description: >-
+        Returns the isolated Room shared by the current Human and their Another Me for the named
+        channel, creating it on first use. Messages in this Room keep a separate Agent session from
+        the primary Another Me Chat while remaining visible to Another Me, Memory, and Wiki.
+      responses:
+        '200':
+          description: Existing channel Room returned.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/Room'
+        '201':
+          description: Channel Room created.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/domain.yaml#/components/schemas/Room'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
   /v0/tenants/{tenantId}/agents/{agentId}/avatar-image:
     parameters:
       - $ref: '#/components/parameters/TenantId'
@@ -4170,6 +4203,9 @@ paths:
             X-Content-SHA256:
               description: Lowercase SHA-256 of the complete source file bytes after HTTP content decoding; independent of cache ETag transformations.
               schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+            X-Linger-Document-Projection:
+              description: Whether the response bytes are a rendered projection of a native online Document (`true`) or an immutable uploaded file version (`false`).
+              schema: { type: string, enum: ['true', 'false'] }
             Cache-Control:
               description: Latest is user-specific and mutable; clients must not reuse a stored response.
               schema: { type: string, enum: ['private, no-store'] }
@@ -4199,6 +4235,9 @@ paths:
             X-Content-SHA256:
               description: Lowercase SHA-256 of the complete source file, not the partial range.
               schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+            X-Linger-Document-Projection:
+              description: Whether the response bytes are a rendered projection of a native online Document (`true`) or an immutable uploaded file version (`false`).
+              schema: { type: string, enum: ['true', 'false'] }
             Cache-Control:
               schema: { type: string, enum: ['private, no-store'] }
             Accept-Ranges:
@@ -5894,3 +5933,9 @@ components:
       required: true
       schema:
         $ref: '../components/common.yaml#/components/schemas/ManifestVersion'
+    RoomChannel:
+      name: channel
+      in: path
+      required: true
+      schema:
+        $ref: '../components/domain.yaml#/components/schemas/RoomChannel'

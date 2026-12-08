@@ -48,4 +48,41 @@ describe("MessageForwardDialog", () => {
     );
     expect(request?.headers.get("Idempotency-Key")).toBeTruthy();
   });
+
+  it("excludes view-only external Channel Rooms from Room forward targets", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const message = runtime.seed.messagesByRoom.get("room-all")![0]!;
+    const sampleRoom = runtime.seed.rooms[0]!;
+    runtime.seed.rooms.push({
+      ...sampleRoom,
+      id: "room-wechat-channel",
+      name: "WeChat Channel Mirror",
+      channel: "wechat",
+    });
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <MessageForwardDialog
+          client={runtime.client}
+          message={message}
+          onClose={vi.fn()}
+          tenantId={message.tenant_id}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Rooms/u }));
+    expect(
+      await screen.findByRole("button", {
+        name: new RegExp(sampleRoom.name, "u"),
+      }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /WeChat Channel Mirror/u }),
+    ).toBeNull();
+  });
 });

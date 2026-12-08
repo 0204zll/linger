@@ -32,6 +32,7 @@ import {
   PanelFooterActions,
 } from "./members/panel-footer-actions";
 import { RoomAvatar } from "./members/room-avatar";
+import { ChannelBrandIcon } from "./channel-icon";
 import { RoomMembersSection } from "./members/room-members-section";
 import { RoomDeleteDialog } from "./room-delete-dialog";
 import { useRoomParticipation, RoomRejoinBanner } from "./room-participation";
@@ -97,7 +98,9 @@ function RoomSettingsContent({
   const [leaving, setLeaving] = useState(false);
   const leave = useRoomParticipation(room);
   const t = useT();
-  const groupRoom = room.kind === "room";
+  const groupRoom = room.kind === "room" && !room.channel;
+  // A channel Room mirrors a private IM chat: it is never renamed or shared.
+  const channelRoom = Boolean(room.channel);
   const hasFooterActions =
     groupRoom && (owner || room.participation !== "left");
   return (
@@ -107,8 +110,8 @@ function RoomSettingsContent({
     >
       <RoomHeader
         members={members}
-        canRename={owner}
-        onShare={owner ? () => setSharing(true) : undefined}
+        canRename={owner && !channelRoom}
+        onShare={owner && !channelRoom ? () => setSharing(true) : undefined}
         room={room}
       />
       {groupRoom ? (
@@ -273,7 +276,15 @@ function RoomHeader({
           </button>
         </div>
       ) : null}
-      <RoomAvatar members={members} size="lg" />
+      {room.channel ? (
+        <ChannelBrandIcon
+          channel={room.channel}
+          className="rounded-[14px]"
+          size={64}
+        />
+      ) : (
+        <RoomAvatar members={members} size="lg" />
+      )}
       {renaming ? (
         <input
           aria-label={t(m.name)}

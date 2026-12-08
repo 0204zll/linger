@@ -32,7 +32,7 @@ func (s *Service) addVoiceLiveRoomMembers(ctx context.Context, session voicelive
 	if err != nil {
 		return "", err
 	}
-	if room.DirectAgentActorID.Valid || room.ParentRoomID.Valid {
+	if room.DirectAgentActorID.Valid || room.ChannelKind.Valid || room.ParentRoomID.Valid {
 		return voicelive.ErrorOutput("room_members_immutable"), nil
 	}
 	if len(args.Members) > 0 {
