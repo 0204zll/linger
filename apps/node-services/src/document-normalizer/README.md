@@ -21,3 +21,7 @@ so CommonMark readers do not display them as literal text.
 The response announces this behavior as normalizer version 3. A version header
 change does not enqueue existing Document Versions for normalization; their
 stored Markdown remains until a text sync runs again.
+
+ZIP imports keep each extracted document's indentation and trailing spaces when
+adding its filename heading. Only the canonical final newline is removed before
+joining sections, so indented code blocks and Markdown hard breaks stay intact.

@@ -156,7 +156,7 @@ async function extractZipMarkdown(
         mediaType: "application/octet-stream",
         source: entry.bytes,
       });
-      const body = new TextDecoder().decode(markdown).trim();
+      const body = new TextDecoder().decode(markdown).replace(/\n$/u, "");
       if (!body) continue;
       sections.push(`## ${archiveEntryHeading(entry.filename)}\n\n${body}`);
     } catch (error) {
