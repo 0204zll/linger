@@ -186,6 +186,18 @@ func TestInlineTextBodiesSurviveDraftRebuild(t *testing.T) {
 	}
 }
 
+func TestNestedHTMLStaysAnAlternativeToPlainText(t *testing.T) {
+	raw := "Content-Type: multipart/alternative; boundary=outer\r\n\r\n" +
+		"--outer\r\nContent-Type: text/plain\r\n\r\nPlain\r\n" +
+		"--outer\r\nContent-Type: multipart/related; boundary=inner\r\n\r\n" +
+		"--inner\r\nContent-Type: text/html\r\n\r\n<p>HTML</p>\r\n--inner--\r\n" +
+		"--outer--\r\n"
+	got, err := ParseMessage([]byte(raw))
+	if err != nil || got.Text != "Plain" || got.HTML != "<p>HTML</p>" {
+		t.Fatalf("parsed=%+v err=%v", got, err)
+	}
+}
+
 func TestInlineTextPartsWithAttachmentMetadataStayAttachments(t *testing.T) {
 	cases := []struct {
 		name          string

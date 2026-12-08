@@ -196,13 +196,39 @@ func ParseMessage(raw []byte) (Message, error) {
 		Subject: subject, InReplyTo: strings.TrimSpace(parsed.Header.Get("In-Reply-To")),
 		References: strings.Fields(parsed.Header.Get("References")),
 	}
-	if err = readPart(&msg, textproto.MIMEHeader(parsed.Header), parsed.Body, 0); err != nil {
+	reader := draftReader{message: &msg}
+	if err = reader.readPart(textproto.MIMEHeader(parsed.Header), parsed.Body, 0, nil); err != nil {
 		return Message{}, err
+	}
+	if msg.Text != "" && msg.HTML != "" && !reader.textBranch.alternatesWith(reader.htmlBranch) {
+		return Message{}, fmt.Errorf("%w: plain and HTML body parts are not alternatives", ErrMalformedMessage)
 	}
 	return msg, nil
 }
 
-func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth int) error {
+type draftReader struct {
+	message                *Message
+	textBranch, htmlBranch *alternativeBranch
+}
+
+// A child and its descendants share the same branch of an alternative container.
+type alternativeBranch struct {
+	container *multipart.Reader
+	parent    *alternativeBranch
+}
+
+func (branch *alternativeBranch) alternatesWith(other *alternativeBranch) bool {
+	for a := branch; a != nil; a = a.parent {
+		for b := other; b != nil; b = b.parent {
+			if a.container == b.container && a != b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (draft *draftReader) readPart(header textproto.MIMEHeader, body io.Reader, depth int, branch *alternativeBranch) error {
 	if depth > 8 {
 		return ErrMalformedMessage
 	}
@@ -220,7 +246,11 @@ func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth i
 			if err != nil {
 				return errors.Join(ErrMalformedMessage, err)
 			}
-			if err = readPart(msg, part.Header, part, depth+1); err != nil {
+			childBranch := branch
+			if mediaType == "multipart/alternative" {
+				childBranch = &alternativeBranch{container: reader, parent: branch}
+			}
+			if err = draft.readPart(part.Header, part, depth+1, childBranch); err != nil {
 				return err
 			}
 		}
@@ -242,14 +272,20 @@ func readPart(msg *Message, header textproto.MIMEHeader, body io.Reader, depth i
 	if (rawDisposition == "" || inlineDisposition) && name == "" && contentID == "" && (mediaType == "text/plain" || mediaType == "text/html") {
 		// Mail carries CRLF line breaks; TeamHub's bodies use LF.
 		text := strings.ReplaceAll(string(content), "\r\n", "\n")
-		if mediaType == "text/html" && msg.HTML == "" {
-			msg.HTML = text
-		} else if mediaType == "text/plain" && msg.Text == "" {
-			msg.Text = text
+		if text == "" {
+			return nil
 		}
+		target, targetBranch := &draft.message.Text, &draft.textBranch
+		if mediaType == "text/html" {
+			target, targetBranch = &draft.message.HTML, &draft.htmlBranch
+		}
+		if *target != "" {
+			return fmt.Errorf("%w: multiple %s body parts", ErrMalformedMessage, mediaType)
+		}
+		*target, *targetBranch = text, branch
 		return nil
 	}
-	msg.Attachments = append(msg.Attachments, Attachment{
+	draft.message.Attachments = append(draft.message.Attachments, Attachment{
 		Name: name, ContentType: mediaType, ContentID: contentID, Inline: inlineDisposition, Data: content,
 	})
 	return nil

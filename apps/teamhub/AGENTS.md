@@ -68,8 +68,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `externalsource/feishu_mail_tools.go` behind
   `agentconnectedapps.WithNativeToolkit`, so admission, confirmation cards and
   operation IDs match Composio's tools; a confirmed send runs on the Computer
-  when the card is approved. A Feishu Mail connection imports no mail from
-  before it: its snapshot completes empty and the nightly sync reads the inbox
+  when the card is approved. TeamHub represents one nonempty plain body and
+  one nonempty HTML body as alternatives. Draft reads, send-confirmation
+  previews, and edits reject additional same-type or non-alternative body
+  parts. A Feishu Mail connection imports no mail from before it: its snapshot
+  completes empty and the nightly sync reads the inbox
   and sent folders from the connection time on. Its listener polls the inbox
   against a received-time watermark; a backlog larger than one poll reads is
   read on from its page over the next polls, and the watermark moves past it
