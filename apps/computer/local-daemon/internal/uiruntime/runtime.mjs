@@ -9162,7 +9162,9 @@ const bridgeBytecode =
           v = await setField(v, goField, targetPath);
           v = await v.press('return');
           recordAppActionResult(v);
-          v = await observeAfterGoToStep(v, goWid, goWasSeparate);
+          if (!(uiFeatures.save_v2 === true && !goWasSeparate && Number(v?.window_id) === preWid)) {
+            v = await observeAfterGoToStep(v, goWid, goWasSeparate);
+          }
           let after = await resolveViewRows(v);
           let afterWid = Number(after.view?.window_id) || 0;
           let stayedOpen = isGoToStillOpen(after.rows, afterWid);
@@ -9505,18 +9507,30 @@ const bridgeBytecode =
             const preConfirmModals = new Set([...initial.preExistingWids, ...extractAllModalWindowIds(v)]);
             const receiptToken = await markSaveReceipt(full);
             v = await setField(v, nameField, name);
-            const afterSet = await resolveViewRows(v);
-            v = afterSet.view;
+            let confirmBtn = null;
+            if (uiFeatures.save_v2 === true) {
+              const curInfo = wmGet(viewParsedInfo, v);
+              const curRows = curInfo && curInfo.rows ? mapToSheetRows(curInfo.rows) : [];
+              confirmBtn = curRows.find(matchConfirm) || null;
+            }
+            if (!confirmBtn) {
+              const afterSet = await resolveViewRows(v);
+              v = afterSet.view;
+              confirmBtn = afterSet.rows.find(matchConfirm) || null;
+            }
             if (initial.dialogWid > 0 && Number(v?.window_id) !== initial.dialogWid) {
               throw new Error('Save dialog target window changed from ' + initial.dialogWid + ' to ' + (v?.window_id ?? 'none') + '; aborting saveSheet without confirming');
             }
-            const confirmBtn = afterSet.rows.find(matchConfirm);
             if (confirmBtn) {
               v = await v.click(confirmBtn.index);
             } else {
               v = await v.press('return');
             }
             recordAppActionResult(v);
+            const earlyMacReceipt = uiFeatures.save_v2 === true ? await verifySaveReceipt(receiptToken, 200) : null;
+            if (earlyMacReceipt?.verified === true) {
+              return {saved: true, pending_dialog: false, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? '', file_receipt: earlyMacReceipt};
+            }
             if (allowOverwrite) {
               let afterConfirm = await resolveViewRows(v);
               v = afterConfirm.view;

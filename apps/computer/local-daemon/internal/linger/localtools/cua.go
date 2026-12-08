@@ -5284,8 +5284,25 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 	if err != nil {
 		return false
 	}
-	var state cuaResult
-	return json.Unmarshal(result, &state) == nil && !state.IsError && state.Structured.Degraded == "ax_window_unresolved"
+	var state struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Degraded string            `json:"degraded_reason"`
+			Tree     string            `json:"tree_markdown"`
+			Elements []json.RawMessage `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &state) != nil || state.IsError {
+		return false
+	}
+	if state.Structured.Degraded == "ax_window_unresolved" {
+		return true
+	}
+	// On macOS 26+, out-of-process ViewBridge NSSavePanel/NSOpenPanel sheets can
+	// present an empty 0-element Layer-0 shell window above the host window
+	// without setting degraded_reason="ax_window_unresolved". The caller still
+	// verifies windowHostsAttachedSheet(target) before allowing input.
+	return c.uiFeatures().SaveV2 && len(state.Structured.Elements) == 0 && strings.TrimSpace(state.Structured.Tree) == ""
 }
 
 func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID float64, session any) bool {
@@ -5352,17 +5369,11 @@ func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID
 	data, err := probe(2, 32)
 	matched := err == nil && !failed(data) && isMacSheetHostState(data)
 	if !matched && err == nil && !failed(data) && probeCtx.Err() == nil {
-		// Wide document windows can fill 32 depth-2 nodes before reaching a
-		// direct-child AXSheet; re-probe depth-1 children only within the same budget.
-		var state struct {
-			Structured struct {
-				Truncated bool `json:"truncated"`
-			} `json:"structuredContent"`
-		}
-		if json.Unmarshal(data, &state) == nil && state.Structured.Truncated {
-			if shallow, shallowErr := probe(1, 0); shallowErr == nil && !failed(shallow) {
-				matched = isMacSheetHostState(shallow)
-			}
+		// Wide document windows (e.g. TextEdit's AXRuler + toolbar) can fill 32
+		// depth-2 nodes before reaching a direct-child AXSheet; re-probe depth-1
+		// children without an element cap within the same budget.
+		if shallow, shallowErr := probe(1, 0); shallowErr == nil && !failed(shallow) {
+			matched = isMacSheetHostState(shallow)
 		}
 	}
 	// The shallow unobserved probe replaces cua-driver's window snapshot without

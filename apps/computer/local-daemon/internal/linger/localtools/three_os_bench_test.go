@@ -321,9 +321,8 @@ if (!noteRef || !routeRef || !saveRef) throw new Error("missing form refs in: " 
 p = await p.type(noteRef, 'fast flow', { observe: false });
 p = await p.select(routeRef, 'East', { observe: false });
 p = await p.click(saveRef);
-await ui.browser.wait_for({text: 'Saved OK (East)'});
-const done = await ui.page();
-return done.text;
+const wf = await ui.browser.wait_for({text: 'Saved OK (East)'});
+return ui.text(wf);
 `, fixture.URL+"/next?skip=1"))
 			skipFlowSnapshots := -1
 			var skipFlowWrap struct {
