@@ -1,14 +1,15 @@
 # Independent local installer
 
-This app owns the loopback installation manager and its browser UI. It starts
-without Docker or product services and calls the shared local-installation
-package. Do not import other apps' source or add product business ownership.
+This app owns the headless loopback installation manager and CLI helpers used by
+Desktop. It starts without Docker or product services and calls the shared
+local-installation package. Do not import other apps' source or add product
+business ownership.
 
 Consume generated linger-installer contract types; edit OpenAPI source first.
-Keep bootstrap/control/session capabilities out of argv, logs and screenshots.
-Only the authorized no-store login endpoint and explicit credentials view may
-show the user's password; redact events, diagnostics and persisted job snapshots.
-Browser closure never cancels installation. Repeated launches reuse the manager,
+Keep bootstrap/control/session capabilities out of argv, logs and diagnostics.
+Only the authorized no-store login endpoint may show the user's password; redact
+events, diagnostics and persisted job snapshots.
+Client disconnect never cancels installation. Repeated launches reuse the manager,
 instance mutations remain locked, and cancellation retains account/data/device.
 Native sign-in cancellation and manager shutdown invalidate pending runtime
 inspections before they can launch a login process; a newer explicit start owns
@@ -212,8 +213,7 @@ overlap legacy foundation/gateway retirement with service startup after
 eagerly in the background alongside `release`, `migrate`, and `services` on both
 paths and is awaited before local-stack preparation (and drained on abort).
 
-Run `make check-installer`; verify UI process behavior with an isolated
-browser context and retain masked evidence. Never stop a user's existing stack
+Run `make check-installer`. Never stop a user's existing stack
 or global Computer to run acceptance.
 
 ## V2 Release Switching Flags

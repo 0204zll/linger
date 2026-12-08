@@ -29,7 +29,7 @@ Authoritative references:
 | `SETUP-06` | Mid-download switch-away (`Use Subscription or BYOK meanwhile`) & background handoff       | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `local-server.test.ts`           |
 | `SETUP-07` | Mid-setup abnormal kill (`SIGKILL`/`taskkill /F`) -> lock release -> reopen & resume       | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `download-resume-cancel.test.ts` |
 | `SETUP-08` | Offline / unreachable proxy at setup -> bounded error -> recovery & retry                  | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-network-faults.mjs`      |
-| `SETUP-09` | Skip local model via BYOK (3-field direct Pi) or Subscription path                         | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `SetupChoicePanel.test.tsx`      |
+| `SETUP-09` | Skip local model via BYOK (3-field direct Pi) or Subscription path                         | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `setup-page.test.ts`             |
 | `SETUP-10` | Completion screen (`Linger is ready`), Sign-in details, password change & main app handoff | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
 | `SETUP-11` | Post-setup on-disk state, Computer `Online`, Pi ready & starter-room local model reply     | Partial (Web SPA) | Required  | Required    | Required    | `verify-models-setup-live.mjs`                                   |
 | `SETUP-12` | Post-setup Quit -> Reopen startup restore & `offline.html` `Set Up Again` recovery         | N/A               | Required  | Required    | Required    | `verify-models-setup-live.mjs`, `verify-sleep-quit.mjs`          |
@@ -182,7 +182,6 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
   4. Separately inspect **Subscription** (`data-value="subscription"`) Step 2: confirm only Claude Code and Codex are listed (Pi hidden) and `#local-install` stays disabled until one is signed in.
 - **Expected UI, backend & disk criteria:**
   - BYOK setup writes `<LINGER_HOME>/runtime/localmodels/state/model-source.json` (`mode: "byok"`, `runtime: "pi"`) and owner-only `byok.json` (`0600` / owner+SYSTEM DACL), downloads zero local model weights, and starts zero Bifrost processes.
-  - Standalone installer (`apps/linger-installer/src/web/ByokPanel.tsx`) preserves its richer Base URL/Path/Endpoint/List/Test panel (also defaulting to `runtime: "pi"`).
 
 ### `SETUP-10` — Completion screen (`Linger is ready`), Sign-in details, password change & main app handoff
 
@@ -233,8 +232,8 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
   `pnpm --filter @linger/desktop exec vitest run src/main/distribution.test.ts src/main/setup-command.test.ts src/main/local-server.test.ts src/main/local-server-resume.test.ts src/main/driver-updater.test.ts src/shell/setup-page.test.ts`
 - Local installation kit, setup planning & download resume tests:
   `pnpm --filter @linger/local-installation exec vitest run src/setup-plan.test.ts src/localmodels-tool.test.ts src/localmodels-active.test.ts src/local-models.test.ts src/download.test.ts src/download-resume-cancel.test.ts src/byok-source.test.ts`
-- Installer CLI, resume, stop & BYOK panel tests:
-  `pnpm --filter @linger/linger-installer exec vitest run src/main.test.ts src/server/validation.test.ts src/server/resume.test.ts src/server/stop.test.ts src/web/SetupChoicePanel.test.tsx`
+- Installer CLI, resume, stop & validation tests:
+  `pnpm --filter @linger/linger-installer exec vitest run src/main.test.ts src/server/validation.test.ts src/server/resume.test.ts src/server/stop.test.ts`
 - Cross-platform live loopback & deterministic local client proof:
   `node .agents/skills/verify-linger/scripts/verify-local-client.mjs`
 - Cross-platform live Setup + Models harness:

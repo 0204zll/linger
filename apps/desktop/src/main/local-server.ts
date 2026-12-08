@@ -514,7 +514,7 @@ export interface LocalServerOptions {
   readonly daemonExecutable?:
     | string
     | (() => string | undefined | Promise<string | undefined>);
-  // The bundled installer (installer.js, web/, native-process-worker.mjs).
+  // The bundled installer (installer.js, native-process-worker.mjs, v2-esm-resolve.mjs).
   readonly installerDirectory: string;
   // Shared bundled Node.js executable shipped with Computer tools
   // (resources/runtime/bin/node(.exe)), reused for Native services.

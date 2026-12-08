@@ -24,7 +24,8 @@ installation core.
 - `src/featured-models.ts`: isomorphic featured partner model constants and
   structured model-ID matching (`INKLING_2_MINI_ANNOUNCEMENT_URL`,
   `INKLING_2_MINI_HF_URL`, `isInkling2MiniModelId`), exported as
-  `@linger/service-kit/featured-models` for Web, Desktop, and the installer.
+  `@linger/service-kit/featured-models` for Web, Desktop, and
+  `@linger/local-installation`.
 - `src/local-model-id.ts`: isomorphic localmodels identifier pattern and
   validator (`LOCAL_MODEL_ID_PATTERN`, `MAX_LOCAL_MODEL_ID_LENGTH`,
   `isLocalModelId`), kept in sync with Go `ValidModelID` and exported as

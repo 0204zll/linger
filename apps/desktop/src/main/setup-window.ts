@@ -19,8 +19,8 @@ import logoPng from "../../resources/logo-horizontal.png";
 import claudeSvg from "../../resources/harnesses/claude.svg";
 import codexSvg from "../../resources/harnesses/codex.svg";
 import piSvg from "../../resources/harnesses/pi.svg";
-// The installer's welcome scene, so setup looks like the installer.
-import scenePng from "../../../linger-installer/public/onboarding/welcome-scene.png";
+// The setup window's welcome scene artwork.
+import scenePng from "../../resources/welcome-scene.png";
 // OpenAI's Codex mark for the Codex runtime row, unchanged from the official
 // Codex app (Codex.dmg from https://developers.openai.com/codex/app,
 // webview/assets/codex-app-ga-logo.png). Codex and its logo are trademarks of

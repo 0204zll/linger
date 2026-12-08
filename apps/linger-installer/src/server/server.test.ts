@@ -1,6 +1,6 @@
 import http from "node:http";
 import { afterEach, expect, test, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -16,16 +16,13 @@ afterEach(async () => {
 async function setup() {
   const home = await mkdtemp(path.join(tmpdir(), "installer-http-"));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
-  const webDir = path.join(home, "web");
-  await mkdir(webDir);
-  await writeFile(path.join(webDir, "index.html"), "offline installer");
-  const server = await startInstallerServer({ home, sourceRepo: home, webDir });
+  const server = await startInstallerServer({ home, sourceRepo: home });
   cleanup.push(server.close);
   return server;
 }
-test("serves offline UI independently and rejects missing session, hostile Host and Origin", async () => {
+test("serves API only and rejects non-API routes, missing session, hostile Host and Origin", async () => {
   const s = await setup();
-  expect(await (await fetch(s.origin)).text()).toBe("offline installer");
+  expect((await fetch(s.origin)).status).toBe(404);
   expect((await fetch(`${s.origin}/api/jobs`)).status).toBe(401);
   expect(
     await new Promise<number>((resolve) =>
@@ -83,12 +80,11 @@ test("only one manager may own the installer home at a time", async () => {
   ).rejects.toThrow("installer is already running");
 });
 
-test("launcher navigation from a local file loads the public page while cross-site APIs remain blocked", async () => {
+test("cross-site requests are blocked on every route", async () => {
   const s = await setup();
-  // Node fetch forces sec-fetch-mode=cors; use the browser's actual navigation headers.
+  // Node fetch forces sec-fetch-mode=cors; also exercise browser navigation headers.
   const response = await new Promise<{
     status: number;
-    body: string;
     cookie: unknown;
   }>((resolve, reject) => {
     http
@@ -102,15 +98,10 @@ test("launcher navigation from a local file loads the public page while cross-si
           },
         },
         (res) => {
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (chunk) => {
-            body += chunk;
-          });
+          res.resume();
           res.on("end", () =>
             resolve({
               status: res.statusCode!,
-              body,
               cookie: res.headers["set-cookie"],
             }),
           );
@@ -118,8 +109,7 @@ test("launcher navigation from a local file loads the public page while cross-si
       )
       .on("error", reject);
   });
-  expect(response.status).toBe(200);
-  expect(response.body).toBe("offline installer");
+  expect(response.status).toBe(403);
   expect(response.cookie).toBeUndefined();
   expect(
     (
@@ -193,15 +183,12 @@ test("starts, exchanges a one-time session, lists instances, and closes cleanly 
     path.join(tmpdir(), "installer-caf\u00e9 \u30c6\u30b9\u30c8-"),
   );
   cleanup.push(() => rm(home, { recursive: true, force: true }));
-  const webDir = path.join(home, "web");
-  await mkdir(webDir);
-  await writeFile(path.join(webDir, "index.html"), "offline installer");
 
-  const server = await startInstallerServer({ home, sourceRepo: home, webDir });
+  const server = await startInstallerServer({ home, sourceRepo: home });
   cleanup.push(server.close);
 
   expect(new URL(server.origin).hostname).toBe("127.0.0.1");
-  expect(await (await fetch(server.origin)).text()).toBe("offline installer");
+  expect((await fetch(server.origin)).status).toBe(404);
 
   const sessionResponse = await fetch(`${server.origin}/api/session`, {
     method: "POST",
@@ -235,19 +222,16 @@ test("starts, exchanges a one-time session, lists instances, and closes cleanly 
 // instance.json causes GET /api/instances to return 400 INVALID_REQUEST for
 // the whole list (hiding the healthy instance rather than skipping bad
 // records), while proving the server process stays up, other endpoints
-// (/, /api/jobs) remain responsive, and neither instance.json is mutated.
+// (/api/jobs) remain responsive, and neither instance.json is mutated.
 test("fails closed with INVALID_REQUEST on a corrupt sibling instance.json while keeping the server responsive and disk untouched", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "installer-corrupt-"));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
-  const webDir = path.join(home, "web");
-  await mkdir(webDir);
-  await writeFile(path.join(webDir, "index.html"), "offline installer");
 
   const healthy = await initializeInstance({ name: "healthy", home });
   const healthyFile = path.join(healthy.root, "instance.json");
   const healthyBytes = await readFile(healthyFile, "utf8");
 
-  const server = await startInstallerServer({ home, sourceRepo: home, webDir });
+  const server = await startInstallerServer({ home, sourceRepo: home });
   cleanup.push(server.close);
 
   const sessionResponse = await fetch(`${server.origin}/api/session`, {
@@ -285,7 +269,6 @@ test("fails closed with INVALID_REQUEST on a corrupt sibling instance.json while
   expect(await readFile(corruptFile, "utf8")).toBe(truncated);
   expect(await readFile(healthyFile, "utf8")).toBe(healthyBytes);
 
-  expect(await (await fetch(server.origin)).text()).toBe("offline installer");
   const jobsResponse = await fetch(`${server.origin}/api/jobs`, {
     headers: { Cookie: cookie },
   });

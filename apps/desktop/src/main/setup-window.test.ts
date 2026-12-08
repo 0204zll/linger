@@ -110,12 +110,9 @@ vi.mock("../../resources/logo-horizontal.png", () => ({
 vi.mock("../../resources/brand/codex.png", () => ({
   default: new Uint8Array([1, 2]),
 }));
-vi.mock(
-  "../../../linger-installer/public/onboarding/welcome-scene.png",
-  () => ({
-    default: new Uint8Array([1, 2]),
-  }),
-);
+vi.mock("../../resources/welcome-scene.png", () => ({
+  default: new Uint8Array([1, 2]),
+}));
 vi.mock(
   "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2",
   () => ({

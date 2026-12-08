@@ -32,7 +32,7 @@ vi.mock("@linger/local-installation/setup-plan", () => ({
 import { initializeInstance } from "@linger/local-installation/instance";
 import { atomicPrivate as privateWrite } from "@linger/local-installation/instance";
 import { expect, test, afterEach, vi } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunInstallation } from "./jobs.js";
@@ -47,13 +47,10 @@ async function setup(
 ) {
   const home = await mkdtemp(path.join(tmpdir(), "installer-api-"));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
-  await mkdir(path.join(home, "web"));
-  await writeFile(path.join(home, "web/index.html"), "offline");
   let calls = 0;
   const server = await startInstallerServer({
     home,
     sourceRepo: home,
-    webDir: path.join(home, "web"),
     dependencies: {
       run: async (_input, _signal, emit) => {
         calls++;

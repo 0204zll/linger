@@ -1,12 +1,5 @@
 import { expect, test, afterEach } from "vitest";
-import {
-  mkdtemp,
-  rm,
-  readFile,
-  stat,
-  mkdir,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, rm, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { launchInstaller } from "./launch.js";
@@ -17,28 +10,21 @@ const clean: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   for (const fn of clean.splice(0).reverse()) await fn();
 });
-test("launcher passes only owner-private local HTML path to opener and removes file after exchange", async () => {
+test("launcher writes owner-private local HTML launcher and removes file after exchange", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "installer-launch-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
-  await mkdir(path.join(home, "web"));
-  await writeFile(path.join(home, "web/index.html"), "offline");
-  let opened = "";
   const server = await launchInstaller({
     home,
     sourceRepo: home,
-    webDir: path.join(home, "web"),
-    open: async (target) => {
-      opened = target;
-    },
   });
   clean.push(server.close);
-  expect(opened).toBe(path.join(home, "installer", "launch.html"));
-  if (posixModes) expect((await stat(opened)).mode & 0o777).toBe(0o600);
-  const html = await readFile(opened, "utf8");
+  const launcher = path.join(home, "installer", "launch.html");
+  if (posixModes) expect((await stat(launcher)).mode & 0o777).toBe(0o600);
+  const html = await readFile(launcher, "utf8");
   expect(html).toContain("#token=");
   expect(html).toContain('lang="en"');
   expect(html).toContain("Open Linger installer");
-  expect(opened).not.toContain(server.bootstrapToken);
+  expect(launcher).not.toContain(server.bootstrapToken);
   expect(
     (
       await fetch(server.origin + "/api/session", {
@@ -48,24 +34,17 @@ test("launcher passes only owner-private local HTML path to opener and removes f
       })
     ).status,
   ).toBe(200);
-  await expect(stat(opened)).rejects.toHaveProperty("code", "ENOENT");
+  await expect(stat(launcher)).rejects.toHaveProperty("code", "ENOENT");
 });
 
-test("reopening mints fresh browser bootstrap and preserves existing manager and running job", async () => {
+test("reopening mints fresh session bootstrap and preserves existing manager and running job", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "installer-reopen-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
-  await mkdir(path.join(home, "web"));
-  await writeFile(path.join(home, "web/index.html"), "offline");
   let release!: () => void;
   let runs = 0;
-  const opened: string[] = [];
   const options = {
     home,
     sourceRepo: home,
-    webDir: path.join(home, "web"),
-    open: async (file: string) => {
-      opened.push(file);
-    },
     dependencies: {
       run: async (
         _input: unknown,
@@ -116,7 +95,10 @@ test("reopening mints fresh browser bootstrap and preserves existing manager and
   expect(second.origin).toBe(first.origin);
   await second.closed;
   await second.close();
-  const html = await readFile(opened.at(-1)!, "utf8");
+  const html = await readFile(
+    path.join(home, "installer", "launch.html"),
+    "utf8",
+  );
   const token = html.match(/#token=([A-Za-z0-9_-]+)/)?.[1];
   expect(Boolean(token) && token !== first.bootstrapToken).toBe(true);
   const fresh = await fetch(`${first.origin}/api/session`, {
@@ -176,18 +158,15 @@ test("reopen requires a separate private control capability and refuses non-priv
   expect(refused).toBe(true);
 });
 
-test("browser opener failure preserves a reachable installer and private launcher", async () => {
+test("headless launch and reopen keep a reachable installer and private launcher", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "installer-headless-"));
   clean.push(() => rm(home, { recursive: true, force: true }));
   const server = await launchInstaller({
     home,
     sourceRepo: home,
-    open: async () => {
-      throw new Error("xdg-open unavailable");
-    },
   });
   clean.push(server.close);
-  expect((await fetch(server.origin)).status).toBeLessThan(500);
+  expect((await fetch(server.origin)).status).toBe(404);
   if (posixModes)
     expect(
       (await stat(path.join(home, "installer/launch.html"))).mode & 0o777,
@@ -195,9 +174,6 @@ test("browser opener failure preserves a reachable installer and private launche
   const reopened = await launchInstaller({
     home,
     sourceRepo: home,
-    open: async () => {
-      throw new Error("no browser");
-    },
   });
   expect(reopened.reused).toBe(true);
 });

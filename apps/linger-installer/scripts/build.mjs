@@ -1,14 +1,10 @@
 import { build } from "esbuild";
-import { build as buildWeb } from "vite";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const output = path.resolve(root, process.argv[2] ?? "dist");
-await buildWeb({
-  configFile: path.join(root, "vite.config.ts"),
-  root,
-  build: { outDir: path.join(output, "web") },
-});
+await rm(path.join(output, "web"), { recursive: true, force: true });
 await build({
   entryPoints: [
     path.resolve(

@@ -248,7 +248,7 @@ Follow [Physical Windows acceptance](../../../../docs/desktop-release.md#physica
 
 ## Standalone Local Installer and Native Engine journeys
 
-### Loopback manager, CSRF/session security and wizard install
+### Loopback manager, CSRF/session security and API install
 
 **Setup:** Build `@linger/linger-installer` (`pnpm --filter @linger/linger-installer build`) and start with an isolated home and ephemeral port:
 
@@ -260,10 +260,10 @@ node apps/linger-installer/dist/installer.js \
 **Journey:**
 
 1. Confirm `<TMP_HOME>/installer` is owner-private (`0700` POSIX / user+SYSTEM ACL Windows) and `manager.sqlite` holds the single-manager exclusive lock (a second launch reports `INSTALLER_BUSY` instead of corrupting state).
-2. Confirm `POST /api/session` without a matching `Origin` header is rejected with HTTP `403 FORBIDDEN`.
+2. Confirm `POST /api/session` without a matching `Origin` header is rejected with HTTP `403 FORBIDDEN`, and non-API routes such as `GET /` return HTTP `404 NOT_FOUND` (the manager is headless API-only).
 3. Exchange the one-time token from `launch.html` with matching `Origin`: expect HTTP `200` and `Set-Cookie: linger_installer_session=...; Path=/api; HttpOnly; SameSite=Strict`. Replay the same token and expect HTTP `401 UNAUTHORIZED`.
-4. Open the wizard UI in a browser: confirm `"local-models"` is intentionally omitted in the standalone React wizard (`SetupChoicePanel.tsx`), while Codex, Claude Code, Pi, and BYOK are available. Exercise BYOK validation (including `POST /api/byok/check` refusing metadata SSRF URLs like `http://169.254.169.254/latest` with `400 BYOK_INVALID_CONFIG`).
-5. Start an installation job: verify `/api/jobs/:id/events` streams monotonic progress, closing the browser tab does not abort the running job, reopening attaches to live progress, and completion exposes generated credentials with all 5 native services healthy.
+4. Exercise authenticated API validation, including `POST /api/byok/check` refusing metadata SSRF URLs like `http://169.254.169.254/latest` with `400 BYOK_INVALID_CONFIG`.
+5. Start an installation job via `POST /api/jobs`: verify `/api/jobs/:id/events` streams monotonic progress, disconnecting the SSE stream does not abort the running job, reconnecting attaches to live progress, and completion exposes generated credentials via `/api/instances/:name/login` with all 5 native services healthy.
 
 ### Headless CLI lifecycle and port conflict recovery
 

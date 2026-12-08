@@ -58,7 +58,7 @@ describe("linger-release skill: classifyChangedFiles", () => {
       "scripts/local-computer-node-distributions.mjs",
       "scripts/prepare-local-computer-release.mjs",
       "apps/linger-installer/src/main.ts",
-      "apps/linger-installer/public/onboarding/welcome-scene.png",
+      "apps/linger-installer/src/server/server.ts",
       "packages/local-installation/src/native-source.ts",
       "scripts/prepare-source-archive.mjs",
       "scripts/source-native.mjs",

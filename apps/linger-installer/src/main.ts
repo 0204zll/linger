@@ -854,7 +854,7 @@ async function serve(options: ReturnType<typeof parseInstallerArguments>) {
     ),
   });
   process.stdout.write(
-    `Installer is running at ${server.origin}\nOpen the private launcher in your browser: ${path.join(options.home, "installer", "launch.html")}\nOn a remote Linux host, forward the installer port over SSH and open the private launcher on your computer.\n`,
+    `Installer is running at ${server.origin}\nPrivate session launcher: ${path.join(options.home, "installer", "launch.html")}\n`,
   );
   const stop = () => {
     void server.close();
