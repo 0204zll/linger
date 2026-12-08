@@ -3259,10 +3259,14 @@ const bridgeBytecode =
       const pollOpts = useWaitPoll
         ? { full: true, screenshot: false, wait_poll: true }
         : { full: true, screenshot: false };
+        const waitBackoff = uiFeatures.settle_v2 !== false ? [50, 75, 100, 150, 200, 250, 350, 500] : null;
       for (let poll = 0; poll < maxPolls; poll++) {
         const remaining = deadline - dateNow();
         if (remaining <= 0) break;
-        await sleepMs(owner, Math.min(intervalMs, remaining));
+        const stepMs = (opts && typeof opts === 'object' && opts.intervalMs !== undefined) || !waitBackoff
+          ? intervalMs
+          : Math.min(intervalMs, waitBackoff[Math.min(poll, waitBackoff.length - 1)]);
+        await sleepMs(owner, Math.min(stepMs, remaining));
         current = surfaceKind === 'desktop'
           ? await observeFn(pollOpts)
           : await observeFn();
@@ -4689,7 +4693,9 @@ const bridgeBytecode =
         return current;
       }
       if (opt.timeoutMs > 0) {
-        const backoff = [150, 200, 250, 300, 300, 300, 400, 500, 500, 750];
+        const backoff = uiFeatures.settle_v2 !== false
+          ? [50, 75, 100, 150, 200, 250, 350, 500]
+          : [150, 200, 250, 300, 300, 300, 400, 500, 500, 750];
         const maxPolls = 25;
         for (let poll = 0; poll < maxPolls; poll++) {
           assertRevisionCurrent();
