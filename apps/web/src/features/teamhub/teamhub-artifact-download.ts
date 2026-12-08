@@ -130,20 +130,25 @@ export function downloadTeamHubArtifactRange({
       }
       throw error;
     }
-    if (response.status !== 206) {
-      throw new Error(translate(fileTransferMessages.rangeNotHonored));
-    }
-    if (response.headers.get("etag") !== expectedEtag) {
-      throw new Error(translate(fileTransferMessages.versionChanged));
-    }
-
-    const range = parseContentRange(response.headers.get("content-range"));
-    if (
-      range.start !== start ||
-      range.endInclusive !== options.endInclusive ||
-      range.totalSize !== options.expectedTotalSize
-    ) {
-      throw new Error(translate(fileTransferMessages.unexpectedRange));
+    let range: ReturnType<typeof parseContentRange>;
+    try {
+      if (response.status !== 206) {
+        throw new Error(translate(fileTransferMessages.rangeNotHonored));
+      }
+      if (response.headers.get("etag") !== expectedEtag) {
+        throw new Error(translate(fileTransferMessages.versionChanged));
+      }
+      range = parseContentRange(response.headers.get("content-range"));
+      if (
+        range.start !== start ||
+        range.endInclusive !== options.endInclusive ||
+        range.totalSize !== options.expectedTotalSize
+      ) {
+        throw new Error(translate(fileTransferMessages.unexpectedRange));
+      }
+    } catch (error) {
+      await response.body?.cancel(error).catch(() => undefined);
+      throw error;
     }
     const content = await readBoundedArtifactContent(response, {
       expectedSizeBytes: expectedLength,

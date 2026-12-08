@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createHttpTeamHubClient } from "./teamhub-client";
 import {
+  downloadTeamHubArtifactRange,
   MAXIMUM_ARTIFACT_DOWNLOAD_BYTES,
   readBoundedArtifactContent,
   runBoundedArtifactDownload,
@@ -500,5 +501,92 @@ describe("TeamHub Artifact download", () => {
       }),
     ).rejects.toThrow("preparing callback failed");
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      etag: `"${helloSha256}"`,
+      expectedError: "The File preview server did not honor the byte range.",
+      range: "bytes 0-4/10",
+      reason: "non-206 status",
+      status: 200,
+    },
+    {
+      etag: '"different"',
+      expectedError:
+        "The File preview no longer matches its immutable Version.",
+      range: "bytes 0-4/10",
+      reason: "ETag mismatch",
+      status: 206,
+    },
+    {
+      etag: `"${helloSha256}"`,
+      expectedError: "The File preview returned an invalid Content-Range.",
+      range: "invalid",
+      reason: "malformed Content-Range",
+      status: 206,
+    },
+    {
+      etag: `"${helloSha256}"`,
+      expectedError: "The File preview returned an unexpected byte range.",
+      range: "bytes 1-5/10",
+      reason: "unexpected range bounds",
+      status: 206,
+    },
+  ])(
+    "cancels an unread range response rejected for $reason",
+    async ({ etag, expectedError, range, status }) => {
+      const cancel = vi.fn();
+      const response = new Response(new ReadableStream({ cancel }), {
+        headers: { "content-range": range, etag },
+        status,
+      });
+
+      await expect(
+        downloadTeamHubArtifactRange({
+          fetchRequest: async () => response,
+          onAuthenticationRequired: () => undefined,
+          options: {
+            endInclusive: 4,
+            expectedSha256: helloSha256,
+            expectedTotalSize: 10,
+          },
+          url: new URL("https://example.test/version"),
+        }),
+      ).rejects.toThrow(new Error(expectedError));
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expectedError }),
+      );
+      expect(response.body?.locked).toBe(false);
+    },
+  );
+
+  it("preserves the original range validation error when cancelling the response body rejects", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("cancel failed"));
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: {
+        "content-range": "bytes 0-4/10",
+        etag: `"${helloSha256}"`,
+      },
+      status: 200,
+    });
+
+    await expect(
+      downloadTeamHubArtifactRange({
+        fetchRequest: async () => response,
+        onAuthenticationRequired: () => undefined,
+        options: {
+          endInclusive: 4,
+          expectedSha256: helloSha256,
+          expectedTotalSize: 10,
+        },
+        url: new URL("https://example.test/version"),
+      }),
+    ).rejects.toThrow(
+      new Error("The File preview server did not honor the byte range."),
+    );
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
   });
 });
