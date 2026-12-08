@@ -43,7 +43,10 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     ],
   });
 
-  const obs1 = bigObs(1);
+  const obs1 = bigObs(1, {
+    app_hint:
+      "Finder (com.apple.finder): use await v.openItem(nameOrIdx) instead of Return.",
+  });
   const obsUnknown = bigObs(2, {
     receipts: [{ server: "computer", method: "click", status: "unknown" }],
   });
@@ -87,6 +90,9 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(res.entries[0].replacement.content[0].text).toContain(
     "ui_exec obs #1 masked",
   );
+  expect(res.entries[0].replacement.content[0].text).toContain(
+    "Active app hint: Finder (com.apple.finder)",
+  );
 
   // Single-slot CacheWarmer (max_tokens: 1) is suppressed right after masking epoch transition.
   const beforeReq = handlers.get("before_provider_request")![0];
@@ -110,6 +116,9 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(synthetic!.summary).toContain("Zero-LLM UI observation compaction");
   expect(synthetic!.summary).toContain("<ui_state_ledger>");
   expect(synthetic!.summary).toContain("memo.total=5192");
+  expect(synthetic!.summary).toContain(
+    "Active app hint: Finder (com.apple.finder)",
+  );
   expect(synthetic!.firstKeptEntryId).toBe("e3");
 
   // Rollback (enabled: false) disables both masking and zero-LLM synthetic compaction.

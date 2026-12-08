@@ -136,10 +136,14 @@ type uiExecution struct {
 	noActionStreak   int
 	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
-	guideInjected bool
-	features      computerconfig.UIFeatures
-	saveReceipts  saveReceiptTracker
-	ledger        uiStateLedger
+	guideInjected    bool
+	injectedAppHints map[string]bool
+	lastAppHintKey   string
+	pendingAppHints  []string
+	appHintPIDLookup func(context.Context, int) (string, string, bool)
+	features         computerconfig.UIFeatures
+	saveReceipts     saveReceiptTracker
+	ledger           uiStateLedger
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -256,9 +260,36 @@ func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
 	if u.features.GuideV2 {
-		return buildUIPlaybookV2(u.targetOS(), hasBrowser, hasComputer)
+		return buildUIPlaybookV2WithAppHints(u.targetOS(), hasBrowser, hasComputer, u.features.AppHints)
 	}
 	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
+}
+
+func (u *uiExecution) observeAppHint(ctx context.Context, callArgs, result json.RawMessage) {
+	if !u.features.AppHints {
+		return
+	}
+	resolver := u.appHintPIDLookup
+	if resolver == nil {
+		resolver = pidAppIdentity
+	}
+	canonicalID := extractCanonicalAppID(ctx, u.targetOS(), callArgs, result, resolver)
+	if canonicalID == "" {
+		return
+	}
+	key, hint, ok := lookupAppHint(u.targetOS(), canonicalID)
+	if !ok {
+		return
+	}
+	u.lastAppHintKey = key
+	if u.injectedAppHints == nil {
+		u.injectedAppHints = map[string]bool{}
+	}
+	if u.injectedAppHints[key] {
+		return
+	}
+	u.injectedAppHints[key] = true
+	u.pendingAppHints = append(u.pendingAppHints, hint)
 }
 
 func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
@@ -284,6 +315,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		u.syncImageGeneration(u.engine.Generation(), false)
 		u.guideInjected = false
+		u.injectedAppHints = nil
+		u.lastAppHintKey = ""
+		u.pendingAppHints = nil
 		u.ledger.Reset()
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
@@ -322,6 +356,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	scheduling, stop := schedulingContext(ctx)
 	defer stop()
 	u.receipts = nil
+	u.pendingAppHints = nil
 	u.helpCalled = false
 	u.driverFailed = false
 	u.lastDriverErr = nil
@@ -366,6 +401,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if !u.guideInjected && !(isZeroAction && err != nil) {
 		summary["ui_guide"] = u.playbook()
 		u.guideInjected = true
+	}
+	if u.features.AppHints && len(u.pendingAppHints) > 0 {
+		summary["app_hint"] = strings.Join(u.pendingAppHints, "\n")
 	}
 	if len(u.unknown) > 0 {
 		summary["unknown_actions"] = u.unknown
@@ -1906,6 +1944,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 			u.ledger.RecordDesktopWindow(int(target.PID), int64(target.WindowID), appName)
 		}
+		u.observeAppHint(ctx, call.Arguments, retained)
 	}
 	if err == nil && len(retained) <= 262144 {
 		u.lastResults[endpoint.Name] = retained
@@ -2200,12 +2239,22 @@ func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs js
 		})
 	}
 	if topic == "guide" {
-		return json.Marshal(map[string]any{
+		resp := map[string]any{
 			"topic":    "guide",
 			"os":       u.targetOS(),
 			"surfaces": u.availableNamespaces(),
 			"guide":    u.playbook(),
-		})
+		}
+		// Reset injected hints so reloading the guide after compaction/masking
+		// re-emits the active canonical app hint once.
+		u.injectedAppHints = nil
+		if u.features.AppHints && u.lastAppHintKey != "" {
+			if hint, ok := lookupAppHintByKey(u.targetOS(), u.lastAppHintKey); ok {
+				resp["app_hint"] = hint
+				u.injectedAppHints = map[string]bool{u.lastAppHintKey: true}
+			}
+		}
+		return json.Marshal(resp)
 	}
 	endpoint, ok := u.endpoints[topic]
 	if !ok {
