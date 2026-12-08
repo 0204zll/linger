@@ -1,8 +1,8 @@
 # Linger: Human and Agent collaboration centered on Rooms
 
 This monorepo uses React/Vite for Web, Go for TeamHub and the Local Computer
-Daemon, and TypeScript for the Agent Service, Document Runtime, LLM Wiki,
-Memory, and Voice services.
+Daemon, and TypeScript for the Agent Service, Channels, Document Runtime, LLM
+Wiki, Memory, and Voice services.
 
 ## Common Commands
 
@@ -10,7 +10,7 @@ Memory, and Voice services.
   in the current worktree when needed.
 - `pnpm dev`: migrate the PostgreSQL that `TEAMHUB_DATABASE_URL` names, then run
   Web, TeamHub, and the node-services process (Agent Service, Memory, LLM Wiki,
-  Document Runtime, Voice) on this machine, plus `livekit-server` from `PATH`
+  Document Runtime, Voice, Channels) on this machine, plus `livekit-server` from `PATH`
   whether or not a voice key is set. It starts no containers; the developer runs
   PostgreSQL.
 - `docker compose up --build`: build and run every service in containers,
@@ -37,8 +37,9 @@ Memory, and Voice services.
 - `apps/teamhub`: Go service owning Account, Room, Work Item, and persisted collaboration state.
 - `apps/node-services`: one Node process hosting the `agent` (Agent Service:
   Agent lifecycle, Runtime execution, and TeamHub callbacks), `memory`,
-  `llm-wiki`, `document`, and `voice` roles selected by `NODE_SERVICES_ROLES`. Agent,
-  Memory, and LLM Wiki share one HTTP port; the Document Runtime is the
+  `llm-wiki`, `document`, `voice`, and `channels` roles selected by
+  `NODE_SERVICES_ROLES`. Agent, Memory, LLM Wiki, and Channels share one HTTP
+  port; the Document Runtime is the
   Hocuspocus/Yjs protocol and BlockNote/Yjs computation adapter on its own
   port, and it loads and saves native Documents' `document_bodies` rows in
   TeamHub's database. Voice supervises isolated ASR, recorder, Live and Bridge workers from the voice-runtime package. TeamHub parses SKILL.md itself.

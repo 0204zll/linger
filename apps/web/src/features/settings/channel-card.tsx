@@ -24,7 +24,7 @@ export function ChannelStatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium",
+        "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium",
         tone === "success"
           ? "bg-[var(--app-status-success-surface)] text-app-success"
           : tone === "warning"
@@ -62,15 +62,16 @@ export function ChannelStatusBadge({
 /**
  * Shared collapsible card shell for every IM channel on Settings › Channels
  * (WeChat, iMessage, and future channels). The expand chevron and clickable
- * header only appear when the channel switch is enabled; errors that occur
- * while collapsed or off render in `collapsedNotice` directly below the header.
+ * header render whenever `collapsible ?? enabled` is true so paused bindings
+ * remain accessible; notices render in `notice` directly under the header.
  */
 export function ChannelCard({
   children,
-  collapsedNotice,
+  collapsible,
   enabled,
   expanded,
   icon,
+  notice,
   onToggle,
   onToggleExpanded,
   statusLabel,
@@ -82,10 +83,12 @@ export function ChannelCard({
   title,
 }: {
   children?: ReactNode;
-  collapsedNotice?: ReactNode;
+  /** Whether the card body can be expanded; defaults to `enabled` so configured-but-paused bindings remain accessible. */
+  collapsible?: boolean;
   enabled: boolean;
   expanded: boolean;
   icon: ReactNode;
+  notice?: ReactNode;
   onToggle: () => void;
   onToggleExpanded: () => void;
   statusLabel?: string;
@@ -97,12 +100,20 @@ export function ChannelCard({
   title: string;
 }) {
   const bodyId = useId();
-  const showBody = enabled && expanded;
+  const canExpand = collapsible ?? enabled;
+  const showBody = canExpand && expanded;
 
   const heading = (
     <>
-      {icon}
-      <div className="min-w-0">
+      <span
+        className={cn(
+          "shrink-0 transition-opacity duration-150 motion-reduce:transition-none",
+          !enabled && "opacity-65",
+        )}
+      >
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
         <span className="block truncate text-[15px] font-medium text-foreground">
           {title}
         </span>
@@ -111,90 +122,79 @@ export function ChannelCard({
             {subtitle}
           </span>
         ) : null}
-      </div>
+      </span>
     </>
   );
 
   return (
-    <section
-      aria-label={title}
-      className="overflow-hidden rounded-2xl border border-border/70 bg-card/60"
-    >
-      <div className="flex min-h-[68px] items-center justify-between gap-4 px-5 py-3.5">
-        {enabled ? (
+    <section aria-label={title} className="rounded-2xl bg-card shadow-outline">
+      <div className="flex items-center gap-3 px-4 py-3.5">
+        {canExpand ? (
           <button
             aria-controls={bodyId}
             aria-expanded={showBody}
-            className="-mx-2 -my-1.5 flex min-w-0 flex-1 items-center gap-3.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 flex-1 items-center gap-3.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onToggleExpanded}
             type="button"
           >
             {heading}
           </button>
         ) : (
-          <div className="-mx-2 -my-1.5 flex min-w-0 flex-1 items-center gap-3.5 px-2 py-1.5 text-left">
+          <div className="flex min-w-0 flex-1 items-center gap-3.5">
             {heading}
           </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-2.5">
-          {statusLabel ? (
-            <ChannelStatusBadge
-              label={statusLabel}
-              pending={statusPending}
-              tone={statusTone}
-            />
-          ) : null}
+        {statusLabel ? (
+          <ChannelStatusBadge
+            label={statusLabel}
+            pending={statusPending}
+            tone={statusTone}
+          />
+        ) : null}
 
+        <input
+          aria-label={switchLabel}
+          checked={enabled}
+          className="agent-connector-switch"
+          disabled={switchDisabled}
+          onChange={onToggle}
+          role="switch"
+          type="checkbox"
+        />
+
+        {canExpand ? (
           <button
-            aria-checked={enabled}
-            aria-label={switchLabel}
-            className={cn(
-              "relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-              enabled ? "bg-foreground" : "bg-muted-foreground/25",
-            )}
-            disabled={switchDisabled}
-            onClick={onToggle}
-            role="switch"
+            aria-controls={bodyId}
+            aria-expanded={showBody}
+            aria-label={title}
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onToggleExpanded}
+            tabIndex={-1}
             type="button"
           >
-            <span
-              aria-hidden
+            <Icon
               className={cn(
-                "block size-5 rounded-full bg-background shadow-sm transition-transform",
-                enabled ? "translate-x-4" : "translate-x-0",
+                "transition-transform duration-150 motion-reduce:transition-none",
+                showBody ? "rotate-0" : "-rotate-90",
               )}
+              icon={ArrowDown01Icon}
+              size={14}
             />
           </button>
-
-          {enabled ? (
-            <button
-              aria-controls={bodyId}
-              aria-expanded={showBody}
-              aria-label={title}
-              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={onToggleExpanded}
-              type="button"
-            >
-              <Icon
-                className={cn(
-                  "transition-transform duration-200",
-                  showBody && "rotate-180",
-                )}
-                icon={ArrowDown01Icon}
-                size={15}
-              />
-            </button>
-          ) : null}
-        </div>
+        ) : null}
       </div>
 
-      {!showBody && collapsedNotice ? (
-        <div className="px-5 pb-4">{collapsedNotice}</div>
+      {!showBody && notice ? (
+        <div className="border-t border-border/60 px-4 py-3">{notice}</div>
       ) : null}
 
       <AutoHeight open={showBody}>
-        <div className="border-t border-border/60 px-5 pb-5 pt-4" id={bodyId}>
+        <div
+          className="flex flex-col gap-4 border-t border-border/60 px-4 py-4"
+          id={bodyId}
+        >
+          {showBody ? notice : null}
           {children}
         </div>
       </AutoHeight>
