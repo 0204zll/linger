@@ -170,23 +170,25 @@ export function ModalDialog({
     >
       {standard ? (
         <>
+          {/* The title shares its row with the close button; the description
+              runs below at the dialog's full width, as wide as the footer. */}
           <header className="app-dialog-header">
-            <div className="min-w-0 flex-1">
-              <h2 className="app-dialog-title" id={headingId}>
+            <div className="app-dialog-title-row">
+              <h2 className="app-dialog-title min-w-0 flex-1" id={headingId}>
                 {title}
               </h2>
-              {description !== undefined ? (
-                <p className="app-dialog-description">{description}</p>
-              ) : null}
-            </div>
-            {headerActions !== undefined ? (
-              <div className="flex shrink-0 items-center gap-1">
-                {headerActions}
+              {headerActions !== undefined ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  {headerActions}
+                  <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+                </div>
+              ) : (
                 <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
-              </div>
-            ) : (
-              <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
-            )}
+              )}
+            </div>
+            {description !== undefined ? (
+              <p className="app-dialog-description">{description}</p>
+            ) : null}
           </header>
           <div className="app-dialog-body">{children}</div>
           {footer !== undefined ? (

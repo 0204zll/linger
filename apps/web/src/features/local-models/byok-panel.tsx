@@ -406,11 +406,11 @@ export function ByokPanel({
           <div className="relative flex flex-wrap items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate font-mono text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                <h2 className="truncate font-mono text-sm font-semibold tracking-[-0.015em] text-foreground">
                   {initialModelId}
                 </h2>
                 {active ? (
-                  <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success">
+                  <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full bg-[var(--app-status-success-surface)] px-2 text-xs font-medium text-app-success">
                     <span
                       aria-hidden
                       className="size-1.5 shrink-0 rounded-full bg-app-success"
@@ -461,7 +461,7 @@ export function ByokPanel({
         </div>
         <div className="grid grid-cols-1 gap-x-8 gap-y-3 rounded-b-2xl border-t border-border/40 bg-muted/20 px-6 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]">
           <div className="min-w-0">
-            <span className="block text-[11px] font-medium text-muted-foreground">
+            <span className="block text-xs font-medium text-muted-foreground">
               {t(m.byokUrl)}
             </span>
             <span
@@ -472,7 +472,7 @@ export function ByokPanel({
             </span>
           </div>
           <div className="shrink-0">
-            <span className="block text-[11px] font-medium text-muted-foreground">
+            <span className="block text-xs font-medium text-muted-foreground">
               {t(m.apiKey)}
             </span>
             {saved.key_saved ? (
@@ -483,7 +483,7 @@ export function ByokPanel({
                 >
                   ••••••••••••
                 </span>
-                <span className="inline-flex h-5 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success">
+                <span className="inline-flex h-5 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-xs font-medium text-app-success">
                   {t(m.byokKeySavedBadge)}
                 </span>
               </span>
@@ -510,7 +510,7 @@ export function ByokPanel({
       <div className="space-y-5 p-6">
         <div>
           <label
-            className="mb-2 block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+            className="mb-2 block text-xs font-medium tracking-[-0.01em] text-foreground"
             htmlFor={`${ids}-url`}
           >
             {t(m.byokUrl)}
@@ -521,7 +521,7 @@ export function ByokPanel({
             autoComplete="off"
             className={cn(
               byokInputClassName,
-              "font-mono text-[13px]",
+              "font-mono text-xs",
               urlInvalid && "border-destructive/40 focus:border-destructive/60",
             )}
             disabled={disabled}
@@ -546,12 +546,12 @@ export function ByokPanel({
         <div>
           <div className="mb-2 flex items-center justify-between gap-2">
             {showMaskedSavedKey ? (
-              <span className="block text-[13px] font-medium tracking-[-0.01em] text-foreground">
+              <span className="block text-xs font-medium tracking-[-0.01em] text-foreground">
                 {t(m.apiKey)}
               </span>
             ) : (
               <label
-                className="block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+                className="block text-xs font-medium tracking-[-0.01em] text-foreground"
                 htmlFor={`${ids}-key`}
               >
                 {t(m.apiKey)}
@@ -581,7 +581,7 @@ export function ByokPanel({
                 >
                   ••••••••••••
                 </span>
-                <span className="inline-flex h-5 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success">
+                <span className="inline-flex h-5 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-xs font-medium text-app-success">
                   {t(m.byokKeySavedBadge)}
                 </span>
               </span>
@@ -635,7 +635,7 @@ export function ByokPanel({
 
         <div>
           <label
-            className="mb-2 block text-[13px] font-medium tracking-[-0.01em] text-foreground"
+            className="mb-2 block text-xs font-medium tracking-[-0.01em] text-foreground"
             htmlFor={`${ids}-model`}
           >
             {t(m.model)}
@@ -708,7 +708,7 @@ export function ByokPanel({
             <>
               {byokProtocolLabels[parsedUrl.protocol]}
               {!parsedUrl.explicitEndpoint ? (
-                <span className="ml-1.5 font-mono text-[11px] text-muted-foreground/75">
+                <span className="ml-1.5 font-mono text-xs text-muted-foreground/75">
                   · {parsedUrl.endpoint}
                 </span>
               ) : null}

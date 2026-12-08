@@ -1,5 +1,6 @@
 import {
   Alert02Icon,
+  ArrowRight01Icon,
   InformationCircleIcon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
@@ -29,6 +30,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
+import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -82,7 +84,6 @@ import {
 import { AdvancedDialog } from "./local-model-details";
 import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
-import { ModelStorageSummaryRow } from "./model-storage-location";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
   MakeRoomDialog,
@@ -123,6 +124,7 @@ import {
   type LocalModelsView,
 } from "./local-models-queries";
 import {
+  blockedReason,
   buildModelGroups,
   downloadStopped,
   hostBlocker,
@@ -975,7 +977,6 @@ function ComputerModels({
             offline={offline}
             tenantId={tenantId}
           />
-          <ModelStorageSummaryRow isLocalDesktop={isLocalDesktop} view={view} />
           <Library
             blocker={blocker}
             computer={computer}
@@ -1136,10 +1137,10 @@ function Library({
     canManageAgents &&
     piReady &&
     (status?.direct_pi === true || !status?.mode || status.mode === "local");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [selectedVariants, setSelectedVariants] = useState<
-    Record<string, string>
-  >({});
+  // Each row opens and closes on its own.
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [failure, setFailure] = useState<{
     code?: string;
     modelId: string;
@@ -1211,22 +1212,12 @@ function Library({
       currentActorId,
     ],
   );
-  const anotherMeChatHref = anotherMeQuery.data?.room_id
-    ? `/t/${encodeURIComponent(tenantId)}/rooms/${encodeURIComponent(anotherMeQuery.data.room_id)}/chat`
-    : undefined;
   const entries = useMemo(
     () => (view.available ? modelEntries(view) : []),
     [view],
   );
   const sections = useMemo(() => buildModelGroups(entries), [entries]);
-  const availableCatalog = useMemo(
-    () => [
-      ...sections.available,
-      ...sections.downloadOnly,
-      ...sections.unavailable,
-    ],
-    [sections.available, sections.downloadOnly, sections.unavailable],
-  );
+  const [blockedOpen, setBlockedOpen] = useState(false);
   const find = (modelId: string) =>
     entries.find((entry) => entry.model.id === modelId);
   const mutationKey = localModelActionMutationKey(tenantId, computerId);
@@ -1397,9 +1388,6 @@ function Library({
     },
   });
   const { mutateAsync: applyAgentAssignment } = assignMutation;
-  const assigningAgentId = assignMutation.isPending
-    ? assignMutation.variables?.agent.actorId
-    : undefined;
   const sending = useMutationState({
     filters: { mutationKey, status: "pending" },
     select: (mutation) =>
@@ -1442,7 +1430,6 @@ function Library({
       (!pendingLoadInFlight &&
         (target.status === "failed" ||
           target.status === "available" ||
-          target.status === "download_only" ||
           target.status === "unavailable"))
     ) {
       setPendingSwitch(null);
@@ -1704,65 +1691,37 @@ function Library({
     !isModelSelected(entry);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
-    const selectedId = selectedVariants[group.key];
-    const entry =
-      (selectedId
-        ? group.variants.find((variant) => variant.model.id === selectedId)
-        : undefined) ?? group.defaultEntry;
+    const entry = group.defaultEntry;
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
     const canUseForAgents = canUseModelForAgents(entry);
+    // Only an engine update blocked on the driver offers it, in the details.
     const driverReason: DriverUpdateReason | undefined =
-      entry.status === "unavailable" &&
-      entry.model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED"
-        ? entry.model.availability.reason
-        : entry.model.engine_update?.available &&
-            !entry.model.engine_update.upgradeable &&
-            entry.model.engine_update.blocked_reason ===
-              "cuda_driver_update_required"
-          ? {}
-          : undefined;
+      entry.model.engine_update?.available &&
+      !entry.model.engine_update.upgradeable &&
+      entry.model.engine_update.blocked_reason === "cuda_driver_update_required"
+        ? {}
+        : undefined;
     return (
       <ModelRow
-        anotherMeChatHref={anotherMeChatHref}
         assignableAgents={assignableAgents}
-        assigningAgentId={assigningAgentId}
         computer={computer}
         disabled={offline || readOnly || switching || busy(modelId)}
         entry={entry}
-        expanded={expandedKey === group.key}
+        expanded={expandedKeys.has(group.key)}
         inSpotlight={inSpotlight}
-        isLocalDesktop={isLocalDesktop}
         key={group.key}
-        onAssignAgent={
-          entry.model.pi_model && canSwitchAgents
-            ? (agent) =>
-                assignMutation.mutate({
-                  agent,
-                  piModel: entry.model.pi_model!,
-                })
-            : undefined
-        }
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
         onDownload={() => act({ action: "download", modelId })}
-        onForceLoad={() => act({ action: "load", force: true, modelId })}
         onLoad={() => load(entry)}
-        onRecheck={!offline && !readOnly ? onRefresh : undefined}
         onRemove={() => setDialog({ kind: "remove", modelId })}
-        onSelectVariant={
-          group.variants.length > 1
-            ? (nextModelId) =>
-                setSelectedVariants((current) => ({
-                  ...current,
-                  [group.key]: nextModelId,
-                }))
-            : undefined
-        }
         onToggle={() =>
-          setExpandedKey((current) =>
-            current === group.key ? null : group.key,
-          )
+          setExpandedKeys((current) => {
+            const next = new Set(current);
+            if (!next.delete(group.key)) next.add(group.key);
+            return next;
+          })
         }
         onUnload={() => unload(entry)}
         onUpdateDriver={
@@ -1779,12 +1738,9 @@ function Library({
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
         }
-        rechecking={rechecking}
         requested={requests.get(modelId)}
         selectedForAgents={selectedForAgents}
-        showEngineBadge={sections.showEngineBadge}
         switchingForAgents={switchingModelId === modelId}
-        variants={group.variants}
         view={view}
       />
     );
@@ -1796,26 +1752,26 @@ function Library({
   }
 
   const showSpotlight = !blocker && !spotlightDismissed;
-  const spotlightEntry = sections.spotlight
-    ? ((selectedVariants[sections.spotlight.key]
-        ? sections.spotlight.variants.find(
-            (variant) =>
-              variant.model.id === selectedVariants[sections.spotlight!.key],
-          )
-        : undefined) ?? sections.spotlight.defaultEntry)
-    : undefined;
-  const spotlightNode = showSpotlight ? (
-    <FeaturedModelSpotlight
-      model={spotlightEntry?.model}
-      onDismiss={handleDismissSpotlight}
-    >
-      {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
-    </FeaturedModelSpotlight>
-  ) : sections.spotlight ? (
-    <div className="overflow-hidden rounded-2xl bg-card shadow-sm">
-      {renderModelGroup(sections.spotlight, false)}
-    </div>
-  ) : null;
+  const spotlightNode =
+    showSpotlight && !sections.featuredInstalled ? (
+      <FeaturedModelSpotlight onDismiss={handleDismissSpotlight}>
+        {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
+      </FeaturedModelSpotlight>
+    ) : null;
+  // Without its card the featured model is listed like any other: in the
+  // Market, or among the models this computer cannot use.
+  const looseFeatured = spotlightNode ? undefined : sections.spotlight;
+  const featuredBlocked =
+    looseFeatured?.defaultEntry.status === "unavailable" &&
+    blockedReason(looseFeatured.defaultEntry.model) !== "disk";
+  const marketGroups =
+    looseFeatured && !featuredBlocked
+      ? [looseFeatured, ...sections.market]
+      : sections.market;
+  const blockedGroups =
+    looseFeatured && featuredBlocked
+      ? [looseFeatured, ...sections.blocked]
+      : sections.blocked;
 
   return (
     <>
@@ -2146,67 +2102,80 @@ function Library({
             </>
           ) : (
             <section aria-label={t(m.title)} className="mt-6 grid gap-6">
-              {sections.spotlightPosition === "top" ? spotlightNode : null}
-              {sections.onComputer.length > 0 ? (
+              {sections.myModels.length > 0 ? (
                 <div className="grid gap-2">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionOnComputer)}
+                    {t(m.sectionMyModels)}
                   </h2>
                   <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                    {sections.onComputer.map((group) =>
-                      renderModelGroup(group),
-                    )}
+                    {sections.myModels.map((group) => renderModelGroup(group))}
                   </div>
                 </div>
               ) : null}
-              {availableCatalog.length > 0 || showVoiceModels ? (
-                <div className="grid gap-4">
+              {spotlightNode ||
+              marketGroups.length > 0 ||
+              blockedGroups.length > 0 ? (
+                <div className="grid gap-2">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
-                    {t(m.sectionAvailable)}
+                    {t(m.sectionModelMarket)}
                   </h2>
-                  {showVoiceModels ? (
-                    <>
-                      {availableCatalog.length > 0 ? (
-                        <div className="grid gap-2">
-                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-                            {t(m.sectionMainModel)}
-                          </h3>
-                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                            {availableCatalog.map((group) =>
-                              renderModelGroup(group),
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                      <div className="grid gap-4">
-                        <VoiceLocalModelsSection
-                          compact
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          onSwitchToCloud={onSwitchToCloud}
-                          tenantId={tenantId}
-                        />
-                        <VoiceLocalTtsModelsSection
-                          computerId={computerId}
-                          computerName={name}
-                          computerOffline={offline}
-                          headingLevel="h3"
-                          tenantId={tenantId}
-                        />
-                      </div>
-                    </>
-                  ) : (
+                  {spotlightNode}
+                  {marketGroups.length > 0 ? (
                     <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                      {availableCatalog.map((group) => renderModelGroup(group))}
+                      {marketGroups.map((group) => renderModelGroup(group))}
                     </div>
-                  )}
+                  ) : null}
+                  {blockedGroups.length > 0 ? (
+                    <div className="grid gap-2">
+                      <button
+                        aria-expanded={blockedOpen}
+                        className="flex w-fit items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={() => setBlockedOpen((open) => !open)}
+                        type="button"
+                      >
+                        <Icon
+                          className={cn(
+                            "transition-transform duration-150 motion-reduce:transition-none",
+                            blockedOpen && "rotate-90",
+                          )}
+                          icon={ArrowRight01Icon}
+                          size={14}
+                        />
+                        {t(m.sectionBlocked, {
+                          count: blockedGroups.length,
+                        })}
+                      </button>
+                      <AutoHeight open={blockedOpen}>
+                        <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                          {blockedGroups.map((group) =>
+                            renderModelGroup(group),
+                          )}
+                        </div>
+                      </AutoHeight>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-              {sections.spotlightPosition === "afterAvailable"
-                ? spotlightNode
-                : null}
+              {showVoiceModels ? (
+                <div className="grid gap-4">
+                  <VoiceLocalModelsSection
+                    compact
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    headingLevel="h2"
+                    onSwitchToCloud={onSwitchToCloud}
+                    tenantId={tenantId}
+                  />
+                  <VoiceLocalTtsModelsSection
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    headingLevel="h2"
+                    tenantId={tenantId}
+                  />
+                </div>
+              ) : null}
             </section>
           )}
         </>
@@ -2214,7 +2183,6 @@ function Library({
 
       {dialog?.kind === "advanced" ? (
         <AdvancedDialog
-          isLocalDesktop={isLocalDesktop}
           onClose={() => setDialog(null)}
           tenantId={tenantId}
           view={view}
@@ -2280,9 +2248,6 @@ function Library({
               unloadFirst,
             });
           }}
-          onRecheck={!offline && !readOnly ? onRefresh : undefined}
-          rechecking={rechecking}
-          showEngineBadge={sections.showEngineBadge}
           switchSource={
             dialog?.kind === "makeRoom" && Boolean(dialog.switchSource)
           }
@@ -2298,7 +2263,6 @@ function Library({
           onConfirm={() =>
             act({ action: "unload", modelId: dialogEntry.model.id })
           }
-          showEngineBadge={sections.showEngineBadge}
           view={view}
         />
       ) : null}
@@ -2311,7 +2275,6 @@ function Library({
           onConfirm={() =>
             act({ action: "remove", modelId: dialogEntry.model.id })
           }
-          showEngineBadge={sections.showEngineBadge}
           view={view}
         />
       ) : null}

@@ -328,24 +328,34 @@ describe("ModelsPage Voice tab", () => {
     ).toBeInTheDocument();
   });
 
-  it("splits Available into Main model, Speech-to-text, and Text-to-speech under the Local model tab", async () => {
+  it("follows the Model Market with Speech-to-text and Text-to-speech sections under the Local model tab", async () => {
     renderModelsPage({ local_speech_enabled: true });
 
     const localTab = await screen.findByRole("tab", { name: /Local model/u });
     fireEvent.click(localTab);
 
+    const market = await screen.findByRole("heading", {
+      level: 2,
+      name: "Model Market",
+    });
+    const speechToText = screen.getByRole("heading", {
+      level: 2,
+      name: "Speech-to-text",
+    });
+    const textToSpeech = screen.getByRole("heading", {
+      level: 2,
+      name: "Text-to-speech",
+    });
     expect(
-      await screen.findByRole("heading", { level: 2, name: "Available" }),
-    ).toBeInTheDocument();
+      market.compareDocumentPosition(speechToText) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
-      screen.getByRole("heading", { level: 3, name: "Main model" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 3, name: "Speech-to-text" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { level: 3, name: "Text-to-speech" }),
-    ).toBeInTheDocument();
+      speechToText.compareDocumentPosition(textToSpeech) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Available" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Main model" })).toBeNull();
     expect(await screen.findByText("SenseVoice")).toBeInTheDocument();
     expect(await screen.findByText("Kokoro")).toBeInTheDocument();
   });

@@ -4,25 +4,20 @@ import { translate } from "@/i18n/language";
 
 import {
   actionErrorCopy,
-  concurrencyCopy,
   debugBannerCopy,
-  degradedBadgeCopy,
   degradedDetailCopy,
   engineBadgeCopy,
-  engineHintCopy,
   hostBlockerCopy,
   loadNoRoomRefusalCopy,
   modelErrorCopy,
-  modelErrorShortCopy,
   pressureWarningCopy,
   unavailableCopy,
-  unavailableShortCopy,
 } from "./local-models-copy";
 import {
+  blockedReason,
   buildModelGroups,
   contextLabel,
   downloadPercent,
-  downloadStatusDetail,
   downloadStopped,
   featuredInklingEntry,
   formatGigabytes,
@@ -37,19 +32,15 @@ import {
   makesRoom,
   memoryReclaimable,
   modelBaseName,
-  modelCapabilities,
   modelEntries,
   modelGroupKey,
   modelStatus,
-  parametersLabel,
   parseLocalModelRefusalDetails,
   placeName,
   poolLabel,
   poolOtherBytes,
   poolUnaccountedBytes,
   safeModelSourceUrl,
-  speedLabel,
-  usedByBadge,
 } from "./local-models-rules";
 import {
   gb,
@@ -263,49 +254,7 @@ describe("local models rules", () => {
     expect(downloadPercent(localModel({ id: "m", name: "m" }))).toBe(0);
   });
 
-  it("unites legacy vision with structured capabilities in display order", () => {
-    expect(
-      modelCapabilities(
-        localModel({
-          capabilities: ["coding", "vision", "tool_use"],
-          id: "m",
-          name: "m",
-          vision: true,
-        }),
-      ),
-    ).toEqual(["vision", "tool_use", "coding"]);
-    expect(
-      modelCapabilities(localModel({ id: "m", name: "m", vision: true })),
-    ).toEqual(["vision"]);
-  });
-
-  it("formats parameter scale and architecture", () => {
-    const moe = localModel({
-      active_parameters: "3B",
-      architecture: "moe",
-      id: "qwen3-coder-30b:Q4_K_M",
-      name: "Qwen3 Coder 30B",
-      parameters: "30B",
-    });
-    expect(parametersLabel(moe, translate)).toBe("30B · 3B active (MoE)");
-
-    const dense = localModel({
-      architecture: "dense",
-      id: "qwen3-4b:Q4_K_M",
-      name: "Qwen3 4B",
-      parameters: "4B",
-    });
-    expect(parametersLabel(dense, translate)).toBe("4B (Dense)");
-
-    const unknownScale = localModel({
-      architecture: "dense",
-      id: "retired-model:Q4_K_M",
-      name: "Retired Model",
-    });
-    expect(parametersLabel(unknownScale, translate)).toBeUndefined();
-  });
-
-  it("identifies models on the computer and formats Agent usage chips", () => {
+  it("identifies models on the computer", () => {
     expect(
       isModelOnComputer(localModel({ id: "m", name: "M" }), "available"),
     ).toBe(false);
@@ -329,137 +278,12 @@ describe("local models rules", () => {
         "loaded",
       ),
     ).toBe(true);
-
-    expect(
-      usedByBadge(
-        {
-          model: localModel({ id: "m", name: "M", state: "loaded" }),
-          status: "loaded",
-          used_by: [{ agent_id: "a1", name: "Research" }],
-        },
-        translate,
-      ),
-    ).toBe("1 Agent");
-    expect(
-      usedByBadge(
-        {
-          model: localModel({ id: "m", name: "M", state: "idle" }),
-          status: "idle",
-          used_by: [
-            { agent_id: "a1", name: "Research" },
-            { agent_id: "a2", name: "Writer" },
-          ],
-        },
-        translate,
-      ),
-    ).toBe("2 Agents");
-    expect(
-      usedByBadge(
-        {
-          model: localModel({ id: "m", name: "M", state: "loaded" }),
-          status: "loaded",
-          used_by: [],
-        },
-        translate,
-      ),
-    ).toBeUndefined();
-    expect(
-      usedByBadge(
-        {
-          model: localModel({ id: "m", name: "M", state: "loaded" }),
-          status: "loaded",
-          used_by: [],
-        },
-        translate,
-        ["Research", "Delegate"],
-      ),
-    ).toBe("2 Agents");
-    expect(
-      usedByBadge(
-        {
-          model: localModel({ id: "m", name: "M", state: "absent" }),
-          status: "available",
-          used_by: [{ agent_id: "a1", name: "Research" }],
-        },
-        translate,
-      ),
-    ).toBeUndefined();
-    expect(
-      usedByBadge(
-        {
-          model: localModel({
-            error: { code: "NETWORK_UNAVAILABLE" },
-            id: "m",
-            name: "M",
-            state: "failed",
-          }),
-          status: "failed",
-          used_by: [{ agent_id: "a1", name: "Research" }],
-        },
-        translate,
-      ),
-    ).toBeUndefined();
   });
 
-  it("formats live download speed, ETA, prompt speed, and safe source URLs", () => {
-    const mb = 1024 * 1024;
-    expect(
-      downloadStatusDetail(
-        localModel({
-          download: {
-            bytes_per_second: 50 * mb,
-            done_bytes: 5_000 * mb,
-            step: "download",
-            total_bytes: 20_000 * mb,
-          },
-          id: "m",
-          name: "m",
-          state: "downloading",
-        }),
-        translate,
-      ),
-    ).toBe("25% · 50 MB/s · 5m left");
-    expect(
-      downloadStatusDetail(
-        localModel({
-          download: { done_bytes: 100, step: "verify", total_bytes: 100 },
-          id: "m",
-          name: "m",
-          state: "downloading",
-        }),
-        translate,
-      ),
-    ).toBe("checking file");
-    expect(
-      speedLabel(
-        localModel({
-          id: "m",
-          name: "m",
-          prompt_tokens_per_second: 612.4,
-          tokens_per_second: 46.2,
-        }),
-        translate,
-      ),
-    ).toBe("46 tokens/s · 612 prompt tokens/s");
+  it("keeps only https source URLs and formats context sizes", () => {
     expect(safeModelSourceUrl("http://example.com/model")).toBeUndefined();
     const safe = safeModelSourceUrl("https://huggingface.co/Qwen/Qwen3-4B/");
     expect(safe).toBe("https://huggingface.co/Qwen/Qwen3-4B/");
-    expect(
-      downloadStatusDetail(
-        localModel({
-          download: {
-            bytes_per_second: mb,
-            done_bytes: 0,
-            step: "download",
-            total_bytes: 3590 * mb,
-          },
-          id: "m",
-          name: "m",
-          state: "downloading",
-        }),
-        translate,
-      ),
-    ).toBe("0% · 1 MB/s · 1h left");
     expect(contextLabel(512, translate)).toBe("512 tokens");
     expect(contextLabel(131_072, translate)).toBe("128K tokens");
   });
@@ -827,12 +651,6 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
 
   it("formats actionable copy for GPU, driver, runtime, RAM, debug, and unknown fallback codes", () => {
     expect(
-      unavailableShortCopy(
-        { code: "GPU_UNSUPPORTED", gpu_vendor: "amd" },
-        translate,
-      ),
-    ).toBe("GPU not supported");
-    expect(
       unavailableCopy(
         { code: "GPU_UNSUPPORTED", gpu_vendor: "amd" },
         false,
@@ -872,26 +690,6 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       ),
     ).toContain("2.28");
     expect(
-      unavailableShortCopy(
-        {
-          code: "MEMORY_INSUFFICIENT",
-          memory_kind: "ram",
-          need_bytes: gb(16),
-        },
-        translate,
-      ),
-    ).toBe("needs 16 GB RAM");
-    expect(
-      unavailableShortCopy(
-        {
-          code: "MEMORY_INSUFFICIENT",
-          memory_kind: "vram",
-          need_bytes: gb(13.7),
-        },
-        translate,
-      ),
-    ).toBe("needs 13.7 GB VRAM");
-    expect(
       unavailableCopy(
         {
           code: "MEMORY_INSUFFICIENT",
@@ -915,9 +713,6 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
         translate,
       ),
     ).toContain("system memory (RAM)");
-    expect(unavailableShortCopy({ code: "UNAVAILABLE" }, translate)).toBe(
-      "unavailable",
-    );
     expect(
       hostBlockerCopy(
         {
@@ -950,52 +745,17 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(actionErrorCopy("LOCAL_MODEL_GPU_UNSUPPORTED", translate)).toContain(
       "supported GPU",
     );
-    expect(modelErrorShortCopy({ code: "UNKNOWN_ERROR" }, translate)).toBe(
-      "unexpected error",
-    );
     expect(modelErrorCopy({ code: "UNKNOWN_ERROR" }, translate)).toContain(
       "Something went wrong",
     );
   });
 
-  it("formats structured engine badges, hints, concurrency, and PolyStrata spotlight preference", () => {
+  it("formats structured engine badges and prefers PolyStrata for the spotlight", () => {
     expect(engineBadgeCopy("polystrata")).toBe("PolyStrata");
     expect(engineBadgeCopy("llama.cpp")).toBe("llama.cpp");
     expect(engineBadgeCopy("strata")).toBe("Strata");
     expect(engineBadgeCopy("mlx")).toBe("MLX");
     expect(engineBadgeCopy(undefined)).toBeUndefined();
-
-    expect(engineHintCopy("polystrata", "gpu", translate)).toBe(
-      "Hybrid GPU + RAM expert offload",
-    );
-    expect(engineHintCopy("polystrata", "unified", translate)).toBe(
-      "Apple Silicon Metal acceleration",
-    );
-    expect(engineHintCopy("polystrata", "none", translate, "darwin")).toBe(
-      "Apple Silicon Metal acceleration",
-    );
-    expect(engineHintCopy("strata", "gpu", translate)).toBe(
-      "Hybrid GPU + RAM expert scheduling",
-    );
-    expect(engineHintCopy("strata", "unified", translate)).toBe(
-      "Apple Silicon Metal scheduling",
-    );
-    expect(engineHintCopy("llama.cpp", "gpu", translate)).toBe(
-      "All-in-VRAM native engine",
-    );
-    expect(engineHintCopy("llama.cpp", "unified", translate)).toBe(
-      "Unified memory native engine",
-    );
-    expect(engineHintCopy("llama.cpp", "system", translate)).toBe(
-      "System memory native engine",
-    );
-    expect(engineHintCopy("llama.cpp", "none", translate)).toBeUndefined();
-    expect(engineHintCopy(undefined, "gpu", translate)).toBeUndefined();
-
-    expect(concurrencyCopy(1, translate)).toBe("1 request at a time");
-    expect(concurrencyCopy(2, translate)).toBe("2 concurrent requests");
-    expect(concurrencyCopy(0, translate)).toBeUndefined();
-    expect(concurrencyCopy(undefined, translate)).toBeUndefined();
 
     const polyEntry = {
       ...modelView(
@@ -1200,7 +960,7 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     ).toContain("PolyStrata requires NVIDIA driver 580+");
   });
 
-  it("groups sibling quantizations by structured source_url, moves unavailable spotlight below available, and keeps extra active variants visible", () => {
+  it("groups sibling quantizations by structured source_url, keeps a model too large for the computer out of the Market, and keeps extra active variants visible", () => {
     const qwenRepo = "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF";
     const flashRepo = "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF";
     const inklingRepo = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF";
@@ -1334,21 +1094,20 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       }),
     );
     const mac16Sections = buildModelGroups(mac16Entries);
-    expect(mac16Sections.showEngineBadge).toBe(false);
-    expect(mac16Sections.spotlightPosition).toBe("afterAvailable");
-    expect(mac16Sections.available.map((g) => g.defaultEntry.model.id)).toEqual(
-      ["ornith-1.5-9b:Q4_K_M"],
-    );
-    expect(mac16Sections.unavailable).toHaveLength(1);
-    expect(
-      mac16Sections.unavailable[0]!.variants.map((v) => v.model.id),
-    ).toEqual([
+    expect(mac16Sections.spotlight?.defaultEntry.status).toBe("unavailable");
+    expect(mac16Sections.featuredInstalled).toBe(false);
+    expect(mac16Sections.myModels).toEqual([]);
+    expect(mac16Sections.market.map((g) => g.defaultEntry.model.id)).toEqual([
+      "ornith-1.5-9b:Q4_K_M",
+    ]);
+    expect(mac16Sections.blocked).toHaveLength(1);
+    expect(mac16Sections.blocked[0]!.variants.map((v) => v.model.id)).toEqual([
       "qwen3.8-flash-next-iq2xs:GSQ-RCO-IQ2_XS",
       "qwen3.8-flash-next-iq3s:GSQ-RCO-IQ3_S",
     ]);
-    expect(mac16Sections.unavailableAllMemory).toBe(true);
 
-    // When two variants of the same model are both active on computer, both surface in onComputer.
+    // When two variants of the same model are both active on the computer,
+    // both stay visible: the loaded one in My Models, the download in the Market.
     const dualActiveEntries = modelEntries(
       macView({
         models: [
@@ -1381,8 +1140,11 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     );
     const dualActiveSections = buildModelGroups(dualActiveEntries);
     expect(
-      dualActiveSections.onComputer.map((g) => g.defaultEntry.model.id),
-    ).toEqual(["qwen3.8-27b:UD-Q4_K_M", "qwen3.8-27b-iq3s:UD-IQ3_S"]);
+      dualActiveSections.myModels.map((g) => g.defaultEntry.model.id),
+    ).toEqual(["qwen3.8-27b:UD-Q4_K_M"]);
+    expect(
+      dualActiveSections.market.map((g) => g.defaultEntry.model.id),
+    ).toEqual(["qwen3.8-27b-iq3s:UD-IQ3_S"]);
   });
 
   it("gates elastic pre-load checks against minimum_memory_bytes and parses refusal details", () => {
@@ -1444,10 +1206,6 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       requested_posture: { context_tokens: 65_536, slots: 2 },
       state: "loaded",
     });
-    expect(degradedBadgeCopy(degraded, translate)).toEqual({
-      label: "Low-memory mode · 1 slot · 32K",
-      title: "Requested: 2 slots · 64K → Active: 1 slot · 32K",
-    });
     expect(degradedDetailCopy(degraded, translate)).toBe(
       "Running in low-memory mode (1 slot · 32K instead of 2 slots · 64K) to fit current memory.",
     );
@@ -1455,16 +1213,13 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       pressureWarningCopy(degraded.memory_pressure_warning, translate),
     ).toEqual({
       detail:
-        "Loaded under tight memory — closing unused apps improves responsiveness.",
+        "Running under tight memory — closing unused apps improves responsiveness.",
       label: "Tight memory",
     });
   });
 
   it("surfaces INVALID_STATE detail in model errors and action refusals", () => {
     const detail = "Model is retired; remove it to free disk space.";
-    expect(
-      modelErrorShortCopy({ code: "INVALID_STATE", detail }, translate),
-    ).toBe(detail);
     expect(modelErrorCopy({ code: "INVALID_STATE", detail }, translate)).toBe(
       detail,
     );
@@ -1687,7 +1442,7 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     );
   });
 
-  it("classifies ready, download_only, standby_no_room, and blocked states cleanly with dev111 compatibility", () => {
+  it("classifies an absent model by whether this computer could ever hold it", () => {
     const ready = localModel({
       availability: { downloadable: true },
       fit: "gpu",
@@ -1697,30 +1452,32 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       pool: "gpu:0",
       state: "absent",
     });
-    const downloadOnlyVram = localModel({
+    // Memory in use right now does not stop a model that fits from downloading.
+    const memoryBusy = localModel({
       availability: {
         downloadable: true,
         reason: {
           code: "MEMORY_INSUFFICIENT",
           have_bytes: gb(8),
           memory_kind: "vram",
-          need_bytes: gb(24),
+          need_bytes: gb(14),
         },
       },
-      fit: "none",
-      id: "dl-only-vram:Q4",
-      memory_bytes: gb(24),
-      name: "Download Only 24B",
-      pool: undefined,
+      fit: "gpu",
+      id: "memory-busy:Q4",
+      memory_bytes: gb(14),
+      name: "Memory Busy 14B",
+      pool: "gpu:0",
       state: "absent",
     });
-    // Mixed rollout: newer localmodels + older daemon that omitted availability.reason.
-    const downloadOnlyNoReason = localModel({
+    // Mixed rollout: a newer localmodels that still offers a download of a
+    // model larger than the computer's total memory.
+    const tooLargeDownloadable = localModel({
       availability: { downloadable: true },
       fit: "none",
-      id: "dl-only-no-reason:Q4",
+      id: "too-large:Q4",
       memory_bytes: gb(24),
-      name: "Download Only No Reason",
+      name: "Too Large 24B",
       pool: undefined,
       state: "absent",
     });
@@ -1735,14 +1492,31 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
           need_bytes: gb(24),
         },
       },
-      fit: "none",
+      fit: "gpu",
       id: "legacy-blocked:Q4",
       memory_bytes: gb(24),
       name: "Legacy Blocked 24B",
-      pool: undefined,
+      pool: "gpu:0",
       state: "absent",
     });
-    const diskBlocked = localModel({
+    const diskShort = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "DISK_INSUFFICIENT",
+          have_bytes: gb(10),
+          need_bytes: gb(40),
+        },
+      },
+      fit: "gpu",
+      id: "disk-short:Q4",
+      memory_bytes: gb(6),
+      name: "Disk Short 9B",
+      pool: "gpu:0",
+      state: "absent",
+    });
+    // Freeing disk would not help a model this computer can never run.
+    const diskShortTooLarge = localModel({
       availability: {
         downloadable: false,
         reason: {
@@ -1752,10 +1526,22 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
         },
       },
       fit: "none",
-      id: "disk-blocked:Q4",
+      id: "disk-too-large:Q4",
       memory_bytes: gb(24),
-      name: "Disk Blocked 70B",
+      name: "Disk Too Large 70B",
       pool: undefined,
+      state: "absent",
+    });
+    const unsupported = localModel({
+      availability: {
+        downloadable: false,
+        reason: { code: "GPU_UNSUPPORTED", gpu_vendor: "amd" },
+      },
+      fit: "gpu",
+      id: "unsupported:Q4",
+      memory_bytes: gb(6),
+      name: "Unsupported 4B",
+      pool: "gpu:0",
       state: "absent",
     });
     const standbyNoRoom = localModel({
@@ -1785,22 +1571,52 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       pool: "gpu:0",
       state: "idle",
     });
+    const failedLoad = localModel({
+      error: { code: "ENGINE_START_FAILED" },
+      id: "failed-load:Q4",
+      memory_bytes: gb(6),
+      name: "Failed Load 4B",
+      state: "failed",
+    });
+    const stoppedDownload = localModel({
+      error: { code: "DOWNLOAD_FAILED" },
+      id: "stopped:Q4",
+      memory_bytes: gb(6),
+      name: "Stopped 4B",
+      state: "failed",
+    });
 
     expect(modelStatus(ready)).toBe("available");
     expect(hasMemoryFitShortfall(ready)).toBe(false);
-
-    expect(modelStatus(downloadOnlyVram)).toBe("download_only");
-    expect(hasMemoryFitShortfall(downloadOnlyVram)).toBe(true);
-    expect(isActiveOnComputer("download_only")).toBe(false);
-    expect(isModelOnComputer(downloadOnlyVram, "download_only")).toBe(false);
-
-    expect(modelStatus(downloadOnlyNoReason)).toBe("download_only");
-    expect(hasMemoryFitShortfall(downloadOnlyNoReason)).toBe(true);
-
-    // Legacy dev111 downloadable: false MUST remain blocked, never download_only.
+    expect(modelStatus(memoryBusy)).toBe("available");
+    expect(isModelOnComputer(memoryBusy, "available")).toBe(false);
+    expect(isActiveOnComputer("available")).toBe(false);
+    expect(isActiveOnComputer("unavailable")).toBe(false);
+    expect(isActiveOnComputer("failed")).toBe(true);
+    expect(modelStatus(tooLargeDownloadable)).toBe("unavailable");
     expect(modelStatus(legacyMemoryBlocked)).toBe("unavailable");
+    expect(modelStatus(diskShort)).toBe("unavailable");
+    expect(modelStatus(unsupported)).toBe("unavailable");
 
-    expect(modelStatus(diskBlocked)).toBe("unavailable");
+    expect(blockedReason(tooLargeDownloadable)).toBe("too_large");
+    expect(blockedReason(legacyMemoryBlocked)).toBe("too_large");
+    expect(blockedReason(diskShort)).toBe("disk");
+    expect(blockedReason(diskShortTooLarge)).toBe("too_large");
+    // A driver or hardware reason names the problem better than size.
+    expect(
+      blockedReason(
+        localModel({
+          availability: {
+            downloadable: false,
+            reason: { code: "DRIVER_UPDATE_REQUIRED" },
+          },
+          fit: "none",
+          id: "driver-blocked",
+          name: "Driver blocked",
+        }),
+      ),
+    ).toBe("unsupported");
+    expect(blockedReason(unsupported)).toBe("unsupported");
 
     expect(isStandbyNoRoomModel(standbyNoRoom)).toBe(true);
     expect(hasMemoryFitShortfall(standbyNoRoom)).toBe(true);
@@ -1809,42 +1625,42 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(isStandbyNoRoomModel(standbyNormalIdle)).toBe(false);
     expect(modelStatus(standbyNormalIdle)).toBe("idle");
 
-    // Ordering: onComputer -> available -> downloadOnly -> unavailable.
     const view = labView({
       models: [
-        modelView(diskBlocked),
-        modelView(downloadOnlyVram),
+        modelView(diskShortTooLarge),
+        modelView(diskShort),
+        modelView(tooLargeDownloadable),
         modelView(legacyMemoryBlocked),
+        modelView(unsupported),
+        modelView(memoryBusy),
         modelView(ready),
         modelView(standbyNoRoom),
         modelView(standbyNormalIdle),
+        modelView(failedLoad),
+        modelView(stoppedDownload),
       ],
     });
-    const entries = modelEntries(view);
-    expect(entries.map((entry) => `${entry.model.id}:${entry.status}`)).toEqual(
-      [
-        "standby-ok:Q4:idle",
-        "standby-fit-none:Q4:idle",
-        "ready:Q4:available",
-        "dl-only-vram:Q4:download_only",
-        "disk-blocked:Q4:unavailable",
-        "legacy-blocked:Q4:unavailable",
-      ],
-    );
-    const sections = buildModelGroups(entries);
-    expect(sections.onComputer.map((g) => g.defaultEntry.model.id)).toEqual([
-      "standby-ok:Q4",
+    const sections = buildModelGroups(modelEntries(view));
+    const ids = (groups: typeof sections.market) =>
+      groups.map((g) => g.defaultEntry.model.id).sort();
+    // Installed models, including a failed load, are My Models.
+    expect(ids(sections.myModels)).toEqual([
+      "failed-load:Q4",
       "standby-fit-none:Q4",
+      "standby-ok:Q4",
     ]);
-    expect(sections.available.map((g) => g.defaultEntry.model.id)).toEqual([
+    // A stopped download and a model short only of disk can still be had.
+    expect(ids(sections.market)).toEqual([
+      "disk-short:Q4",
+      "memory-busy:Q4",
       "ready:Q4",
+      "stopped:Q4",
     ]);
-    expect(sections.downloadOnly.map((g) => g.defaultEntry.model.id)).toEqual([
-      "dl-only-vram:Q4",
-    ]);
-    expect(sections.unavailable.map((g) => g.defaultEntry.model.id)).toEqual([
-      "disk-blocked:Q4",
+    expect(ids(sections.blocked)).toEqual([
+      "disk-too-large:Q4",
       "legacy-blocked:Q4",
+      "too-large:Q4",
+      "unsupported:Q4",
     ]);
 
     // localSwitchTargets prefers loadable idle models over fit="none" standby ones.
@@ -1854,7 +1670,7 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     ]);
   });
 
-  it("keeps driver-update blockers ahead of download-only variants and moves download-only spotlight below fitting models", () => {
+  it("features a driver-blocked Inkling variant, keeps it out of the Market until installed, then lists it in My Models", () => {
     const driverBlockedPoly = localModel({
       availability: {
         downloadable: false,
@@ -1904,7 +1720,7 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
       "inkling-2-mini-q3-poly:UD-Q3_K_XL",
     );
 
-    // When Inkling is download-only and another model fits, spotlight moves below Available.
+    // Whatever its state, an Inkling that is not installed stays the spotlight.
     const fittingOther = localModel({
       availability: { downloadable: true },
       fit: "gpu",
@@ -1921,6 +1737,39 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
         }),
       ),
     );
-    expect(mixedSections.spotlightPosition).toBe("afterAvailable");
+    expect(mixedSections.spotlight?.defaultEntry.model.id).toBe(
+      "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+    );
+    expect(mixedSections.featuredInstalled).toBe(false);
+    expect(mixedSections.market.map((g) => g.defaultEntry.model.id)).toEqual([
+      "gemma3-4b:Q4_K_M",
+    ]);
+    expect(mixedSections.blocked).toEqual([]);
+
+    // Once installed, it is an ordinary row in My Models.
+    const installedSections = buildModelGroups(
+      modelEntries(
+        labView({
+          models: [
+            modelView({
+              ...downloadOnlyLlama,
+              availability: { downloadable: true },
+              fit: "gpu",
+              pool: "gpu:0",
+              state: "idle",
+            }),
+            modelView(fittingOther),
+          ],
+        }),
+      ),
+    );
+    expect(installedSections.spotlight).toBeUndefined();
+    expect(installedSections.featuredInstalled).toBe(true);
+    expect(
+      installedSections.myModels.map((g) => g.defaultEntry.model.id),
+    ).toEqual(["inkling-2-mini-iq3xxs:UD-IQ3_XXS"]);
+    expect(
+      installedSections.market.map((g) => g.defaultEntry.model.id),
+    ).toEqual(["gemma3-4b:Q4_K_M"]);
   });
 });

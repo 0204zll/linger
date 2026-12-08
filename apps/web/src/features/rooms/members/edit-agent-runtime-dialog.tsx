@@ -329,7 +329,7 @@ export function EditAgentRuntimeDialog({
           !unavailable &&
           localReady &&
           selection.modelOptions.length > 0 ? (
-            <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">
+            <p className="pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs text-muted-foreground">
               <RichMessage
                 message={createAgentMessages.manageModels}
                 tags={{ link: modelsLink }}

@@ -1639,10 +1639,19 @@ a[href][aria-disabled="true"],
 }
 
 .app-dialog-header {
+  padding: 16px 20px 12px;
+}
+
+/* The close button's icon sits 6px inside its box; pulling the box out by
+   that much lines the icon up with the footer buttons' right edge. */
+.app-dialog-title-row {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 16px 16px 12px 20px;
+}
+
+.app-dialog-title-row > :last-child {
+  margin-right: -6px;
 }
 
 .app-dialog-title {
@@ -1654,7 +1663,7 @@ a[href][aria-disabled="true"],
 }
 
 .app-dialog-description {
-  margin-top: 2px;
+  margin-top: 12px;
   font-size: 0.875rem;
   color: hsl(var(--town-muted-foreground));
 }

@@ -20,7 +20,7 @@ export const createAgentMessages = defineMessages("createAgent", {
   noRuntimes: "No runtimes available",
   model: "Model",
   noModels: "No models available",
-  manageModels: "Manage downloaded models in <link>Settings › Models</link>.",
+  manageModels: "Get more models in <link>Settings › Models</link>.",
   downloadModel:
     "Download and load a local model in <link>Settings › Models</link> to run Agents with Pi on this computer.",
   noRuntimeModels:

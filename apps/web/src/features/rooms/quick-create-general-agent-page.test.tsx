@@ -1181,7 +1181,7 @@ describe("quick Local Agent creation", () => {
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
   });
 
-  it("marks downloaded unloaded Pi local models as Standby in Create local agent", async () => {
+  it("lists a downloaded, stopped Pi local model without quantization or state in Create local agent", async () => {
     const runtime = await testRuntime();
     const computer = runtime.seed.localComputers[0]!;
     runtime.seed.localComputers = [
@@ -1249,7 +1249,7 @@ describe("quick Local Agent creation", () => {
     const list = await openSetting("Model");
     expect(
       await within(list).findByRole("option", {
-        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby.*Local · Q4_K_M/u,
+        name: /Spark-X2\.6 4B \(Q4_K_M\).*Local/u,
       }),
     ).toBeVisible();
     expect(

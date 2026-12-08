@@ -103,32 +103,6 @@ const modelErrorCauses = {
   { withPath: Message; withoutPath: Message }
 >;
 
-const modelErrorsShort: Record<
-  Schemas["LocalModelErrorCode"],
-  Message<string> | undefined
-> = {
-  CANCELLED: m.shortCancelled,
-  CHECKSUM_MISMATCH: m.shortChecksumMismatch,
-  DISK_INSUFFICIENT: m.shortDiskInsufficient,
-  DOWNLOAD_FAILED: undefined,
-  DRIVER_UPDATE_REQUIRED: m.shortDriverUpdateRequired,
-  ENGINE_START_FAILED: m.shortEngineStartFailed,
-  GATEWAY_REGISTRATION_FAILED: m.shortGatewayRegistrationFailed,
-  GPU_UNSUPPORTED: m.shortGpuUnsupported,
-  HEALTH_CHECK_FAILED: m.shortHealthCheckFailed,
-  INVALID_STATE: m.shortBusy,
-  JOB_RUNNING: m.shortBusy,
-  LOAD_NO_ROOM: m.shortLoadNoRoom,
-  MEMORY_INSUFFICIENT: m.shortMemoryInsufficient,
-  MODEL_FILES_MISSING: m.shortModelFilesMissing,
-  MODEL_UNKNOWN: m.shortModelUnknown,
-  NETWORK_UNAVAILABLE: m.shortNetworkUnavailable,
-  OUT_OF_MEMORY: m.shortOutOfMemory,
-  PLATFORM_UNSUPPORTED: m.shortNotForComputer,
-  RUNTIME_DEPENDENCY_MISSING: m.shortRuntimeDependencyMissing,
-  UNKNOWN_ERROR: m.shortUnknownError,
-};
-
 /** Whether an async model error code represents a memory headroom load failure. */
 export function isMemoryLoadErrorCode(
   code: Schemas["LocalModelError"]["code"] | undefined,
@@ -152,33 +126,6 @@ function formatLoadShortfallCopy(
   return t(m.errorLoadNoRoomShortfallOnly, {
     shortfall: formatGigabytes(shortfall, t),
   });
-}
-
-/** Short failure summary for a collapsed model row; undefined when the status label suffices. */
-export function modelErrorShortCopy(
-  error: Schemas["LocalModelError"] | undefined,
-  t: Translate,
-) {
-  if (!error) return undefined;
-  if (error.code === "INVALID_STATE" && error.detail?.trim()) {
-    return error.detail.trim();
-  }
-  if (isMemoryLoadErrorCode(error.code)) {
-    const shortfall = loadNoRoomShortfallBytes({
-      freeBytes: error.free_bytes,
-      needBytes: error.need_bytes,
-      shortfallBytes: error.shortfall_bytes,
-    });
-    if (shortfall !== undefined) {
-      return t(m.shortLoadNoRoomShortfall, {
-        shortfall: formatGigabytes(shortfall, t),
-      });
-    }
-  }
-  const message = Object.hasOwn(modelErrorsShort, error.code)
-    ? modelErrorsShort[error.code]
-    : m.shortUnknownError;
-  return message ? t(message) : undefined;
 }
 
 /**
@@ -230,30 +177,6 @@ export function memoryInsufficientRefusalCopy(
   t: Translate,
 ): string {
   return formatLoadShortfallCopy(refusal, t) ?? t(m.refusalMemoryInsufficient);
-}
-
-/** Compact pill and tooltip for a loaded model running on a lower-memory posture. */
-export function degradedBadgeCopy(
-  model: Schemas["LocalModel"],
-  t: Translate,
-): { label: string; title?: string } | undefined {
-  if (model.state !== "loaded" || !model.degraded) return undefined;
-  const effective = model.effective_posture
-    ? postureSummary(model.effective_posture, t)
-    : undefined;
-  const requested = model.requested_posture
-    ? postureSummary(model.requested_posture, t)
-    : undefined;
-  return {
-    label: effective
-      ? t(m.lowMemoryModePillPosture, { posture: effective })
-      : t(m.lowMemoryModePill),
-    ...(effective && requested
-      ? {
-          title: t(m.degradedPostureTooltip, { effective, requested }),
-        }
-      : {}),
-  };
 }
 
 /** Expanded details explanation for a loaded model running in low-memory mode. */
@@ -317,34 +240,6 @@ function memoryShortfallNeedBytes(
   return model.memory_bytes > 0 ? model.memory_bytes : undefined;
 }
 
-/**
- * Short warning label for a model that cannot currently fit in VRAM/RAM,
- * shared by download-only rows and standby rows awaiting memory headroom.
- */
-export function memoryLoadShortfallShortCopy(
-  model: MemoryShortfallSource,
-  t: Translate,
-): string {
-  const reason =
-    model.availability.reason?.code === "MEMORY_INSUFFICIENT"
-      ? model.availability.reason
-      : undefined;
-  const needBytes = memoryShortfallNeedBytes(model);
-  if (reason?.memory_kind === "vram") {
-    return needBytes === undefined
-      ? t(m.shortLoadNeedsVram)
-      : t(m.shortLoadNeedsVramSize, { need: formatGigabytes(needBytes, t) });
-  }
-  if (reason?.memory_kind === "ram") {
-    return needBytes === undefined
-      ? t(m.shortLoadNeedsRam)
-      : t(m.shortLoadNeedsRamSize, { need: formatGigabytes(needBytes, t) });
-  }
-  return needBytes === undefined
-    ? t(m.shortLoadNeedsMemory)
-    : t(m.shortLoadNeedsMemorySize, { need: formatGigabytes(needBytes, t) });
-}
-
 type MemoryNeedMessage = Message<`${string}{need}${string}`>;
 type MemorySizesMessage = Message<`${string}{need}${string}{have}${string}`>;
 
@@ -357,16 +252,6 @@ interface MemoryShortfallDetailMessages {
   vram: Message<string>;
   vramSizes: MemorySizesMessage;
 }
-
-const downloadOnlyDetailMessages: MemoryShortfallDetailMessages = {
-  memory: m.downloadOnlyMemory,
-  memoryNeedOnly: m.downloadOnlyMemoryNeedOnly,
-  memorySizes: m.downloadOnlyMemorySizes,
-  ram: m.downloadOnlyRam,
-  ramSizes: m.downloadOnlyRamSizes,
-  vram: m.downloadOnlyVram,
-  vramSizes: m.downloadOnlyVramSizes,
-};
 
 const standbyShortfallDetailMessages: MemoryShortfallDetailMessages = {
   memory: m.standbyShortfallMemory,
@@ -410,14 +295,6 @@ function memoryShortfallDetailCopy(
   return t(messages.memory);
 }
 
-/** Full amber warning explaining why a downloadable model downloads to standby only. */
-export function downloadOnlyDetailCopy(
-  model: MemoryShortfallSource,
-  t: Translate,
-): string {
-  return memoryShortfallDetailCopy(model, downloadOnlyDetailMessages, t);
-}
-
 /** Full amber standby callout for an on-disk `idle` model currently short on VRAM/RAM. */
 export function standbyMemoryShortfallCopy(
   model: MemoryShortfallSource,
@@ -427,51 +304,6 @@ export function standbyMemoryShortfallCopy(
 }
 
 type AvailabilityReason = Schemas["LocalModelAvailabilityReason"];
-
-/** The short reason on a row that can't be downloaded. */
-export function unavailableShortCopy(
-  reason: AvailabilityReason | undefined,
-  t: Translate,
-) {
-  if (!reason || reason.code === "PLATFORM_UNSUPPORTED")
-    return t(m.shortNotForComputer);
-  switch (reason.code) {
-    case "GPU_UNSUPPORTED":
-      return t(m.shortGpuUnsupported);
-    case "DRIVER_UPDATE_REQUIRED":
-      return t(m.shortDriverUpdateRequired);
-    case "RUNTIME_DEPENDENCY_MISSING":
-      return t(m.shortRuntimeDependencyMissing);
-    case "UNAVAILABLE":
-      return t(m.shortUnavailable);
-    case "DISK_INSUFFICIENT":
-      return reason.need_bytes === undefined
-        ? t(m.shortNeedsDisk)
-        : t(m.shortNeedsDiskSize, {
-            need: formatGigabytes(reason.need_bytes, t),
-          });
-    case "MEMORY_INSUFFICIENT":
-      if (reason.memory_kind === "ram") {
-        return reason.need_bytes === undefined
-          ? t(m.shortNeedsSystemMemory)
-          : t(m.shortNeedsSystemMemorySize, {
-              need: formatGigabytes(reason.need_bytes, t),
-            });
-      }
-      if (reason.memory_kind === "vram") {
-        return reason.need_bytes === undefined
-          ? t(m.shortNeedsVram)
-          : t(m.shortNeedsVramSize, {
-              need: formatGigabytes(reason.need_bytes, t),
-            });
-      }
-      return reason.need_bytes === undefined
-        ? t(m.shortNeedsMemory)
-        : t(m.shortNeedsSize, { need: formatGigabytes(reason.need_bytes, t) });
-    default:
-      return t(m.shortUnavailable);
-  }
-}
 
 /** The full reason a model can't be downloaded, shown in its details. */
 export function unavailableCopy(
@@ -704,83 +536,7 @@ export function libraryUnavailableCopy(
   return { body: t(copy.body), title: t(copy.title, { computer }) };
 }
 
-const capabilityLabels: Record<
-  Schemas["LocalModelCapability"],
-  Message<string>
-> = {
-  coding: m.capabilityCoding,
-  multilingual: m.capabilityMultilingual,
-  reasoning: m.capabilityReasoning,
-  tool_use: m.capabilityToolUse,
-  vision: m.capabilityVision,
-};
-
-/** Human-readable badge label for a verified model capability. */
-export function capabilityCopy(
-  capability: Schemas["LocalModelCapability"],
-  t: Translate,
-) {
-  return Object.hasOwn(capabilityLabels, capability)
-    ? t(capabilityLabels[capability])
-    : capability;
-}
-
-const architectureLabels: Record<
-  Schemas["LocalModelArchitecture"],
-  Message<string>
-> = {
-  dense: m.architectureDense,
-  moe: m.architectureMoe,
-};
-
-/** Human-readable architecture label for display in model details. */
-export function architectureCopy(
-  architecture: Schemas["LocalModelArchitecture"],
-  t: Translate,
-) {
-  return Object.hasOwn(architectureLabels, architecture)
-    ? t(architectureLabels[architecture])
-    : architecture;
-}
-
 export { engineBadgeCopy };
-
-/** Concise explanation of how this inference engine uses memory, for details. */
-export function engineHintCopy(
-  engine: Schemas["LocalModelEngine"] | undefined,
-  fit: Schemas["LocalModelFit"],
-  t: Translate,
-  platform?: Schemas["LocalModelHost"]["platform"],
-): string | undefined {
-  const unified =
-    fit === "unified" || (fit === "none" && platform === "darwin");
-  switch (engine) {
-    case "polystrata":
-      return t(
-        unified ? m.engineHintPolystrataUnified : m.engineHintPolystrata,
-      );
-    case "strata":
-      return t(unified ? m.engineHintStrataUnified : m.engineHintStrata);
-    case "llama.cpp":
-      if (fit === "gpu") return t(m.engineHintLlamaCpp);
-      if (fit === "unified") return t(m.engineHintLlamaCppUnified);
-      if (fit === "system") return t(m.engineHintLlamaCppSystem);
-      return undefined;
-    default:
-      return undefined;
-  }
-}
-
-/** Human-readable concurrency slot summary from the structured `concurrency` field. */
-export function concurrencyCopy(
-  concurrency: number | undefined,
-  t: Translate,
-): string | undefined {
-  if (concurrency === undefined || concurrency < 1) return undefined;
-  return concurrency === 1
-    ? t(m.concurrencySingle)
-    : t(m.concurrencyMultiple, { count: concurrency });
-}
 
 const modelSourceRefusals: Record<
   Schemas["ModelSourceErrorCode"],
@@ -899,174 +655,3 @@ export const byokProtocolLabels: Record<Schemas["ByokProtocol"], string> = {
   "openai-chat": "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
 };
-
-const quantFidelityLabels: Record<
-  Schemas["LocalModelQuantFidelity"],
-  Message<string>
-> = {
-  balanced: m.quantFidelityBalanced,
-  compact: m.quantFidelityCompact,
-  high_fidelity_compact: m.quantFidelityHighFidelityCompact,
-  near_lossless: m.quantFidelityNearLossless,
-  ultra_compact: m.quantFidelityUltraCompact,
-};
-
-/**
- * Plain-language quantization tier from the Computer's structured
- * `quant_fidelity`, so a compact quantization reads by what it keeps rather
- * than by its bit width. Undefined when the Computer did not say.
- */
-export function quantFidelityCopy(
-  fidelity: Schemas["LocalModelQuantFidelity"] | undefined,
-  t: Translate,
-): string | undefined {
-  if (!fidelity || !Object.hasOwn(quantFidelityLabels, fidelity)) {
-    return undefined;
-  }
-  return t(quantFidelityLabels[fidelity]);
-}
-
-/** The quantization written for people: "High-fidelity compact · GSQ-RCO-IQ3_S", else the raw quant. */
-export function quantDisplayCopy(
-  model: Pick<Schemas["LocalModel"], "quant" | "quant_fidelity">,
-  t: Translate,
-): string {
-  const fidelity = quantFidelityCopy(model.quant_fidelity, t);
-  return fidelity
-    ? t(m.quantFidelityWithQuant, { fidelity, quant: model.quant })
-    : model.quant;
-}
-
-/**
- * The savings against the larger Q4-class sibling localmodels compared this
- * build with: "Saves 5.8 GB download · 5.1 GB VRAM vs UD-Q4_K_XL".
- */
-export function baselineSavingsCopy(
-  model: Pick<Schemas["LocalModel"], "baseline_comparison" | "offload_mode">,
-  t: Translate,
-): string | undefined {
-  const comparison = model.baseline_comparison;
-  if (
-    !comparison ||
-    (comparison.download_saved_bytes <= 0 && comparison.memory_saved_bytes <= 0)
-  ) {
-    return undefined;
-  }
-  const values = {
-    download: formatGigabytes(comparison.download_saved_bytes, t),
-    memory: formatGigabytes(comparison.memory_saved_bytes, t),
-    reference: comparison.reference_quant,
-  };
-  const unifiedOrCpu =
-    model.offload_mode === "unified" || model.offload_mode === "cpu";
-  if (comparison.download_saved_bytes <= 0) {
-    return t(
-      unifiedOrCpu ? m.baselineSavingsMemoryOnly : m.baselineSavingsVramOnly,
-      values,
-    );
-  }
-  if (comparison.memory_saved_bytes <= 0) {
-    return t(m.baselineSavingsDownload, values);
-  }
-  return t(
-    unifiedOrCpu ? m.baselineSavingsMemory : m.baselineSavingsVram,
-    values,
-  );
-}
-
-/**
- * Short explanation for GSQ-RCO quantization without promising near-lossless
- * unless localmodels reported `quant_fidelity === "near_lossless"`.
- */
-export function quantMethodHintCopy(
-  model: Pick<Schemas["LocalModel"], "quant_fidelity" | "quant_method">,
-  t: Translate,
-): string | undefined {
-  if (model.quant_method !== "gsq_rco") return undefined;
-  return t(
-    model.quant_fidelity === "near_lossless"
-      ? m.quantHintGsqRcoNearLossless
-      : m.quantHintGsqRcoCompact,
-  );
-}
-
-const offloadModeLabels: Record<
-  Schemas["LocalModelOffloadMode"],
-  Message<string>
-> = {
-  cpu: m.offloadCpu,
-  gpu_resident: m.offloadGpuResident,
-  hybrid_gpu_ram: m.offloadHybridGpuRam,
-  unified: m.offloadUnified,
-};
-
-/**
- * How the model holds memory, with its request slots when known:
- * "Full GPU · 2 slots" or "Hybrid GPU + RAM · 1 slot".
- */
-export function offloadModeCopy(
-  model: Pick<
-    Schemas["LocalModel"],
-    "concurrency" | "effective_posture" | "offload_mode"
-  >,
-  t: Translate,
-): string | undefined {
-  const mode = model.offload_mode;
-  if (!mode || !Object.hasOwn(offloadModeLabels, mode)) return undefined;
-  const label = t(offloadModeLabels[mode]);
-  const slots = model.effective_posture?.slots ?? model.concurrency;
-  return slots
-    ? t(m.offloadWithSlots, {
-        mode: label,
-        slots: t(m.postureSlotCount, { count: slots }),
-      })
-    : label;
-}
-
-/**
- * Short labels for the reasons localmodels gives for a pick. The fidelity
- * reasons are worded by `quantFidelityCopy` instead, so they map to nothing.
- */
-const recommendationReasonLabels: Record<
-  Schemas["LocalModelRecommendationReason"],
-  Message<string> | undefined
-> = {
-  best_quality_for_hardware: m.reasonBestForHardware,
-  fits_low_vram: m.reasonFitsLowVram,
-  high_fidelity_compact_quant: undefined,
-  hybrid_gpu_ram_offload: m.reasonHybridOffload,
-  long_context: m.reasonLongContext,
-  near_lossless_quant: undefined,
-  polystrata_engine: m.reasonPolystrataEngine,
-  prefix_cache: m.reasonPrefixCache,
-  smaller_footprint: m.reasonSmallerFootprint,
-};
-
-/**
- * One scannable line of why the Computer picked this build, at most four
- * items: the best-for-host reason, the fidelity tier, then the engine and the
- * remaining reasons in the order localmodels gave them.
- */
-export function recommendationStripItems(
-  model: Pick<
-    Schemas["LocalModel"],
-    "best_for_host" | "quant_fidelity" | "recommendation_reasons"
-  >,
-  t: Translate,
-): string[] {
-  const reasons = model.recommendation_reasons ?? [];
-  const items: string[] = [];
-  if (model.best_for_host || reasons.includes("best_quality_for_hardware")) {
-    items.push(t(m.reasonBestForHardware));
-  }
-  const fidelity = quantFidelityCopy(model.quant_fidelity, t);
-  if (fidelity) items.push(fidelity);
-  for (const reason of reasons) {
-    if (reason === "best_quality_for_hardware") continue;
-    const label = Object.hasOwn(recommendationReasonLabels, reason)
-      ? recommendationReasonLabels[reason]
-      : undefined;
-    if (label) items.push(t(label));
-  }
-  return items.slice(0, 4);
-}

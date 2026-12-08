@@ -1,15 +1,8 @@
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 
 import type { Translate } from "@/i18n/language";
-import { formatBytes } from "@/lib/format-bytes";
 
-import {
-  engineNameCopy,
-  isAcceleratedEngine,
-  stripEngineSuffix,
-} from "./local-model-engine";
-import { downloadSourceMessage } from "./download-source-label";
-import { architectureCopy } from "./local-models-copy";
+import { isAcceleratedEngine, stripEngineSuffix } from "./local-model-engine";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
   LocalModel,
@@ -35,7 +28,6 @@ export const modelStatuses = [
   "idle",
   "downloading",
   "available",
-  "download_only",
   "unavailable",
 ] as const;
 
@@ -65,15 +57,42 @@ export function isStandbyNoRoomModel(model: LocalModel): boolean {
 }
 
 /**
- * Classifies an absent model as `download_only` strictly when
- * `availability.downloadable === true` and it cannot currently fit in VRAM/RAM,
- * so older localmodels releases that still block download on memory shortfalls
- * stay `unavailable` instead of exposing a failing button.
+ * An absent model can be downloaded unless the Computer refuses it or it is
+ * larger than this computer could ever hold (`fit` is judged on total
+ * capacity). Memory that is merely in use right now does not block a download.
  */
 export function modelStatus(model: LocalModel): ModelStatus {
   if (model.state !== "absent") return model.state;
-  if (!model.availability.downloadable) return "unavailable";
-  return hasMemoryFitShortfall(model) ? "download_only" : "available";
+  if (!model.availability.downloadable || model.fit === "none")
+    return "unavailable";
+  return "available";
+}
+
+export type BlockedReason = "disk" | "too_large" | "unsupported";
+
+// The Computer cannot run these whatever their size, and says why.
+const unsupportedReasons: ReadonlySet<string> = new Set([
+  "PLATFORM_UNSUPPORTED",
+  "GPU_UNSUPPORTED",
+  "DRIVER_UPDATE_REQUIRED",
+  "RUNTIME_DEPENDENCY_MISSING",
+  "UNAVAILABLE",
+]);
+
+/**
+ * Why an unavailable model cannot be downloaded. A reason the person cannot
+ * fix comes first: freeing disk space for a model this computer can never run
+ * would only mislead, so short of disk is reported only for a model that fits.
+ * A stated hardware or software reason wins over size, since such a model has
+ * no fit either.
+ */
+export function blockedReason(model: LocalModel): BlockedReason {
+  const code = model.availability.reason?.code;
+  if (code && unsupportedReasons.has(code)) return "unsupported";
+  if (model.fit === "none" || code === "MEMORY_INSUFFICIENT")
+    return "too_large";
+  if (code === "DISK_INSUFFICIENT") return "disk";
+  return "unsupported";
 }
 
 /**
@@ -101,10 +120,11 @@ export function isModelOnComputer(
   model: LocalModel,
   status: ModelStatus,
 ): boolean {
+  // A download in progress holds only part of the files.
   return (
     status !== "available" &&
-    status !== "download_only" &&
     status !== "unavailable" &&
+    status !== "downloading" &&
     !downloadStopped(model)
   );
 }
@@ -205,9 +225,10 @@ function groupVariantTier(entry: ModelEntry): number {
     case "available":
       return 5;
     case "unavailable":
-      return isActionableUnavailableReason(entry.model) ? 6 : 8;
-    case "download_only":
-      return 7;
+      // Short of disk only: freeing space makes it downloadable, so it leads
+      // the versions this computer can never run.
+      if (blockedReason(entry.model) === "disk") return 6;
+      return isActionableUnavailableReason(entry.model) ? 7 : 8;
   }
 }
 
@@ -233,17 +254,6 @@ function compareGroupVariants(
     const bNeed =
       b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
     if (aNeed !== bNeed) return aNeed - bNeed;
-  }
-  if (a.status === "download_only" && b.status === "download_only") {
-    const shortfallDiff =
-      memoryShortfallBytes(a.model) - memoryShortfallBytes(b.model);
-    if (shortfallDiff !== 0) return shortfallDiff;
-    const aNeed =
-      a.model.availability.reason?.need_bytes ?? a.model.memory_bytes;
-    const bNeed =
-      b.model.availability.reason?.need_bytes ?? b.model.memory_bytes;
-    if (aNeed !== bNeed) return aNeed - bNeed;
-    return compareSuitabilityRank(a.model, b.model);
   }
   const fitDiff = fitOrder[a.model.fit] - fitOrder[b.model.fit];
   if (fitDiff !== 0) return fitDiff;
@@ -310,14 +320,22 @@ export function featuredInklingEntry(
 
 /**
  * Whether a model is active on the Computer (installed, loading, downloading,
- * or failed), as opposed to absent from disk (`available`, `download_only`, or
- * `unavailable`).
+ * or failed), as opposed to absent from disk (`available` or `unavailable`).
  */
 export function isActiveOnComputer(status: ModelStatus): boolean {
+  return status !== "available" && status !== "unavailable";
+}
+
+/**
+ * My Models holds what is installed: loaded, loading, standby, or a failed
+ * load. Downloads, including stopped ones, belong to the Model Market.
+ */
+function isInstalled(entry: ModelEntry): boolean {
   return (
-    status !== "available" &&
-    status !== "download_only" &&
-    status !== "unavailable"
+    entry.status === "loaded" ||
+    entry.status === "loading" ||
+    entry.status === "idle" ||
+    (entry.status === "failed" && !downloadStopped(entry.model))
   );
 }
 
@@ -392,34 +410,27 @@ export interface ModelCardGroup {
 }
 
 export interface LibrarySections {
+  /** Pinned at the top of the Model Market until it is installed. */
   spotlight?: ModelCardGroup;
-  spotlightPosition: "top" | "afterAvailable";
-  onComputer: ModelCardGroup[];
-  available: ModelCardGroup[];
-  downloadOnly: ModelCardGroup[];
-  unavailable: ModelCardGroup[];
-  /** Show per-row engine pills when multiple engines or an accelerated engine exist. */
-  showEngineBadge: boolean;
-  /** True when every unavailable model failed solely for insufficient memory. */
-  unavailableAllMemory: boolean;
+  /** The featured model is installed, so it is listed in My Models. */
+  featuredInstalled: boolean;
+  /** Installed: loaded, loading, standby, or a failed load. */
+  myModels: ModelCardGroup[];
+  /** Downloadable, downloading, a stopped download, or short of disk space. */
+  market: ModelCardGroup[];
+  /** Can never be downloaded on this computer: too large or not supported. */
+  blocked: ModelCardGroup[];
 }
 
 /**
  * Groups ordered entries into logical model cards and page sections:
- * Spotlight (Inkling 2 Mini), On this computer, Available to download, and
- * Unavailable. Extra active variants of the same model stay visible as their
- * own cards in On this computer so nothing installed or downloading is hidden.
+ * Spotlight (Inkling 2 Mini), My Models, Model Market, and the models this
+ * computer cannot download. Extra active variants of the same model stay
+ * visible as their own cards so nothing installed or downloading is hidden.
  */
 export function buildModelGroups(
   entries: readonly ModelEntry[],
 ): LibrarySections {
-  const engines = new Set(
-    entries.map((entry) => engineNameCopy(entry.model)).filter(Boolean),
-  );
-  const showEngineBadge =
-    engines.size > 1 ||
-    entries.some((entry) => isAcceleratedEngine(entry.model));
-
   const grouped = new Map<string, ModelEntry[]>();
   for (const entry of entries) {
     const key = modelGroupKey(entry.model);
@@ -429,10 +440,21 @@ export function buildModelGroups(
   }
 
   let spotlight: ModelCardGroup | undefined;
-  const onComputer: ModelCardGroup[] = [];
-  const available: ModelCardGroup[] = [];
-  const downloadOnly: ModelCardGroup[] = [];
-  const unavailable: ModelCardGroup[] = [];
+  let featuredInstalled = false;
+  const myModels: ModelCardGroup[] = [];
+  const market: ModelCardGroup[] = [];
+  const blocked: ModelCardGroup[] = [];
+  const place = (group: ModelCardGroup) => {
+    const entry = group.defaultEntry;
+    if (isInstalled(entry)) myModels.push(group);
+    // Freeing disk space makes a model downloadable, so it stays in the Market.
+    else if (
+      entry.status === "unavailable" &&
+      blockedReason(entry.model) !== "disk"
+    )
+      blocked.push(group);
+    else market.push(group);
+  };
 
   for (const [key, members] of grouped.entries()) {
     const isInklingGroup = key === FEATURED_INKLING_GROUP_KEY;
@@ -456,20 +478,15 @@ export function buildModelGroups(
       variants: primaryVariants,
     };
 
-    if (key === FEATURED_INKLING_GROUP_KEY) {
+    if (key === FEATURED_INKLING_GROUP_KEY && !isInstalled(best)) {
       spotlight = primaryGroup;
-    } else if (isActiveOnComputer(best.status)) {
-      onComputer.push(primaryGroup);
-    } else if (best.status === "available") {
-      available.push(primaryGroup);
-    } else if (best.status === "download_only") {
-      downloadOnly.push(primaryGroup);
     } else {
-      unavailable.push(primaryGroup);
+      if (key === FEATURED_INKLING_GROUP_KEY) featuredInstalled = true;
+      place(primaryGroup);
     }
 
     for (const extra of extraActive) {
-      onComputer.push({
+      place({
         defaultEntry: extra,
         key: `active:${extra.model.id}`,
         variants: [extra],
@@ -477,31 +494,12 @@ export function buildModelGroups(
     }
   }
 
-  const spotlightPosition =
-    spotlight &&
-    (spotlight.defaultEntry.status === "unavailable" ||
-      spotlight.defaultEntry.status === "download_only") &&
-    (onComputer.length > 0 || available.length > 0)
-      ? "afterAvailable"
-      : "top";
-
-  const unavailableAllMemory =
-    unavailable.length > 0 &&
-    unavailable.every(
-      (group) =>
-        group.defaultEntry.model.availability.reason?.code ===
-        "MEMORY_INSUFFICIENT",
-    );
-
   return {
-    available,
-    downloadOnly,
-    onComputer,
-    showEngineBadge,
+    blocked,
+    featuredInstalled,
+    market,
+    myModels,
     spotlight,
-    spotlightPosition,
-    unavailable,
-    unavailableAllMemory,
   };
 }
 
@@ -571,18 +569,6 @@ export function placeName(
   if (!pool) return undefined;
   if (pool.kind === "gpu") return t(m.gpuIndex, { index: gpuIndex(pool) });
   return t(pool.kind === "system" ? m.placeSystem : m.placeMemory);
-}
-
-/** The same short name where it stands alone: "GPU 0", "System memory", "Memory". */
-export function placeTitle(
-  view: LocalModelsView,
-  poolId: string | undefined,
-  t: Translate,
-) {
-  const pool = poolOf(view, poolId);
-  if (!pool) return undefined;
-  if (pool.kind === "gpu") return t(m.gpuIndex, { index: gpuIndex(pool) });
-  return t(pool.kind === "system" ? m.poolSystem : m.placeMemoryTitle);
 }
 
 /**
@@ -860,7 +846,8 @@ export function loadCheck(
   };
 }
 
-function freedBytes(entries: ModelEntry[]) {
+/** Memory freed by unloading these models. */
+export function freedBytes(entries: ModelEntry[]) {
   return entries.reduce((sum, entry) => sum + entry.model.memory_bytes, 0);
 }
 
@@ -945,57 +932,6 @@ export function joinList(items: readonly string[], t: Translate) {
   return items.join(t(m.listSeparator));
 }
 
-/** Compact Agent count chip for a model on the Computer, or undefined when unused. */
-export function usedByBadge(
-  entry: Pick<ModelEntry, "model" | "status" | "used_by">,
-  t: Translate,
-  names?: readonly string[],
-): string | undefined {
-  const count = names ? names.length : entry.used_by.length;
-  if (!isModelOnComputer(entry.model, entry.status) || !count) {
-    return undefined;
-  }
-  return t(m.agentCount, { count });
-}
-
-export type LocalModelCapability = NonNullable<
-  LocalModel["capabilities"]
->[number];
-
-export const capabilityOrder: readonly LocalModelCapability[] = [
-  "vision",
-  "tool_use",
-  "reasoning",
-  "coding",
-  "multilingual",
-];
-
-/** Ordered capabilities of a model, uniting `capabilities` with legacy `vision`. */
-export function modelCapabilities(model: LocalModel): LocalModelCapability[] {
-  const present = new Set<LocalModelCapability>(model.capabilities ?? []);
-  if (model.vision) present.add("vision");
-  return capabilityOrder.filter((capability) => present.has(capability));
-}
-
-/** Parameter scale and activation topology for details: "30B · 3B active (MoE)". */
-export function parametersLabel(model: LocalModel, t: Translate) {
-  const scale = [
-    model.parameters,
-    model.active_parameters
-      ? t(m.activeParameters, { parameters: model.active_parameters })
-      : undefined,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  if (!scale) return undefined;
-  const architecture = model.architecture
-    ? architectureCopy(model.architecture, t)
-    : undefined;
-  if (architecture)
-    return t(m.parametersWithArchitecture, { architecture, scale });
-  return scale;
-}
-
 /** Time left as the Models page words it: "45s left", "5m left", "1h 5m left". */
 export function formatRemainingTime(seconds: number, t: Translate) {
   if (seconds < 60) return t(m.secondsLeft, { seconds });
@@ -1008,49 +944,6 @@ export function formatRemainingTime(seconds: number, t: Translate) {
     : t(m.hoursLeft, { hours });
 }
 
-/** Live download progress summary: "checking file", or "25% · 50 MB/s · 5m left". */
-export function downloadStatusDetail(model: LocalModel, t: Translate) {
-  const download = model.download;
-  const source = downloadSourceMessage(download?.source);
-  const withSource = (text: string) =>
-    source ? `${text} · ${t(source)}` : text;
-  if (download?.step === "verify") return withSource(t(m.checkingFile));
-  const parts = [t(m.percent, { percent: downloadPercent(model) })];
-  if (download?.bytes_per_second && download.bytes_per_second > 0) {
-    parts.push(
-      t(m.perSecond, { size: formatBytes(download.bytes_per_second) }),
-    );
-    const remaining = download.total_bytes - download.done_bytes;
-    if (remaining > 0) {
-      parts.push(
-        formatRemainingTime(
-          Math.ceil(remaining / download.bytes_per_second),
-          t,
-        ),
-      );
-    }
-  }
-  return withSource(parts.join(" · "));
-}
-
-/** Measured generation and prompt-processing throughput for model details. */
-export function speedLabel(model: LocalModel, t: Translate) {
-  const parts: string[] = [];
-  if (model.tokens_per_second && model.tokens_per_second > 0) {
-    parts.push(
-      t(m.tokensPerSecond, { speed: Math.round(model.tokens_per_second) }),
-    );
-  }
-  if (model.prompt_tokens_per_second && model.prompt_tokens_per_second > 0) {
-    parts.push(
-      t(m.promptTokensPerSecond, {
-        speed: Math.round(model.prompt_tokens_per_second),
-      }),
-    );
-  }
-  return parts.length ? parts.join(" · ") : undefined;
-}
-
 /** Returns `url` only when it parses as an `https:` URL. */
 export function safeModelSourceUrl(url: string | undefined) {
   if (!url) return undefined;
@@ -1060,12 +953,6 @@ export function safeModelSourceUrl(url: string | undefined) {
   } catch {
     return undefined;
   }
-}
-
-/** Compact display label for a validated `https:` model card URL. */
-export function modelSourceLabel(url: string) {
-  const parsed = new URL(url);
-  return `${parsed.host}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
 /**

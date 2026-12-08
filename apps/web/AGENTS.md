@@ -53,21 +53,18 @@ build:assets` to check the initial JS budget.
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
   memory or unified memory is constrained), keeps memory in each model row and
   `Details` rather than a page-level summary, offers a header `Recheck memory`
-  button (`POST .../local-models`), keeps the per-row `Switch` action to switch
-  the active local model (returning from BYOK on both direct-Pi and legacy
-  Bifrost Daemons) alongside `Load` / `Unload`, enables cross-mode per-agent
+  button (`POST .../local-models`), keeps the per-row `Use` action to switch
+  the active local model (rows show only the model's own state; the Agents' model simply offers no `Use`) (returning from BYOK on both direct-Pi and legacy
+  Bifrost Daemons) alongside `Start` / `Stop`, enables cross-mode per-agent
   assignment when `status.direct_pi` is true, marks downloaded unloaded local
-  models with a `Standby` badge in Pi model pickers, highlights Thinking
-  Machines' Inkling 2
-  Mini in a featured spotlight frame (`featured-model-spotlight.tsx`) wrapping
-  its grouped `ModelRow` so status, sibling quantizations and actions stay in
-  one place (matched via `@linger/service-kit/featured-models`, preferring a
-  hardware-fitting `DRIVER_UPDATE_REQUIRED` variant over a
-  `MEMORY_INSUFFICIENT` one, moving below `Available to download` when
-  unavailable while other models fit, degrading to a partner highlight with
+  models with a `Standby` badge in Pi model pickers, pins Thinking Machines'
+  Inkling 2 Mini in a `Featured` card (`featured-model-spotlight.tsx`) at the
+  top of the Model Market, wrapping its `ModelRow` until it is installed and
+  then listing it in My Models (matched via
+  `@linger/service-kit/featured-models`, degrading to a partner highlight with
   external links when absent from a non-empty catalog, hiding when the catalog
   is empty or a host blocker is active, and supporting persistent localStorage
-  dismissal while keeping its catalog row unframed), guides owners through
+  dismissal), guides owners through
   outdated NVIDIA drivers via `UpdateDriverDialog`
   (`local-model-driver-dialog.tsx`) with engine-scoped driver guidance, signed
   one-click Windows installation with live progress and post-reboot resume
@@ -77,55 +74,38 @@ build:assets` to check the initial JS budget.
   the same Computer (with an API key reveal toggle and a route-leave
   confirmation dialog via `useBlocker`), groups sibling quantizations of
   the same logical model (preferring `localmodels`'s structured `group_id` and
-  falling back to `source_url`) into a single card with
-  a clean base title (`display_name` when reported), a structured
-  `quant_fidelity` badge, a `baseline_comparison` savings cue, an accented
-  `PolyStrata` engine pill with keyboard-focusable hover detail, a 1-line
-  spotlight recommendation strip (`recommendation_reasons` + `quant_fidelity` +
-  savings), a softer `Recommended · Loaded` badge when `best_for_host` stays
-  true post-load, and a right-aligned quantization pill (interactive pill
-  switcher grouping engine buckets by each engine's top-ranked variant on the
-  host and marking only the bucket with an available `best_for_host` /
-  `recommended` build as `{engine} · Recommended` when multiple engines exist,
-  or a matching static pill for a single version)
-  while ordering variants by the catalog's per-tier `best_for_tier` pick, then
-  host `best_for_host` / `recommended` / `suitability_rank`, and keeping any
-  extra active on-computer variants visible; `localSwitchTargets`
-  likewise prefers `loaded -> best_for_host/recommended -> suitability_rank ->
-PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
-  quantization bits, `offload_mode`, and pre-download estimated speed, the Room
-  composer pill displays `display_name` with a full runtime tooltip, and Pi
-  model pickers (`EditAgentRuntimeDialog`, `QuickCreateLocalAgentDialog`) show
-  compact quant + engine pills and loaded/standby indicators; splits the list
-  into `On this computer`, `Available to download`, and a collapsible
-  unavailable/needs-more-memory disclosure (auto-expanded when nothing fits),
-  renders tinted family icon tiles, download + memory/VRAM (and hybrid
-  VRAM + RAM for non-unified PolyStrata) footprints on available and loaded rows,
-  explicit VRAM vs RAM shortfall copy (`memory_kind`), Agent usage counts,
-  structured engine pills (`PolyStrata` / `llama.cpp` / `Strata`, hiding
-  redundant `llama.cpp` pills on single-engine hosts while keeping multi-engine
-  version switcher pills compact when quantizations are distinct and carrying
-  engine pills into `Make room`, `Unload`, and `Remove` dialogs as well as
-  multi-engine Room Pi model pickers),
-  capability/parameter/context badges (never matched against
-  `name` or `description`), state-distinct cards (`loaded`, `recommended`,
-  `download_only` gated strictly on `availability.downloadable === true` when
-  `fit === "none"` or `MEMORY_INSUFFICIENT` with an amber warning and
-  `Download only` CTA so older kits that report `downloadable: false` stay
-  blocked, `standby_no_room` for on-disk `idle` models awaiting VRAM/RAM with
-  amber shortfall guidance, `Load` retry, and `Remove`, `failed` with short
-  failure reasons and direct `Remove` for damaged/missing files, `unavailable`),
-  download speed/ETA, live direct-Pi `Connection`
-  readiness, and top diagnostic callouts with a two-column model-card facts
-  grid (including `Engine` with unified-memory Apple Silicon Metal hints,
-  `Concurrency`, and hybrid `System memory` only for non-unified fits) from
-  structured `LocalModel` fields in `local-models-rules.ts`, resolves
-  Sponsor-owned Agent eligibility and `Pi` runtime switch payloads in
-  `local-model-agents.ts` (`Use with <Another Me>`, `Open chat`,
-  `Switch Agent…` in `Used by`, `Switch` on an idle model opening `Make room`
-  when memory is full and switching the model source once loaded, and `Make room`
-  automatic Agent handoff once
-  the replacement model loads when `Pi` is ready), and maps every code and enum
+  falling back to `source_url`) into one card showing the host's best version,
+  and splits the library into `My Models` (loaded, loading, standby, failed
+  load), the `Model Market` (downloadable, downloading, stopped downloads, and
+  models only short of disk space), and a collapsed `Not available on this
+computer` group. An absent model is downloadable unless the Computer refuses
+  it or its `fit` is `none` (judged on total capacity); memory merely in use
+  never blocks a download. `blockedReason` reports a stated hardware or
+  software reason first (`Not supported`), then a model too large for the
+  computer, and short of disk only for a model that fits, so freeing disk never
+  leads to a model that cannot run. Rows show one short status (`Running`,
+  `Stopped`, or `Stopped · starts when needed` for a model the Agents use,
+  `Starting`, `Not enough memory`, `Failed to start`, `Downloading`,
+  `Download failed`, or the blocked reason; dimmed rows in the unavailable group
+  show none) and one main action (`Download`, `Cancel`, `Retry`, `Start`,
+  `Resume` for a stopped model the Agents use that has room to run, `Stop`,
+  or `Remove` for damaged files), with only a Featured pill
+  (no Agent-usage or posture pills; who uses a model shows before Unload or
+  Remove). Whatever is wrong (an error, why it is blocked, a standby
+  memory shortfall, a note, memory pressure, Agents unable to reach a loaded model through Pi, degraded
+  running) shows on the
+  info icon beside the name, tinted by severity unless the row is dimmed; the
+  model description shows there otherwise. Each row expands on its own
+  (`AutoHeight`) to four key figures with icons (Parameters, Memory, Download
+  or On disk, Context; Memory is what loading needs, as the load check counts
+  it, until the model is loaded), the engine upgrade, and one footer line with
+  `Show API address` (a loaded model) on the left and Remove or Discard as
+  danger text on the right, inset like the header. The page resolves Sponsor-owned Agent
+  eligibility and `Pi` runtime switch payloads in
+  `local-model-agents.ts` (`Use` on an idle model opening `Make room` when
+  memory is full and switching the model source once loaded, and `Make room`
+  automatic Agent handoff once the replacement model loads when `Pi` is ready;
+  rows offer no per-Agent `Use with` or `Open chat`), and maps every code and enum
   label to English in `local-models-copy.ts`. Without `?computer=` the page
   reopens the last owned Computer chosen in this browser
   (`last-models-computer.ts`, cleared on logout), else the desktop app opens its
@@ -138,27 +118,26 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   switches keep `Used by` and Agent registrations synchronized). From the click
   until a snapshot with another status, error code, or observation time, or a
   refusal (or while offline), the row shows a requested load or download as
-  started, labels a cancel, unload or remove under way (Cancelling, Unloading,
-  Removing), and spins that action's button, with the row's actions off; a
-  download the Computer accepted can be cancelled before its first progress. A
-  `loading` row with `concurrency_probing: true` labels its status
-  `Probing max concurrency` (`statusProbingConcurrency`) until the one-time
-  concurrency probe finishes and publishes `loaded` with the verified
-  `concurrency`.
-  Make room filters stale unloaded IDs out of `unload_first`, lists what else
-  holds the pool (components and other apps) when unloading models cannot free
-  enough, and says a model cannot fit only when it needs more than the pool's
-  total. When the pool reports `external_holders`, only those apps count as
-  Other apps and the rest of the `used_bytes` no holder accounts for shows as
-  System & engine; without the field, all of that rest counts as Other apps.
-  For the Computer's owner (`viewer_is_owner`), `model-storage-location.tsx`
-  shows the global `host.models_dir` path in `AdvancedDialog -> Hardware` plus
-  per-model `model.storage` paths and file lists in `ModelFacts` (preferring
-  `storage.disk_bytes` for `On disk`), with Copy path on every shown path and
-  OS-labelled local Open/Reveal controls only when `isLocalDesktop` and
-  `window.lingerDesktop.localModelsStorage` are present. The Models page itself
-  shows only a `Model storage` row that opens the folder, and only on the local
-  Desktop once the folder exists. Manual download source selection is hidden on
+  started, labels a cancel, unload or remove under way (Cancelling, Stopping,
+  Removing) in the status line in place of that action's button, with the
+  row's actions off; a
+  download the Computer accepted can be cancelled before its first progress. The status line reads Downloading with the percent done. A
+  `loading` row running the one-time concurrency probe
+  (`concurrency_probing: true`) reads Starting like any start, until the
+  Computer publishes `loaded` with the verified `concurrency`.
+  Model dialogs follow the app's plain style: a title, one sentence, and at
+  most two buttons, with no tinted boxes, badges, or lists. Stop (the `actionUnload` action, which only frees memory: the Agents on the
+  model start it again when they next need it) and Remove name the Agents that
+  use the model and then lead the title with a warning icon. Make room picks the
+  models to unload itself (fewest, unused first, stale IDs left out of
+  `unload_first`), names them, and hands their non-busy Agents over once the
+  new model loads (`Free up memory for {name}?`, `Stop and start`). When
+  unloading cannot free enough it says `Not enough memory` with the need and
+  the free memory, and offers only `Start anyway` (`force: true`) when the
+  Computer allows it. Recheck memory stays in the page header.
+  Settings › Models shows no model folder or file path and does not call
+  `window.lingerDesktop.localModelsStorage`; `On disk` prefers
+  `model.storage.disk_bytes`. Manual download source selection is hidden on
   Settings › Models so users always use automatic mirror selection; when an
   online owner opens a Computer with an available library that still holds a
   legacy non-`auto` preference (and `env_forced` is false),
@@ -170,26 +149,22 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   (`available`, `incompatible`, `downloading`, `verifying`, `waiting_for_jobs`,
   `activating`, `rolled_back`, `failed`), using a recessed single-row strip with
   human-readable copy (no raw build string or engine hash list on the main
-  surface), a restrained light `Update` pill, and a collapsed-by-default
-  `Details` disclosure revealing the kit version and 2-column runtime component
-  grid; `LocalModelsKitDetailsSection` mounts inside `AdvancedDialog` with
-  version, origin badge, a collapsed-by-default `Runtime engines` drawer
-  grouping installed text/voice engine versions from `current_engines` (with
-  `current → target` diff when an update is available and one-click plain-text
-  Copy, omitted gracefully when older Daemons do not report `current_engines`),
-  manual update check, and owner-confirmed rollback when running an `active`
-  override. Its
+  surface) and a restrained light `Update` pill; `AdvancedDialog` (the
+  Computer's details) shows only its hardware and `LocalModelsKitDetailsSection`,
+  which offers `Check for updates` until a check in that opening of the dialog
+  finds an update, then `Update`, and says when it is up to date. A check or
+  update the Computer accepted stays under way until a snapshot newer than the
+  one it was sent against (`observed_at`) settles, so a stale snapshot never
+  reads as the result. There is no rollback. Its
   query key nests under `localModelsQueryKey(tenantId, computerId)` so existing
   `local-models` and `computers` SSE hints refresh it automatically. Per-model
   in-place inference engine upgrades live in lazy-loaded
-  `local-model-engine-upgrade.tsx` (`0 B` initial bundle impact): collapsed
-  installed rows show only a subtle indicator dot inside the existing engine
-  pill for online owners when `engine_update.available` is true, expanded
+  `local-model-engine-upgrade.tsx` (`0 B` initial bundle impact): expanded
   details mount `LocalModelEngineUpgradeSection` (incremental download size,
   weights-preserved reassurance, NVIDIA driver dialog link when blocked by CUDA
   driver, live `staging`/`waiting_for_idle`/`restarting` progress, and
   non-destructive `rolled_back` warning with Retry while keeping the model
-  `Loaded`), idle models upgrade immediately without a modal, and loaded models
+  `Running`), idle models upgrade immediately without a modal, and loaded models
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.

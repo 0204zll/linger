@@ -205,7 +205,7 @@ node .agents/skills/verify-linger/scripts/verify-models-setup-live.mjs --help
 - **Procedure:**
   1. Inspect on-disk state under `LINGER_HOME` and `LINGER_DESKTOP_USER_DATA`.
   2. Verify `GET /v0/tenants/{tenantId}/local-computers` reports this Computer `status: "online"` with `pi` ready.
-  3. Open **Settings → Models** and verify `mode: "local"`, loaded model row shows `Selected` and `Loaded`, and `Another Me` appears in `Used by`.
+  3. Open **Settings → Models** and verify `mode: "local"`, loaded model row reads `Running` and offers no `Use`.
   4. Open Another Me's Direct Room (`Linger`), send a short prompt containing a unique marker (e.g., `Reply with exact token SETUP11-OK`), wait for the Agent reply, and verify the persisted reply after a fresh browser reload.
 - **Expected UI, backend & disk criteria:**
   - Files exist with owner-only permissions: `<LINGER_HOME>/desktop/local-server.json`, `<userData>/config.json` (`computerId`, `localServer: true`, `preferredRuntime: "pi"`), `<userData>/computer/credential.json`, `<LINGER_HOME>/runtime/localmodels/plan.json`, `<LINGER_HOME>/runtime/localmodels/state/model-source.json`, and `<stateDir>/pi-home/.pi/agent/models.json` containing `localmodels-lib-<slug>`.

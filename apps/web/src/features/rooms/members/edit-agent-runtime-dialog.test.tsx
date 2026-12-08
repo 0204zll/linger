@@ -964,7 +964,7 @@ describe("EditAgentRuntimeDialog", () => {
       "/t/tenant-northstar/settings/models?computer=computer-old",
     );
     expect(link.closest("p")).toHaveTextContent(
-      "Manage downloaded models in Settings › Models.",
+      "Get more models in Settings › Models.",
     );
     fireEvent.click(link);
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -1422,7 +1422,7 @@ describe("EditAgentRuntimeDialog", () => {
     ).toBeVisible();
   });
 
-  it("marks downloaded unloaded Pi local models with a Standby badge without marking loaded or BYOK models", async () => {
+  it("lists downloaded Pi local models without a running state", async () => {
     const api = mockLocalModelsApi({
       models: [
         {
@@ -1514,7 +1514,7 @@ describe("EditAgentRuntimeDialog", () => {
     const list = await openSetting("Model");
     expect(
       await within(list).findByRole("option", {
-        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
+        name: /Spark-X2\.6 4B \(Q4_K_M\)/u,
       }),
     ).toBeVisible();
     expect(
@@ -1530,13 +1530,11 @@ describe("EditAgentRuntimeDialog", () => {
 
     fireEvent.click(
       within(list).getByRole("option", {
-        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
+        name: /Spark-X2\.6 4B \(Q4_K_M\)/u,
       }),
     );
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-    expect(setting("Model")).toHaveTextContent(
-      /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
-    );
+    expect(setting("Model")).toHaveTextContent(/Spark-X2\.6 4B \(Q4_K_M\)/u);
   });
 
   it("keeps legacy local and BYOK Pi sentinels editable on the current Computer and preserves source on move", async () => {
@@ -1602,7 +1600,7 @@ describe("EditAgentRuntimeDialog", () => {
     });
   });
 
-  it("renders quant, PolyStrata/llama.cpp engine pills, and loaded/standby state dots for dual-engine local Pi installs", async () => {
+  it("renders PolyStrata/llama.cpp engine pills, without quantization or running state, for dual-engine local Pi installs", async () => {
     const polyPiId =
       "localmodels-lib-inkling-2-mini-gsq-iq3s-poly/Inkling-2-Mini";
     const llamaPiId = "localmodels-lib-inkling-2-mini/Inkling-2-Mini";
@@ -1699,27 +1697,22 @@ describe("EditAgentRuntimeDialog", () => {
 
     const list = await openSetting("Model");
     const polyOption = await within(list).findByRole("option", {
-      name: /Inkling 2 Mini\s*GSQ-RCO-IQ3_S\s*PolyStrata/u,
+      name: /Inkling 2 Mini\s*PolyStrata/u,
     });
-    expect(
-      polyOption.querySelector('[data-model-quant="GSQ-RCO-IQ3_S"]'),
-    ).not.toBeNull();
+    // Local models show no quantization and no running state in the picker.
+    expect(polyOption.querySelector("[data-model-quant]")).toBeNull();
     expect(
       polyOption.querySelector('[data-model-engine="polystrata"]'),
     ).toHaveTextContent("PolyStrata");
-    expect(
-      polyOption.querySelector('[data-model-state="loaded"]'),
-    ).not.toBeNull();
+    expect(polyOption.querySelector("[data-model-state]")).toBeNull();
 
     const llamaOption = within(list).getByRole("option", {
-      name: /Inkling 2 Mini\s*UD-Q4_K_M\s*llama\.cpp\s*Standby/u,
+      name: /Inkling 2 Mini\s*llama\.cpp/u,
     });
     expect(
       llamaOption.querySelector('[data-model-engine="llama.cpp"]'),
     ).toHaveTextContent("llama.cpp");
-    expect(
-      llamaOption.querySelector('[data-model-state="idle"]'),
-    ).not.toBeNull();
+    expect(llamaOption.querySelector("[data-model-state]")).toBeNull();
   });
 
   it("renders structured model names with Default and quant pills, monospace subtitles, and hides Thinking when unsupported", async () => {

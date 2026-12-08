@@ -133,7 +133,7 @@ function ByokComboboxMenu({
           role="option"
           tabIndex={-1}
         >
-          <span className="block truncate font-mono text-[13px] leading-snug">
+          <span className="block truncate font-mono text-xs leading-snug">
             {option.value || "-"}
           </span>
           {option.detail ? (

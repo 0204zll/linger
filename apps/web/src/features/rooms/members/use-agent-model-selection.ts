@@ -114,11 +114,6 @@ export function localPiModelTooltip(model: LocalModel, t: Translate): string {
       }),
     );
   }
-  if (model.state === "loaded") {
-    parts.push(t(agentRuntimeMessages.modelLoaded));
-  } else if (model.state === "idle") {
-    parts.push(t(agentRuntimeMessages.modelStandby));
-  }
   return parts.join(" · ");
 }
 

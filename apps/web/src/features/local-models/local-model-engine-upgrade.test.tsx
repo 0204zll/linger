@@ -102,97 +102,6 @@ describe("Local model in-place engine upgrade UI", () => {
     resetLanguageForTest();
   });
 
-  it("shows a subtle indicator dot inside the collapsed engine pill for online owners only", () => {
-    const update: LocalModelEngineUpdate = {
-      available: true,
-      download_bytes: 120_000_000,
-      installed_label: "PolyStrata 0.2.19-poly.1 · CUDA",
-      installed_version: "0.2.19-poly.1",
-      requires_restart: true,
-      reuses_weights: true,
-      target_version: "0.2.20-poly.1",
-      upgradeable: true,
-    };
-    const model = makeModel({}, update);
-    const view = makeView(model);
-    const entry = makeEntry(model, "loaded");
-    const noop = () => undefined;
-
-    const { container, rerender } = render(
-      <MemoryRouter>
-        <ModelRow
-          disabled={false}
-          entry={entry}
-          expanded={false}
-          onCancel={noop}
-          onDownload={noop}
-          onLoad={noop}
-          onRemove={noop}
-          onToggle={noop}
-          onUnload={noop}
-          view={view}
-        />
-      </MemoryRouter>,
-    );
-    expect(
-      container.querySelector('[data-engine-upgrade-dot="true"]'),
-    ).not.toBeNull();
-    // Tooltip text is rendered inside the Hint popover / title attribute.
-    expect(
-      container.textContent?.includes(
-        "PolyStrata 0.2.19-poly.1 · CUDA — 0.2.20-poly.1 available",
-      ) ||
-        container.querySelector(
-          '[title="PolyStrata 0.2.19-poly.1 · CUDA — 0.2.20-poly.1 available"]',
-        ) !== null,
-    ).toBe(true);
-
-    // Non-owner does not see the indicator dot.
-    rerender(
-      <MemoryRouter>
-        <ModelRow
-          disabled={true}
-          entry={entry}
-          expanded={false}
-          onCancel={noop}
-          onDownload={noop}
-          onLoad={noop}
-          onRemove={noop}
-          onToggle={noop}
-          onUnload={noop}
-          view={{ ...view, viewer_is_owner: false }}
-        />
-      </MemoryRouter>,
-    );
-    expect(
-      container.querySelector('[data-engine-upgrade-dot="true"]'),
-    ).toBeNull();
-
-    // Offline Computer hides the indicator dot.
-    rerender(
-      <MemoryRouter>
-        <ModelRow
-          disabled={true}
-          entry={entry}
-          expanded={false}
-          onCancel={noop}
-          onDownload={noop}
-          onLoad={noop}
-          onRemove={noop}
-          onToggle={noop}
-          onUnload={noop}
-          view={{
-            ...view,
-            computer: { ...view.computer, status: "offline" },
-          }}
-        />
-      </MemoryRouter>,
-    );
-    expect(
-      container.querySelector('[data-engine-upgrade-dot="true"]'),
-    ).toBeNull();
-  });
-
   it("renders inline upgrade strip with download size, weights-preserved note, and Restart to update when 0 bytes", () => {
     const onUpgradeEngine = vi.fn();
     const downloadableModel = makeModel(
@@ -449,7 +358,7 @@ describe("Local model in-place engine upgrade UI", () => {
     expect(onForceTerminate).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the Loaded badge intact on ModelRow during staging, waiting_for_idle, and rolled_back", () => {
+  it("keeps the Running badge intact on ModelRow during staging, waiting_for_idle, and rolled_back", () => {
     const noop = () => undefined;
     for (const upgradeState of [
       "staging",
@@ -483,7 +392,7 @@ describe("Local model in-place engine upgrade UI", () => {
           />
         </MemoryRouter>,
       );
-      expect(screen.getByText("Loaded")).toBeTruthy();
+      expect(screen.getByText("Running")).toBeTruthy();
       expect(
         document.querySelector(`[data-engine-upgrade-state="${upgradeState}"]`),
       ).not.toBeNull();
@@ -779,7 +688,7 @@ describe("Local model in-place engine upgrade UI", () => {
     expect((cancelButton as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(cancelButton);
 
-    // After cancelling deferral, row returns cleanly to Loaded (never stuck in Cancelling…).
+    // After cancelling deferral, row returns cleanly to Running (never stuck in Cancelling…).
     await waitFor(() => {
       expect(screen.queryByText("Cancelling…")).toBeNull();
       expect(

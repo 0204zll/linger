@@ -316,16 +316,6 @@ export function hasMultipleLocalPiEngines(
   return engines.size > 1;
 }
 
-/** Pill shown beside a downloaded, currently unloaded local model in Pi pickers. */
-export function ModelStandbyBadge() {
-  const t = useT();
-  return (
-    <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
-      {t(agentRuntimeMessages.modelStandby)}
-    </span>
-  );
-}
-
 interface RuntimeModelChoiceProps {
   readonly formatted: FormattedRuntimeModel;
   readonly localModel: LocalModel | undefined;
@@ -342,39 +332,23 @@ function useRuntimeModelChoiceParts({
     const accelerated = isAcceleratedEngine(localModel);
     const engine = engineNameCopy(localModel);
     const showEngine = Boolean(engine && (accelerated || showStandardEngine));
-    const hasCatalogMeta = Boolean(
-      localModel.display_name ||
-      localModel.engine ||
-      localModel.engine_display_name ||
-      localModel.quant_fidelity,
-    );
     const displayName = localModel.display_name
       ? localPiBaseName(localModel)
       : showEngine
         ? stripEngineSuffix(formatted.name, localModel)
         : formatted.name;
-    const showQuant = Boolean(
-      localModel.quant &&
-      hasCatalogMeta &&
-      !displayName.toLowerCase().includes(localModel.quant.toLowerCase()),
-    );
-    const isStandby = localModel.state === "idle";
-    const isLoaded = localModel.state === "loaded";
-    const subtitle = localModel.quant
-      ? `${t(agentRuntimeMessages.localModelSource)} · ${localModel.quant}`
-      : formatted.subtitle;
+    // A local model shows no quantization and no running state: choosing it
+    // is enough, since it starts when the Agent first needs it.
     return {
       accelerated,
       displayName,
       engine,
       isDefault: formatted.isDefault,
-      isLoaded,
-      isStandby,
       localModel,
-      quantAttr: showQuant ? localModel.quant : undefined,
-      quantLabel: showQuant ? localModel.quant : undefined,
+      quantAttr: undefined,
+      quantLabel: undefined,
       showEngine,
-      subtitle,
+      subtitle: t(agentRuntimeMessages.localModelSource),
       tooltip: localPiModelTooltip(localModel, t),
     };
   }
@@ -384,8 +358,6 @@ function useRuntimeModelChoiceParts({
     displayName: formatted.name,
     engine: undefined,
     isDefault: formatted.isDefault,
-    isLoaded: false,
-    isStandby: false,
     localModel: undefined,
     quantAttr: formatted.quant,
     quantLabel: formatted.quantBadge,
@@ -399,16 +371,13 @@ function RuntimeModelBadges({
   accelerated,
   engine,
   isDefault,
-  isLoaded,
-  isStandby,
   localModel,
   quantAttr,
   quantLabel,
   showEngine,
 }: ReturnType<typeof useRuntimeModelChoiceParts>) {
   const t = useT();
-  const hasAny =
-    isDefault || quantLabel || (showEngine && engine) || isLoaded || isStandby;
+  const hasAny = isDefault || quantLabel || (showEngine && engine);
   if (!hasAny) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5">
@@ -442,23 +411,6 @@ function RuntimeModelBadges({
           title={localModel?.engine_label ?? engine}
         >
           {engine}
-        </span>
-      ) : null}
-      {isLoaded ? (
-        <span
-          className="inline-flex items-center gap-1"
-          data-model-state="loaded"
-          title={t(agentRuntimeMessages.modelLoaded)}
-        >
-          <StatusDot tone="ok" />
-        </span>
-      ) : isStandby ? (
-        <span
-          className="inline-flex items-center gap-1.5"
-          data-model-state="idle"
-        >
-          <StatusDot tone="off" />
-          <ModelStandbyBadge />
         </span>
       ) : null}
     </span>

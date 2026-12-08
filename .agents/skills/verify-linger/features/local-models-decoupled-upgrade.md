@@ -61,8 +61,8 @@ Run the cross-platform helper (`node .agents/skills/verify-linger/scripts/verify
 
 ### A1 — Update discovery, Details section, banner, and delegated CLI
 
-1. Open **Settings › Models** as the owner and click **Details** to open `"{Computer Name} details"`. Confirm `<section data-kit-details-section>` renders heading **Local models engine**, current version (`0.1.0.dev111`), origin badge **Bundled**, status (`Ready`), and **Check for updates**.
-2. Trigger a check (UI **Check for updates**, `POST .../kit-update/actions` `{"action":"check"}`, or `linger-computer-daemon localmodels update --check --json`). Confirm zero kit tarball download occurs during check and `<section aria-label="Local models engine update" data-kit-update-banner="available">` appears showing the target version, download size, and engine delta (e.g. `llama.cpp b12977`).
+1. Open **Settings › Models** as the owner and click **Details** to open `"{Computer Name} details"`. Confirm the engine update control offers only **Check for updates** (no version, origin badge, or **Update** before a check).
+2. Trigger a check (UI **Check for updates**, which stays **Checking…** until the Daemon reports a newer snapshot and then offers **Update**, `POST .../kit-update/actions` `{"action":"check"}`, or `linger-computer-daemon localmodels update --check --json`). Confirm zero kit tarball download occurs during check and `<section aria-label="Local models engine update" data-kit-update-banner="available">` appears showing the target version, download size, and engine delta (e.g. `llama.cpp b12977`).
 3. Run `linger-computer-daemon localmodels update --status --json` against the running Daemon's `--config` and confirm `delegated: true`, `state: "available"`, and matching target version (`available_version`).
 
 ### A2 — Zero-restart hot-swap while a model is loaded and answering
@@ -72,14 +72,14 @@ Run the cross-platform helper (`node .agents/skills/verify-linger/scripts/verify
 3. Immediately after reaching `up_to_date`, verify:
    - The Go Computer Daemon PID and loaded `llama-server` PID are **unchanged** (zero restart, zero model reload interruption).
    - `<home>/tools/localmodels/active.json` exists with mode `0600` (POSIX) / owner+SYSTEM ACL (Windows), `bundled.json` records the original bundled kit, and `computer/config.json` updates `local_models.python` and `local_models.module_directory` to the newly verified kit SHA-256 directory.
-   - **Details** → **Local models engine** shows the new version with badge **Updated** and offers **Roll back to previous**.
+   - **Details** offers **Check for updates** again and no rollback control; a check reports **Up to date**.
    - Sending a new Room prompt to the Agent on the loaded local model succeeds immediately on the still-running engine.
    - Inspect `computer-daemon.log` for `localmodels.kit_migrate` outcomes (record any `kit_migrate.failed` warning honestly as a defect rather than ignoring it).
 
-### A3 — Restart persistence, 2-step manual rollback, `rejected.json`, and `--force-retry`
+### A3 — Restart persistence, API rollback, `rejected.json`, and `--force-retry`
 
 1. Restart only the Go Computer Daemon (`active` kit must persist across restart: `origin: "active"`, updated version retained).
-2. In **Details** → **Local models engine**, click **Roll back to previous** → confirm the inline 2-step prompt (`Roll back local models engine?` → **Confirm rollback**).
+2. Roll back through the API (`POST .../kit-update/actions` `{"action":"rollback"}`); Web offers no rollback control.
 3. Verify:
    - The active kit reverts to `origin: "bundled"`, `active.json` is deleted, `rejected.json` records `<version>:<sha256>:manual_rollback`, the banner enters `data-kit-update-banner="rolled_back"`, and the loaded local model stays `loaded`.
    - A subsequent normal `--check` returns `state: "up_to_date"` (suppressed by `rejected.json`) without re-offering the rejected build.
