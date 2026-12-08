@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -163,55 +164,124 @@ func gmailMessageDirection(message gmailMessage) string {
 	}
 }
 
-// visitBodyParts yields every non-attachment text/plain or text/html part
-// with data, decoded to valid UTF-8, in document order.
-func visitBodyParts(part gmailPart, yield func(mediaType, text string)) error {
-	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(part.MimeType, ";")[0]))
+type gmailBodyText struct {
+	mediaType string
+	text      string
+}
+
+func gmailBodyMediaType(part gmailPart) string {
+	mediaType, _, _ := strings.Cut(part.MimeType, ";")
+	return strings.ToLower(strings.TrimSpace(mediaType))
+}
+
+// Choose one representation within each alternative. Independent mixed
+// children stay in document order, including mixed children of an alternative.
+func selectGmailBodyParts(part gmailPart, preferredType string) ([]gmailBodyText, error) {
+	mediaType := gmailBodyMediaType(part)
 	disposition := strings.ToLower(header(part, "Content-Disposition"))
 	if part.Filename != "" || strings.Contains(disposition, "attachment") {
-		return nil
+		return nil, nil
 	}
+	if mediaType == "multipart/related" && len(part.Parts) > 0 {
+		// The first child is the root unless Content-Type names one by Content-ID.
+		contentType := header(part, "Content-Type")
+		if contentType == "" {
+			contentType = part.MimeType
+		}
+		_, params, _ := mime.ParseMediaType(contentType)
+		if start := strings.Trim(strings.TrimSpace(params["start"]), "<>"); start != "" {
+			for _, child := range part.Parts {
+				id := strings.Trim(strings.TrimSpace(header(child, "Content-ID")), "<>")
+				if id == start {
+					return selectGmailBodyParts(child, preferredType)
+				}
+			}
+		}
+		for i, child := range part.Parts {
+			parts, err := selectGmailBodyParts(child, preferredType)
+			if err != nil || len(parts) > 0 {
+				return parts, err
+			}
+			// An explicit text root can be empty. A resource in the root
+			// position may precede the real body on non-strict senders.
+			childType := gmailBodyMediaType(child)
+			if i == 0 && (childType == "text/plain" || childType == "text/html") {
+				break
+			}
+		}
+		return nil, nil
+	}
+	var selected []gmailBodyText
 	if part.Body.Data != "" && (mediaType == "text/plain" || mediaType == "text/html") {
 		decoded, err := decodeBase64URL(part.Body.Data)
 		if err != nil {
-			return errors.New("Gmail message body is not valid base64url")
+			return nil, errors.New("Gmail message body is not valid base64url")
 		}
-		yield(mediaType, strings.ToValidUTF8(string(decoded), "\uFFFD"))
+		selected = append(selected, gmailBodyText{mediaType, strings.ToValidUTF8(string(decoded), "\uFFFD")})
 	}
+	best := 0
 	for _, child := range part.Parts {
-		if err := visitBodyParts(child, yield); err != nil {
-			return err
+		parts, err := selectGmailBodyParts(child, preferredType)
+		if err != nil {
+			return nil, err
+		}
+		if mediaType != "multipart/alternative" {
+			selected = append(selected, parts...)
+			continue
+		}
+		if rank := gmailAlternativeRank(parts, preferredType); rank > 0 && rank >= best {
+			selected, best = parts, rank
 		}
 	}
-	return nil
+	return selected, nil
+}
+
+func gmailAlternativeRank(parts []gmailBodyText, preferredType string) int {
+	rank := 0
+	for _, part := range parts {
+		text := part.text
+		if part.mediaType == "text/html" {
+			text = htmlText(text)
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		if part.mediaType == preferredType {
+			return 2
+		}
+		rank = 1
+	}
+	return rank
 }
 
 func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
-	plain, rich := make([]string, 0), make([]string, 0)
-	plainTruncated, richTruncated := false, false
-	err := visitBodyParts(root, func(mediaType, text string) {
-		if mediaType == "text/html" {
-			text = htmlText(text)
-		}
-		truncated := len(text) > maxBodyBytes
-		if truncated {
-			text = string(truncateUTF8Bytes([]byte(text), maxBodyBytes))
-		}
-		if mediaType == "text/plain" {
-			plain = append(plain, text)
-			plainTruncated = plainTruncated || truncated
-		} else {
-			rich = append(rich, text)
-			richTruncated = richTruncated || truncated
-		}
-	})
+	parts, err := selectGmailBodyParts(root, "text/plain")
 	if err != nil {
 		return "", false, err
 	}
-	if strings.TrimSpace(strings.Join(plain, "\n")) != "" {
-		return strings.Join(plain, "\n\n"), plainTruncated, nil
+	var body strings.Builder
+	for _, part := range parts {
+		text := part.text
+		if part.mediaType == "text/html" {
+			text = htmlText(text)
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		separator := ""
+		if body.Len() > 0 {
+			separator = "\n\n"
+		}
+		for _, piece := range []string{separator, text} {
+			remaining := maxBodyBytes - body.Len()
+			if len(piece) > remaining {
+				body.Write(truncateUTF8Bytes([]byte(piece), remaining))
+				return body.String(), true, nil
+			}
+			body.WriteString(piece)
+		}
 	}
-	return strings.Join(rich, "\n\n"), richTruncated, nil
+	return body.String(), false, nil
 }
 
 // authoredBody returns only the text the sender wrote in this message. It
@@ -220,23 +290,16 @@ func preferredBody(root gmailPart, maxBodyBytes int) (string, bool, error) {
 // the text. HTML parts win over plain text because only HTML carries the quote
 // structure.
 func authoredBody(root gmailPart, maxBodyBytes int) (string, error) {
-	plain, rich := make([]string, 0), make([]string, 0)
-	err := visitBodyParts(root, func(mediaType, text string) {
-		if mediaType == "text/html" {
-			rich = append(rich, renderHTMLText(text, true))
-		} else {
-			plain = append(plain, text)
-		}
-	})
+	parts, err := selectGmailBodyParts(root, "text/html")
 	if err != nil {
 		return "", err
 	}
-	texts := plain
-	if len(rich) > 0 {
-		texts = rich
-	}
-	authored := make([]string, 0, len(texts))
-	for _, text := range texts {
+	authored := make([]string, 0, len(parts))
+	for _, part := range parts {
+		text := part.text
+		if part.mediaType == "text/html" {
+			text = renderHTMLText(text, true)
+		}
 		if text = authoredText(text); text != "" {
 			authored = append(authored, text)
 		}

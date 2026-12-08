@@ -139,6 +139,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   explicit Runtime `PATCH` on a follower clears the flag; a stale runtime-only
   `PATCH` whose target Runtime already matches the synced row settles as a
   no-op so concurrent multi-Agent switches do not fail with a revision conflict.
+- Gmail imports preserve the order of independent MIME body parts. Within
+  alternatives, ordinary imports prefer plain text while authored evidence
+  prefers HTML for quote removal. Related resources contribute their root
+  document, and the ordinary import's byte limit covers the assembled body.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a
