@@ -1,7 +1,10 @@
+import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { expect, test, type Page } from "@playwright/test";
 
 import { blockExternalFonts } from "./room-document-collaboration-test-support";
 import { RoomDocumentE2EHarnessClient } from "./room-document-e2e-harness-client";
+
+type Schemas = components["schemas"];
 
 const ABSENT_MODEL_DISPLAY_NAME = "Ornith 1.5 9B";
 const ABSENT_MODEL_QUANT = "Q4_K_M";
@@ -52,7 +55,7 @@ async function signIn(page: Page) {
 function absentFirstLocalModelsSnapshot(
   computerId: string,
   displayName: string,
-) {
+): Schemas["LocalModelsView"] {
   return {
     available: true,
     computer: {
@@ -117,6 +120,10 @@ function absentFirstLocalModelsSnapshot(
 function normalizeWhitespace(value: string | null): string {
   return (value ?? "").replace(/\s+/g, " ").trim();
 }
+
+test.afterEach(async ({ request }) => {
+  await new RoomDocumentE2EHarnessClient(request).cleanup();
+});
 
 test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local models does not contaminate non-Pi Agent UI across SPA navigation", async ({
   page,
@@ -223,9 +230,13 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
         return;
       }
       if (route.request().method() === "POST") {
+        const refreshAccepted: Schemas["LocalModelsRefreshAccepted"] = {
+          action: "refresh",
+          computer_id: computerId,
+        };
         await route.fulfill({
           contentType: "application/json",
-          json: { action: "refresh", computer_id: computerId },
+          json: refreshAccepted,
           status: 202,
         });
         return;
@@ -236,13 +247,14 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       `**/v0/tenants/${tenantId}/local-computers/${computerId}/model-source`,
       async (route) => {
         if (route.request().method() === "GET") {
+          const modelSource: Schemas["ModelSourceView"] = {
+            computer_id: computerId,
+            online: true,
+            viewer_is_owner: true,
+          };
           await route.fulfill({
             contentType: "application/json",
-            json: {
-              computer_id: computerId,
-              online: true,
-              viewer_is_owner: true,
-            },
+            json: modelSource,
             status: 200,
           });
           return;
@@ -254,17 +266,18 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       `**/v0/tenants/${tenantId}/local-computers/${computerId}/local-models/download-source`,
       async (route) => {
         if (route.request().method() === "GET") {
+          const downloadSource: Schemas["DownloadSourceView"] = {
+            computer_id: computerId,
+            effective_region: "global",
+            env_forced: false,
+            method: "probe",
+            online: true,
+            preference: "auto",
+            viewer_is_owner: true,
+          };
           await route.fulfill({
             contentType: "application/json",
-            json: {
-              computer_id: computerId,
-              env_forced: false,
-              online: true,
-              preference: "auto",
-              resolved_region: "global",
-              source: "probe",
-              viewer_is_owner: true,
-            },
+            json: downloadSource,
             status: 200,
           });
           return;
@@ -442,7 +455,7 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   } finally {
-    await page.unrouteAll({ behavior: "wait" });
+    await page.unrouteAll({ behavior: "wait" }).catch(() => undefined);
     if (originalRuntime !== undefined && patchedRevision !== undefined) {
       await page.request
         .patch(`/v0/tenants/${tenantId}/agents/${AGENT_ACTOR_ID}`, {
@@ -453,6 +466,5 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
         })
         .catch(() => undefined);
     }
-    await harness.cleanup();
   }
 });
