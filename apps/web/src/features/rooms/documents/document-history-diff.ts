@@ -17,7 +17,60 @@ export function diffDocumentLines(
   if (left.length === 0 && right.length === 0) {
     return [];
   }
-  return walkDiff(lcsMatrix(left, right), left, right);
+  let prefix = 0;
+  while (
+    prefix < left.length &&
+    prefix < right.length &&
+    left[prefix] === right[prefix]
+  ) {
+    prefix += 1;
+  }
+  let leftEnd = left.length;
+  let rightEnd = right.length;
+  while (
+    leftEnd > prefix &&
+    rightEnd > prefix &&
+    left[leftEnd - 1] === right[rightEnd - 1]
+  ) {
+    leftEnd -= 1;
+    rightEnd -= 1;
+  }
+  const result: DocumentHistoryDiffLine[] = [];
+  for (let i = 0; i < prefix; i += 1) {
+    result.push({ id: `equal:${i}:${i}`, kind: "equal", text: left[i]! });
+  }
+  const changedLeft = left.slice(prefix, leftEnd);
+  const changedRight = right.slice(prefix, rightEnd);
+  if (changedLeft.length === 0) {
+    for (let j = 0; j < changedRight.length; j += 1) {
+      result.push({
+        id: `add:${j + prefix}`,
+        kind: "add",
+        text: changedRight[j]!,
+      });
+    }
+  } else if (changedRight.length === 0) {
+    for (let i = 0; i < changedLeft.length; i += 1) {
+      result.push({
+        id: `remove:${i + prefix}`,
+        kind: "remove",
+        text: changedLeft[i]!,
+      });
+    }
+  } else {
+    for (const line of walkDiff(
+      lcsMatrix(changedLeft, changedRight),
+      changedLeft,
+      changedRight,
+      prefix,
+    )) {
+      result.push(line);
+    }
+  }
+  for (let i = leftEnd, j = rightEnd; i < left.length; i += 1, j += 1) {
+    result.push({ id: `equal:${i}:${j}`, kind: "equal", text: left[i]! });
+  }
+  return result;
 }
 
 function splitLines(markdown: string): string[] {
@@ -47,29 +100,38 @@ function walkDiff(
   matrix: number[][],
   left: string[],
   right: string[],
+  offset: number,
 ): DocumentHistoryDiffLine[] {
   const result: DocumentHistoryDiffLine[] = [];
   let i = 0;
   let j = 0;
   while (i < left.length && j < right.length) {
     if (left[i] === right[j]) {
-      result.push({ id: `equal:${i}:${j}`, kind: "equal", text: left[i]! });
+      result.push({
+        id: `equal:${i + offset}:${j + offset}`,
+        kind: "equal",
+        text: left[i]!,
+      });
       i += 1;
       j += 1;
     } else if ((matrix[i + 1]?.[j] ?? 0) >= (matrix[i]?.[j + 1] ?? 0)) {
-      result.push({ id: `remove:${i}`, kind: "remove", text: left[i]! });
+      result.push({
+        id: `remove:${i + offset}`,
+        kind: "remove",
+        text: left[i]!,
+      });
       i += 1;
     } else {
-      result.push({ id: `add:${j}`, kind: "add", text: right[j]! });
+      result.push({ id: `add:${j + offset}`, kind: "add", text: right[j]! });
       j += 1;
     }
   }
   while (i < left.length) {
-    result.push({ id: `remove:${i}`, kind: "remove", text: left[i]! });
+    result.push({ id: `remove:${i + offset}`, kind: "remove", text: left[i]! });
     i += 1;
   }
   while (j < right.length) {
-    result.push({ id: `add:${j}`, kind: "add", text: right[j]! });
+    result.push({ id: `add:${j + offset}`, kind: "add", text: right[j]! });
     j += 1;
   }
   return result;
