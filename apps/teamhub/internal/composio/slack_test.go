@@ -232,3 +232,295 @@ func TestSlackHistoryPaginationUsesFifteenAndHonorsCancellation(t *testing.T) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }
+
+func proxyQueryParam(parameters []proxyParameter, name string) string {
+	for _, parameter := range parameters {
+		if parameter.Name == name {
+			return parameter.Value
+		}
+	}
+	return ""
+}
+
+func TestSlackImportContinuesAfterEmptyPages(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		maxMessages     int
+		budget          int
+		includeReplies  bool
+		historyHasExtra bool
+		wantCalls       int
+		wantLimited     bool
+		wantReply       bool
+	}{
+		{name: "history and replies", maxMessages: 10, budget: 4, includeReplies: true, wantCalls: 4, wantReply: true},
+		{name: "history budget", maxMessages: 10, budget: 1, includeReplies: true, wantCalls: 1, wantLimited: true},
+		{name: "reply budget", maxMessages: 10, budget: 3, includeReplies: true, wantCalls: 3, wantLimited: true},
+		{name: "stops at conversation message limit", maxMessages: 1, budget: 5, includeReplies: false, historyHasExtra: true, wantCalls: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var proxy proxyRequest
+				if err := json.NewDecoder(r.Body).Decode(&proxy); err != nil {
+					t.Errorf("decode proxy request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				cursor := proxyQueryParam(proxy.Parameters, "cursor")
+				var data string
+				switch proxy.Endpoint {
+				case "/conversations.history":
+					switch cursor {
+					case "":
+						data = `{"ok":true,"messages":[],"response_metadata":{"next_cursor":"next-history"}}`
+					case "next-history":
+						if test.historyHasExtra {
+							data = `{"ok":true,"messages":[{"text":"Later parent","ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"page-3"}}`
+						} else {
+							data = `{"ok":true,"messages":[{"text":"Later parent","ts":"1785916800.000100","reply_count":1}]}`
+						}
+					default:
+						t.Errorf("unexpected history cursor %q", cursor)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+				case "/conversations.replies":
+					switch cursor {
+					case "":
+						data = `{"ok":true,"messages":[],"response_metadata":{"next_cursor":"next-reply"}}`
+					case "next-reply":
+						data = `{"ok":true,"messages":[{"text":"Later reply","ts":"1785916810.000100","thread_ts":"1785916800.000100"}]}`
+					default:
+						t.Errorf("unexpected reply cursor %q", cursor)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+				default:
+					t.Errorf("unexpected endpoint %q", proxy.Endpoint)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(data)})
+			}))
+			defer server.Close()
+			client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			documents, calls, err := client.FetchSlackDocuments(context.Background(), "account", SlackIdentity{TeamID: "T1"}, []SlackConversation{{ID: "C1"}}, SlackImportOptions{
+				Days:                       7,
+				MaxMessagesPerConversation: test.maxMessages,
+				MaxProviderCalls:           test.budget,
+				IncludeThreadReplies:       test.includeReplies,
+			})
+			if test.wantLimited {
+				var limited *CoverageLimitError
+				if !errors.As(err, &limited) || calls != test.wantCalls {
+					t.Fatalf("calls=%d err=%v; want budget error after %d calls", calls, err, test.wantCalls)
+				}
+				return
+			}
+			if err != nil || calls != test.wantCalls || len(documents) != 1 {
+				t.Fatalf("documents=%d calls=%d err=%v; want 1 document and %d calls", len(documents), calls, err, test.wantCalls)
+			}
+			markdown := string(documents[0].Markdown)
+			if !strings.Contains(markdown, "Later parent") {
+				t.Fatalf("later parent missing from %s", markdown)
+			}
+			if test.wantReply && !strings.Contains(markdown, "Later reply") {
+				t.Fatalf("later reply missing from %s", markdown)
+			}
+		})
+	}
+}
+
+func TestSlackPaginationStopsOnWhitespaceCursor(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		endpoint string
+		payload  string
+		wantLen  int
+	}{
+		{
+			name:     "history empty page",
+			endpoint: "/conversations.history",
+			payload:  `{"ok":true,"messages":[],"response_metadata":{"next_cursor":"   \t "}}`,
+			wantLen:  0,
+		},
+		{
+			name:     "history non-empty page",
+			endpoint: "/conversations.history",
+			payload:  `{"ok":true,"messages":[{"text":"Only page","ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"   "}}`,
+			wantLen:  1,
+		},
+		{
+			name:     "replies empty page",
+			endpoint: "/conversations.replies",
+			payload:  `{"ok":true,"messages":[],"response_metadata":{"next_cursor":"   \t "}}`,
+			wantLen:  0,
+		},
+		{
+			name:     "replies non-empty page",
+			endpoint: "/conversations.replies",
+			payload:  `{"ok":true,"messages":[{"text":"Parent","ts":"1785916800.000100"},{"text":"Only reply","ts":"1785916810.000100","thread_ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"   "}}`,
+			wantLen:  1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var mu sync.Mutex
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var proxy proxyRequest
+				if err := json.NewDecoder(r.Body).Decode(&proxy); err != nil {
+					t.Errorf("decode proxy request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if proxy.Endpoint != test.endpoint {
+					t.Errorf("endpoint=%q want %q", proxy.Endpoint, test.endpoint)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				requests++
+				callNum := requests
+				mu.Unlock()
+				if callNum > 1 {
+					t.Errorf("unexpected extra request %d with cursor %q", callNum, proxyQueryParam(proxy.Parameters, "cursor"))
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(test.payload)})
+			}))
+			defer server.Close()
+			client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := SlackImportOptions{Days: 7, MaxMessagesPerConversation: 10, MaxProviderCalls: 5}
+			if test.endpoint == "/conversations.history" {
+				messages, calls, err := client.fetchSlackHistory(context.Background(), "account", "C1", options, 5)
+				if err != nil || calls != 1 || len(messages) != test.wantLen {
+					t.Fatalf("messages=%d calls=%d err=%v; want %d messages, 1 call, nil err", len(messages), calls, err, test.wantLen)
+				}
+			} else {
+				replies, err := client.fetchSlackReplies(context.Background(), "account", "C1", "1785916800.000100", options, 5)
+				if err != nil || replies.calls != 1 || len(replies.messages) != test.wantLen {
+					t.Fatalf("replies=%d calls=%d err=%v; want %d replies, 1 call, nil err", len(replies.messages), replies.calls, err, test.wantLen)
+				}
+			}
+		})
+	}
+}
+
+func TestSlackPaginationRejectsRepeatedOrCyclicCursor(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		includeReplies bool
+		historyPages   []string
+		replyPages     []string
+		wantCalls      int
+	}{
+		{
+			name: "history immediate repeat on empty pages",
+			historyPages: []string{
+				`{"ok":true,"messages":[],"response_metadata":{"next_cursor":"c1"}}`,
+				`{"ok":true,"messages":[],"response_metadata":{"next_cursor":"c1"}}`,
+			},
+			wantCalls: 2,
+		},
+		{
+			name: "history multi-page cycle on non-empty pages",
+			historyPages: []string{
+				`{"ok":true,"messages":[{"text":"first","ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"c1"}}`,
+				`{"ok":true,"messages":[{"text":"second","ts":"1785916810.000100"}],"response_metadata":{"next_cursor":"c2"}}`,
+				`{"ok":true,"messages":[{"text":"third","ts":"1785916820.000100"}],"response_metadata":{"next_cursor":" c1 "}}`,
+			},
+			wantCalls: 3,
+		},
+		{
+			name:           "replies immediate repeat on empty pages",
+			includeReplies: true,
+			historyPages: []string{
+				`{"ok":true,"messages":[{"text":"parent","ts":"1785916800.000100","reply_count":1}]}`,
+			},
+			replyPages: []string{
+				`{"ok":true,"messages":[],"response_metadata":{"next_cursor":"r1"}}`,
+				`{"ok":true,"messages":[],"response_metadata":{"next_cursor":"r1"}}`,
+			},
+			wantCalls: 3,
+		},
+		{
+			name:           "replies multi-page cycle on non-empty pages",
+			includeReplies: true,
+			historyPages: []string{
+				`{"ok":true,"messages":[{"text":"parent","ts":"1785916800.000100","reply_count":1}]}`,
+			},
+			replyPages: []string{
+				`{"ok":true,"messages":[{"text":"reply 1","ts":"1785916810.000100","thread_ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"r1"}}`,
+				`{"ok":true,"messages":[{"text":"reply 2","ts":"1785916820.000100","thread_ts":"1785916800.000100"}],"response_metadata":{"next_cursor":"r2"}}`,
+				`{"ok":true,"messages":[{"text":"reply 3","ts":"1785916830.000100","thread_ts":"1785916800.000100"}],"response_metadata":{"next_cursor":" r1 "}}`,
+			},
+			wantCalls: 4,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var mu sync.Mutex
+			historyIdx, replyIdx := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var proxy proxyRequest
+				if err := json.NewDecoder(r.Body).Decode(&proxy); err != nil {
+					t.Errorf("decode proxy request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				var payload string
+				switch proxy.Endpoint {
+				case "/conversations.history":
+					if historyIdx >= len(test.historyPages) {
+						mu.Unlock()
+						t.Errorf("unexpected extra history call %d", historyIdx+1)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					payload = test.historyPages[historyIdx]
+					historyIdx++
+				case "/conversations.replies":
+					if replyIdx >= len(test.replyPages) {
+						mu.Unlock()
+						t.Errorf("unexpected extra reply call %d", replyIdx+1)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					payload = test.replyPages[replyIdx]
+					replyIdx++
+				default:
+					mu.Unlock()
+					t.Errorf("unexpected endpoint %q", proxy.Endpoint)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(payload)})
+			}))
+			defer server.Close()
+			client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, calls, err := client.FetchSlackDocuments(context.Background(), "account", SlackIdentity{TeamID: "T1"}, []SlackConversation{{ID: "C1"}}, SlackImportOptions{
+				Days:                       7,
+				MaxMessagesPerConversation: 10,
+				MaxProviderCalls:           10,
+				IncludeThreadReplies:       test.includeReplies,
+			})
+			if !errors.Is(err, ErrSlackPageTokenInvalid) {
+				t.Fatalf("err=%v; want ErrSlackPageTokenInvalid", err)
+			}
+			if calls != test.wantCalls {
+				t.Fatalf("calls=%d want %d (must not exhaust call budget)", calls, test.wantCalls)
+			}
+		})
+	}
+}

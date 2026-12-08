@@ -292,6 +292,7 @@ func (c *Client) fetchSlackHistory(ctx context.Context, ca, channel string, opti
 	oldest := strconv.FormatInt(windowStart.UTC().Unix(), 10)
 	latest := strconv.FormatInt(windowEnd.UTC().Unix(), 10)
 	cursor := ""
+	seenCursors := map[string]bool{}
 	result := []slackThreadMessage{}
 	calls := 0
 	for len(result) < options.MaxMessagesPerConversation {
@@ -323,10 +324,17 @@ func (c *Client) fetchSlackHistory(ctx context.Context, ca, channel string, opti
 				break
 			}
 		}
-		cursor = page.ResponseMetadata.NextCursor
-		if cursor == "" || len(page.Messages) == 0 {
+		if len(result) >= options.MaxMessagesPerConversation {
 			break
 		}
+		nextCursor, err := advanceSlackCursor(page.ResponseMetadata.NextCursor, seenCursors)
+		if err != nil {
+			return nil, calls, err
+		}
+		if nextCursor == "" {
+			break
+		}
+		cursor = nextCursor
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].TS < result[j].TS })
 	return result, calls, nil
@@ -340,6 +348,7 @@ type slackRepliesResult struct {
 func (c *Client) fetchSlackReplies(ctx context.Context, ca, channel, ts string, options SlackImportOptions, budget int) (slackRepliesResult, error) {
 	result := slackRepliesResult{}
 	cursor := ""
+	seenCursors := map[string]bool{}
 	for {
 		if result.calls >= budget {
 			return result, &CoverageLimitError{Operation: "reply call budget"}
@@ -366,13 +375,29 @@ func (c *Client) fetchSlackReplies(ctx context.Context, ca, channel, ts string, 
 				result.messages = append(result.messages, message)
 			}
 		}
-		cursor = page.ResponseMetadata.NextCursor
-		if cursor == "" || len(page.Messages) == 0 {
+		nextCursor, err := advanceSlackCursor(page.ResponseMetadata.NextCursor, seenCursors)
+		if err != nil {
+			return result, err
+		}
+		if nextCursor == "" {
 			break
 		}
+		cursor = nextCursor
 	}
 	sort.Slice(result.messages, func(i, j int) bool { return result.messages[i].TS < result.messages[j].TS })
 	return result, nil
+}
+
+func advanceSlackCursor(raw string, seen map[string]bool) (string, error) {
+	next := strings.TrimSpace(raw)
+	if next == "" {
+		return "", nil
+	}
+	if seen[next] {
+		return "", ErrSlackPageTokenInvalid
+	}
+	seen[next] = true
+	return next, nil
 }
 
 func collectSlackUsers(message slackThreadMessage, users map[string]string) {
