@@ -19,6 +19,41 @@ becomes the latest release. Link there, not to a version.
 
 ## Releasing
 
+Before cutting any release, run the deterministic release-mode and version
+checker from the repository root (see
+[`.agents/skills/linger-release/SKILL.md`](../.agents/skills/linger-release/SKILL.md)):
+
+```sh
+node .agents/skills/linger-release/scripts/check-release-plan.mjs
+```
+
+It classifies changes since the previous release into a full Desktop Shell
+installer (`desktop-vX.Y.Z`) or a `2+1` incremental App Bundle update
+(`app-vX.Y.Z`), computes which bundles rebuild, checks for `min_shell_version`
+gaps or irreversible SQL migrations, and picks the next conflict-free version.
+
+### Versioning policy (patch-first global monotonicity)
+
+Until the team explicitly cuts a milestone minor bump, **both** full Desktop
+Shell installers (`desktop-vX.Y.Z`) and `2+1` incremental App Bundle releases
+(`app-vX.Y.Z`) increment the **patch** digit (`Z`) in a single globally
+monotonic sequence:
+
+- **Never reuse the same `X.Y.Z` across `desktop-v*` and `app-v*`**. For
+  example, after `desktop-v0.2.2`, the next incremental release must be
+  `app-v0.2.3`, and the following full shell release must be `desktop-v0.2.4`.
+  Reusing a version fails `scripts/ci/changelog.mjs` validation (duplicate
+  version entry) and breaks client `compareVersions(target, current) <= 0`
+  update checks.
+- **Explicit `min_shell_version` when crossing a newer shell**: When an
+  `app-vX.Y.Z` release depends on IPC or shell behavior introduced in a newer
+  `desktop-vA.B.C`, dispatch
+  [`.github/workflows/app-release.yml`](../.github/workflows/app-release.yml)
+  with `min_shell_version=A.B.C` and `publish=true`.
+- **Never tag or publish QA builds**: Private test packages must use
+  `workflow_dispatch` with `publish=false` (artifacts only; no Git tag or
+  GitHub Release).
+
 Stable releases use a two-stage Draft → Publish flow so release subscribers and
 auto-updating clients never see placeholder notes before the final release notes
 are attached.
@@ -732,9 +767,16 @@ Intel Macs have none of this and install from the network.
 ## 2+1 Incremental App Bundle Releases (`app-v*`)
 
 Changes that stay inside the `2+1` service layer (`apps/web`, `apps/teamhub`,
-`apps/node-services`, `apps/voice-runtime`, `apps/computer/local-daemon`,
-`apps/teamhub-cli`, `apps/linger-installer`, `skills/builtin`, or shared
-packages) do not require rebuilding or notarizing a full desktop installer.
+`apps/node-services`, `apps/voice-runtime`, `apps/computer/local-daemon` outside
+`linger-pi-launcher`, `apps/teamhub-cli`, `skills/builtin`, or shared
+service packages — excluding Shell-bundled `apps/linger-installer`,
+`@linger/local-installation`, Computer Tools, and the offline source skeleton)
+do not require rebuilding or notarizing a full desktop installer.
+Run `node .agents/skills/linger-release/scripts/check-release-plan.mjs` first
+to confirm no Desktop Shell files changed and get the next globally monotonic
+patch version (never reusing an existing `desktop-vX.Y.Z` or `app-vX.Y.Z`
+version — see
+[Versioning policy](#versioning-policy-patch-first-global-monotonicity)).
 Push an `app-v<version>` tag or dispatch
 [`.github/workflows/app-release.yml`](../.github/workflows/app-release.yml)
 instead:
