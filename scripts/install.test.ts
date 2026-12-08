@@ -1548,6 +1548,43 @@ describe("scripts/install/install.ps1 and release pin parity", () => {
       ),
     ) as { localmodelsTool: { version?: string } };
     expect(syncedDarwin.localmodelsTool.version).toBeTruthy();
+
+    // Verify CRLF working-tree copies (Windows core.autocrlf=true) still
+    // verify and emit the canonical LF SHA-256 published in the npm tarball.
+    const [origSh, origPs1, expectedInstallPs1] = await Promise.all([
+      readFile(path.join(tmpRoot, "scripts", "installs", "stack.sh"), "utf8"),
+      readFile(path.join(tmpRoot, "scripts", "installs", "stack.ps1"), "utf8"),
+      readFile(path.join(tmpRoot, "scripts", "install", "install.ps1"), "utf8"),
+    ]);
+    await Promise.all([
+      writeFile(
+        path.join(tmpRoot, "scripts", "installs", "stack.sh"),
+        origSh.replace(/\r?\n/g, "\r\n"),
+        "utf8",
+      ),
+      writeFile(
+        path.join(tmpRoot, "scripts", "installs", "stack.ps1"),
+        origPs1.replace(/\r?\n/g, "\r\n"),
+        "utf8",
+      ),
+    ]);
+    const { stdout: crlfVerifiedOut } = await execFileAsync(
+      process.execPath,
+      [syncScript, "--check", "--root", tmpRoot],
+      { cwd: repositoryRoot, encoding: "utf8" },
+    );
+    expect(crlfVerifiedOut).toContain("Verified install stack pins");
+    await execFileAsync(
+      process.execPath,
+      [syncScript, "--write", "--root", tmpRoot],
+      { cwd: repositoryRoot, encoding: "utf8" },
+    );
+    expect(
+      await readFile(
+        path.join(tmpRoot, "scripts", "install", "install.ps1"),
+        "utf8",
+      ),
+    ).toBe(expectedInstallPs1);
   });
 
   it("downloads, SHA-256 verifies, and rejects tampered @simplexai/localmodels tarballs when run standalone", async () => {

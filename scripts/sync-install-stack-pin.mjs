@@ -39,6 +39,23 @@ function parseArgs(argv) {
   return { mode, root };
 }
 
+// Upstream @simplexai/localmodels tarballs ship LF bytes and install.sh/install.ps1
+// verify the raw tarball bytes, while Windows core.autocrlf=true checkouts can
+// materialize CRLF on disk. Strip CR bytes preceding LF directly on the Buffer
+// so hashing is lossless and matches the canonical LF release artifact.
+function canonicalLfBytes(buffer) {
+  const out = Buffer.allocUnsafe(buffer.length);
+  let write = 0;
+  for (let i = 0; i < buffer.length; i += 1) {
+    if (buffer[i] === 0x0d && buffer[i + 1] === 0x0a) {
+      continue;
+    }
+    out[write] = buffer[i];
+    write += 1;
+  }
+  return out.subarray(0, write);
+}
+
 function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -98,8 +115,8 @@ function readSourcePins(root) {
   return {
     version: shVersion,
     npmVersion: shNpm,
-    shSha256: sha256Hex(shBytes),
-    psSha256: sha256Hex(psBytes),
+    shSha256: sha256Hex(canonicalLfBytes(shBytes)),
+    psSha256: sha256Hex(canonicalLfBytes(psBytes)),
   };
 }
 
