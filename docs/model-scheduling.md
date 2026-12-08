@@ -145,7 +145,16 @@ Wiki and Memory chains keep their steps in order on one endpoint. Each model
 attempt releases its place when the Runtime answers or the step is swapped
 out. A waiting chat can start before the next step, retry or correction, even
 at a hard limit of one. The chain then continues with the results of its
-completed steps.
+completed steps. Where a background chain's priority has one place — a hard
+limit of one or two, outside background probing and BYOK cooldown gates —
+other work of that priority or below waits for the chain's next step, so the
+steps of several chains do not alternate and consecutive steps keep prompt
+cache locality. Higher-priority work still starts first; if it preempts the
+endpoint, a step already waiting behind it keeps its next-step turn ahead of
+peer background work even if the higher-priority call evicted the prompt
+cache. The place is kept only after a completed background step, is released
+at once when the chain ends or when probing or a cooldown gate takes over,
+and expires after one second if no next step has been asked for.
 
 Time limits count running time. A model call's timeout starts when the
 Runtime starts the attempt, so waiting for a place, also while other work was

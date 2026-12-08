@@ -302,6 +302,9 @@ export interface ModelQueueWork {
   readonly kind: ModelCallKind;
   readonly key: string;
   readonly batchKey?: string;
+  /** Set on a chain's steps; it aborts when the chain ends. The queue keeps
+   * a one-place endpoint for the chain's next step ahead of its peers. */
+  readonly chain?: AbortSignal;
 }
 
 /** One model a Computer reports for a Runtime. */
@@ -1501,6 +1504,7 @@ async function runModelChain<T>(
           kind: spec.kind,
           key,
           ...(batchKey ? { batchKey } : {}),
+          chain: controller.signal,
         },
         signal,
       );

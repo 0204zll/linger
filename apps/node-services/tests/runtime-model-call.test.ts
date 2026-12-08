@@ -17,6 +17,7 @@ import {
 } from "../src/runtime-model-call.js";
 import { runtimeModelGateway } from "../src/agent/runner-gateway/runtime-model-gateway.js";
 import { LocalComputerOfflineError } from "../src/agent/runner-gateway/local-computer-management.js";
+import { ModelQueue } from "../src/agent/runner-gateway/model-queue.js";
 import { RunnerModelInvokeUnavailableError } from "../src/agent/runner-gateway/runner-model-invocation.js";
 import type { ModelCallLog } from "../src/model-call-log.js";
 
@@ -860,6 +861,58 @@ describe("Model chains", () => {
     expect(
       invokeModel.mock.calls.map(([, request]) => request.runtimeType),
     ).toEqual(["claude", "claude"]);
+  });
+
+  it("names the chain on every place it asks for, until the chain ends", async () => {
+    const { modelCall, acquireModelCall } = setup({
+      placements: [alice],
+      outcomes: [completed("a"), completed("b")],
+    });
+    await modelCall.chain(
+      { kind: "wiki", key: "wiki:kept", owner },
+      async (chain) => {
+        await chain.text({ step: "first", input: "a" });
+        await chain.text({ step: "second", input: "b" });
+        const [first, second] = acquireModelCall.mock.calls.map(
+          ([, work]) => work.chain,
+        );
+        expect(first).toBeInstanceOf(AbortSignal);
+        expect(second).toBe(first);
+        expect(first!.aborted).toBe(false);
+      },
+    );
+    expect(acquireModelCall.mock.calls[0]![1].chain!.aborted).toBe(true);
+  });
+
+  it("finishes one chain's steps before another's on a one-place endpoint", async () => {
+    const queue = new ModelQueue(() => ({ initial: 1, max: 1 }));
+    const { modelCall, invokeModel, acquireModelCall } = setup({
+      placements: [alice],
+      invoke: async (_computer, request) => completed(request.input),
+    });
+    acquireModelCall.mockImplementation((endpoint, work, signal) =>
+      queue.acquire(endpoint, work, signal),
+    );
+    const steps = (name: string) =>
+      modelCall.chain(
+        { kind: "wiki", key: `wiki:${name}`, owner },
+        async (chain) => {
+          for (const step of ["1", "2", "3"])
+            await chain.text({ step, input: `${name}${step}` });
+        },
+      );
+    await Promise.all(["a", "b", "c"].map(steps));
+    expect(invokeModel.mock.calls.map(([, request]) => request.input)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+      "b1",
+      "b2",
+      "b3",
+      "c1",
+      "c2",
+      "c3",
+    ]);
   });
 
   it("runs its calls one at a time in the order they are made", async () => {

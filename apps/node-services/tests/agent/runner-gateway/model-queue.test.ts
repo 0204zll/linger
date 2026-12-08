@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
 import {
+  CHAIN_NEXT_STEP_MS,
   endpointConcurrency,
   INTERACTIVE_STALL_MS,
   ModelQueue,
@@ -205,6 +206,491 @@ describe("ModelQueue", () => {
     await flush();
     expect(fifth.value).toBeDefined();
     fifth.value!.release(done);
+  });
+});
+
+describe("ModelQueue chain steps", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const step = (chain: AbortController, key: string) => ({
+    ...call("memory", key),
+    chain: chain.signal,
+  });
+
+  it("starts a chain's next step before waiting work of its priority on a one-place endpoint", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const b = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    const b1 = track(queue.acquire(codex, step(b, "b1"), signal));
+    const lower = track(queue.acquire(codex, call("wiki"), signal));
+    await flush();
+
+    // The place waits for the step the chain asks for after reading a1.
+    a1.release(done);
+    await flush();
+    expect(b1.value).toBeUndefined();
+    const a2 = track(queue.acquire(codex, step(a, "a2"), signal));
+    await flush();
+    expect(a2.value).toBeDefined();
+    expect(b1.value).toBeUndefined();
+
+    // The ended chain keeps nothing; the others follow in their order.
+    a2.value!.release(done);
+    a.abort();
+    await flush();
+    expect(b1.value).toBeDefined();
+    expect(lower.value).toBeUndefined();
+    b1.value!.release(done);
+    b.abort();
+    await flush();
+    expect(lower.value).toBeDefined();
+  });
+
+  it("still starts a chat before the chain's next step, then the step before its peers", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    const other = track(queue.acquire(codex, call("memory", "other"), signal));
+    const chat = track(queue.acquire(codex, run(), signal));
+    await flush();
+    a1.release(done);
+    await flush();
+    expect(chat.value).toBeDefined();
+    const a2 = track(queue.acquire(codex, step(a, "a2"), signal));
+    // The chat runs longer than the place is kept for a step not yet asked.
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS * 5);
+    chat.value!.release(done);
+    await flush();
+    expect(a2.value).toBeDefined();
+    expect(other.value).toBeUndefined();
+  });
+
+  it("frees a place kept past its time once the waiting step stops waiting", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    const other = track(queue.acquire(codex, call("memory", "other"), signal));
+    const chat = track(queue.acquire(codex, run(), signal));
+    await flush();
+    a1.release(done);
+    const stop = new AbortController();
+    const a2 = track(queue.acquire(codex, step(a, "a2"), stop.signal));
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS * 5);
+    stop.abort(new Error("stopped"));
+    chat.value!.release(done);
+    await flush();
+    expect(a2.error).toBeDefined();
+    expect(other.value).toBeDefined();
+  });
+
+  it("frees the kept place when the Computer disconnects", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    a1.release(done);
+    queue.rejectWaiters(codex.computerId, new Error("offline"));
+    const other = track(queue.acquire(codex, call("memory", "other"), signal));
+    await flush();
+    expect(other.value).toBeDefined();
+  });
+
+  it("keeps the place where two places leave background work one", async () => {
+    const queue = new ModelQueue(() => fixed(2));
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    const other = track(queue.acquire(codex, call("memory", "other"), signal));
+    await flush();
+    expect(other.value).toBeUndefined();
+    a1.release(done);
+    const a2 = track(queue.acquire(codex, step(a, "a2"), signal));
+    await flush();
+    expect(a2.value).toBeDefined();
+    expect(other.value).toBeUndefined();
+  });
+
+  it("frees the kept place when the chain does not ask for a step in time", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    const other = track(queue.acquire(codex, call("memory", "other"), signal));
+    a1.release(done);
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS - 1);
+    expect(other.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(other.value).toBeDefined();
+  });
+
+  it("keeps no place after a step that did not complete, or beside a second background place", async () => {
+    const one = new ModelQueue(() => fixed(1));
+    const a = new AbortController();
+    const failed = await one.acquire(codex, step(a, "a1"), signal);
+    const afterFailure = track(one.acquire(codex, call("memory", "w"), signal));
+    failed.release({ outcome: "failed" });
+    await flush();
+    expect(afterFailure.value).toBeDefined();
+
+    const two = new ModelQueue(() => fixed(3));
+    const first = await two.acquire(codex, step(a, "a1"), signal);
+    const second = await two.acquire(codex, step(a, "a1b"), signal);
+    const waiting = track(two.acquire(codex, call("memory", "w"), signal));
+    await flush();
+    expect(waiting.value).toBeUndefined();
+    first.release(done);
+    await flush();
+    expect(waiting.value).toBeDefined();
+    second.release(done);
+  });
+
+  it("releases a kept place when a latency probe starts", async () => {
+    let now = 0;
+    const queue = new ModelQueue(
+      () => ({ initial: 1, max: 4 }),
+      () => now,
+    );
+    // Establish lone-unit baseline so the next pair of background waiters triggers a probe.
+    for (let i = 0; i < 3; i += 1) {
+      const bg = await queue.acquire(
+        codex,
+        call("memory", `base-${i}`),
+        signal,
+      );
+      now += 10_000;
+      queue.observe(codex, callLatency(500));
+      bg.release(done);
+    }
+
+    const a = new AbortController();
+    const a1 = await queue.acquire(codex, step(a, "a1"), signal);
+    a1.release(done);
+    await flush();
+
+    // Two background waiters launch a probe for 2, releasing chain a's kept place immediately.
+    const p1 = track(queue.acquire(codex, call("memory", "p1"), signal));
+    const p2 = track(queue.acquire(codex, call("memory", "p2"), signal));
+    await flush();
+    expect(p1.value).toBeDefined();
+    expect(p2.value).toBeDefined();
+    p1.value!.release(done);
+    p2.value!.release(done);
+  });
+
+  it("never keeps a place for an interactive chain", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+
+    const askChain = new AbortController();
+    const ask1 = await queue.acquire(
+      codex,
+      { ...call("voice_ask", "ask-1"), chain: askChain.signal },
+      signal,
+    );
+    const waitingChat = track(queue.acquire(codex, run("chat-wait"), signal));
+    await flush();
+    expect(waitingChat.value).toBeUndefined();
+
+    // Interactive chains release immediately so waiting chat is never delayed by CHAIN_NEXT_STEP_MS.
+    ask1.release(done);
+    await flush();
+    expect(waitingChat.value).toBeDefined();
+    waitingChat.value!.release(done);
+    await flush();
+
+    const chatChain = new AbortController();
+    const chat1 = await queue.acquire(
+      codex,
+      { ...run("chat-1"), chain: chatChain.signal },
+      signal,
+    );
+    const chat2 = track(queue.acquire(codex, run("chat-2"), signal));
+    await flush();
+    expect(chat2.value).toBeUndefined();
+
+    chat1.release(done);
+    await flush();
+    expect(chat2.value).toBeDefined();
+    chat2.value!.release(done);
+  });
+
+  it("releases a kept place when BYOK overload activates a cooldown gate", async () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const queue = new ModelQueue(() => ({ initial: 1, max: 1, fixed: true }));
+    const a = new AbortController();
+    const a1 = await queue.acquire(pi, step(a, "a1"), signal);
+    a1.release(done);
+    await flush();
+
+    // Overload during the kept-place window clears the kept place and opens cooldown.
+    queue.observe(pi, { type: "overload", reason: "rate_limit" });
+    const peer = track(queue.acquire(pi, call("memory", "peer"), signal));
+    await flush();
+    expect(peer.value).toBeUndefined();
+
+    // Once the 5s cooldown expires, peer runs immediately as the half-open recovery probe.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(peer.value).toBeDefined();
+    peer.value!.release(done);
+  });
+
+  it("releases a kept place when a BYOK batch_tps baseline or trial cohort forms", async () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const queue = new ModelQueue(() => ({
+      initial: 1,
+      max: 4,
+      strategy: "batch_tps",
+    }));
+    const batchKey = "memory|localmodels-byok/demo|chain";
+    const batchWork = (key: string) => ({
+      ...call("memory", key),
+      batchKey,
+    });
+    const batchSignal = (latencyMs: number) => ({
+      type: "latency" as const,
+      source: "call" as const,
+      latencyMs,
+      endedMsAgo: 0,
+      workTokens: 1_500,
+      batchKey,
+      inputTokens: 500,
+      outputTokens: 100,
+    });
+
+    // Chain a holds a kept place at L=1, then a comparable baseline pair arrives immediately.
+    const a = new AbortController();
+    const a1 = await queue.acquire(pi, step(a, "a1"), signal);
+    a1.release(done);
+    await flush();
+
+    const b1 = track(queue.acquire(pi, batchWork("b1"), signal));
+    const b2 = track(queue.acquire(pi, batchWork("b2"), signal));
+    await flush();
+    expect(b1.value).toBeDefined();
+    expect(b2.value).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    queue.observe(pi, batchSignal(1_000), { deferDrain: true });
+    b1.value!.release(done);
+    await flush();
+    expect(b2.value).toBeDefined();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    queue.observe(pi, batchSignal(1_000), { deferDrain: true });
+    b2.value!.release(done);
+    await flush();
+
+    // Re-arm kept place for chain a, then a comparable trial pair arrives and runs concurrently at L=2.
+    const a2 = await queue.acquire(pi, step(a, "a2"), signal);
+    a2.release(done);
+    await flush();
+
+    const t1 = track(queue.acquire(pi, batchWork("t1"), signal));
+    const t2 = track(queue.acquire(pi, batchWork("t2"), signal));
+    await flush();
+    expect(t1.value).toBeDefined();
+    expect(t2.value).toBeDefined();
+    t1.value!.release(done);
+    t2.value!.release(done);
+  });
+
+  it("does not admit a waiter sharing an aborting parent signal when the kept chain aborts first", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const parent = new AbortController();
+    const chainA = new AbortController();
+    parent.signal.addEventListener(
+      "abort",
+      () => chainA.abort(parent.signal.reason),
+      {
+        once: true,
+      },
+    );
+
+    // Register chainA's kept-place abort listener before the waiter listens to parent.signal.
+    const a1 = await queue.acquire(codex, step(chainA, "a1"), parent.signal);
+    a1.release(done);
+    await flush();
+
+    const waiter = track(
+      queue.acquire(codex, call("memory", "shared-waiter"), parent.signal),
+    );
+    await flush();
+    expect(waiter.value).toBeUndefined();
+
+    const reason = new Error("parent canceled");
+    parent.abort(reason);
+    await flush();
+    expect(waiter.value).toBeUndefined();
+    expect(waiter.error).toBe(reason);
+
+    // Endpoint stays idle with no leaked slot; a fresh waiter is admitted immediately.
+    const fresh = track(queue.acquire(codex, call("memory", "fresh"), signal));
+    await flush();
+    expect(fresh.value).toBeDefined();
+    fresh.value!.release(done);
+  });
+
+  it("does not admit sibling chains or start a phantom probe wave when a shared generation aborts", async () => {
+    vi.stubEnv("AGENT_LOG_LEVEL", "info");
+    setAgentLogOptions({ format: "json" });
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      let now = 0;
+      const queue = new ModelQueue(
+        () => ({ initial: 1, max: 4 }),
+        () => now,
+      );
+      // Establish baseline, then fail one probe to put probing on a 5-minute ceiling cooldown.
+      for (let i = 0; i < 3; i += 1) {
+        const bg = await queue.acquire(codex, call("memory", `b-${i}`), signal);
+        now += 10_000;
+        queue.observe(codex, callLatency(500));
+        bg.release(done);
+      }
+      const p1 = await queue.acquire(codex, call("memory", "fail-1"), signal);
+      const p2 = track(queue.acquire(codex, call("memory", "fail-2"), signal));
+      await flush();
+      expect(p2.value).toBeDefined();
+      now += 20_000;
+      queue.observe(codex, callLatency(1_000));
+      p1.release(done);
+      p2.value!.release(done);
+      await flush();
+      output.mockClear();
+
+      // Move to 10ms before the 5-minute ceiling cooldown expires.
+      now += 300_000 - 10;
+      const generation = new AbortController();
+      const chainA = new AbortController();
+      const chainB = new AbortController();
+      const chainC = new AbortController();
+      generation.signal.addEventListener(
+        "abort",
+        () => chainA.abort(generation.signal.reason),
+        { once: true },
+      );
+      generation.signal.addEventListener(
+        "abort",
+        () => chainB.abort(generation.signal.reason),
+        { once: true },
+      );
+      generation.signal.addEventListener(
+        "abort",
+        () => chainC.abort(generation.signal.reason),
+        { once: true },
+      );
+
+      const a1 = await queue.acquire(codex, step(chainA, "a1"), chainA.signal);
+      a1.release(done);
+      await flush();
+
+      // Both sibling chains wait behind chainA while probing is still 10ms away.
+      const b1 = track(queue.acquire(codex, step(chainB, "b1"), chainB.signal));
+      const c1 = track(queue.acquire(codex, step(chainC, "c1"), chainC.signal));
+      await flush();
+      expect(b1.value).toBeUndefined();
+      expect(c1.value).toBeUndefined();
+
+      // Advance past probe eligibility (still well within CHAIN_NEXT_STEP_MS), then abort generation.
+      now += 20;
+      const reason = new Error("generation replaced");
+      generation.abort(reason);
+      await flush();
+
+      expect(b1.value).toBeUndefined();
+      expect(c1.value).toBeUndefined();
+      expect(b1.error).toBe(reason);
+      expect(c1.error).toBe(reason);
+
+      const events = output.mock.calls
+        .map(([line]) => JSON.parse(String(line)) as { event?: string })
+        .filter((entry) => entry.event === "model_queue.probe_started");
+      expect(events).toEqual([]);
+
+      // Fresh background work still runs cleanly with no leaked probe or slot.
+      const fresh = track(
+        queue.acquire(codex, call("memory", "after"), signal),
+      );
+      await flush();
+      expect(fresh.value).toBeDefined();
+      fresh.value!.release(done);
+    } finally {
+      setAgentLogOptions();
+      vi.unstubAllEnvs();
+      output.mockRestore();
+    }
+  });
+
+  it("does not admit a sibling chain's step whose own signal aborts after its chain's", async () => {
+    const queue = new ModelQueue(() => ({ initial: 1, max: 1 }));
+    const generation = new AbortController();
+    const chainA = new AbortController();
+    const chainB = new AbortController();
+    const chainC = new AbortController();
+    // As a chain's later steps do, each step waits on its own signal, which
+    // aborts a microtask after the chain's.
+    const stepSignal = (chain: AbortController) => {
+      const own = new AbortController();
+      chain.signal.addEventListener(
+        "abort",
+        () => queueMicrotask(() => own.abort(chain.signal.reason)),
+        { once: true },
+      );
+      return own.signal;
+    };
+    for (const chain of [chainA, chainB, chainC]) {
+      generation.signal.addEventListener(
+        "abort",
+        () => chain.abort(generation.signal.reason),
+        { once: true },
+      );
+    }
+    const wait = (chain: AbortController, id: string) =>
+      track(queue.acquire(codex, step(chain, id), stepSignal(chain)));
+
+    const a1 = await queue.acquire(codex, step(chainA, "a1"), chainA.signal);
+    a1.release(done);
+    await flush();
+    const b2 = wait(chainB, "b2");
+    const c2 = wait(chainC, "c2");
+    await flush();
+    expect(b2.value).toBeUndefined();
+    expect(c2.value).toBeUndefined();
+
+    const reason = new Error("generation replaced");
+    generation.abort(reason);
+    await flush();
+
+    expect(b2.value).toBeUndefined();
+    expect(c2.value).toBeUndefined();
+    expect(b2.error).toBe(reason);
+    expect(c2.error).toBe(reason);
+
+    const fresh = track(queue.acquire(codex, call("memory", "after"), signal));
+    await flush();
+    expect(fresh.value).toBeDefined();
+    fresh.value!.release(done);
+  });
+
+  it("prunes an idle BYOK endpoint state when overload clears its kept place", async () => {
+    const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
+    const queue = new ModelQueue(() => ({ initial: 1, max: 1, fixed: true }));
+    const a = new AbortController();
+    const a1 = await queue.acquire(pi, step(a, "a1"), signal);
+    a1.release(done);
+    await flush();
+
+    // No waiters exist; overload clears kept place and prunes idle state while retaining the cooldown gate.
+    queue.observe(pi, { type: "overload", reason: "rate_limit" });
+    await vi.advanceTimersByTimeAsync(CHAIN_NEXT_STEP_MS);
+
+    // A waiter arriving during the remaining 4s cooldown is still held by the gate.
+    const peer = track(queue.acquire(pi, call("memory", "peer"), signal));
+    await flush();
+    expect(peer.value).toBeUndefined();
+
+    // Once the 5s cooldown expires, peer runs immediately as the half-open probe.
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(peer.value).toBeDefined();
+    peer.value!.release(done);
   });
 });
 

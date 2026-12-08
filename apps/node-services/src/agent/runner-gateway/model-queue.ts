@@ -35,11 +35,19 @@ export interface ModelWork {
   readonly key: string;
   /** Comparable background workload key for BYOK batch throughput probing. */
   readonly batchKey?: string;
+  /** A chain's steps share this signal, which aborts when the chain ends. */
+  readonly chain?: AbortSignal;
 }
 
 /** How long interactive work waits for a place before the log says who
  * holds the places and why none of them yields. */
 export const INTERACTIVE_STALL_MS = 30_000;
+
+/** How long a place stays kept for the next step of the background chain whose
+ * step just completed where its priority has one place. A chain asks for its
+ * next step right after reading the last answer, so this only bounds a chain
+ * that turns to other work first; a step already waiting keeps the place. */
+export const CHAIN_NEXT_STEP_MS = 1_000;
 
 /** A Runtime whose every model is on the signed-in account. */
 const SUBSCRIPTION_CONCURRENCY: ConcurrencyRange = { initial: 10, max: 10 };
@@ -157,6 +165,7 @@ interface Waiter {
   readonly priority: () => number;
   readonly seq: number;
   readonly signal: AbortSignal;
+  readonly chain?: AbortSignal;
   readonly onQueuePosition?: (queueAhead: number) => void;
   lastQueueAhead: number;
   readonly admit: (leaseId: symbol) => void;
@@ -216,6 +225,17 @@ interface EndpointState {
    * needs to outlive an idle endpoint. */
   readonly occupancy: Occupancy;
   readonly waiting: Waiter[];
+  /** The background chain whose step last completed here and may send its next one. */
+  kept?: KeptPlace;
+}
+
+interface KeptPlace {
+  readonly chain: AbortSignal;
+  readonly priority: number;
+  /** CHAIN_NEXT_STEP_MS passed; the place is now kept only while the
+   * chain's next step is waiting. */
+  timedOut: boolean;
+  readonly release: () => void;
 }
 
 /**
@@ -223,7 +243,10 @@ interface EndpointState {
  * compaction each occupy one place. Smaller priority numbers start first,
  * in arrival order within a priority. When the confirmed limit exceeds one,
  * interactive work may fill the last place. When it cannot start, it asks
- * lower-priority work holding places to yield.
+ * lower-priority work holding places to yield. Where a background chain's
+ * priority has one place, a chain whose step completed sends its next step
+ * before other work of its priority or below, so consecutive steps keep prompt
+ * cache locality; work above it, such as a chat, still starts first.
  * The confirmed limit grows only through silent background probes while no
  * higher work is active or waiting, and backs off when requests slow down or
  * fail. Admission only; it never picks, orders or retries a Run.
@@ -424,6 +447,17 @@ export class ModelQueue {
             state.waiting.splice(index, 1);
             this.#notifyQueuePositions(state);
           }
+          // The step a place was kept for past its time is gone.
+          const kept = state.kept;
+          if (
+            kept?.timedOut &&
+            !state.waiting.some(
+              (other) => !isWaiterAborted(other) && other.chain === kept.chain,
+            )
+          ) {
+            kept.release();
+            this.#drain(state);
+          }
           this.#prune(state);
           reject(signal.reason);
         };
@@ -433,6 +467,7 @@ export class ModelQueue {
           priority: value,
           seq: this.#seq++,
           signal,
+          ...(work.chain ? { chain: work.chain } : {}),
           ...(onQueueWait ? { onQueuePosition: onQueueWait } : {}),
           lastQueueAhead: -1,
           admit: (id) => {
@@ -462,7 +497,7 @@ export class ModelQueue {
    * background calls left above its steady-state cap after a probe aborts. */
   recheckInteractiveWait(endpoint: ModelEndpoint): void {
     const state = this.#endpoints.get(endpointKey(endpoint));
-    const next = state?.waiting[0];
+    const next = state?.waiting.find((waiter) => !isWaiterAborted(waiter));
     const priority = next?.priority();
     if (!state || !next || priority === undefined) return;
     const confirmed = this.#limit(state.key, endpoint).value;
@@ -503,6 +538,7 @@ export class ModelQueue {
         waiter.signal.removeEventListener("abort", waiter.onAbort);
         waiter.reject(error);
       }
+      state.kept?.release();
       this.#clearGate(state.key);
       this.#prune(state);
     }
@@ -589,6 +625,14 @@ export class ModelQueue {
         limit: this.#limits.get(state.key)?.value,
         ...(result.usage === undefined ? {} : { usage: result.usage }),
       });
+      if (
+        !suspended &&
+        result.outcome === "completed" &&
+        work.chain &&
+        isBackgroundModelCall(work.kind)
+      ) {
+        this.#keepForChain(state, work.chain, priorityOf(work));
+      }
       this.#drain(state);
     };
     return {
@@ -649,6 +693,70 @@ export class ModelQueue {
         finish();
       },
     };
+  }
+
+  /** Keeps the freed place for a background chain's next step, until that step
+   * is admitted, the chain ends, probing or a cooldown gate takes over, or
+   * CHAIN_NEXT_STEP_MS pass. */
+  #keepForChain(
+    state: EndpointState,
+    chain: AbortSignal,
+    priority: number,
+  ): void {
+    state.kept?.release();
+    if (chain.aborted) return;
+    const limit = this.#limit(state.key, state.endpoint);
+    if (
+      admissionLimit(limit.value, priority) !== 1 ||
+      limit.probing !== undefined ||
+      state.batchCohort !== undefined ||
+      (isByokManagedRange(limit.range) && this.#gates.has(state.key))
+    ) {
+      return;
+    }
+    const endFromTimer = () => {
+      release();
+      if (this.#endpoints.get(state.key) === state) this.#drain(state);
+    };
+    // Defer drain after chain abort so sibling abort listeners on a shared
+    // parent AbortSignal remove their waiters before admission runs.
+    const endFromAbort = () => {
+      release();
+      queueMicrotask(() => {
+        if (this.#endpoints.get(state.key) === state) this.#drain(state);
+      });
+    };
+    // A step already waiting, behind work above the chain, keeps the place
+    // however long that work runs.
+    const timer = setTimeout(() => {
+      kept.timedOut = true;
+      if (
+        !state.waiting.some(
+          (waiter) => !isWaiterAborted(waiter) && waiter.chain === chain,
+        )
+      )
+        endFromTimer();
+    }, CHAIN_NEXT_STEP_MS);
+    timer.unref?.();
+    const release = () => {
+      clearTimeout(timer);
+      chain.removeEventListener("abort", endFromAbort);
+      if (state.kept === kept) state.kept = undefined;
+    };
+    const kept: KeptPlace = { chain, priority, timedOut: false, release };
+    chain.addEventListener("abort", endFromAbort, { once: true });
+    state.kept = kept;
+  }
+
+  /** The waiter to admit next. While a place is kept for a chain, only that
+   * chain's step or work above its priority is admitted. */
+  #next(state: EndpointState): Waiter | undefined {
+    const first = state.waiting.find((waiter) => !isWaiterAborted(waiter));
+    const kept = state.kept;
+    if (!kept || !first || first.priority() < kept.priority) return first;
+    return state.waiting.find(
+      (waiter) => !isWaiterAborted(waiter) && waiter.chain === kept.chain,
+    );
   }
 
   #abortProbe(state: EndpointState, limit: AdaptiveLimit): void {
@@ -760,6 +868,7 @@ export class ModelQueue {
     signal: Extract<ModelSignal, { readonly type: "overload" }>,
     now: number,
   ): void {
+    state?.kept?.release();
     const reason = signal.reason ?? "transient";
     let gate = this.#gates.get(key);
     if (!gate) {
@@ -790,8 +899,10 @@ export class ModelQueue {
       reason,
       cooldown_ms: Math.max(0, gate.cooldownUntil - now),
     });
-    if (state && state.waiting.length > 0) {
+    if (state && state.waiting.some((waiter) => !isWaiterAborted(waiter))) {
       this.#armCooldownTimer(state, gate, now);
+    } else if (state) {
+      this.#prune(state);
     }
   }
 
@@ -865,7 +976,9 @@ export class ModelQueue {
       state.activeNonBackground += 1;
     }
     state.occupancy.record(now, state.active);
-    state.waiting.shift();
+    const index = state.waiting.indexOf(next);
+    if (index >= 0) state.waiting.splice(index, 1);
+    if (next.chain && next.chain === state.kept?.chain) state.kept.release();
     next.admit(leaseId);
     return leaseId;
   }
@@ -878,9 +991,11 @@ export class ModelQueue {
       ? this.#gates.get(state.key)
       : undefined;
     if (gate) {
+      state.kept?.release();
       if (now < gate.cooldownUntil) {
         if (state.batchCohort) this.#abortBatchCohort(state, limit);
-        if (state.waiting.length > 0) this.#armCooldownTimer(state, gate, now);
+        if (state.waiting.some((waiter) => !isWaiterAborted(waiter)))
+          this.#armCooldownTimer(state, gate, now);
         this.#notifyQueuePositions(state);
         this.#prune(state);
         return;
@@ -896,8 +1011,8 @@ export class ModelQueue {
           this.#prune(state);
           return;
         }
-        if (state.waiting.length > 0) {
-          const next = state.waiting[0]!;
+        const next = state.waiting.find((waiter) => !isWaiterAborted(waiter));
+        if (next) {
           const cap = admissionLimit(limit.value, next.priority());
           if (state.active < cap) {
             gate.halfOpenLeaseId = this.#admitWaiter(state, next, now);
@@ -909,9 +1024,12 @@ export class ModelQueue {
         return;
       }
     }
+    const eligibleWaiting = state.waiting.filter(
+      (waiter) => !isWaiterAborted(waiter),
+    );
     const backgroundOnly =
       state.activeNonBackground === 0 &&
-      !state.waiting.some((waiter) => !isBackgroundModelCall(waiter.kind)) &&
+      !eligibleWaiting.some((waiter) => !isBackgroundModelCall(waiter.kind)) &&
       this.canYieldBackground(state.endpoint);
     if (limit.range.strategy === "batch_tps") {
       if (!backgroundOnly && state.batchCohort) {
@@ -924,10 +1042,10 @@ export class ModelQueue {
         backgroundOnly &&
         !state.batchCohort &&
         limit.value < limit.range.max &&
-        state.active + state.waiting.length >= limit.value + 1
+        state.active + eligibleWaiting.length >= limit.value + 1
       ) {
         const targetSize = limit.value + 1;
-        const firstKey = state.waiting[0]?.batchKey;
+        const firstKey = eligibleWaiting[0]?.batchKey;
         const neededWaiters = targetSize - state.active;
         let earliestActive = now;
         const activeMatch =
@@ -945,7 +1063,7 @@ export class ModelQueue {
           firstKey &&
           neededWaiters > 0 &&
           activeMatch &&
-          state.waiting
+          eligibleWaiting
             .slice(0, neededWaiters)
             .every(
               (waiter) =>
@@ -998,9 +1116,19 @@ export class ModelQueue {
           }
         }
       }
+      if (state.batchCohort) {
+        state.kept?.release();
+      } else if (
+        state.kept &&
+        (admissionLimit(limit.value, state.kept.priority) !== 1 ||
+          limit.probing !== undefined)
+      ) {
+        state.kept.release();
+      }
       while (state.waiting.length > 0) {
-        const next = state.waiting[0]!;
         if (state.batchCohort) {
+          const next = state.waiting.find((waiter) => !isWaiterAborted(waiter));
+          if (!next) break;
           if (state.batchCohort.admitted >= state.batchCohort.targetSize) break;
           if (
             !isBackgroundModelCall(next.kind) ||
@@ -1015,6 +1143,8 @@ export class ModelQueue {
             continue;
           }
         }
+        const next = this.#next(state);
+        if (!next) break;
         const cap = admissionLimit(limit.value, next.priority());
         if (state.active >= cap) break;
         this.#admitWaiter(state, next, now);
@@ -1031,7 +1161,7 @@ export class ModelQueue {
     if (
       backgroundOnly &&
       limit.probing === undefined &&
-      state.active + state.waiting.length >= limit.value + 1 &&
+      state.active + eligibleWaiting.length >= limit.value + 1 &&
       limit.canStartProbe(now)
     ) {
       const probing = limit.startProbe();
@@ -1051,8 +1181,17 @@ export class ModelQueue {
     }
     const confirmed = limit.value;
     const probing = limit.probing;
+    // More than one place or an active probe serves other work beside the chain.
+    if (
+      state.kept &&
+      (admissionLimit(confirmed, state.kept.priority) !== 1 ||
+        probing !== undefined)
+    ) {
+      state.kept.release();
+    }
     while (state.waiting.length > 0) {
-      const next = state.waiting[0]!;
+      const next = this.#next(state);
+      if (!next) break;
       const probeAdmitting =
         probing !== undefined &&
         state.probeWave !== undefined &&
@@ -1090,6 +1229,7 @@ export class ModelQueue {
       state.active === 0 &&
       state.suspended === 0 &&
       state.waiting.length === 0 &&
+      !state.kept &&
       this.#endpoints.get(state.key) === state
     ) {
       const limit = this.#limits.get(state.key);
@@ -1108,6 +1248,19 @@ export class ModelQueue {
       this.#endpoints.delete(state.key);
     }
   }
+}
+
+/** Whether a waiter is no longer asking for a place. A chain's step waits on
+ * its own signal, which aborts a moment after the chain's signal does, so a
+ * step of an ended chain counts as gone at once. */
+function isWaiterAborted(waiter: Waiter): boolean {
+  return waiter.signal.aborted || Boolean(waiter.chain?.aborted);
+}
+
+function priorityOf(work: ModelWork): number {
+  return work.priority instanceof RunPriority
+    ? work.priority.value
+    : work.priority;
 }
 
 function endpointKey(endpoint: ModelEndpoint): string {
