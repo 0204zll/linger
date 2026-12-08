@@ -139,6 +139,18 @@ func (t *saveReceiptTracker) LastVerified() *verifiedFileReceipt {
 	return &cp
 }
 
+// Reset clears tracked marks and the last verified receipt when the UI session resets.
+func (t *saveReceiptTracker) Reset() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	clear(t.marks)
+	t.order = nil
+	t.last = nil
+	t.mu.Unlock()
+}
+
 func (u *uiExecution) handleSaveReceiptCall(method string, rawArgs json.RawMessage) (json.RawMessage, error) {
 	if !u.features.SaveV2 {
 		switch method {

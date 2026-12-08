@@ -214,10 +214,10 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
 		return encoded, true, nil
-	case "ineligible", "write_failed":
+	case "ineligible", "write_not_applied":
 		return nil, false, nil
 	default:
-		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: unexpected background AXValue status %q; do not replay: %w", res.Status, errOutcomeUnknown)
+		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome %q is ambiguous; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
 }
 

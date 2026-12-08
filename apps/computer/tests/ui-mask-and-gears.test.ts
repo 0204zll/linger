@@ -147,6 +147,10 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
       preparation: {
         messagesToSummarize: [
           { role: "user", content: "Export the report to /tmp/out.txt" },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "Using CSV format per request." }],
+          },
           obs1,
           obs3,
         ],
@@ -160,6 +164,7 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(synthetic).toBeDefined();
   expect(synthetic!.summary).toContain("Zero-LLM UI observation compaction");
   expect(synthetic!.summary).toContain("Export the report to /tmp/out.txt");
+  expect(synthetic!.summary).toContain("Using CSV format per request.");
   expect(synthetic!.summary).toContain("<ui_state_ledger>");
   expect(synthetic!.summary).toContain("memo.total=5192");
   expect(synthetic!.summary).toContain(
@@ -314,6 +319,35 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
       "before_provider_request",
       { payload: { max_tokens: 4096 } },
       localCtx,
+    ),
+  ).toBeUndefined();
+
+  // OpenAI-compatible SDK throws HTTP 400 before after_provider_response fires: message_end structured status must also auto-disable.
+  const localCtx2 = {
+    model: {
+      provider: "localmodels-lib-vllm",
+      id: "qwen3-8b",
+      reasoning: true,
+    },
+  };
+  const firstVllm = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096 } },
+    localCtx2,
+  ) as Record<string, unknown>;
+  expect(firstVllm.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  emit("message_end", {
+    message: {
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: '400 {"error":{"code":"invalid_request_error"}}',
+    },
+  });
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx2,
     ),
   ).toBeUndefined();
 

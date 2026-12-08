@@ -14,6 +14,7 @@ type windowShareWatcher struct{}
 func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWatcher { return nil }
 func (*windowShareWatcher) setPiPEnabled(bool)                                        {}
 func (*windowShareWatcher) setOnPauseToggled(func(bool))                              {}
+func (*windowShareWatcher) helperPID() int                                            { return 0 }
 func (*windowShareWatcher) sendActivity(uint32, string, float64, float64, float64, float64, bool) {
 }
 func (*windowShareWatcher) watchWindow(uint32, int, string, string) {}

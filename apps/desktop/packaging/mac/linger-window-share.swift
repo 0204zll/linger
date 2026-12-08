@@ -1168,6 +1168,7 @@ private func queryModalPanels(pid: Int, layers: [Int], allowAXFallback: Bool = f
 }
 
 private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
+    let selfPID = Int(ProcessInfo.processInfo.processIdentifier)
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     var out: [[String: Any]] = []
     for w in list {
@@ -1179,7 +1180,7 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             continue
         }
         let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
-        if pid <= 0 {
+        if pid <= 0 || pid == selfPID {
             continue
         }
         let title = (w[kCGWindowName as String] as? String) ?? ""
@@ -1206,6 +1207,10 @@ private func queryAllFloatingPanels(layer: Int) -> [[String: Any]] {
             continue
         default:
             break
+        }
+        if let running = NSRunningApplication(processIdentifier: pid_t(pid)),
+           running.bundleIdentifier?.lowercased() == "com.heylinger.window-share" {
+            continue
         }
         out.append([
             "window_id": windowNumber,
@@ -1405,34 +1410,52 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     let focused = unsafeBitCast(rawRef, to: AXUIElement.self)
     AXUIElementSetMessagingTimeout(focused, 0.25)
 
-    // Lock 1: Never target password/secure fields or any web-content area (fail-closed on unreadable role).
+    // Lock 1: Never target password/secure fields or any web-content area (fail-closed on any unreadable role/subrole/ancestor).
     let (role, roleErr) = axCopyStringAttr(focused, kAXRoleAttribute as CFString)
     guard roleErr == .success, !role.isEmpty else {
         return ["status": "ineligible", "reason": "role_unreadable"]
     }
-    let subrole = axStringAttr(focused, kAXSubroleAttribute as CFString)
+    let (subrole, subroleErr) = axCopyStringAttr(focused, kAXSubroleAttribute as CFString)
+    guard subroleErr == .success || subroleErr == .attributeUnsupported || subroleErr == .noValue else {
+        return ["status": "ineligible", "reason": "subrole_unreadable", "role": role]
+    }
     if role == "AXSecureTextField" || subrole == "AXSecureTextField" || subrole == "AXPasswordField" || role == "AXWebArea" {
         return ["status": "ineligible", "reason": "secure_or_web_area", "role": role]
     }
     var ancestor = focused
-    for _ in 0..<16 {
+    var reachedNativeRoot = false
+    for _ in 0..<64 {
         var rawParent: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(ancestor, kAXParentAttribute as CFString, &rawParent) == .success,
+        let parentErr = AXUIElementCopyAttributeValue(ancestor, kAXParentAttribute as CFString, &rawParent)
+        if parentErr == .noValue || parentErr == .attributeUnsupported {
+            break
+        }
+        guard parentErr == .success,
               let parentRef = rawParent,
               CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
-            break
+            return ["status": "ineligible", "reason": "ancestor_unreadable", "role": role]
         }
         let parent = unsafeBitCast(parentRef, to: AXUIElement.self)
         AXUIElementSetMessagingTimeout(parent, 0.15)
-        let parentRole = axStringAttr(parent, kAXRoleAttribute as CFString)
-        let parentSubrole = axStringAttr(parent, kAXSubroleAttribute as CFString)
+        let (parentRole, parentRoleErr) = axCopyStringAttr(parent, kAXRoleAttribute as CFString)
+        guard parentRoleErr == .success, !parentRole.isEmpty else {
+            return ["status": "ineligible", "reason": "ancestor_role_unreadable", "role": role]
+        }
+        let (parentSubrole, parentSubroleErr) = axCopyStringAttr(parent, kAXSubroleAttribute as CFString)
+        guard parentSubroleErr == .success || parentSubroleErr == .attributeUnsupported || parentSubroleErr == .noValue else {
+            return ["status": "ineligible", "reason": "ancestor_subrole_unreadable", "role": role]
+        }
         if parentRole == "AXWebArea" || parentRole == "AXSecureTextField" || parentSubrole == "AXSecureTextField" || parentSubrole == "AXPasswordField" {
             return ["status": "ineligible", "reason": "secure_or_web_area", "role": parentRole]
         }
         if parentRole == "AXApplication" || parentRole == "AXWindow" {
+            reachedNativeRoot = true
             break
         }
         ancestor = parent
+    }
+    guard reachedNativeRoot else {
+        return ["status": "ineligible", "reason": "ancestor_root_unreached", "role": role]
     }
 
     // Lock 3: Whole-value write semantics on native editable text controls only (fail-closed if existing value cannot be confirmed empty).
@@ -1453,10 +1476,15 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
         }
     }
 
-    // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch.
+    // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch or ambiguous error.
     let setErr = AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, text as CFString)
     if setErr != .success {
-        return ["status": "write_failed", "ax_error": Int(setErr.rawValue), "role": role]
+        switch setErr {
+        case .attributeUnsupported, .actionUnsupported, .illegalArgument, .invalidUIElement, .notImplemented, .apiDisabled, .parameterizedAttributeUnsupported:
+            return ["status": "write_not_applied", "ax_error": Int(setErr.rawValue), "role": role]
+        default:
+            return ["status": "write_unknown", "ax_error": Int(setErr.rawValue), "role": role]
+        }
     }
     let (readback, readbackErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
     if readbackErr == .success && readback == text {

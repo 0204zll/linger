@@ -79,6 +79,18 @@ func (w *windowShareWatcher) setOnPauseToggled(fn func(bool)) {
 	w.mu.Unlock()
 }
 
+func (w *windowShareWatcher) helperPID() int {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cmd == nil || w.cmd.Process == nil {
+		return 0
+	}
+	return w.cmd.Process.Pid
+}
+
 func (w *windowShareWatcher) sendActivity(windowID uint32, kind string, nx, ny, sx, sy float64, hasScreen bool) {
 	if w == nil || windowID == 0 {
 		return
@@ -410,9 +422,6 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 			unpauseCB = w.onPauseToggled
 		}
 		w.mu.Unlock()
-		if unpauseCB != nil {
-			unpauseCB(false)
-		}
 		pid := event.PID
 		bundleID := event.BundleID
 		if hadStored {
@@ -428,6 +437,9 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		} else {
 			slog.Debug("computer.window_share.stopped", "window_id", windowID, "pid", pid, "bundle_id", bundleID)
 		}
+		// Invoke onStopped (cancelling the Operation on stopped_by_user) BEFORE
+		// unpausing pauseGate so a paused waiter cannot dispatch another action
+		// into the window after the user clicked Stop.
 		if cb != nil {
 			cb(windowShareStoppedEvent{
 				WindowID:      windowID,
@@ -435,6 +447,9 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 				BundleID:      bundleID,
 				StoppedByUser: stoppedByUser,
 			})
+		}
+		if unpauseCB != nil {
+			unpauseCB(false)
 		}
 	}
 	_ = cmd.Wait()
@@ -454,9 +469,6 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		clear(w.watched)
 	}
 	w.mu.Unlock()
-	if unpauseCB != nil {
-		unpauseCB(false)
-	}
 	if cb != nil {
 		for _, entry := range orphaned {
 			cb(windowShareStoppedEvent{
@@ -466,5 +478,8 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 				StoppedByUser: false,
 			})
 		}
+	}
+	if unpauseCB != nil {
+		unpauseCB(false)
 	}
 }

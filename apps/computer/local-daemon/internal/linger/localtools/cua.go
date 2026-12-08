@@ -646,13 +646,25 @@ func (c *cuaSession) permissions(ctx context.Context) (json.RawMessage, error) {
 
 func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
 	if c.op != nil && c.op.pauseGate != nil {
-		_, resumed, waitErr := c.op.pauseGate.Wait(ctx)
-		if waitErr != nil {
-			return nil, waitErr
-		}
-		rev := c.op.pauseGate.Revision()
-		if resumed || rev != c.lastPauseRev.Swap(rev) {
-			c.invalidateSnapshotsAfterPause()
+		if ctx.Value(cuaInternalInput{}) != nil {
+			// Inside a run_actions batch already holding desktopLane and
+			// batchReceipt: never block on pauseGate while locks/journal slots
+			// are held. Abort remaining unsent steps with errNotSent so locks
+			// release immediately and pre-pause tokens are never dispatched.
+			if c.op.pauseGate.IsPaused() || c.op.pauseGate.Revision() != c.lastPauseRev.Load() {
+				c.invalidateSnapshotsAfterPause()
+				return nil, fmt.Errorf("COMPUTER_STALE_SNAPSHOT: paused by user during batch; observe again: %w", errNotSent)
+			}
+		} else {
+			_, resumed, waitErr := c.op.pauseGate.Wait(ctx)
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			rev := c.op.pauseGate.Revision()
+			prevRev := c.lastPauseRev.Swap(rev)
+			if resumed || rev != prevRev {
+				c.invalidateSnapshotsAfterPause()
+			}
 		}
 	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
@@ -2995,7 +3007,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		// as NEW_OWNED_WINDOW.
 		c.recordWindowsKnown(name, arguments, result)
 		var vis macWindowVisibility
-		result, vis = filterMacListWindows(result, arguments)
+		result, vis = filterMacListWindowsWithHelperPID(ctx, result, arguments, c.windowShare.helperPID())
 		c.recordMacVisibility(vis)
 		if panelState.ok {
 			c.recordPanelsKnown(targetPID, panelState.panels)
@@ -3585,6 +3597,10 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			return errors.Join(mcpproxy.ErrCleanupUnconfirmed, finErr)
 		}
 		return nil
+	}
+	if c.op != nil && c.op.pauseGate != nil && (c.op.pauseGate.IsPaused() || c.op.pauseGate.Revision() != c.lastPauseRev.Load()) {
+		c.invalidateSnapshotsAfterPause()
+		return nil, fmt.Errorf("COMPUTER_STALE_SNAPSHOT: paused by user before batch; observe again: %w", errNotSent)
 	}
 	if c.uiFeatures().SettleV2 && allBackground && c.op != nil && c.op.manager != nil && c.op.manager.journal != nil {
 		c.op.manager.retryCleanup()

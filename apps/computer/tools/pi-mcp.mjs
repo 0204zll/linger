@@ -570,7 +570,7 @@ const MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3;
 const MCP_UI_TOTAL_WARN_THRESHOLD = 4;
 const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
 const PURE_UI_HELP_PATTERN =
-  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
+  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
 
 const LEADING_JS_COMMENTS_PATTERN =
   /^(?:\s*(?:\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/))+/u;
@@ -3737,26 +3737,37 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
     ? prep.messagesToSummarize
     : [];
   const uiMetaEntries = [];
-  const userPrompts = [];
+  const preservedProse = [];
+  let preservedProseChars = 0;
   let latestLedger = null;
   let latestAppHint = null;
   let seq = 0;
+  const extractMessageText = (content) => {
+    if (typeof content === "string") {
+      return content.trim();
+    }
+    if (Array.isArray(content)) {
+      return content
+        .filter(
+          (part) => part?.type === "text" && typeof part.text === "string",
+        )
+        .map((part) => part.text.trim())
+        .filter(Boolean)
+        .join(" ");
+    }
+    return "";
+  };
   for (const msg of toSummarize) {
-    if (msg?.role === "user") {
-      let text = "";
-      if (typeof msg.content === "string") {
-        text = msg.content.trim();
-      } else if (Array.isArray(msg.content)) {
-        text = msg.content
-          .filter(
-            (part) => part?.type === "text" && typeof part.text === "string",
-          )
-          .map((part) => part.text.trim())
-          .filter(Boolean)
-          .join(" ");
-      }
+    if (msg?.role === "user" || msg?.role === "assistant") {
+      const text = extractMessageText(msg.content);
       if (text) {
-        userPrompts.push(text.length > 400 ? `${text.slice(0, 400)}...` : text);
+        preservedProseChars += text.length;
+        if (preservedProseChars > 3200) {
+          // Conversational or decision-heavy history exceeds lossless verbatim
+          // preservation budget; defer to Pi's standard semantic compaction.
+          return undefined;
+        }
+        preservedProse.push(`${msg.role}: ${text}`);
       }
       continue;
     }
@@ -3785,10 +3796,10 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
   const lines = [
     "Zero-LLM UI observation compaction (older UI snapshots replaced with verified action receipts):",
   ];
-  if (userPrompts.length > 0) {
-    lines.push("Preserved user instructions:");
-    for (const promptText of userPrompts.slice(-4)) {
-      lines.push(`- ${promptText}`);
+  if (preservedProse.length > 0) {
+    lines.push("Preserved conversation context:");
+    for (const proseLine of preservedProse) {
+      lines.push(`- ${proseLine}`);
     }
   }
   for (const entry of uiMetaEntries.slice(-16)) {
@@ -4256,6 +4267,23 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
     if (event?.message?.role === "assistant") {
       assistantStreaming = false;
       turnCount += 1;
+      // OpenAI-compatible providers throw BadRequestError before .withResponse()
+      // resolves, skipping after_provider_response. Parse the structured HTTP
+      // status code from the error envelope to auto-disable unsupported backends.
+      if (
+        lastInjectedModelKey &&
+        event.message.stopReason === "error" &&
+        typeof event.message.errorMessage === "string"
+      ) {
+        const parsedState = { statusCode: undefined, codes: [] };
+        extractStructuredFieldsFromText(
+          event.message.errorMessage,
+          parsedState,
+        );
+        if (parsedState.statusCode === 400) {
+          unsupportedModels.add(lastInjectedModelKey);
+        }
+      }
       lastInjectedModelKey = "";
     }
     return undefined;

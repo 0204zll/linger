@@ -104,12 +104,24 @@ func TestMacBackgroundAXTypeSafetyLocks(t *testing.T) {
 		t.Fatalf("readback_mismatch must NOT fall through to HID replay: handled=%v err=%v res=%s", handledMismatch, errMismatch, resMismatch)
 	}
 
-	// 3b. Unknown transport/timeout failure AFTER send MUST return errOutcomeUnknown (never replay HID).
+	// 3b. Unknown transport/timeout failure or ambiguous AX set error MUST return errOutcomeUnknown (never replay HID).
 	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 		return macBackgroundAXTypeResult{}, context.DeadlineExceeded
 	}
 	if _, handledUnknown, errUnknown := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); !handledUnknown || !errors.Is(errUnknown, errOutcomeUnknown) {
 		t.Fatalf("post-send timeout must fail closed with errOutcomeUnknown: handled=%v err=%v", handledUnknown, errUnknown)
+	}
+	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+		return macBackgroundAXTypeResult{Status: "write_unknown", AXError: -25204}, nil
+	}
+	if _, handledAXUnknown, errAXUnknown := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); !handledAXUnknown || !errors.Is(errAXUnknown, errOutcomeUnknown) {
+		t.Fatalf("write_unknown must fail closed with errOutcomeUnknown: handled=%v err=%v", handledAXUnknown, errAXUnknown)
+	}
+	backgroundAXTypeFunc = func(_ context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+		return macBackgroundAXTypeResult{Status: "write_not_applied", AXError: -25205}, nil
+	}
+	if _, handledNotApplied, errNotApplied := c.tryMacBackgroundAXType(t.Context(), map[string]any{"pid": float64(101), "text": "once"}); handledNotApplied || errNotApplied != nil {
+		t.Fatalf("write_not_applied should fall through cleanly: handled=%v err=%v", handledNotApplied, errNotApplied)
 	}
 
 	// 3c. Pre-send failure (errNotSent) may safely fall through.

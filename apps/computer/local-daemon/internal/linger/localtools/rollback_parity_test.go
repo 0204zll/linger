@@ -85,3 +85,42 @@ func TestUIFeaturesOffMatchesLegacyOriginMainParity(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterMacListWindowsHidesPackagedWindowShareHelperButKeepsLingerDesktop(t *testing.T) {
+	origIdentity := helperMacWindowIdentity
+	t.Cleanup(func() { helperMacWindowIdentity = origIdentity })
+	helperMacWindowIdentity = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 7001:
+			return "com.heylinger.window-share", "Linger", true
+		case 7002:
+			return "com.heylinger.desktop", "Linger", true
+		default:
+			return "", "", false
+		}
+	}
+
+	raw := json.RawMessage(`{
+		"content": [{"type": "text", "text": "Listed 3 windows."}],
+		"structuredContent": {
+			"windows": [
+				{"window_id": 101, "pid": 7001, "app_name": "Linger", "title": "Linger Live", "layer": 3, "is_on_screen": true, "bounds": {"width": 320, "height": 210}},
+				{"window_id": 102, "pid": 7003, "app_name": "Linger", "title": "Linger Live", "layer": 3, "is_on_screen": true, "bounds": {"width": 320, "height": 210}},
+				{"window_id": 201, "pid": 7002, "app_name": "Linger", "title": "Team Room", "layer": 0, "is_on_screen": true, "bounds": {"width": 1280, "height": 800}}
+			]
+		}
+	}`)
+
+	filtered, _ := filterMacListWindowsWithHelperPID(context.Background(), raw, map[string]any{}, 7003)
+	var parsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(filtered, &parsed); err != nil {
+		t.Fatalf("unmarshal filtered list_windows: %v", err)
+	}
+	if len(parsed.Structured.Windows) != 1 || parsed.Structured.Windows[0].WindowID != 201 {
+		t.Fatalf("filtered windows = %+v, want only main Linger Desktop window 201", parsed.Structured.Windows)
+	}
+}

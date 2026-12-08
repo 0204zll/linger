@@ -2,7 +2,9 @@ package localtools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,5 +141,51 @@ func TestSnapshotRowsInvalidateAllBumpsGenerationAndRejectsOldTokens(t *testing.
 	}
 	if !s.staleWindowToken(map[string]any{"pid": float64(100), "window_id": float64(200), "element_token": "snap-1:1"}) {
 		t.Fatal("expected pre-pause element_token to be treated as stale after invalidateAll")
+	}
+}
+
+func TestCuaSessionBatchCallAbortsOnMidBatchPauseWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	gate := newPauseGate(5 * time.Second)
+	defer gate.Close()
+
+	var gen atomic.Uint64
+	reads := newSnapshotRows(&gen)
+	reads.record(windowRead{Snapshot: "snap-1", PID: 100, Window: 200, Tree: "[1] AXButton \"OK\"\n"})
+	op := &operation{
+		pauseGate: gate,
+	}
+	sess := &cuaSession{
+		op:        op,
+		snapshots: reads,
+	}
+	batchCtx := context.WithValue(context.Background(), cuaInternalInput{}, cuaBatchContext{journaled: true})
+
+	// Case 1: Paused mid-batch -> must return errNotSent immediately without blocking on pauseGate.Wait.
+	gate.SetPaused(true)
+	start := time.Now()
+	_, err := sess.call(batchCtx, "click", json.RawMessage(`{"pid":100,"window_id":200}`))
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("batch call blocked for %v while paused, want immediate abort", elapsed)
+	}
+	if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_STALE_SNAPSHOT") {
+		t.Fatalf("mid-batch paused call err = %v, want COMPUTER_STALE_SNAPSHOT wrapping errNotSent", err)
+	}
+	if reads.hasBaseline(100, 200) {
+		t.Fatal("expected snapshots invalidated on mid-batch pause abort")
+	}
+
+	// Case 2: Paused and resumed mid-batch -> revision advanced past lastPauseRev, must still abort without dispatching.
+	reads.record(windowRead{Snapshot: "snap-2", PID: 100, Window: 200, Tree: "[1] AXButton \"OK\"\n"})
+	gate.SetPaused(false)
+	if gate.Revision() == sess.lastPauseRev.Load() {
+		t.Fatalf("expected gate revision (%d) to advance past lastPauseRev (%d)", gate.Revision(), sess.lastPauseRev.Load())
+	}
+	_, err = sess.call(batchCtx, "click", json.RawMessage(`{"pid":100,"window_id":200}`))
+	if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_STALE_SNAPSHOT") {
+		t.Fatalf("mid-batch resumed call err = %v, want COMPUTER_STALE_SNAPSHOT wrapping errNotSent", err)
+	}
+	if reads.hasBaseline(100, 200) {
+		t.Fatal("expected snapshots invalidated on mid-batch revision-change abort")
 	}
 }

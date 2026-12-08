@@ -365,7 +365,11 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 		{"computer", computerTools, computerCall, op.computerEvidence, nil, computerResolveTarget},
 		{"browser", browserTools, browserCall, op.browserEvidence, op.browserAllowed, nil},
 	} {
-		server, err := openToolServer(opCtx, identity, binding.tools, op.wrap(binding.call), mcpproxy.LocalToolTimeout)
+		innerTimeout := mcpproxy.LocalToolTimeout
+		if op.pauseGate != nil {
+			innerTimeout = unifiedToolTimeout
+		}
+		server, err := openToolServer(opCtx, identity, binding.tools, op.wrap(binding.call), innerTimeout)
 		if err != nil {
 			return errors.Join(err, op.close())
 		}

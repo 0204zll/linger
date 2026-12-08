@@ -329,6 +329,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		u.injectedAppHints = nil
 		u.lastAppHintKey = ""
 		u.pendingAppHints = nil
+		u.saveReceipts.Reset()
 		u.ledger.Reset()
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
@@ -1807,9 +1808,11 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 		}
 	}
+	browserBound := false
 	if call.Namespace == "browser" {
 		rawCallArgs := call.Arguments
 		token, bound := object["expectedObservation"]
+		browserBound = bound
 		if call.Method == "mouse_click_xy" && !bound {
 			if u.viewportObservation == "" || !u.viewportDelivered {
 				u.receipts = append(u.receipts, uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"})
@@ -1877,12 +1880,20 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, err
 	}
 	if u.pauseGate != nil {
-		if _, resumed, waitErr := u.pauseGate.Wait(ctx); waitErr != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
 			return nil, waitErr
-		} else if resumed {
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
 			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
 			if u.onPauseResumed != nil {
 				u.onPauseResumed()
+			}
+			if call.Namespace == "browser" && (call.Method == "mouse_click_xy" || browserBound) {
+				u.receipts[index].Status = "not_dispatched"
+				return nil, errViewportExpired
 			}
 		}
 	}
@@ -2486,7 +2497,11 @@ func (u *uiExecution) rpc(ctx context.Context, endpoint mcpproxy.ToolEndpoint, m
 		if budget <= toolResponseMargin {
 			return nil, fmt.Errorf("%w: response budget exhausted", errNotSent)
 		}
-		request.Header.Set("X-Linger-Tool-Budget-Ms", strconv.FormatInt(budget.Milliseconds(), 10))
+		headerBudget := budget
+		if u.pauseGate != nil {
+			headerBudget = min(budget+defaultMaxPauseBudget, unifiedToolTimeout-time.Second)
+		}
+		request.Header.Set("X-Linger-Tool-Budget-Ms", strconv.FormatInt(headerBudget.Milliseconds(), 10))
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
