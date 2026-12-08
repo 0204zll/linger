@@ -67,8 +67,10 @@ func downloadSourceCommand(t *testing.T, action, preference string, expires time
 
 func TestDownloadSourceCommandIgnoresAnExpiredRequest(t *testing.T) {
 	root := t.TempDir()
-	regionPath := localmodels.RegionFile(filepath.Join(root, "state"))
-	daemon := &Daemon{downloadSourceFile: regionPath}
+	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+	regionPath := localmodels.InstallerRegionFile(stateDir)
+	legacyPath := localmodels.LegacyRuntimeRegionFile(stateDir)
+	daemon := &Daemon{downloadSourceFile: regionPath, legacyDownloadSourceFile: legacyPath}
 	stream := &downloadSourceStream{}
 	err := daemon.handleDownloadSourceCommand(context.Background(), stream, downloadSourceCommand(t, "set", "cn", time.Now().Add(-time.Second)))
 	if err != nil {
@@ -84,8 +86,10 @@ func TestDownloadSourceCommandIgnoresAnExpiredRequest(t *testing.T) {
 
 func TestDownloadSourceMutationsDoNotOverlap(t *testing.T) {
 	root := t.TempDir()
-	regionPath := localmodels.RegionFile(filepath.Join(root, "state"))
-	daemon := &Daemon{downloadSourceFile: regionPath}
+	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+	regionPath := localmodels.InstallerRegionFile(stateDir)
+	legacyPath := localmodels.LegacyRuntimeRegionFile(stateDir)
+	daemon := &Daemon{downloadSourceFile: regionPath, legacyDownloadSourceFile: legacyPath}
 	stream := &downloadSourceStream{}
 	expires := time.Now().Add(time.Minute)
 	var group sync.WaitGroup

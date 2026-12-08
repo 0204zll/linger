@@ -159,12 +159,28 @@
   engine-upgrade staging is merged monotonically in the Daemon (holding
   high-water bytes and download source across multi-file verification steps,
   throttling mid-download step flips, and preserving active supervised download
-  progress across concurrent `Refresh` and `phaseStarted` snapshots). `Tool` invocations also propagate
-  `SIMPLEX_REGION` (`cn` or `global` only for an explicit env or `region.json`
-  `method: "user"`, otherwise `"auto"`) and `SIMPLEX_REGION_FILE` so a probe or
-  fallback cache cannot bypass localmodels probing. `user` does not expire;
-  `probe` lasts 6 hours and `fallback` 1 hour. Unknown `region.json` fields
-  such as `host_net_fp` are ignored. `SpeechLibrary` serializes `load`, `unload`,
+  progress across concurrent `Refresh` and `phaseStarted` snapshots). `Tool`
+  invocations strip inherited `SIMPLEX_REGION` and `SIMPLEX_REGION_FILE` and
+  pass only `SIMPLEX_REGION` (`cn` or `global` for an explicit env or a
+  `method: "user"` preference in Linger's private `<home>/installer/region.json`
+  or legacy `<home>/runtime/region.json`, otherwise `"auto"`), never setting
+  `SIMPLEX_REGION_FILE` so `localmodels` exclusively owns
+  `$LOCALMODELS_STATE/region.json`. `KitUpdater`, `SearchCustomHub`, and
+  `download_source` commands read Linger's private `<home>/installer/region.json`
+  (`linger.installer-region/v1` / `simplex.region/v1`; `user` does not expire,
+  `probe` lasts 6 hours and `fallback` 1 hour) plus legacy
+  `<home>/runtime/region.json` only for `method: "user"` (cleared on `set` /
+  `auto` convergence) and never mutate `$LOCALMODELS_STATE/region.json`. All
+  `internal/localmodels` decoders (CLI JSON/JSONL, `runtime-index.json`,
+  `library/models/*.json`, `{library,speech,tts}/jobs/*.json`,
+  `{speech,tts}/runtime.json`, `tool.json`, and `region.json`) enforce 2×2
+  version-skew compatibility (`Old Linger + New kit` and `New Linger + Old kit`):
+  single-writer ownership (no shared multi-writer files with `localmodels`),
+  additive-only schemas that accept minimal older payloads missing optional
+  fields and newer payloads with extra unknown fields, and fail-closed read-only
+  disk fast paths that fall back to authoritative Python CLI `Refresh` on
+  unknown schema versions or parse errors. `SpeechLibrary` serializes `load`,
+  `unload`,
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn

@@ -117,23 +117,37 @@ simplex-localmodels's release notes and hardware compatibility documentation.
 
 <!-- <<< llm-inference-lab: stack -->
 
-## Download region: `SIMPLEX_REGION` and `region.json`
+## Download region: `SIMPLEX_REGION` and private `region.json` caches
 
-Linger and localmodels share one download region, so a computer in mainland
-China gets the China mirrors without first waiting for a foreign host to time
-out. The region only orders the sources of a download: no source is ever
-dropped, and the pinned SHA256, SHA512 or lockfile integrity still decides
-which bytes are used.
+Linger and `localmodels` keep **separate, single-writer** download-region caches
+so neither can poison the other and `localmodels` can evolve its own probe,
+TTL, proxy/network fingerprinting, and self-healing without changes to Linger:
 
-The installer resolves the region once per process, in this order:
+- **Linger installer cache**: `<LINGER_HOME>/installer/region.json`
+  (`schema: "linger.installer-region/v1"`), owned exclusively by Linger for
+  npm, Node.js, Go, PostgreSQL, voice npm packages, kit tarballs, `KitUpdater`,
+  and in-process hub search.
+- **`localmodels` private cache**: `$LOCALMODELS_STATE/region.json`
+  (`<LINGER_HOME>/runtime/localmodels/state/region.json`), owned exclusively by
+  `simplex-localmodels` for model-hub, PyPI, and inference-engine downloads.
+  Linger never writes, deletes, or passes `SIMPLEX_REGION_FILE` for it.
+
+The region only orders the sources of a download: no source is ever dropped,
+and the pinned SHA256, SHA512, or lockfile integrity still decides which bytes
+are used.
+
+The Linger installer resolves its region once per process, in this order:
 
 1. `SIMPLEX_REGION`: `cn` or `global` forces that region; `auto` or unset
    does not. Any other value is an error. A forced value is not written to
    `region.json`.
-2. `<LINGER_HOME>/runtime/region.json` when it is still fresh. A `user`
-   choice does not expire. A `probe` lasts 6 hours. A `fallback` lasts 1 hour.
-   A leftover `env` record is ignored unless the process environment still
-   forces that region.
+2. `<LINGER_HOME>/installer/region.json` when it is still fresh (also accepting
+   `schema: "simplex.region/v1"` on read). A `user` choice does not expire. A
+   `probe` lasts 6 hours and a `fallback` lasts 1 hour. A
+   leftover `env` record is ignored unless the process environment still forces
+   that region. For upgraded homes, a legacy `method: "user"` preference in
+   `<LINGER_HOME>/runtime/region.json` is still honored until auto-convergence
+   clears it; non-`user` records in legacy `runtime/region.json` are ignored.
 3. A probe: up to three rounds racing the first 1 MiB of the pinned pnpm
    tarball from `registry.npmjs.org` and `cdn.npmmirror.com` (4 seconds per
    round), stopping once one registry wins two rounds or leads clearly over a
@@ -142,20 +156,22 @@ The installer resolves the region once per process, in this order:
 
 ```json
 {
-  "schema": "simplex.region/v1",
+  "schema": "linger.installer-region/v1",
   "region": "cn",
   "resolved_at": "2026-11-18T08:00:00.000Z",
   "method": "probe"
 }
 ```
 
-`method` is `user`, `probe`, or `fallback`. `user` is a Settings choice and is
-not replaced by a probe or a fallback. When the preferred region fails to
-connect, times out, or downloads slowly with substantial work left and a source
-in the other region proves faster and finishes the download, the file is
-rewritten with that region and `fallback`. An HTTP status such as 404 does not
-rewrite it. A later download starts from a fresh fallback unless
-`SIMPLEX_REGION` forces a region or a `user` record is saved.
+`method` is `user`, `probe`, or `fallback`. Proxy URLs and credentials are
+never written (Desktop diagnostics collect `<LINGER_HOME>/installer/*.json`,
+and the installer keeps its own downloads off OS/env proxies). `user` is not replaced by a probe or
+a fallback. When the preferred region fails to connect, times out, or downloads
+slowly with substantial work left and a source in the other region proves faster
+and finishes the download, `<LINGER_HOME>/installer/region.json` is rewritten
+with that region and `fallback`. An HTTP status such as 404 does not rewrite it.
+A later download starts from a fresh fallback unless `SIMPLEX_REGION` forces a
+region or a `user` record is saved.
 
 | Download                             | global first         | cn first                                 |
 | ------------------------------------ | -------------------- | ---------------------------------------- |
@@ -166,11 +182,12 @@ rewrite it. A later download starts from a fresh fallback unless
 | localmodels kit                      | CloudFront, then npm | `cdn.npmmirror.com` where it has the kit |
 | Voice model packages (node-services) | `registry.npmjs.org` | `registry.npmmirror.com`                 |
 
-A registry or `GOPROXY` the person configured still wins. An explicit
-`SIMPLEX_REGION` or a saved `method: "user"` record is passed as
-`SIMPLEX_REGION` to every `localmodels` child. A probe or fallback cache is
-not: those children receive `SIMPLEX_REGION=auto` and `SIMPLEX_REGION_FILE`
-pointing at `<LINGER_HOME>/runtime/region.json`, so they can reuse a fresh
-cache and heal a stale one. On a cold home, offline native installs run the
-probe in the background without blocking startup (adopting the result before
-services start if ready, else continuing with `global`).
+A registry or `GOPROXY` the person configured still wins. Across the
+`linger <-> localmodels` process boundary, only `SIMPLEX_REGION` crosses: an
+explicit `SIMPLEX_REGION` env or a saved `method: "user"` preference is passed
+as `SIMPLEX_REGION=cn|global`, and everything else passes `SIMPLEX_REGION=auto`.
+Inherited `SIMPLEX_REGION_FILE` values are always stripped and never set, so
+`localmodels` always uses its own `$LOCALMODELS_STATE/region.json`. On a cold
+home, offline native installs run the npm probe in the background without
+blocking startup (adopting the result before services start if ready, else
+continuing with `global`).

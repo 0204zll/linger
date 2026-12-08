@@ -13,7 +13,6 @@ import {
   downloadInRegion,
   formatRegionDownloadEvent,
   localmodelsRegionValue,
-  regionFile,
 } from "./region.js";
 import {
   atomicPrivate,
@@ -1239,11 +1238,9 @@ async function localmodelsEnvironment(
   const resolvedRegion = await localmodelsRegionValue(home);
   const env: NodeJS.ProcessEnv = {
     ...stripInheritedEnvironment({ ...process.env, ...options.env }),
-    // Only an explicit env or a user preference forces the child. A probe or
-    // fallback cache stays in region.json; auto lets localmodels reuse a fresh
-    // cache and heal a stale or switched-network one.
+    // Only an explicit env or user preference forces the child; auto lets
+    // localmodels own $LOCALMODELS_STATE/region.json without sharing a file.
     SIMPLEX_REGION: resolvedRegion,
-    SIMPLEX_REGION_FILE: regionFile(home),
     PYTHONPATH: tool.moduleDir,
     LOCALMODELS_STATE: state,
     ...isolation,

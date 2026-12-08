@@ -2401,8 +2401,12 @@ func collectConfiguredProxyHosts(environment map[string]string) map[string]struc
 }
 
 func (u *KitUpdater) currentEffectiveRegion() string {
-	regionFile := RegionFile(u.stateDir)
-	state := ReadDownloadSourceState(u.environment, regionFile, u.now())
+	state := ReadDownloadSourceState(
+		u.environment,
+		InstallerRegionFile(u.stateDir),
+		LegacyRuntimeRegionFile(u.stateDir),
+		u.now(),
+	)
 	if state.EffectiveRegion == "cn" {
 		return "cn"
 	}

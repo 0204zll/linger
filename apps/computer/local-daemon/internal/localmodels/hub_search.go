@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -49,12 +50,22 @@ type CustomHubSearchRequest struct {
 	// HuggingFaceToken and ModelScopeToken are transient read-only credentials.
 	HuggingFaceToken string
 	ModelScopeToken  string
-	// Region is cn or global. Empty reads Env["SIMPLEX_REGION"], then global.
+	// Region is cn or global. Empty or "auto" consults Env["SIMPLEX_REGION"],
+	// then Linger's installer region cache (from RegionFile or
+	// InstallerRegionFile(Env["LINGER_LOCALMODELS_STATE"])) plus any legacy
+	// runtime/region.json user preference, defaulting to global.
 	Region string
+	// RegionFile is Linger's <home>/installer/region.json consulted when Region
+	// and Env["SIMPLEX_REGION"] are unset or "auto".
+	RegionFile string
+	// LegacyRegionFile is an optional legacy <home>/runtime/region.json checked
+	// only for a method:user preference.
+	LegacyRegionFile string
 	// HFEndpoint is the Hugging Face API origin. Callers copy HF_ENDPOINT here;
 	// this package does not read that variable itself.
 	HFEndpoint string
-	// Env supplies SIMPLEX_REGION when Region is empty.
+	// Env supplies SIMPLEX_REGION, proxy settings, and optional absolute
+	// LINGER_LOCALMODELS_STATE when Region or RegionFile is empty.
 	Env map[string]string
 	// Platform and Arch override the host for compatibility tagging.
 	Platform string
@@ -166,7 +177,8 @@ func SearchCustomHub(ctx context.Context, req CustomHubSearchRequest) (CustomHub
 	}
 	limit := clampHubSearchLimit(req.Limit)
 	tokens := []string{req.HuggingFaceToken, req.ModelScopeToken}
-	targets := hubTargets(response.Hub, resolveSearchRegion(req))
+	region := resolveSearchRegion(req)
+	targets := hubTargets(response.Hub, region)
 	client := newHubSearchClient(req, hubSearchTimeout)
 	defer client.CloseIdleConnections()
 
@@ -178,7 +190,7 @@ func SearchCustomHub(ctx context.Context, req CustomHubSearchRequest) (CustomHub
 			defer wg.Done()
 			hubCtx, cancel := context.WithTimeout(ctx, hubSearchTimeout)
 			defer cancel()
-			outcomes[i] = searchOneHub(hubCtx, client, req, response, target, limit, tokens)
+			outcomes[i] = searchOneHub(hubCtx, client, req, response, target, region, limit, tokens)
 		}(i, target)
 	}
 	wg.Wait()
@@ -212,8 +224,8 @@ func SearchCustomHub(ctx context.Context, req CustomHubSearchRequest) (CustomHub
 	return response, nil
 }
 
-func searchOneHub(ctx context.Context, client *http.Client, req CustomHubSearchRequest, response CustomHubSearchResponse, hub string, limit int, tokens []string) hubSearchOutcome {
-	endpoints := hubEndpoints(req, hub)
+func searchOneHub(ctx context.Context, client *http.Client, req CustomHubSearchRequest, response CustomHubSearchResponse, hub, region string, limit int, tokens []string) hubSearchOutcome {
+	endpoints := hubEndpoints(req, hub, region)
 	if len(endpoints) == 0 {
 		return hubFailure(hub, "HUB_UNREACHABLE", "no hub endpoint configured", tokens, false)
 	}
@@ -591,13 +603,13 @@ func loopbackTestBase(req CustomHubSearchRequest, endpoint string) bool {
 	return false
 }
 
-func hubEndpoints(req CustomHubSearchRequest, hub string) []string {
+func hubEndpoints(req CustomHubSearchRequest, hub, region string) []string {
 	switch hub {
 	case "huggingface":
 		if base := strings.TrimSpace(req.HuggingFaceAPIBase); base != "" {
 			return []string{strings.TrimRight(base, "/")}
 		}
-		return huggingfaceEndpoints(resolveSearchRegion(req), resolveHFEndpoint(req))
+		return huggingfaceEndpoints(region, resolveHFEndpoint(req))
 	case "modelscope":
 		if base := strings.TrimSpace(req.ModelScopeAPIBase); base != "" {
 			return []string{strings.TrimRight(base, "/")}
@@ -640,10 +652,19 @@ func resolveSearchRegion(req CustomHubSearchRequest) string {
 	if region := parseExplicitRegion(req.Region); region != "" {
 		return region
 	}
-	if raw, ok := lookupEnvCaseInsensitive(req.Env, "SIMPLEX_REGION"); ok {
-		if region := parseExplicitRegion(raw); region != "" {
-			return region
+	regionFile := strings.TrimSpace(req.RegionFile)
+	legacyFile := strings.TrimSpace(req.LegacyRegionFile)
+	if regionFile == "" && legacyFile == "" {
+		if stateDir, ok := lookupEnvCaseInsensitive(req.Env, "LINGER_LOCALMODELS_STATE"); ok {
+			if trimmed := strings.TrimSpace(stateDir); filepath.IsAbs(trimmed) {
+				regionFile = InstallerRegionFile(trimmed)
+				legacyFile = LegacyRuntimeRegionFile(trimmed)
+			}
 		}
+	}
+	state := ReadDownloadSourceState(req.Env, regionFile, legacyFile, time.Now().UTC())
+	if state.EffectiveRegion != "" {
+		return state.EffectiveRegion
 	}
 	return "global"
 }

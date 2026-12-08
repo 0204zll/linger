@@ -984,7 +984,9 @@ export function resolveSandboxPaths({
       "models.json",
     ),
     byokJson: pathImpl.join(stateDir, "byok.json"),
-    regionFile: pathImpl.join(lingerHome, "runtime", "region.json"),
+    regionFile: pathImpl.join(lingerHome, "installer", "region.json"),
+    legacyRegionFile: pathImpl.join(lingerHome, "runtime", "region.json"),
+    localmodelsRegionFile: pathImpl.join(stateDir, "region.json"),
     quitStopLog: pathImpl.join(lingerHome, "installer", "quit-stop.log"),
   };
 }
@@ -1685,6 +1687,8 @@ export function inspectSandboxState(
     modelSource: safeReadRedactedJson(paths.modelSourceJson),
     resumeModels: safeReadRedactedJson(paths.resumeModelsFile),
     region: safeReadRedactedJson(paths.regionFile),
+    legacyRegion: safeReadRedactedJson(paths.legacyRegionFile),
+    localmodelsRegion: safeReadRedactedJson(paths.localmodelsRegionFile),
     // Never read contents of credential, BYOK key, or direct-Pi models files; inspect mode/ACL/size only.
     credentialFile: statPrivateFileOnly(paths.credentialJson, statOpts),
     byokFile: statPrivateFileOnly(paths.byokJson, statOpts),

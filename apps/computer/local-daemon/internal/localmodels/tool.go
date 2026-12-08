@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -18,10 +19,11 @@ import (
 )
 
 const (
-	regionSchema       = "simplex.region/v1"
-	probeRegionTTL     = 6 * time.Hour
-	fallbackRegionTTL  = time.Hour
-	maxRegionFileBytes = 64 << 10
+	installerRegionSchema = "linger.installer-region/v1"
+	legacyRegionSchema    = "simplex.region/v1"
+	probeRegionTTL        = 6 * time.Hour
+	fallbackRegionTTL     = time.Hour
+	maxRegionFileBytes    = 64 << 10
 )
 
 type regionRecord struct {
@@ -31,14 +33,60 @@ type regionRecord struct {
 	Method     string `json:"method"`
 }
 
-// RegionFile returns the shared runtime/region.json file sibling to the
-// localmodels directory under runtime/, or an empty string when stateDir is
-// unset.
-func RegionFile(stateDir string) string {
-	if stateDir == "" {
+func samePathComponent(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// LingerHomeFromStateDir returns the Linger home derived from an absolute
+// <home>/runtime/localmodels/state directory, or "" for relative or
+// non-standard paths.
+func LingerHomeFromStateDir(stateDir string) string {
+	trimmed := strings.TrimSpace(stateDir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
 		return ""
 	}
-	return filepath.Clean(filepath.Join(stateDir, "..", "..", "region.json"))
+	clean := filepath.Clean(trimmed)
+	if !samePathComponent(filepath.Base(clean), "state") {
+		return ""
+	}
+	localmodelsDir := filepath.Dir(clean)
+	if !samePathComponent(filepath.Base(localmodelsDir), "localmodels") {
+		return ""
+	}
+	runtimeDir := filepath.Dir(localmodelsDir)
+	if !samePathComponent(filepath.Base(runtimeDir), "runtime") {
+		return ""
+	}
+	home := filepath.Dir(runtimeDir)
+	if home == "" || home == runtimeDir {
+		return ""
+	}
+	return home
+}
+
+// InstallerRegionFile returns the Linger installer's private
+// <home>/installer/region.json cache derived from stateDir, or "" when
+// stateDir is not an absolute <home>/runtime/localmodels/state directory.
+func InstallerRegionFile(stateDir string) string {
+	home := LingerHomeFromStateDir(stateDir)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, "installer", "region.json")
+}
+
+// LegacyRuntimeRegionFile returns the legacy shared <home>/runtime/region.json
+// file derived from stateDir, or "" when stateDir is not an absolute
+// <home>/runtime/localmodels/state directory.
+func LegacyRuntimeRegionFile(stateDir string) string {
+	home := LingerHomeFromStateDir(stateDir)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, "runtime", "region.json")
 }
 
 // HarnessRoot returns the shared runtime/harness directory sibling to a
@@ -149,7 +197,8 @@ func (t Tool) command(environment map[string]string, action Action) *exec.Cmd {
 
 // commandArgs builds one tool invocation: the sealed kit on PYTHONPATH and as
 // the working directory, no user site packages, no bytecode writes into the
-// sealed kit, forced UTF-8 mode, resolved SIMPLEX_REGION / SIMPLEX_REGION_FILE,
+// sealed kit, forced UTF-8 mode, resolved SIMPLEX_REGION (never passing
+// SIMPLEX_REGION_FILE so localmodels owns $LOCALMODELS_STATE/region.json),
 // and per-home isolated LOCALMODELS_STATE and LOCALMODELS_TOOLS_DIR.
 func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cmd {
 	cmd := exec.Command(t.Python, args...)
@@ -166,11 +215,11 @@ func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cm
 		}
 		effective[key] = value
 	}
-	regionFile := RegionFile(t.StateDirectory)
-	effective["SIMPLEX_REGION"] = resolveRegionEnv(environment, regionFile, time.Now())
-	if regionFile != "" {
-		effective["SIMPLEX_REGION_FILE"] = regionFile
-	}
+	effective["SIMPLEX_REGION"] = resolveRegionEnv(
+		environment,
+		InstallerRegionFile(t.StateDirectory),
+		LegacyRuntimeRegionFile(t.StateDirectory),
+	)
 	effective["PYTHONPATH"] = t.ModuleDirectory
 	effective["LOCALMODELS_STATE"] = t.StateDirectory
 	if t.StateDirectory != "" {
@@ -191,15 +240,18 @@ func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cm
 	return cmd
 }
 
-func resolveRegionEnv(environment map[string]string, regionFile string, now time.Time) string {
+func resolveRegionEnv(environment map[string]string, installerRegionFile, legacyRegionFile string) string {
 	if raw, ok := lookupEnvCaseInsensitive(environment, "SIMPLEX_REGION"); ok {
 		if explicit := parseExplicitRegion(raw); explicit != "" {
 			return explicit
 		}
 	}
-	// A probe or fallback cache must not become a forced override. localmodels
-	// still reads SIMPLEX_REGION_FILE and can reuse or heal that record.
-	if record, ok := readRegionRecord(regionFile); ok && record.Method == "user" {
+	// Only an explicit user preference forces localmodels; auto lets localmodels
+	// manage its own private cache in $LOCALMODELS_STATE/region.json.
+	if record, ok := readRegionRecord(installerRegionFile); ok && record.Method == "user" {
+		return record.Region
+	}
+	if record, ok := readRegionRecord(legacyRegionFile); ok && record.Method == "user" {
 		return record.Region
 	}
 	return "auto"
@@ -253,7 +305,7 @@ func readRegionRecord(path string) (regionRecord, bool) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return regionRecord{}, false
 	}
-	if rec.Schema != regionSchema || (rec.Region != "cn" && rec.Region != "global") {
+	if (rec.Schema != installerRegionSchema && rec.Schema != legacyRegionSchema) || (rec.Region != "cn" && rec.Region != "global") {
 		return regionRecord{}, false
 	}
 	switch rec.Method {

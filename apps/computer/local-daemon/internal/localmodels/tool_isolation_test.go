@@ -35,10 +35,27 @@ func envValue(t *testing.T, env []string, key string) string {
 }
 
 func TestDerivedLocalmodelsSiblingPaths(t *testing.T) {
-	if ToolsDirectory("") != "" || HarnessRoot("") != "" || RegionFile("") != "" {
+	if ToolsDirectory("") != "" || HarnessRoot("") != "" ||
+		LingerHomeFromStateDir("") != "" ||
+		InstallerRegionFile("") != "" ||
+		LegacyRuntimeRegionFile("") != "" {
 		t.Fatal("empty stateDir must return empty sibling paths")
 	}
-	stateDir := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
+	for _, invalid := range []string{
+		"relative/runtime/localmodels/state",
+		"state",
+		filepath.Join(t.TempDir(), "state"),
+		filepath.Join(t.TempDir(), "model-source"),
+	} {
+		if got := InstallerRegionFile(invalid); got != "" {
+			t.Fatalf("InstallerRegionFile(%q) = %q, want empty", invalid, got)
+		}
+		if got := LegacyRuntimeRegionFile(invalid); got != "" {
+			t.Fatalf("LegacyRuntimeRegionFile(%q) = %q, want empty", invalid, got)
+		}
+	}
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "runtime", "localmodels", "state")
 	parent := filepath.Dir(stateDir)
 	if got := ToolsDirectory(stateDir); got != filepath.Join(parent, "tools") {
 		t.Fatalf("ToolsDirectory = %q, want %q", got, filepath.Join(parent, "tools"))
@@ -46,8 +63,14 @@ func TestDerivedLocalmodelsSiblingPaths(t *testing.T) {
 	if got := HarnessRoot(stateDir); got != filepath.Join(filepath.Dir(parent), "harness") {
 		t.Fatalf("HarnessRoot = %q, want %q", got, filepath.Join(filepath.Dir(parent), "harness"))
 	}
-	if got := RegionFile(stateDir); got != filepath.Join(filepath.Dir(parent), "region.json") {
-		t.Fatalf("RegionFile = %q, want %q", got, filepath.Join(filepath.Dir(parent), "region.json"))
+	if got := LingerHomeFromStateDir(stateDir); got != home {
+		t.Fatalf("LingerHomeFromStateDir = %q, want %q", got, home)
+	}
+	if got := InstallerRegionFile(stateDir); got != filepath.Join(home, "installer", "region.json") {
+		t.Fatalf("InstallerRegionFile = %q, want %q", got, filepath.Join(home, "installer", "region.json"))
+	}
+	if got := LegacyRuntimeRegionFile(stateDir); got != filepath.Join(home, "runtime", "region.json") {
+		t.Fatalf("LegacyRuntimeRegionFile = %q, want %q", got, filepath.Join(home, "runtime", "region.json"))
 	}
 }
 
@@ -120,6 +143,9 @@ func TestCommandArgsIsolatesStateAndStripsAmbientEnvCaseInsensitively(t *testing
 func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 	writeRegion := func(t *testing.T, path string, payload any) {
 		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
@@ -129,7 +155,17 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 		}
 	}
 
-	newHomeTool := func(t *testing.T) (Tool, string) {
+	assertNoRegionFileEnv := func(t *testing.T, env []string) {
+		t.Helper()
+		for _, item := range env {
+			key, _, ok := strings.Cut(item, "=")
+			if ok && strings.EqualFold(key, "SIMPLEX_REGION_FILE") {
+				t.Fatalf("unexpected SIMPLEX_REGION_FILE in child env: %q", item)
+			}
+		}
+	}
+
+	newHomeTool := func(t *testing.T) (Tool, string, string) {
 		t.Helper()
 		root := t.TempDir()
 		stateDir := filepath.Join(root, "runtime", "localmodels", "state")
@@ -142,13 +178,13 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 			StateDirectory:  stateDir,
 			BaseDirectory:   filepath.Join(root, "runtime", "localmodels", "models"),
 		}
-		return tool, RegionFile(stateDir)
+		return tool, InstallerRegionFile(stateDir), LegacyRuntimeRegionFile(stateDir)
 	}
 
-	t.Run("explicit SIMPLEX_REGION overrides region.json and strips case variants", func(t *testing.T) {
-		tool, regionPath := newHomeTool(t)
-		writeRegion(t, regionPath, map[string]any{
-			"schema":      regionSchema,
+	t.Run("explicit SIMPLEX_REGION overrides region files and strips SIMPLEX_REGION_FILE", func(t *testing.T) {
+		tool, installerPath, _ := newHomeTool(t)
+		writeRegion(t, installerPath, map[string]any{
+			"schema":      installerRegionSchema,
 			"region":      "global",
 			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
 			"method":      "probe",
@@ -156,30 +192,38 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 		cmd := tool.commandArgs(map[string]string{
 			"simplex_region":      "cn",
 			"simplex_region_file": "/foreign/region.json",
+			"SIMPLEX_REGION_FILE": "/foreign/upper-region.json",
 		}, tool.arguments(Action{Name: ActionRefresh}))
 		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
 			t.Fatalf("SIMPLEX_REGION = %q, want cn", got)
 		}
-		if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
-			t.Fatalf("SIMPLEX_REGION_FILE = %q, want %q", got, regionPath)
-		}
+		assertNoRegionFileEnv(t, cmd.Env)
 		entries := envEntries(cmd.Env)
 		if _, found := entries["simplex_region"]; found {
 			t.Fatalf("expected lowercase simplex_region stripped: %v", entries)
 		}
-		if _, found := entries["simplex_region_file"]; found {
-			t.Fatalf("expected lowercase simplex_region_file stripped: %v", entries)
-		}
 	})
 
-	t.Run("passes auto for a fresh probe or fallback cache", func(t *testing.T) {
-		tool, regionPath := newHomeTool(t)
-		writeRegion(t, regionPath, map[string]any{
-			"schema":      regionSchema,
+	t.Run("passes auto for probe/fallback in installer, legacy runtime, or localmodels state", func(t *testing.T) {
+		tool, installerPath, legacyPath := newHomeTool(t)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		writeRegion(t, installerPath, map[string]any{
+			"schema":      installerRegionSchema,
 			"region":      "cn",
-			"resolved_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+			"resolved_at": now,
 			"method":      "fallback",
-			"host_net_fp": "kept",
+		})
+		writeRegion(t, legacyPath, map[string]any{
+			"schema":      legacyRegionSchema,
+			"region":      "cn",
+			"resolved_at": now,
+			"method":      "probe",
+		})
+		writeRegion(t, filepath.Join(tool.StateDirectory, "region.json"), map[string]any{
+			"schema":      legacyRegionSchema,
+			"region":      "cn",
+			"resolved_at": now,
+			"method":      "user",
 		})
 		for _, env := range []map[string]string{
 			{},
@@ -190,48 +234,53 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
 				t.Fatalf("env %v -> SIMPLEX_REGION = %q, want auto", env, got)
 			}
-			if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
-				t.Fatalf("env %v -> SIMPLEX_REGION_FILE = %q, want %q", env, got, regionPath)
-			}
+			assertNoRegionFileEnv(t, cmd.Env)
 		}
 	})
 
-	t.Run("passes a user preference even after the probe TTL", func(t *testing.T) {
-		tool, regionPath := newHomeTool(t)
-		writeRegion(t, regionPath, map[string]any{
-			"schema":              regionSchema,
-			"region":              "cn",
-			"resolved_at":         time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano),
-			"method":              "user",
-			"host_net_fp":         "kept",
-			"network_fingerprint": "unchanged",
+	t.Run("passes a user preference from installer or legacy runtime even after probe TTL", func(t *testing.T) {
+		tool, installerPath, legacyPath := newHomeTool(t)
+		writeRegion(t, legacyPath, map[string]any{
+			"schema":      legacyRegionSchema,
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Add(-48 * time.Hour).Format(time.RFC3339Nano),
+			"method":      "user",
+		})
+		// Even when installer/region.json holds a fresh probe, legacy method:user still wins.
+		writeRegion(t, installerPath, map[string]any{
+			"schema":      installerRegionSchema,
+			"region":      "global",
+			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"method":      "probe",
 		})
 		cmd := tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
 		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
-			t.Fatalf("user preference SIMPLEX_REGION = %q, want cn", got)
+			t.Fatalf("legacy user preference SIMPLEX_REGION = %q, want cn", got)
 		}
-		state := ReadDownloadSourceState(map[string]string{}, regionPath, time.Now().UTC())
+		assertNoRegionFileEnv(t, cmd.Env)
+		state := ReadDownloadSourceState(map[string]string{}, installerPath, legacyPath, time.Now().UTC())
 		if state.Preference != "cn" || state.Method != "user" || state.EnvForced {
 			t.Fatalf("user state = %+v", state)
 		}
-		if _, err := SetDownloadSourcePreference(map[string]string{"SIMPLEX_REGION": "global"}, regionPath, "cn"); !errors.Is(err, ErrDownloadSourceEnvForced) {
+		if _, err := SetDownloadSourcePreference(map[string]string{"SIMPLEX_REGION": "global"}, installerPath, legacyPath, "cn"); !errors.Is(err, ErrDownloadSourceEnvForced) {
 			t.Fatalf("env override err = %v", err)
 		}
 	})
 
 	t.Run("missing, malformed, stale, or invalid region.json falls back to auto safely", func(t *testing.T) {
-		tool, regionPath := newHomeTool(t)
+		tool, installerPath, _ := newHomeTool(t)
 		// Missing file.
 		cmd := tool.commandArgs(map[string]string{"SIMPLEX_REGION": "invalid"}, tool.arguments(Action{Name: ActionRefresh}))
 		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
 			t.Fatalf("missing region.json SIMPLEX_REGION = %q, want auto", got)
 		}
-		if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
-			t.Fatalf("missing region.json SIMPLEX_REGION_FILE = %q, want %q", got, regionPath)
-		}
+		assertNoRegionFileEnv(t, cmd.Env)
 
 		// Malformed JSON.
-		if err := os.WriteFile(regionPath, []byte("{not json"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Dir(installerPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(installerPath, []byte("{not json"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
@@ -240,8 +289,8 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 		}
 
 		// Stale probe (older than 6h) is not a forced region.
-		writeRegion(t, regionPath, map[string]any{
-			"schema":      regionSchema,
+		writeRegion(t, installerPath, map[string]any{
+			"schema":      installerRegionSchema,
 			"region":      "cn",
 			"resolved_at": time.Now().UTC().Add(-7 * time.Hour).Format(time.RFC3339Nano),
 			"method":      "probe",
@@ -252,52 +301,40 @@ func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
 		}
 
 		// Wrong schema or unsupported region value.
-		writeRegion(t, regionPath, map[string]any{
+		writeRegion(t, installerPath, map[string]any{
 			"schema":      "other/v1",
 			"region":      "cn",
 			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
-			"method":      "probe",
+			"method":      "user",
 		})
 		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
 		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
 			t.Fatalf("wrong schema region.json SIMPLEX_REGION = %q, want auto", got)
 		}
 
-		writeRegion(t, regionPath, map[string]any{
-			"schema":      regionSchema,
+		writeRegion(t, installerPath, map[string]any{
+			"schema":      installerRegionSchema,
 			"region":      "mars",
 			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
-			"method":      "probe",
+			"method":      "user",
 		})
 		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
 		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
 			t.Fatalf("unknown region value SIMPLEX_REGION = %q, want auto", got)
 		}
 
-		// Future timestamp is ignored safely.
-		writeRegion(t, regionPath, map[string]any{
-			"schema":      regionSchema,
-			"region":      "cn",
-			"resolved_at": time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano),
-			"method":      "probe",
-		})
-		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
-		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
-			t.Fatalf("future region.json SIMPLEX_REGION = %q, want auto", got)
-		}
-
 		// Symlink region.json is rejected rather than dereferenced.
 		targetPath := filepath.Join(t.TempDir(), "outside-region.json")
 		writeRegion(t, targetPath, map[string]any{
-			"schema":      regionSchema,
+			"schema":      installerRegionSchema,
 			"region":      "cn",
 			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
-			"method":      "probe",
+			"method":      "user",
 		})
-		if err := os.Remove(regionPath); err != nil {
+		if err := os.Remove(installerPath); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(targetPath, regionPath); err == nil {
+		if err := os.Symlink(targetPath, installerPath); err == nil {
 			cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
 			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
 				t.Fatalf("symlink region.json SIMPLEX_REGION = %q, want auto", got)

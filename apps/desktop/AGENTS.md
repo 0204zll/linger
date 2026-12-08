@@ -757,8 +757,10 @@ Gateway and runs Agents. The daemon exits with the app.
   connection-diagnostics modal, the pure-local `/login` recovery card, and the
   local speech runtime failure card) run the same save through the preload's
   `diagnostics.save`. The zip holds the
-  Desktop logs and `config.json`, the installer job JSON and logs (including
-  the last two `installer --resume` runs' `resume.log`), the
+  Desktop logs and `config.json`, the installer job JSON, private installer
+  region cache (`installer/region.json`, which stores only schema, region,
+  timestamp, and method — never proxy URLs or credentials), and logs
+  (including the last two `installer --resume` runs' `resume.log`), the
   instance JSON and service logs under each install home. Credential files (`gateway.json`, `caller.key`,
   `control.key`, `credential.json`, `launch.html`, `*.env`, `*.input.json`,
   keys, cookies, databases) never go in, every saved voice key is replaced

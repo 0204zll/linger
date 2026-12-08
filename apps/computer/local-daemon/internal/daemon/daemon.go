@@ -86,8 +86,12 @@ type Options struct {
 	LocalTts LocalTtsLibrary
 	// ModelSource inspects, tests and switches the Computer's active model source.
 	ModelSource ModelSourceManager
-	// DownloadSourceFile is runtime/region.json. Empty disables download-source commands.
+	// DownloadSourceFile is Linger's private installer/region.json. Empty disables
+	// download-source commands.
 	DownloadSourceFile string
+	// LegacyDownloadSourceFile is the legacy runtime/region.json path checked
+	// only for a method:user preference and cleaned up on convergence.
+	LegacyDownloadSourceFile string
 	// DownloadSourceEnv is the environment whose SIMPLEX_REGION overrides a saved preference.
 	DownloadSourceEnv map[string]string
 }
@@ -201,6 +205,7 @@ type Daemon struct {
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool
 	downloadSourceFile       string
+	legacyDownloadSourceFile string
 	downloadSourceEnv        map[string]string
 	// downloadSourceMu serializes set and redetect so region.json writes do not overlap.
 	downloadSourceMu sync.Mutex
@@ -402,60 +407,61 @@ func New(options Options) (*Daemon, error) {
 		windowsGitBash = &enabled
 	}
 	d := &Daemon{
-		controlPlane:          options.ControlPlane,
-		identityStore:         options.IdentityStore,
-		executor:              options.Executor,
-		protocolVersion:       protocol.Version,
-		computerID:            options.ComputerID,
-		operationResolver:     options.OperationResolver,
-		enabledRuntimes:       append([]string(nil), options.EnabledRuntimes...),
-		activeOperations:      make(map[string]*activeOperation),
-		preparedOperations:    make(map[string]*preparedOperation),
-		providerPrepares:      make(map[string]*providerPrepare),
-		sessionCompacts:       make(map[string]*sessionCompact),
-		takeParkedSession:     takeNativeParkedSession,
-		modelInvoker:          options.ModelInvoker,
-		modelInvokes:          make(map[string]*modelInvoke),
-		localModels:           options.LocalModels,
-		localSpeech:           options.LocalSpeech,
-		localTts:              options.LocalTts,
-		ttsStreams:            make(map[string]context.CancelFunc),
-		modelSource:           options.ModelSource,
-		downloadSourceFile:    options.DownloadSourceFile,
-		downloadSourceEnv:     options.DownloadSourceEnv,
-		welcomeRefreshStagger: defaultWelcomeRefreshStagger,
-		contextDispatchLimit:  defaultContextDispatchLimit,
-		retryDelay:            defaultRetryDelay(options.RetryDelay),
-		stableConnection:      stableGatewayConnection,
-		now:                   time.Now,
-		displayName:           options.DisplayName,
-		runtimes:              append([]string(nil), options.Runtimes...),
-		runtimeDiagnostics:    append(json.RawMessage(nil), options.RuntimeDiagnostics...),
-		workspaceGrants:       append(json.RawMessage(nil), options.WorkspaceGrants...),
-		stateDirectory:        options.StateDirectory,
-		runtimeHomeRoot:       options.RuntimeHomeRoot,
-		antigravityHome:       options.AntigravityHome,
-		runtimeObservations:   append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
-		diagnosticsRevision:   nextRevisionAbove(1, options.RuntimeObservations),
-		gatewayState:          "connecting",
-		locallyStopped:        make(map[string]bool),
-		welcomedEpochs:        make(map[uint64]bool),
-		ledger:                options.Ledger,
-		registrations:         options.Registrations,
-		assignments:           options.Assignments,
-		contextViews:          options.ContextViews,
-		localSkills:           options.LocalSkills,
-		localTools:            options.LocalTools,
-		feishuMail:            localtools.NewFeishuMail(),
-		browserConnections:    options.BrowserConnections,
-		computerPermissions:   options.ComputerPermissions,
-		owners:                options.Owners,
-		cliCredentials:        options.CLICredentials,
-		windowsGitBash:        windowsGitBash,
-		teamhubCLIBin:         options.TeamHubCLIBin,
-		openMCPProxies:        mcpproxy.Open,
-		onModelUnavailable:    options.OnModelUnavailable,
-		modelInvokeUnready:    options.ModelInvokeUnready,
+		controlPlane:             options.ControlPlane,
+		identityStore:            options.IdentityStore,
+		executor:                 options.Executor,
+		protocolVersion:          protocol.Version,
+		computerID:               options.ComputerID,
+		operationResolver:        options.OperationResolver,
+		enabledRuntimes:          append([]string(nil), options.EnabledRuntimes...),
+		activeOperations:         make(map[string]*activeOperation),
+		preparedOperations:       make(map[string]*preparedOperation),
+		providerPrepares:         make(map[string]*providerPrepare),
+		sessionCompacts:          make(map[string]*sessionCompact),
+		takeParkedSession:        takeNativeParkedSession,
+		modelInvoker:             options.ModelInvoker,
+		modelInvokes:             make(map[string]*modelInvoke),
+		localModels:              options.LocalModels,
+		localSpeech:              options.LocalSpeech,
+		localTts:                 options.LocalTts,
+		ttsStreams:               make(map[string]context.CancelFunc),
+		modelSource:              options.ModelSource,
+		downloadSourceFile:       options.DownloadSourceFile,
+		legacyDownloadSourceFile: options.LegacyDownloadSourceFile,
+		downloadSourceEnv:        options.DownloadSourceEnv,
+		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
+		contextDispatchLimit:     defaultContextDispatchLimit,
+		retryDelay:               defaultRetryDelay(options.RetryDelay),
+		stableConnection:         stableGatewayConnection,
+		now:                      time.Now,
+		displayName:              options.DisplayName,
+		runtimes:                 append([]string(nil), options.Runtimes...),
+		runtimeDiagnostics:       append(json.RawMessage(nil), options.RuntimeDiagnostics...),
+		workspaceGrants:          append(json.RawMessage(nil), options.WorkspaceGrants...),
+		stateDirectory:           options.StateDirectory,
+		runtimeHomeRoot:          options.RuntimeHomeRoot,
+		antigravityHome:          options.AntigravityHome,
+		runtimeObservations:      append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
+		diagnosticsRevision:      nextRevisionAbove(1, options.RuntimeObservations),
+		gatewayState:             "connecting",
+		locallyStopped:           make(map[string]bool),
+		welcomedEpochs:           make(map[uint64]bool),
+		ledger:                   options.Ledger,
+		registrations:            options.Registrations,
+		assignments:              options.Assignments,
+		contextViews:             options.ContextViews,
+		localSkills:              options.LocalSkills,
+		localTools:               options.LocalTools,
+		feishuMail:               localtools.NewFeishuMail(),
+		browserConnections:       options.BrowserConnections,
+		computerPermissions:      options.ComputerPermissions,
+		owners:                   options.Owners,
+		cliCredentials:           options.CLICredentials,
+		windowsGitBash:           windowsGitBash,
+		teamhubCLIBin:            options.TeamHubCLIBin,
+		openMCPProxies:           mcpproxy.Open,
+		onModelUnavailable:       options.OnModelUnavailable,
+		modelInvokeUnready:       options.ModelInvokeUnready,
 	}
 	if options.LocalModelsKit != nil {
 		d.SetLocalModelsKitUpdater(options.LocalModelsKit)

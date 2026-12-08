@@ -25,7 +25,12 @@ import {
   withInstanceLock,
   type Instance,
 } from "./instance.js";
-import { REGION_SCHEMA, regionFile } from "./region.js";
+import {
+  LEGACY_REGION_SCHEMA,
+  legacyRuntimeRegionFile,
+  REGION_SCHEMA,
+  regionFile,
+} from "./region.js";
 import { requestUrlText } from "@linger/service-kit";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -791,7 +796,7 @@ test("passes auto for a probe or fallback cache and the user region when chosen"
     { env: NodeJS.ProcessEnv },
   ][]) {
     expect(call[2].env.SIMPLEX_REGION).toBe("auto");
-    expect(call[2].env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+    expect(call[2].env.SIMPLEX_REGION_FILE).toBeUndefined();
   }
 
   await writeFile(
@@ -812,9 +817,9 @@ test("passes auto for a probe or fallback cache and the user region when chosen"
     ]
   )[2].env;
   expect(userEnv.SIMPLEX_REGION).toBe("cn");
-  expect(userEnv.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+  expect(userEnv.SIMPLEX_REGION_FILE).toBeUndefined();
 });
-test("passes SIMPLEX_REGION=auto and SIMPLEX_REGION_FILE on a cold home without probing npm registries", async () => {
+test("passes SIMPLEX_REGION=auto and strips SIMPLEX_REGION_FILE on a cold home without probing npm registries", async () => {
   const f = await fixture();
   await rm(regionFile(f.home));
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
@@ -846,7 +851,7 @@ test("passes SIMPLEX_REGION=auto and SIMPLEX_REGION_FILE on a cold home without 
     ]
   )[2].env;
   expect(env.SIMPLEX_REGION).toBe("auto");
-  expect(env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+  expect(env.SIMPLEX_REGION_FILE).toBeUndefined();
   expect(
     Object.keys(env).filter((key) => key.toUpperCase() === "SIMPLEX_REGION"),
   ).toEqual(["SIMPLEX_REGION"]);
@@ -854,13 +859,14 @@ test("passes SIMPLEX_REGION=auto and SIMPLEX_REGION_FILE on a cold home without 
     Object.keys(env).filter(
       (key) => key.toUpperCase() === "SIMPLEX_REGION_FILE",
     ),
-  ).toEqual(["SIMPLEX_REGION_FILE"]);
+  ).toEqual([]);
 });
-test("passes forced SIMPLEX_REGION and SIMPLEX_REGION_FILE to localmodels children", async () => {
+test("passes forced SIMPLEX_REGION and omits SIMPLEX_REGION_FILE on localmodels children", async () => {
   const f = await fixture();
   await rm(regionFile(f.home));
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
   vi.stubEnv("SIMPLEX_REGION", "cn");
+  vi.stubEnv("SIMPLEX_REGION_FILE", "/inherited/region.json");
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
@@ -876,7 +882,57 @@ test("passes forced SIMPLEX_REGION and SIMPLEX_REGION_FILE to localmodels childr
     ]
   )[2].env;
   expect(env.SIMPLEX_REGION).toBe("cn");
-  expect(env.SIMPLEX_REGION_FILE).toBe(regionFile(f.home));
+  expect(env.SIMPLEX_REGION_FILE).toBeUndefined();
+});
+test("forwards legacy runtime/region.json method:user as SIMPLEX_REGION while ignoring legacy probes", async () => {
+  const f = await fixture();
+  await rm(regionFile(f.home));
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  vi.stubEnv("SIMPLEX_REGION", "");
+  const run = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
+
+  await mkdir(path.dirname(legacyRuntimeRegionFile(f.home)), {
+    recursive: true,
+  });
+  await writeFile(
+    legacyRuntimeRegionFile(f.home),
+    JSON.stringify({
+      schema: LEGACY_REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date().toISOString(),
+      method: "probe",
+    }),
+  );
+  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  const probeEnv = (
+    run.mock.calls.at(-1) as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv },
+    ]
+  )[2].env;
+  expect(probeEnv.SIMPLEX_REGION).toBe("auto");
+  expect(probeEnv.SIMPLEX_REGION_FILE).toBeUndefined();
+
+  await writeFile(
+    legacyRuntimeRegionFile(f.home),
+    JSON.stringify({
+      schema: LEGACY_REGION_SCHEMA,
+      region: "cn",
+      resolved_at: new Date(Date.now() - 48 * 60 * 60_000).toISOString(),
+      method: "user",
+    }),
+  );
+  await runLocalmodels(f.home, ["harness", "status", "--json"], {}, { run });
+  const userEnv = (
+    run.mock.calls.at(-1) as unknown as [
+      string,
+      string[],
+      { env: NodeJS.ProcessEnv },
+    ]
+  )[2].env;
+  expect(userEnv.SIMPLEX_REGION).toBe("cn");
+  expect(userEnv.SIMPLEX_REGION_FILE).toBeUndefined();
 });
 // What `library status` prints, cut to the fields the stop reads.
 const libraryStatus = (
