@@ -70,6 +70,9 @@ type cuaSession struct {
 	// settler coordinates lock-free post-action settle deadlines across
 	// app-level shortcuts/launches and per-window inputs.
 	settler actionSettler
+	// axActivated records macOS PIDs already evaluated for one-time
+	// Electron/CEF AXManualAccessibility activation.
+	axActivated map[int]bool
 	// winKnown tracks known ordinary window_ids per pid on Windows and macOS so
 	// post-input probes can surface newly opened owned dialogs immediately.
 	winKnown map[int]map[float64]bool
@@ -944,6 +947,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 		ctx = context.WithValue(ctx, cuaWindowResolved{}, true)
 	}
+	if runtime.GOOS == "darwin" && name == "get_window_state" && arguments["pid"] != nil {
+		c.maybeEnableElectronAX(ctx, arguments["pid"])
+	}
 	owner, picked, pickConfirmed, err := c.pickFocusedWindow(ctx, name, arguments)
 	if err != nil {
 		confirmed = pickConfirmed
@@ -1000,7 +1006,17 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			return nil, err
 		}
 	}
-	if appKeys || runtime.GOOS == "darwin" && foregroundInput(name, arguments) {
+	var result json.RawMessage
+	var activatedForeground bool
+	var extraFocusMs int64
+	bgAXHandled := false
+	if runtime.GOOS == "darwin" && appKeys && name == "type_text" && !agentChrome && !foregroundInput(name, arguments) {
+		if bgResult, handled := c.tryMacBackgroundAXType(ctx, arguments); handled {
+			result = bgResult
+			bgAXHandled = true
+		}
+	}
+	if !bgAXHandled && (appKeys || runtime.GOOS == "darwin" && foregroundInput(name, arguments)) {
 		focusStarted := time.Now()
 		targetPanel, err := c.focusAppWithPanel(ctx, name, arguments)
 		focusMs = time.Since(focusStarted).Milliseconds()
@@ -1011,7 +1027,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		ctx = context.WithValue(ctx, cuaTargetPanelKey{}, targetPanel)
 	}
 	prevFrontPID := 0
-	if runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) && (!inBatch || !batch.focusManaged) {
+	if !bgAXHandled && runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) && (!inBatch || !batch.focusManaged) {
 		if front, frontErr := frontmostPID(ctx); frontErr == nil && front > 0 {
 			prevFrontPID = front
 		}
@@ -1027,7 +1043,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if inBatch && batch.dispatched != nil {
 		*batch.dispatched = true
 	}
-	result, activatedForeground, extraFocusMs, err := c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
+	if !bgAXHandled {
+		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
+	}
 	focusMs += extraFocusMs
 	if inBatch && activatedForeground && batch.escalated != nil {
 		*batch.escalated = true

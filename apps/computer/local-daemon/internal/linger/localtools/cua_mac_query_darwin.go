@@ -911,3 +911,43 @@ func queryMacHelperAXTrusted(ctx context.Context, probePID ...int) (bool, error)
 	}
 	return trusted, nil
 }
+
+func queryMacEnableElectronAX(ctx context.Context, pid int) (bool, error) {
+	if pid <= 0 {
+		return false, nil
+	}
+	raw, err := defaultMacCGQueryClient.query(ctx, map[string]any{
+		"op":  "enable_electron_ax",
+		"pid": pid,
+	})
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		Applied bool `json:"applied"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return false, err
+	}
+	return res.Applied, nil
+}
+
+func queryMacBackgroundAXType(ctx context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
+	if pid <= 0 {
+		return macBackgroundAXTypeResult{Status: "ineligible", Reason: "invalid_pid"}, nil
+	}
+	raw, err := defaultMacCGQueryClient.query(ctx, map[string]any{
+		"op":          "background_ax_type",
+		"pid":         pid,
+		"text":        text,
+		"replace_all": replaceAll,
+	})
+	if err != nil {
+		return macBackgroundAXTypeResult{}, err
+	}
+	var res macBackgroundAXTypeResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return macBackgroundAXTypeResult{}, err
+	}
+	return res, nil
+}

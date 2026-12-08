@@ -380,6 +380,107 @@ private func isAXTrustedForWindows(probePID: Int) -> Bool {
     return false
 }
 
+private func enableElectronAccessibility(pid: Int) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max), AXIsProcessTrusted() else {
+        return ["applied": false, "reason": "not_trusted_or_invalid_pid"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    let manualErr = AXUIElementSetAttributeValue(
+        app,
+        "AXManualAccessibility" as CFString,
+        kCFBooleanTrue
+    )
+    let enhancedErr = AXUIElementSetAttributeValue(
+        app,
+        "AXEnhancedUserInterface" as CFString,
+        kCFBooleanTrue
+    )
+    return [
+        "applied": manualErr == .success || enhancedErr == .success,
+        "manual_err": Int(manualErr.rawValue),
+        "enhanced_err": Int(enhancedErr.rawValue),
+    ]
+}
+
+private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+    var raw: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attr, &raw) == .success,
+          let str = raw as? String else {
+        return ""
+    }
+    return str
+}
+
+private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max), AXIsProcessTrusted() else {
+        return ["status": "ineligible", "reason": "not_trusted_or_invalid_pid"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var rawFocused: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &rawFocused) == .success,
+          let rawRef = rawFocused,
+          CFGetTypeID(rawRef) == AXUIElementGetTypeID() else {
+        return ["status": "ineligible", "reason": "no_focused_element"]
+    }
+    let focused = unsafeBitCast(rawRef, to: AXUIElement.self)
+    AXUIElementSetMessagingTimeout(focused, 0.25)
+
+    // Lock 1: Never target password/secure fields or any web-content area.
+    let role = axStringAttr(focused, kAXRoleAttribute as CFString)
+    let subrole = axStringAttr(focused, kAXSubroleAttribute as CFString)
+    if role == "AXSecureTextField" || subrole == "AXSecureTextField" || subrole == "AXPasswordField" || role == "AXWebArea" {
+        return ["status": "ineligible", "reason": "secure_or_web_area", "role": role]
+    }
+    var ancestor = focused
+    for _ in 0..<16 {
+        var rawParent: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ancestor, kAXParentAttribute as CFString, &rawParent) == .success,
+              let parentRef = rawParent,
+              CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+            break
+        }
+        let parent = unsafeBitCast(parentRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(parent, 0.15)
+        let parentRole = axStringAttr(parent, kAXRoleAttribute as CFString)
+        let parentSubrole = axStringAttr(parent, kAXSubroleAttribute as CFString)
+        if parentRole == "AXWebArea" || parentRole == "AXSecureTextField" || parentSubrole == "AXSecureTextField" || parentSubrole == "AXPasswordField" {
+            return ["status": "ineligible", "reason": "secure_or_web_area", "role": parentRole]
+        }
+        if parentRole == "AXApplication" || parentRole == "AXWindow" {
+            break
+        }
+        ancestor = parent
+    }
+
+    // Lock 3: Whole-value write semantics on native editable text controls only.
+    let allowedRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    guard allowedRoles.contains(role) else {
+        return ["status": "ineligible", "reason": "unsupported_role", "role": role]
+    }
+    var settable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(focused, kAXValueAttribute as CFString, &settable) == .success,
+          settable.boolValue else {
+        return ["status": "ineligible", "reason": "value_not_settable", "role": role]
+    }
+    let existing = axStringAttr(focused, kAXValueAttribute as CFString)
+    if !replaceAll && !existing.isEmpty {
+        return ["status": "ineligible", "reason": "non_empty_field", "role": role]
+    }
+
+    // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch.
+    let setErr = AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, text as CFString)
+    if setErr != .success {
+        return ["status": "write_failed", "ax_error": Int(setErr.rawValue), "role": role]
+    }
+    let readback = axStringAttr(focused, kAXValueAttribute as CFString)
+    if readback == text {
+        return ["status": "verified", "role": role]
+    }
+    return ["status": "readback_mismatch", "written": true, "role": role]
+}
+
 private func runMacCGQueryDaemon() {
     emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
     while let line = readLine(strippingNewline: true) {
@@ -436,6 +537,22 @@ private func runMacCGQueryDaemon() {
                     "id": reqID,
                     "ok": true,
                     "result": isAXTrustedForWindows(probePID: probePID),
+                ])
+            case "enable_electron_ax":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": enableElectronAccessibility(pid: pid),
+                ])
+            case "background_ax_type":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let text = (object["text"] as? String) ?? ""
+                let replaceAll = (object["replace_all"] as? Bool) == true
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": backgroundAXTypeText(pid: pid, text: text, replaceAll: replaceAll),
                 ])
             default:
                 emitMacCGQueryJSON([

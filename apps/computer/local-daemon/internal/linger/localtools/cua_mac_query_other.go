@@ -34,3 +34,11 @@ func queryMacAppPathByName(context.Context, string) (string, error) {
 func queryMacActivateAppPID(context.Context, int) error {
 	return errMacQueryUnsupportedOS
 }
+
+func queryMacEnableElectronAX(context.Context, int) (bool, error) {
+	return false, errMacQueryUnsupportedOS
+}
+
+func queryMacBackgroundAXType(context.Context, int, string, bool) (macBackgroundAXTypeResult, error) {
+	return macBackgroundAXTypeResult{Status: "ineligible"}, errMacQueryUnsupportedOS
+}
