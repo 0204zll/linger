@@ -23,7 +23,7 @@ describe("reasoningEffortLabel", () => {
   it("translates known reasoning efforts including minimal and off", async () => {
     expect(reasoningEffortLabel("off")).toBe("Off");
     expect(reasoningEffortLabel("minimal")).toBe("Minimal");
-    expect(reasoningEffortLabel("xhigh")).toBe("Extra high");
+    expect(reasoningEffortLabel("xhigh")).toBe("Extra");
 
     await setLanguage("zh-CN");
     expect(reasoningEffortLabel("off", translate)).toBe(
@@ -31,6 +31,9 @@ describe("reasoningEffortLabel", () => {
     );
     expect(reasoningEffortLabel("minimal", translate)).toBe(
       zhCN.composer.effortMinimal,
+    );
+    expect(reasoningEffortLabel("xhigh", translate)).toBe(
+      zhCN.composer.effortExtraHigh,
     );
   });
 

@@ -47,13 +47,14 @@ import {
 } from "./quick-create-general-agent-page";
 import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
-import { runtimeModelLabel } from "./members/runtime-model-label";
+import { formatRuntimeModel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
   hasMultipleLocalPiEngines,
-  LocalPiModelChoice,
   localPiModelMap,
+  RuntimeModelOption,
+  RuntimeModelTriggerLabel,
   SettingSelect,
   StatusDot,
 } from "./members/runtime-setting-rows";
@@ -439,18 +440,30 @@ export function QuickCreateLocalAgentDialog({
                     setEffort(undefined);
                   }}
                   placeholder={t(createAgentMessages.noModels)}
+                  popupClassName="runtime-model-select-popup"
                   value={selectedModel?.id ?? ""}
                 >
                   {modelOptions.map((model) => {
-                    const label = runtimeModelLabel(model, t);
+                    const formatted = formatRuntimeModel(model, t);
                     const localModel = localPiModels?.get(
                       normalizeLocalPiModel(model.id),
                     );
                     return (
-                      <SelectItem key={model.id} value={model.id}>
-                        <LocalPiModelChoice
-                          label={label}
+                      <SelectItem
+                        key={model.id}
+                        triggerLabel={
+                          <RuntimeModelTriggerLabel
+                            formatted={formatted}
+                            localModel={localModel}
+                            showStandardEngine={showStandardEngine}
+                          />
+                        }
+                        value={model.id}
+                      >
+                        <RuntimeModelOption
+                          formatted={formatted}
                           localModel={localModel}
+                          selected={model.id === selectedModel?.id}
                           showStandardEngine={showStandardEngine}
                         />
                       </SelectItem>

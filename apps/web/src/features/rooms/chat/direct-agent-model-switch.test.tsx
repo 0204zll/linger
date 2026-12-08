@@ -52,8 +52,9 @@ describe("Direct Agent runtime settings", () => {
     }));
     renderSwitch({ updateTenantAgent });
     fireEvent.click(
-      await screen.findByRole("button", { name: "5.4 Sol Medium" }),
+      await screen.findByRole("button", { name: "5.4 Sol · Thinking: Medium" }),
     );
+    expect(screen.queryByRole("status")).toBeNull();
     expect(
       await screen.findByRole("dialog", { name: "Runtime settings" }),
     ).toBeVisible();
@@ -63,11 +64,11 @@ describe("Direct Agent runtime settings", () => {
       ).toHaveTextContent("Codex"),
     );
     fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
-    fireEvent.click(await screen.findByRole("option", { name: "5.4 Luna" }));
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Agent reasoning effort" }),
-    );
-    fireEvent.click(await screen.findByRole("option", { name: "High" }));
+    fireEvent.click(await screen.findByRole("option", { name: /5\.4 Luna/u }));
+    const thinking = screen.getByRole("radiogroup", {
+      name: "Agent thinking depth",
+    });
+    fireEvent.click(within(thinking).getByRole("radio", { name: "High" }));
     expect(updateTenantAgent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
     await waitFor(() =>
@@ -92,23 +93,29 @@ describe("Direct Agent runtime settings", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
-  it("keeps the effort outside the model label that shortens", async () => {
+  it("keeps the composer pill clean and moves thinking depth into the tooltip and aria-label", async () => {
     renderSwitch({});
     const trigger = await screen.findByRole("button", {
-      name: "5.4 Sol Medium",
+      name: "5.4 Sol · Thinking: Medium",
     });
     const label = within(trigger).getByText("5.4 Sol");
     expect(label).toHaveClass("agent-model-switch-trigger-label");
-    expect(label).not.toHaveTextContent("Medium");
-    expect(within(trigger).getByText("Medium")).toHaveClass(
-      "agent-model-switch-trigger-effort",
-    );
+    expect(trigger).toHaveTextContent("5.4 Sol");
+    expect(trigger).not.toHaveTextContent("Medium");
+    expect(trigger).toHaveAttribute("title", "5.4 Sol · Thinking: Medium");
+    expect(
+      trigger.querySelector(".agent-model-switch-trigger-chevron"),
+    ).not.toBeNull();
+    // Hovering and focusing silently preloads without rendering inline loading text.
+    fireEvent.pointerEnter(trigger);
+    fireEvent.focus(trigger);
+    expect(screen.queryByRole("status")).toBeNull();
   });
   it("allows inspecting while busy but disables saving", async () => {
     const updateTenantAgent = vi.fn();
     renderSwitch({ updateTenantAgent, busy: true });
     fireEvent.click(
-      await screen.findByRole("button", { name: "5.4 Sol Medium" }),
+      await screen.findByRole("button", { name: "5.4 Sol · Thinking: Medium" }),
     );
     // The settings dialog is a lazy chunk on its first open.
     expect(
@@ -529,14 +536,15 @@ describe("Direct Agent runtime settings", () => {
     );
 
     const trigger = await screen.findByRole("button", {
-      name: "Inkling 2 Mini · PolyStrata Medium",
+      name: "Inkling 2 Mini · PolyStrata · Thinking: Medium",
     });
     expect(within(trigger).getByText("Inkling 2 Mini")).toHaveClass(
       "agent-model-switch-trigger-label",
     );
+    expect(trigger).not.toHaveTextContent("Medium");
     expect(trigger).toHaveAttribute(
       "title",
-      "Inkling 2 Mini · High-fidelity compact · GSQ-RCO-IQ3_S · PolyStrata · 128K · Loaded",
+      "Inkling 2 Mini · High-fidelity compact · GSQ-RCO-IQ3_S · PolyStrata · 128K · Loaded · Thinking: Medium",
     );
   });
   it("lets Another Me save Runtime=Pi when its saved workspace grant is stale", async () => {
@@ -627,7 +635,9 @@ describe("Direct Agent runtime settings", () => {
     );
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "gpt-5.6-terra Medium" }),
+      await screen.findByRole("button", {
+        name: "GPT-5.6 Terra · Thinking: Medium",
+      }),
     );
     expect(
       await screen.findByRole("dialog", { name: "Runtime settings" }),
@@ -646,7 +656,7 @@ describe("Direct Agent runtime settings", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("combobox", { name: "Agent model" }),
-      ).toHaveTextContent("qwen3.8-flash-next-nvfp4-nvfp4-qad"),
+      ).toHaveTextContent("Qwen 3.8 Flash Next NVFP4 NVFP4 Qad"),
     );
 
     const save = screen.getByRole("button", { name: "Save Runtime" });
@@ -759,10 +769,10 @@ describe("Direct Agent runtime settings", () => {
     );
 
     const nonPiTrigger = await screen.findByRole("button", {
-      name: "5.4 Sol Extra high",
+      name: "5.4 Sol · Thinking: Extra",
     });
     expect(nonPiTrigger).not.toHaveTextContent("Ornith 1.5 9B");
-    expect(nonPiTrigger).not.toHaveAttribute("title");
+    expect(nonPiTrigger).toHaveAttribute("title", "5.4 Sol · Thinking: Extra");
 
     // Opening the runtime dialog for a non-Pi Agent with an empty model must
     // also ignore absent local-models cache rows.
@@ -819,10 +829,23 @@ describe("Direct Agent runtime settings", () => {
       </MemoryRouter>,
     );
     const byokTrigger = await screen.findByRole("button", {
-      name: "Qwen4 35B Medium",
+      name: "Qwen4 35B · Thinking: Medium",
     });
     expect(byokTrigger).not.toHaveTextContent("Ornith 1.5 9B");
-    expect(byokTrigger).not.toHaveAttribute("title");
+    expect(byokTrigger).toHaveAttribute(
+      "title",
+      "Qwen4 35B · Thinking: Medium",
+    );
+    // Repeated hover/focus on a BYOK Pi Agent must not spam local-models fetches.
+    const localModelsFetch = vi.fn(() => macView());
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      localModelsFetch,
+    );
+    fireEvent.pointerEnter(byokTrigger);
+    fireEvent.focus(byokTrigger);
+    expect(localModelsFetch).not.toHaveBeenCalled();
   });
 });
 

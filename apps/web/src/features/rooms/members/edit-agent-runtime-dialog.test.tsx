@@ -50,7 +50,7 @@ describe("EditAgentRuntimeDialog", () => {
     expect(screen.getByRole("button", { name: "Save Runtime" })).toBeDisabled();
     expect(onSave).not.toHaveBeenCalled();
   });
-  it("keeps the saved Reasoning beside an unavailable model", async () => {
+  it("keeps the saved Thinking depth disabled beside an unavailable model", async () => {
     const registration = localCodexAgent();
     registration.runtime.model = "removed-model";
     registration.runtime.reasoning_effort = "medium";
@@ -58,11 +58,13 @@ describe("EditAgentRuntimeDialog", () => {
     await screen.findByText(
       "The current model is unavailable. Choose another model.",
     );
-    const reasoning = setting("Reasoning");
-    expect(reasoning).toHaveTextContent("Medium · Unavailable");
-    expect(reasoning).toBeDisabled();
-    fireEvent.click(reasoning);
-    expect(reasoning).toHaveAttribute("aria-expanded", "false");
+    const thinking = thinkingGroup();
+    expect(thinking).toHaveAttribute("aria-disabled", "true");
+    const unavailableRadio = within(thinking).getByRole("radio", {
+      name: "Medium · Unavailable",
+    });
+    expect(unavailableRadio).toBeDisabled();
+    expect(unavailableRadio).toHaveAttribute("aria-checked", "true");
   });
   it("shows a known empty catalog without restoring defaults", async () => {
     const computer = localComputer("computer-old", "Old Mac", "online");
@@ -100,8 +102,8 @@ describe("EditAgentRuntimeDialog", () => {
     // The composer opens the full Runtime settings, so the Computer stays
     // selectable there; leaving it alone keeps the bound placement.
     expect(computer).toBeEnabled();
-    await choose("Model", "Codex fast");
-    await choose("Reasoning", "High");
+    await chooseModel("Codex fast");
+    chooseThinking("High");
     fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
     expect(onSave).toHaveBeenCalledWith({
       runtime: {
@@ -126,8 +128,8 @@ describe("EditAgentRuntimeDialog", () => {
       within(list)
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["Codex default", "Codex fast"]);
-    fireEvent.click(within(list).getByRole("option", { name: "Codex fast" }));
+    ).toEqual(["Codex default", "Codex fastcodex-fast"]);
+    fireEvent.click(within(list).getByRole("option", { name: /Codex fast/u }));
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(model).toHaveAttribute("aria-expanded", "false");
     expect(model).toHaveTextContent("Codex fast");
@@ -202,7 +204,7 @@ describe("EditAgentRuntimeDialog", () => {
     await choose("Runtime", "Pi", "Ready");
     await waitFor(() =>
       expect(setting("Model")).toHaveTextContent(
-        "qwen3.8-flash-next-nvfp4-nvfp4-qad",
+        "Qwen 3.8 Flash Next NVFP4 NVFP4 Qad",
       ),
     );
     expect(
@@ -463,9 +465,19 @@ describe("EditAgentRuntimeDialog", () => {
     };
     renderDialog({ onSave, computersOverride: { items: [computer] } });
     await waitFor(() =>
-      expect(setting("Reasoning")).toHaveTextContent("Minimal"),
+      expect(
+        within(thinkingGroup()).getByRole("radio", { name: "Minimal" }),
+      ).toHaveAttribute("aria-checked", "true"),
     );
-    await choose("Reasoning", "Custom tier");
+    // Arrow keys step through the macOS segmented control.
+    const minimalRadio = within(thinkingGroup()).getByRole("radio", {
+      name: "Minimal",
+    });
+    fireEvent.keyDown(minimalRadio, { key: "ArrowRight" });
+    expect(
+      within(thinkingGroup()).getByRole("radio", { name: "Low" }),
+    ).toHaveAttribute("aria-checked", "true");
+    chooseThinking("Custom tier");
     fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
     expect(onSave).toHaveBeenCalledWith({
       runtime: {
@@ -746,7 +758,9 @@ describe("EditAgentRuntimeDialog", () => {
     await choose("Computer", "New Mac", "Online");
     expect(setting("Runtime")).toHaveTextContent("Codex");
     expect(setting("Model")).toHaveTextContent("Codex fast");
-    expect(setting("Reasoning")).toHaveTextContent("High");
+    expect(
+      within(thinkingGroup()).getByRole("radio", { name: "High" }),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByText(agentRuntimeMessages.moveHint.source),
     ).toBeVisible();
@@ -798,7 +812,9 @@ describe("EditAgentRuntimeDialog", () => {
     );
     await choose("Computer", "New Mac", "Online");
     expect(setting("Model")).toHaveTextContent("Codex next");
-    expect(setting("Reasoning")).toHaveTextContent("Medium");
+    expect(
+      within(thinkingGroup()).getByRole("radio", { name: "Medium" }),
+    ).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("button", { name: "Move Agent" }));
     expect(onSave).toHaveBeenCalledWith({
       runtime: expect.objectContaining({
@@ -1494,23 +1510,23 @@ describe("EditAgentRuntimeDialog", () => {
     const list = await openSetting("Model");
     expect(
       await within(list).findByRole("option", {
-        name: optionName("Spark-X2.6 4B (Q4_K_M)", "Standby"),
+        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
       }),
     ).toBeVisible();
     expect(
       within(list).getByRole("option", {
-        name: optionName("Qwen3 Coder 30B"),
+        name: /Qwen3 Coder 30B/u,
       }),
     ).toBeVisible();
     expect(
       within(list).getByRole("option", {
-        name: optionName("deepseek/deepseek-v4.1-flash-1017"),
+        name: /DeepSeek V4\.1 Flash 1017.*deepseek-v4\.1-flash-1017/u,
       }),
     ).toBeVisible();
 
     fireEvent.click(
       within(list).getByRole("option", {
-        name: optionName("Spark-X2.6 4B (Q4_K_M)", "Standby"),
+        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby/u,
       }),
     );
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
@@ -1701,12 +1717,94 @@ describe("EditAgentRuntimeDialog", () => {
       llamaOption.querySelector('[data-model-state="idle"]'),
     ).not.toBeNull();
   });
+
+  it("renders structured model names with Default and quant pills, monospace subtitles, and hides Thinking when unsupported", async () => {
+    const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
+    const computer = localComputer("computer-old", "MacBook Pro", "online", {
+      runtimes: [
+        {
+          models: [
+            {
+              allowed_reasoning_effort: ["low", "medium", "high"],
+              default_reasoning_effort: "high",
+              id: "default",
+              is_default: true,
+              label: "Default (recommended) · claude-opus-5-5",
+            },
+            {
+              allowed_reasoning_effort: ["low", "medium", "high"],
+              id: "anthropic/claude-sonnet-4-6-20260219",
+              label: "anthropic/claude-sonnet-4-6-20260219",
+            },
+            {
+              id: "localmodels-lib-qwen3-32b-instruct-2507-q4_k_m",
+              label: "localmodels-lib-qwen3-32b-instruct-2507-q4_k_m",
+            },
+          ],
+          status: "ready",
+          type: "claude",
+        },
+      ],
+    });
+    const registration: TeamHubTenantAgent = {
+      ...localCodexAgent(),
+      runtime: {
+        model: "default",
+        placement: {
+          computer_id: "computer-old",
+          runtime_type: "claude",
+          type: "local",
+          workspace_grant_id: "grant-workspace",
+        },
+        reasoning_effort: "high",
+      },
+    };
+    renderDialog({
+      computersOverride: { items: [computer] },
+      onSave,
+      registration,
+    });
+
+    await waitFor(() =>
+      expect(setting("Model")).toHaveTextContent("Claude Opus 5.5"),
+    );
+    expect(setting("Model")).toHaveTextContent("Default");
+    expect(setting("Model")).not.toHaveTextContent("Default (recommended)");
+    expect(
+      within(thinkingGroup()).getByRole("radio", { name: "High" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(thinkingGroup()).getByRole("radio", { name: "High" }),
+    ).toHaveAttribute("title", "High");
+
+    const list = await openSetting("Model");
+    expect(
+      within(list).getByRole("option", {
+        name: /Claude Opus 5\.5.*Default.*claude-opus-5-5/u,
+      }),
+    ).toBeVisible();
+    expect(
+      within(list).getByRole("option", {
+        name: /Claude Sonnet 4\.6.*anthropic\/claude-sonnet-4-6-20260219/u,
+      }),
+    ).toBeVisible();
+    const qwenOption = within(list).getByRole("option", {
+      name: /Qwen 3 32B.*Q4.*Local · Q4_K_M/u,
+    });
+    expect(qwenOption).toBeVisible();
+
+    // Selecting a model without allowed_reasoning_effort automatically hides Thinking.
+    fireEvent.click(qwenOption);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(
+      screen.queryByRole("radiogroup", { name: "Agent thinking depth" }),
+    ).toBeNull();
+  });
 });
 
 const settingNames = {
   Computer: "Agent computer",
   Model: "Agent model",
-  Reasoning: "Agent reasoning effort",
   Runtime: "Agent runtime",
 } as const;
 
@@ -1715,6 +1813,25 @@ type Setting = keyof typeof settingNames;
 /** A setting's Select trigger. */
 function setting(label: Setting) {
   return screen.getByRole("combobox", { name: settingNames[label] });
+}
+
+function thinkingGroup() {
+  return screen.getByRole("radiogroup", { name: "Agent thinking depth" });
+}
+
+function chooseThinking(label: string) {
+  fireEvent.click(within(thinkingGroup()).getByRole("radio", { name: label }));
+}
+
+async function chooseModel(name: string) {
+  const list = await openSetting("Model");
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  fireEvent.click(
+    await within(list).findByRole("option", {
+      name: new RegExp(escape(name), "u"),
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
 }
 
 /** Opens a setting's Select once the dialog has loaded and returns its

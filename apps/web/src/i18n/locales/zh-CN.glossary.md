@@ -47,8 +47,8 @@ elsewhere.
 | Create (a confirm button)     | 创建                       | Carries the action out.                           |
 | Pin                           | 置顶                       |                                                   |
 | Log out                       | 退出登录                   |                                                   |
-| Thinking effort               | 思考强度                   |                                                   |
-| Reasoning (an Agent setting)  | 思考强度                   | The same setting as Thinking effort.              |
+| Thinking / Thinking effort    | 思考深度                   |                                                   |
+| Reasoning (an Agent setting)  | 思考深度                   | The same setting as Thinking.                     |
 | Move (an Agent)               | 移动                       |                                                   |
 | Token                         | 令牌                       |                                                   |
 | Workspace                     | 工作区                     |                                                   |

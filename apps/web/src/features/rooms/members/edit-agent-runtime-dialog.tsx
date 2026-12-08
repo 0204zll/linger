@@ -27,7 +27,6 @@ import {
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
-  TeamHubAgentReasoningEffort,
   TeamHubLocalRuntimeType,
   TeamHubTenantAgent,
   TeamHubTenantAgentUpdateInput,
@@ -44,20 +43,20 @@ import {
   runtimeLabels,
 } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
+import { formatRuntimeModel } from "./runtime-model-label";
 import {
   ChoiceLabel,
   ComputerStatus,
   hasMultipleLocalPiEngines,
-  LocalPiModelChoice,
   localPiModelMap,
+  RuntimeModelOption,
+  RuntimeModelTriggerLabel,
   SettingSelect,
   StatusDot,
+  ThinkingSegmentedControl,
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
-import {
-  normalizeLocalPiModel,
-  reasoningEffortLabel,
-} from "./use-agent-model-selection";
+import { normalizeLocalPiModel } from "./use-agent-model-selection";
 
 type Runtime = NonNullable<TeamHubTenantAgentUpdateInput["runtime"]>;
 
@@ -187,6 +186,7 @@ export function EditAgentRuntimeDialog({
 
   return (
     <ModalDialog
+      className="runtime-settings-dialog"
       onClose={onClose}
       size="md"
       title={t(agentRuntimeMessages.title)}
@@ -287,6 +287,7 @@ export function EditAgentRuntimeDialog({
             label={t(agentRuntimeMessages.model)}
             onValueChange={selection.selectModel}
             placeholder={t(agentRuntimeMessages.noModels)}
+            popupClassName="runtime-model-select-popup"
             value={model}
           >
             {/* Until the computers load, the saved model is shown as it is;
@@ -304,11 +305,23 @@ export function EditAgentRuntimeDialog({
               const localModel = localPiModels?.get(
                 normalizeLocalPiModel(item.id),
               );
+              const formatted = formatRuntimeModel(item, t);
               return (
-                <SelectItem key={item.id} value={item.id}>
-                  <LocalPiModelChoice
-                    label={item.label}
+                <SelectItem
+                  key={item.id}
+                  triggerLabel={
+                    <RuntimeModelTriggerLabel
+                      formatted={formatted}
+                      localModel={localModel}
+                      showStandardEngine={showStandardEngine}
+                    />
+                  }
+                  value={item.id}
+                >
+                  <RuntimeModelOption
+                    formatted={formatted}
                     localModel={localModel}
+                    selected={item.id === model}
                     showStandardEngine={showStandardEngine}
                   />
                 </SelectItem>
@@ -328,8 +341,11 @@ export function EditAgentRuntimeDialog({
               />
             </p>
           ) : null}
-          <ReasoningSelect
+          <ThinkingSegmentedControl
             allowed={selection.selectedModel?.allowed_reasoning_effort}
+            aria-label={t(agentRuntimeMessages.reasoningLabel)}
+            disabled={isPending || loading}
+            label={t(agentRuntimeMessages.reasoning)}
             onChange={selection.selectReasoningEffort}
             savedUnavailableEffort={selection.savedUnavailableEffort}
             value={selection.reasoningEffort}
@@ -660,55 +676,6 @@ function RuntimeSetupGuidance({
       {localRuntimeMessage(runtime, runtime.type, computer.display_name, t) ??
         t(agentRuntimeMessages.installAndSignIn)}
     </p>
-  );
-}
-
-/* Model and Reasoning are separate choices. While the model's options can't
-   be read, its saved Reasoning still shows, marked unavailable like the
-   model. */
-function ReasoningSelect({
-  allowed,
-  onChange,
-  savedUnavailableEffort,
-  value,
-}: {
-  allowed?: readonly TeamHubAgentReasoningEffort[];
-  onChange: (value: TeamHubAgentReasoningEffort) => void;
-  savedUnavailableEffort?: TeamHubAgentReasoningEffort;
-  value?: TeamHubAgentReasoningEffort;
-}) {
-  const t = useT();
-  if (!allowed?.length) {
-    if (!savedUnavailableEffort) return null;
-    return (
-      <SettingSelect
-        aria-label={t(agentRuntimeMessages.reasoningLabel)}
-        disabled
-        label={t(agentRuntimeMessages.reasoning)}
-        onValueChange={() => {}}
-        value={savedUnavailableEffort}
-      >
-        <SelectItem disabled value={savedUnavailableEffort}>
-          {t(agentRuntimeMessages.unavailableOption, {
-            name: reasoningEffortLabel(savedUnavailableEffort, t),
-          })}
-        </SelectItem>
-      </SettingSelect>
-    );
-  }
-  return (
-    <SettingSelect
-      aria-label={t(agentRuntimeMessages.reasoningLabel)}
-      label={t(agentRuntimeMessages.reasoning)}
-      onValueChange={(next) => onChange(next)}
-      value={value ?? ""}
-    >
-      {allowed.map((effort) => (
-        <SelectItem key={effort} value={effort}>
-          {reasoningEffortLabel(effort, t)}
-        </SelectItem>
-      ))}
-    </SettingSelect>
   );
 }
 

@@ -531,7 +531,7 @@ describe("quick Local Agent creation", () => {
     renderCreation(runtime, "local");
     await choose("Local Computer", "Jenny's Mac", "Online");
     await choose("Runtime", "Claude Code", "Ready");
-    await choose("Model", "Second");
+    await choose("Model", "Second", "second");
     expect(setting("Thinking effort")).toHaveTextContent("Medium");
     await choose("Thinking effort", "High");
     expect(create.count()).toBe(0);
@@ -541,7 +541,7 @@ describe("quick Local Agent creation", () => {
     await choose("Local Computer", "Jenny's Mac", "Online");
     expect(setting("Thinking effort")).toHaveTextContent("Low");
     await choose("Runtime", "Claude Code", "Ready");
-    await choose("Model", "Second");
+    await choose("Model", "Second", "second");
     await choose("Thinking effort", "High");
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByText("Agent chat ready");
@@ -1246,12 +1246,12 @@ describe("quick Local Agent creation", () => {
     const list = await openSetting("Model");
     expect(
       await within(list).findByRole("option", {
-        name: /^Spark-X2\.6 4B \(Q4_K_M\)\s*Standby$/u,
+        name: /Spark-X2\.6 4B \(Q4_K_M\).*Standby.*Local · Q4_K_M/u,
       }),
     ).toBeVisible();
     expect(
       within(list).getByRole("option", {
-        name: "deepseek/deepseek-v4.1-flash-1017",
+        name: /DeepSeek V4\.1 Flash 1017.*deepseek\/deepseek-v4\.1-flash-1017/u,
       }),
     ).toBeVisible();
   });

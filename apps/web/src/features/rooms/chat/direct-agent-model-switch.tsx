@@ -1,15 +1,19 @@
+import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
-import { tenantLocalModelsQueryKey } from "@/features/local-models/local-models-queries";
+
+import { Icon } from "@/components/ui/icon";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import {
+  localModelsQueryOptions,
+  tenantLocalModelsQueryKey,
+} from "@/features/local-models/local-models-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
+import { agentRuntimeMessages } from "../members/agent-runtime.messages";
 import type { AgentRuntimeUpdateInput } from "../members/edit-agent-runtime-dialog";
-const EditAgentRuntimeDialog = lazy(async () => ({
-  default: (await import("../members/edit-agent-runtime-dialog"))
-    .EditAgentRuntimeDialog,
-}));
 import {
   reasoningEffortLabel,
   useResolvedAgentModelDisplay,
@@ -19,8 +23,14 @@ import {
   tenantAgentAvailabilityQueryKey,
   tenantAgentsQueryKey,
 } from "../room-queries";
-import { composerMessages } from "./composer.messages";
 import "./direct-agent-model-switch.css";
+
+const loadEditAgentRuntimeDialog = () =>
+  import("../members/edit-agent-runtime-dialog");
+
+const EditAgentRuntimeDialog = lazy(async () => ({
+  default: (await loadEditAgentRuntimeDialog()).EditAgentRuntimeDialog,
+}));
 
 interface Props {
   client: TeamHubClient;
@@ -47,6 +57,45 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
     tenantId,
     registration.runtime,
   );
+  const effortLabel = effort ? reasoningEffortLabel(effort, t) : undefined;
+  const visibleSummary =
+    label && engineBadge ? `${label} · ${engineBadge.label}` : label;
+  const thinkingSuffix = effortLabel
+    ? t(agentRuntimeMessages.thinkingTooltip, { effort: effortLabel })
+    : undefined;
+  const triggerTooltip =
+    thinkingSuffix && (tooltip || visibleSummary)
+      ? `${tooltip ?? visibleSummary} · ${thinkingSuffix}`
+      : tooltip;
+  const triggerAriaLabel =
+    thinkingSuffix && visibleSummary
+      ? `${visibleSummary} · ${thinkingSuffix}`
+      : undefined;
+
+  function preloadDialog() {
+    void loadEditAgentRuntimeDialog().catch(() => {});
+    void queryClient.prefetchQuery({
+      ...localComputersQueryOptions(client, tenantId),
+      staleTime: 30_000,
+    });
+    const placement = registration.runtime.placement;
+    const modelId = registration.runtime.model;
+    const isLocalLibraryPi =
+      placement?.type === "local" &&
+      placement.runtime_type === "pi" &&
+      Boolean(placement.computer_id) &&
+      (modelId.startsWith("localmodels-lib-") ||
+        modelId.startsWith("localmodels-library/") ||
+        modelId === "pi-default" ||
+        modelId === "localmodels/localmodels-agent");
+    if (isLocalLibraryPi && placement.computer_id) {
+      void queryClient.prefetchQuery({
+        ...localModelsQueryOptions(client, tenantId, placement.computer_id),
+        staleTime: 30_000,
+      });
+    }
+  }
+
   const update = useMutation({
     mutationFn: (input: AgentRuntimeUpdateInput) =>
       teamHubData(
@@ -94,47 +143,42 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
   return (
     <div className="agent-model-switch">
       <button
-        className="agent-model-switch-trigger"
-        title={tooltip}
-        type="button"
-        aria-haspopup="dialog"
         aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={triggerAriaLabel}
+        className="agent-model-switch-trigger"
         onClick={() => {
           update.reset();
           setOpen(true);
         }}
+        onFocus={preloadDialog}
+        onPointerEnter={preloadDialog}
+        title={triggerTooltip}
+        type="button"
       >
         <span className="agent-model-switch-trigger-label">{label}</span>
-        {/* A long model label shortens with an ellipsis; engine and effort stay. */}
+        {/* A long model label shortens with an ellipsis while engine badge and chevron stay pinned. */}
         {engineBadge ? (
           <>
             {" "}
             <span
               className="agent-model-switch-trigger-engine"
               data-engine={engineBadge.engine}
-              title={tooltip ? undefined : engineBadge.title}
+              title={triggerTooltip ? undefined : engineBadge.title}
             >
               · {engineBadge.label}
             </span>
           </>
         ) : null}
-        {effort ? (
-          <>
-            {" "}
-            <span className="agent-model-switch-trigger-effort">
-              {reasoningEffortLabel(effort, t)}
-            </span>
-          </>
-        ) : null}
+        <Icon
+          aria-hidden="true"
+          className="agent-model-switch-trigger-chevron"
+          icon={ArrowDown01Icon}
+          size={13}
+        />
       </button>
       {open ? (
-        <Suspense
-          fallback={
-            <span role="status" className="text-xs text-app-muted">
-              {t(composerMessages.loadingSettings)}
-            </span>
-          }
-        >
+        <Suspense fallback={null}>
           <EditAgentRuntimeDialog
             client={client}
             registration={registration}

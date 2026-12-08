@@ -288,6 +288,7 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
 
     let initialPillText = "";
     let initialPillTitle: string | null = null;
+    const expectedPillTitle = `${expectedModelLabel} · Thinking: Extra`;
 
     await test.step("Open the non-Pi Agent direct Room and record the baseline model pill", async () => {
       await page.goto(directRoomPath);
@@ -302,13 +303,14 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       ).toHaveText(expectedModelLabel);
       await expect(
         pill.locator(".agent-model-switch-trigger-effort"),
-      ).toHaveText("Extra high");
+      ).toHaveCount(0);
 
       initialPillText = normalizeWhitespace(await pill.textContent());
       initialPillTitle = await pill.getAttribute("title");
-      expect(initialPillText).toBe(`${expectedModelLabel} Extra high`);
+      expect(initialPillText).toBe(expectedModelLabel);
       expect(initialPillText).not.toContain(ABSENT_MODEL_DISPLAY_NAME);
-      expect(initialPillTitle).toBeNull();
+      expect(initialPillTitle).toBe(expectedPillTitle);
+      await expect(pill).toHaveAttribute("aria-label", expectedPillTitle);
       expect(localModelsGetCount).toBe(0);
 
       // Stamp window state to prove every subsequent route change stays inside
@@ -391,16 +393,17 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       ).toHaveText(expectedModelLabel);
       await expect(
         pill.locator(".agent-model-switch-trigger-effort"),
-      ).toHaveText("Extra high");
+      ).toHaveCount(0);
       const returnedPillText = normalizeWhitespace(await pill.textContent());
       expect(returnedPillText).toBe(initialPillText);
       expect(returnedPillText).not.toContain(ABSENT_MODEL_DISPLAY_NAME);
 
-      // Composer model switcher pill tooltip matches the pre-Models baseline with no local-model leak.
+      // Composer model switcher pill tooltip and aria-label match the pre-Models baseline with no local-model leak.
       const returnedPillTitle = await pill.getAttribute("title");
       expect(returnedPillTitle).toBe(initialPillTitle);
       expect(returnedPillTitle ?? "").not.toContain(ABSENT_MODEL_DISPLAY_NAME);
       expect(returnedPillTitle ?? "").not.toContain(ABSENT_MODEL_QUANT);
+      await expect(pill).toHaveAttribute("aria-label", expectedPillTitle);
 
       // Runtime settings dialog shows the non-Pi Agent's real runtime and model.
       await pill.click();
@@ -415,12 +418,14 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       await expect(
         dialog.getByRole("combobox", { name: "Agent model", exact: true }),
       ).toContainText(expectedModelLabel);
+      const thinkingGroup = dialog.getByRole("radiogroup", {
+        name: "Agent thinking depth",
+        exact: true,
+      });
+      await expect(thinkingGroup).toBeVisible();
       await expect(
-        dialog.getByRole("combobox", {
-          name: "Agent reasoning effort",
-          exact: true,
-        }),
-      ).toContainText("Extra high");
+        thinkingGroup.getByRole("radio", { name: "Extra", exact: true }),
+      ).toBeChecked();
       await expect(dialog).not.toContainText(ABSENT_MODEL_DISPLAY_NAME);
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toHaveCount(0);
@@ -446,7 +451,7 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       await expect(runtimeConfig).toBeAttached();
       await expect(runtimeConfig).toContainText("Codex");
       await expect(runtimeConfig).toContainText(
-        `${expectedModelLabel} · Extra high`,
+        `${expectedModelLabel} · Extra`,
       );
       await expect(runtimeConfig).not.toContainText(ABSENT_MODEL_DISPLAY_NAME);
       await expect(agentInfoPanel).not.toContainText(ABSENT_MODEL_DISPLAY_NAME);
