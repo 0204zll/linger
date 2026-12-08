@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { desktopPlatform } from "@/app/desktop-shell";
 import { markdownPlainText } from "@/features/teamhub/markdown-plain-text";
 import type { TeamHubRoomListItem } from "@/features/teamhub/teamhub-types";
 
@@ -66,14 +67,23 @@ export function useAnotherMeNotifications({
       document.hasFocus()
     )
       return;
-    const notification = new Notification(notice.title, {
+    // Electron on Linux maps a non-empty tag to libnotify's replaces_id via a
+    // GQuark, causing Plasma "Trying to replace notification with id ... which
+    // doesn't exist" errors and potential GQuark ID collisions. Outside Linux
+    // desktop, keeping tag preserves cross-tab deduplication in multi-tab web
+    // browsers.
+    const notificationOptions: NotificationOptions = {
       body: notice.body,
-      tag: notice.messageId,
-    });
+      ...(desktopPlatform() === "linux" ? {} : { tag: notice.messageId }),
+    };
+    const notification = new Notification(notice.title, notificationOptions);
     notification.onclick = () => {
       window.focus();
       open(roomId);
-      notification.close();
+      // Defer close to a macrotask turn rather than the click callback's
+      // microtask checkpoint so the notification is not torn down while the
+      // native click stack is still unwinding.
+      setTimeout(() => notification.close(), 0);
     };
   }, [agentActorId, open, room, roomId, rooms]);
 }

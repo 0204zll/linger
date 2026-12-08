@@ -82,6 +82,7 @@ import { macRelaunchEnv, scheduleMacAppRelaunch } from "./macos-relaunch.js";
 import { MacPermissions } from "./mac-permissions.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { parseServerUrl } from "./navigation.js";
+import { retainNotification } from "./notification-lifecycle.js";
 import { openWithXdg } from "./open-url.js";
 import { PowerGuardModule, type PowerApi } from "./power-guard.js";
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
@@ -457,7 +458,13 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     announce: (state) => {
       if (!Notification.isSupported()) return;
       const notice = new Notification(updateNotice(state, language.t));
-      notice.on("click", () => void updater.install());
+      // Retain the wrapper and defer the update action past the native
+      // click/activate_action stack; see notification-lifecycle.ts.
+      retainNotification(notice, () => {
+        void updater.install().catch((error) => {
+          log.warn("desktop.update_install_failed", { error: String(error) });
+        });
+      });
       notice.show();
     },
     restart: async () => {
