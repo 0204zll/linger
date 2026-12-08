@@ -1,6 +1,7 @@
 package composio
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -454,22 +455,13 @@ func renderSlackMessage(output *strings.Builder, identity SlackIdentity, convers
 	if reply {
 		heading = "Reply"
 	}
-	author := message.User
-	if author == "" {
-		author = message.Username
-	}
-	if author == "" {
-		author = message.BotID
-	}
-	if author == "" {
-		author = "system"
-	}
+	author := cmp.Or(users[message.User], message.User, message.Username, message.BotID, "system")
 	domain := identity.TeamDomain
 	if domain == "" {
 		domain = "app"
 	}
 	permalink := fmt.Sprintf("https://%s.slack.com/archives/%s/p%s", domain, conversation.ID, strings.ReplaceAll(message.TS, ".", ""))
-	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(users[author]), permalink)
+	fmt.Fprintf(output, "## %s %s\n\n- Message ID: `%s`\n- Thread ID: `%s`\n- Time: %s\n- Participant: %s\n- Permalink: %s\n", heading, message.TS, message.TS, threadID(message), stamp.UTC().Format(time.RFC3339), safeSlackText(author), permalink)
 	if message.Edited != nil {
 		output.WriteString("- Edited: true\n")
 	}

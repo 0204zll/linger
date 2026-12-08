@@ -119,6 +119,7 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 		"https://slack.test/file",
 		"Participant: U1",
 		"Participant: U2",
+		"Participant: B1\n",
 	} {
 		if !strings.Contains(markdown, value) {
 			t.Fatalf("missing %q in %s", value, markdown)
@@ -126,6 +127,31 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 	}
 	if strings.Contains(markdown, "download") {
 		t.Fatalf("unexpected attachment download marker: %s", markdown)
+	}
+}
+
+func TestSlackMessageParticipantFallbacks(t *testing.T) {
+	users := map[string]string{"U1": "Ana (`U1`)"}
+	for _, tc := range []struct {
+		name    string
+		message slackMessage
+		want    string
+	}{
+		{"profile", slackMessage{User: "U1", Username: "override"}, "Ana (`U1`)"},
+		{"unresolved user", slackMessage{User: "U2", BotID: "B1"}, "U2"},
+		{"named bot", slackMessage{Username: "Build &amp; Test", BotID: "B1"}, "Build & Test"},
+		{"bot name matching user ID", slackMessage{Username: "U1", BotID: "B1"}, "U1"},
+		{"unnamed bot", slackMessage{BotID: "B2"}, "B2"},
+		{"system event", slackMessage{}, "system"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.message.TS = "1785916800.000100"
+			var output strings.Builder
+			renderSlackMessage(&output, SlackIdentity{}, SlackConversation{ID: "C1"}, tc.message, users, true)
+			if !strings.Contains(output.String(), "- Participant: "+tc.want+"\n") {
+				t.Errorf("missing participant %q in %s", tc.want, output.String())
+			}
+		})
 	}
 }
 
