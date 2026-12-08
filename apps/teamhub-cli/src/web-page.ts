@@ -30,6 +30,11 @@ interface HastNode {
   children?: HastNode[];
 }
 
+interface MarkdownNode {
+  type: string;
+  children?: MarkdownNode[];
+}
+
 const alwaysDropped = new Set([
   "script",
   "style",
@@ -224,14 +229,26 @@ export async function htmlToMarkdown(
   const mdast = await unified()
     .use(rehypeRemark)
     .run(root as never);
+  removeEmptyFlow(mdast);
   const markdown = unified()
     .use(remarkGfm, { tablePipeAlign: false })
     .use(remarkStringify, { bullet: "-", fences: true, rule: "-" })
     .stringify(mdast);
   return {
     ...(title ? { title } : {}),
-    markdown: markdown.replace(/\n{3,}/gu, "\n\n").trim(),
+    markdown: markdown.trim(),
   };
+}
+
+function removeEmptyFlow(node: MarkdownNode): void {
+  if (!node.children) return;
+  node.children = node.children.filter((child) => {
+    removeEmptyFlow(child);
+    return (
+      !["paragraph", "list", "table"].includes(child.type) ||
+      Boolean(child.children?.length)
+    );
+  });
 }
 
 function find(node: HastNode, tagName: string): HastNode | undefined {
