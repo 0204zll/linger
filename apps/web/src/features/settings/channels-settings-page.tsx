@@ -19,6 +19,8 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { Hint } from "@/features/local-computer/computer-hint";
+import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
+import { DesktopIMessageDetail } from "@/features/local-computer/desktop-imessage-card";
 import { ChannelBrandIcon } from "@/features/rooms/channel-icon";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -658,8 +660,12 @@ export function ChannelsSettingsPage() {
   const [searchParams] = useSearchParams();
   const [pairingOpen, setPairingOpen] = useState(false);
   const [actionError, setActionError] = useState(false);
+  const imessage = useDesktopIMessage();
+  const imessageStatus = imessage?.status;
 
-  const openWeChat = searchParams.get("open") === "wechat";
+  const openParam = searchParams.get("open");
+  const openIMessage = openParam === "imessage";
+  const openWeChat = openParam === "wechat";
 
   const channelsQuery = useQuery<IMChannelListResponse>({
     queryFn: () => teamHubData(client.api.GET("/v0/channels")),
@@ -758,6 +764,15 @@ export function ChannelsSettingsPage() {
           status={wechatStatus}
           statusError={wechatError}
         />
+
+        {imessage && imessageStatus ? (
+          <DesktopIMessageDetail
+            defaultAdding={openIMessage}
+            defaultOpen={openIMessage}
+            imessage={imessage}
+            status={imessageStatus}
+          />
+        ) : null}
       </div>
 
       {pairingOpen ? (

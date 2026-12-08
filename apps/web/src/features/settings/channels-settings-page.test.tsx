@@ -39,7 +39,27 @@ function renderPage(
 }
 
 describe("ChannelsSettingsPage", () => {
-  it("shows WeChat switch without chevron when disconnected and lets users pair via QR", async () => {
+  it("shows both WeChat and iMessage cards together on desktop and lets users pair WeChat via QR", async () => {
+    const win = window as unknown as { lingerDesktop?: unknown };
+    const previous = win.lingerDesktop;
+    win.lingerDesktop = {
+      imessage: {
+        getStatus: vi.fn(async () => ({
+          enabled: true,
+          handles: ["me@icloud.com"],
+          runtime: "ready",
+          fullDisk: "granted",
+          messagesAutomation: "granted",
+          iMessageSignedIn: "yes",
+          iMessageAccount: "mac@icloud.com",
+          ready: true,
+          bridge: "running",
+        })),
+        onStatus: vi.fn(() => () => {}),
+        set: vi.fn(),
+        act: vi.fn(),
+      },
+    };
     const api = {
       GET: vi.fn(async () => ({
         data: {
@@ -59,25 +79,41 @@ describe("ChannelsSettingsPage", () => {
       PATCH: vi.fn(),
       DELETE: vi.fn(),
     };
+    try {
+      renderPage(api);
+      expect(
+        await screen.findByRole("heading", { name: "Channels" }),
+      ).toBeVisible();
+      expect(screen.getByText("WeChat")).toBeVisible();
+      expect(
+        await screen.findByRole("switch", { name: "Use iMessage" }),
+      ).toBeChecked();
+      expect(screen.getByText("mac@icloud.com")).toBeVisible();
 
-    renderPage(api);
-    expect(
-      await screen.findByRole("heading", { name: "Channels" }),
-    ).toBeVisible();
-    expect(screen.getByText("WeChat")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryAllByRole("button", { name: /WeChat/i })).toEqual([]);
+      const expand = screen.getAllByRole("button", {
+        name: /iMessage/i,
+        expanded: false,
+      })[0]!;
+      fireEvent.click(expand);
+      expect(expand).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("me@icloud.com")).toBeInTheDocument();
 
-    const weChatSwitch = screen.getByRole("switch", { name: "Use WeChat" });
-    expect(weChatSwitch).not.toBeChecked();
-    await waitFor(() => expect(weChatSwitch).toBeEnabled());
-    fireEvent.click(weChatSwitch);
-    expect(
-      await screen.findByRole("dialog", { name: "Connect WeChat" }),
-    ).toBeVisible();
-    expect(
-      await screen.findByRole("img", { name: "WeChat pairing QR code" }),
-    ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+      expect(screen.queryAllByRole("button", { name: /WeChat/i })).toEqual([]);
+
+      const weChatSwitch = screen.getByRole("switch", { name: "Use WeChat" });
+      expect(weChatSwitch).not.toBeChecked();
+      await waitFor(() => expect(weChatSwitch).toBeEnabled());
+      fireEvent.click(weChatSwitch);
+      expect(
+        await screen.findByRole("dialog", { name: "Connect WeChat" }),
+      ).toBeVisible();
+      expect(
+        await screen.findByRole("img", { name: "WeChat pairing QR code" }),
+      ).toBeVisible();
+    } finally {
+      win.lingerDesktop = previous;
+    }
   });
 
   it("shows connected WeChat details and supports toggling and disconnecting", async () => {

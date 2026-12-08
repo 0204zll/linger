@@ -23,6 +23,7 @@ import { ConnectorOAuth } from "./connector-oauth.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
 import type { EnrollmentModule } from "./enrollment.js";
+import type { IMessageModule } from "./imessage.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalModelsStorageHost } from "./local-models-storage.js";
 import type { LocalServerModule } from "./local-server.js";
@@ -134,6 +135,20 @@ const artifactFolderOpenInput = z
   .strict();
 
 const piPrewarmReasonInput = z.enum(["byok", "local", "pi"]);
+const imessagePatchInput = z
+  .object({
+    enabled: z.boolean().optional(),
+    // The module checks each handle; this only bounds the input.
+    handles: z.array(z.string().max(320)).max(50).optional(),
+  })
+  .strict();
+const imessageActionInput = z.enum([
+  "request_automation",
+  "open_full_disk_settings",
+  "open_automation_settings",
+  "retry_install",
+  "start_pairing",
+]);
 
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
@@ -143,19 +158,11 @@ const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 // the configured server origin; inputs are validated with zod.
 export class DesktopIpcModule implements Module {
   readonly name = "DesktopIpc";
-  readonly dependsOn = [
-    "Enrollment",
-    "LocalServer",
-    "PowerGuard",
-    "ComputerDaemon",
-    "Diagnostics",
-    "WindowManager",
-    "WorkspaceGrants",
-    "Updater",
-    "Language",
-  ];
+  readonly dependsOn: readonly string[];
   readonly #defaultDisplayName: string;
   readonly #shellVersion: string | undefined;
+  // Whether the IMessage module runs (macOS only).
+  readonly #imessage: boolean;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
@@ -174,9 +181,23 @@ export class DesktopIpcModule implements Module {
     artifactFolders?: ArtifactFoldersHost;
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
+    imessage?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
+    this.#imessage = options.imessage ?? false;
+    this.dependsOn = [
+      "Enrollment",
+      "LocalServer",
+      "PowerGuard",
+      "ComputerDaemon",
+      "Diagnostics",
+      "WindowManager",
+      "WorkspaceGrants",
+      "Updater",
+      "Language",
+      ...(this.#imessage ? ["IMessage"] : []),
+    ];
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
@@ -505,6 +526,22 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
         piPrewarmer.prewarm(`settings:${piPrewarmReasonInput.parse(reason)}`);
       });
+    }
+
+    if (this.#imessage) {
+      const imessage = ctx.get<IMessageModule>("IMessage");
+      handleMainFrame(IPC.imessageStatus, () => imessage.refresh());
+      handleMainFrame(IPC.imessageSet, (patch) =>
+        imessage.set(imessagePatchInput.parse(patch)),
+      );
+      handleMainFrame(IPC.imessageAct, (action) =>
+        imessage.act(imessageActionInput.parse(action)),
+      );
+      this.#unsubscribe.push(
+        ctx.bus.on("imessage.changed", (next) => {
+          windows.webContents()?.send(IPC.imessageStatusEvent, next);
+        }),
+      );
     }
 
     const push = (): void => {
