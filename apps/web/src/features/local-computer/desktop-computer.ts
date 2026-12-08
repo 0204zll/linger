@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { desktopLocalServerCheck } from "@/app/desktop-shell";
+import { useDesktopLocalWorkspaceState } from "@/app/desktop-shell";
 import { translate } from "@/i18n/language";
 
 import { computersMessages } from "./computers.messages";
@@ -35,23 +35,7 @@ const desktopComputerApi = (): DesktopComputerApi | undefined =>
  * flash). Browsers and desktop windows pointed at a remote server return true.
  */
 export function useCliInstallAvailable(): boolean {
-  const [check] = useState(desktopLocalServerCheck);
-  const [available, setAvailable] = useState(() => !check);
-
-  useEffect(() => {
-    if (!check) return;
-    let active = true;
-    void check()
-      .catch(() => false)
-      .then((isLocalServer) => {
-        if (active) setAvailable(!isLocalServer);
-      });
-    return () => {
-      active = false;
-    };
-  }, [check]);
-
-  return available;
+  return useDesktopLocalWorkspaceState() === "remote";
 }
 
 export interface DesktopComputer {

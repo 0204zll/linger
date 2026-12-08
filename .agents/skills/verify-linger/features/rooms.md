@@ -155,13 +155,13 @@ The Collaboration panel reads the current Room's published `team.md`; fixture re
 **Setup:** Use disposable Alice and Bob accounts in the isolated database.
 Never change a real teammate's password or profile for verification.
 **Journey:** Check wrong-password rejection, successful login and return to an authorized deep link.
-Change the display name and email address in Settings → Account (`/t/{tenantId}/settings/account`), then reload and read both in a fresh login.
+Change the display name and email address in Settings → General (`/t/{tenantId}/settings/general`), then reload and read both in a fresh login.
 Upload a supported avatar and cover image; read both after a fresh login.
 Check invalid-format and oversized-image feedback, then confirm saved images
 remain unchanged. The current page exposes upload/replacement, not removal.
 Restore disposable image fields through the account API for cleanup when needed;
 do not count that cleanup as a user-facing removal scenario.
-In Settings → Account, reject a wrong current password, change the password, then sign in in a fresh browser context.
+In Settings → General, reject a wrong current password, change the password, then sign in in a fresh browser context.
 Check that the old password fails and the new password succeeds. Sign out and revisit a protected URL.
 Keep a second signed-in browser context before changing the password. Verify that
 the change revokes that other session while preserving the changing session.
@@ -174,7 +174,7 @@ credential only in private recovery storage and report the unresolved state.
 **Pass:** The account identity and tenant scope remain unchanged. Saved fields survive reload.
 Invalid input does not replace saved state. A signed-out/expired session cannot reuse cached private content.
 A return URL cannot send the user to an unrelated external site.
-Settings exposes six sections (`Settings sections` nav): `Account` (`/settings/account`: profile card, email/password change, and API keys with `Voice settings` links on both `Soniox` and `xAI` when `voice_available`; `/settings/security` and `/settings/administration` redirect here), `Computers` (`/settings/computers`), `Models` (`/settings/models`, with `/settings/local-models` redirecting), `Phones` (`/settings/phones`, showing `"Mobile app coming soon"` while `TEAMHUB_MOBILE_ENABLED=false`), `Voice` (`/settings/voice`, redesigned 4-section Voice Mode engine, Speech-to-text, Text-to-speech, and collapsible Advanced & hardware), and `Language` (`/settings/language`). For local model management and BYOK, see [Local Models and BYOK](local-models-and-byok.md); for decoupled kit and engine upgrades, see [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md); for Voice & speech settings, see [Voice, speech recognition, and recording](voice.md).
+Settings exposes five grouped sections (`Settings sections` nav): `General` (`/settings/general`: profile card, remote-only email/password change, interface language, and desktop prevent-sleep toggle; `/settings/account`, `/settings/language`, `/settings/security`, and `/settings/administration` redirect here), `Computers` (`/settings/computers`), `Phones` (`/settings/phones`, showing `"Mobile app coming soon"` while `TEAMHUB_MOBILE_ENABLED=false`), `Models & Keys` (`/settings/models`, with `/settings/local-models` redirecting, plus the `API keys` tab `/settings/models?tab=keys` carrying Composio/Soniox/xAI keys and `Voice settings` links when `voice_available`), and `Voice` (`/settings/voice`, redesigned 4-section Voice Mode engine, Speech-to-text, Text-to-speech, and collapsible Advanced & hardware). For local model management and BYOK, see [Local Models and BYOK](local-models-and-byok.md); for decoupled kit and engine upgrades, see [Decoupled Local Models Kit & In-Place Engine Upgrades](local-models-decoupled-upgrade.md); for Voice & speech settings, see [Voice, speech recognition, and recording](voice.md).
 **Evidence:** Save screenshots and sanitized status/identity reads; never retain entered passwords or session cookies.
 **Reuse:** `room-login-chain.spec.ts` (login, return target, wrong password, logout), `apps/teamhub/tests/integration/account_password_change_test.go` (real PostgreSQL password-change persistence, `INVALID_CURRENT_PASSWORD`, session revocation, and rate limiting), and the Settings unit tests; browser E2E does not yet cover password change.
 

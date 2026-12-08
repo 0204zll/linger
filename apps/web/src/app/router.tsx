@@ -13,10 +13,6 @@ import {
 import { authenticationOperation } from "@/features/auth/authentication-operation";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  OAUTH_COMPLETE_PATH,
-  OAuthCompletePage,
-} from "@/features/apps/oauth-complete-page";
 import { authenticatedLoginDestination } from "@/features/auth/authentication-return-to";
 import { trySilentDesktopLocalSignIn } from "@/features/auth/desktop-local-account";
 import {
@@ -178,8 +174,12 @@ export function createAppRoutes(
       },
     },
     {
-      element: <OAuthCompletePage />,
-      path: OAUTH_COMPLETE_PATH,
+      lazy: async () => {
+        const { OAuthCompletePage } =
+          await import("@/features/apps/oauth-complete-page");
+        return { Component: OAuthCompletePage };
+      },
+      path: "/oauth/composio-complete",
     },
     {
       ErrorBoundary: FullPageRouteErrorSurface,
@@ -314,9 +314,11 @@ export function createAppRoutes(
         },
         {
           ErrorBoundary: PanelRouteErrorSurface,
-          loader: ({ params }) => {
+          loader: ({ params, request }) => {
             const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
-            throw redirect(`/t/${tenantId}/settings/account`);
+            throw redirect(
+              `/t/${tenantId}/settings/general${new URL(request.url).search}`,
+            );
           },
           path: "profile",
         },
@@ -743,7 +745,7 @@ async function loadConnectedAppsPage() {
 
 /** Settings is a page in the Space shell; each section owns its address. */
 function createSettingsRoute(): RouteObject {
-  function openProfile({
+  function openGeneral({
     params,
     request,
   }: {
@@ -752,7 +754,7 @@ function createSettingsRoute(): RouteObject {
   }): never {
     const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
     throw redirect(
-      `/t/${tenantId}/settings/account${new URL(request.url).search}`,
+      `/t/${tenantId}/settings/general${new URL(request.url).search}`,
     );
   }
 
@@ -771,13 +773,13 @@ function createSettingsRoute(): RouteObject {
 
   return {
     children: [
-      { index: true, loader: openProfile },
+      { index: true, loader: openGeneral },
       {
         lazy: async () => ({
           Component: (await import("@/features/settings/account-settings-page"))
             .AccountSettingsPage,
         }),
-        path: "account",
+        path: "general",
       },
       {
         lazy: async () => ({
@@ -808,18 +810,12 @@ function createSettingsRoute(): RouteObject {
         }),
         path: "voice",
       },
-      {
-        lazy: async () => ({
-          Component: (
-            await import("@/features/settings/language-settings-page")
-          ).LanguageSettingsPage,
-        }),
-        path: "language",
-      },
+      { loader: openGeneral, path: "account" },
+      { loader: openGeneral, path: "language" },
       { loader: openModels, path: "local-models" },
-      { loader: openProfile, path: "administration" },
-      // Security merged into Account; old links land there.
-      { loader: openProfile, path: "security" },
+      { loader: openGeneral, path: "administration" },
+      // Security merged into General / Models & Keys; old links land on General.
+      { loader: openGeneral, path: "security" },
     ],
     ErrorBoundary: PanelRouteErrorSurface,
     // Settings is reachable from every surface, so it stays out of the shell

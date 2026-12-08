@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export type DesktopPlatform = "darwin" | "win32" | "linux";
 
@@ -72,6 +72,53 @@ export function desktopLocalServerCheck():
     return () => desktop.localAccount!.available!();
   }
   return undefined;
+}
+
+export type DesktopLocalWorkspaceState = "pending" | "local" | "remote";
+
+const localWorkspaceCache = new WeakMap<object, boolean>();
+
+function desktopHostRef(): object | undefined {
+  if (typeof window === "undefined") return undefined;
+  const candidate = (window as { lingerDesktop?: unknown }).lingerDesktop;
+  return candidate && typeof candidate === "object" ? candidate : undefined;
+}
+
+/**
+ * Probes whether this window talks to the local server owned by Linger Desktop
+ * (`"local"`), a remote server / browser (`"remote"`), or is still resolving
+ * the preload check (`"pending"`). Cached per `window.lingerDesktop` reference.
+ */
+export function useDesktopLocalWorkspaceState(): DesktopLocalWorkspaceState {
+  const [state, setState] = useState<DesktopLocalWorkspaceState>(() => {
+    const check = desktopLocalServerCheck();
+    if (!check) return "remote";
+    const ref = desktopHostRef();
+    const cached = ref ? localWorkspaceCache.get(ref) : undefined;
+    if (cached !== undefined) return cached ? "local" : "remote";
+    return "pending";
+  });
+
+  useEffect(() => {
+    const check = desktopLocalServerCheck();
+    const ref = desktopHostRef();
+    if (!check || !ref) {
+      setState("remote");
+      return;
+    }
+    let active = true;
+    void check()
+      .catch(() => false)
+      .then((owned) => {
+        localWorkspaceCache.set(ref, Boolean(owned));
+        if (active) setState(owned ? "local" : "remote");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return state;
 }
 
 export function markDesktopShell(root: HTMLElement = document.documentElement) {

@@ -183,19 +183,18 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
   await test.step("Verify Settings navigation, compatibility redirects, and Settings Voice UI", async () => {
     await page.goto(`/t/${tenantId}/settings/security`);
     await expect(page).toHaveURL(
-      new RegExp(`/t/${tenantId}/settings/account$`),
+      new RegExp(`/t/${tenantId}/settings/general$`),
     );
 
     const settingsNav = page.getByRole("navigation", {
       name: "Settings sections",
     });
     for (const label of [
-      "Account",
+      "General",
       "Computers",
-      "Models",
       "Phones",
+      "Models & Keys",
       "Voice",
-      "Language",
     ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
@@ -436,11 +435,9 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
     }
   });
 
-  await test.step("Verify Settings Account API keys cross-links to Settings Voice, plus Phones and Language", async () => {
-    await page.goto(`/t/${tenantId}/settings/account`);
-    await expect(
-      page.getByRole("heading", { level: 2, name: "API keys", exact: true }),
-    ).toBeVisible();
+  await test.step("Verify Models & Keys API keys cross-links to Settings Voice, plus Phones and General redirects", async () => {
+    await page.goto(`/t/${tenantId}/settings/models?tab=keys`);
+    await expect(page.locator('section[aria-label="API keys"]')).toBeVisible();
     await expect(
       page.locator("p").filter({ hasText: /^Composio/ }),
     ).toBeVisible();
@@ -505,12 +502,15 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       fullPage: true,
     });
 
-    // Verify Settings Models redirect alias and Language page load cleanly.
+    // Verify Settings Models and Language redirect aliases load cleanly.
     await page.goto(`/t/${tenantId}/settings/local-models`);
     await expect(page).toHaveURL(new RegExp(`/t/${tenantId}/settings/models$`));
     await page.goto(`/t/${tenantId}/settings/language`);
+    await expect(page).toHaveURL(
+      new RegExp(`/t/${tenantId}/settings/general$`),
+    );
     await expect(
-      page.getByRole("heading", { level: 1, name: "Language", exact: true }),
+      page.getByRole("heading", { level: 1, name: "General", exact: true }),
     ).toBeVisible();
   });
 

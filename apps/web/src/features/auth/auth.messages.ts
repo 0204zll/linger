@@ -4,8 +4,6 @@ export const authMessages = defineMessages("auth", {
   loginTitle: "Log in",
   loginSubtitle: "Welcome back to Linger.",
   sessionExpired: "Your session has expired. Sign in again to continue.",
-  localAccountSignIn: "Sign in with this computer's account",
-  or: "or",
   email: "Email",
   password: "Password",
   showPassword: "Show password",
@@ -34,4 +32,12 @@ export const authMessages = defineMessages("auth", {
   logoutUnconfirmed: "Could not confirm logout. Please retry.",
   logoutUnsavedDocuments:
     "Some Document edits are not saved yet. Log out and discard them?",
+  localOpeningTitle: "Opening your workspace…",
+  localOpeningSubtitle: "Connecting directly to Linger on this computer.",
+  localWaitingTitle: "Waiting for local service",
+  localWaitingSubtitle:
+    "Linger on this computer isn't responding yet. Your local data is safe.",
+  retryConnection: "Retry connection",
+  saveDiagnostics: "Save diagnostics",
+  saveDiagnosticsFailed: "Diagnostics could not be saved. Try again.",
 });

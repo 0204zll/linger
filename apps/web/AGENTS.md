@@ -29,8 +29,10 @@ build:assets` to check the initial JS budget.
   with `include_quota=false`, so it never makes TeamHub call a provider; the
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
-- `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
+- `src/features/local-models`: Settings › Models & Keys (`settings/models?computer=<id>`).
   Its tabs read and switch the Computer's model source (Local model, BYOK)
+  plus the orthogonal Voice tab and API keys tab (`?tab=keys`, hosting
+  `ApiKeysSettings` even when no Computer is connected)
   through TeamHub's `model-source` API, which asks the Computer live; the page
   offers no switch to Subscription, and a Computer already on one opens on
   Local model; the page never holds a saved API key (reusing a saved key only
@@ -323,7 +325,14 @@ PolyStrata` over largest footprint, `ModelFacts` surfaces `model.description`,
   form's white background without a dark panel, colored glow, or blur. The
   timeline speaks in the first person and uses dark and muted text on white;
   reduced motion holds its first nudge still. Below 64rem the illustration is
-  hidden, while the form keeps its visible labels and optional desktop account sign-in.
+  hidden, while remote browser and Thin Client sessions keep the email/password
+  sign-in form with visible labels. In pure-local Desktop mode
+  (`useDesktopLocalWorkspaceState()` in `src/app/desktop-shell.ts`), `/login`
+  silently authenticates through `localAccount` without rendering email/password
+  fields (showing a minimal Retry connection + Save diagnostics recovery card if
+  local services are not yet ready), `AccountMenu` shows `Local workspace`
+  without `Log out`, and **Settings › General** hides the credential plate and
+  keeps `Interface language` and `Prevent sleep` as clean single-line rows.
 - Login body copy uses the Room font and chat body typography tokens. Times,
   dividers, and the footer use the chat metadata tokens. Its titles keep their
   own scale, with desktop content inset toward the middle on both sides and

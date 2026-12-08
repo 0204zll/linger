@@ -1,101 +1,131 @@
 import {
-  Download04Icon,
+  ArrowRight01Icon,
+  FileDownloadIcon,
   Logout01Icon,
   RefreshIcon,
   Settings01Icon,
 } from "@hugeicons/core-free-icons";
+import { lazy, Suspense, useEffect, useState } from "react";
 
+import {
+  desktopDiagnostics,
+  desktopPlatform,
+  useDesktopLocalWorkspaceState,
+} from "@/app/desktop-shell";
 import { ActionMenu, type ActionMenuItem } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import {
   type DesktopUpdate,
   useDesktopUpdate,
 } from "@/features/auth/desktop-update";
+import { openDesktopUpdatePanel } from "@/features/desktop-update/desktop-update-panel-trigger";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
+import { isMacLikePlatform } from "@/features/search/search-shortcut";
 import type { TeamHubCurrentIdentity } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import { accountMenuMessages } from "./account-menu.messages";
 
 interface UpdatePresentation {
-  // One line under the version; none while nothing is happening.
+  // Compact single status line inside the Updates row when active.
   readonly status?: string;
   readonly tone?: "danger";
-  // A full error for the tooltip when the line is cut short.
+  // Full error text for the tooltip when truncated.
   readonly detail?: string;
-  readonly action?: { label: string; run: "install" | "check" };
-  // An update waits for the person: the avatar carries a dot.
+  // Action executed when clicking the Updates row (temporary lightweight wiring
+  // until the redesigned single-version update card is attached).
+  readonly action?: "install" | "check";
+  // An update waits for the person: avatar and Updates row carry an amber dot.
   readonly attention: boolean;
 }
 
-// What the account menu shows for the desktop app's updater state.
+// What the account popover shows for the desktop app's updater state.
 function updatePresentation(
   state: DesktopUpdate["state"],
+  hasBridge: boolean,
   t: Translate,
 ): UpdatePresentation {
+  const m = accountMenuMessages;
   const isServiceUpdate =
     state !== undefined &&
     "scope" in state &&
     (state.scope === "web" || state.scope === "backend");
   switch (state?.kind) {
     case "checking":
-      return { status: t(accountMenuMessages.checking), attention: false };
+      return { status: t(m.checking), attention: false };
     case "downloading":
       return {
         status: isServiceUpdate
-          ? t(accountMenuMessages.serviceDownloading)
-          : t(accountMenuMessages.downloading, { version: state.version }),
+          ? t(m.serviceDownloading)
+          : t(m.downloading, { version: state.version }),
         attention: false,
       };
     case "ready":
       return {
         status: isServiceUpdate
-          ? t(accountMenuMessages.serviceReady)
-          : t(accountMenuMessages.ready, { version: state.version }),
-        action: {
-          label: isServiceUpdate
-            ? t(accountMenuMessages.updateServices)
-            : t(accountMenuMessages.restartToUpdate),
-          run: "install",
-        },
+          ? t(m.serviceReady)
+          : t(m.ready, { version: state.version }),
+        action: "install",
         attention: true,
       };
     case "waiting":
       return {
         status: isServiceUpdate
-          ? t(accountMenuMessages.serviceWaiting)
-          : t(accountMenuMessages.waiting, { version: state.version }),
+          ? t(m.serviceWaiting)
+          : t(m.waiting, { version: state.version }),
         attention: false,
       };
     case "installing":
       return {
         status: isServiceUpdate
-          ? t(accountMenuMessages.serviceInstalling)
-          : t(accountMenuMessages.installing, { version: state.version }),
+          ? t(m.serviceInstalling)
+          : t(m.installing, { version: state.version }),
         attention: false,
       };
     case "available":
       return {
-        status: t(accountMenuMessages.available, { version: state.version }),
-        action: {
-          label: t(accountMenuMessages.downloadUpdate),
-          run: "install",
-        },
+        status: t(m.available, { version: state.version }),
+        action: "install",
         attention: true,
       };
     case "failed":
       return {
-        status: t(accountMenuMessages.failed, { error: state.error }),
+        status: t(m.failed, { error: state.error }),
         tone: "danger",
         detail: state.error,
-        action: { label: t(accountMenuMessages.tryAgain), run: "check" },
+        action: "check",
         attention: false,
       };
     default:
-      return { attention: false };
+      return {
+        action: hasBridge ? "check" : undefined,
+        attention: false,
+      };
   }
+}
+
+const loadSleepRow = () =>
+  import("./account-menu-sleep-row").then((mod) => ({
+    default: mod.AccountMenuSleepRow,
+  }));
+
+const LazyAccountMenuSleepRow = lazy(loadSleepRow);
+
+function hasDesktopSettingsBridge(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as { lingerDesktop?: { settings?: { get?: unknown } } })
+      .lingerDesktop?.settings?.get === "function"
+  );
+}
+
+export function settingsShortcutLabel(): string {
+  const platform = desktopPlatform();
+  return platform === "darwin" ||
+    (platform === undefined && isMacLikePlatform())
+    ? "⌘,"
+    : "Ctrl ,";
 }
 
 export function AccountMenu({
@@ -105,7 +135,9 @@ export function AccountMenu({
   isPending,
   onLogout,
   onNavigate,
+  onOpenChange,
   onOpenSettings,
+  open,
   settingsOpen = false,
 }: {
   hideUpdateDot?: boolean;
@@ -114,42 +146,151 @@ export function AccountMenu({
   isPending: boolean;
   onLogout: () => void;
   onNavigate: () => void;
+  onOpenChange?: (open: boolean) => void;
   onOpenSettings: () => void;
+  open?: boolean;
   settingsOpen?: boolean;
 }) {
+  const t = useT();
+  const m = accountMenuMessages;
+  const workspaceState = useDesktopLocalWorkspaceState();
+  const isLocalWorkspace = workspaceState !== "remote";
   const currentActor = identity.actors.find(
     (actor) => actor.tenant_id === tenantId,
   );
-  const name = currentActor?.display_name || identity.account.email;
-  const identifier = identity.account.email;
-  const inSettings = settingsOpen;
+  const name =
+    currentActor?.display_name?.trim() ||
+    (isLocalWorkspace ? t(m.localWorkspace) : identity.account.email);
+  const identifier = isLocalWorkspace
+    ? t(m.localWorkspace)
+    : identity.account.email;
   const desktop = useDesktopUpdate();
-  const t = useT();
-  const update = updatePresentation(desktop?.state, t);
-  const action = desktop && update.action;
-  const updateItems: ActionMenuItem[] = action
-    ? [
-        {
-          label: action.label,
-          icon: (
-            <Icon
-              icon={
-                desktop.state?.kind === "available"
-                  ? Download04Icon
-                  : RefreshIcon
-              }
-              size={14}
+  const [hasSettings] = useState(hasDesktopSettingsBridge);
+  const [diagnostics] = useState(desktopDiagnostics);
+  const [savingDiagnostics, setSavingDiagnostics] = useState(false);
+  const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
+
+  useEffect(() => {
+    if (hasSettings) void loadSleepRow();
+  }, [hasSettings]);
+  const update = updatePresentation(
+    desktop?.state,
+    desktop?.hasBridge ?? false,
+    t,
+  );
+
+  const openGeneral = () => {
+    onNavigate();
+    onOpenSettings();
+  };
+
+  const items: ActionMenuItem[] = [
+    {
+      label: t(m.settings),
+      icon: <Icon icon={Settings01Icon} size={14} />,
+      trailing: (
+        <kbd
+          aria-hidden="true"
+          className="font-mono text-[11px] font-normal text-muted-foreground/70"
+        >
+          {settingsShortcutLabel()}
+        </kbd>
+      ),
+      onSelect: openGeneral,
+    },
+  ];
+
+  if (diagnostics) {
+    items.push({
+      label: t(m.saveDiagnostics),
+      icon: <Icon icon={FileDownloadIcon} size={14} />,
+      disabled: savingDiagnostics,
+      keepOpen: true,
+      description: diagnosticsFailed ? t(m.saveDiagnosticsFailed) : undefined,
+      descriptionTone: diagnosticsFailed ? "danger" : undefined,
+      onSelect: (close) => {
+        setDiagnosticsFailed(false);
+        setSavingDiagnostics(true);
+        diagnostics
+          .save()
+          .then(() => close())
+          .catch(() => setDiagnosticsFailed(true))
+          .finally(() => setSavingDiagnostics(false));
+      },
+    });
+  }
+
+  if (desktop) {
+    const versionText = desktop.version.startsWith("v")
+      ? desktop.version
+      : `v${desktop.version}`;
+    const isInstall = update.action === "install";
+    const isCheck = update.action === "check";
+    items.push({
+      label: t(m.updates),
+      icon: <Icon icon={RefreshIcon} size={14} />,
+      disabled: !desktop.hasBridge,
+      keepOpen: true,
+      description: update.status,
+      descriptionTone: update.tone,
+      title: update.detail ?? update.status,
+      trailing: (
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          {update.attention ? (
+            <span
+              aria-hidden="true"
+              className="size-1.5 rounded-full bg-(--app-unread)"
+              data-testid="account-menu-update-dot"
             />
-          ),
-          onSelect: action.run === "install" ? desktop.install : desktop.check,
-        },
-      ]
-    : [];
+          ) : update.tone === "danger" ? (
+            <span
+              aria-hidden="true"
+              className="size-1.5 rounded-full bg-app-danger"
+            />
+          ) : null}
+          <span>{versionText}</span>
+        </span>
+      ),
+      onSelect: (close) => {
+        if (openDesktopUpdatePanel()) {
+          close();
+          return;
+        }
+        if (isInstall) {
+          desktop.install();
+          close();
+        } else if (isCheck) {
+          desktop.check();
+        }
+      },
+    });
+  }
+
+  if (!isLocalWorkspace) {
+    items.push({
+      voiceRisk: "never",
+      label: t(isPending ? m.loggingOut : m.logOut),
+      icon: <Icon icon={Logout01Icon} size={14} />,
+      disabled: isPending,
+      separatorBefore: true,
+      onSelect: () => {
+        onNavigate();
+        onLogout();
+      },
+    });
+  }
+
   return (
     <ActionMenu
-      label={t(accountMenuMessages.label)}
+      followAnchor
+      label={t(m.label)}
+      onOpenChange={onOpenChange}
+      open={open}
       placement="top-start"
-      buttonClassName={`flex size-11 items-center justify-center rounded-full outline-none transition-colors hover:bg-sidebar-muted aria-expanded:bg-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring md:size-8 ${inSettings ? "bg-sidebar-muted" : ""}`}
+      buttonClassName={`flex size-11 items-center justify-center rounded-full outline-none transition-colors hover:bg-sidebar-muted aria-expanded:bg-sidebar-muted focus-visible:ring-2 focus-visible:ring-ring md:size-8 ${settingsOpen ? "bg-sidebar-muted" : ""}`}
+      menuClassName="app-popover-card fixed z-[100] w-[262px] rounded-2xl p-1.5"
+      headerClassName="p-0"
+      separatorClassName="mx-1.5 my-1 h-px bg-border/80"
       trigger={
         <span className="relative flex">
           <ActorAvatar
@@ -167,65 +308,58 @@ export function AccountMenu({
           ) : null}
         </span>
       }
-      header={
+      renderHeader={(close) => (
         <>
-          <p className="truncate text-sm font-semibold" title={name}>
-            {name}
-          </p>
-          <p className="truncate text-xs text-app-muted" title={identifier}>
-            {identifier}
-          </p>
-          {desktop ? (
-            <div className="mt-2 text-xs">
-              <p className="text-app-muted">
-                {t(accountMenuMessages.version, { version: desktop.version })}
-              </p>
-              {update.status ? (
-                <p
-                  className={cn(
-                    "truncate",
-                    update.tone === "danger"
-                      ? "text-app-danger"
-                      : "text-app-ink",
-                  )}
-                  title={update.detail ?? update.status}
+          <button
+            className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] p-2 text-left transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.985] motion-reduce:transition-none"
+            onClick={() => {
+              close();
+              openGeneral();
+            }}
+            type="button"
+          >
+            <ActorAvatar
+              actorId={currentActor?.id}
+              kind="human"
+              name={name}
+              showTitle={false}
+              size="nav"
+            />
+            <span className="min-w-0 flex-1">
+              <span
+                className="block truncate text-sm leading-tight font-semibold text-foreground"
+                title={name}
+              >
+                {name}
+              </span>
+              {identifier !== name ? (
+                <span
+                  className="mt-0.5 block truncate text-xs leading-tight text-muted-foreground"
+                  title={identifier}
                 >
-                  {update.status}
-                </p>
+                  {identifier}
+                </span>
               ) : null}
-            </div>
+            </span>
+            <Icon
+              className="shrink-0 text-muted-foreground/65"
+              icon={ArrowRight01Icon}
+              size={14}
+            />
+          </button>
+
+          <div className="mx-1.5 my-1 h-px bg-border/80" />
+
+          {hasSettings ? (
+            <Suspense fallback={null}>
+              <LazyAccountMenuSleepRow />
+            </Suspense>
           ) : null}
         </>
-      }
+      )}
       iconClassName="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-      itemClassName="flex min-h-[33px] w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11"
-      items={[
-        ...updateItems,
-        {
-          label: t(accountMenuMessages.settings),
-          icon: <Icon icon={Settings01Icon} size={14} />,
-          separatorBefore: updateItems.length > 0,
-          onSelect: () => {
-            onNavigate();
-            onOpenSettings();
-          },
-        },
-        {
-          voiceRisk: "never",
-          label: t(
-            isPending
-              ? accountMenuMessages.loggingOut
-              : accountMenuMessages.logOut,
-          ),
-          icon: <Icon icon={Logout01Icon} size={14} />,
-          disabled: isPending,
-          separatorBefore: true,
-          onSelect: () => {
-            onNavigate();
-            onLogout();
-          },
-        },
-      ]}
+      itemClassName="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13.5px] outline-none transition-colors duration-150 hover:bg-accent focus-visible:bg-accent disabled:pointer-events-none disabled:opacity-50 max-md:min-h-11 motion-reduce:transition-none"
+      items={items}
     />
   );
 }

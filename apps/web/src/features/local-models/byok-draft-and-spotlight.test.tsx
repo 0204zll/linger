@@ -186,7 +186,9 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
 
     // Switching to Local model and back preserves every entered BYOK field.
     fireEvent.click(within(tabs).getByRole("tab", { name: /Local model/ }));
-    expect(await screen.findByRole("region", { name: "Models" })).toBeVisible();
+    expect(
+      await screen.findByRole("region", { name: "Models & Keys" }),
+    ).toBeVisible();
 
     fireEvent.click(within(tabs).getByRole("tab", { name: "BYOK" }));
     expect(await screen.findByLabelText("API URL")).toHaveValue(
@@ -240,7 +242,9 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
 
     const tabs = await screen.findByRole("tablist", { name: "Model source" });
     fireEvent.click(within(tabs).getByRole("tab", { name: /Local model/ }));
-    expect(await screen.findByRole("region", { name: "Models" })).toBeVisible();
+    expect(
+      await screen.findByRole("region", { name: "Models & Keys" }),
+    ).toBeVisible();
 
     // Returning to BYOK keeps edit mode and the edited model ID.
     fireEvent.click(within(tabs).getByRole("tab", { name: /BYOK/ }));
@@ -439,7 +443,7 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     await renderModelsInDataRouter({
       view: labView(),
     });
-    await screen.findByRole("region", { name: "Models" });
+    await screen.findByRole("region", { name: "Models & Keys" });
     expect(
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();

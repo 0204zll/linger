@@ -87,14 +87,7 @@ const openPage = async (
   document.body.innerHTML = body!.replace(/<script>[\s\S]*<\/script>/, "");
   let listener: ((next: SetupState) => void) | undefined;
   let current = initial;
-  const run = vi.fn(async (command: SetupCommand) => {
-    if (command.op === "local.account.show")
-      current = state("ready", {
-        email: "admin@gmail.com",
-        ...(command.on ? { password: PASSWORD } : {}),
-      });
-    return current;
-  });
+  const run = vi.fn(async (_command: SetupCommand) => current);
   // jsdom has no layout, so it has no scrollIntoView; a failed install
   // reveals its actions with it on the next frame.
   Element.prototype.scrollIntoView ??= () => {};
@@ -146,92 +139,27 @@ beforeEach(() => {
 });
 
 describe("setup page finish screen", () => {
-  it("shows the account email with the password masked", async () => {
-    const { push } = await openPage();
+  it("shows a passwordless ready screen without exposing local sign-in credentials", async () => {
+    const { push, run } = await openPage();
     push(state("ready", { email: "admin@gmail.com" }));
     expect(
       document.querySelector('section[data-step="ready"].active'),
     ).not.toBeNull();
-    // Folded away until asked for.
-    expect($("account").hidden).toBe(false);
-    expect($("account-body").hidden).toBe(true);
-    expect($("account-toggle").getAttribute("aria-expanded")).toBe("false");
-    expect($("account-toggle").textContent?.trim()).toBe("Sign-in details");
-    $("account-toggle").click();
-    expect($("account-body").hidden).toBe(false);
-    expect($("account-toggle").getAttribute("aria-expanded")).toBe("true");
-    expect($("account-email").textContent).toBe("admin@gmail.com");
-    expect($("account-password").textContent).toBe("•".repeat(12));
-    expect($("account").textContent).not.toContain(PASSWORD);
-    expect($("account-show").textContent).toBe("Show");
-    expect($("account-copy").textContent).toBe("Copy");
-    expect(document.getElementById("account-reveal")).toBeNull();
+    expect($("ready-title").textContent).toBe("Linger is ready");
+    expect(document.getElementById("ready-sub")).toBeNull();
+    expect(document.getElementById("account")).toBeNull();
+    expect(document.getElementById("account-toggle")).toBeNull();
+    expect(document.getElementById("account-email")).toBeNull();
+    expect(document.getElementById("account-password")).toBeNull();
+    expect(document.getElementById("account-change")).toBeNull();
+    expect(document.body.textContent).not.toContain("admin@gmail.com");
+    expect(document.body.textContent).not.toContain(PASSWORD);
+
+    $("open").click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledWith({ op: "finish" }));
   });
 
-  it("shows the password only after Show and hides it again", async () => {
-    const { push, run } = await openPage();
-    push(state("ready", { email: "admin@gmail.com" }));
-    $("account-toggle").click();
-    $("account-show").click();
-    await vi.waitFor(() =>
-      expect($("account-password").textContent).toBe(PASSWORD),
-    );
-    expect(run).toHaveBeenCalledWith({ op: "local.account.show", on: true });
-    expect($("account-show").textContent).toBe("Hide");
-    $("account-show").click();
-    await vi.waitFor(() =>
-      expect($("account-password").textContent).toBe("•".repeat(12)),
-    );
-    expect(run).toHaveBeenLastCalledWith({
-      op: "local.account.show",
-      on: false,
-    });
-  });
-
-  it("folds the details away again with the password hidden", async () => {
-    const { push, run } = await openPage();
-    push(state("ready", { email: "admin@gmail.com" }));
-    $("account-toggle").click();
-    $("account-show").click();
-    await vi.waitFor(() =>
-      expect($("account-password").textContent).toBe(PASSWORD),
-    );
-    $("account-toggle").click();
-    expect($("account-body").hidden).toBe(true);
-    await vi.waitFor(() =>
-      expect(run).toHaveBeenLastCalledWith({
-        op: "local.account.show",
-        on: false,
-      }),
-    );
-    $("account-toggle").click();
-    expect($("account-password").textContent).toBe("•".repeat(12));
-  });
-
-  it("asks the main process to copy the password and the email", async () => {
-    const { push, run } = await openPage();
-    push(state("ready", { email: "admin@gmail.com" }));
-    $("account-toggle").click();
-    $("account-copy").click();
-    await vi.waitFor(() =>
-      expect($("account-copy").textContent).toBe("Copied"),
-    );
-    expect(run).toHaveBeenCalledWith({
-      op: "local.account.copy",
-      what: "password",
-    });
-    $("account-copy-email").click();
-    await vi.waitFor(() =>
-      expect($("account-copy-email").textContent).toBe("Copied"),
-    );
-    expect(run).toHaveBeenCalledWith({
-      op: "local.account.copy",
-      what: "email",
-    });
-    expect(document.getElementById("account-reveal")).toBeNull();
-  });
-
-  it("says why the account cannot be shown", async () => {
+  it("keeps credentials hidden even when the backend reports an account notice", async () => {
     const { push } = await openPage();
     push(
       state("ready", {
@@ -239,10 +167,9 @@ describe("setup page finish screen", () => {
           "The local account file must be private and owned by the current user (chmod 600).",
       }),
     );
-    expect($("account").hidden).toBe(false);
-    expect($("account-fields").hidden).toBe(true);
-    expect($("account-note").hidden).toBe(true);
-    expect($("account-error").textContent).toContain("chmod 600");
+    expect(document.getElementById("account")).toBeNull();
+    expect(document.body.textContent).not.toContain("chmod 600");
+    expect($("open")).not.toBeNull();
   });
 });
 
@@ -1833,20 +1760,6 @@ describe("setup page leaving the local model's wait", () => {
 });
 
 describe("setup page sign-in account", () => {
-  const typeIn = (id: string, value: string) => {
-    const input = $(id) as HTMLInputElement;
-    input.value = value;
-    input.dispatchEvent(new Event("input"));
-  };
-  const submit = () =>
-    $("account-change").dispatchEvent(
-      new Event("submit", { cancelable: true }),
-    );
-  const passwordChanges = (run: ReturnType<typeof vi.fn>) =>
-    run.mock.calls
-      .map(([command]) => command as SetupCommand)
-      .filter((command) => command.op === "local.account.password");
-
   it("never asks for an account before Install", async () => {
     const { run } = await openPage(welcome(capable), "welcome");
     $("source-continue").click();
@@ -1861,81 +1774,17 @@ describe("setup page sign-in account", () => {
     expect(installed(run)[0]).not.toHaveProperty("account");
   });
 
-  it("changes the password on the ready screen, checked like the server checks it", async () => {
-    const { run, push } = await openPage();
+  it("omits password management controls on the ready screen", async () => {
+    const { push } = await openPage();
     push(state("ready", { email: "admin@gmail.com" }));
-    $("account-toggle").click();
-    expect($("account-change").hidden).toBe(true);
-    expect($("account-change-open").textContent).toBe("Change password");
-    $("account-change-open").click();
-    expect($("account-change").hidden).toBe(false);
-    expect($("account-note").hidden).toBe(true);
-    const input = $("account-new-password") as HTMLInputElement;
-    expect(document.activeElement).toBe(input);
-    expect(input.type).toBe("password");
-    $("account-new-show").click();
-    expect(input.type).toBe("text");
-    expect($("account-new-show").textContent).toBe("Hide");
-    $("account-new-show").click();
-    expect(input.type).toBe("password");
-
-    for (const [value, problem] of [
-      ["short", "Use at least 8 characters."],
-      ["x".repeat(257), "Use at most 256 characters."],
-      ["tab\there-is-bad", "The password can't contain control characters."],
-    ] as const) {
-      typeIn("account-new-password", value);
-      submit();
-      expect($("account-new-error").textContent).toBe(problem);
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-    }
-    expect(passwordChanges(run)).toEqual([]);
-    typeIn("account-new-password", "a-new-long-password");
-    // A problem fixed clears as the person types.
-    expect($("account-new-error").textContent).toBe("");
-    submit();
-    await vi.waitFor(() => expect($("account-change").hidden).toBe(true));
-    expect(passwordChanges(run)).toEqual([
-      { op: "local.account.password", password: "a-new-long-password" },
-    ]);
-    expect(input.value).toBe("");
-    expect($("account-note").hidden).toBe(false);
-    // The page never prints the new password.
-    expect(document.body.textContent).not.toContain("a-new-long-password");
-  });
-
-  it("says why a new password was refused and keeps it to try again", async () => {
-    const { run, push } = await openPage();
-    push(state("ready", { email: "admin@gmail.com" }));
-    $("account-toggle").click();
-    $("account-change-open").click();
-    typeIn("account-new-password", "a-new-long-password");
-    run.mockRejectedValueOnce(
-      new Error(
-        "Error invoking remote method 'setup:run': Error: Too many password changes. Try again in a few minutes.",
-      ),
-    );
-    submit();
-    await vi.waitFor(() =>
-      expect($("account-new-error").textContent).toBe(
-        "Too many password changes. Try again in a few minutes.",
-      ),
-    );
-    expect($("account-change").hidden).toBe(false);
-    expect(($("account-new-password") as HTMLInputElement).value).toBe(
-      "a-new-long-password",
-    );
-    expect(button("account-new-save").disabled).toBe(false);
-    // Escape and Cancel both leave the password as it was.
-    $("account-new-password").dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-    );
-    expect($("account-change").hidden).toBe(true);
-    $("account-change-open").click();
-    expect(($("account-new-password") as HTMLInputElement).value).toBe("");
-    $("account-new-cancel").click();
-    expect($("account-change").hidden).toBe(true);
-    expect(passwordChanges(run)).toHaveLength(1);
+    for (const id of [
+      "account",
+      "account-toggle",
+      "account-change",
+      "account-change-open",
+      "account-new-password",
+    ])
+      expect(document.getElementById(id)).toBeNull();
   });
 });
 
@@ -2641,7 +2490,7 @@ describe("setup page in Chinese", () => {
     expect($("installing-step").textContent).toBe(zh.stepModel);
   });
 
-  it("words the loader, BYOK and the password change", async () => {
+  it("words the loader and passwordless ready screen in Chinese", async () => {
     await openPage(welcome({ state: "checking" }), "welcome", "zh-CN");
     expect($("welcome-checking").getAttribute("aria-label")).toBe(
       zh.gettingReady,
@@ -2649,14 +2498,9 @@ describe("setup page in Chinese", () => {
     expect($("source-local-about").textContent).toBe(zh.checkingComputer);
     const { push } = await openPage(undefined, undefined, "zh-CN");
     push(state("ready", { email: "admin@gmail.com" }));
-    expect($("account-toggle").textContent?.trim()).toBe(zh.accountTitle);
-    $("account-toggle").click();
-    expect($("account-change-open").textContent).toBe(zh.changePassword);
-    $("account-change-open").click();
-    expect(($("account-new-password") as HTMLInputElement).placeholder).toBe(
-      zh.newPassword,
-    );
-    expect($("account-new-save-label").textContent).toBe(zh.save);
+    expect($("ready-title").textContent).toBe(zh.readyTitle);
+    expect(document.getElementById("ready-sub")).toBeNull();
+    expect(document.getElementById("account-toggle")).toBeNull();
   });
 });
 
@@ -3980,9 +3824,6 @@ describe("setup page layout guards", () => {
     );
     expect(styleBlock).not.toMatch(
       /\.signin-modal\s+\.sheet\s*\{[^}]*(?:max-height:|overflow-x:|overflow-y:)/s,
-    );
-    expect(styleBlock).toMatch(
-      /\.acct\s*\{[^}]*width:\s*min\(360px,\s*calc\(100vw - 48px\)\);[^}]*margin:\s*12px auto 0;/s,
     );
   });
 });

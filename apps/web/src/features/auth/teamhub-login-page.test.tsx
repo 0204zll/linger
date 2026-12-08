@@ -16,7 +16,7 @@ import {
 } from "@/test/teamhub-test-server";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
-import { DESKTOP_LOCAL_ACCOUNT_CHECK_MS } from "./desktop-local-account";
+import { clearDesktopLocalAccountSignedOut } from "./desktop-local-account";
 import { TeamHubLoginPage } from "./teamhub-login-page";
 
 afterEach(() => vi.useRealTimers());
@@ -392,136 +392,156 @@ describe("TeamHubLoginPage", () => {
 });
 
 describe("TeamHubLoginPage in the desktop app", () => {
-  const LOCAL_BUTTON = "Sign in with this computer's account";
-  const desktop = (localAccount: {
-    available: () => Promise<boolean>;
-    signIn: () => Promise<unknown>;
+  const desktop = (options: {
+    owned?: () => Promise<boolean>;
+    localAccount?: {
+      available: () => Promise<boolean>;
+      signIn: () => Promise<unknown>;
+    };
+    diagnostics?: { save: () => Promise<void> };
   }) => {
-    Object.assign(window, { lingerDesktop: { localAccount } });
-    return localAccount;
+    Object.assign(window, {
+      lingerDesktop: {
+        ...(options.owned ? { localServer: { owned: options.owned } } : {}),
+        ...(options.localAccount ? { localAccount: options.localAccount } : {}),
+        ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
+      },
+    });
+    return options;
   };
+
   afterEach(() => {
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
+    clearDesktopLocalAccountSignedOut();
   });
 
-  it("offers no account button in a browser", () => {
+  it("shows the normal email/password login form in a browser", () => {
     renderAuthenticationPage({});
-    expect(
-      screen.queryByRole("button", { name: LOCAL_BUTTON }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toBeVisible();
+    expect(screen.getByLabelText("Password")).toBeVisible();
   });
 
-  it("offers no account button for a server this computer did not install", async () => {
-    const account = desktop({
-      available: vi.fn(async () => false),
-      signIn: vi.fn(),
+  it("shows the normal email/password login form for a remote server this computer did not install", async () => {
+    const owned = vi.fn(async () => false);
+    desktop({
+      owned,
+      localAccount: {
+        available: vi.fn(async () => false),
+        signIn: vi.fn(),
+      },
     });
     renderAuthenticationPage({});
-    await waitFor(() => expect(account.available).toHaveBeenCalled());
+    await waitFor(() => expect(owned).toHaveBeenCalled());
+    expect(await screen.findByLabelText("Email")).toBeVisible();
+    expect(screen.getByLabelText("Password")).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: LOCAL_BUTTON }),
+      screen.queryByText("Opening your workspace…"),
     ).not.toBeInTheDocument();
   });
 
-  it("hides the account button while the desktop cannot use it and shows it again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const available = vi.fn(async () => true);
-    desktop({ available, signIn: vi.fn() });
-    renderAuthenticationPage({});
-    expect(
-      await screen.findByRole("button", { name: LOCAL_BUTTON }),
-    ).toBeInTheDocument();
-    // The local services stopped.
-    available.mockResolvedValue(false);
-    await act(() =>
-      vi.advanceTimersByTimeAsync(DESKTOP_LOCAL_ACCOUNT_CHECK_MS),
-    );
-    expect(
-      screen.queryByRole("button", { name: LOCAL_BUTTON }),
-    ).not.toBeInTheDocument();
-    // They are back; the window coming into view asks at once.
-    available.mockResolvedValue(true);
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(
-      screen.getByRole("button", { name: LOCAL_BUTTON }),
-    ).toBeInTheDocument();
-    expect(available).toHaveBeenCalledTimes(3);
-  });
-
-  it("hides the account button when asking fails", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const available = vi.fn(async () => true);
-    desktop({ available, signIn: vi.fn() });
-    renderAuthenticationPage({});
-    await screen.findByRole("button", { name: LOCAL_BUTTON });
-    available.mockRejectedValue(new Error("Not allowed"));
-    await act(() =>
-      vi.advanceTimersByTimeAsync(DESKTOP_LOCAL_ACCOUNT_CHECK_MS),
-    );
-    expect(
-      screen.queryByRole("button", { name: LOCAL_BUTTON }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("signs in with one click and confirms the Session the desktop set", async () => {
+  it("silently signs into the local workspace without showing an email/password form", async () => {
     const verified = {
       id: "local-session",
       identity: { account: { id: "owner" }, actors: [] },
     };
     const login = vi.fn();
-    const account = desktop({
-      available: async () => true,
-      signIn: vi.fn(async () => ({ ok: true })),
+    const signIn = vi.fn(async () => ({ ok: true }));
+    desktop({
+      owned: async () => true,
+      localAccount: {
+        available: async () => true,
+        signIn,
+      },
     });
     const onAuthenticated = vi.fn();
     renderAuthenticationPage(
       { login, getSession: () => verified },
       { onAuthenticated },
     );
-    fireEvent.click(await screen.findByRole("button", { name: LOCAL_BUTTON }));
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
     await waitFor(() =>
       expect(onAuthenticated).toHaveBeenCalledWith({
         kind: "login",
         session: verified,
       }),
     );
-    expect(account.signIn).toHaveBeenCalledOnce();
+    expect(signIn).toHaveBeenCalledOnce();
     expect(login).not.toHaveBeenCalled();
   });
 
-  it("shows why the desktop could not sign in", async () => {
+  it("shows the local recovery card when the local service is not ready and retries cleanly", async () => {
+    const verified = {
+      id: "local-session",
+      identity: { account: { id: "owner" }, actors: [] },
+    };
+    const available = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const signIn = vi.fn(async () => ({ ok: true }));
+    const save = vi.fn(async () => undefined);
     desktop({
-      available: async () => true,
-      signIn: async () => ({
+      owned: async () => true,
+      localAccount: { available, signIn },
+      diagnostics: { save },
+    });
+    const onAuthenticated = vi.fn();
+    renderAuthenticationPage(
+      { getSession: () => verified },
+      { onAuthenticated },
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Waiting for local service" }),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save diagnostics" }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
+    await waitFor(() =>
+      expect(onAuthenticated).toHaveBeenCalledWith({
+        kind: "login",
+        session: verified,
+      }),
+    );
+    expect(available).toHaveBeenCalledTimes(2);
+    expect(signIn).toHaveBeenCalledOnce();
+  });
+
+  it("shows the local recovery card without password fields when silent sign-in fails or rejects", async () => {
+    const signIn = vi
+      .fn()
+      .mockResolvedValueOnce({
         ok: false,
         message: "The account file of Linger on this computer is missing.",
-      }),
+      })
+      .mockRejectedValueOnce(new Error("Not allowed"));
+    desktop({
+      owned: async () => true,
+      localAccount: {
+        available: async () => true,
+        signIn,
+      },
     });
     const onAuthenticated = vi.fn();
     renderAuthenticationPage({}, { onAuthenticated });
-    fireEvent.click(await screen.findByRole("button", { name: LOCAL_BUTTON }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The account file of Linger on this computer is missing.",
-    );
-    expect(onAuthenticated).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: LOCAL_BUTTON })).toBeEnabled();
-  });
 
-  it("asks for the email and password when the desktop call fails", async () => {
-    desktop({
-      available: async () => true,
-      signIn: async () => {
-        throw new Error("Not allowed");
-      },
-    });
-    renderAuthenticationPage({});
-    fireEvent.click(await screen.findByRole("button", { name: LOCAL_BUTTON }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This computer's account could not be used. Log in with your email and password.",
-    );
+    expect(
+      await screen.findByRole("heading", { name: "Waiting for local service" }),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(onAuthenticated).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
+    expect(
+      await screen.findByRole("heading", { name: "Waiting for local service" }),
+    ).toBeVisible();
+    expect(signIn).toHaveBeenCalledTimes(2);
   });
 });
 

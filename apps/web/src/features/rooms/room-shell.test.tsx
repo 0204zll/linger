@@ -279,7 +279,7 @@ describe("Room shell Account menu", () => {
     // Settings is a page of the Space shell.
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(
-        "/t/tenant-northstar/settings/account",
+        "/t/tenant-northstar/settings/general",
       ),
     );
     expect(screen.getByText("Shell content")).toBeVisible();
@@ -580,7 +580,7 @@ describe("Room shell Tenant transition", () => {
               path: "settings",
               element: <SettingsLayout />,
               children: [
-                { path: "account", element: <p>Account section</p> },
+                { path: "general", element: <p>General section</p> },
                 {
                   path: "computers",
                   lazy: async () => {
@@ -621,7 +621,7 @@ describe("Room shell Tenant transition", () => {
       name: "Settings navigation",
     });
     expect(room).not.toBeInTheDocument();
-    expect(screen.getByText("Account section")).toBeVisible();
+    expect(screen.getByText("General section")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "Computers" }));
     expect(
       screen.queryByRole("status", { name: /^Loading/ }),
@@ -764,6 +764,32 @@ describe("Room shell Tenant transition", () => {
     // found on a loaded runner.
     await waitFor(() =>
       expect(markSpy).toHaveBeenCalledWith("room.shell_visible"),
+    );
+  });
+
+  it("opens General settings on Cmd+, and Ctrl+, and closes open overlays", async () => {
+    const { router } = await renderAccountShell({
+      initialEntry: "/t/tenant-northstar/rooms/room-all/chat",
+    });
+
+    // Open the Account menu first so Cmd+, proves it dismisses overlays.
+    fireEvent.click(screen.getByRole("button", { name: "Account menu" }));
+    expect(screen.getByRole("menu", { name: "Account menu" })).toBeVisible();
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        "/t/tenant-northstar/settings/general",
+      ),
+    );
+    expect(screen.queryByRole("menu", { name: "Account menu" })).toBeNull();
+
+    await router.navigate("/t/tenant-northstar/rooms/room-all/chat");
+    fireEvent.keyDown(window, { ctrlKey: true, key: "," });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(
+        "/t/tenant-northstar/settings/general",
+      ),
     );
   });
 });

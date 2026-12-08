@@ -209,22 +209,23 @@ Gateway and runs Agents. The daemon exits with the app.
   `preferred`, so TeamHub creates Another Me and the starter Agents on it
   while it is ready instead of on the first ready runtime. Then it signs in
   with the local owner account, switches the window to the server and
-  enrolls this computer, so setup ends on "Linger is ready". That screen shows the owner account from the instance's
-  owner-only `local-account.json` (`setup-account.ts`): the email, the
-  password masked until Show, Copy (the main process writes the clipboard
-  and clears it after 60 s if it still holds the password) and "Open account
-  file location" (`shell.showItemInFolder`); an unreadable file shows why
-  instead. Only the email and file are kept; Show and Copy read the file
-  again, and closing the setup window hides the password. When the
+  enrolls this computer, so setup ends on a clean passwordless "Linger is ready"
+  screen (title + "Open Linger" button, without exposing email/password or a
+  redundant subtitle). The main process still keeps the owner-only
+  `local-account.json` file (`setup-account.ts`) and `local.account.*` IPC
+  handlers for internal/backward compatibility, while the ready page never
+  renders local credentials. When the
   installer set a database from the earlier Simplex app aside
   (`simplex-backup-*` in the instance, see the local-installation package),
   the desktop logs `local_server.legacy_data_set_aside`, clears its
   enrollment so it enrolls this computer again in the fresh database, keeps
   that folder as `legacyBackup` in its config so this happens once, and the
-  ready screen says where the earlier data went. After a logout
-  the SPA's login page asks `window.lingerDesktop.localAccount.available()`
-  on load, every 15 s and when the window comes back into view; it is true
-  only while the window shows the origin in `local-server.json`, the
+  ready screen says where the earlier data went. On `/login` in pure-local
+  Desktop mode (`window.lingerDesktop.localServer.owned()`), the web app
+  silently runs `localAccount.available()` + `localAccount.signIn()` without
+  rendering an email/password form (falling back to a minimal Retry / Save
+  diagnostics recovery card if local services are not yet ready); `available()`
+  is true only while the window shows the origin in `local-server.json`, the
   services are `ready` and TeamHub proves it is this installation's server
   (one check per 2 s at most). The proof: `proveLocalServer` posts a fresh
   32-byte nonce to TeamHub's own port (`POST /v0/local/identity` on
@@ -375,18 +376,11 @@ Gateway and runs Agents. The daemon exits with the app.
   sign-in: the installer gives a new installation's owner `admin@gmail.com`
   (`DEFAULT_OWNER_EMAIL`) and a generated password in the owner-only
   `local-account.json`, and an existing or upgraded installation keeps its
-  own. The ready screen folds them under "Sign-in details" (collapsed by
-  default): the email with Copy, the password with Show and Copy
-  (`local.account.show`, `local.account.copy` with `what`) and Change
-  password. A new password (8 to 256 UTF-16 units without control
-  characters) goes through `local.account.password`: LocalServer proves the
-  instance's identity, signs in privately, posts TeamHub's
-  `POST /v0/account/password`, signs that session out, and only after the
-  204 replaces the password in `local-account.json` (`writeLocalLoginPassword`,
-  written beside it and renamed over it, owner-only), then signs the window
-  in again so automatic sign-in keeps working. It logs
-  `local_server.password_changed` or `local_server.password_change_failed`
-  with the status, never the password.
+  own. The ready screen stays completely passwordless (only the title, "Open
+  Linger" CTA, and any legacy Simplex backup note); `local.account.*` IPC
+  handlers remain in `setup-window.ts` for protocol compatibility only, while
+  normal pure-local desktop launches authenticate silently through
+  `localAccount.signIn()`.
   The recommendation follows the localmodels setup
   report (`installer.js --inspect`, run for the selected install location
   as the setup window opens and again when that location changes, including
@@ -746,9 +740,11 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/main/diagnostics.ts`: Diagnostics, "Show Logs" (opens
   `<userData>/logs`) and "Save Diagnostics" (a redacted
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed
-  step, the start failure page and the tray; the Web client's error surfaces
-  (the unreachable connection-diagnostics modal and the local speech runtime
-  failure card) run the same save through the preload's `diagnostics.save`. The zip holds the
+  step, the start failure page and the tray; the Web client's Account popover
+  ("Save diagnostics…") and error/recovery surfaces (the unreachable
+  connection-diagnostics modal, the pure-local `/login` recovery card, and the
+  local speech runtime failure card) run the same save through the preload's
+  `diagnostics.save`. The zip holds the
   Desktop logs and `config.json`, the installer job JSON and logs (including
   the last two `installer --resume` runs' `resume.log`), the
   instance JSON and service logs under each install home. Credential files (`gateway.json`, `caller.key`,

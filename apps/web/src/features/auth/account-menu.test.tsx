@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AccountMenu } from "@/features/auth/account-menu";
 import type { DesktopUpdateState } from "@/features/auth/desktop-update";
+import { DESKTOP_UPDATE_PANEL_OPEN_EVENT } from "@/features/desktop-update/desktop-update-panel-trigger";
+import { DesktopPreventSleep } from "@/features/local-computer/desktop-prevent-sleep";
 import type { TeamHubCurrentIdentity } from "@/features/teamhub/teamhub-types";
 
 const identity = {
@@ -10,9 +12,12 @@ const identity = {
   actors: [{ id: "actor-1", tenant_id: "tenant-1", display_name: "owner" }],
 } as unknown as TeamHubCurrentIdentity;
 
-const desktop = window as { lingerDesktop?: unknown };
+const desktop = window as { lingerDesktop?: Record<string, unknown> };
 
-function installDesktop(state: DesktopUpdateState) {
+function installDesktop(
+  state: DesktopUpdateState,
+  extras: Record<string, unknown> = {},
+) {
   let listener: ((next: DesktopUpdateState) => void) | undefined;
   const off = vi.fn(() => {
     listener = undefined;
@@ -26,7 +31,7 @@ function installDesktop(state: DesktopUpdateState) {
     install: vi.fn(async () => {}),
     check: vi.fn(async () => {}),
   };
-  desktop.lingerDesktop = { version: "0.1.3", update };
+  desktop.lingerDesktop = { version: "0.1.3", update, ...extras };
   return {
     update,
     off,
@@ -34,15 +39,18 @@ function installDesktop(state: DesktopUpdateState) {
   };
 }
 
-function renderMenu() {
+function renderMenu(options?: {
+  onNavigate?: () => void;
+  onOpenSettings?: () => void;
+}) {
   return render(
     <AccountMenu
       identity={identity}
       tenantId="tenant-1"
       isPending={false}
       onLogout={vi.fn()}
-      onNavigate={vi.fn()}
-      onOpenSettings={vi.fn()}
+      onNavigate={options?.onNavigate ?? vi.fn()}
+      onOpenSettings={options?.onOpenSettings ?? vi.fn()}
     />,
   );
 }
@@ -56,29 +64,57 @@ afterEach(() => {
   delete desktop.lingerDesktop;
 });
 
-describe("AccountMenu desktop update", () => {
-  it("shows no version or update in a browser", async () => {
-    renderMenu();
+describe("AccountMenu v4 popover", () => {
+  it("hides desktop-only rows in a browser and lets the identity row open General settings", async () => {
+    const onNavigate = vi.fn();
+    const onOpenSettings = vi.fn();
+    renderMenu({ onNavigate, onOpenSettings });
     const menu = await openMenu();
-    expect(menu).not.toHaveTextContent("Version");
+
     expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Settings", "Log out"]);
+      within(menu).queryByRole("switch", { name: "Prevent sleep" }),
+    ).toBeNull();
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Save diagnostics…" }),
+    ).toBeNull();
+    expect(
+      within(menu).queryByRole("menuitem", { name: /Updates/ }),
+    ).toBeNull();
+    expect(within(menu).queryByText("Language")).toBeNull();
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.getAttribute("role")),
+    ).toHaveLength(2);
+    expect(
+      within(menu).getByRole("menuitem", { name: "Settings" }),
+    ).toBeVisible();
+    expect(
+      within(menu).getByRole("menuitem", { name: "Log out" }),
+    ).toBeVisible();
+
+    fireEvent.click(within(menu).getByRole("button", { name: /owner/ }));
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("shows only the version while there is no update", async () => {
+  it("shows single-line Updates row with version when idle and checks on click", async () => {
     const { update } = installDesktop({ kind: "idle" });
     renderMenu();
     await vi.waitFor(() => expect(update.getState).toHaveBeenCalled());
     const menu = await openMenu();
-    expect(menu).toHaveTextContent("Version 0.1.3");
+    const updatesItem = within(menu).getByRole("menuitem", { name: /Updates/ });
+    expect(updatesItem).toHaveTextContent("v0.1.3");
+    expect(updatesItem).toBeEnabled();
     expect(screen.queryByTestId("account-update-dot")).toBeNull();
-    expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Settings", "Log out"]);
+    expect(screen.queryByTestId("account-menu-update-dot")).toBeNull();
+
+    fireEvent.click(updatesItem);
+    expect(update.check).toHaveBeenCalledOnce();
+    // Stays open so checking feedback remains visible in place.
+    expect(screen.getByRole("menu", { name: "Account menu" })).toBeVisible();
   });
 
-  it("follows the download to Restart to Update and marks the avatar", async () => {
+  it("follows download to ready, shows amber dot, and installs on Updates click", async () => {
     const { update, push } = installDesktop({
       kind: "downloading",
       version: "0.1.4",
@@ -88,22 +124,21 @@ describe("AccountMenu desktop update", () => {
     await vi.waitFor(() =>
       expect(menu).toHaveTextContent("Downloading Linger 0.1.4…"),
     );
-    expect(screen.queryByRole("menuitem", { name: "Restart to Update" })).toBe(
-      null,
-    );
+    expect(
+      within(menu).getByRole("menuitem", { name: /Updates/ }),
+    ).toBeEnabled();
     expect(screen.queryByTestId("account-update-dot")).toBeNull();
 
     push({ kind: "ready", version: "0.1.4" });
     expect(menu).toHaveTextContent("Linger 0.1.4 is ready to install");
     expect(screen.getByTestId("account-update-dot")).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "Restart to Update" }),
-    );
+    expect(screen.getByTestId("account-menu-update-dot")).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Updates/ }));
     expect(update.install).toHaveBeenCalledOnce();
     expect(update.check).not.toHaveBeenCalled();
   });
 
-  it("offers the download page for an update the app cannot apply", async () => {
+  it("offers download via install() when a shell update is available", async () => {
     const { update } = installDesktop({ kind: "available", version: "0.1.4" });
     renderMenu();
     const menu = await openMenu();
@@ -111,11 +146,11 @@ describe("AccountMenu desktop update", () => {
       expect(menu).toHaveTextContent("Linger 0.1.4 is available"),
     );
     expect(screen.getByTestId("account-update-dot")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Download Update" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Updates/ }));
     expect(update.install).toHaveBeenCalledOnce();
   });
 
-  it("says why the update failed and checks again on Try Again", async () => {
+  it("shows failure details and retries check when clicking Updates", async () => {
     const { update } = installDesktop({
       kind: "failed",
       error: "Update package does not match its checksum",
@@ -128,16 +163,18 @@ describe("AccountMenu desktop update", () => {
       ),
     );
     expect(screen.queryByTestId("account-update-dot")).toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Try Again" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Updates/ }));
     expect(update.check).toHaveBeenCalledOnce();
     expect(update.install).not.toHaveBeenCalled();
   });
 
-  it("shows the version of a desktop build without the update bridge", async () => {
+  it("shows disabled Updates row in a desktop build without the update bridge", async () => {
     desktop.lingerDesktop = { version: "0.1.2" };
     renderMenu();
     const menu = await openMenu();
-    expect(menu).toHaveTextContent("Version 0.1.2");
+    const updatesItem = within(menu).getByRole("menuitem", { name: /Updates/ });
+    expect(updatesItem).toHaveTextContent("v0.1.2");
+    expect(updatesItem).toBeDisabled();
     expect(screen.queryByTestId("account-update-dot")).toBeNull();
   });
 
@@ -174,15 +211,11 @@ describe("AccountMenu desktop update", () => {
 
     renderMenu();
     const menu = await openMenu();
-    await vi.waitFor(() =>
-      expect(menu).toHaveTextContent("Version 0.1.10-v2test.0"),
-    );
+    await vi.waitFor(() => expect(menu).toHaveTextContent("v0.1.10-v2test.0"));
 
     appVersion = "0.1.10-v2test.1";
     push({ kind: "idle" });
-    await vi.waitFor(() =>
-      expect(menu).toHaveTextContent("Version 0.1.10-v2test.1"),
-    );
+    await vi.waitFor(() => expect(menu).toHaveTextContent("v0.1.10-v2test.1"));
   });
 
   it("distinguishes service updates (web/backend) from client major updates (shell)", async () => {
@@ -201,7 +234,7 @@ describe("AccountMenu desktop update", () => {
     push({ kind: "ready", version: "0.1.10-v2test.1", scope: "web" });
     expect(menu).toHaveTextContent("Service update available");
     expect(screen.getByTestId("account-update-dot")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Update Services" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /Updates/ }));
     expect(update.install).toHaveBeenCalledOnce();
 
     const reopened = await openMenu();
@@ -213,11 +246,185 @@ describe("AccountMenu desktop update", () => {
     push({ kind: "installing", version: "0.1.10-v2test.2", scope: "backend" });
     expect(reopened).toHaveTextContent("Updating services…");
 
-    // Client major update (scope: "shell") keeps Restart to Update wording.
     push({ kind: "ready", version: "0.2.0", scope: "shell" });
     expect(reopened).toHaveTextContent("Linger 0.2.0 is ready to install");
+  });
+
+  it("syncs Prevent sleep two-way across popover, Settings switch, and tray events", async () => {
+    const listeners = new Set<(next: { preventSleep?: boolean }) => void>();
+    const set = vi.fn(async (patch: { preventSleep: boolean }) => patch);
+    installDesktop(
+      { kind: "idle" },
+      {
+        settings: {
+          get: vi.fn(async () => ({ preventSleep: false })),
+          set,
+          onChange: (cb: (next: { preventSleep?: boolean }) => void) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+        },
+      },
+    );
+
+    render(
+      <>
+        <AccountMenu
+          identity={identity}
+          tenantId="tenant-1"
+          isPending={false}
+          onLogout={vi.fn()}
+          onNavigate={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+        <DesktopPreventSleep />
+      </>,
+    );
+
+    const menu = await openMenu();
+    const popoverSwitch = await within(menu).findByRole("switch", {
+      name: "Prevent sleep",
+    });
+    const pageSwitch = screen
+      .getAllByRole("switch", { name: "Prevent sleep" })
+      .find((node) => node !== popoverSwitch)!;
+
+    expect(popoverSwitch).not.toBeChecked();
+    expect(pageSwitch).not.toBeChecked();
+
+    fireEvent.click(popoverSwitch);
+    await vi.waitFor(() => {
+      expect(popoverSwitch).toBeChecked();
+      expect(pageSwitch).toBeChecked();
+    });
+    expect(set).toHaveBeenCalledWith({ preventSleep: true });
+    // Toggling the switch keeps the popover open.
+    expect(screen.getByRole("menu", { name: "Account menu" })).toBeVisible();
+
+    act(() => {
+      for (const listener of listeners) listener({ preventSleep: false });
+    });
+    expect(popoverSwitch).not.toBeChecked();
+    expect(pageSwitch).not.toBeChecked();
+  });
+
+  it("runs Save diagnostics… from the popover and surfaces failures inline", async () => {
+    const save = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("disk full"))
+      .mockResolvedValueOnce(undefined);
+    installDesktop({ kind: "idle" }, { diagnostics: { save } });
+
+    renderMenu();
+    const menu = await openMenu();
+    const diagItem = within(menu).getByRole("menuitem", {
+      name: "Save diagnostics…",
+    });
+
+    fireEvent.click(diagItem);
+    expect(await within(menu).findByRole("alert")).toHaveTextContent(
+      "Diagnostics could not be saved. Try again.",
+    );
+
+    fireEvent.click(
+      within(menu).getByRole("menuitem", { name: /Save diagnostics…/ }),
+    );
+    await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("traverses header controls (profile row and Prevent sleep switch) with keyboard arrows", async () => {
+    installDesktop(
+      { kind: "idle" },
+      {
+        settings: {
+          get: vi.fn(async () => ({ preventSleep: false })),
+          set: vi.fn(async (patch: { preventSleep: boolean }) => patch),
+        },
+      },
+    );
+
+    renderMenu();
+    const menu = await openMenu();
+    const sleepSwitch = await within(menu).findByRole("switch", {
+      name: "Prevent sleep",
+    });
+    const profileButton = within(menu).getByRole("button", { name: /owner/ });
+    const settingsItem = within(menu).getByRole("menuitem", {
+      name: "Settings",
+    });
+    const logOutItem = within(menu).getByRole("menuitem", { name: "Log out" });
+
+    settingsItem.focus();
+    fireEvent.keyDown(settingsItem, { key: "ArrowUp" });
+    expect(sleepSwitch).toHaveFocus();
+
+    fireEvent.keyDown(sleepSwitch, { key: "ArrowUp" });
+    expect(profileButton).toHaveFocus();
+
+    fireEvent.keyDown(profileButton, { key: "ArrowUp" });
+    expect(logOutItem).toHaveFocus();
+
+    fireEvent.keyDown(logOutItem, { key: "ArrowDown" });
+    expect(profileButton).toHaveFocus();
+
+    // When focus is outside the enabled control list, ArrowUp wraps to the last item.
+    menu.focus();
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(logOutItem).toHaveFocus();
+  });
+
+  it("dispatches the desktop update sheet open event when Updates is clicked and closes the popover", async () => {
+    const { update } = installDesktop({
+      kind: "downloading",
+      version: "0.2.3",
+    });
+    const onOpenPanel = vi.fn((event: Event) => event.preventDefault());
+    window.addEventListener(DESKTOP_UPDATE_PANEL_OPEN_EVENT, onOpenPanel);
+    try {
+      renderMenu();
+      const menu = await openMenu();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /Updates/ }));
+      expect(onOpenPanel).toHaveBeenCalledOnce();
+      expect(update.install).not.toHaveBeenCalled();
+      expect(update.check).not.toHaveBeenCalled();
+      expect(screen.queryByRole("menu")).toBeNull();
+    } finally {
+      window.removeEventListener(DESKTOP_UPDATE_PANEL_OPEN_EVENT, onOpenPanel);
+    }
+  });
+
+  it("hides email, Log out, duplicate Local workspace label, and avatar dot in pure local desktop mode", async () => {
+    installDesktop(
+      { kind: "ready", version: "0.2.3" },
+      {
+        localServer: { owned: vi.fn(async () => true) },
+      },
+    );
+    const blankNameIdentity = {
+      account: { id: "account-1", email: "admin@gmail.com" },
+      actors: [{ id: "actor-1", tenant_id: "tenant-1", display_name: "" }],
+    } as unknown as TeamHubCurrentIdentity;
+    render(
+      <AccountMenu
+        hideUpdateDot
+        identity={blankNameIdentity}
+        tenantId="tenant-1"
+        isPending={false}
+        onLogout={vi.fn()}
+        onNavigate={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const menu = await openMenu();
+    await vi.waitFor(() => {
+      expect(within(menu).getAllByText("Local workspace")).toHaveLength(1);
+      expect(within(menu).getByTestId("account-menu-update-dot")).toBeVisible();
+    });
+    expect(screen.queryByTestId("account-update-dot")).toBeNull();
+    expect(menu).not.toHaveTextContent("admin@gmail.com");
     expect(
-      screen.getByRole("menuitem", { name: "Restart to Update" }),
-    ).toBeInTheDocument();
+      within(menu).queryByRole("menuitem", { name: "Log out" }),
+    ).toBeNull();
   });
 });

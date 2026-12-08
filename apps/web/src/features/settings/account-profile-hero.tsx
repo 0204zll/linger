@@ -53,6 +53,7 @@ function DefaultTag({ label }: { label: string }) {
 export function AccountProfileHero({
   account,
   client,
+  hideCredentials = false,
   onChangeAccountClick,
   onChangePasswordClick,
   onEditNameClick,
@@ -60,6 +61,7 @@ export function AccountProfileHero({
 }: {
   account: TeamHubAccountProfile;
   client: TeamHubClient;
+  hideCredentials?: boolean;
   onChangeAccountClick: () => void;
   onChangePasswordClick: () => void;
   onEditNameClick: () => void;
@@ -200,22 +202,17 @@ export function AccountProfileHero({
             </AvatarEditButton>
           </div>
 
-          <div className="min-w-0 flex-1 pt-3">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  className="min-w-0 max-w-full truncate text-xl font-[580] leading-[26px] tracking-[-0.02em] text-foreground"
-                  title={account.name}
-                >
-                  {account.name}
-                </h2>
-                {showDefaultNameTag ? (
-                  <DefaultTag label={t(accountSettingsMessages.defaultTag)} />
-                ) : null}
-              </div>
-              <p className="text-[12.5px] leading-[18px] text-muted-foreground">
-                {t(accountSettingsMessages.displayNameCaption)}
-              </p>
+          <div className="min-w-0 flex-1 pt-3 pb-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                className="min-w-0 max-w-full truncate text-xl font-[580] leading-[26px] tracking-[-0.02em] text-foreground"
+                title={account.name}
+              >
+                {account.name}
+              </h2>
+              {showDefaultNameTag ? (
+                <DefaultTag label={t(accountSettingsMessages.defaultTag)} />
+              ) : null}
             </div>
           </div>
         </div>
@@ -242,69 +239,71 @@ export function AccountProfileHero({
         </div>
       ) : null}
 
-      {/* Lower credential plate inside the same unified User Card */}
-      <div className="border-t border-border bg-muted/35">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex min-w-0 flex-1 items-center gap-4">
-            <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
-              {t(accountSettingsMessages.loginAccount)}
-            </span>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <span
-                className="truncate font-mono text-[13.5px] font-[470] tracking-[-0.01em] text-foreground"
-                title={account.email}
-              >
-                {account.email}
+      {/* Lower credential plate inside the same unified User Card (remote / web only) */}
+      {!hideCredentials ? (
+        <div className="border-t border-border bg-muted/35">
+          <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-3.5">
+            <div className="flex min-w-0 flex-1 items-center gap-4">
+              <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
+                {t(accountSettingsMessages.loginAccount)}
               </span>
-              {showDefaultEmailTag ? (
-                <DefaultTag label={t(accountSettingsMessages.defaultTag)} />
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <span
+                  className="truncate font-mono text-[13.5px] font-[470] tracking-[-0.01em] text-foreground"
+                  title={account.email}
+                >
+                  {account.email}
+                </span>
+                {showDefaultEmailTag ? (
+                  <DefaultTag label={t(accountSettingsMessages.defaultTag)} />
+                ) : null}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {account.email ? (
+                <Button
+                  aria-label={t(accountSettingsMessages.copySignInAccount)}
+                  onClick={() => void copyEmail()}
+                  tone="ghost"
+                >
+                  <Icon
+                    className={copiedEmail ? "text-app-success" : undefined}
+                    icon={copiedEmail ? Tick02Icon : Copy01Icon}
+                    size={14}
+                  />
+                  <span>
+                    {copiedEmail
+                      ? t(commonMessages.copied)
+                      : t(commonMessages.copy)}
+                  </span>
+                </Button>
               ) : null}
+              <Button className="bg-card" onClick={onChangeAccountClick}>
+                {t(accountSettingsMessages.changeAccount)}
+              </Button>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {account.email ? (
-              <Button
-                aria-label={t(accountSettingsMessages.copySignInAccount)}
-                onClick={() => void copyEmail()}
-                tone="ghost"
-              >
-                <Icon
-                  className={copiedEmail ? "text-app-success" : undefined}
-                  icon={copiedEmail ? Tick02Icon : Copy01Icon}
-                  size={14}
-                />
-                <span>
-                  {copiedEmail
-                    ? t(commonMessages.copied)
-                    : t(commonMessages.copy)}
-                </span>
-              </Button>
-            ) : null}
-            <Button className="bg-card" onClick={onChangeAccountClick}>
-              {t(accountSettingsMessages.changeAccount)}
-            </Button>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-6 py-3.5">
-          <div className="flex min-w-0 flex-1 items-center gap-4">
-            <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
-              {t(accountSettingsMessages.password)}
-            </span>
-            <span
-              aria-hidden="true"
-              className="select-none font-mono text-[13px] tracking-[0.14em] text-muted-foreground"
-            >
-              ••••••••••••
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button className="bg-card" onClick={onChangePasswordClick}>
-              {t(accountSettingsMessages.changePassword)}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-6 py-3.5">
+            <div className="flex min-w-0 flex-1 items-center gap-4">
+              <span className="w-[72px] shrink-0 text-[13px] font-[470] text-muted-foreground">
+                {t(accountSettingsMessages.password)}
+              </span>
+              <span
+                aria-hidden="true"
+                className="select-none font-mono text-[13px] tracking-[0.14em] text-muted-foreground"
+              >
+                ••••••••••••
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button className="bg-card" onClick={onChangePasswordClick}>
+                {t(accountSettingsMessages.changePassword)}
+              </Button>
+            </div>
           </div>
         </div>
-      </div>
+      ) : null}
 
       <input
         accept="image/jpeg,image/png,image/webp"

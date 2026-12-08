@@ -3,7 +3,8 @@ import { defineMessages } from "@/i18n/messages";
 /** Settings › Models: a Computer's model source and its local model library. */
 export const localModelsMessages = defineMessages("localModels", {
   // The page and its header.
-  title: "Models",
+  title: "Models & Keys",
+  tabApiKeys: "API keys",
   noComputersTitle: "No computers yet",
   noComputersBody:
     "Connect a computer in <link>Computers</link> to download and run models on it.",

@@ -93,6 +93,8 @@ type DesktopShellApi = DesktopShellUpdateHost;
 export interface DesktopUpdate {
   // The running desktop app's version.
   readonly version: string;
+  // False in desktop builds that predate the updater IPC bridge.
+  readonly hasBridge: boolean;
   // Undefined until the desktop answers, and in builds without an updater
   // bridge.
   readonly state: DesktopUpdateState | undefined;
@@ -150,6 +152,7 @@ export function useDesktopUpdate(): DesktopUpdate | undefined {
   if (!shell?.version) return undefined;
   return {
     version: appVersion ?? shell.version,
+    hasBridge: Boolean(api),
     state,
     // A failure arrives as the next state, which the menu shows.
     install: () => void api?.install().catch(() => undefined),

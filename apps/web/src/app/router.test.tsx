@@ -25,9 +25,8 @@ import { createAppRoutes } from "./router";
 afterEach(() => {
   vi.useRealTimers();
   resetDesktopLocalSignInStateForTest();
-  (
-    window as { lingerDesktop?: { localAccount?: DesktopLocalAccount } }
-  ).lingerDesktop = undefined;
+  delete (window as { lingerDesktop?: { localAccount?: DesktopLocalAccount } })
+    .lingerDesktop;
 });
 
 describe("Web app route contract", () => {
@@ -174,34 +173,42 @@ describe("Web app route contract", () => {
     );
   });
 
-  it("redirects legacy settings/security URLs to settings/account with query params", async () => {
-    const routes = createAppRoutes(
-      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-      createTestTeamHubRuntime(),
-    );
-    const matched = matchRoutes(routes, "/t/tenant-a/settings/security");
-    const route = matched?.at(-1)?.route;
-    expect(route?.path).toBe("security");
-    const loader = route?.loader as LoaderFunction;
-    let thrown: unknown;
-    try {
-      await loader({
-        context: new RouterContextProvider(),
-        params: { tenantId: "tenant-a" },
-        pattern: "/t/:tenantId/settings/security",
-        request: new Request(
-          "http://localhost/t/tenant-a/settings/security?from=link",
-        ),
-        url: new URL("http://localhost/t/tenant-a/settings/security?from=link"),
-      });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeInstanceOf(Response);
-    expect((thrown as Response).headers.get("Location")).toBe(
-      "/t/tenant-a/settings/account?from=link",
-    );
-  });
+  it.each([
+    ["settings/security", "security"],
+    ["settings/account", "account"],
+    ["settings/language", "language"],
+    ["profile", "profile"],
+  ] as const)(
+    "redirects legacy %s URLs to settings/general with query params",
+    async (legacyPath, routePath) => {
+      const routes = createAppRoutes(
+        new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+        createTestTeamHubRuntime(),
+      );
+      const matched = matchRoutes(routes, `/t/tenant-a/${legacyPath}`);
+      const route = matched?.at(-1)?.route;
+      expect(route?.path).toBe(routePath);
+      const loader = route?.loader as LoaderFunction;
+      let thrown: unknown;
+      try {
+        await loader({
+          context: new RouterContextProvider(),
+          params: { tenantId: "tenant-a" },
+          pattern: `/t/:tenantId/${legacyPath}`,
+          request: new Request(
+            `http://localhost/t/tenant-a/${legacyPath}?from=link`,
+          ),
+          url: new URL(`http://localhost/t/tenant-a/${legacyPath}?from=link`),
+        });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(Response);
+      expect((thrown as Response).headers.get("Location")).toBe(
+        "/t/tenant-a/settings/general?from=link",
+      );
+    },
+  );
 
   it("starts /v0/session and /v0/tenants concurrently and backfills identity + tenant caches", async () => {
     const runtime = createTestTeamHubRuntime();

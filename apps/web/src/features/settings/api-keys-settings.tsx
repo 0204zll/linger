@@ -25,15 +25,19 @@ import { accountSettingsMessages } from "./account-settings.messages";
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
-/** Every provider key this server uses, managed in one list in Security. */
-export function ApiKeysSettings() {
+/** Every provider key this server uses, managed in one list under Models & Keys. */
+export function ApiKeysSettings({
+  hideHeading = false,
+}: {
+  hideHeading?: boolean;
+} = {}) {
   const t = useT();
   const [dialogOpen, setDialogOpen] = useState(false);
   // The provider whose key was just saved, named in the notice below.
   const [savedProvider, setSavedProvider] = useState<string>();
   const [voiceDialog, setVoiceDialog] = useState<TeamHubVoiceProvider>();
   // Voice keys matter only where this deployment can run voice; the policy
-  // is read per Space, so Security outside a Space shows no voice rows.
+  // is read per Space, so views outside a Space show no voice rows.
   const tenantId = useParams().tenantId ?? "";
   const voicePolicy = useVoiceMediaPolicy(tenantId, Boolean(tenantId));
   function open() {
@@ -46,10 +50,15 @@ export function ApiKeysSettings() {
   }
 
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="text-base font-medium text-foreground">
-        {t(accountSettingsMessages.apiKeys)}
-      </h2>
+    <section
+      aria-label={hideHeading ? t(accountSettingsMessages.apiKeys) : undefined}
+      className="flex flex-col gap-3"
+    >
+      {hideHeading ? null : (
+        <h2 className="text-base font-medium text-foreground">
+          {t(accountSettingsMessages.apiKeys)}
+        </h2>
+      )}
       <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         <ComposioKeyRow onOpen={open} />
         {voicePolicy?.voice_available ? (

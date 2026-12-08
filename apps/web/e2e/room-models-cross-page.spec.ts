@@ -329,7 +329,7 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
         .getByRole("menuitem", { name: "Settings", exact: true })
         .click();
       await expect(page).toHaveURL(
-        new RegExp(`/t/${tenantId}/settings/account$`),
+        new RegExp(`/t/${tenantId}/settings/general$`),
       );
 
       const localModelsLoaded = page.waitForResponse(
@@ -341,7 +341,7 @@ test("MOD-XPAGE-01: visiting Settings Models with absent-first cached local mode
       );
       await page
         .getByRole("navigation", { name: "Settings sections", exact: true })
-        .getByRole("link", { name: "Models", exact: true })
+        .getByRole("link", { name: "Models & Keys", exact: true })
         .click();
       await expect(page).toHaveURL(
         new RegExp(`/t/${tenantId}/settings/models`),

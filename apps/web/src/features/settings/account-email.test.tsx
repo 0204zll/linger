@@ -113,12 +113,15 @@ describe("Account login email change", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("handles 409 conflict, updates email, hides Default tag, and syncs desktop credentials", async () => {
+  it("handles 409 conflict, updates email, hides Default tag, and syncs desktop credentials on a remote workspace", async () => {
     const syncEmail = vi.fn(async () => undefined);
     Object.assign(window, {
       lingerDesktop: {
+        localServer: {
+          owned: async () => false,
+        },
         localAccount: {
-          available: async () => true,
+          available: async () => false,
           signIn: async () => ({ ok: true }),
           syncEmail,
         },
@@ -242,5 +245,67 @@ describe("Account login email change", () => {
     expect(within(reopened).getByLabelText("New sign-in email")).toHaveValue(
       "yunhe@linger.ai",
     );
+  });
+
+  it("hides the credential plate and username caption in pure local desktop mode while keeping Edit name", async () => {
+    Object.assign(window, {
+      lingerDesktop: {
+        localServer: {
+          owned: async () => true,
+        },
+      },
+    });
+
+    const fixture = createTestTeamHubRuntime();
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/account-profile", () => ({
+      avatar_image: "",
+      background_image: "",
+      bio: "",
+      bio_user_managed: false,
+      email: "admin@gmail.com",
+      name: "yunhe",
+      name_user_managed: true,
+      organization: "",
+      organization_user_managed: false,
+    }));
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: {
+              mutations: { retry: false },
+              queries: { retry: false },
+            },
+          })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={fixture}>
+          <MemoryRouter
+            initialEntries={["/t/tenant-northstar/settings/general"]}
+          >
+            <Routes>
+              <Route
+                element={<AccountSettingsPage />}
+                path="/t/:tenantId/settings/general"
+              />
+            </Routes>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "yunhe" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit name" })).toBeVisible();
+    expect(screen.queryByText("admin@gmail.com")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Change account" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Change password" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Display name shown in chats, rooms, and @mentions"),
+    ).not.toBeInTheDocument();
   });
 });

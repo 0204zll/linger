@@ -19,6 +19,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
 import { AccountSettingsPage } from "./account-settings-page";
+import { ApiKeysSettings } from "./api-keys-settings";
 import { SettingsLayout } from "./settings-page";
 
 // The dialog imports its sections lazily, so pay that cost before the first
@@ -99,27 +100,27 @@ describe("Settings surfaces", () => {
 
   it("switches Settings sections through their own addresses", async () => {
     const runtime = await testRuntime();
-    renderSettings(runtime, "/t/tenant-northstar/settings/language");
+    renderSettings(runtime, "/t/tenant-northstar/settings/voice");
 
     fireEvent.click(
       within(
         await screen.findByRole("navigation", { name: "Settings sections" }),
-      ).getByRole("link", { name: "Account" }),
+      ).getByRole("link", { name: "General" }),
     );
 
     expect(
       await screen.findByRole("button", { name: "Change password" }),
     ).toBeVisible();
     expect(screen.getByTestId("location")).toHaveTextContent(
-      "/t/tenant-northstar/settings/account",
+      "/t/tenant-northstar/settings/general",
     );
-    expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "General" })).toHaveAttribute(
       "aria-current",
       "page",
     );
   });
 
-  it("presents Account as the profile card, the password and the API keys", async () => {
+  it("presents General with the profile card and preferences under the grouped v4 sidebar", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
@@ -130,20 +131,27 @@ describe("Settings surfaces", () => {
     const settingsNav = screen.getByRole("complementary", {
       name: "Settings navigation",
     });
+    expect(within(settingsNav).getByText("Devices")).toBeInTheDocument();
+    expect(within(settingsNav).getByText("AI & Voice")).toBeInTheDocument();
     expect(
       within(settingsNav)
         .getAllByRole("link")
-        .map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
+        .map((link) => link.getAttribute("href")),
     ).toEqual([
-      "Account",
-      "Computers",
-      "Models",
-      "Phones",
-      "Voice",
-      "Language",
+      "/t/tenant-northstar/settings/general",
+      "/t/tenant-northstar/settings/computers",
+      "/t/tenant-northstar/settings/phones",
+      "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/voice",
     ]);
     expect(
-      screen.getByRole("heading", { level: 1, name: "Account" }),
+      within(settingsNav).queryByRole("link", { name: "Language" }),
+    ).toBeNull();
+    expect(
+      within(settingsNav).queryByRole("button", { name: "Save diagnostics…" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "General" }),
     ).toBeVisible();
     const profile = await accountProfile(runtime);
     expect(
@@ -165,7 +173,13 @@ describe("Settings surfaces", () => {
       screen.getByRole("button", { name: "Change password" }),
     ).toBeVisible();
     expect(screen.queryByText("Default")).toBeNull();
-    expect(await screen.findByText("Composio")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Preferences" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Interface language" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Composio")).toBeNull();
     expect(screen.queryByLabelText("Bio")).toBeNull();
     expect(screen.queryByLabelText("Organization")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Insights" })).toBeNull();
@@ -279,7 +293,7 @@ describe("Settings surfaces", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("wraps mobile Settings section links cleanly so Models and Language are not clipped at 390px width", async () => {
+  it("wraps mobile Settings section links cleanly so Models & Keys and Voice are not clipped at 390px width", async () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
@@ -290,15 +304,12 @@ describe("Settings surfaces", () => {
     expect(nav).not.toHaveClass("overflow-x-auto");
 
     const links = within(nav).getAllByRole("link");
-    expect(
-      links.map((link) => link.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual([
-      "Account",
-      "Computers",
-      "Models",
-      "Phones",
-      "Voice",
-      "Language",
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/t/tenant-northstar/settings/general",
+      "/t/tenant-northstar/settings/computers",
+      "/t/tenant-northstar/settings/phones",
+      "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/voice",
     ]);
     for (const link of links) {
       expect(link).toHaveClass("shrink-0");
@@ -309,7 +320,7 @@ describe("Settings surfaces", () => {
     const runtime = await testRuntime();
     renderSettings(runtime);
 
-    await screen.findByRole("heading", { level: 1, name: "Account" });
+    await screen.findByRole("heading", { level: 1, name: "General" });
     const viewport = document.querySelector(".workspace-content-viewport");
     expect(viewport).toHaveClass(
       "min-h-0",
@@ -334,7 +345,7 @@ describe("Settings surfaces", () => {
         name: "Settings navigation",
       });
       expect(
-        within(settingsNav).getByRole("link", { name: "Language" }),
+        within(settingsNav).getByRole("link", { name: "General" }),
       ).toBeVisible();
       expect(
         screen.queryByRole("button", { name: /save diagnostics/i }),
@@ -365,7 +376,7 @@ describe("Voice API keys", () => {
         saved = true;
         return { source: "stored", can_save: true };
       });
-    renderSettings(runtime);
+    renderSettings(runtime, "/t/tenant-northstar/settings/models");
 
     const addSoniox = await screen.findByRole("button", {
       name: "Add Soniox key",
@@ -395,7 +406,7 @@ describe("Voice API keys", () => {
     ).toBeVisible();
   });
 
-  it("saves a Soniox key in Account settings without overwriting local-only speech_provider when voice_media_supported stays false", async () => {
+  it("saves a Soniox key in Models & Keys settings without overwriting local-only speech_provider when voice_media_supported stays false", async () => {
     const runtime = await testRuntime();
     let saved = false;
     runtime.server
@@ -417,7 +428,7 @@ describe("Voice API keys", () => {
         saved = true;
         return { source: "stored", can_save: true };
       });
-    renderSettings(runtime);
+    renderSettings(runtime, "/t/tenant-northstar/settings/models");
 
     fireEvent.click(
       await screen.findByRole("button", { name: "Add Soniox key" }),
@@ -445,7 +456,7 @@ describe("Voice API keys", () => {
       "/v0/tenants/{tenantId}/voice-media-policy",
       () => ({ voice_available: false, voice_media_supported: false }),
     );
-    renderSettings(runtime);
+    renderSettings(runtime, "/t/tenant-northstar/settings/models");
 
     expect(await screen.findByText("Composio")).toBeVisible();
     await act(async () => undefined);
@@ -462,7 +473,7 @@ async function testRuntime() {
 
 function renderSettings(
   runtime: ReturnType<typeof createTestTeamHubRuntime>,
-  initialEntry = "/t/tenant-northstar/settings/account",
+  initialEntry = "/t/tenant-northstar/settings/general",
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   }),
@@ -476,8 +487,9 @@ function renderSettings(
               { element: <p>Signed out</p>, path: "/login" },
               {
                 children: [
-                  { element: <AccountSettingsPage />, path: "account" },
-                  { element: <p>Language page</p>, path: "language" },
+                  { element: <AccountSettingsPage />, path: "general" },
+                  { element: <ApiKeysSettings hideHeading />, path: "models" },
+                  { element: <p>Voice page</p>, path: "voice" },
                 ],
                 element: (
                   <>

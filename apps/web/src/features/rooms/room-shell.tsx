@@ -314,11 +314,36 @@ function RoomShellContent({
   const [frameTitleSlot, setFrameTitleSlot] = useState<HTMLElement | null>(
     null,
   );
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   // What a spoken search asked for; the shortcut opens an empty search.
   const [searchQuery, setSearchQuery] = useState("");
   useGlobalSearchShortcut(() => setSearchOpen(true));
+  useEffect(() => {
+    if (inert) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.key !== ","
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setAccountMenuOpen(false);
+      setSearchOpen(false);
+      setSearchQuery("");
+      setCreateRoomOpen(false);
+      setMobileNavigationOpen(false);
+      void navigate(`/t/${tenantId}/settings/general`);
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [inert, navigate, tenantId]);
   // Voice page actions wait while a route is loading: lazy routes commit
   // their URL only once their code has arrived.
   const navigating = useRef(false);
@@ -374,9 +399,11 @@ function RoomShellContent({
                   isPending={logout.isPending}
                   onLogout={logout.mutate}
                   onNavigate={() => setMobileNavigationOpen(false)}
+                  onOpenChange={setAccountMenuOpen}
                   onOpenSettings={() =>
-                    void navigate(`/t/${tenantId}/settings/account`)
+                    void navigate(`/t/${tenantId}/settings/general`)
                   }
+                  open={accountMenuOpen}
                   settingsOpen={settingsOpen}
                 />
               </>

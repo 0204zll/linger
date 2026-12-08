@@ -75,12 +75,11 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       name: "Settings sections",
     });
     for (const label of [
-      "Account",
+      "General",
       "Computers",
-      "Models",
       "Phones",
+      "Models & Keys",
       "Voice",
-      "Language",
     ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
@@ -89,7 +88,11 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
 
     // Direct link to an unknown Computer shows a recoverable error state with fallback link.
     await expect(
-      page.getByRole("heading", { level: 1, name: "Models", exact: true }),
+      page.getByRole("heading", {
+        level: 1,
+        name: "Models & Keys",
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(
       page.getByText("Couldn't load the models of this computer", {
@@ -104,9 +107,9 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       fullPage: true,
     });
 
-    // Navigate cleanly to Settings -> Models with zero enrolled Computers -> EmptyState.
+    // Navigate cleanly to Settings -> Models & Keys with zero enrolled Computers -> EmptyState.
     await settingsNav
-      .getByRole("link", { name: "Models", exact: true })
+      .getByRole("link", { name: "Models & Keys", exact: true })
       .click();
     await expect(page).toHaveURL(new RegExp(`/t/${tenantId}/settings/models$`));
     const emptySection = page.locator('section[aria-label="No computers yet"]');
@@ -331,14 +334,22 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/t/${tenantId}/settings/models`);
     await expect(
-      page.getByRole("heading", { level: 1, name: "Models", exact: true }),
+      page.getByRole("heading", {
+        level: 1,
+        name: "Models & Keys",
+        exact: true,
+      }),
     ).toBeVisible();
     const desktopMetrics = await assertNoHorizontalOverflow(page);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/t/${tenantId}/settings/models`);
     await expect(
-      page.getByRole("heading", { level: 1, name: "Models", exact: true }),
+      page.getByRole("heading", {
+        level: 1,
+        name: "Models & Keys",
+        exact: true,
+      }),
     ).toBeVisible();
     const mobileMetrics = await assertNoHorizontalOverflow(page);
     await page.screenshot({

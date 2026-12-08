@@ -2986,10 +2986,6 @@
       .sc-mark > .mark {
         --s: 120px;
       }
-      body[data-expanded] .sc-mark,
-      body[data-expanded] .sc-ready {
-        transform: translateY(-108px);
-      }
       /* The cards stay readable while installing (subtitle about 4.3:1
          against the card) and come fully up once the agents wake. */
       .floaters {
@@ -3189,84 +3185,7 @@
       .sc-ready .btn-primary {
         flex: none;
         width: 280px;
-        margin-top: 24px;
-      }
-      .disclose {
-        margin-top: 14px;
-        border: 0;
-        padding: 0;
-        background: none;
-        font: inherit;
-        font-size: 12.5px;
-        color: var(--muted);
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        cursor: pointer;
-      }
-      body[data-look="wizard"] .disclose svg {
-        width: 11px;
-        height: 11px;
-        transition: transform 0.3s var(--ease);
-      }
-      .disclose[aria-expanded="true"] svg {
-        transform: rotate(180deg);
-      }
-      .acct {
-        width: min(360px, calc(100vw - 48px));
-        margin: 12px auto 0;
-      }
-      .acct .fld {
-        height: 48px;
-      }
-      .acct .fld .lb {
-        width: 72px;
-      }
-      .acct-foot {
-        display: flex;
-        justify-content: center;
-        gap: 14px;
-        margin: 10px 0 0;
-        font-size: 12.5px;
-      }
-      .acct-foot .link {
-        font-size: 12.5px;
-        color: var(--muted);
-        text-decoration: none;
-        border-bottom: 1px solid #d9d9d2;
-        border-radius: 0;
-        padding: 0;
-      }
-      .acct .account-change {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        margin-top: 10px;
-        flex-wrap: wrap;
-        justify-content: center;
-      }
-      body[data-look="wizard"] .acct .account-change input {
-        flex: 1;
-        height: 36px;
-        padding: 0 12px;
-        border: 0;
-        border-radius: 10px;
-        background: #fff;
-        box-shadow: var(--sh-card);
-        font: inherit;
-        font-size: 13px;
-        user-select: text;
-        -webkit-user-select: text;
-      }
-      .acct .account-problem,
-      .acct .account-error {
-        flex-basis: 100%;
-        margin: 4px 0 0;
-        font-size: 12px;
-        color: var(--error);
-      }
-      .acct .account-problem:empty {
-        display: none;
+        margin-top: 22px;
       }
       .sc-ready .legacy-note {
         max-width: min(420px, calc(100% - 48px));
@@ -4086,96 +4005,6 @@
           <button class="btn-primary" id="open" type="button" data-r>
             <span data-t="openLinger"></span><kbd aria-hidden="true">↵</kbd>
           </button>
-          <div class="account" id="account" data-r hidden>
-            <button
-              class="disclose"
-              id="account-toggle"
-              type="button"
-              aria-expanded="false"
-              aria-controls="account-body"
-            >
-              <span data-t="accountTitle"></span
-              ><svg viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M3 4.5 6 7.5l3-3" stroke-width="1.5" />
-              </svg>
-            </button>
-            <div class="acct" id="account-body" hidden>
-              <div class="grp" id="account-fields">
-                <div class="fld">
-                  <span class="lb" data-t="email"></span
-                  ><span class="val email" id="account-email"></span
-                  ><button
-                    class="lnk"
-                    id="account-copy-email"
-                    type="button"
-                    data-t="copy"
-                  ></button>
-                </div>
-                <div class="fld">
-                  <span class="lb" data-t="password"></span
-                  ><span class="val secret" id="account-password"></span
-                  ><button
-                    class="lnk"
-                    id="account-show"
-                    type="button"
-                    data-t="show"
-                  ></button
-                  ><button
-                    class="lnk"
-                    id="account-copy"
-                    type="button"
-                    data-t="copy"
-                  ></button>
-                </div>
-              </div>
-              <form
-                class="account-change"
-                id="account-change"
-                novalidate
-                hidden
-              >
-                <input
-                  id="account-new-password"
-                  type="password"
-                  autocomplete="new-password"
-                  spellcheck="false"
-                  autocapitalize="off"
-                  data-t-placeholder="newPassword"
-                  data-t-aria-label="newPassword"
-                />
-                <button
-                  class="lnk"
-                  id="account-new-show"
-                  type="button"
-                  data-t="show"
-                ></button>
-                <button class="lnk" id="account-new-save" type="submit">
-                  <span id="account-new-save-label" data-t="save"></span>
-                </button>
-                <button
-                  class="lnk"
-                  id="account-new-cancel"
-                  type="button"
-                  data-t="cancel"
-                ></button>
-                <p
-                  class="account-problem"
-                  id="account-new-error"
-                  role="alert"
-                ></p>
-              </form>
-              <div class="acct-foot account-note" id="account-note">
-                <span class="sr-only" data-t="accountNote"></span>
-                <button
-                  class="lnk"
-                  id="account-change-open"
-                  type="button"
-                  data-t="changePassword"
-                ></button>
-              </div>
-              <p class="account-error" id="account-error" role="alert"></p>
-            </div>
-          </div>
           <p class="legacy-note" id="legacy-note" hidden></p>
         </div>
       </section>
@@ -4888,11 +4717,6 @@
         piPrewarmed = true;
         setup.run({ op: "local.pi.prewarm", source: kind }).catch(() => {});
       };
-      // The ready screen's new password while it is typed:
-      // { value, visible, tried, saving }.
-      let passwordEdit = null;
-      // The ready screen's sign-in details, folded until asked for.
-      let accountOpen = false;
       // What a row just copied: { runtime, what }.
       let runtimeCopied;
       // The local model picked in the picker, by its library name; until
@@ -5143,16 +4967,6 @@
         Object.fromEntries(
           (local.runtimes ?? []).map((row) => [row.runtime, row]),
         );
-      // A new password as the server and the account file take it
-      // (validateLocalCredentials in packages/local-installation).
-      const passwordProblem = (password) =>
-        password.length < 8
-          ? "passwordTooShort"
-          : password.length > 256
-            ? "passwordTooLong"
-            : /\p{Cc}/u.test(password)
-              ? "passwordControl"
-              : "";
       // BYOK. Requests go to the base URL + path + endpoint, used verbatim;
       // path and endpoint are optional, and a grey value is the default that
       // is sent. The wire format follows the end of that address, else Pi's
@@ -7764,76 +7578,10 @@
         $("installing-actions").hidden = !failed;
         renderSignIn(local, busy);
         renderSend();
-        renderAccount(local.account);
         $("legacy-note").hidden = !local.legacyBackup;
         $("legacy-note").textContent = local.legacyBackup
           ? t("legacyNote", { folder: local.legacyBackup })
           : "";
-      };
-
-      // The password stays masked until Show; the main process copies it
-      // and the email.
-      let copied;
-      const renderAccount = (account) => {
-        $("account").hidden = !account;
-        if (!account) return;
-        $("account-body").hidden = !accountOpen;
-        $("account-toggle").setAttribute("aria-expanded", String(accountOpen));
-        const error = account.error ?? "";
-        $("account-error").textContent = error;
-        $("account-error").hidden = !error;
-        $("account-fields").hidden = !!error;
-        $("account-note").hidden = !!error;
-        $("account-change").hidden = true;
-        if (error) return;
-        $("account-email").textContent = account.email;
-        $("account-password").textContent =
-          account.password ?? "\u2022".repeat(12);
-        $("account-show").textContent = t(account.password ? "hide" : "show");
-        $("account-show").setAttribute(
-          "aria-label",
-          t(account.password ? "hidePassword" : "showPassword"),
-        );
-        $("account-copy").textContent = t(
-          copied === "password" ? "copied" : "copy",
-        );
-        $("account-copy").setAttribute("aria-label", t("copyPassword"));
-        $("account-copy-email").textContent = t(
-          copied === "email" ? "copied" : "copy",
-        );
-        $("account-copy-email").setAttribute("aria-label", t("copyEmail"));
-        // Changing the password: the form takes the note's place.
-        const editing = passwordEdit !== null;
-        $("account-change").hidden = !editing;
-        $("account-note").hidden = editing;
-        if (!editing) return;
-        const problem = passwordEdit.tried
-          ? passwordProblem(passwordEdit.value)
-          : "";
-        const message = problem ? t(problem) : (passwordEdit.error ?? "");
-        $("account-new-error").textContent = message;
-        $("account-new-password").setAttribute(
-          "aria-invalid",
-          String(Boolean(problem)),
-        );
-        $("account-new-password").type = passwordEdit.visible
-          ? "text"
-          : "password";
-        $("account-new-password").disabled = passwordEdit.saving;
-        $("account-new-show").textContent = t(
-          passwordEdit.visible ? "hide" : "show",
-        );
-        $("account-new-show").setAttribute(
-          "aria-label",
-          t(passwordEdit.visible ? "hidePassword" : "showPassword"),
-        );
-        $("account-new-save").disabled = passwordEdit.saving;
-        const saveLabel = passwordEdit.saving
-          ? '<span class="spinner"></span>' + esc(t("saving"))
-          : esc(t("save"));
-        if ($("account-new-save-label").innerHTML !== saveLabel)
-          $("account-new-save-label").innerHTML = saveLabel;
-        $("account-new-cancel").disabled = passwordEdit.saving;
       };
 
       const render = () => {
@@ -7870,8 +7618,6 @@
         if (step === "installing" && local.step === "agents")
           body.agents = "true";
         else delete body.agents;
-        if (step === "ready" && accountOpen) body.expanded = "true";
-        else delete body.expanded;
         const intro =
           step === "welcome" && local.available && stage === "intro";
         if (intro) body.chrome = "off";
@@ -8515,101 +8261,6 @@
         ),
       );
       $("open").addEventListener("click", () => run({ op: "finish" }));
-      $("account-toggle").addEventListener("click", () => {
-        accountOpen = !accountOpen;
-        if (accountOpen)
-          setTimeout(() =>
-            enter(
-              [...$("account-body").children].filter((el) => !el.hidden),
-              120,
-              70,
-            ),
-          );
-        // Folding away puts the password back out of sight.
-        if (!accountOpen) {
-          passwordEdit = null;
-          $("account-new-password").value = "";
-          if (state.localServer.account?.password)
-            run({ op: "local.account.show", on: false });
-        }
-        render();
-      });
-      $("account-show").addEventListener("click", () =>
-        run({
-          op: "local.account.show",
-          on: !state.localServer.account?.password,
-        }),
-      );
-      for (const [id, what] of [
-        ["account-copy", "password"],
-        ["account-copy-email", "email"],
-      ])
-        $(id).addEventListener("click", async () => {
-          if (!(await run({ op: "local.account.copy", what }))) return;
-          copied = what;
-          render();
-          setTimeout(() => {
-            if (copied !== what) return;
-            copied = undefined;
-            render();
-          }, 1500);
-        });
-      // A new password goes to the server, which checks the current one;
-      // the account file and this computer's sign-in then follow it.
-      $("account-change-open").addEventListener("click", () => {
-        passwordEdit = { value: "", visible: false, tried: false };
-        $("account-new-password").value = "";
-        render();
-        $("account-new-password").focus();
-      });
-      const closePasswordEdit = () => {
-        passwordEdit = null;
-        $("account-new-password").value = "";
-        render();
-        $("account-change-open").focus();
-      };
-      $("account-new-password").addEventListener("input", () => {
-        if (!passwordEdit) return;
-        passwordEdit = {
-          ...passwordEdit,
-          value: $("account-new-password").value,
-          error: "",
-        };
-        render();
-      });
-      $("account-new-show").addEventListener("click", () => {
-        passwordEdit = { ...passwordEdit, visible: !passwordEdit.visible };
-        render();
-      });
-      $("account-new-cancel").addEventListener("click", closePasswordEdit);
-      $("account-change").addEventListener("keydown", (event) => {
-        if (event.key !== "Escape" || passwordEdit?.saving) return;
-        event.stopPropagation();
-        closePasswordEdit();
-      });
-      $("account-change").addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (!passwordEdit || passwordEdit.saving) return;
-        const password = passwordEdit.value;
-        if (passwordProblem(password)) {
-          passwordEdit = { ...passwordEdit, tried: true };
-          render();
-          return;
-        }
-        passwordEdit = { ...passwordEdit, saving: true, error: "" };
-        render();
-        try {
-          state = await setup.run({ op: "local.account.password", password });
-          closePasswordEdit();
-        } catch (error) {
-          passwordEdit = {
-            ...passwordEdit,
-            saving: false,
-            error: ipcMessage(error),
-          };
-          render();
-        }
-      });
       $("signin").addEventListener("click", () => {
         if (state.signedIn) return show("connect");
         if (pending !== null && pending !== "signin.open") return;

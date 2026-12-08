@@ -1,102 +1,55 @@
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { computersMessages } from "./computers.messages";
-
-// The desktop app's settings bridge (`window.lingerDesktop.settings`); absent
-// in a browser and missing `preventSleep` in desktop builds that predate it.
-interface DesktopSettingsSnapshot {
-  readonly preventSleep?: boolean;
-}
-
-interface DesktopSettingsApi {
-  get(): Promise<DesktopSettingsSnapshot>;
-  set(patch: { preventSleep: boolean }): Promise<DesktopSettingsSnapshot>;
-  onChange?(callback: (settings: DesktopSettingsSnapshot) => void): () => void;
-}
-
-function desktopSettingsApi(): DesktopSettingsApi | undefined {
-  return typeof window === "undefined"
-    ? undefined
-    : (window as { lingerDesktop?: { settings?: DesktopSettingsApi } })
-        .lingerDesktop?.settings;
-}
+import { useDesktopPreventSleep } from "./use-desktop-prevent-sleep";
 
 /**
- * Mirrors the desktop tray's Prevent Sleep toggle inside Settings › Computers
- * for this computer, staying synced with tray changes.
+ * Mirrors the desktop tray's Prevent Sleep toggle inside Settings › General
+ * and Settings › Computers for this computer, staying synced with tray and
+ * popover changes.
  */
 export function DesktopPreventSleep({
+  hint,
   renderGroup,
+  rowClassName,
 }: {
+  hint?: string | null;
   renderGroup?: (content: ReactNode) => ReactNode;
+  rowClassName?: string;
 }) {
   const t = useT();
-  const [api] = useState(desktopSettingsApi);
-  const [preventSleep, setPreventSleep] = useState<boolean>();
-  const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { available, failed, preventSleep, saving, toggle } =
+    useDesktopPreventSleep();
 
-  useEffect(() => {
-    if (typeof api?.get !== "function" || typeof api.set !== "function") return;
-    let active = true;
-    let receivedUpdate = false;
-    void api
-      .get()
-      .then((next) => {
-        if (
-          active &&
-          !receivedUpdate &&
-          typeof next?.preventSleep === "boolean"
-        )
-          setPreventSleep(next.preventSleep);
-      })
-      .catch(() => undefined);
-    const off =
-      typeof api.onChange === "function"
-        ? api.onChange((next) => {
-            if (typeof next?.preventSleep === "boolean") {
-              receivedUpdate = true;
-              setPreventSleep(next.preventSleep);
-            }
-          })
-        : undefined;
-    return () => {
-      active = false;
-      off?.();
-    };
-  }, [api]);
+  if (!available) return null;
 
-  if (preventSleep === undefined || typeof api?.set !== "function") return null;
-
-  const toggle = (next: boolean) => {
-    setFailed(false);
-    setSaving(true);
-    api
-      .set({ preventSleep: next })
-      .then((updated) => {
-        if (typeof updated?.preventSleep === "boolean")
-          setPreventSleep(updated.preventSleep);
-        else setPreventSleep(next);
-      })
-      .catch(() => setFailed(true))
-      .finally(() => setSaving(false));
-  };
+  const title = t(computersMessages.preventSleep);
+  const resolvedHint =
+    hint === null ? null : (hint ?? t(computersMessages.preventSleepHint));
 
   const content = (
     <div>
-      <label className="flex min-h-14 w-full cursor-pointer items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none">
+      <label
+        className={cn(
+          "flex min-h-14 w-full cursor-pointer items-center gap-4 px-4 py-3 transition-colors duration-150 hover:bg-muted/45 motion-reduce:transition-none",
+          rowClassName,
+        )}
+      >
         <span className="min-w-0 flex-1 text-left">
           <span className="block text-sm font-medium text-foreground">
-            {t(computersMessages.preventSleep)}
+            {title}
           </span>
-          <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-            {t(computersMessages.preventSleepHint)}
-          </span>
+          {resolvedHint ? (
+            <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+              {resolvedHint}
+            </span>
+          ) : null}
         </span>
         <input
-          aria-label={t(computersMessages.preventSleep)}
+          aria-label={title}
           checked={preventSleep}
           className="agent-connector-switch"
           disabled={saving}
