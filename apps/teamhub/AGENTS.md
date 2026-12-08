@@ -486,7 +486,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
   key, yielding 15 s without spending a failure attempt whenever the same
   Computer has a foreground local recording or connected dictation) while cloud
-  sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
+  sessions continue recovering through Soniox. Archive recovery
+  classifies the local sidecar's HTTP status consistently on both paths, including
+  timeouts, rate limits, and temporary absence reported through the Computer relay.
+  `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
   and `local_speech_ready`.

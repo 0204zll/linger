@@ -329,6 +329,36 @@ func TestLocalTranscriberDistinguishesPermanentRelay502FromProxy502(t *testing.T
 			want:   ErrProviderRejected,
 		},
 		{
+			name:   "wrapped sidecar request timeout",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"SIDECAR_HTTP_408"}}`,
+			want:   ErrProviderTimeout,
+		},
+		{
+			name:   "wrapped temporary absence",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"SIDECAR_HTTP_404"}}`,
+			want:   ErrProviderFailure,
+		},
+		{
+			name:   "wrapped rate limit",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"code":"SIDECAR_HTTP_429"}}`,
+			want:   ErrProviderRateLimited,
+		},
+		{
+			name:   "wrapped sidecar gateway timeout",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"code":"SIDECAR_HTTP_504"}}`,
+			want:   ErrProviderTimeout,
+		},
+		{
+			name:   "unexpected success code in a failed relay response",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"SIDECAR_HTTP_200"}}`,
+			want:   ErrProviderFailure,
+		},
+		{
 			name:   "permanent speech unsupported 502",
 			status: http.StatusBadGateway,
 			body:   `{"error":{"code":"SPEECH_UNSUPPORTED","message":"speech unsupported","request_id":"req_3"}}`,

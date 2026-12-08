@@ -248,34 +248,34 @@ func parseLocalTranscribeResponse(raw []byte) (string, []localSegment, error) {
 	return *parsed.Text, segments, nil
 }
 
-// mapLocalRelayHTTPStatus classifies Node Services local ASR relay statuses,
-// turning known permanent Daemon failures surfaced as HTTP 502 into
-// ErrProviderRejected while keeping generic proxy 502s and offline 503s
-// retryable.
+// Node Services wraps sidecar HTTP errors in 502 or 503 responses and carries
+// the original status in the Daemon's error code.
 func mapLocalRelayHTTPStatus(status int, body []byte) error {
-	if status == http.StatusBadGateway {
-		if code, ok := parseRelayErrorCode(body); ok && isPermanentLocalRelayCode(code) {
-			return ErrProviderRejected
-		}
-		return ErrProviderFailure
+	if status != http.StatusBadGateway && status != http.StatusServiceUnavailable {
+		return mapLocalHTTPStatus(status)
 	}
-	return mapLocalHTTPStatus(status)
+	code := parseRelayErrorCode(body)
+	if raw, ok := strings.CutPrefix(code, "SIDECAR_HTTP_"); ok && len(raw) == 3 {
+		if inner, err := strconv.Atoi(raw); err == nil && inner >= 400 && inner <= 599 {
+			return mapLocalHTTPStatus(inner)
+		}
+	}
+	if status == http.StatusBadGateway && isPermanentLocalRelayCode(code) {
+		return ErrProviderRejected
+	}
+	return ErrProviderFailure
 }
 
-func parseRelayErrorCode(body []byte) (string, bool) {
+func parseRelayErrorCode(body []byte) string {
 	var envelope struct {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return "", false
+		return ""
 	}
-	code := strings.ToUpper(strings.TrimSpace(envelope.Error.Code))
-	if code == "" {
-		return "", false
-	}
-	return code, true
+	return strings.ToUpper(strings.TrimSpace(envelope.Error.Code))
 }
 
 func isPermanentLocalRelayCode(code string) bool {
@@ -289,7 +289,7 @@ func isPermanentLocalRelayCode(code string) bool {
 		"TRANSCRIBE_INVALID_JSON":
 		return true
 	}
-	return strings.HasPrefix(code, "SIDECAR_HTTP_4") && code != "SIDECAR_HTTP_429"
+	return false
 }
 
 // mapLocalHTTPStatus maps local ASR sidecar and generic relay statuses to
