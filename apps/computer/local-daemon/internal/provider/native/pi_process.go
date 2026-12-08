@@ -401,6 +401,9 @@ func (p *piProcess) sessionState(ctx context.Context) (piState, error) {
 	if state.SessionID != p.sessionID {
 		return state, errors.New("Pi returned a different session identity")
 	}
+	if !IsManagedPiProvider(state.Model.Provider) {
+		return state, fmt.Errorf("%w: Pi only runs Linger-managed local models and BYOK providers (%q); configure a local model or BYOK in Settings > Models", ErrPiModelAuthenticationRequired, piQualifiedModel(state.Model.Provider, state.Model.ID))
+	}
 	p.observeStateModel(state.Model)
 	return state, nil
 }

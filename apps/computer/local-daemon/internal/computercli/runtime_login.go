@@ -3,10 +3,14 @@ package computercli
 import (
 	"context"
 	"errors"
+	"maps"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
@@ -83,6 +87,7 @@ func (c *cli) runtimeRequest(parsed command) (runtimeRequest, error) {
 	configuredPaths := parsed.runtimePaths
 	environment := c.deps.environment
 	var tempBase string
+	var localModelsStateDir string
 	if configured {
 		config := inspectComputerConfig(parsed.configPath, c.deps.environment, c.command)
 		if configuredPaths == nil {
@@ -92,8 +97,32 @@ func (c *cli) runtimeRequest(parsed command) (runtimeRequest, error) {
 			environment = withVariable(environment, "CODEX_HOME", config.codexHome)
 		}
 		tempBase = validatedProbeTempBase(config.stateDirectory)
+		localModelsStateDir = config.localModelsStateDir
+	} else if envState := strings.TrimSpace(environment["LINGER_LOCALMODELS_STATE"]); filepath.IsAbs(envState) {
+		localModelsStateDir = filepath.Clean(envState)
 	}
-	return runtimeRequest{configuredPaths: configuredPaths, environment: environment, tempBase: tempBase}, nil
+	environment = managedRuntimeEnvironment(environment, localModelsStateDir)
+	return runtimeRequest{
+		configuredPaths:     configuredPaths,
+		environment:         environment,
+		tempBase:            tempBase,
+		localModelsStateDir: localModelsStateDir,
+	}, nil
+}
+
+// managedRuntimeEnvironment pins PI_CODING_AGENT_DIR to Linger's managed
+// pi-home profile when a state directory is known, and strips any personal
+// shell PI_CODING_AGENT_DIR otherwise so Pi never probes a user profile.
+func managedRuntimeEnvironment(environment map[string]string, localModelsStateDir string) map[string]string {
+	if localModelsStateDir != "" {
+		return localmodels.OverlayEnvironment(environment, localModelsStateDir)
+	}
+	if _, hasPiDir := environment["PI_CODING_AGENT_DIR"]; !hasPiDir {
+		return environment
+	}
+	scrubbed := maps.Clone(environment)
+	delete(scrubbed, "PI_CODING_AGENT_DIR")
+	return scrubbed
 }
 
 // environmentList renders a Runtime environment for exec.Cmd, sorted so a

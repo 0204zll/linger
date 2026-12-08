@@ -20,9 +20,9 @@ import { AppBrandIcon } from "./computer-app-brand-icon";
 import { Hint } from "./computer-hint";
 import {
   appNames,
-  appOrder,
   appStatus,
   appSupported,
+  subscriptionAppOrder,
 } from "./computer-readiness";
 import { CopyValueButton } from "./computer-setup-instructions";
 import { computersMessages } from "./computers.messages";
@@ -155,7 +155,7 @@ export function AppSetupDialog({
       <div className="px-5 py-4">
         {choosable ? (
           <div className="mb-4 inline-flex rounded-full bg-muted p-0.5">
-            {appOrder
+            {subscriptionAppOrder
               .filter((option) => appSupported(computer, option))
               .map((option) => (
                 <button
@@ -196,11 +196,7 @@ export function AppSetupDialog({
             <MiniTerminal command={setup} />
           </VisualStep>
           <VisualStep
-            hint={
-              app === "pi"
-                ? t(computersMessages.piLoginHint)
-                : t(computersMessages.signInPageHint)
-            }
+            hint={t(computersMessages.signInPageHint)}
             label={t(computersMessages.signIn)}
             number={2}
             state={ready ? "done" : installed ? "current" : "todo"}

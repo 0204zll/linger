@@ -93,6 +93,9 @@ func classifyPiModelInvokeFailure(err error, answer native.Outcome) ModelInvokeR
 	if errors.Is(err, native.ErrPiUnsupportedEffort) {
 		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Pi background reasoning effort is unsupported"}
 	}
+	if errors.Is(err, native.ErrPiModelAuthenticationRequired) {
+		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Pi requires a configured local model or BYOK provider"}
+	}
 	if err == nil && answer.FailureCode == "context_too_long" {
 		return ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
 	}

@@ -40,7 +40,6 @@ export const computerSetupMessages = defineMessages("computerSetup", {
   generateAnother: "Generate another token",
   signInRequired: "{app} sign-in required",
   signInGuidance: "Run <code>{command}</code> on {computer}.",
-  piSignIn: "Or enter /login in Pi.",
   antigravitySignIn: "Or set GEMINI_API_KEY.",
   installRuntime:
     "Install a Runtime on {computer} as the OS user that runs Local Computer. It appears here within a minute.",
@@ -57,6 +56,8 @@ export const computerSetupMessages = defineMessages("computerSetup", {
   updateRunInPowerShell: "Run in PowerShell on {computer}:",
   updateAlternativeMac:
     "If you installed {app} from Homebrew or its macOS app, update it there instead.",
+  piManagedUpdateBody:
+    "Pi is managed by Linger. Update or reinstall Linger on {computer} to refresh the bundled Pi runtime.",
   computerUpgradeRequired:
     "{computer} needs a Linger update. Open <link>Settings › Computers</link>.",
   checkingRuntimeTitle: "Checking {app}",
@@ -83,7 +84,6 @@ export const computerSetupMessages = defineMessages("computerSetup", {
   piCredentialsOrSourceTitle: "Pi credentials or model source needed",
   piCredentialsOrSourceBody:
     "Pi on {computer} couldn't authenticate with its configured model source. Check your BYOK API key or switch to a local model in <link>Settings › Models</link>.",
-  piStandaloneCliToggle: "Using the standalone Pi CLI instead?",
   desktopConnectIntro:
     "Connect this computer to run Agents with the Codex or Claude Code installed on it.",
   connecting: "Connecting…",

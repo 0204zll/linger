@@ -522,24 +522,24 @@ describe("EditAgentRuntimeDialog", () => {
     },
   );
 
-  it("names a missing runtime and gives its install command", async () => {
+  it("names a missing subscription runtime and gives its install command", async () => {
     const computer = localComputer("computer-old", "Old Mac", "online", {
       platform: "darwin",
     });
     computer.runtimes = [
-      ...computer.runtimes,
+      ...computer.runtimes.filter((runtime) => runtime.type !== "claude"),
       {
         error_code: "RUNTIME_NOT_INSTALLED",
         message: "Runtime executable not found",
         models: [],
         status: "not_installed",
-        type: "pi",
+        type: "claude",
       },
     ];
     renderDialog({ computersOverride: { items: [computer] }, onSave: vi.fn() });
-    await choose("Runtime", "Pi", "Not installed");
+    await choose("Runtime", "Claude Code", "Not installed");
     expect(
-      screen.getByText("npm install -g @earendil-works/pi-coding-agent"),
+      screen.getByText("curl -fsSL https://claude.ai/install.sh | bash"),
     ).toBeVisible();
     expect(
       screen.queryByText("Runtime executable not found"),
@@ -1014,7 +1014,9 @@ describe("EditAgentRuntimeDialog", () => {
         "/t/tenant-northstar/settings/models?computer=computer-old",
       );
       expect(link.closest("p")).toHaveTextContent(
-        "Download and load a local model in Settings › Models to run Agents with Pi on this computer.",
+        mode === "ready-empty"
+          ? "Download and load a local model in Settings › Models to run Agents with Pi on this computer."
+          : "No local model on Old Mac yet. Download one or set a model source in Settings › Models.",
       );
       fireEvent.click(link);
       expect(onClose).toHaveBeenCalledTimes(1);
@@ -1247,8 +1249,8 @@ describe("EditAgentRuntimeDialog", () => {
       "/t/tenant-northstar/settings/models?computer=computer-old",
     );
     expect(
-      screen.getByText("Using the standalone Pi CLI instead?"),
-    ).toBeVisible();
+      screen.queryByText("Using the standalone Pi CLI instead?"),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText(
         "Download and load a local model in Settings › Models to run Agents with Pi on this computer.",
@@ -1347,7 +1349,7 @@ describe("EditAgentRuntimeDialog", () => {
     ).toBeVisible();
   });
 
-  it("shows Pi CLI sign-in without a local models footnote when local models are unavailable", async () => {
+  it("directs Pi to Settings › Models even when local models are unavailable", async () => {
     const computer = localComputer("computer-old", "Linux Server", "online", {
       platform: "linux",
     });
@@ -1372,12 +1374,14 @@ describe("EditAgentRuntimeDialog", () => {
       onSave: vi.fn(),
     });
 
-    await choose("Runtime", "Pi", "Sign-in required");
+    await choose("Runtime", "Pi", "Model needed");
 
-    expect(await screen.findByText("Pi sign-in required")).toBeVisible();
-    expect(screen.getByText("Or enter /login in Pi.")).toBeVisible();
+    expect(await screen.findByText("Pi needs a model")).toBeVisible();
     expect(
-      screen.queryByRole("link", { name: "Settings › Models" }),
+      screen.getByRole("link", { name: "Settings › Models" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Or enter /login in Pi."),
     ).not.toBeInTheDocument();
   });
 

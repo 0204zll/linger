@@ -133,8 +133,10 @@ function DirectoryRow({
     ) : (
       t(computersMessages.ready)
     );
-  const apps = appOrder.filter(
-    (app) => appStatus(computer, app) !== "not_installed",
+  const apps = appOrder.filter((app) =>
+    app === "pi"
+      ? appStatus(computer, app) === "ready"
+      : appStatus(computer, app) !== "not_installed",
   );
   const os = platformLabel(computer.platform);
 

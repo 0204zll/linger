@@ -707,14 +707,13 @@ aborted and drained alongside `runtime` before rollback on failure. When
 source's runtime) once and skips
 `harness plan` and `harness apply` when it is already installed (falling back to
 a full install if missing or unreadable), and passes the inspected descriptor
-through `onRuntimeDescriptors` so callers avoid a second status probe. For BYOK
-with `pi`, `prepareByokNativeRuntime` enables `skipHarnessWhenBundledPiMatches`
-so `installNativeRuntime` binds the verified bundled Pi directly via its stable
-symlink (`ensureStableBundledPi` + `--version` check) whenever
-`findHigherPrecedencePi` finds no higher-precedence `pi` (`SIMPLEX_PI_PATH`,
-non-bundled `LINGER_PI_PATH`, user `PATH`/`~/.local/bin`/`%APPDATA%\npm`, or a
-strictly newer harness copy), falling back to `harness plan` and `apply`
-otherwise. Within `release`, binary and native-runtime bundle checks run in
+through `onRuntimeDescriptors` so callers avoid a second status probe. For BYOK with `pi`, `prepareByokNativeRuntime` enables
+`skipHarnessWhenBundledPiMatches` so `installNativeRuntime` binds the verified
+bundled Pi directly via its stable symlink (`ensureStableBundledPi` +
+`--version` check) whenever `findHigherPrecedencePi` finds no higher-precedence
+`pi` (`SIMPLEX_PI_PATH`, non-bundled `LINGER_PI_PATH`, or a strictly newer
+harness copy; user `PATH` installs are ignored), falling back to `harness plan`
+and `apply` otherwise. Within `release`, binary and native-runtime bundle checks run in
 parallel, and per-artifact locks under `tools/native/components/.locks/<key>`
 allow independent native tools to prepare without blocking each other;
 collaboration services (`teamhub`, `node-services`, and `web`) always start

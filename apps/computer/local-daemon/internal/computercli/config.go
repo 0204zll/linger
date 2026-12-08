@@ -61,15 +61,16 @@ type computerIdentity struct {
 // configInspection is a tolerant reading of the config for diagnostics: it
 // reports problems as checks instead of failing.
 type configInspection struct {
-	configCheck     doctorCheck
-	credentialCheck doctorCheck
-	enrollmentCheck *doctorCheck
-	identity        *computerIdentity
-	runtimePaths    map[string]string
-	enabledRuntimes []string
-	codexHome       string
-	gatewayURL      string
-	stateDirectory  string
+	configCheck         doctorCheck
+	credentialCheck     doctorCheck
+	enrollmentCheck     *doctorCheck
+	identity            *computerIdentity
+	runtimePaths        map[string]string
+	enabledRuntimes     []string
+	codexHome           string
+	gatewayURL          string
+	stateDirectory      string
+	localModelsStateDir string
 }
 
 func inspectComputerConfig(configPath string, environment map[string]string, commandName string) configInspection {
@@ -137,6 +138,18 @@ func readInspection(configPath string, environment map[string]string, commandNam
 	}
 	if codexAuthFile != "" {
 		inspection.codexHome = filepath.Dir(codexAuthFile)
+	}
+	if lm, ok := value["local_models"].(map[string]any); ok {
+		if dir := stringField(lm, "state_directory"); filepath.IsAbs(dir) {
+			inspection.localModelsStateDir = filepath.Clean(dir)
+		}
+	}
+	if inspection.localModelsStateDir == "" {
+		if envState := strings.TrimSpace(environment["LINGER_LOCALMODELS_STATE"]); filepath.IsAbs(envState) {
+			inspection.localModelsStateDir = filepath.Clean(envState)
+		} else {
+			inspection.localModelsStateDir = filepath.Join(stateDirectory, "model-source")
+		}
 	}
 	return inspection, nil
 }

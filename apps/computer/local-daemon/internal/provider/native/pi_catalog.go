@@ -242,9 +242,24 @@ func piCatalogReplyFrame(frame []byte) (piReplyFrame, bool) {
 	return reply, reply.Type == "response"
 }
 
+// IsManagedPiProvider reports whether provider names a Linger-managed local
+// model or BYOK provider in pi-home/models.json rather than a built-in provider
+// activated by ambient host environment variables.
+func IsManagedPiProvider(provider string) bool {
+	trimmed := strings.TrimSpace(provider)
+	return piIsLocalModelsProvider(trimmed) || piIsByokProvider(trimmed)
+}
+
+// IsManagedPiModel reports whether model names a qualified Linger-managed Pi
+// local model or BYOK model (<managed-provider>/<model-id>).
+func IsManagedPiModel(model string) bool {
+	provider, id, ok := strings.Cut(strings.TrimSpace(model), "/")
+	return ok && strings.TrimSpace(id) != "" && IsManagedPiProvider(provider)
+}
+
 func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, error) {
 	defaultKey := ""
-	if strings.TrimSpace(state.Model.Provider) != "" && strings.TrimSpace(state.Model.ID) != "" {
+	if IsManagedPiProvider(state.Model.Provider) && strings.TrimSpace(state.Model.ID) != "" {
 		defaultKey = piQualifiedModel(state.Model.Provider, state.Model.ID)
 	}
 	var models catalogModels
@@ -256,7 +271,7 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 			return ModelList{}, errPiNoModels
 		}
 		provider, id := strings.TrimSpace(entry.Provider), strings.TrimSpace(entry.ID)
-		if provider == "" || id == "" {
+		if provider == "" || id == "" || !IsManagedPiProvider(provider) {
 			continue
 		}
 		key := piQualifiedModel(provider, id)

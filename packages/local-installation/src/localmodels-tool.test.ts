@@ -2356,7 +2356,7 @@ test("skips bundled Pi PATH injection for setup inspect while keeping it for har
       (key) => key.toUpperCase() === "PATH",
     );
     const entries = passedEnv[pathKey!]!.split(path.delimiter);
-    expect(entries.at(-1)).toBe(
+    expect(entries[0]).toBe(
       process.platform === "win32" ? bundledBin : stableBin,
     );
   }

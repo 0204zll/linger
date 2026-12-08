@@ -51,11 +51,12 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 		"ANTHROPIC_AUTH_TOKEN": "shell-token",
 	}
 
-	// Without model-source.json and without managed Pi providers, stale managed
-	// CODEX_HOME/CLAUDE_CONFIG_DIR overrides are stripped while personal shell env stays.
+	// Without model-source.json, stale managed CODEX_HOME/CLAUDE_CONFIG_DIR
+	// overrides are stripped and PI_CODING_AGENT_DIR is always pinned to managed
+	// pi-home while personal shell env stays intact for subscription runtimes.
 	unchanged := OverlayEnvironment(base, stateDir)
-	if unchanged["PI_CODING_AGENT_DIR"] != filepath.Join(stateDir, "gateway-home", ".pi", "agent") {
-		t.Fatalf("expected base Pi profile preserved, got %v", unchanged)
+	if unchanged["PI_CODING_AGENT_DIR"] != managedPi {
+		t.Fatalf("expected managed Pi profile %q, got %v", managedPi, unchanged)
 	}
 	if _, hasCodex := unchanged["CODEX_HOME"]; hasCodex {
 		t.Fatalf("expected stale managed CODEX_HOME stripped, got %v", unchanged)
@@ -112,7 +113,8 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 		t.Fatalf("CODEX_HOME must never be injected in local mode, got %v", localEnv)
 	}
 
-	// Switching to Subscription strips managed overrides so personal credentials take effect.
+	// Switching to Subscription keeps PI_CODING_AGENT_DIR pinned to managed
+	// pi-home (never falling back to ~/.pi/agent) while keeping Claude shell env.
 	writeModelSourceJSON(t, stateDir, map[string]any{
 		"schema":        modelSourceSchema,
 		"mode":          "subscription",
@@ -123,11 +125,11 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 	})
 	subEnv := OverlayEnvironment(map[string]string{
 		"HOME":                "/Users/test",
-		"PI_CODING_AGENT_DIR": managedPi,
+		"PI_CODING_AGENT_DIR": "/Users/test/.pi/agent",
 		"ANTHROPIC_BASE_URL":  "http://shell-gateway.example",
 	}, stateDir)
-	if _, ok := subEnv["PI_CODING_AGENT_DIR"]; ok {
-		t.Fatalf("expected PI_CODING_AGENT_DIR stripped in subscription mode, got %v", subEnv)
+	if subEnv["PI_CODING_AGENT_DIR"] != managedPi {
+		t.Fatalf("expected managed PI_CODING_AGENT_DIR %q in subscription mode, got %v", managedPi, subEnv)
 	}
 	if subEnv["ANTHROPIC_BASE_URL"] != "http://shell-gateway.example" {
 		t.Fatalf("expected user's own Claude endpoint kept for subscriptions, got %v", subEnv)
@@ -694,8 +696,8 @@ func TestResolveRuntimePathsWithBundledRespectsBundledPiVersion(t *testing.T) {
 		"runtime_paths": map[string]string{"pi": userPi},
 	})
 	got = ResolveRuntimePathsWithBundled(nil, stateDir, "1.5.2")
-	if got.Configured["pi"] != userPi || got.Managed["pi"] != "" {
-		t.Fatalf("user pi in model-source.json = %+v, want Configured[pi]=%q", got, userPi)
+	if got.Configured["pi"] != "" || got.Managed["pi"] != "" {
+		t.Fatalf("user pi in model-source.json must be ignored, got %+v", got)
 	}
 
 	newerPi := writeTestExecutable(t, filepath.Join(harness, "tools", "pi", "1.6.0", piName))
@@ -963,14 +965,13 @@ func TestPiProfileRepairs0644SettingsAndNormalizesLegacySpecs(t *testing.T) {
 	}
 }
 
-func TestOverlayEnvironmentSchemeBAndDeadByokProxyGuard(t *testing.T) {
+func TestOverlayEnvironmentAlwaysPinsManagedPiProfile(t *testing.T) {
 	stateDir := t.TempDir()
 	managedPi := ManagedPiDir(stateDir)
 
-	// 1. In subscription + pi mode, OverlayEnvironment must NOT shadow the user's
-	//    personal ~/.pi/agent subscription with isolated pi-home (explicit local
-	//    or BYOK operations inject pi-home per Operation instead), whereas
-	//    subscription + claude still exposes loaded local models via pi-home.
+	// Even with a legacy subscription + pi overlay on disk, OverlayEnvironment
+	// keeps PI_CODING_AGENT_DIR pinned to Linger's managed pi-home so Pi never
+	// falls back to ~/.pi/agent.
 	writeModelSourceJSON(t, stateDir, map[string]any{
 		"schema":        modelSourceSchema,
 		"mode":          "subscription",
@@ -979,14 +980,9 @@ func TestOverlayEnvironmentSchemeBAndDeadByokProxyGuard(t *testing.T) {
 		"gateway_url":   nil,
 		"environment":   map[string]string{},
 	})
-	if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{{
-		Provider: "localmodels-lib-qwen-4b", Model: "Qwen-4B", BaseURL: "http://127.0.0.1:18105/v1", ContextTokens: 32768,
-	}}, ""); err != nil {
-		t.Fatal(err)
-	}
-	envPiSub := OverlayEnvironment(map[string]string{"HOME": "/Users/test"}, stateDir)
-	if _, shadowed := envPiSub["PI_CODING_AGENT_DIR"]; shadowed {
-		t.Fatalf("subscription+pi must not shadow personal Pi subscription with managed pi-home, got %v", envPiSub)
+	envPiSub := OverlayEnvironment(map[string]string{"HOME": "/Users/test", "PI_CODING_AGENT_DIR": "/Users/test/.pi/agent"}, stateDir)
+	if envPiSub["PI_CODING_AGENT_DIR"] != managedPi {
+		t.Fatalf("legacy subscription+pi must still pin managed pi-home %q, got %v", managedPi, envPiSub)
 	}
 	writeModelSourceJSON(t, stateDir, map[string]any{
 		"schema":        modelSourceSchema,
@@ -998,30 +994,7 @@ func TestOverlayEnvironmentSchemeBAndDeadByokProxyGuard(t *testing.T) {
 	})
 	env := OverlayEnvironment(map[string]string{"HOME": "/Users/test"}, stateDir)
 	if env["PI_CODING_AGENT_DIR"] != managedPi {
-		t.Fatalf("subscription+claude with loaded local model should inject managed pi-home, got %v", env)
-	}
-
-	// 2. Switching from custom-path BYOK (loopback proxy) to subscription must not
-	//    hijack Pi to a stopped proxy port when no local models are loaded.
-	if _, _, err := SyncLocalPiProfile(stateDir, nil, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveByokCredentials(stateDir, ByokCredentials{
-		Schema: byokCredentialsSchema, Protocol: "openai-chat",
-		BaseURL: "https://api.example.com", Path: "/custom", Endpoint: "/v2/chat",
-		APIKey: "sk-custom", ModelID: "gpt-4o", ContextWindow: 128000, KeySaved: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := WriteByokPiProfile(stateDir, ByokCredentials{
-		Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/custom", Endpoint: "/v2/chat",
-		APIKey: "sk-custom", ModelID: "gpt-4o", ContextWindow: 128000,
-	}, "http://127.0.0.1:59999/v1", "openai-completions"); err != nil {
-		t.Fatal(err)
-	}
-	envAfterStop := OverlayEnvironment(map[string]string{"HOME": "/Users/test"}, stateDir)
-	if _, hijacked := envAfterStop["PI_CODING_AGENT_DIR"]; hijacked {
-		t.Fatalf("subscription mode must not hijack Pi to a stopped loopback BYOK proxy, got %v", envAfterStop)
+		t.Fatalf("subscription+claude should keep managed pi-home %q, got %v", managedPi, env)
 	}
 }
 
@@ -1604,47 +1577,32 @@ func TestModelSourceApplyPersistsAndFiltersRuntimePaths(t *testing.T) {
 		t.Fatalf("harness pi must not be persisted, got %+v", overlay.RuntimePaths)
 	}
 
-	// 2. Apply with valid custom Pi path: persists customPi alongside codex/claude.
+	// 2. Subscription mode rejects Pi: Pi is only for local models and BYOK.
 	if _, err := ms.Apply(t.Context(), ModelSourceApply{
 		Mode:         "subscription",
 		Runtime:      "pi",
 		RuntimePaths: map[string]string{"pi": customPi},
-	}); err != nil {
-		t.Fatalf("Apply 2: %v", err)
-	}
-	overlay = ReadOverlay(stateDir)
-	if overlay.RuntimePaths["pi"] != customPi {
-		t.Fatalf("expected customPi persisted, got %+v", overlay.RuntimePaths)
+	}); err == nil {
+		t.Fatal("expected subscription mode with pi runtime to be rejected")
 	}
 
-	// 3. Passing harness Pi clears previously saved customPi rather than keeping stale pi.
-	if _, err := ms.Apply(t.Context(), ModelSourceApply{
-		Mode:         "subscription",
-		Runtime:      "pi",
-		RuntimePaths: map[string]string{"pi": harnessPi},
-	}); err != nil {
-		t.Fatalf("Apply 3: %v", err)
-	}
-	overlay = ReadOverlay(stateDir)
-	if _, hasPi := overlay.RuntimePaths["pi"]; hasPi {
-		t.Fatalf("expected harness pi to clear previous pi entry, got %+v", overlay.RuntimePaths)
-	}
-
-	// 4. Passing <home>/runtime/bundled-pi or explicit BundledPiPaths drops pi.
+	// 3. Even when a caller supplies customPi, harnessPi, or bundled Pi paths,
+	// runtime_paths["pi"] is never persisted into model-source.json.
 	for _, excluded := range []struct {
 		name    string
 		piPath  string
 		bundled []string
 	}{
+		{name: "custom pi", piPath: customPi},
+		{name: "harness pi", piPath: harnessPi},
 		{name: "home bundled-pi", piPath: bundledPi},
 		{name: "explicit bundled pi", piPath: appBundledPi, bundled: []string{appBundledPi}},
 	} {
 		t.Run(excluded.name, func(t *testing.T) {
 			if _, err := ms.Apply(t.Context(), ModelSourceApply{
-				Mode:           "subscription",
-				Runtime:        "pi",
-				RuntimePaths:   map[string]string{"pi": excluded.piPath},
-				BundledPiPaths: excluded.bundled,
+				Mode:         "subscription",
+				Runtime:      "claude",
+				RuntimePaths: map[string]string{"pi": excluded.piPath},
 			}); err != nil {
 				t.Fatalf("Apply (%s): %v", excluded.name, err)
 			}
@@ -1674,5 +1632,36 @@ func TestModelSourceApplyPersistsAndFiltersRuntimePaths(t *testing.T) {
 	}
 	if _, exists := doc["runtime_paths"]; exists {
 		t.Fatalf("expected runtime_paths omitted when empty, got %s", string(raw))
+	}
+}
+
+func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := WriteModelSourceState(stateDir, storedModelSourceFile{
+		Schema:      modelSourceSchema,
+		Mode:        "subscription",
+		Runtime:     "pi",
+		Environment: map[string]string{},
+	}); err != nil {
+		t.Fatalf("WriteModelSourceState: %v", err)
+	}
+	overlay := ReadOverlay(stateDir)
+	if overlay == nil || overlay.Mode != "subscription" || overlay.Runtime != "claude" || !overlay.NeedsCleanup {
+		t.Fatalf("ReadOverlay = %+v, want subscription/claude with NeedsCleanup=true", overlay)
+	}
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir})
+	status, err := ms.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.Mode != "subscription" || status.Runtime != "claude" {
+		t.Fatalf("Status = %+v, want subscription/claude", status)
+	}
+	if !ms.ReconcileOnStartup(t.Context()) {
+		t.Fatal("expected ReconcileOnStartup to rewrite legacy subscription+pi state")
+	}
+	after := ReadOverlay(stateDir)
+	if after == nil || after.Mode != "subscription" || after.Runtime != "claude" || after.NeedsCleanup {
+		t.Fatalf("after ReconcileOnStartup = %+v, want clean subscription/claude", after)
 	}
 }

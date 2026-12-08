@@ -940,8 +940,8 @@ func TestPiCompactionPrepareOrderingAndErrors(t *testing.T) {
 
 func TestPiResolveKeepRecentTokensPrecedence(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
-	if got := piAgentDirFromEnv([]string{"HOME=" + home}); got != filepath.Join(home, ".pi", "agent") {
-		t.Fatalf("default agentDir = %q", got)
+	if got := piAgentDirFromEnv([]string{"HOME=" + home}); got != "" {
+		t.Fatalf("default agentDir = %q, want empty (never fall back to ~/.pi/agent)", got)
 	}
 	if got := piAgentDirFromEnv([]string{"HOME=" + home, "PI_CODING_AGENT_DIR=~/custom-pi"}); got != filepath.Join(home, "custom-pi") {
 		t.Fatalf("tilde agentDir = %q", got)

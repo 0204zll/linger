@@ -915,9 +915,13 @@ export async function readByokEnvironment(home: string): Promise<
       if (typeof val === "string" && path.isAbsolute(val))
         environment.PI_CODING_AGENT_DIR = val;
     }
+    const runtime: NativeRuntime =
+      parsed.mode === "subscription" && parsed.runtime === "pi"
+        ? "claude"
+        : parsed.runtime;
     return {
       mode: parsed.mode,
-      runtime: parsed.runtime,
+      runtime,
       runtimeModel:
         typeof parsed.runtime_model === "string" ? parsed.runtime_model : "",
       environment,

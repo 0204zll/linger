@@ -18,13 +18,14 @@ export type DaemonRuntimeStatus =
 export const DAEMON_RUNTIME_PROBE_SCHEMA = "linger.daemon.runtime-probe/v1";
 
 /**
- * Runtime preference order synchronized with
- * apps/web/src/features/local-computer/computer-readiness.ts (`appOrder`).
+ * Subscription runtime preference order synchronized with
+ * apps/web/src/features/local-computer/computer-readiness.ts
+ * (`subscriptionAppOrder`). Pi is Linger-managed for Local Models / BYOK only
+ * and is never recommended as a standalone subscription runtime.
  */
 export const RUNTIME_PREFERENCE_ORDER: readonly SetupRuntimeKind[] = [
   "claude",
   "codex",
-  "pi",
 ];
 
 export interface DaemonRuntimeObservation {
@@ -188,10 +189,9 @@ export async function probeRuntimesWithDaemon(
 }
 
 /**
- * Picks the recommended non-local runtime from daemon observations using the
- * exact same priority as apps/web/src/features/local-computer/computer-readiness.ts:
- * ready -> authentication_required -> incompatible -> installed -> fallback ("claude"),
- * ordered claude -> codex -> pi.
+ * Picks the recommended subscription runtime from daemon observations using
+ * the priority `ready` -> `authentication_required` -> `incompatible` ->
+ * `installed` -> fallback (`"claude"`), ordered `claude` -> `codex`.
  */
 export function recommendRuntimeFromDaemon(
   observations: readonly DaemonRuntimeObservation[],

@@ -214,17 +214,15 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		if trimmed := strings.TrimSpace(piPath); trimmed != "" {
 			runtimePaths["pi"] = trimmed
 		}
-		var bundledPiPaths []string
-		if trimmed := strings.TrimSpace(bundledPiPath); trimmed != "" {
-			bundledPiPaths = append(bundledPiPaths, trimmed)
-		}
+		// --bundled-pi-path is accepted as a no-op for older callers; Pi paths
+		// are never persisted into model-source.json.
+		_ = bundledPiPath
 		status, err := controller.Apply(ctx, localmodels.ModelSourceApply{
-			Mode:           mode,
-			Runtime:        runtimeName,
-			LocalModelID:   modelID,
-			Byok:           byokInput,
-			RuntimePaths:   runtimePaths,
-			BundledPiPaths: bundledPiPaths,
+			Mode:         mode,
+			Runtime:      runtimeName,
+			LocalModelID: modelID,
+			Byok:         byokInput,
+			RuntimePaths: runtimePaths,
 		})
 		if err != nil {
 			return emitModelSourceError(stdout, err)

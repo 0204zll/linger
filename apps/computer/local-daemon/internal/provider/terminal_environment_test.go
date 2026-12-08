@@ -61,7 +61,7 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"codex", "claude", "pi"} {
+	for _, name := range []string{"codex", "claude"} {
 		var entry string
 		var diagnostic RuntimeDiagnostic
 		for _, value := range result.Diagnostics {
@@ -79,6 +79,12 @@ esac
 		command.Env = environmentList(environment)
 		if output, err := command.Output(); err != nil || strings.TrimSpace(string(output)) != versions[name] {
 			t.Fatalf("%s interpreter PATH: output=%q err=%v", name, output, err)
+		}
+	}
+	// Pi is managed-only and must not be discovered from the user's terminal PATH.
+	for _, value := range result.Diagnostics {
+		if value.Type == "pi" && value.Status != "not_installed" {
+			t.Fatalf("pi unexpectedly discovered from user terminal PATH: %+v", value)
 		}
 	}
 	if result.Diagnostics[0].Status != "ready" {

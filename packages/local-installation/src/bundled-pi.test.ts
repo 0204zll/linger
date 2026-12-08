@@ -453,7 +453,7 @@ describe("withBundledPiPath", () => {
   // Real Windows temp directories contain a drive colon ("C:\"), which collides
   // with the Linux PATH delimiter ":". Windows PATH behavior is tested below.
   it.skipIf(process.platform === "win32")(
-    "orders user PATH > ~/.local/bin > newer harness Pi > bundled Pi and excludes older or equal harness copies",
+    "orders newer harness Pi > bundled Pi > existing PATH and excludes older or equal harness copies",
     async () => {
       const root = await makeTempDir("linger-bundled-pi-path-posix-");
       const home = path.join(root, "linger-home");
@@ -497,16 +497,16 @@ describe("withBundledPiPath", () => {
 
       expect(result.SIMPLEX_PI_PATH).toBeUndefined();
       expect(result.PATH?.split(":")).toEqual([
-        userBin,
-        localBin,
         path.join(piTools, "1.10.0"),
         path.join(piTools, "1.6.0"),
         bundledBin,
+        userBin,
+        localBin,
       ]);
     },
   );
 
-  it("preserves Windows Path casing without duplicate keys and includes %APPDATA%\\npm before harness and bundled Pi", async () => {
+  it("preserves Windows Path casing without duplicate keys and places newer harness and bundled Pi ahead of existing PATH", async () => {
     const root = await makeTempDir("linger-bundled-pi-path-win-");
     const home = path.join(root, "linger-home");
     const userHome = path.join(root, "user-home");
@@ -554,11 +554,9 @@ describe("withBundledPiPath", () => {
     );
     expect(pathKeys).toEqual(["Path"]);
     expect(result.Path?.split(";")).toEqual([
-      userBin,
-      localBin,
-      npmBin,
       path.join(piTools, "1.6.0"),
       bundledBin,
+      userBin,
     ]);
   });
 });
@@ -575,7 +573,7 @@ describe("findHigherPrecedencePi", () => {
   // Real Windows temp directories contain a drive colon ("C:\"), which collides
   // with the Linux PATH delimiter ":". Windows precedence is tested below.
   it.skipIf(process.platform === "win32")(
-    "returns SIMPLEX_PI_PATH (valid or invalid), non-bundled LINGER_PI_PATH, user PATH Pi, ~/.local/bin/pi, and strictly newer harness Pi",
+    "returns SIMPLEX_PI_PATH, non-bundled LINGER_PI_PATH, and strictly newer harness Pi while ignoring user PATH installs",
     async () => {
       const root = await makeTempDir("linger-higher-pi-");
       const home = path.join(root, "linger-home");
@@ -622,6 +620,13 @@ describe("findHigherPrecedencePi", () => {
         ),
       ).resolves.toBeUndefined();
 
+      // User PATH and ~/.local/bin Pi installs are ignored because Pi is Linger-managed only.
+      await writeExec(path.join(localBin, "pi"));
+      await writeExec(path.join(userBin, "pi"));
+      await expect(
+        findHigherPrecedencePi({ HOME: userHome, PATH: userBin }, baseOpts),
+      ).resolves.toBeUndefined();
+
       // SIMPLEX_PI_PATH always outranks bundled Pi even when pointing to a missing path.
       await expect(
         findHigherPrecedencePi(
@@ -658,35 +663,15 @@ describe("findHigherPrecedencePi", () => {
         ),
       ).resolves.toBe(validCustomPi);
 
-      // Strictly newer harness Pi outranks bundled Pi.
+      // Strictly newer harness Pi outranks bundled Pi even when user PATH also has Pi.
       await writeExec(path.join(piTools, "1.7.0", "pi"));
       await expect(
         findHigherPrecedencePi({ HOME: userHome, PATH: userBin }, baseOpts),
       ).resolves.toBe(path.join(piTools, "1.7.0", "pi"));
-
-      // ~/.local/bin/pi outranks harness Pi.
-      await writeExec(path.join(localBin, "pi"));
-      await expect(
-        findHigherPrecedencePi({ HOME: userHome, PATH: userBin }, baseOpts),
-      ).resolves.toBe(path.join(localBin, "pi"));
-
-      // Non-executable pi in userBin is ignored on POSIX.
-      if (process.platform !== "win32") {
-        await writeExec(path.join(userBin, "pi"), false);
-        await expect(
-          findHigherPrecedencePi({ HOME: userHome, PATH: userBin }, baseOpts),
-        ).resolves.toBe(path.join(localBin, "pi"));
-      }
-
-      // Executable user PATH Pi outranks ~/.local/bin/pi.
-      await writeExec(path.join(userBin, "pi"), true);
-      await expect(
-        findHigherPrecedencePi({ HOME: userHome, PATH: userBin }, baseOpts),
-      ).resolves.toBe(path.join(userBin, "pi"));
     },
   );
 
-  it("checks Windows case-insensitive env vars and .cmd/.exe shims", async () => {
+  it("checks Windows case-insensitive overrides while ignoring %APPDATA%\\npm shims", async () => {
     const root = await makeTempDir("linger-higher-pi-win-");
     const home = path.join(root, "linger-home");
     const userHome = path.join(root, "user-home");
@@ -721,16 +706,16 @@ describe("findHigherPrecedencePi", () => {
         {
           USERPROFILE: userHome,
           AppData: appData,
-          Path: bundledBin,
+          Path: `${npmBin};${bundledBin}`,
         },
         opts,
       ),
-    ).resolves.toBe(path.join(npmBin, "pi.cmd"));
+    ).resolves.toBeUndefined();
   });
 });
 
 describe("runLocalmodels bundled Pi PATH integration", () => {
-  it("appends bundled Pi binDir at the tail of PATH when spawning localmodels", async () => {
+  it("prepends bundled Pi binDir ahead of existing PATH when spawning localmodels", async () => {
     const home = await makeTempDir("linger-bundled-pi-run-");
     await mkdir(path.dirname(regionFile(home)), { recursive: true });
     await writeFile(
@@ -811,10 +796,10 @@ describe("runLocalmodels bundled Pi PATH integration", () => {
     expect(pathKey).toBeDefined();
     const entries = passedEnv[pathKey!]!.split(path.delimiter);
     if (process.platform === "win32") {
-      expect(entries.at(-1)).toBe(bundledBin);
+      expect(entries[0]).toBe(bundledBin);
     } else {
       const stableBin = path.join(home, "runtime", "bundled-pi", "bin");
-      expect(entries.at(-1)).toBe(stableBin);
+      expect(entries[0]).toBe(stableBin);
       expect(await readlink(path.join(stableBin, "pi"))).toBe(
         bundledPi.executable,
       );

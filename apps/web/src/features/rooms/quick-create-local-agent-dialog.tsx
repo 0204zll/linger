@@ -177,24 +177,27 @@ export function QuickCreateLocalAgentDialog({
     : selectedRuntime?.status === "authentication_required"
       ? selectedRuntime
       : undefined;
+  const piModelsComputerId = loginComputer?.computer_id ?? "";
   const localModels = useQuery({
-    ...localModelsQueryOptions(client, tenantId, selectedComputerId),
-    // The Runtime list words Pi's status from its local models, and the Pi
-    // Model picker marks downloaded unloaded models as Standby.
+    ...localModelsQueryOptions(client, tenantId, piModelsComputerId),
+    // The Runtime list and setup guidance word Pi's status from its local
+    // models, and the Pi Model picker marks downloaded unloaded models as
+    // Standby.
     enabled: Boolean(
-      !setupOpen &&
-      selectedComputerId &&
-      (selectedRuntime?.type === "pi" ||
-        selectedComputer?.runtimes.some(
-          (runtime) =>
-            runtime.type === "pi" &&
-            runtime.status === "authentication_required",
-        )),
+      piModelsComputerId &&
+      (setupOpen
+        ? loginRuntime?.type === "pi"
+        : selectedRuntime?.type === "pi" ||
+          selectedComputer?.runtimes.some(
+            (runtime) =>
+              runtime.type === "pi" &&
+              runtime.status === "authentication_required",
+          )),
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
   const localPiModels =
-    selectedRuntime?.type === "pi"
+    !setupOpen && selectedRuntime?.type === "pi"
       ? localPiModelMap(localModels.data)
       : undefined;
   const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
@@ -206,12 +209,12 @@ export function QuickCreateLocalAgentDialog({
     setEffort(undefined);
   }
 
-  // Where the downloaded models of the selected Computer are managed.
+  // Where the downloaded models of the active Computer are managed.
   const modelsLink = (text: string) => (
     <Link
       className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
       onClick={onClose}
-      to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(selectedComputerId)}`}
+      to={`/t/${encodeURIComponent(tenantId)}/settings/models?computer=${encodeURIComponent(piModelsComputerId)}`}
     >
       {text}
     </Link>
@@ -559,9 +562,8 @@ export function QuickCreateLocalAgentDialog({
           </>
         )}
         {loginComputer && loginRuntime ? (
-          !setupOpen && loginRuntime.type === "pi" ? (
+          loginRuntime.type === "pi" ? (
             <PiRuntimeSetupGuidance
-              computer={loginComputer}
               computerName={loginComputer.display_name}
               isLoadingModels={localModels.isLoading}
               modelsLink={modelsLink}

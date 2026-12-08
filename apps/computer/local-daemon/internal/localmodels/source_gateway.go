@@ -40,6 +40,25 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 	if err := m.EnsureGateway(ctx, "pi"); err != nil {
 		slog.Warn("model_source.startup_reconcile_failed", "error", err)
 	}
+	if before != nil && before.Mode == "subscription" && before.NeedsCleanup {
+		m.mu.Lock()
+		current := ReadOverlay(m.stateDir)
+		if current != nil && current.Mode == "subscription" && current.NeedsCleanup {
+			previousPaths := m.readExecutableRuntimePaths()
+			if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
+				Schema:       modelSourceSchema,
+				Mode:         "subscription",
+				Runtime:      current.Runtime,
+				RuntimeModel: "",
+				GatewayURL:   nil,
+				Environment:  map[string]string{},
+				RuntimePaths: previousPaths,
+			}); err != nil {
+				slog.Warn("model_source.startup_subscription_cleanup_failed", "error", err)
+			}
+		}
+		m.mu.Unlock()
+	}
 	if before != nil && before.Mode == "local" && (before.NeedsCleanup || NormalizeLocalPiModel(before.RuntimeModel) != before.RuntimeModel) {
 		m.mu.Lock()
 		current := ReadOverlay(m.stateDir)

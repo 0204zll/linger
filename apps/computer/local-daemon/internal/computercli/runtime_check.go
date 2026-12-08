@@ -44,7 +44,7 @@ func installStep(runtimeType, goos string) string {
 		}
 		return "Install: curl -fsSL https://antigravity.google/cli/install.sh | bash"
 	default:
-		return "Install: npm install -g @earendil-works/pi-coding-agent"
+		return "Pi is bundled with Linger for local models and BYOK"
 	}
 }
 
@@ -53,7 +53,7 @@ func installStep(runtimeType, goos string) string {
 var signInSteps = map[string]string{
 	"codex":  "Run codex login",
 	"claude": "Run claude auth login",
-	"pi":     "Run pi, then /login",
+	"pi":     "Configure a local model or BYOK in Settings > Models",
 	// agy signs in on its first interactive start.
 	"antigravity": "Run agy and sign in with Google, or set GEMINI_API_KEY",
 }
@@ -64,14 +64,11 @@ var signInSteps = map[string]string{
 // the user signs in through the CLI entry. Elsewhere the native command signs
 // in to the same Runtime state and matches the Web's guidance.
 func signInStep(runtimeType, goos, commandName string) string {
-	if goos != "windows" {
+	if runtimeType == "pi" || goos != "windows" {
 		return signInSteps[runtimeType]
 	}
 	step := "Run " + commandName + " runtime login " + runtimeType
-	switch runtimeType {
-	case "pi":
-		step += ", then /login"
-	case "antigravity":
+	if runtimeType == "antigravity" {
 		step += ", then sign in with Google, or set GEMINI_API_KEY"
 	}
 	return step

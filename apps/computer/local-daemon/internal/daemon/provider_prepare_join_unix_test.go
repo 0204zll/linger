@@ -80,7 +80,7 @@ func newJoinProviderFixture(t *testing.T, runtime string) joinProviderFixture {
 		t.Fatal(err)
 	}
 	environment := map[string]string{
-		"HOME": root, "CODEX_HOME": filepath.Join(root, ".codex"), "PATH": "/usr/bin:/bin",
+		"HOME": root, "CODEX_HOME": filepath.Join(root, ".codex"), "PI_CODING_AGENT_DIR": filepath.Join(root, "pi-agent"), "PATH": "/usr/bin:/bin",
 		"LAUNCH_LOG": fixture.launchLog, "RELEASE_GATE": fixture.release, "PID_FILE": fixture.pidFile,
 		"LINGER_TEST_SED": sed, "LINGER_TEST_SLEEP": sleep,
 	}
@@ -173,14 +173,14 @@ while IFS= read -r line; do
  case "$line" in
  *'"type":"get_state"'*)
    while [ ! -f "$RELEASE_GATE" ]; do "$LINGER_TEST_SLEEP" 0.05; done
-   printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"%s","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}\n' "$rid" "$session_id" ;;
+   printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"%s","isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":{"provider":"localmodels-byok","id":"pi-test"}}}\n' "$rid" "$session_id" ;;
  *'"type":"prompt"'*)
    printf '{"type":"session","id":"%s","cwd":"%s"}\n' "$session_id" "$PWD" > "$session_dir/fixture_${session_id}.jsonl"
    printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"started"}}\n' "$rid"
    printf '{"type":"agent_start"}\n'
    printf '{"type":"message_start","message":{"role":"assistant"}}\n'
    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}\n'
-   printf '{"type":"message_end","message":{"role":"assistant","model":"fixture/model","stopReason":"stop","content":[{"type":"text","text":"done"}]}}\n'
+   printf '{"type":"message_end","message":{"role":"assistant","model":"localmodels-byok/model","stopReason":"stop","content":[{"type":"text","text":"done"}]}}\n'
    printf '{"type":"agent_end"}\n'
    printf '{"type":"agent_settled","aborted":false}\n' ;;
  esac

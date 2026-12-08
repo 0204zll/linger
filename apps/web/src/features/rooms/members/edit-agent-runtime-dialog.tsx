@@ -170,13 +170,8 @@ export function EditAgentRuntimeDialog({
 
   const piGuidanceCoversLocalModels =
     runtime?.type === "pi" &&
-    runtime.status === "authentication_required" &&
-    (localModels.isLoading ||
-      piModelsState.kind === "downloading" ||
-      piModelsState.kind === "loading" ||
-      piModelsState.kind === "download_stopped" ||
-      piModelsState.kind === "no_local_model" ||
-      piModelsState.kind === "models_installed");
+    (runtime.status === "authentication_required" ||
+      runtime.status === "not_installed");
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -589,7 +584,16 @@ function RuntimeSetupGuidance({
         runtimeType={runtime.type}
       />
     );
-  if (runtime.status === "not_installed")
+  if (runtime.status === "not_installed") {
+    if (runtime.type === "pi")
+      return (
+        <PiRuntimeSetupGuidance
+          computerName={computer.display_name}
+          isLoadingModels={isLoadingLocalModels}
+          modelsLink={modelsLink}
+          state={piModelsState}
+        />
+      );
     return (
       <div role="status">
         <LocalRuntimeInstallGuidance
@@ -599,11 +603,11 @@ function RuntimeSetupGuidance({
         />
       </div>
     );
+  }
   if (runtime.status === "authentication_required") {
     if (runtime.type === "pi")
       return (
         <PiRuntimeSetupGuidance
-          computer={computer}
           computerName={computer.display_name}
           isLoadingModels={isLoadingLocalModels}
           modelsLink={modelsLink}

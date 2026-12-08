@@ -245,21 +245,22 @@ func (f *piFakeProcess) handle(id, kind, message, level string) int {
 			return -1
 		}
 		stateData := map[string]any{"sessionId": f.sessionID}
-		modelMeta := map[string]any{"provider": "fixture", "id": "model"}
-		hasModelMeta := false
+		providerName := "localmodels-byok"
+		if rawProvider, ok := os.LookupEnv("PI_FAKE_STATE_PROVIDER"); ok {
+			providerName = rawProvider
+		}
+		modelMeta := map[string]any{"provider": providerName, "id": "model"}
 		if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
 			if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {
 				modelMeta["contextWindow"] = window
-				hasModelMeta = true
 			}
 		}
 		if rawMax := os.Getenv("PI_FAKE_MAX_TOKENS"); rawMax != "" {
 			if maxTokens, err := strconv.Atoi(rawMax); err == nil && maxTokens > 0 {
 				modelMeta["maxTokens"] = maxTokens
-				hasModelMeta = true
 			}
 		}
-		if hasModelMeta {
+		if providerName != "" {
 			stateData["model"] = modelMeta
 		}
 		f.reply(id, kind, stateData)
@@ -628,12 +629,14 @@ func piFakeCatalog() int {
 		fmt.Println(`{"type":"noise"}`)
 		switch request.ID {
 		case "linger-state":
-			fmt.Println(`{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"reasoner"},"thinkingLevel":"high"}}`)
+			fmt.Println(`{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"localmodels-byok","id":"reasoner"},"thinkingLevel":"high"}}`)
 		case "linger-models":
 			fmt.Println(`{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[` +
-				`{"provider":"fixture","id":"reasoner","reasoning":true,"thinkingLevelMap":{"minimal":null,"max":"maximum"}},` +
-				`{"provider":" fixture ","id":"fast","reasoning":false},` +
-				`{"provider":"fixture","id":"reasoner","reasoning":false},` +
+				`{"provider":"anthropic","id":"claude-sonnet-4-5","reasoning":true},` +
+				`{"provider":"openai","id":"gpt-5","reasoning":true},` +
+				`{"provider":"localmodels-byok","id":"reasoner","reasoning":true,"thinkingLevelMap":{"minimal":null,"max":"maximum"}},` +
+				`{"provider":" localmodels-byok ","id":"fast","reasoning":false},` +
+				`{"provider":"localmodels-byok","id":"reasoner","reasoning":false},` +
 				`{"provider":"","id":"orphan","reasoning":true}]}}`)
 		default:
 			return 25

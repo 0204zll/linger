@@ -704,6 +704,13 @@ func resolveExecutableCandidates(_ context.Context, kind, name string, options D
 			return candidates
 		}
 	}
+	// Pi is strictly Linger-managed (bundled or harness .runtime) for local
+	// models and BYOK; never discover user-installed Pi binaries from PATH.
+	if kind == "pi" {
+		add(options.ManagedPaths[kind], "managed")
+		add(options.BundledPaths[kind], "bundled")
+		return candidates
+	}
 	env := platformEnvironment(options.Environment)
 	pathValue := env["PATH"]
 	if pathValue == "" {

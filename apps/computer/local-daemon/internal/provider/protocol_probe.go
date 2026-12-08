@@ -60,7 +60,7 @@ func (e *probePreparationError) Unwrap() error {
 
 func probeRuntime(ctx context.Context, runtimeType, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
 	if runtimeType == "pi" {
-		return probePiRuntime(ctx, executable, environment, timeout)
+		return probePiRuntime(ctx, executable, environment, timeout, options)
 	}
 	policy := runtimeDetectionPolicies[runtimeType]
 	authentication := runtimeProbeOutcome{Status: "ready"}

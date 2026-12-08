@@ -61,9 +61,6 @@ type ModelSourceApply struct {
 	// (e.g. setup descriptors) to merge and persist atomically into
 	// model-source.json without a secondary TypeScript writer.
 	RuntimePaths map[string]string
-	// BundledPiPaths lists bundled Pi executable paths that must not be pinned
-	// into model-source.json runtime_paths.
-	BundledPiPaths []string
 }
 
 // OverlayState is the active model-source profile persisted in
@@ -137,10 +134,17 @@ func ReadOverlay(stateDir string) *OverlayState {
 	if doc.GatewayURL != nil {
 		gatewayURL = strings.TrimSpace(*doc.GatewayURL)
 	}
+	runtimeName := doc.Runtime
 	needsCleanup := strings.TrimSpace(doc.Environment["CODEX_HOME"]) != "" ||
 		strings.TrimSpace(doc.Environment["CLAUDE_CONFIG_DIR"]) != ""
+	if doc.Mode == "subscription" && runtimeName == "pi" {
+		// Pi is Linger-managed for local models and BYOK only; migrate legacy
+		// subscription+pi state on disk to claude cleanly on upgrade.
+		runtimeName = "claude"
+		needsCleanup = true
+	}
 	if doc.Mode == "local" || doc.Mode == "byok" {
-		if doc.Runtime != "pi" || env["PI_CODING_AGENT_DIR"] != ManagedPiDir(stateDir) {
+		if runtimeName != "pi" || env["PI_CODING_AGENT_DIR"] != ManagedPiDir(stateDir) {
 			needsCleanup = true
 		}
 		if doc.Mode == "local" && gatewayURL != "" {
@@ -149,7 +153,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 	}
 	return &OverlayState{
 		Mode:         doc.Mode,
-		Runtime:      doc.Runtime,
+		Runtime:      runtimeName,
 		RuntimeModel: strings.TrimSpace(doc.RuntimeModel),
 		ModelLabel:   strings.TrimSpace(doc.ModelLabel),
 		GatewayURL:   gatewayURL,
@@ -315,9 +319,11 @@ func GatewayRuntime(environment map[string]string, stateDir, runtimeType string)
 
 // OverlayEnvironment computes the effective Runtime discovery/execution
 // environment by applying stateDir/model-source.json over base without
-// restarting the Daemon. It only ever manages PI_CODING_AGENT_DIR and always
-// strips legacy managed CODEX_HOME/CLAUDE_CONFIG_DIR paths inherited from base
-// so subscription Runtimes stay completely unaffected.
+// restarting the Daemon. It always pins PI_CODING_AGENT_DIR to Linger's managed
+// pi-home profile (never reading ~/.pi/agent or an inherited user
+// PI_CODING_AGENT_DIR) and always strips legacy managed
+// CODEX_HOME/CLAUDE_CONFIG_DIR paths inherited from base so subscription
+// Runtimes stay unaffected.
 func OverlayEnvironment(base map[string]string, stateDir string) map[string]string {
 	result := maps.Clone(base)
 	if result == nil {
@@ -331,33 +337,11 @@ func OverlayEnvironment(base map[string]string, stateDir string) map[string]stri
 			if isManagedProfilePath(stateDir, value, managedProfileHomes...) {
 				delete(result, key)
 			}
+			continue
 		}
-	}
-	overlay := ReadOverlay(stateDir)
-	if overlay == nil {
-		for key, value := range result {
-			if strings.EqualFold(key, "PI_CODING_AGENT_DIR") && isManagedProfilePath(stateDir, value, "byok-home") {
-				delete(result, key)
-			}
-		}
-		if managedPiProfileHasActiveProviders(stateDir, nil) {
-			result["PI_CODING_AGENT_DIR"] = ManagedPiDir(stateDir)
-		}
-		return result
-	}
-	for key, value := range result {
-		if strings.EqualFold(key, "PI_CODING_AGENT_DIR") && isManagedProfilePath(stateDir, value, managedProfileHomes...) {
+		if strings.EqualFold(key, "PI_CODING_AGENT_DIR") && stateDir != "" {
 			delete(result, key)
 		}
-	}
-	if overlay.Mode == "subscription" {
-		// In subscription + pi mode, leave the user's personal ~/.pi/agent
-		// visible so their Pi subscription auth works; explicit local or BYOK
-		// Operations inject managed pi-home per Operation instead.
-		if overlay.Runtime != "pi" && managedPiProfileHasActiveProviders(stateDir, overlay) {
-			result["PI_CODING_AGENT_DIR"] = ManagedPiDir(stateDir)
-		}
-		return result
 	}
 	if piDir := ManagedPiDir(stateDir); piDir != "" {
 		result["PI_CODING_AGENT_DIR"] = piDir
@@ -441,13 +425,6 @@ func ResolveRuntimePathsWithBundled(configured map[string]string, stateDir, bund
 					if !isSupersededHarnessPiPath(exe, harness, bundledPiVersion) && !isExecutableFile(managedOut["pi"]) && isExecutableFile(exe) {
 						managedOut["pi"] = exe
 					}
-					continue
-				}
-				if isBundledPiPath(exe) {
-					continue
-				}
-				if !isExecutableFile(configuredOut["pi"]) && isExecutableFile(exe) {
-					configuredOut["pi"] = exe
 				}
 				continue
 			}
@@ -1023,6 +1000,12 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			Message: "Unsupported AI runtime.",
 		}
 	}
+	if apply.Mode == "subscription" && apply.Runtime == "pi" {
+		return wire.ModelSourceStatus{}, &ModelSourceError{
+			Code:    "MODEL_SOURCE_INVALID",
+			Message: "Pi is only available for local models and BYOK.",
+		}
+	}
 	if apply.LocalModelID != "" && !ValidModelID(apply.LocalModelID) {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    "MODEL_UNKNOWN",
@@ -1033,7 +1016,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previousPaths := m.readExecutableRuntimePaths()
-	persistedPaths := mergePersistedRuntimePaths(m.stateDir, previousPaths, apply.RuntimePaths, apply.BundledPiPaths)
+	persistedPaths := mergePersistedRuntimePaths(m.stateDir, previousPaths, apply.RuntimePaths)
 
 	applyDeadline := time.Now().Add(m.applyTimeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(applyDeadline) {
@@ -1178,7 +1161,7 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 	_ = RemoveProxyByokPiProvider(m.stateDir)
 	targetRuntime := runtimeName
 	if targetRuntime == "" {
-		if overlay := ReadOverlay(m.stateDir); overlay != nil && overlay.Runtime != "" {
+		if overlay := ReadOverlay(m.stateDir); overlay != nil && overlay.Runtime != "" && overlay.Runtime != "pi" {
 			targetRuntime = overlay.Runtime
 		} else {
 			targetRuntime = "claude"
@@ -1602,35 +1585,14 @@ func (m *ModelSource) readExecutableRuntimePaths() map[string]string {
 	return paths
 }
 
-func sameExecutablePath(left, right string) bool {
-	trimmedLeft := strings.TrimSpace(left)
-	trimmedRight := strings.TrimSpace(right)
-	if trimmedLeft == "" || trimmedRight == "" {
-		return false
-	}
-	cleanLeft := filepath.Clean(trimmedLeft)
-	cleanRight := filepath.Clean(trimmedRight)
-	equal := func(a, b string) bool {
-		if runtime.GOOS == "windows" {
-			return strings.EqualFold(a, b)
-		}
-		return a == b
-	}
-	if equal(cleanLeft, cleanRight) {
-		return true
-	}
-	realLeft, errLeft := filepath.EvalSymlinks(cleanLeft)
-	realRight, errRight := filepath.EvalSymlinks(cleanRight)
-	return errLeft == nil && errRight == nil && equal(filepath.Clean(realLeft), filepath.Clean(realRight))
-}
-
-func mergePersistedRuntimePaths(stateDir string, previous, incoming map[string]string, bundledPiPaths []string) map[string]string {
+func mergePersistedRuntimePaths(stateDir string, previous, incoming map[string]string) map[string]string {
 	harnessRoot := HarnessRoot(stateDir)
-	var bundledPiRoot string
-	if stateDir != "" && filepath.IsAbs(stateDir) {
-		bundledPiRoot = filepath.Join(filepath.Dir(filepath.Dir(filepath.Clean(stateDir))), "bundled-pi")
-	}
 	shouldPersist := func(rt, raw string) string {
+		if rt == "pi" {
+			// Pi is always discovered from Linger's bundled or harness .runtime
+			// paths; never persist external Pi paths into model-source.json.
+			return ""
+		}
 		trimmed := strings.TrimSpace(raw)
 		if !isExecutableFile(trimmed) {
 			return ""
@@ -1638,16 +1600,6 @@ func mergePersistedRuntimePaths(stateDir string, previous, incoming map[string]s
 		cleaned := filepath.Clean(trimmed)
 		if harnessRoot != "" && pathWithin(harnessRoot, cleaned) {
 			return ""
-		}
-		if rt == "pi" {
-			if bundledPiRoot != "" && pathWithin(bundledPiRoot, cleaned) {
-				return ""
-			}
-			for _, candidate := range bundledPiPaths {
-				if sameExecutablePath(cleaned, candidate) {
-					return ""
-				}
-			}
 		}
 		return cleaned
 	}

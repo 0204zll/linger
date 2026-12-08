@@ -11,13 +11,13 @@ func TestSignInStepIsNativeExceptOnWindows(t *testing.T) {
 	native := map[string]string{
 		"codex":       "Run codex login",
 		"claude":      "Run claude auth login",
-		"pi":          "Run pi, then /login",
+		"pi":          "Configure a local model or BYOK in Settings > Models",
 		"antigravity": "Run agy and sign in with Google, or set GEMINI_API_KEY",
 	}
 	windows := map[string]string{
 		"codex":       "Run linger-computer-local runtime login codex",
 		"claude":      "Run linger-computer-local runtime login claude",
-		"pi":          "Run linger-computer-local runtime login pi, then /login",
+		"pi":          "Configure a local model or BYOK in Settings > Models",
 		"antigravity": "Run linger-computer-local runtime login antigravity, then sign in with Google, or set GEMINI_API_KEY",
 	}
 	for _, goos := range []string{"linux", "darwin", "windows"} {
@@ -40,16 +40,16 @@ func TestRuntimeCheckSignInStepFollowsThePlatform(t *testing.T) {
 			f.deps.goos = goos
 			f.deps.checkRuntime = func(_ context.Context, runtimeType string, _ runtimeRequest) (runtimeCheck, error) {
 				return runtimeCheck{diagnostic: runtimeDiagnostic{
-					Type: runtimeType, Status: "authentication_required", Available: true, Version: "1.6.0",
+					Type: runtimeType, Status: "authentication_required", Available: true, Version: "0.171.0",
 				}}, nil
 			}
-			f.run("runtime", "check", "pi")
+			f.run("runtime", "check", "codex")
 			out := f.stdout.String()
 			if goos == "windows" {
-				contains(t, out, commandName(f.deps.environment)+" runtime login pi, then /login")
+				contains(t, out, commandName(f.deps.environment)+" runtime login codex")
 				return
 			}
-			contains(t, out, "Run pi, then /login")
+			contains(t, out, "Run codex login")
 			if strings.Contains(out, "runtime login") {
 				t.Fatalf("native step expected, got %q", out)
 			}

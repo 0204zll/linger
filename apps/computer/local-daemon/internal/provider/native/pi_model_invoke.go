@@ -51,6 +51,9 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 	if err != nil {
 		return Outcome{}, "", err
 	}
+	if model != "" && model != piDefaultModel && !IsManagedPiModel(model) {
+		return Outcome{}, "", ErrPiModelAuthenticationRequired
+	}
 	args := append([]string{"--mode", "rpc", "--no-session", "--no-tools"}, PiRPCResourceArgs(instructionsFile)...)
 	if extensionFile != "" {
 		args = append(args, "--extension", extensionFile)
@@ -114,6 +117,10 @@ func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scrat
 	if err != nil || json.Unmarshal(state.Data, &catalog) != nil {
 		cancelProbe()
 		return Outcome{}, "", errors.New("Pi background model state could not be read")
+	}
+	if !IsManagedPiProvider(catalog.Model.Provider) {
+		cancelProbe()
+		return Outcome{}, "", ErrPiModelAuthenticationRequired
 	}
 	if clamped, ok := piStateThinkingLevel(catalog, thinking); ok {
 		if _, err := proc.call(probeCtx, "set_thinking_level", map[string]any{"level": clamped}, nil); err != nil {

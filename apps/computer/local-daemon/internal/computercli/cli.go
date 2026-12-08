@@ -472,11 +472,22 @@ func (c *cli) executeLogin(ctx context.Context, parsed command) (int, error) {
 	if parsed.codexAuthFile != "" {
 		environment = withVariable(environment, "CODEX_HOME", filepath.Dir(parsed.codexAuthFile))
 	}
-	tempBase := validatedProbeTempBase(filepath.Join(filepath.Dir(parsed.configPath), "state"))
+	stateDirectory := filepath.Join(filepath.Dir(parsed.configPath), "state")
+	var localModelsStateDir string
+	if parsed.localModels != nil && filepath.IsAbs(parsed.localModels.StateDirectory) {
+		localModelsStateDir = filepath.Clean(parsed.localModels.StateDirectory)
+	} else if envState := strings.TrimSpace(environment["LINGER_LOCALMODELS_STATE"]); filepath.IsAbs(envState) {
+		localModelsStateDir = filepath.Clean(envState)
+	} else {
+		localModelsStateDir = filepath.Join(stateDirectory, "model-source")
+	}
+	environment = managedRuntimeEnvironment(environment, localModelsStateDir)
+	tempBase := validatedProbeTempBase(stateDirectory)
 	diagnostics, err := c.deps.diagnoseRuntimes(ctx, runtimeRequest{
-		configuredPaths: requested,
-		environment:     environment,
-		tempBase:        tempBase,
+		configuredPaths:     requested,
+		environment:         environment,
+		tempBase:            tempBase,
+		localModelsStateDir: localModelsStateDir,
 	}, parsed.enabledRuntimes)
 	if err != nil {
 		return 0, wrapError(categoryCapabilityProbe, "Runtime capability probing failed: "+err.Error(), err)

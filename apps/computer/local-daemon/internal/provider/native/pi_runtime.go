@@ -107,6 +107,9 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 	if plan.thinking, err = piThinkingLevel(spec.Effort); err != nil {
 		return nil, err
 	}
+	if spec.Model != "" && spec.Model != piDefaultModel && !IsManagedPiModel(spec.Model) {
+		return nil, fmt.Errorf("%w: Pi only runs Linger-managed local models and BYOK providers (%q); configure a local model or BYOK in Settings > Models", ErrPiModelAuthenticationRequired, spec.Model)
+	}
 	if plan.program, err = piResolveProgram(p.profile.Program); err != nil {
 		return nil, err
 	}

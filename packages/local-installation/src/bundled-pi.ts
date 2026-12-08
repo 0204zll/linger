@@ -12,7 +12,6 @@ import {
   stat,
   symlink,
 } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { privateDirectory } from "./private-files.js";
@@ -32,7 +31,6 @@ export interface WithBundledPiPathOptions {
   readonly home: string;
   readonly bundledPi: BundledPi;
   readonly platform?: NodeJS.Platform;
-  readonly homedir?: string;
 }
 
 interface ParsedSemver {
@@ -410,22 +408,14 @@ async function newerHarnessPiDirs(
   return matched.map((item) => item.dir);
 }
 
-const WINDOWS_PI_EXECUTABLES = [
-  "pi.exe",
-  "pi.cmd",
-  "pi.bat",
-  "pi.com",
-] as const;
-
-async function collectUserSearchDirs(
+function splitExistingPath(
   env: NodeJS.ProcessEnv,
-  options: Pick<WithBundledPiPathOptions, "homedir">,
   platform: NodeJS.Platform,
-): Promise<{
+): {
   pathKey: string;
   nextEnv: NodeJS.ProcessEnv;
-  directories: string[];
-}> {
+  existingEntries: string[];
+} {
   const isWin = platform === "win32";
   const delimiter = isWin ? ";" : ":";
 
@@ -449,57 +439,13 @@ async function collectUserSearchDirs(
     }
     nextEnv[key] = value;
   }
-
-  const directories = [...existingEntries];
-  const userHome =
-    lookupEnvValue(env, "HOME", isWin) ||
-    lookupEnvValue(env, "USERPROFILE", isWin) ||
-    options.homedir ||
-    os.homedir();
-  if (userHome) {
-    const localBin = path.join(userHome, ".local", "bin");
-    if (await isExistingDirectory(localBin)) {
-      directories.push(localBin);
-    }
-  }
-  if (isWin) {
-    const appData = lookupEnvValue(env, "APPDATA", true);
-    if (appData) {
-      const npmBin = path.join(appData, "npm");
-      if (await isExistingDirectory(npmBin)) {
-        directories.push(npmBin);
-      }
-    }
-  }
-  return { pathKey, nextEnv, directories };
-}
-
-async function findPiInDirectory(
-  directory: string,
-  platform: NodeJS.Platform,
-): Promise<string | undefined> {
-  const names =
-    platform === "win32" ? WINDOWS_PI_EXECUTABLES : (["pi"] as const);
-  for (const name of names) {
-    const candidate = path.join(directory, name);
-    try {
-      const info = await stat(candidate);
-      if (!info.isFile()) continue;
-      if (platform !== "win32" && process.platform !== "win32") {
-        await access(candidate, fsConstants.X_OK);
-      }
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
+  return { pathKey, nextEnv, existingEntries };
 }
 
 /**
- * Returns the first Pi executable or explicit override that outranks the
- * bundled Pi under the shared precedence rules, or undefined when bundled Pi
- * unambiguously wins.
+ * Returns the first explicit override or strictly newer harness-managed Pi
+ * that outranks the bundled Pi, or undefined when bundled Pi wins. User PATH
+ * installs are ignored because Pi is strictly Linger-managed.
  */
 export async function findHigherPrecedencePi(
   env: NodeJS.ProcessEnv,
@@ -533,17 +479,6 @@ export async function findHigherPrecedencePi(
     }
   }
 
-  const { directories } = await collectUserSearchDirs(env, options, platform);
-  const seen = new Set<string>();
-  for (const entry of directories) {
-    if (!entry.trim()) continue;
-    const key = pathKeyForComparison(entry, isWin);
-    if (seen.has(key) || ignoredDirs.has(key)) continue;
-    seen.add(key);
-    const found = await findPiInDirectory(entry, platform);
-    if (found) return found;
-  }
-
   const newerDirs = await newerHarnessPiDirs(
     options.home,
     options.bundledPi.version,
@@ -556,10 +491,9 @@ export async function findHigherPrecedencePi(
 }
 
 /**
- * Appends fallback Pi lookup directories to PATH so user PATH, ~/.local/bin,
- * Windows %APPDATA%\npm, and strictly newer harness-managed Pi installs take
- * precedence over the bundled Pi, while bundled Pi supersedes older or equal
- * harness copies without touching SIMPLEX_PI_PATH.
+ * Prepends strictly newer harness-managed Pi installs and the bundled Pi
+ * directory ahead of existing PATH entries so managed Pi always outranks any
+ * external user-installed `pi` on PATH without touching SIMPLEX_PI_PATH.
  */
 export async function withBundledPiPath(
   env: NodeJS.ProcessEnv,
@@ -569,19 +503,18 @@ export async function withBundledPiPath(
   const isWin = platform === "win32";
   const delimiter = isWin ? ";" : ":";
 
-  const { pathKey, nextEnv, directories } = await collectUserSearchDirs(
+  const { pathKey, nextEnv, existingEntries } = splitExistingPath(
     env,
-    options,
     platform,
   );
   const candidates = [
-    ...directories,
     ...(await newerHarnessPiDirs(
       options.home,
       options.bundledPi.version,
       platform,
     )),
     options.bundledPi.binDir,
+    ...existingEntries,
   ];
 
   const seen = new Set<string>();

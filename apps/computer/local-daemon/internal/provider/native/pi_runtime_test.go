@@ -602,7 +602,7 @@ func TestPiLaunchArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	mcp := json.RawMessage(`{"mcpServers":{"computer":{"type":"http","url":"http://127.0.0.1:9/mcp"}}}`)
-	_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{AssignSessionID: "args-session", Model: "fixture/model", Effort: "none", Title: "Title", SystemPrompt: "be brief", MCPServers: mcp}))
+	_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{AssignSessionID: "args-session", Model: "localmodels-byok/model", Effort: "none", Title: "Title", SystemPrompt: "be brief", MCPServers: mcp}))
 	if outcome.Status != statusCompleted || !outcome.ExitConfirmed {
 		t.Fatalf("outcome = %+v", outcome)
 	}
@@ -610,7 +610,7 @@ func TestPiLaunchArguments(t *testing.T) {
 	baseTools := piBaseToolsFor(runtime.GOOS, false)
 	sessionDir := filepath.Join(h.root, "args-session")
 	want := append([]string{"--mode", "rpc", "--session-dir", sessionDir, "--session-id", "args-session"}, PiRPCResourceArgs(filepath.Join(sessionDir, piInstructionsName))...)
-	want = append(want, "--model", "fixture/model", "--thinking", "off", "--name", "Title",
+	want = append(want, "--model", "localmodels-byok/model", "--thinking", "off", "--name", "Title",
 		"--skill", filepath.Join(h.dir, ".agents", "skills"), "--extension", extension, "--tools", baseTools+",tool_search,mcp__*")
 	if got := strings.Split(string(data), "\n"); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("argv\n got %q\nwant %q", got, want)
@@ -1080,7 +1080,7 @@ func TestPiCatalogCorrelationAndCapabilities(t *testing.T) {
 		t.Fatalf("models = %+v", list.Models)
 	}
 	first, second := list.Models[0], list.Models[1]
-	if first.ID != "fixture/reasoner" || first.Label != first.ID || first.Provider != "fixture" || !first.Default || first.Effort == nil || first.Effort.Default != "high" {
+	if first.ID != "localmodels-byok/reasoner" || first.Label != first.ID || first.Provider != "localmodels-byok" || !first.Default || first.Effort == nil || first.Effort.Default != "high" {
 		t.Fatalf("first = %+v", first)
 	}
 	var values, labels []string
@@ -1091,7 +1091,7 @@ func TestPiCatalogCorrelationAndCapabilities(t *testing.T) {
 	if strings.Join(values, ",") != "none,low,medium,high,max" || labels[0] != "Off" {
 		t.Fatalf("efforts = %v %v", values, labels)
 	}
-	if second.ID != "fixture/fast" || second.Default || second.Effort != nil {
+	if second.ID != "localmodels-byok/fast" || second.Default || second.Effort != nil {
 		t.Fatalf("second = %+v", second)
 	}
 }
@@ -1114,10 +1114,10 @@ func TestPiCatalogFailures(t *testing.T) {
 
 func TestPiCatalogCarriesTheDeclaredContextWindow(t *testing.T) {
 	list, err := piCatalogList(piCatalogState{}, []json.RawMessage{
-		json.RawMessage(`{"id":"qwen","provider":"local","contextWindow":131072}`),
-		json.RawMessage(`{"id":"half","provider":"local","contextWindow":1.5e5}`),
-		json.RawMessage(`{"id":"text","provider":"local","contextWindow":"131072"}`),
-		json.RawMessage(`{"id":"none","provider":"local"}`),
+		json.RawMessage(`{"id":"qwen","provider":"localmodels-lib-qwen","contextWindow":131072}`),
+		json.RawMessage(`{"id":"half","provider":"localmodels-lib-qwen","contextWindow":1.5e5}`),
+		json.RawMessage(`{"id":"text","provider":"localmodels-lib-qwen","contextWindow":"131072"}`),
+		json.RawMessage(`{"id":"none","provider":"localmodels-lib-qwen"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1131,14 +1131,19 @@ func TestPiCatalogCarriesTheDeclaredContextWindow(t *testing.T) {
 	}
 }
 
-func TestPiCatalogLabelsAModelByItsName(t *testing.T) {
-	list, err := piCatalogList(piCatalogState{}, []json.RawMessage{
+func TestPiCatalogLabelsAModelByItsNameAndFiltersAmbientProviders(t *testing.T) {
+	list, err := piCatalogList(piCatalogState{
+		Model: piCatalogModel{Provider: "anthropic", ID: "claude-sonnet-4-5"},
+	}, []json.RawMessage{
+		json.RawMessage(`{"id":"claude-sonnet-4-5","name":"Claude Sonnet 4.5","provider":"anthropic"}`),
+		json.RawMessage(`{"id":"gpt-5","name":"GPT-5","provider":"openai"}`),
+		json.RawMessage(`{"id":"deepseek-chat","name":"DeepSeek Chat","provider":"deepseek"}`),
 		json.RawMessage(`{"id":"localmodels-agent","name":"ling-3.0-tiny","provider":"localmodels"}`),
-		json.RawMessage(`{"id":"same","name":"same","provider":"local"}`),
-		json.RawMessage(`{"id":"blank","name":" ","provider":"local"}`),
-		json.RawMessage(`{"id":"unnamed","provider":"local"}`),
+		json.RawMessage(`{"id":"same","name":"same","provider":"localmodels-lib-a"}`),
+		json.RawMessage(`{"id":"blank","name":" ","provider":"localmodels-lib-a"}`),
+		json.RawMessage(`{"id":"unnamed","provider":"localmodels-lib-a"}`),
 		json.RawMessage(`{"id":"q4","name":"Qwen 27B","provider":"localmodels-library"}`),
-		json.RawMessage(`{"id":"q4","name":"Qwen 27B","provider":"other"}`),
+		json.RawMessage(`{"id":"q4","name":"Qwen 27B","provider":"localmodels-byok"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1148,10 +1153,10 @@ func TestPiCatalogLabelsAModelByItsName(t *testing.T) {
 		ids = append(ids, model.ID)
 		labels = append(labels, model.Label)
 	}
-	if !slices.Equal(ids, []string{"localmodels/localmodels-agent", "local/same", "local/blank", "local/unnamed", "localmodels-library/q4", "other/q4"}) {
+	if !slices.Equal(ids, []string{"localmodels/localmodels-agent", "localmodels-lib-a/same", "localmodels-lib-a/blank", "localmodels-lib-a/unnamed", "localmodels-library/q4", "localmodels-byok/q4"}) {
 		t.Fatalf("ids = %v", ids)
 	}
-	if !slices.Equal(labels, []string{"ling-3.0-tiny", "local/same", "local/blank", "local/unnamed", "Qwen 27B (localmodels-library/q4)", "Qwen 27B (other/q4)"}) {
+	if !slices.Equal(labels, []string{"ling-3.0-tiny", "localmodels-lib-a/same", "localmodels-lib-a/blank", "localmodels-lib-a/unnamed", "Qwen 27B (localmodels-library/q4)", "Qwen 27B (localmodels-byok/q4)"}) {
 		t.Fatalf("labels = %v", labels)
 	}
 }

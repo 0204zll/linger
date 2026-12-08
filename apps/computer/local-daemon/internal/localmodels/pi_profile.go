@@ -1235,36 +1235,6 @@ func RemoveProxyByokPiProvider(stateDir string) error {
 	return nil
 }
 
-// managedPiProfileHasActiveProviders reports whether pi-home/.pi/agent/models.json
-// currently holds at least one usable provider (loaded local model or active BYOK).
-// A stopped loopback-proxy BYOK entry is not counted so Pi is never hijacked to
-// a closed loopback port.
-func managedPiProfileHasActiveProviders(stateDir string, overlay *OverlayState) bool {
-	piDir := ManagedPiDir(stateDir)
-	providers := readManagedPiModels(piDir)
-	for id, entry := range providers {
-		if len(entry.Models) == 0 {
-			continue
-		}
-		if strings.HasPrefix(id, localPiProviderPrefix) {
-			return true
-		}
-		if id == byokPiProviderID {
-			if creds, err := LoadByokCredentials(stateDir); err == nil && creds != nil {
-				if _, _, direct := DirectPiByokTarget(*creds); !direct {
-					if overlay == nil || overlay.GatewayURL == "" {
-						continue
-					}
-				}
-			} else if _, loopback := parseLoopbackHTTPURL(entry.BaseURL, true); loopback && (overlay == nil || overlay.GatewayURL == "") {
-				continue
-			}
-			return true
-		}
-	}
-	return false
-}
-
 func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) bool {
 	piDir := ManagedPiDir(stateDir)
 	providers := readManagedPiModels(piDir)

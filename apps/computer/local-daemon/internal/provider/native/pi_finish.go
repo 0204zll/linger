@@ -23,10 +23,13 @@ var piAbortBudget = 2 * time.Second
 // or stops it, and delivers the single Outcome.
 func (t *piTurn) drive(prompt string) {
 	began := time.Now()
-	status, failure := statusCompleted, ""
+	status, failure, startupFailureCode := statusCompleted, "", ""
 	settled := false
 	if err := t.startup(prompt); err != nil {
 		status, failure = statusFailed, err.Error()
+		if errors.Is(err, ErrPiModelAuthenticationRequired) {
+			startupFailureCode = "authentication_required"
+		}
 	} else {
 		stopHookActive := false
 		for {
@@ -92,7 +95,7 @@ func (t *piTurn) drive(prompt string) {
 	if status == statusCompleted && settled && t.park(began) {
 		return
 	}
-	t.finish(began, status, failure, interrupted)
+	t.finish(began, status, failure, startupFailureCode, interrupted)
 }
 
 // startup checks the session identity of a fresh process, then submits the
@@ -191,9 +194,11 @@ func (t *piTurn) park(began time.Time) bool {
 
 // finish stops the process and reports how the turn ended. An unconfirmed
 // exit holds the process in the table so no spawn reuses its session.
-func (t *piTurn) finish(began time.Time, status, failure string, interrupted bool) {
+func (t *piTurn) finish(began time.Time, status, failure, startupFailureCode string, interrupted bool) {
 	p := t.proc
-	abortAccepted := status != statusCompleted && t.abortQueue()
+	// Skip abortQueue when startup failed with a pre-prompt rejection so we do
+	// not synthesize an abort turn on an idle process.
+	abortAccepted := status != statusCompleted && startupFailureCode == "" && t.abortQueue()
 	// Closing stdin during stop can make Pi exit cleanly without emitting agent_settled.
 	endedBeforeStop := piDone(p.closed) || piDone(p.exited)
 	confirmed := p.stop()
@@ -215,6 +220,9 @@ func (t *piTurn) finish(began time.Time, status, failure string, interrupted boo
 		interrupted = false
 	}
 	outcome := t.outcomeFor(began, status, failure)
+	if status == statusFailed && startupFailureCode != "" {
+		outcome.FailureCode = startupFailureCode
+	}
 	outcome.ExitConfirmed, outcome.ExitUnconfirmed = confirmed, !confirmed
 	if status == statusFailed && !interrupted && !p.terminated.Load() && p.cmd != nil {
 		mergeProcessExitDiagnostics(&outcome.Diagnostics, p.cmd.ProcessState)

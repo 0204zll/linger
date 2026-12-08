@@ -92,10 +92,13 @@ func piEnvValue(env []string, name string) string {
 	return fallback
 }
 
-// piAgentDirFromEnv resolves Pi's global configuration directory from the
-// child process environment, matching Pi's PI_CODING_AGENT_DIR and ~/.pi/agent
-// lookup rules.
+// piAgentDirFromEnv resolves Pi's managed configuration directory from
+// PI_CODING_AGENT_DIR without falling back to the user's personal ~/.pi/agent.
 func piAgentDirFromEnv(env []string) string {
+	dir := strings.TrimSpace(piEnvValue(env, "PI_CODING_AGENT_DIR"))
+	if dir == "" {
+		return ""
+	}
 	home := piEnvValue(env, "HOME")
 	if home == "" {
 		home = piEnvValue(env, "USERPROFILE")
@@ -103,22 +106,16 @@ func piAgentDirFromEnv(env []string) string {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	if dir := strings.TrimSpace(piEnvValue(env, "PI_CODING_AGENT_DIR")); dir != "" {
-		if dir == "~" {
-			return home
-		}
-		if strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
-			if home != "" {
-				return filepath.Join(home, dir[2:])
-			}
-			return dir
+	if dir == "~" {
+		return home
+	}
+	if strings.HasPrefix(dir, "~/") || strings.HasPrefix(dir, `~\`) {
+		if home != "" {
+			return filepath.Join(home, dir[2:])
 		}
 		return dir
 	}
-	if home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".pi", "agent")
+	return dir
 }
 
 // IsManagedPiAgentDir reports whether agentDir points strictly to a

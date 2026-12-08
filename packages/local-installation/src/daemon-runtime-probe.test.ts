@@ -244,6 +244,15 @@ describe("recommendRuntimeFromDaemon", () => {
       ]),
     ).toBe("claude");
 
+    // Pi is Linger-managed for Local Models / BYOK only and is never recommended as a subscription runtime.
+    expect(
+      recommendRuntimeFromDaemon([
+        obs("codex", "not_installed"),
+        obs("claude", "not_installed"),
+        obs("pi", "ready"),
+      ]),
+    ).toBe("claude");
+
     // Empty machine falls back to claude.
     expect(
       recommendRuntimeFromDaemon([

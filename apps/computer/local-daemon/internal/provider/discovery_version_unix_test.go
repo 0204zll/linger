@@ -33,8 +33,8 @@ if [ "$1" = "auth" ]; then echo '{"status":"ready"}'; exit 0; fi
 while IFS= read -r line; do
  case "$line" in
  *linger-probe*) echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false}}' ;;
- *linger-state*) echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"model"},"thinkingLevel":"off"}}' ;;
- *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"model"}]}}' ;;
+ *linger-state*) echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"localmodels-byok","id":"model"},"thinkingLevel":"off"}}' ;;
+ *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"model"}]}}' ;;
  esac
 done
 `
@@ -169,8 +169,9 @@ func TestDiscoveryKeepsPreferredCandidateAfterTimeout(t *testing.T) {
 
 			result, err := Discover(t.Context(), DiscoveryOptions{
 				Runtimes:     []string{"pi"},
+				ManagedPaths: map[string]string{"pi": slow},
 				BundledPaths: map[string]string{"pi": bundled},
-				Environment:  map[string]string{"PATH": pathDir, "HOME": root},
+				Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": root},
 				Timeout:      300 * time.Millisecond,
 			})
 			if err != nil {
@@ -199,13 +200,13 @@ func TestDiscoveryCandidateWalkSharesOneDeadline(t *testing.T) {
 	dirs := make([]string, candidates)
 	for i := range dirs {
 		dirs[i] = filepath.Join(root, fmt.Sprintf("bin-%02d", i))
-		executable := filepath.Join(dirs[i], "pi")
-		writeFixtureScript(t, executable, "#!/bin/sh\nif [ \"$1\" = \"--fixture-warmup\" ]; then exit 0; fi\nif [ \"$1\" = \"--version\" ]; then echo 1.5.2; exit 0; fi\necho probe >> \"$HOME/probes\"\n/bin/sleep 0.25\nexit 2\n")
+		executable := filepath.Join(dirs[i], "codex")
+		writeFixtureScript(t, executable, "#!/bin/sh\nif [ \"$1\" = \"--fixture-warmup\" ]; then exit 0; fi\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.171.0'; exit 0; fi\necho probe >> \"$HOME/probes\"\n/bin/sleep 0.25\nexit 2\n")
 		warmVersionFixture(t, executable)
 	}
 	started := time.Now()
 	result, err := Discover(t.Context(), DiscoveryOptions{
-		Runtimes:    []string{"pi"},
+		Runtimes:    []string{"codex"},
 		Environment: map[string]string{"PATH": strings.Join(dirs, string(os.PathListSeparator)), "HOME": root},
 		Timeout:     budget,
 	})
@@ -213,7 +214,7 @@ func TestDiscoveryCandidateWalkSharesOneDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	elapsed := time.Since(started)
-	first, err := filepath.EvalSymlinks(filepath.Join(dirs[0], "pi"))
+	first, err := filepath.EvalSymlinks(filepath.Join(dirs[0], "codex"))
 	if err != nil {
 		t.Fatal(err)
 	}

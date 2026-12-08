@@ -194,11 +194,14 @@ func parseArguments(rawArgs []string, options parseOptions) (command, error) {
 			return command{}, err
 		}
 		if len(args) != 1 {
-			return command{}, newError(categoryUsage, "runtime login requires one runtime: codex, claude, pi, or antigravity")
+			return command{}, newError(categoryUsage, "runtime login requires one runtime: codex, claude, or antigravity")
 		}
 		runtime, ok := runtimeAliases[args[0]]
 		if !ok {
-			return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, pi, or antigravity.", args[0]))
+			return command{}, newError(categoryUsage, fmt.Sprintf("Unknown runtime: %s. Use codex, claude, or antigravity.", args[0]))
+		}
+		if runtime == "pi" {
+			return command{}, newError(categoryUsage, "Pi is managed by Linger for local models and BYOK. Configure a local model or BYOK in Settings > Models instead.")
 		}
 		parsed.name, parsed.runtime = "runtime-login", runtime
 		return parsed, nil

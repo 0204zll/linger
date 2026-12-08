@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,7 @@ func DiscoverLive(ctx context.Context, options DiscoveryOptions, timeout time.Du
 			continue
 		}
 		workers.Go(func() {
-			check := checkLive(ctx, diagnostic, options.Environment, timeout)
+			check := checkLive(ctx, diagnostic, options.Environment, options.TempBase, timeout)
 			lock.Lock()
 			checks[diagnostic.Type] = check
 			lock.Unlock()
@@ -50,7 +51,7 @@ func DiscoverLive(ctx context.Context, options DiscoveryOptions, timeout time.Du
 	return result, checks
 }
 
-func checkLive(ctx context.Context, diagnostic RuntimeDiagnostic, environment map[string]string, timeout time.Duration) LiveCheck {
+func checkLive(ctx context.Context, diagnostic RuntimeDiagnostic, environment map[string]string, tempBase string, timeout time.Duration) LiveCheck {
 	started := time.Now()
 	var stdout, stderr string
 	var err error
@@ -58,6 +59,20 @@ func checkLive(ctx context.Context, diagnostic RuntimeDiagnostic, environment ma
 		// agy's print mode signs in only with Google; ACP, which Runs use,
 		// also accepts a Gemini API key.
 		stdout, err = antigravityLiveReply(ctx, diagnostic.ExecutablePath, environment, timeout)
+	} else if diagnostic.Type == "pi" {
+		selected := selectPiLiveCheckModel(diagnostic.Models)
+		if selected == "" {
+			err = errors.New("Pi has no Linger-managed local or BYOK model configured")
+		} else {
+			probeEnv, cleanup, envErr := preparePiProbeEnvironment(environment, tempBase)
+			if envErr != nil {
+				err = envErr
+			} else {
+				defer cleanup()
+				args := append([]string{"--model", selected}, liveCheckArgs["pi"]...)
+				stdout, stderr, err = runBoundedProbeExchange(ctx, diagnostic.ExecutablePath, args, probeEnv, "", timeout, nil)
+			}
+		}
 	} else {
 		probeEnv := environment
 		if diagnostic.Type == "claude" {
@@ -77,6 +92,20 @@ func checkLive(ctx context.Context, diagnostic RuntimeDiagnostic, environment ma
 		check.Passed = true
 	}
 	return check
+}
+
+func selectPiLiveCheckModel(models []RuntimeModel) string {
+	for _, model := range models {
+		if model.IsDefault && native.IsManagedPiModel(model.ID) {
+			return model.ID
+		}
+	}
+	for _, model := range models {
+		if native.IsManagedPiModel(model.ID) {
+			return model.ID
+		}
+	}
+	return ""
 }
 
 func liveFailureMessage(stderr string, err error) string {

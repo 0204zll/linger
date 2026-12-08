@@ -13,11 +13,22 @@ import { computersMessages } from "./computers.messages";
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 type RuntimeStatus = LocalComputer["runtimes"][number]["status"];
 
-/** Order the page suggests AI apps in when several need the same step. */
+/** Order used to pick a ready runtime across all runtimes (including managed Pi). */
 export const appOrder: readonly TeamHubLocalRuntimeType[] = [
   "claude",
   "codex",
   "pi",
+  "antigravity",
+];
+
+/**
+ * Subscription AI apps users install and sign in to on their Computer.
+ * Pi is Linger-managed for Local Models and BYOK only and is configured under
+ * Settings › Models rather than as an external subscription app.
+ */
+export const subscriptionAppOrder: readonly TeamHubLocalRuntimeType[] = [
+  "claude",
+  "codex",
   "antigravity",
 ];
 
@@ -84,8 +95,12 @@ export function appSupported(
   return order === undefined || order >= 0;
 }
 
-function firstApp(computer: LocalComputer, status: RuntimeStatus) {
-  return appOrder.find((app) => appStatus(computer, app) === status);
+function firstApp(
+  computer: LocalComputer,
+  status: RuntimeStatus,
+  order: readonly TeamHubLocalRuntimeType[] = appOrder,
+) {
+  return order.find((app) => appStatus(computer, app) === status);
 }
 
 /**
@@ -137,16 +152,21 @@ export function computerReadiness(
   const ready =
     (preferredRuntime && appStatus(computer, preferredRuntime) === "ready"
       ? preferredRuntime
-      : undefined) ?? firstApp(computer, "ready");
+      : undefined) ?? firstApp(computer, "ready", appOrder);
   if (ready) return { kind: "ready", app: ready };
-  const signIn = firstApp(computer, "authentication_required");
+  const signIn = firstApp(
+    computer,
+    "authentication_required",
+    subscriptionAppOrder,
+  );
   if (signIn) return { kind: "signIn", app: signIn };
   // An installed app that is too old or could not be checked is closer to
   // ready than an app the user has not installed yet.
-  const outdated = firstApp(computer, "incompatible");
+  const outdated = firstApp(computer, "incompatible", subscriptionAppOrder);
   if (outdated) return { kind: "updateApp", app: outdated };
   const unchecked =
-    firstApp(computer, "error") ?? firstApp(computer, "unknown");
+    firstApp(computer, "error", subscriptionAppOrder) ??
+    firstApp(computer, "unknown", subscriptionAppOrder);
   if (unchecked) return { kind: "check", app: unchecked };
   return { kind: "setUp", app: "claude" };
 }

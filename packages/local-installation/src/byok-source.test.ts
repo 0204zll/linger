@@ -670,6 +670,31 @@ describe("BYOK daemon model-source integration", () => {
     });
   });
 
+  it("normalizes legacy subscription mode with pi runtime to claude", async () => {
+    const home = await makeHome();
+    const state = path.join(home, "runtime", "localmodels", "state");
+    await privateDirectory(state);
+    await atomicPrivate(
+      path.join(state, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "subscription",
+        runtime: "pi",
+        runtime_model: null,
+        model_label: null,
+        gateway_url: null,
+        environment: {},
+      }),
+    );
+    expect(await readByokEnvironment(home)).toEqual({
+      mode: "subscription",
+      runtime: "claude",
+      runtimeModel: "",
+      environment: {},
+      gatewayUrl: undefined,
+    });
+  });
+
   async function mountWithHeartbeat(settle: "resolve" | "reject") {
     const home = await makeHome();
     const events: { kind: string; stage?: string; message: string }[] = [];

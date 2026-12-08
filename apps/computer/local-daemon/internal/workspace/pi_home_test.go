@@ -7,21 +7,37 @@ import (
 	"testing"
 )
 
-func TestPiSourceRetainsNativeAuthenticationAndManagedCLI(t *testing.T) {
+func TestPiSourceRetainsManagedProfileAndHostEnv(t *testing.T) {
 	user := t.TempDir()
-	source := map[string]string{"HOME": user, "ANTHROPIC_API_KEY": "fixture-only", "TEAMHUB_CONFIG": "managed-config", "TEAMHUB_PROFILE": "runtime", "TEAMHUB_TOKEN": "ambient-override", "TEAMHUB_HOST_URL": "ambient-url"}
+	managedDir := filepath.Join(user, "pi-home", ".pi", "agent")
+	source := map[string]string{
+		"HOME":                user,
+		"PI_CODING_AGENT_DIR": managedDir,
+		"ANTHROPIC_API_KEY":   "fixture-only",
+		"TEAMHUB_CONFIG":      "managed-config",
+		"TEAMHUB_PROFILE":     "runtime",
+		"TEAMHUB_TOKEN":       "ambient-override",
+		"TEAMHUB_HOST_URL":    "ambient-url",
+	}
 	env, err := PiSourceEnvironment(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env["PI_CODING_AGENT_DIR"] != filepath.Join(user, ".pi", "agent") || env["ANTHROPIC_API_KEY"] != "fixture-only" || env["TEAMHUB_CONFIG"] != "managed-config" || env["TEAMHUB_PROFILE"] != "runtime" {
-		t.Fatalf("Pi environment policy was not preserved: keys=%v", len(env))
+	if env["PI_CODING_AGENT_DIR"] != managedDir || env["ANTHROPIC_API_KEY"] != "fixture-only" || env["TEAMHUB_CONFIG"] != "managed-config" || env["TEAMHUB_PROFILE"] != "runtime" {
+		t.Fatalf("Pi environment policy was not preserved: env=%v", env)
 	}
 	if env["TEAMHUB_TOKEN"] != "" || env["TEAMHUB_HOST_URL"] != "" || source["TEAMHUB_TOKEN"] != "ambient-override" {
 		t.Fatal("credential overrides leaked or the source was mutated")
 	}
 	if _, err := os.Stat(filepath.Join(user, ".pi")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("preparation unexpectedly copied or created native credentials")
+		t.Fatal("preparation unexpectedly copied or created personal ~/.pi directory")
+	}
+}
+
+func TestPiSourceRejectsMissingAgentDirInsteadOfUsingPersonalHome(t *testing.T) {
+	user := t.TempDir()
+	if _, err := PiSourceEnvironment(map[string]string{"HOME": user}); err == nil {
+		t.Fatal("PiSourceEnvironment unexpectedly fell back to ~/.pi/agent")
 	}
 }
 

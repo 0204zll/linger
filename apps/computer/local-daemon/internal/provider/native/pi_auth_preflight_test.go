@@ -18,7 +18,7 @@ func TestPiModelAuthPreflightBlocksMissingCredentials(t *testing.T) {
 			piFakeStatusEnv: "not_ready",
 		})
 
-		run, authErr := h.runtime.Start(t.Context(), "go", RunSpec{Model: "anthropic/fixture", Dir: h.dir})
+		run, authErr := h.runtime.Start(t.Context(), "go", RunSpec{Model: "localmodels-byok/fixture", Dir: h.dir})
 		if !errors.Is(authErr, ErrPiModelAuthenticationRequired) {
 			t.Fatalf("start error = %v, want ErrPiModelAuthenticationRequired", authErr)
 		}
@@ -29,11 +29,30 @@ func TestPiModelAuthPreflightBlocksMissingCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := strings.TrimSpace(string(argv)), "auth\ncheck\n--model\nanthropic/fixture\n--json\n--no-refresh"; got != want {
+		if got, want := strings.TrimSpace(string(argv)), "auth\ncheck\n--model\nlocalmodels-byok/fixture\n--json\n--no-refresh"; got != want {
 			t.Fatalf("auth argv = %q, want %q", got, want)
 		}
-		if !strings.Contains(fmt.Sprint(authErr), "run pi /login") {
+		if !strings.Contains(fmt.Sprint(authErr), "Settings > Models") {
 			t.Fatalf("error %v omits the recovery hint", authErr)
+		}
+	})
+
+	t.Run("rejects_unmanaged_provider_without_running_pi", func(t *testing.T) {
+		commands := t.TempDir() + "/auth-check"
+		h := piNewHarness(t, "finish", map[string]string{
+			piFakeAuthEnv:   commands,
+			piFakeStatusEnv: "ready",
+		})
+
+		run, authErr := h.runtime.Start(t.Context(), "go", RunSpec{Model: "anthropic/claude-sonnet-4-5", Dir: h.dir})
+		if !errors.Is(authErr, ErrPiModelAuthenticationRequired) {
+			t.Fatalf("start error = %v, want ErrPiModelAuthenticationRequired", authErr)
+		}
+		if run != nil {
+			t.Fatal("blocked unmanaged model returned a run")
+		}
+		if _, err := os.Stat(commands); !os.IsNotExist(err) {
+			t.Fatalf("unmanaged model unexpectedly ran pi auth check: %v", err)
 		}
 	})
 }
@@ -46,7 +65,7 @@ func TestPiModelAuthPreflightReadyStarts(t *testing.T) {
 		"PI_AUTH_PREFLIGHT_MARKER": "child",
 	})
 
-	run := h.start(t.Context(), "go", RunSpec{Model: "deepseek/fixture"})
+	run := h.start(t.Context(), "go", RunSpec{Model: "localmodels-byok/deepseek-chat"})
 	events, outcome := piCollect(t, run)
 	if outcome.Status != statusCompleted || outcome.Output != "done" {
 		t.Fatalf("outcome = %+v", outcome)
@@ -55,7 +74,7 @@ func TestPiModelAuthPreflightReadyStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(argv); !strings.Contains(got, "deepseek/fixture") {
+	if got := string(argv); !strings.Contains(got, "localmodels-byok/deepseek-chat") {
 		t.Fatalf("auth argv = %q, want the selected model", got)
 	}
 	marker, err := os.ReadFile(commands + ".child_env")
@@ -87,7 +106,7 @@ func TestPiModelAuthPreflightSkipsDefaultAndEmptyModels(t *testing.T) {
 	for _, spec := range []RunSpec{
 		{Model: piDefaultModel},
 		{Model: ""},
-		{Model: "anthropic/default", DefaultModel: "anthropic/default"},
+		{Model: "localmodels-byok/default", DefaultModel: "localmodels-byok/default"},
 	} {
 		if _, outcome := piCollect(t, h.start(t.Context(), "go", spec)); outcome.Status != statusCompleted {
 			t.Fatalf("spec %+v outcome = %+v", spec, outcome)
@@ -99,8 +118,8 @@ func TestPiModelAuthPreflightSkipsDefaultAndEmptyModels(t *testing.T) {
 
 	// A different explicit model still runs the pre-flight even when DefaultModel is set.
 	if _, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
-		Model:        "anthropic/fixture",
-		DefaultModel: "anthropic/default",
+		Model:        "localmodels-lib-qwen/fixture",
+		DefaultModel: "localmodels-byok/default",
 	})); outcome.Status != statusCompleted {
 		t.Fatalf("explicit model outcome = %+v", outcome)
 	}
@@ -123,7 +142,7 @@ func TestPiModelAuthPreflightInconclusiveStillStarts(t *testing.T) {
 				piFakeStatusEnv: status,
 			})
 
-			run := h.start(t.Context(), "go", RunSpec{Model: "anthropic/fixture"})
+			run := h.start(t.Context(), "go", RunSpec{Model: "localmodels-byok/fixture"})
 			if _, outcome := piCollect(t, run); outcome.Status != statusCompleted {
 				t.Fatalf("outcome = %+v", outcome)
 			}
@@ -139,7 +158,7 @@ func TestPiModelAuthPreflightCallerCancelStops(t *testing.T) {
 	// Cancel while the probe is still hanging, before its own budget expires.
 	time.AfterFunc(20*time.Millisecond, cancel)
 
-	run, err := h.runtime.Start(ctx, "go", RunSpec{Model: "anthropic/fixture", Dir: h.dir})
+	run, err := h.runtime.Start(ctx, "go", RunSpec{Model: "localmodels-byok/fixture", Dir: h.dir})
 	if !errors.Is(err, context.Canceled) || run != nil {
 		t.Fatalf("start = %+v, %v, want context.Canceled and no run", run, err)
 	}
@@ -153,7 +172,7 @@ func TestPiModelAuthPreflightTimeoutStillStarts(t *testing.T) {
 	t.Cleanup(func() { piAuthCheckTimeout = previous })
 
 	h := piNewHarness(t, "finish", map[string]string{"PI_FAKE_AUTH_HANG": "1"})
-	run, err := h.runtime.Start(t.Context(), "go", RunSpec{Model: "anthropic/fixture", Dir: h.dir})
+	run, err := h.runtime.Start(t.Context(), "go", RunSpec{Model: "localmodels-byok/fixture", Dir: h.dir})
 	if err != nil || run == nil {
 		t.Fatalf("start = %+v, %v, want a run after an inconclusive auth check", run, err)
 	}
@@ -174,9 +193,9 @@ func TestPiModelAuthPreflightSkippedOnResidentAdopt(t *testing.T) {
 		piFakeAuthEnv:   commands,
 		piFakeStatusEnv: "ready",
 	})
-	h.createParked("adopt-session", RunSpec{Model: "anthropic/fixture"})
+	h.createParked("adopt-session", RunSpec{Model: "localmodels-byok/fixture"})
 
-	if _, outcome := h.turn("again", RunSpec{Model: "anthropic/fixture", ResumeID: "adopt-session"}); outcome.Status != statusCompleted {
+	if _, outcome := h.turn("again", RunSpec{Model: "localmodels-byok/fixture", ResumeID: "adopt-session"}); outcome.Status != statusCompleted {
 		t.Fatalf("adopt turn = %+v", outcome)
 	}
 	argv, err := os.ReadFile(commands)
@@ -200,7 +219,7 @@ func TestPiModelAuthPreflightPrestartBlocksMissingCredentials(t *testing.T) {
 		Dir:             h.dir,
 		PrepareOnly:     true,
 		AssignSessionID: "prestart-blocked",
-		Model:           "anthropic/fixture",
+		Model:           "localmodels-byok/fixture",
 	})
 	if !errors.Is(err, ErrPiModelAuthenticationRequired) {
 		t.Fatalf("prestart error = %v, want ErrPiModelAuthenticationRequired", err)
@@ -222,14 +241,14 @@ func TestPiModelAuthPreflightPrestartAndAdoptChecksOnce(t *testing.T) {
 
 	pre := h.prestart(RunSpec{
 		AssignSessionID: "prestart-auth-once",
-		Model:           "anthropic/fixture",
+		Model:           "localmodels-byok/fixture",
 	})
 	if pre.Status != statusCompleted || !pre.Parked {
 		t.Fatalf("prestart = %+v, want completed & parked", pre)
 	}
 	if _, outcome := h.turn("go", RunSpec{
 		AssignSessionID: "prestart-auth-once",
-		Model:           "anthropic/fixture",
+		Model:           "localmodels-byok/fixture",
 	}); outcome.Status != statusCompleted {
 		t.Fatalf("adopt turn = %+v", outcome)
 	}
@@ -266,6 +285,48 @@ func TestPiAuthCheckClassifierAgreesWithProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ClassifyPiAuthCheck(tc.stdout, tc.exit).Status; got != tc.want {
 				t.Fatalf("ClassifyPiAuthCheck(%q, %v) = %v, want %v", tc.stdout, tc.exit, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPiDefaultModelRunAndPrestartRejectAmbientProvider(t *testing.T) {
+	for _, providerName := range []string{"anthropic", ""} {
+		label := providerName
+		if label == "" {
+			label = "empty"
+		}
+		t.Run("run_"+label, func(t *testing.T) {
+			h := piNewHarness(t, "finish", map[string]string{
+				"PI_FAKE_STATE_PROVIDER": providerName,
+			})
+			run, err := h.runtime.Start(t.Context(), "go", RunSpec{Model: piDefaultModel, Dir: h.dir})
+			if err != nil {
+				if !errors.Is(err, ErrPiModelAuthenticationRequired) {
+					t.Fatalf("start err = %v, want ErrPiModelAuthenticationRequired", err)
+				}
+				return
+			}
+			_, outcome := piCollect(t, run)
+			if outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" {
+				t.Fatalf("outcome = %+v, want failed/authentication_required", outcome)
+			}
+		})
+		t.Run("prestart_"+label, func(t *testing.T) {
+			h := piNewResidentHome(t, map[string]string{
+				"PI_FAKE_STATE_PROVIDER": providerName,
+			})
+			run, err := h.runtime().Start(t.Context(), "", RunSpec{
+				Dir:             h.dir,
+				PrepareOnly:     true,
+				AssignSessionID: "prestart-ambient-" + label,
+				Model:           piDefaultModel,
+			})
+			if !errors.Is(err, ErrPiModelAuthenticationRequired) {
+				t.Fatalf("prestart err = %v, want ErrPiModelAuthenticationRequired", err)
+			}
+			if run != nil {
+				t.Fatal("blocked prestart returned a run")
 			}
 		})
 	}

@@ -24,10 +24,10 @@ import {
 } from "./computer-platform";
 import {
   appNames,
-  appOrder,
   appStatus,
   appSupported,
   runtimeStatusLabels,
+  subscriptionAppOrder,
 } from "./computer-readiness";
 import { computerSetupMessages } from "./computer-setup.messages";
 import { computersMessages } from "./computers.messages";
@@ -249,7 +249,9 @@ function AppSetup({
   tenantId: string;
 }) {
   const t = useT();
-  const apps = appOrder.filter((app) => appSupported(computer, app));
+  const apps = subscriptionAppOrder.filter((app) =>
+    appSupported(computer, app),
+  );
   const missing = apps.filter(
     (app) => appStatus(computer, app) === "not_installed",
   );

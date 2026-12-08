@@ -281,7 +281,7 @@ export const setupMessages = defineMessages("setup", {
   // The AI runtime's sign-in.
   signInTo: "Sign in to {runtime}",
   signInLeadPi:
-    "Pi needs a model provider. Run pi in a terminal to sign in, or use BYOK below; setup continues by itself.",
+    "Pi is managed by Linger for local models and BYOK. Configure BYOK below to continue.",
   signInLeadCodex:
     "Your agents run on Codex. Authorize it with your ChatGPT account to continue.",
   signInLeadClaude:

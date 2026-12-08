@@ -55,7 +55,7 @@ describe("classifyPiLocalModelsState", () => {
     const state = classifyPiLocalModelsState(undefined);
     expect(state).toEqual({ kind: "unknown" });
     expect(piAuthRequiredStatusMessage(state)).toBe(
-      computersMessages.statusSignInRequired,
+      computersMessages.statusModelNeeded,
     );
   });
 
@@ -68,7 +68,7 @@ describe("classifyPiLocalModelsState", () => {
     );
     expect(state).toEqual({ kind: "unavailable" });
     expect(piAuthRequiredStatusMessage(state)).toBe(
-      computersMessages.statusSignInRequired,
+      computersMessages.statusModelNeeded,
     );
   });
 
@@ -147,7 +147,7 @@ describe("classifyPiLocalModelsState", () => {
     );
     expect(state).toEqual({ kind: "models_installed" });
     expect(piAuthRequiredStatusMessage(state)).toBe(
-      computersMessages.statusSignInRequired,
+      computersMessages.statusModelNeeded,
     );
   });
 });

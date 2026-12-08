@@ -78,7 +78,7 @@ export const computersMessages = defineMessages("computers", {
   appSignedOut: "{app} is installed",
   signIn: "Sign in",
   appTooOld: "{app} is too old to run Agents",
-  needAiApp: "Agents need Claude Code, Codex or Pi on this computer",
+  needAiApp: "Agents need Claude Code, Codex or Antigravity on this computer",
   turnOn: "Turn it on",
   turnOnHint: "It usually reconnects by itself.",
   startApp: "Start the app",
@@ -148,7 +148,6 @@ export const computersMessages = defineMessages("computers", {
   setupAccountHint:
     "On {computer}, in the same account you used to connect it.",
   stepInstall: "Install",
-  piLoginHint: "Then type /login in Pi",
   signInPageHint: "A sign-in page opens in your browser",
   pasteIntoTerminal: "Paste into Terminal on {computer}",
   runThenSignIn: "Run this, then sign in on the page that opens",
@@ -182,7 +181,7 @@ export const computersMessages = defineMessages("computers", {
   // The gate shown until a Computer can run Another Me.
   gateTitle: "Connect your computer",
   gateIntro:
-    "Your Agents run on your own computer with Claude Code, Codex or Pi. Connect one to start.",
+    "Your Agents run on your own computer with Claude Code, Codex, Antigravity, or a local model. Connect one to start.",
   gateReady: "Your computer is ready. Creating your Another Me...",
   installTheCli: "Install the CLI",
   setUpAiApp: "Set up an AI app",

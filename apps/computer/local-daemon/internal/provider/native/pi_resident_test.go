@@ -201,7 +201,7 @@ func TestPiResidentRespawnsOnShapeMismatch(t *testing.T) {
 		first, second RunSpec
 		change        func(t *testing.T, h *piResidentHome)
 	}{
-		"model":         {first: RunSpec{Model: "fixture/a"}, second: RunSpec{Model: "fixture/b"}},
+		"model":         {first: RunSpec{Model: "localmodels-byok/a"}, second: RunSpec{Model: "localmodels-byok/b"}},
 		"thinking":      {first: RunSpec{Effort: "low"}, second: RunSpec{Effort: "high"}},
 		"system prompt": {first: RunSpec{SystemPrompt: "a"}, second: RunSpec{SystemPrompt: "b"}},
 		"delivered skills": {change: func(t *testing.T, h *piResidentHome) {
@@ -698,13 +698,13 @@ func TestPiResidentRecyclesWhenContextWindowChanges(t *testing.T) {
 	}
 
 	// First turn at 128K syncs thresholds (16384, 16384) off-lock and parks the process.
-	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 131072, stateDir); err != nil {
+	if err := SyncPiCompactionModelOverride(agentDir, "localmodels-lib-qwen/qwen3.5", 131072, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	refreshDigest()
 	_, firstOutcome := h.turn("first", RunSpec{
 		AssignSessionID: "cw-change-session",
-		Model:           "local-llama/qwen3.5",
+		Model:           "localmodels-lib-qwen/qwen3.5",
 		ContextWindow:   131072,
 	})
 	if firstOutcome.Status != statusCompleted || h.lines("spawn") != 1 {
@@ -712,13 +712,13 @@ func TestPiResidentRecyclesWhenContextWindowChanges(t *testing.T) {
 	}
 
 	// Second turn with the same 128K context window reuses the parked process.
-	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 131072, stateDir); err != nil {
+	if err := SyncPiCompactionModelOverride(agentDir, "localmodels-lib-qwen/qwen3.5", 131072, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	refreshDigest()
 	eventsSecond, secondOutcome := h.turn("second", RunSpec{
 		ResumeID:      "cw-change-session",
-		Model:         "local-llama/qwen3.5",
+		Model:         "localmodels-lib-qwen/qwen3.5",
 		ContextWindow: 131072,
 	})
 	if reused, ok := piEventReused(eventsSecond); secondOutcome.Status != statusCompleted || h.lines("spawn") != 1 || !ok || !reused {
@@ -727,13 +727,13 @@ func TestPiResidentRecyclesWhenContextWindowChanges(t *testing.T) {
 
 	// Model reloads with a 16K window: settings.json updates to (6144, 2048) and
 	// the refreshed PiConfigDigest recycles the stale parked process through settings.
-	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 16384, stateDir); err != nil {
+	if err := SyncPiCompactionModelOverride(agentDir, "localmodels-lib-qwen/qwen3.5", 16384, stateDir); err != nil {
 		t.Fatal(err)
 	}
 	refreshDigest()
 	eventsThird, thirdOutcome := h.turn("third", RunSpec{
 		ResumeID:      "cw-change-session",
-		Model:         "local-llama/qwen3.5",
+		Model:         "localmodels-lib-qwen/qwen3.5",
 		ContextWindow: 16384,
 	})
 	if reused, ok := piEventReused(eventsThird); thirdOutcome.Status != statusCompleted || h.lines("spawn") != 2 || (ok && reused) {
@@ -741,7 +741,7 @@ func TestPiResidentRecyclesWhenContextWindowChanges(t *testing.T) {
 	}
 
 	loaded := piLoadCompactionSettings(agentDir)
-	if got := piResolveKeepRecentTokens(loaded, "local-llama/qwen3.5"); got != 2048 {
+	if got := piResolveKeepRecentTokens(loaded, "localmodels-lib-qwen/qwen3.5"); got != 2048 {
 		t.Fatalf("updated keepRecentTokens = %d, want 2048", got)
 	}
 }
@@ -758,7 +758,7 @@ func TestPiRuntimeNeverWritesPersonalSettings(t *testing.T) {
 	})
 
 	if _, outcome := h.turn("hello", RunSpec{
-		Model:         "anthropic/claude-sonnet",
+		Model:         "localmodels-byok/demo",
 		ContextWindow: 16384,
 	}); outcome.Status != statusCompleted {
 		t.Fatalf("outcome = %+v", outcome)

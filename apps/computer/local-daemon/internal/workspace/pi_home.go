@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-// PiSourceEnvironment preserves one real auth.json path across Contexts, so
-// Pi's native API-key/OAuth resolution and refresh locks remain authoritative.
+// PiSourceEnvironment validates the Linger-managed PI_CODING_AGENT_DIR and
+// removes ambient TEAMHUB_* overrides without ever falling back to ~/.pi/agent.
 func PiSourceEnvironment(environment map[string]string) (map[string]string, error) {
 	result := make(map[string]string, len(environment)+1)
 	for key, value := range environment {
@@ -23,12 +23,9 @@ func PiSourceEnvironment(environment map[string]string) (map[string]string, erro
 		}
 		result[key] = value
 	}
-	root := strings.TrimSpace(result["PI_CODING_AGENT_DIR"])
+	root := strings.TrimSpace(EnvLookup(result, "PI_CODING_AGENT_DIR"))
 	if root == "" {
-		if result["HOME"] == "" {
-			return nil, errors.New("Pi source directory requires Computer user HOME")
-		}
-		root = filepath.Join(result["HOME"], ".pi", "agent")
+		return nil, errors.New("Pi source directory requires managed PI_CODING_AGENT_DIR")
 	}
 	if !filepath.IsAbs(root) {
 		return nil, errors.New("Pi source directory must be absolute")
@@ -38,6 +35,11 @@ func PiSourceEnvironment(environment map[string]string) (map[string]string, erro
 		root = canonical
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+	for key := range result {
+		if strings.EqualFold(key, "PI_CODING_AGENT_DIR") {
+			delete(result, key)
+		}
 	}
 	result["PI_CODING_AGENT_DIR"] = filepath.Clean(root)
 	return result, nil

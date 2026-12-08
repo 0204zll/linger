@@ -897,9 +897,12 @@ describe("quick Local Agent creation", () => {
       });
     const { queryClient } = renderCreation(runtime, "local");
     await choose("Local Computer", "Jenny's Mac", "Online");
-    await choose("Runtime", "Pi", "Sign-in required");
+    await choose("Runtime", "Pi", "Model needed");
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
-    expect(await screen.findByText("Or enter /login in Pi.")).toBeVisible();
+    expect(await screen.findByText("Pi needs a model")).toBeVisible();
+    expect(
+      screen.queryByText("Or enter /login in Pi."),
+    ).not.toBeInTheDocument();
     list.mockResolvedValue({
       items: [
         {
@@ -1173,8 +1176,8 @@ describe("quick Local Agent creation", () => {
       `/t/tenant-northstar/settings/models?computer=${computer.computer_id}`,
     );
     expect(
-      screen.getByText("Using the standalone Pi CLI instead?"),
-    ).toBeVisible();
+      screen.queryByText("Using the standalone Pi CLI instead?"),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
   });
 
@@ -1416,6 +1419,133 @@ describe("quick Local Agent creation", () => {
       screen.queryByText("The npm commands need Node.js."),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+  });
+
+  it("shows Linger-managed update guidance instead of npm install for an incompatible Pi runtime", async () => {
+    const runtime = await testRuntime();
+    runtime.seed.localComputers = [
+      {
+        ...runtime.seed.localComputers[0]!,
+        platform: "darwin",
+        runtimes: [
+          {
+            error_code: "RUNTIME_INCOMPATIBLE",
+            message: "pi version 0.60.0 is below minimum 0.66.1",
+            models: [],
+            status: "incompatible",
+            type: "pi",
+            version: "0.60.0",
+          },
+        ],
+      },
+    ];
+    renderCreation(runtime, "local");
+    await choose("Local Computer", "Jenny's Mac", "Online");
+    expect(await screen.findByText("Pi update required")).toBeVisible();
+    expect(
+      screen.getByText("pi version 0.60.0 is below minimum 0.66.1"),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Pi is managed by Linger. Update or reinstall Linger on Jenny's Mac to refresh the bundled Pi runtime.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("npm install -g @earendil-works/pi-coding-agent"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Needs Node.js.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+  });
+
+  it("queries and links local models for the newly connected Computer during Connect new computer setup", async () => {
+    const runtime = await testRuntime();
+    const existingComputer = runtime.seed.localComputers[0]!;
+    const newComputer = {
+      ...existingComputer,
+      computer_id: "computer-new-pi",
+      display_name: "New Pi Mac",
+      runtimes: [
+        {
+          error_code: "RUNTIME_AUTHENTICATION_REQUIRED" as const,
+          message: "No model configured",
+          models: [],
+          status: "authentication_required" as const,
+          type: "pi" as const,
+        },
+      ],
+    };
+    const list = vi
+      .spyOn(runtime.client, "listTenantLocalComputers")
+      .mockResolvedValue({ items: [existingComputer] });
+    const queriedComputerIds: string[] = [];
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      ({ params }) => {
+        const computerId = params.computerId!;
+        queriedComputerIds.push(computerId);
+        return {
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name:
+              computerId === newComputer.computer_id
+                ? newComputer.display_name
+                : existingComputer.display_name,
+            status: "online",
+          },
+          models:
+            computerId === newComputer.computer_id
+              ? [
+                  {
+                    model: {
+                      availability: { downloadable: true },
+                      context_tokens: 65_536,
+                      description: "",
+                      download: {
+                        done_bytes: 420_000_000,
+                        total_bytes: 1_000_000_000,
+                      },
+                      download_bytes: 1_000_000_000,
+                      fit: "unified",
+                      id: "qwen3-coder-30b:Q4_K_M",
+                      memory_bytes: 18_000_000_000,
+                      name: "Qwen3 Coder 30B",
+                      pi_model: "localmodels-library/qwen3-coder-30b",
+                      pool: "unified",
+                      quant: "Q4_K_M",
+                      recommended: true,
+                      state: "downloading",
+                      vision: false,
+                    },
+                    used_by: [],
+                  },
+                ]
+              : [],
+          pools: [],
+          viewer_is_owner: true,
+        };
+      },
+    );
+
+    const { queryClient } = renderCreation(runtime, "local");
+    await choose("Local Computer", "Jenny's Mac", "Online");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connect new computer" }),
+    );
+    expect(screen.getByText("Waiting for a new computer")).toBeVisible();
+
+    list.mockResolvedValue({ items: [existingComputer, newComputer] });
+    await refetchLocalComputers(queryClient);
+
+    expect(await screen.findByText("Downloading local model")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Settings › Models" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/models?computer=computer-new-pi",
+    );
+    expect(queriedComputerIds).toEqual(["computer-new-pi"]);
   });
 });
 

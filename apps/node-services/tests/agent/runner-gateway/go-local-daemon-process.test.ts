@@ -303,7 +303,7 @@ processTest(
       tenantId: owner.tenantId,
       agentActorId: "actor-pi-own-key",
     };
-    const piModel = "fixture-local/model";
+    const piModel = "localmodels-lib-fixture/model";
     const token = runnerToken(computerId, owner.tenantId, owner.ownerActorId);
     const gateway = createTestRunnerGateway({
       computerDaemonIdentityVerifier: createComputerDaemonIdentityVerifier(),
@@ -326,7 +326,7 @@ processTest(
           runtimeType: "pi",
           agentId: "agent-pi-own-key",
           agentActorId: ownKeyAnotherMe.agentActorId,
-          model: "fixture-own-key/hosted",
+          model: "localmodels-byok/hosted",
         },
       ],
     });
@@ -390,7 +390,14 @@ processTest(
       );
       const binary = path.join(root, "bin", "linger-computer-daemon");
       const config = path.join(root, "computer.json");
-      const profile = path.join(root, ".pi", "agent");
+      const profile = path.join(
+        root,
+        "daemon-state",
+        "model-source",
+        "pi-home",
+        ".pi",
+        "agent",
+      );
       const credential = path.join(root, "runner-token");
       await mkdir(profile, { recursive: true });
       await Promise.all([
@@ -399,7 +406,7 @@ processTest(
         writeFile(
           path.join(profile, "settings.json"),
           JSON.stringify({
-            defaultProvider: "fixture-local",
+            defaultProvider: "localmodels-lib-fixture",
             defaultModel: "model",
           }),
         ),
@@ -407,14 +414,14 @@ processTest(
           path.join(profile, "models.json"),
           JSON.stringify({
             providers: {
-              "fixture-local": {
+              "localmodels-lib-fixture": {
                 baseUrl: `http://127.0.0.1:${port}/v1`,
                 api: "openai-completions",
                 apiKey: "fixture",
                 models: [{ id: "model" }],
               },
-              // Stands in for the person's own endpoint and API key.
-              "fixture-own-key": {
+              // Stands in for the person's own BYOK endpoint and API key.
+              "localmodels-byok": {
                 baseUrl: `http://127.0.0.1:${port}/v1`,
                 api: "openai-completions",
                 apiKey: "fixture-own-key",
@@ -511,7 +518,7 @@ processTest(
         ),
       ).resolves.toEqual({
         output: "Wiki fixture reply.",
-        model: "fixture-own-key/hosted",
+        model: "localmodels-byok/hosted",
       });
       expect(inputs).toHaveLength(3);
       expect(inputs[2]).toContain("Own key evidence");
@@ -2747,7 +2754,7 @@ processTest(
 
     const harness = await openPresenceHarness({
       runtimeType: "pi",
-      modelId: "fixture-local/model",
+      modelId: "localmodels-byok/model",
       resolveMcpServers: async (port) => {
         const active = mcpSpecs[phase];
         return [
@@ -2868,7 +2875,14 @@ processTest(
         return false;
       },
       setup: async (root, port) => {
-        const profile = path.join(root, ".pi/agent");
+        const profile = path.join(
+          root,
+          "state",
+          "model-source",
+          "pi-home",
+          ".pi",
+          "agent",
+        );
         const realPi = path.resolve(
           process.cwd(),
           "../computer/node_modules/.bin/pi",
@@ -2887,7 +2901,7 @@ processTest(
           writeFile(
             path.join(profile, "settings.json"),
             JSON.stringify({
-              defaultProvider: "fixture-local",
+              defaultProvider: "localmodels-byok",
               defaultModel: "model",
             }),
           ),
@@ -2895,7 +2909,7 @@ processTest(
             path.join(profile, "models.json"),
             JSON.stringify({
               providers: {
-                "fixture-local": {
+                "localmodels-byok": {
                   baseUrl: `http://127.0.0.1:${port}/v1`,
                   api: "openai-completions",
                   apiKey: "fixture",

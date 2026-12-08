@@ -65,8 +65,8 @@ data: [DONE]
 			t.Fatal(err)
 		}
 	}
-	write("models.json", fmt.Sprintf(`{"providers":{"local-fixture":{"baseUrl":%q,"api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture"},{"id":"fixture-alt"}]}}}`, server.URL+"/v1"))
-	write("settings.json", `{"defaultProvider":"local-fixture","defaultModel":"fixture"}`)
+	write("models.json", fmt.Sprintf(`{"providers":{"localmodels-byok":{"baseUrl":%q,"api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture"},{"id":"fixture-alt"}]}}}`, server.URL+"/v1"))
+	write("settings.json", `{"defaultProvider":"localmodels-byok","defaultModel":"fixture"}`)
 	stableWorkDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ data: [DONE]
 				wantUser = "Fixture source.\n\nReturn only a JSON object matching this schema:\n" + string(schema)
 			}
 			result := invoker.Invoke(t.Context(), request)
-			if result.Outcome != ModelInvokeCompleted || result.Text != want || result.Model != "local-fixture/fixture" {
+			if result.Outcome != ModelInvokeCompleted || result.Text != want || result.Model != "localmodels-byok/fixture" {
 				t.Fatalf("Pi invocation = %+v", result)
 			}
 			payload := <-payloads
@@ -121,7 +121,7 @@ data: [DONE]
 			Timeout:            15 * time.Second,
 		}
 		result := invoker.Invoke(t.Context(), request)
-		if result.Outcome != ModelInvokeCompleted || result.Text != structuredReply || result.Model != "local-fixture/fixture" {
+		if result.Outcome != ModelInvokeCompleted || result.Text != structuredReply || result.Model != "localmodels-byok/fixture" {
 			t.Fatalf("Pi native json_schema invocation = %+v", result)
 		}
 		payload := <-payloads
@@ -145,16 +145,31 @@ data: [DONE]
 	})
 	t.Run("explicit model overrides Pi default", func(t *testing.T) {
 		request := ModelInvokeRequest{
-			RuntimeType: "pi", Model: "local-fixture/fixture-alt", Mode: ModelInvokeText,
+			RuntimeType: "pi", Model: "localmodels-byok/fixture-alt", Mode: ModelInvokeText,
 			ReasoningEffort: "low", Instructions: "Fixture instructions.", Input: "Fixture source.", Timeout: 15 * time.Second,
 		}
 		result := invoker.Invoke(t.Context(), request)
-		if result.Outcome != ModelInvokeCompleted || result.Text != textReply || result.Model != "local-fixture/fixture-alt" {
+		if result.Outcome != ModelInvokeCompleted || result.Text != textReply || result.Model != "localmodels-byok/fixture-alt" {
 			t.Fatalf("Pi explicit model invocation = %+v", result)
 		}
 		payload := <-payloads
 		if !strings.Contains(payload, `"model":"fixture-alt"`) {
 			t.Fatalf("unexpected request payload for explicit model: %s", payload)
+		}
+	})
+	t.Run("non-managed external model is rejected without calling upstream", func(t *testing.T) {
+		request := ModelInvokeRequest{
+			RuntimeType: "pi", Model: "anthropic/claude-sonnet-4", Mode: ModelInvokeText,
+			ReasoningEffort: "low", Instructions: "Fixture instructions.", Input: "Must not be sent.", Timeout: 15 * time.Second,
+		}
+		result := invoker.Invoke(t.Context(), request)
+		if result.Outcome != ModelInvokeRuntimeUnavailable {
+			t.Fatalf("Pi non-managed model invocation = %+v, want %q", result, ModelInvokeRuntimeUnavailable)
+		}
+		select {
+		case <-payloads:
+			t.Fatal("sent a prompt for a rejected external model")
+		default:
 		}
 	})
 	t.Run("file tools are not enabled", func(t *testing.T) {

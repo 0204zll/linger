@@ -454,7 +454,7 @@ while IFS= read -r line; do
   case "$line" in
   *linger-probe*) echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false}}' ;;
   *linger-state*) echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"localmodels","id":"gw"},"thinkingLevel":"off"}}' ;;
-  *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"builtin","id":"other"},{"provider":"localmodels","id":"gw"}]}}' ;;
+  *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"other"},{"provider":"localmodels","id":"gw"}]}}' ;;
   esac
 done
 `
@@ -1341,12 +1341,16 @@ func TestChangedInstallationsDetectsFallbackAppearingBehindIncompatibleShim(t *t
 			t.Fatal(err)
 		}
 	}
-	writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
+	managedShim := filepath.Join(shimDir, "pi")
+	fallbackPi := filepath.Join(fallbackDir, "pi")
+	writeMiseShimPi(t, managedShim, filepath.Join(root, "mise", "bin", "mise"))
 
 	options := DiscoveryOptions{
-		Runtimes:    []string{"pi"},
-		Environment: map[string]string{"PATH": shimDir + string(os.PathListSeparator) + fallbackDir, "HOME": home},
-		Timeout:     5 * time.Second,
+		Runtimes:     []string{"pi"},
+		ManagedPaths: map[string]string{"pi": managedShim},
+		BundledPaths: map[string]string{"pi": fallbackPi},
+		Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
+		Timeout:      5 * time.Second,
 	}
 	initial, err := Discover(t.Context(), options)
 	if err != nil {
@@ -1359,7 +1363,7 @@ func TestChangedInstallationsDetectsFallbackAppearingBehindIncompatibleShim(t *t
 		t.Fatalf("changed = %v before fallback candidate exists", changed)
 	}
 
-	writeFakePiScript(t, filepath.Join(fallbackDir, "pi"), "1.5.2")
+	writeFakePiScript(t, fallbackPi, "1.5.2")
 	if changed := changedInstallations(t.Context(), initial.Diagnostics, options, nil); !reflect.DeepEqual(changed, []string{"pi"}) {
 		t.Fatalf("changed = %v after fallback pi appears behind shim, want [pi]", changed)
 	}
@@ -1396,31 +1400,31 @@ func TestRuntimeWatchIgnoresCandidatesBehindTheSelectedOne(t *testing.T) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		pathDir := filepath.Join(root, "path-bin")
-		pathPi := filepath.Join(pathDir, "pi")
-		writeFakePiScript(t, pathPi, "1.5.2")
+		configuredPi := filepath.Join(root, "configured", "pi")
+		writeFakePiScript(t, configuredPi, "1.5.2")
 		managedPi := filepath.Join(root, "managed", "pi")
 		bundledPi := filepath.Join(root, "bundled", "pi")
 		writeFakePiScript(t, bundledPi, "1.5.2")
 		options := DiscoveryOptions{
-			Runtimes:     []string{"pi"},
-			ManagedPaths: map[string]string{"pi": managedPi},
-			BundledPaths: map[string]string{"pi": bundledPi},
-			Environment:  map[string]string{"PATH": pathDir, "HOME": home},
-			Timeout:      5 * time.Second,
+			Runtimes:        []string{"pi"},
+			ConfiguredPaths: map[string]string{"pi": configuredPi},
+			ManagedPaths:    map[string]string{"pi": managedPi},
+			BundledPaths:    map[string]string{"pi": bundledPi},
+			Environment:     map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
+			Timeout:         5 * time.Second,
 		}
 		initial, err := Discover(t.Context(), options)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d := initial.Diagnostics[0]; d.Status != "ready" || d.EntryPath != pathPi || len(d.candidatePaths) != 2 {
-			t.Fatalf("initial diagnostic = %+v, want ready PATH pi with two candidates", d)
+		if d := initial.Diagnostics[0]; d.Status != "ready" || d.EntryPath != configuredPi || len(d.candidatePaths) != 2 {
+			t.Fatalf("initial diagnostic = %+v, want ready configured pi with two candidates", d)
 		}
 		rewrite(t, bundledPi)
 		unchanged(t, initial.Diagnostics, options, "a lower-priority candidate changed")
 		writeFakePiScript(t, managedPi, "1.6.0")
 		unchanged(t, initial.Diagnostics, options, "a lower-priority candidate appeared")
-		if err := os.Remove(pathPi); err != nil {
+		if err := os.Remove(configuredPi); err != nil {
 			t.Fatal(err)
 		}
 		if !runtimeExecutablesChanged(initial.Diagnostics) {
@@ -1434,18 +1438,19 @@ func TestRuntimeWatchIgnoresCandidatesBehindTheSelectedOne(t *testing.T) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		shimDir := filepath.Join(root, "shims")
-		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
-		fallbackDir := filepath.Join(root, "fallback")
-		fallbackPi := filepath.Join(fallbackDir, "pi")
+		shimPi := filepath.Join(root, "shims", "pi")
+		writeMiseShimPi(t, shimPi, filepath.Join(root, "mise", "bin", "mise"))
+		fallbackPi := filepath.Join(root, "fallback", "pi")
 		writeFakePiScript(t, fallbackPi, "1.5.2")
 		bundledPi := filepath.Join(root, "bundled", "pi")
 		writeFakePiScript(t, bundledPi, "1.5.2")
 		options := DiscoveryOptions{
-			Runtimes:     []string{"pi"},
-			BundledPaths: map[string]string{"pi": bundledPi},
-			Environment:  map[string]string{"PATH": shimDir + string(os.PathListSeparator) + fallbackDir, "HOME": home},
-			Timeout:      5 * time.Second,
+			Runtimes:        []string{"pi"},
+			ConfiguredPaths: map[string]string{"pi": shimPi},
+			ManagedPaths:    map[string]string{"pi": fallbackPi},
+			BundledPaths:    map[string]string{"pi": bundledPi},
+			Environment:     map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
+			Timeout:         5 * time.Second,
 		}
 		initial, err := Discover(t.Context(), options)
 		if err != nil {
@@ -1470,14 +1475,15 @@ func TestRuntimeWatchIgnoresCandidatesBehindTheSelectedOne(t *testing.T) {
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		shimDir := filepath.Join(root, "shims")
-		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
+		shimPi := filepath.Join(root, "shims", "pi")
+		writeMiseShimPi(t, shimPi, filepath.Join(root, "mise", "bin", "mise"))
 		oldBundled := filepath.Join(root, "bundled", "pi")
 		writeFakePiScript(t, oldBundled, "0.5.0")
 		options := DiscoveryOptions{
 			Runtimes:     []string{"pi"},
+			ManagedPaths: map[string]string{"pi": shimPi},
 			BundledPaths: map[string]string{"pi": oldBundled},
-			Environment:  map[string]string{"PATH": shimDir, "HOME": home},
+			Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
 			Timeout:      5 * time.Second,
 		}
 		initial, err := Discover(t.Context(), options)

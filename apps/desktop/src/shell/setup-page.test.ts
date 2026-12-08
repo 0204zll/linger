@@ -3460,10 +3460,10 @@ describe("setup page local model plan", () => {
       },
     });
     const switcher = (value: string) =>
-      document.querySelector<HTMLButtonElement>(`[data-switch="${value}"]`)!;
-    expect(switcher("claude").dataset.detected).toBe("true");
-    expect(switcher("codex").dataset.detected).toBe("false");
-    expect(switcher("pi").dataset.detected).toBe("true");
+      document.querySelector<HTMLButtonElement>(`[data-switch="${value}"]`);
+    expect(switcher("claude")?.dataset.detected).toBe("true");
+    expect(switcher("codex")?.dataset.detected).toBe("false");
+    expect(switcher("pi")).toBeNull();
   });
 });
 

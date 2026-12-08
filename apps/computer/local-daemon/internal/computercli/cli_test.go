@@ -521,7 +521,7 @@ func TestRuntimeCheckWorksWithoutLoginOrDaemon(t *testing.T) {
 	want := "\nRuntime       Status          Next step\n" +
 		"Codex         READY           —\n" +
 		"Claude Code   NOT_INSTALLED   Install: curl -fsSL https://claude.ai/install.sh | bash\n" +
-		"Pi            NOT_INSTALLED   Install: npm install -g @earendil-works/pi-coding-agent\n" +
+		"Pi            NOT_INSTALLED   Pi is bundled with Linger for local models and BYOK\n" +
 		"Antigravity   NOT_INSTALLED   Install: curl -fsSL https://antigravity.google/cli/install.sh | bash\n" +
 		"\n1/4 runtimes ready. This computer can run agents.\n" +
 		"Model reply not verified. Run linger-computer runtime check <name> --live to verify it.\n"
@@ -535,7 +535,7 @@ func TestSingleRuntimeCheckExitCodeAndJSON(t *testing.T) {
 	if code := f.run("runtime", "check", "pi", "--json", "--config", f.configPath); code != 13 {
 		t.Fatalf("exit=%d", code)
 	}
-	want := "{\n  \"version\": 1,\n  \"ready\": 0,\n  \"total\": 1,\n  \"model_reply_checked\": false,\n  \"runtimes\": [\n    {\n      \"runtime\": \"pi\",\n      \"name\": \"Pi\",\n      \"status\": \"NOT_INSTALLED\",\n      \"next_step\": \"Install: npm install -g @earendil-works/pi-coding-agent\",\n      \"model_reply_verified\": null\n    }\n  ]\n}\n"
+	want := "{\n  \"version\": 1,\n  \"ready\": 0,\n  \"total\": 1,\n  \"model_reply_checked\": false,\n  \"runtimes\": [\n    {\n      \"runtime\": \"pi\",\n      \"name\": \"Pi\",\n      \"status\": \"NOT_INSTALLED\",\n      \"next_step\": \"Pi is bundled with Linger for local models and BYOK\",\n      \"model_reply_verified\": null\n    }\n  ]\n}\n"
 	if got := f.stdout.String(); got != want {
 		t.Fatalf("json=%q", got)
 	}

@@ -43,7 +43,17 @@ describe("computerReadiness", () => {
     ).toEqual({ app: "codex", kind: "ready" });
   });
 
-  it("asks to sign in before suggesting a new app", () => {
+  it("asks to sign in to subscription apps before suggesting a new app, ignoring unconfigured Pi", () => {
+    expect(
+      computerReadiness(
+        computer([
+          { models: [], status: "not_installed", type: "claude" },
+          { models: [], status: "authentication_required", type: "codex" },
+          { models: [], status: "authentication_required", type: "pi" },
+        ]),
+        "online",
+      ),
+    ).toEqual({ app: "codex", kind: "signIn" });
     expect(
       computerReadiness(
         computer([
@@ -52,14 +62,14 @@ describe("computerReadiness", () => {
         ]),
         "online",
       ),
-    ).toEqual({ app: "pi", kind: "signIn" });
+    ).toEqual({ app: "claude", kind: "setUp" });
     expect(computerReadiness(computer([]), "online")).toEqual({
       app: "claude",
       kind: "setUp",
     });
   });
 
-  it("points at an installed app that is outdated or unchecked before suggesting a new one", () => {
+  it("points at an installed subscription app that is outdated or unchecked before suggesting a new one", () => {
     expect(
       computerReadiness(
         computer([
@@ -73,11 +83,12 @@ describe("computerReadiness", () => {
       computerReadiness(
         computer([
           { models: [], status: "unknown", type: "claude" },
+          { models: [], status: "error", type: "antigravity" },
           { models: [], status: "error", type: "pi" },
         ]),
         "online",
       ),
-    ).toEqual({ app: "pi", kind: "check" });
+    ).toEqual({ app: "antigravity", kind: "check" });
     expect(
       computerReadiness(
         computer([{ models: [], status: "unknown", type: "codex" }]),

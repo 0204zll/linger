@@ -55,14 +55,16 @@ func (c *cli) runDoctor(ctx context.Context, parsed command) (doctorReport, erro
 	if config.codexHome != "" {
 		environment = withVariable(environment, "CODEX_HOME", config.codexHome)
 	}
+	environment = managedRuntimeEnvironment(environment, config.localModelsStateDir)
 	tempBase := ""
 	if stateCheck.Status == "pass" {
 		tempBase = filepath.Join(config.stateDirectory, "operation-tmp")
 	}
 	diagnostics, err := c.deps.diagnoseRuntimes(ctx, runtimeRequest{
-		configuredPaths: configuredPaths,
-		environment:     environment,
-		tempBase:        tempBase,
+		configuredPaths:     configuredPaths,
+		environment:         environment,
+		tempBase:            tempBase,
+		localModelsStateDir: config.localModelsStateDir,
 	}, config.enabledRuntimes)
 	if err != nil {
 		return doctorReport{}, err

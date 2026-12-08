@@ -88,7 +88,7 @@ echo OK
 	diagnostic := RuntimeDiagnostic{Type: "claude", ExecutablePath: claude, Status: "ready"}
 
 	callerEnv := map[string]string{"HOME": root, "PATH": root}
-	check := checkLive(context.Background(), diagnostic, callerEnv, 5*time.Second)
+	check := checkLive(context.Background(), diagnostic, callerEnv, "", 5*time.Second)
 	if !check.Passed || check.Reply != "OK" {
 		t.Fatalf("default checkLive(claude) = %+v, want passed OK", check)
 	}
@@ -102,8 +102,69 @@ echo OK
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0",
 		"EXPECTED_NONESSENTIAL":                    "0",
 	}
-	overrideCheck := checkLive(context.Background(), diagnostic, overrideEnv, 5*time.Second)
+	overrideCheck := checkLive(context.Background(), diagnostic, overrideEnv, "", 5*time.Second)
 	if !overrideCheck.Passed || overrideCheck.Reply != "OK" {
 		t.Fatalf("override checkLive(claude) = %+v, want passed OK", overrideCheck)
+	}
+}
+
+func TestCheckLivePiIsolatesEnvironmentAndSelectsManagedModel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX script")
+	}
+	root := t.TempDir()
+	pi := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+if [ -n "$TEAMHUB_EXTRA_SECRET" ]; then
+  echo "leaked TEAMHUB_EXTRA_SECRET" >&2
+  exit 11
+fi
+case "$PI_CODING_AGENT_DIR" in
+  "$EXPECTED_TEMP_BASE"/linger-pi-probe-*) ;;
+  *)
+    echo "unexpected PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR" >&2
+    exit 12 ;;
+esac
+if [ "$1" != "--model" ] || [ "$2" != "localmodels-byok/fixture" ] || [ "$3" != "-p" ]; then
+  echo "unexpected args: $*" >&2
+  exit 13
+fi
+echo OK
+`
+	if err := os.WriteFile(pi, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := RuntimeDiagnostic{
+		Type:           "pi",
+		ExecutablePath: pi,
+		Status:         "ready",
+		Models: []RuntimeModel{
+			{ID: "localmodels-byok/fixture", IsDefault: true},
+		},
+	}
+	tempBase := filepath.Join(root, "tmp")
+	if err := os.MkdirAll(tempBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expectedTempBase := tempBase
+	if resolved, err := filepath.EvalSymlinks(tempBase); err == nil {
+		expectedTempBase = resolved
+	}
+	callerEnv := map[string]string{
+		"HOME":                 root,
+		"PATH":                 root,
+		"ANTHROPIC_API_KEY":    "sk-ambient-host-secret",
+		"TEAMHUB_EXTRA_SECRET": "must-be-scrubbed",
+		"EXPECTED_TEMP_BASE":   expectedTempBase,
+	}
+	check := checkLive(context.Background(), diagnostic, callerEnv, tempBase, 5*time.Second)
+	if !check.Passed || check.Reply != "OK" {
+		t.Fatalf("checkLive(pi) = %+v, want passed OK", check)
+	}
+
+	unmanaged := diagnostic
+	unmanaged.Models = []RuntimeModel{{ID: "anthropic/claude-sonnet-4-5", IsDefault: true}}
+	if rejected := checkLive(context.Background(), unmanaged, callerEnv, tempBase, 5*time.Second); rejected.Passed {
+		t.Fatalf("checkLive(pi unmanaged) unexpectedly passed: %+v", rejected)
 	}
 }

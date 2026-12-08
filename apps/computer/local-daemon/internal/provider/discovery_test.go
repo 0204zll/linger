@@ -697,13 +697,21 @@ func TestResolveExecutableCandidatesBundledPathsPrecedenceAndFallback(t *testing
 		}
 	}
 
-	// User PATH beats BundledPaths.
+	// Pi ignores user PATH and resolves BundledPaths directly.
 	got := firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		BundledPaths: map[string]string{"pi": bundledPi},
 		Environment:  map[string]string{"PATH": userBin, "HOME": home},
 	})
-	if got != userPi {
-		t.Fatalf("user PATH vs bundled: got %q; want %q", got, userPi)
+	if got != bundledPi {
+		t.Fatalf("user PATH vs bundled: got %q; want %q", got, bundledPi)
+	}
+
+	// Without ConfiguredPaths, ManagedPaths, or BundledPaths, Pi is not discovered from user PATH.
+	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
+		Environment: map[string]string{"PATH": userBin, "HOME": home},
+	})
+	if got != "" {
+		t.Fatalf("user PATH only for pi: got %q; want empty", got)
 	}
 
 	// BundledPaths is used when PATH has no pi.
@@ -723,7 +731,7 @@ func TestResolveExecutableCandidatesBundledPathsPrecedenceAndFallback(t *testing
 		t.Fatalf("exclusive configured path: got %+v; want only %q", all, configuredPi)
 	}
 
-	// Valid ConfiguredPaths beats both PATH and BundledPaths.
+	// Valid ConfiguredPaths beats BundledPaths and ignores user PATH.
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": configuredPi},
 		BundledPaths:    map[string]string{"pi": bundledPi},
@@ -733,15 +741,15 @@ func TestResolveExecutableCandidatesBundledPathsPrecedenceAndFallback(t *testing
 		t.Fatalf("valid configured vs PATH/bundled: got %q; want %q", got, configuredPi)
 	}
 
-	// Stale ConfiguredPaths["pi"] falls back to PATH first, then BundledPaths.
+	// Stale ConfiguredPaths["pi"] falls back directly to BundledPaths, ignoring user PATH.
 	stalePi := filepath.Join(root, "moved-app", "pi")
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": stalePi},
 		BundledPaths:    map[string]string{"pi": bundledPi},
 		Environment:     map[string]string{"PATH": userBin, "HOME": home},
 	})
-	if got != userPi {
-		t.Fatalf("stale configured fallback to PATH: got %q; want %q", got, userPi)
+	if got != bundledPi {
+		t.Fatalf("stale configured fallback with user PATH: got %q; want %q", got, bundledPi)
 	}
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": stalePi},
@@ -752,7 +760,7 @@ func TestResolveExecutableCandidatesBundledPathsPrecedenceAndFallback(t *testing
 		t.Fatalf("stale configured fallback to bundled: got %q; want %q", got, bundledPi)
 	}
 
-	// Dangling symlink in ConfiguredPaths["pi"] also falls back to PATH first, then BundledPaths.
+	// Dangling symlink in ConfiguredPaths["pi"] also falls back to BundledPaths, ignoring user PATH.
 	danglingPi := filepath.Join(root, "dangling-pi")
 	if err := os.Symlink(stalePi, danglingPi); err != nil {
 		t.Fatal(err)
@@ -762,8 +770,8 @@ func TestResolveExecutableCandidatesBundledPathsPrecedenceAndFallback(t *testing
 		BundledPaths:    map[string]string{"pi": bundledPi},
 		Environment:     map[string]string{"PATH": userBin, "HOME": home},
 	})
-	if got != userPi {
-		t.Fatalf("dangling symlink configured fallback to PATH: got %q; want %q", got, userPi)
+	if got != bundledPi {
+		t.Fatalf("dangling symlink configured fallback with user PATH: got %q; want %q", got, bundledPi)
 	}
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": danglingPi},
@@ -816,8 +824,7 @@ func TestResolveExecutableCandidatesManagedPathsPrecedenceAndFallback(t *testing
 		}
 	}
 
-	// Valid ConfiguredPaths leads PATH, ManagedPaths, and BundledPaths, which
-	// stay behind it as fallbacks.
+	// Valid ConfiguredPaths leads ManagedPaths and BundledPaths; user PATH is excluded for Pi.
 	all := resolveExecutableCandidates(t.Context(), "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": configuredPi},
 		ManagedPaths:    map[string]string{"pi": managedPi},
@@ -829,36 +836,38 @@ func TestResolveExecutableCandidatesManagedPathsPrecedenceAndFallback(t *testing
 		entries = append(entries, candidate.entry)
 		sources = append(sources, candidate.source)
 	}
-	if want := []string{configuredPi, userPi, managedPi, bundledPi}; !slices.Equal(entries, want) {
-		t.Fatalf("configured vs PATH/managed/bundled: got %q; want %q", entries, want)
+	if want := []string{configuredPi, managedPi, bundledPi}; !slices.Equal(entries, want) {
+		t.Fatalf("configured vs managed/bundled: got %q; want %q", entries, want)
 	}
-	if want := []string{"configured", "path", "managed", "bundled"}; !slices.Equal(sources, want) {
+	if want := []string{"configured", "managed", "bundled"}; !slices.Equal(sources, want) {
 		t.Fatalf("candidate sources = %q; want %q", sources, want)
 	}
 
 	// The same file reached twice is probed once, at its higher priority.
-	if err := os.Symlink(managedPi, filepath.Join(emptyBin, "pi")); err != nil {
+	linkedManagedPi := filepath.Join(emptyBin, "pi")
+	if err := os.Symlink(managedPi, linkedManagedPi); err != nil {
 		t.Fatal(err)
 	}
 	all = resolveExecutableCandidates(t.Context(), "pi", "pi", DiscoveryOptions{
-		ManagedPaths: map[string]string{"pi": managedPi},
-		Environment:  map[string]string{"PATH": emptyBin, "HOME": home},
+		ConfiguredPaths: map[string]string{"pi": linkedManagedPi},
+		ManagedPaths:    map[string]string{"pi": managedPi},
+		Environment:     map[string]string{"PATH": emptyBin, "HOME": home},
 	})
-	if len(all) != 1 || all[0].entry != filepath.Join(emptyBin, "pi") || all[0].source != "path" {
-		t.Fatalf("duplicate canonical candidates = %+v; want one PATH entry", all)
+	if len(all) != 1 || all[0].entry != linkedManagedPi || all[0].source != "configured" {
+		t.Fatalf("duplicate canonical candidates = %+v; want one configured entry", all)
 	}
-	if err := os.Remove(filepath.Join(emptyBin, "pi")); err != nil {
+	if err := os.Remove(linkedManagedPi); err != nil {
 		t.Fatal(err)
 	}
 
-	// User PATH beats ManagedPaths and BundledPaths.
+	// ManagedPaths beats BundledPaths and ignores user PATH.
 	got := firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ManagedPaths: map[string]string{"pi": managedPi},
 		BundledPaths: map[string]string{"pi": bundledPi},
 		Environment:  map[string]string{"PATH": userBin, "HOME": home},
 	})
-	if got != userPi {
-		t.Fatalf("user PATH vs managed/bundled: got %q; want %q", got, userPi)
+	if got != managedPi {
+		t.Fatalf("managed vs bundled with user PATH: got %q; want %q", got, managedPi)
 	}
 
 	// ManagedPaths beats BundledPaths when user PATH has no pi.
@@ -882,7 +891,7 @@ func TestResolveExecutableCandidatesManagedPathsPrecedenceAndFallback(t *testing
 		t.Fatalf("stale managed fallback to bundled: got %q; want %q", got, bundledPi)
 	}
 
-	// Stale ConfiguredPaths falls back through PATH -> ManagedPaths -> BundledPaths.
+	// Stale ConfiguredPaths falls back through ManagedPaths -> BundledPaths (ignoring user PATH).
 	staleConfiguredPi := filepath.Join(root, "missing-configured", "pi")
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": staleConfiguredPi},
@@ -890,8 +899,8 @@ func TestResolveExecutableCandidatesManagedPathsPrecedenceAndFallback(t *testing
 		BundledPaths:    map[string]string{"pi": bundledPi},
 		Environment:     map[string]string{"PATH": userBin, "HOME": home},
 	})
-	if got != userPi {
-		t.Fatalf("stale configured fallback to PATH: got %q; want %q", got, userPi)
+	if got != managedPi {
+		t.Fatalf("stale configured fallback with user PATH: got %q; want %q", got, managedPi)
 	}
 	got = firstCandidateEntry(t, "pi", "pi", DiscoveryOptions{
 		ConfiguredPaths: map[string]string{"pi": staleConfiguredPi},
@@ -1019,9 +1028,9 @@ if [ "$1" = "--mode" ] && [ "$2" = "rpc" ]; then
   while IFS= read -r line; do
     case "$line" in
     *linger-probe*)
-      echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"model":{"provider":"fixture","id":"model"},"thinkingLevel":"high"}}' ;;
+      echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"model":{"provider":"localmodels-byok","id":"model"},"thinkingLevel":"high"}}' ;;
     *linger-models*)
-      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"model","name":"Fixture Model","reasoning":true,"contextWindow":128000}]}}' ;;
+      echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"model","name":"Fixture Model","reasoning":true,"contextWindow":128000}]}}' ;;
     esac
   done
   exit 0
@@ -1057,7 +1066,7 @@ exit 2
 	}
 }
 
-func TestDiscoverSkipsIncompatiblePathShimAndFallsBackToBundledPi(t *testing.T) {
+func TestDiscoverSkipsIncompatibleManagedCandidateAndFallsBackToBundledPi(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses POSIX scripts and symlinks")
 	}
@@ -1068,18 +1077,19 @@ func TestDiscoverSkipsIncompatiblePathShimAndFallsBackToBundledPi(t *testing.T) 
 
 	root := t.TempDir()
 	home := filepath.Join(root, "users", "person")
-	shimDir := filepath.Join(home, ".local", "share", "mise", "shims")
-	shimPi := filepath.Join(shimDir, "pi")
+	managedDir := filepath.Join(home, ".linger", "runtime", "harness", "tools", "pi", "2.0.0")
+	managedPi := filepath.Join(managedDir, "pi")
 	miseTarget := filepath.Join(root, "homebrew", "Cellar", "mise", "2026.1.0", "bin", "mise")
-	writeMiseShimPi(t, shimPi, miseTarget)
+	writeMiseShimPi(t, managedPi, miseTarget)
 
 	bundledPi := filepath.Join(root, "app", "bundled-pi", "pi")
 	writeFakePiScript(t, bundledPi, "1.5.2")
 
 	result, err := Discover(context.Background(), DiscoveryOptions{
 		Runtimes:     []string{"pi"},
+		ManagedPaths: map[string]string{"pi": managedPi},
 		BundledPaths: map[string]string{"pi": bundledPi},
-		Environment:  map[string]string{"PATH": shimDir, "HOME": home},
+		Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
 		Timeout:      5 * time.Second,
 	})
 	if err != nil {
@@ -1103,8 +1113,8 @@ func TestDiscoverSkipsIncompatiblePathShimAndFallsBackToBundledPi(t *testing.T) 
 	for _, want := range []string{
 		`"msg":"runner.runtime_discovery.candidate_skipped"`,
 		`"runtime_type":"pi"`,
-		`"source":"path"`,
-		`"entry":"~/.local/share/mise/shims/pi"`,
+		`"source":"managed"`,
+		`"entry":"~/.linger/runtime/harness/tools/pi/2.0.0/pi"`,
 		`"code":"RUNTIME_INCOMPATIBLE"`,
 		`"remaining_candidates":1`,
 	} {
@@ -1117,49 +1127,51 @@ func TestDiscoverSkipsIncompatiblePathShimAndFallsBackToBundledPi(t *testing.T) 
 	}
 }
 
-func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure(t *testing.T) {
+func TestDiscoverFallsBackAcrossManagedAndBundledPiCandidatesAndPreservesFirstFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses POSIX scripts and symlinks")
 	}
 
-	t.Run("broken first PATH entry falls back to second PATH candidate before bundled", func(t *testing.T) {
+	t.Run("broken configured candidate falls back to managed before bundled", func(t *testing.T) {
 		root := t.TempDir()
 		home := filepath.Join(root, "home")
 		badDir := filepath.Join(root, "bad-bin")
-		goodDir := filepath.Join(root, "good-bin")
 		for _, dir := range []string{home, badDir} {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(badDir, "pi"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		badConfigured := filepath.Join(badDir, "pi")
+		if err := os.WriteFile(badConfigured, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		secondPathPi := filepath.Join(goodDir, "pi")
-		writeFakePiScript(t, secondPathPi, "1.3.0")
+		managedPi := filepath.Join(root, "managed", "pi")
+		writeFakePiScript(t, managedPi, "1.6.0")
 		bundledPi := filepath.Join(root, "bundled", "pi")
 		writeFakePiScript(t, bundledPi, "1.5.2")
 
 		result, err := Discover(context.Background(), DiscoveryOptions{
-			Runtimes:     []string{"pi"},
-			BundledPaths: map[string]string{"pi": bundledPi},
-			Environment:  map[string]string{"PATH": badDir + string(os.PathListSeparator) + goodDir, "HOME": home},
-			Timeout:      5 * time.Second,
+			Runtimes:        []string{"pi"},
+			ConfiguredPaths: map[string]string{"pi": badConfigured},
+			ManagedPaths:    map[string]string{"pi": managedPi},
+			BundledPaths:    map[string]string{"pi": bundledPi},
+			Environment:     map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
+			Timeout:         5 * time.Second,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		canonicalSecond, err := filepath.EvalSymlinks(secondPathPi)
+		canonicalManaged, err := filepath.EvalSymlinks(managedPi)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := result.Diagnostics[0]
-		if got.Status != "ready" || got.Version != "1.3.0" || got.ExecutablePath != canonicalSecond {
-			t.Fatalf("pi diagnostic = %+v, want second PATH candidate %s (1.3.0)", got, canonicalSecond)
+		if got.Status != "ready" || got.Version != "1.6.0" || got.ExecutablePath != canonicalManaged {
+			t.Fatalf("pi diagnostic = %+v, want managed candidate %s (1.6.0)", got, canonicalManaged)
 		}
 	})
 
-	t.Run("valid PATH candidate still takes precedence over managed and bundled", func(t *testing.T) {
+	t.Run("valid PATH candidate is ignored in favor of managed and bundled", func(t *testing.T) {
 		root := t.TempDir()
 		home := filepath.Join(root, "home")
 		if err := os.MkdirAll(home, 0o700); err != nil {
@@ -1183,39 +1195,6 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		if err != nil {
 			t.Fatal(err)
 		}
-		canonicalUser, err := filepath.EvalSymlinks(userPi)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := result.Diagnostics[0]
-		if got.Status != "ready" || got.Version != "1.3.0" || got.ExecutablePath != canonicalUser {
-			t.Fatalf("pi diagnostic = %+v, want user PATH candidate %s", got, canonicalUser)
-		}
-	})
-
-	t.Run("incompatible PATH shim falls back to managed Pi before bundled Pi", func(t *testing.T) {
-		root := t.TempDir()
-		home := filepath.Join(root, "home")
-		if err := os.MkdirAll(home, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		shimDir := filepath.Join(root, "shims")
-		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), filepath.Join(root, "mise", "bin", "mise"))
-		managedPi := filepath.Join(root, "managed", "pi")
-		writeFakePiScript(t, managedPi, "1.6.0")
-		bundledPi := filepath.Join(root, "bundled", "pi")
-		writeFakePiScript(t, bundledPi, "1.5.2")
-
-		result, err := Discover(context.Background(), DiscoveryOptions{
-			Runtimes:     []string{"pi"},
-			ManagedPaths: map[string]string{"pi": managedPi},
-			BundledPaths: map[string]string{"pi": bundledPi},
-			Environment:  map[string]string{"PATH": shimDir, "HOME": home},
-			Timeout:      5 * time.Second,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		canonicalManaged, err := filepath.EvalSymlinks(managedPi)
 		if err != nil {
 			t.Fatal(err)
@@ -1226,22 +1205,54 @@ func TestDiscoverFallsBackAcrossPathAndManagedCandidatesAndPreservesFirstFailure
 		}
 	})
 
+	t.Run("incompatible managed candidate falls back to bundled Pi", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		managedPi := filepath.Join(root, "managed", "pi")
+		writeMiseShimPi(t, managedPi, filepath.Join(root, "mise", "bin", "mise"))
+		bundledPi := filepath.Join(root, "bundled", "pi")
+		writeFakePiScript(t, bundledPi, "1.5.2")
+
+		result, err := Discover(context.Background(), DiscoveryOptions{
+			Runtimes:     []string{"pi"},
+			ManagedPaths: map[string]string{"pi": managedPi},
+			BundledPaths: map[string]string{"pi": bundledPi},
+			Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
+			Timeout:      5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalBundled, err := filepath.EvalSymlinks(bundledPi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := result.Diagnostics[0]
+		if got.Status != "ready" || got.Version != "1.5.2" || got.ExecutablePath != canonicalBundled {
+			t.Fatalf("pi diagnostic = %+v, want bundled candidate %s", got, canonicalBundled)
+		}
+	})
+
 	t.Run("all incompatible candidates preserve highest-priority failure diagnostic", func(t *testing.T) {
 		root := t.TempDir()
 		home := filepath.Join(root, "home")
 		if err := os.MkdirAll(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		shimDir := filepath.Join(root, "shims")
+		managedPi := filepath.Join(root, "managed", "pi")
 		miseTarget := filepath.Join(root, "mise", "bin", "mise")
-		writeMiseShimPi(t, filepath.Join(shimDir, "pi"), miseTarget)
+		writeMiseShimPi(t, managedPi, miseTarget)
 		oldBundled := filepath.Join(root, "bundled", "pi")
 		writeFakePiScript(t, oldBundled, "0.5.0")
 
 		result, err := Discover(context.Background(), DiscoveryOptions{
 			Runtimes:     []string{"pi"},
+			ManagedPaths: map[string]string{"pi": managedPi},
 			BundledPaths: map[string]string{"pi": oldBundled},
-			Environment:  map[string]string{"PATH": shimDir, "HOME": home},
+			Environment:  map[string]string{"PATH": "/usr/bin:/bin", "HOME": home},
 			Timeout:      5 * time.Second,
 		})
 		if err != nil {

@@ -12,8 +12,6 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { computerSetupMessages as m } from "./computer-setup.messages";
 import { computersMessages } from "./computers.messages";
-import { LocalRuntimeAuthenticationGuidance } from "./local-runtime-authentication-guidance";
-import type { SignInComputer } from "./local-runtime-commands";
 
 export type PiLocalModelsState =
   | {
@@ -84,6 +82,8 @@ export function classifyPiLocalModelsState(
 /**
  * Dropdown status message for Pi when its Runtime reports
  * `authentication_required`, refined by the Computer's local-models library.
+ * Pi is Linger-managed for Local Models and BYOK only, so it never asks for
+ * standalone CLI sign-in.
  */
 export function piAuthRequiredStatusMessage(
   state: PiLocalModelsState,
@@ -95,16 +95,14 @@ export function piAuthRequiredStatusMessage(
       return computersMessages.statusLoadingModel;
     case "no_local_model":
     case "download_stopped":
-      return computersMessages.statusModelNeeded;
     case "models_installed":
     case "unavailable":
     case "unknown":
-      return computersMessages.statusSignInRequired;
+      return computersMessages.statusModelNeeded;
   }
 }
 
 export interface PiRuntimeSetupGuidanceProps {
-  readonly computer?: SignInComputer;
   readonly computerName: string;
   readonly isLoadingModels?: boolean;
   readonly modelsLink: (text: string) => ReactNode;
@@ -112,13 +110,11 @@ export interface PiRuntimeSetupGuidanceProps {
 }
 
 /**
- * Guidance when Pi reports `authentication_required`. When the Computer has a
- * local-models library, explains whether a local model is downloading, loading,
- * stopped, or not yet downloaded and links directly to Settings › Models,
- * keeping standalone CLI sign-in under a secondary disclosure.
+ * Guidance when Pi is not ready yet. Explains whether a local model is
+ * downloading, loading, stopped, or not yet configured and links directly to
+ * Settings › Models for Local Models and BYOK.
  */
 export function PiRuntimeSetupGuidance({
-  computer,
   computerName,
   isLoadingModels = false,
   modelsLink,
@@ -192,82 +188,51 @@ export function PiRuntimeSetupGuidance({
     );
   }
 
-  if (
-    state.kind === "no_local_model" ||
-    state.kind === "download_stopped" ||
-    state.kind === "models_installed"
-  ) {
-    return (
-      <div
-        className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-sm text-app-body"
-        role="status"
-      >
-        {state.kind === "download_stopped" ? (
-          <>
-            <p className="font-medium text-foreground">
-              {t(m.piDownloadStoppedTitle)}
-            </p>
-            <p className="mt-1 text-muted-foreground">
-              <RichMessage
-                message={m.piDownloadStoppedBody}
-                tags={{ link: modelsLink }}
-                values={{ computer: computerName, model: state.modelName }}
-              />
-            </p>
-          </>
-        ) : state.kind === "models_installed" ? (
-          <>
-            <p className="font-medium text-foreground">
-              {t(m.piCredentialsOrSourceTitle)}
-            </p>
-            <p className="mt-1 text-muted-foreground">
-              <RichMessage
-                message={m.piCredentialsOrSourceBody}
-                tags={{ link: modelsLink }}
-                values={{ computer: computerName }}
-              />
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="font-medium text-foreground">
-              {t(m.piNeedsModelTitle)}
-            </p>
-            <p className="mt-1 text-muted-foreground">
-              <RichMessage
-                message={m.piNeedsModelBody}
-                tags={{ link: modelsLink }}
-                values={{ computer: computerName }}
-              />
-            </p>
-          </>
-        )}
-        <details className="mt-2.5 pt-2 text-xs text-muted-foreground">
-          <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
-            {t(m.piStandaloneCliToggle)}
-          </summary>
-          <div className="mt-2 text-sm text-app-body">
-            <LocalRuntimeAuthenticationGuidance
-              computer={computer}
-              computerName={computerName}
-              runtimeType="pi"
-            />
-          </div>
-        </details>
-      </div>
-    );
-  }
-
   return (
     <div
       className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-sm text-app-body"
       role="status"
     >
-      <LocalRuntimeAuthenticationGuidance
-        computer={computer}
-        computerName={computerName}
-        runtimeType="pi"
-      />
+      {state.kind === "download_stopped" ? (
+        <>
+          <p className="font-medium text-foreground">
+            {t(m.piDownloadStoppedTitle)}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            <RichMessage
+              message={m.piDownloadStoppedBody}
+              tags={{ link: modelsLink }}
+              values={{ computer: computerName, model: state.modelName }}
+            />
+          </p>
+        </>
+      ) : state.kind === "models_installed" ? (
+        <>
+          <p className="font-medium text-foreground">
+            {t(m.piCredentialsOrSourceTitle)}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            <RichMessage
+              message={m.piCredentialsOrSourceBody}
+              tags={{ link: modelsLink }}
+              values={{ computer: computerName }}
+            />
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="font-medium text-foreground">
+            {t(m.piNeedsModelTitle)}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            <RichMessage
+              message={m.piNeedsModelBody}
+              tags={{ link: modelsLink }}
+              values={{ computer: computerName }}
+            />
+          </p>
+        </>
+      )}
     </div>
   );
 }

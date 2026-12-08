@@ -398,10 +398,11 @@ func TestExecutorReturnsSessionNotFoundWithoutSilentFallback(t *testing.T) {
 					}}, nil
 				},
 			}
+			home := t.TempDir()
 			execution, err := executor.Start(t.Context(), OperationSpec{
 				OperationKind: "run.start", Provider: provider, ExecutablePath: "/bin/" + provider,
 				WorkingDirectory: t.TempDir(), TaskID: "missing-" + provider, ResumeSessionID: "legacy-session",
-				Environment: map[string]string{"HOME": t.TempDir()},
+				Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
 				TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
 			}, func(context.Context, protocol.Event) error { return nil })
 			if err != nil {
@@ -461,16 +462,17 @@ func TestExecutorPrepareProviderAntigravityAndNotEligiblePropagation(t *testing.
 	t.Run("model authentication required", func(t *testing.T) {
 		// The Pi pre-flight has no provider response to classify, so the
 		// code must come from the sentinel or the Run reads as execution_failed.
+		home := t.TempDir()
 		executor := Executor{
 			RuntimeHomeRoot: t.TempDir(),
 			NewBackend: func(string, native.Profile) (native.Runtime, error) {
-				return failingStartBackend{err: fmt.Errorf("%w: Pi model %q has no credentials on this Computer: configure the provider's API key as the Computer user or run pi /login", native.ErrPiModelAuthenticationRequired, "anthropic/claude-haiku-4-5")}, nil
+				return failingStartBackend{err: fmt.Errorf("%w: Pi model %q has no credentials on this Computer: configure a local model or BYOK provider in Settings > Models", native.ErrPiModelAuthenticationRequired, "localmodels-byok/demo")}, nil
 			},
 		}
 		execution, err := executor.Start(t.Context(), OperationSpec{
 			OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
 			WorkingDirectory: t.TempDir(), TaskID: "model-auth-required",
-			Environment: map[string]string{"HOME": t.TempDir()},
+			Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
 			TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
 		}, func(context.Context, protocol.Event) error { return nil })
 		if err != nil {
@@ -480,12 +482,12 @@ func TestExecutorPrepareProviderAntigravityAndNotEligiblePropagation(t *testing.
 		if result.Status != "failed" || result.FailureCode != "authentication_required" {
 			t.Fatalf("result=%+v, want failed authentication_required", result)
 		}
-		if !strings.Contains(result.Error, "anthropic/claude-haiku-4-5") || !strings.Contains(result.Error, "no credentials") {
+		if !strings.Contains(result.Error, "localmodels-byok/demo") || !strings.Contains(result.Error, "no credentials") {
 			t.Fatalf("result.Error=%q, want the model id and the missing-credential hint", result.Error)
 		}
 		// The recovery hint must reach the client: the daemon only publishes
 		// PublicDetail, so Error alone would strand it in the Daemon log.
-		if !strings.Contains(result.PublicDetail, "run pi /login") {
+		if !strings.Contains(result.PublicDetail, "Settings > Models") {
 			t.Fatalf("result.PublicDetail=%q, want the recovery hint", result.PublicDetail)
 		}
 	})
@@ -525,10 +527,11 @@ func TestExecutorFlushesStalledSingleLineReasoning(t *testing.T) {
 			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
 		},
 	}
+	home := t.TempDir()
 	execution, err := executor.Start(t.Context(), OperationSpec{
 		OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
 		WorkingDirectory: t.TempDir(), TaskID: "stalled-reasoning",
-		Environment: map[string]string{"HOME": t.TempDir()},
+		Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
 		TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
 	}, func(_ context.Context, event protocol.Event) error {
 		var payload map[string]any
@@ -605,10 +608,11 @@ func TestExecutorDebouncesReasoningFlushWhileStreaming(t *testing.T) {
 			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
 		},
 	}
+	home := t.TempDir()
 	execution, err := executor.Start(t.Context(), OperationSpec{
 		OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
 		WorkingDirectory: t.TempDir(), TaskID: "debounced-reasoning",
-		Environment: map[string]string{"HOME": t.TempDir()},
+		Environment: map[string]string{"HOME": home, "PI_CODING_AGENT_DIR": filepath.Join(home, "pi-agent")},
 		TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
 	}, func(_ context.Context, event protocol.Event) error {
 		var payload map[string]any
@@ -766,7 +770,8 @@ func TestExecutorPiSyncsManagedCompactionBeforeDigestAndLeavesPersonalUntouched(
 		t.Fatalf("unverified directory modified: %q (%v)", rawUnverified, err)
 	}
 
-	// A personal ~/.pi/agent directory is never modified.
+	// A personal ~/.pi/agent directory is never modified, and Pi never falls back
+	// to HOME when PI_CODING_AGENT_DIR is omitted.
 	personalDir := filepath.Join(root, "user-home", ".pi", "agent")
 	if err := os.MkdirAll(personalDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -775,7 +780,11 @@ func TestExecutorPiSyncsManagedCompactionBeforeDigestAndLeavesPersonalUntouched(
 	if err := os.WriteFile(filepath.Join(personalDir, "settings.json"), []byte(personalOriginal), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_ = runWithEnv(map[string]string{"HOME": filepath.Join(root, "user-home")}, 16384, true)
+	executor.SyncPiCompactionSettings(specFor(map[string]string{"HOME": filepath.Join(root, "user-home")}, 16384))
+	if _, err := executor.Start(t.Context(), specFor(map[string]string{"HOME": filepath.Join(root, "user-home")}, 16384), func(context.Context, protocol.Event) error { return nil }); err == nil {
+		t.Fatal("Start succeeded without PI_CODING_AGENT_DIR; expected managed profile requirement error")
+	}
+	_ = runWithEnv(map[string]string{"HOME": filepath.Join(root, "user-home"), "PI_CODING_AGENT_DIR": personalDir}, 16384, true)
 	rawPersonal, err := os.ReadFile(filepath.Join(personalDir, "settings.json"))
 	if err != nil || string(rawPersonal) != personalOriginal {
 		t.Fatalf("personal settings.json changed to %q (%v)", rawPersonal, err)

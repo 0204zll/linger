@@ -1541,9 +1541,9 @@ while IFS= read -r line; do
   case "$line" in
   *linger-probe*) printf '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false}}\n' ;;
   *linger-state*) printf '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"thinkingLevel":"off"}}\n' ;;
-  *linger-models*) printf '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"builtin","id":"pi-test","name":"Pi test"}]}}\n' ;;
+  *linger-models*) printf '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"pi-test","name":"Pi test"}]}}\n' ;;
   *'"type":"get_state"'*)
-    printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"%s","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}}\n' "$rid" "$session_id" ;;
+    printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"%s","isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"model":{"provider":"localmodels-byok","id":"pi-test"}}}\n' "$rid" "$session_id" ;;
   *'"type":"prompt"'*)
     echo "$$" >> "$PI_TURN_LOG"
     printf '{"type":"session","id":"%s","cwd":"%s"}\n' "$session_id" "$PWD" > "$session_dir/fixture_${session_id}.jsonl"
@@ -1551,7 +1551,7 @@ while IFS= read -r line; do
     printf '{"type":"agent_start"}\n'
     printf '{"type":"message_start","message":{"role":"assistant"}}\n'
     printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}\n'
-    printf '{"type":"message_end","message":{"role":"assistant","model":"fixture/model","stopReason":"stop","content":[{"type":"text","text":"done"}]}}\n'
+    printf '{"type":"message_end","message":{"role":"assistant","model":"localmodels-byok/pi-test","stopReason":"stop","content":[{"type":"text","text":"done"}]}}\n'
     printf '{"type":"agent_end"}\n'
     printf '{"type":"agent_settled","aborted":false}\n' ;;
   esac
@@ -1595,6 +1595,7 @@ exec /bin/sh -c "$2"
 		"HOME":                  root,
 		"SHELL":                 shell,
 		"PATH":                  "/usr/bin:/bin",
+		"PI_CODING_AGENT_DIR":   filepath.Join(root, "managed-pi"),
 		"XDG_STATE_HOME":        filepath.Join(root, "state"),
 		"LINGER_TEST_SED":       sed,
 		"FNM_INSTALL_DIR":       fnmInstall,
@@ -1609,6 +1610,7 @@ exec /bin/sh -c "$2"
 	currentOptions := func() provider.DiscoveryOptions {
 		return provider.DiscoveryOptions{
 			Runtimes:        []string{"codex", "claude", "pi"},
+			BundledPaths:    map[string]string{"pi": filepath.Join(nodeBin, "pi")},
 			RuntimeHomeRoot: runtimeHomeRoot,
 			Environment:     maps.Clone(baseEnv),
 			Timeout:         10 * time.Second,
@@ -1962,18 +1964,20 @@ done
 		return result.Diagnostics[0]
 	}
 
-	// 1. Explicit SIMPLEX_PI_PATH (computer.RuntimePaths["pi"]) beats PATH 1.6,
-	//    harness 1.7, and bundled 1.5.2.
+	// 1. Explicit SIMPLEX_PI_PATH (computer.RuntimePaths["pi"]) beats harness 1.7
+	//    and bundled 1.5.2, and ignores user PATH 1.6.
 	got := discoverPi(map[string]string{"pi": explicitPi}, userBin)
 	if got.Version != "1.8.0" || got.ExecutablePath != canonical(explicitPi) {
 		t.Fatalf("explicit pi precedence: got version=%q exe=%q, want 1.8.0 at %q", got.Version, got.ExecutablePath, canonical(explicitPi))
 	}
 
-	// 2. User PATH 1.6 beats strictly newer harness 1.7 and bundled 1.5.2.
+	// 2. Strictly newer harness 1.7 beats bundled 1.5.2 even when user PATH has 1.6
+	//    (user PATH Pi is never used by Linger).
 	got = discoverPi(nil, userBin)
-	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
-		t.Fatalf("user PATH vs harness 1.7: got version=%q exe=%q, want 1.6.0 at %q", got.Version, got.ExecutablePath, canonical(pathPi))
+	if got.Version != "1.7.0" || got.ExecutablePath != canonical(harnessNewerPi) {
+		t.Fatalf("harness 1.7 vs user PATH 1.6: got version=%q exe=%q, want 1.7.0 at %q", got.Version, got.ExecutablePath, canonical(harnessNewerPi))
 	}
+	_ = pathPi
 
 	// 3. Strictly newer harness 1.7 beats bundled 1.5.2 when user PATH is empty.
 	got = discoverPi(nil, emptyBin)
@@ -2006,7 +2010,7 @@ done
 	}
 
 	// 5. A previously persisted app-bundled Pi path in model-source.json or
-	//    configured does not outrank a user's PATH Pi.
+	//    configured resolves to bundled 1.5.2 and never falls back to user PATH 1.6.
 	persistedBundledDoc, err := json.Marshal(map[string]any{
 		"schema":        "localmodels.model-source/v1",
 		"mode":          "local",
@@ -2020,9 +2024,9 @@ done
 		t.Fatal(err)
 	}
 	got = discoverPi(map[string]string{"pi": bundledPi}, userBin)
-	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
-		t.Fatalf("persisted bundled pi should not override user PATH 1.6: got version=%q exe=%q, want 1.6.0 at %q",
-			got.Version, got.ExecutablePath, canonical(pathPi))
+	if got.Version != "1.5.2" || got.ExecutablePath != canonical(bundledPi) {
+		t.Fatalf("persisted bundled pi with user PATH 1.6: got version=%q exe=%q, want 1.5.2 at %q",
+			got.Version, got.ExecutablePath, canonical(bundledPi))
 	}
 }
 
@@ -2160,8 +2164,8 @@ if [ "$1" = "--version" ]; then echo '1.5.2'; exit 0; fi
 if [ "$1" = "auth" ]; then echo '{"status":"ready"}'; exit 0; fi
 while IFS= read -r line; do
   case "$line" in
-    *linger-probe*) echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"model":{"provider":"fixture","id":"fast"},"thinkingLevel":"off"}}' ;;
-    *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"fast"}]}}' ;;
+    *linger-probe*) echo '{"type":"response","id":"linger-probe","command":"get_state","success":true,"data":{"isStreaming":false,"model":{"provider":"localmodels-byok","id":"fast"},"thinkingLevel":"off"}}' ;;
+    *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"localmodels-byok","id":"fast"}]}}' ;;
   esac
 done
 `
@@ -2198,12 +2202,13 @@ fi
 	}
 
 	env := map[string]string{
-		"HOME":          home,
-		"PATH":          binDir + ":/usr/bin:/bin",
-		"SHELL":         filepath.Join(root, "no-shell"),
-		"CODEX_HOME":    filepath.Join(home, ".codex"),
-		"CODEX_STARTED": codexStarted,
-		"RELEASE_CODEX": releaseCodex,
+		"HOME":                home,
+		"PATH":                binDir + ":/usr/bin:/bin",
+		"SHELL":               filepath.Join(root, "no-shell"),
+		"CODEX_HOME":          filepath.Join(home, ".codex"),
+		"PI_CODING_AGENT_DIR": filepath.Join(home, "managed-pi"),
+		"CODEX_STARTED":       codexStarted,
+		"RELEASE_CODEX":       releaseCodex,
 	}
 	fullOptions := provider.DiscoveryOptions{
 		ConfiguredPaths:  map[string]string{"pi": piPath, "codex": codexPath},

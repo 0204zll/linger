@@ -28,11 +28,31 @@ export function LocalRuntimeUpdateGuidance({
 }: LocalRuntimeUpdateGuidanceProps) {
   const t = useT();
   const app = appNames[runtimeType];
+  if (runtimeType === "pi") {
+    return (
+      <div
+        className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-sm text-app-body"
+        role="status"
+      >
+        <p className="font-medium text-foreground">
+          {t(m.updateRequiredTitle, { app })}
+        </p>
+        {diagnosticMessage ? (
+          <p className="mt-2 rounded-md bg-background/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
+            {diagnosticMessage}
+          </p>
+        ) : null}
+        <p className="mt-2.5 text-xs text-muted-foreground">
+          {t(m.piManagedUpdateBody, { computer: computerName })}
+        </p>
+      </div>
+    );
+  }
   const command = updateCommand(runtimeType, platform);
   const showMacAlternative =
     platform === "darwin" &&
     (runtimeType === "codex" || runtimeType === "claude");
-  const usesNpm = runtimeType === "codex" || runtimeType === "pi";
+  const usesNpm = runtimeType === "codex";
 
   return (
     <div

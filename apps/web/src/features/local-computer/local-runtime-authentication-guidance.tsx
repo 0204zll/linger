@@ -33,11 +33,6 @@ export function LocalRuntimeAuthenticationGuidance({
           }}
         />
       </p>
-      {runtimeType === "pi" && (
-        <p className="mt-1 text-muted-foreground">
-          {t(computerSetupMessages.piSignIn)}
-        </p>
-      )}
       {runtimeType === "antigravity" && (
         <p className="mt-1 text-muted-foreground">
           {t(computerSetupMessages.antigravitySignIn)}

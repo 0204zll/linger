@@ -215,7 +215,7 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
     workspace_grants: [],
     runtimes: [
       { type: "claude", status: "ready", models: [] },
-      { type: "codex", status: "ready", models: [] },
+      { type: "codex", status: "not_installed", models: [] },
       { type: "pi", status: "not_installed", models: [] },
     ],
   };
@@ -230,7 +230,9 @@ it("tells an older Computer to update Linger instead of offering Antigravity", (
   );
   const apps = screen.getByRole("region", { name: "Harness" });
   expect(apps).toHaveTextContent("Needs a newer Linger");
-  // Pi can still be added; Antigravity cannot until Linger is updated.
+  // Codex can still be added; Antigravity cannot until Linger is updated, and
+  // Pi is managed under Settings › Models rather than the external Harness rail.
+  expect(apps).not.toHaveTextContent("Pi");
   expect(screen.getAllByRole("button", { name: "Add" })).toHaveLength(1);
 });
 
@@ -246,7 +248,7 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
     workspace_grants: [],
     runtimes: [
       { type: "claude", status: "not_installed", models: [] },
-      { type: "codex", status: "not_installed", models: [] },
+      { type: "codex", status: "ready", version: "0.171.0", models: [] },
       { type: "pi", status: "ready", version: "1.6.0", models: [] },
       { type: "antigravity", status: "ready", models: [] },
     ],
@@ -306,7 +308,7 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
 
   render(
     <ComputerDetail
-      activeRuntime="pi"
+      activeRuntime="codex"
       agentAvailabilities={agentAvailabilities}
       agents={[agent]}
       computer={computer}
@@ -321,7 +323,8 @@ it("prioritizes active and installed harnesses above available ones and shows Ag
   // Active and installed harnesses precede available ones on the horizontal rail.
   const harnessRegion = screen.getByRole("region", { name: "Harness" });
   const harnessText = harnessRegion.textContent ?? "";
-  expect(harnessText.indexOf("Pi")).toBeLessThan(
+  expect(harnessText).not.toContain("Pi");
+  expect(harnessText.indexOf("Codex")).toBeLessThan(
     harnessText.indexOf("Antigravity"),
   );
   expect(harnessText.indexOf("Antigravity")).toBeLessThan(

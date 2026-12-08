@@ -82,7 +82,13 @@ func ClassifyPiAuthCheck(stdout string, exitErr error) PiAuthCheckVerdict {
 // produce a definitive missing-credential answer is advisory only.
 func (p *piRuntime) checkModelAuthentication(ctx context.Context, plan piLaunchPlan) error {
 	model := plan.spec.Model
-	if model == "" || model == piDefaultModel || (plan.spec.DefaultModel != "" && model == plan.spec.DefaultModel) {
+	if model == "" || model == piDefaultModel {
+		return nil
+	}
+	if !IsManagedPiModel(model) {
+		return fmt.Errorf("%w: Pi only runs Linger-managed local models and BYOK providers (%q); configure a local model or BYOK in Settings > Models", ErrPiModelAuthenticationRequired, model)
+	}
+	if plan.spec.DefaultModel != "" && model == plan.spec.DefaultModel {
 		return nil
 	}
 
@@ -117,7 +123,7 @@ func (p *piRuntime) checkModelAuthentication(ctx context.Context, plan piLaunchP
 	case PiAuthReady:
 		return nil
 	case PiAuthCredentialsMissing:
-		return fmt.Errorf("%w: Pi model %q has no credentials on this Computer: configure the provider's API key as the Computer user or run pi /login", ErrPiModelAuthenticationRequired, model)
+		return fmt.Errorf("%w: Pi model %q has no credentials on this Computer: configure a local model or BYOK provider in Settings > Models", ErrPiModelAuthenticationRequired, model)
 	}
 	p.profile.Logger.Warn("pi.auth_check_unavailable", "model", model, "status", verdict.Status, "reason", verdict.Reason, "error", runErr)
 	return nil

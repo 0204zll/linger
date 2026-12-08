@@ -42,6 +42,8 @@ type piResidentFakeState struct {
 	messageCount int
 	lastEntryID  string
 	entrySeq     int
+	modelSpec    string
+	providerArg  string
 }
 
 func (f *piResidentFakeState) log(line string) {
@@ -68,6 +70,10 @@ func piResidentFake(args []string) int {
 			f.sessionDir = args[i+1]
 		case "--session-id":
 			f.sessionID = args[i+1]
+		case "--model":
+			f.modelSpec = args[i+1]
+		case "--provider":
+			f.providerArg = args[i+1]
 		}
 	}
 	if f.sessionDir == "" || f.sessionID == "" {
@@ -280,7 +286,7 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 		if os.Getenv(piResidentThinkingEnv) != "" {
 			state["thinkingLevel"] = "off"
 			state["model"] = map[string]any{
-				"provider":         "fixture",
+				"provider":         "localmodels-byok",
 				"id":               "clamped",
 				"reasoning":        true,
 				"thinkingLevelMap": map[string]any{"off": nil, "minimal": nil, "low": "low", "medium": nil, "high": nil},
@@ -291,12 +297,22 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 			} else {
 				state["model"] = map[string]any{"id": modelSpec}
 			}
+		} else if rawProvider, ok := os.LookupEnv("PI_FAKE_STATE_PROVIDER"); ok {
+			if rawProvider != "" {
+				state["model"] = map[string]any{"provider": rawProvider, "id": "model"}
+			}
+		} else if f.providerArg != "" && f.modelSpec != "" {
+			state["model"] = map[string]any{"provider": f.providerArg, "id": f.modelSpec}
+		} else if provider, modelID, ok := strings.Cut(f.modelSpec, "/"); ok && provider != "" && modelID != "" {
+			state["model"] = map[string]any{"provider": provider, "id": modelID}
+		} else {
+			state["model"] = map[string]any{"provider": "localmodels-byok", "id": "model"}
 		}
 		if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
 			if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {
 				modelMap, _ := state["model"].(map[string]any)
 				if modelMap == nil {
-					modelMap = map[string]any{"provider": "fixture", "id": "model"}
+					modelMap = map[string]any{"provider": "localmodels-byok", "id": "model"}
 				}
 				modelMap["contextWindow"] = window
 				state["model"] = modelMap

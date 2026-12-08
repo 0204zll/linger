@@ -76,11 +76,17 @@ Runtime's canary passes on that version.
 It performs bounded protocol and authentication probes across ordered,
 deduplicated executable candidates (`ConfiguredPaths`, every matching
 executable on `PATH` and standard install directories, desktop app bundles,
-`ManagedPaths`, and `BundledPaths`). An explicit `ConfiguredPaths` override
-with no managed or bundled fallback remains exclusive so discovery does not
-silently switch to `PATH`. When a candidate definitively fails (the version
-command exits with an error, its version is unusable or too old, or the
-protocol handshake fails, as with an incompatible `PATH` shim) and more
+`ManagedPaths`, and `BundledPaths`). Pi is strictly Linger-managed for Local
+Models and BYOK: Pi discovery walks only `ConfiguredPaths`, `ManagedPaths`, and
+`BundledPaths` (never user `PATH` or `~/.pi/agent`), filters Pi's model catalog
+to Linger-managed providers (`localmodels-byok`, `localmodels-lib-*`, and
+legacy `localmodels` / `localmodels-library`) so ambient host cloud API keys
+remain untouched for Pi's shell tools without polluting Pi's catalog, and
+refuses explicit non-managed models on `Start` and `model_invoke`. An explicit
+`ConfiguredPaths` override with no managed or bundled fallback remains exclusive
+so discovery does not silently switch to `PATH`. When a candidate definitively
+fails (the version command exits with an error, its version is unusable or too
+old, or the protocol handshake fails, as with an incompatible shim) and more
 candidates remain, discovery logs a redacted
 `runner.runtime_discovery.candidate_skipped` warning and probes the next
 candidate, preserving the highest-priority failure if all candidates fail. A
@@ -88,10 +94,10 @@ timeout or cancellation reports that candidate instead of falling through,
 so a slow cold start does not pin a lower-priority copy. One deadline, a
 single candidate's worst case (two version attempts plus the protocol and
 catalog phases), bounds the whole walk.
-A Pi Run that names a non-default model also asks Pi to check that model's
-credentials before a new Pi process starts; a Run that adopts an already-warm
-resident process skips the check. An answer that is not a definitive
-missing-credential result never blocks the Run.
+A Pi Run that names a non-default model rejects non-managed providers immediately
+and asks Pi to check that model's credentials before a new Pi process starts; a
+Run that adopts an already-warm resident process skips the check. An answer
+that is not a definitive missing-credential result never blocks the Run.
 A protocol probe passes once the Runtime answers the handshake, however the
 process exits after its input closes. When the handshake fails, the daemon log
 records `runner.runtime_probe.handshake_failed` with the exit status and the
@@ -139,8 +145,8 @@ via `computerconfig.RuntimeEnvironment`) and `provider.Discover` (with
 `SkipModelCatalog: true`) with `linger-computer` and the resident Daemon.
 It accepts repeatable `--runtime <codex|claude|pi|antigravity>` (defaulting to
 `codex`, `claude`, and `pi`), optional `--include-bundled` (off by default so
-setup inspection reports only host-installed runtimes; enabled for runtime
-reconciliation so bundled Pi is discovered when absent from `PATH`), and
+setup inspection reports only host-installed subscription runtimes; enabled for
+runtime reconciliation so bundled Pi is discovered directly), and
 optional `--timeout-ms`, and emits a single `linger.daemon.runtime-probe/v1`
 JSON object on stdout carrying per-runtime `type`, `status`, `installed`,
 `authenticated`, redacted `version`, `required_version`, `executable`, and
@@ -620,24 +626,21 @@ semantics for older Daemons while enabling Pi-scoped BYOK/local switching and
 cross-mode per-Agent assignment for direct-Pi Daemons). When `local_models` is
 absent from the Computer config (pure-BYOK installs without the kit), the Daemon
 prefers an absolute `LINGER_LOCALMODELS_STATE` before falling back to
-`<state_directory>/model-source`. The Daemon re-reads
-`<state>/model-source.json` on every discovery tick to overlay only
-`PI_CODING_AGENT_DIR` when active (`OverlayEnvironment` omits global
-`PI_CODING_AGENT_DIR` in `subscription` + `pi` mode so external Pi accounts stay
-unaffected while explicit `localmodels-lib-*` and `localmodels-byok/*`
-Operations inject `<state>/pi-home/.pi/agent` per Operation; it never injects
-`CODEX_HOME` or `CLAUDE_CONFIG_DIR` and always strips stale managed paths
-inherited from the base environment so external subscription Runtimes stay
-unaffected) and
-executable paths (`ResolveRuntimePathsWithBundled`, keeping bundled Pi ready
-without harness provisioning), never falls back to cloud models in `local`
-mode (`agentRuntimeModel`), keeps downloaded local models in Pi's catalog
-alongside any configured BYOK model (`byokRuntimeCatalogs` and `PiCatalog.Merge`,
-both scoped strictly to `pi`; whenever `localmodels-byok/*` appears in Pi's
-catalog, its display label is applied and its reasoning efforts offer and
-default to `none` so no reasoning effort reaches the endpoint until the owner
-picks a level), and never
-modifies `codex` or `claude` catalogs. Before a Pi Run or model call,
+`<state_directory>/model-source`. The Daemon re-reads `<state>/model-source.json` on every discovery tick to pin
+`PI_CODING_AGENT_DIR` unconditionally to `<state>/pi-home/.pi/agent`
+(`OverlayEnvironment` always keeps Pi isolated from `~/.pi/agent`, refuses
+`mode: "subscription"` with `runtime: "pi"`, never injects `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR`, and always strips stale managed paths inherited from the
+base environment so external subscription Runtimes stay unaffected) and
+managed executable paths (`ResolveRuntimePathsWithBundled`, keeping bundled Pi
+ready without harness provisioning and ignoring non-harness persisted Pi paths),
+never falls back to cloud models in `local` mode (`agentRuntimeModel`), keeps
+downloaded local models in Pi's catalog alongside any configured BYOK model
+(`byokRuntimeCatalogs` and `PiCatalog.Merge`, both scoped strictly to `pi`;
+whenever `localmodels-byok/*` appears in Pi's catalog, its display label is
+applied and its reasoning efforts offer and default to `none` so no reasoning
+effort reaches the endpoint until the owner picks a level), and never modifies
+`codex` or `claude` catalogs. Before a Pi Run or model call,
 `EnsureGateway` (`source_gateway.go`) verifies that any saved BYOK provider is
 materialized in Pi's unified profile (and ensures the in-process custom-path
 proxy is listening if that endpoint requires one), translating failures to

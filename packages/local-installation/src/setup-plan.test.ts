@@ -173,12 +173,12 @@ it("recommends the next daemon runtime while the local plan waits for free memor
       },
     };
   };
-  const piReady = vi.fn(async () => [
+  const codexReady = vi.fn(async () => [
     {
       type: "codex" as const,
-      status: "not_installed" as const,
-      installed: false,
-      authenticated: false,
+      status: "ready" as const,
+      installed: true,
+      authenticated: true,
     },
     {
       type: "claude" as const,
@@ -186,16 +186,10 @@ it("recommends the next daemon runtime while the local plan waits for free memor
       installed: false,
       authenticated: false,
     },
-    {
-      type: "pi" as const,
-      status: "ready" as const,
-      installed: true,
-      authenticated: true,
-    },
   ]);
   const report = await inspectSetup({
     runDaemon: runner(freeMemory()),
-    probeRuntimes: piReady,
+    probeRuntimes: codexReady,
   });
   expect(report.localModels).toMatchObject({
     eligible: false,
@@ -210,7 +204,7 @@ it("recommends the next daemon runtime while the local plan waits for free memor
     estimate: { model: "upstream-model" },
   });
   expect(report.localModels).not.toHaveProperty("memory");
-  expect(report.recommendation).toBe("pi");
+  expect(report.recommendation).toBe("codex");
   const bare = await inspectWithoutDaemon({
     runDaemon: runner(freeMemory()),
   });
@@ -219,13 +213,13 @@ it("recommends the next daemon runtime while the local plan waits for free memor
   const { basis: _, ...stack } = freeMemory().stack;
   const coded = await inspectSetup({
     runDaemon: runner({ ...freeMemory(), stack }),
-    probeRuntimes: piReady,
+    probeRuntimes: codexReady,
   });
   expect(coded.localModels).toMatchObject({
     state: "blocked-now",
     basis: "capacity",
   });
-  expect(coded.recommendation).toBe("pi");
+  expect(coded.recommendation).toBe("codex");
   const ready = await inspectWithoutDaemon({ runDaemon: runner() });
   expect(ready.localModels).not.toHaveProperty("basis");
 });
@@ -1365,6 +1359,11 @@ it("keeps bundled Pi excluded from both localmodels and daemon setup inspection"
   );
   expect(probeRuntimes).toHaveBeenCalledTimes(1);
   expect(probeRuntimes.mock.calls[0]?.[0]?.includeBundled).not.toBe(true);
+  expect(probeRuntimes.mock.calls[0]?.[0]?.runtimes).toEqual([
+    "codex",
+    "claude",
+  ]);
+  expect(daemonBacked.choices).toEqual(["local-models", "codex", "claude"]);
   expect(daemonBacked.recommendation).not.toBe("pi");
   expect(daemonBacked.recommendation).toBe("claude");
 });

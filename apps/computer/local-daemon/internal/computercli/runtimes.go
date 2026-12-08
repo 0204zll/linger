@@ -10,6 +10,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
@@ -22,6 +23,21 @@ func defaultBundledRuntimePaths() map[string]string {
 		return nil
 	}
 	return bundledRuntimePathsForExecutable(executable)
+}
+
+func defaultBundledPiVersion() string {
+	executable, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	installation, err := localtools.Installed(executable)
+	if err != nil || installation == nil {
+		return ""
+	}
+	return installation.PiVersion
 }
 
 func bundledRuntimePathsForExecutable(executable string) map[string]string {
@@ -52,10 +68,11 @@ type runtimeCheck struct {
 }
 
 type runtimeRequest struct {
-	configuredPaths map[string]string
-	environment     map[string]string
-	tempBase        string
-	live            bool
+	configuredPaths     map[string]string
+	environment         map[string]string
+	tempBase            string
+	localModelsStateDir string
+	live                bool
 }
 
 // validatedProbeTempBase returns <stateDirectory>/operation-tmp only when
@@ -99,9 +116,27 @@ func requestRuntimeChecks(ctx context.Context, types []string, request runtimeRe
 	if len(types) < len(runtimeTypes) {
 		selectedRuntimes = types
 	}
+	bundledPaths := resolveBundledRuntimePaths()
+	configuredPaths := request.configuredPaths
+	var managedPaths map[string]string
+	if request.localModelsStateDir != "" {
+		var bundledPiPaths []string
+		if bundledPaths["pi"] != "" {
+			bundledPiPaths = append(bundledPiPaths, bundledPaths["pi"])
+		}
+		layers := localmodels.ResolveRuntimePathsWithBundled(
+			configuredPaths,
+			request.localModelsStateDir,
+			defaultBundledPiVersion(),
+			bundledPiPaths...,
+		)
+		configuredPaths = layers.Configured
+		managedPaths = layers.Managed
+	}
 	options, err := computerconfig.RuntimeDiscoveryOptions(computerconfig.RuntimeDiscoveryRequest{
-		ConfiguredPaths: request.configuredPaths,
-		BundledPaths:    resolveBundledRuntimePaths(),
+		ConfiguredPaths: configuredPaths,
+		ManagedPaths:    managedPaths,
+		BundledPaths:    bundledPaths,
 		Environment:     request.environment,
 		Runtimes:        selectedRuntimes,
 		TempBase:        request.tempBase,
