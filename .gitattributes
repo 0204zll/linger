@@ -16,9 +16,16 @@ scripts/uninstall-linger-computer.ps1 text eol=lf
 # checkouts with core.autocrlf=true.
 *.sh text eol=lf
 
-# Go sources, golden fixtures, and manifest-hashed Skill assets stay LF so
-# gofmt and byte-exact verification match on Windows checkouts with autocrlf.
+# Extensionless POSIX entrypoints (copied into Docker images) and Husky sh
+# hooks must stay LF so Linux containers and Git Bash hooks can execute them.
+apps/teamhub-cli/bin/teamhub text eol=lf
+.husky/* text eol=lf
+
+# Go sources, golden fixtures, manifest-hashed Skill assets, and SHA-256-pinned
+# stack installers stay LF so gofmt and byte-exact verification match on
+# Windows checkouts with autocrlf.
 *.go text eol=lf
 *.golden text eol=lf
+scripts/installs/stack.ps1 text eol=lf
 apps/teamhub/internal/personalprofile/skill/** text eol=lf
 skills/** text eol=lf
