@@ -1468,7 +1468,7 @@ printf 'hold-stopped\\n'
         "--events-file",
         eventsFile,
       ],
-      { cwd: root, stdio: ["ignore", "ignore", "pipe"] },
+      { cwd: root, stdio: ["pipe", "ignore", "pipe"] },
     );
     let stderr = "";
     proxy.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -1560,7 +1560,10 @@ printf 'hold-stopped\\n'
       await expect.poll(() => downstreamMessages.length).toBe(3);
       await expect.poll(() => upstreamMessages.length).toBe(4);
 
-      proxy.kill("SIGUSR2");
+      if (!proxy.stdin) {
+        throw new Error("Expected proxy stdin pipe");
+      }
+      proxy.stdin.write("block-acks\n");
       await expect
         .poll(async () =>
           parseProxyEvents(await readFile(eventsFile, "utf8")).some(

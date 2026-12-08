@@ -158,28 +158,52 @@ server.on("listening", () => {
     JSON.stringify({ pid: process.pid, port: server.address().port }),
   );
 });
-process.on("SIGUSR1", () => {
-  record({ type: "drop", at: Date.now(), socket_count: sockets.size });
-  blockAcknowledgements = false;
-  for (const socket of [...sockets]) socket.terminate();
+if (process.platform !== "win32") {
+  process.on("SIGUSR1", dropConnections);
+  process.on("SIGUSR2", blockAcknowledgementsOnly);
+}
+process.stdin.setEncoding("utf8");
+let input = "";
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+  for (
+    let newline = input.indexOf("\n");
+    newline >= 0;
+    newline = input.indexOf("\n")
+  ) {
+    const command = input.slice(0, newline).trim();
+    input = input.slice(newline + 1);
+    if (command === "block-acks") blockAcknowledgementsOnly();
+    if (command === "drop") dropConnections();
+  }
 });
-process.on("SIGUSR2", () => {
+process.stdin.on("error", () => {});
+process.stdin.unref?.();
+let closing = false;
+const close = () => {
+  if (closing) return;
+  closing = true;
+  process.stdin.pause();
+  for (const socket of [...sockets]) socket.terminate();
+  server.close(() => process.exit(0));
+};
+process.once("SIGINT", close);
+process.once("SIGTERM", close);
+
+function blockAcknowledgementsOnly() {
   blockAcknowledgements = true;
   record({
     type: "block_agent_to_daemon",
     mode: "operation_ack_only",
     at: Date.now(),
   });
-});
-let closing = false;
-const close = () => {
-  if (closing) return;
-  closing = true;
+}
+
+function dropConnections() {
+  record({ type: "drop", at: Date.now(), socket_count: sockets.size });
+  blockAcknowledgements = false;
   for (const socket of [...sockets]) socket.terminate();
-  server.close(() => process.exit(0));
-};
-process.once("SIGINT", close);
-process.once("SIGTERM", close);
+}
 
 function summarizeEnvelope(type, connectionId, envelope, extra = {}) {
   return {

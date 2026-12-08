@@ -1,4 +1,8 @@
-import { spawn } from "node:child_process";
+import {
+  spawn,
+  type ChildProcess,
+  type StdioOptions,
+} from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -8,7 +12,11 @@ import { expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { webSocketMessageText } from "../test-support/websocket-message-text.js";
 
-it("drops actual Operation ACKs without blocking commands, and reconnects after a bounded disconnect", async () => {
+async function verifyProxyControls(options: {
+  stdio: StdioOptions;
+  blockAcks: (proxy: ChildProcess) => void;
+  drop: (proxy: ChildProcess) => void;
+}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "sx-ack-proxy-"));
   const ready = path.join(directory, "ready.json");
   const events = path.join(directory, "events.ndjson");
@@ -30,7 +38,7 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
       "--events-file",
       events,
     ],
-    { stdio: "pipe" },
+    { stdio: options.stdio },
   );
   const exited = once(proxy, "exit");
   const clients: WebSocket[] = [];
@@ -67,7 +75,7 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
       JSON.stringify({ type: "daemon.hello", token: "private-proxy-token" }),
     );
     expect((await received)[0].toString()).toContain("private-proxy-token");
-    proxy.kill("SIGUSR2");
+    options.blockAcks(proxy);
     await vi.waitFor(async () =>
       expect(await records()).toContainEqual(
         expect.objectContaining({ mode: "operation_ack_only" }),
@@ -100,7 +108,7 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
       }),
     );
     const closed = once(client, "close");
-    proxy.kill("SIGUSR1");
+    options.drop(proxy);
     await closed;
     await connect();
     upstreams[1]!.send(JSON.stringify(ack));
@@ -117,4 +125,33 @@ it("drops actual Operation ACKs without blocking commands, and reconnects after 
     await new Promise<void>((resolve) => target.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+function sendProxyCommand(proxy: ChildProcess, command: string) {
+  if (!proxy.stdin) throw new Error("Expected proxy stdin pipe");
+  proxy.stdin.write(`${command}\n`);
+}
+
+it("drops actual Operation ACKs without blocking commands, and reconnects after a bounded disconnect", async () => {
+  await verifyProxyControls({
+    stdio: "pipe",
+    blockAcks: (proxy) => sendProxyCommand(proxy, "block-acks"),
+    drop: (proxy) => sendProxyCommand(proxy, "drop"),
+  });
 }, 10000);
+
+it.skipIf(process.platform === "win32")(
+  "supports POSIX SIGUSR2 and SIGUSR1 controls when stdin is closed",
+  async () => {
+    await verifyProxyControls({
+      stdio: ["ignore", "pipe", "pipe"],
+      blockAcks: (proxy) => {
+        proxy.kill("SIGUSR2");
+      },
+      drop: (proxy) => {
+        proxy.kill("SIGUSR1");
+      },
+    });
+  },
+  10000,
+);
