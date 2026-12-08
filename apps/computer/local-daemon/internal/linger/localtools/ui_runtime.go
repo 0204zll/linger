@@ -139,6 +139,7 @@ type uiExecution struct {
 	guideInjected bool
 	features      computerconfig.UIFeatures
 	saveReceipts  saveReceiptTracker
+	ledger        uiStateLedger
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -283,6 +284,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		}
 		u.syncImageGeneration(u.engine.Generation(), false)
 		u.guideInjected = false
+		u.ledger.Reset()
 		return uiTextResult(map[string]any{"reset": true, "generation": u.engine.Generation(), "unknown_actions": u.unknown}), nil
 	}
 	if name != "ui_exec" {
@@ -516,6 +518,16 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		summary["value"] = dedupVal
 		shown = maps.Clone(summary)
 		shown["value"] = shownVal
+	}
+	if u.features.Mask {
+		if ledgerBlock := u.ledger.FormatBlock(u.saveReceipts.LastVerified()); ledgerBlock != "" {
+			summary["ui_state_ledger"] = ledgerBlock
+			if shown != nil {
+				shown["ui_state_ledger"] = ledgerBlock
+			}
+			ledgerPart, _ := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": ledgerBlock})
+			content = append(content, ledgerPart)
+		}
 	}
 	encoded, _ := marshalJSONNoEscapeHTML(shown)
 	text, _ := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": string(encoded)})
@@ -1655,6 +1667,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		skipDriverFailed = true
 		return u.handleSaveReceiptCall(call.Method, call.Arguments)
 	}
+	if call.Namespace == "memo" {
+		skipDriverFailed = true
+		return u.handleMemoCall(call.Method, call.Arguments)
+	}
 	endpoint, ok := u.endpoints[call.Namespace]
 	if !ok {
 		return nil, errUIModalityUnsupported
@@ -1804,7 +1820,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			Text string `json:"text"`
 		} `json:"content"`
 		Structured json.RawMessage                      `json:"structuredContent"`
-		Meta       struct{ ViewportObservation string } `json:"_meta"`
+		Meta struct {
+			ViewportObservation string `json:"viewportObservation"`
+			PageURL             string `json:"pageURL"`
+		} `json:"_meta"`
 	}
 	if json.Unmarshal(result, &envelope) != nil || envelope.Content == nil {
 		u.markUnknown(index, write)
@@ -1869,6 +1888,24 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	retained, err := u.retainImages(result, call)
 	if err == nil && call.Namespace == "browser" {
 		u.viewportObservation = envelope.Meta.ViewportObservation
+		if envelope.Meta.PageURL != "" {
+			u.ledger.RecordPageURL(envelope.Meta.PageURL)
+		}
+	}
+	if err == nil && call.Namespace == "computer" && validObject {
+		var target struct {
+			PID      float64 `json:"pid"`
+			WindowID float64 `json:"window_id"`
+			App      string  `json:"app"`
+			Name     string  `json:"name"`
+		}
+		if json.Unmarshal(call.Arguments, &target) == nil && (target.PID > 0 || target.WindowID > 0) {
+			appName := target.App
+			if appName == "" {
+				appName = target.Name
+			}
+			u.ledger.RecordDesktopWindow(int(target.PID), int64(target.WindowID), appName)
+		}
 	}
 	if err == nil && len(retained) <= 262144 {
 		u.lastResults[endpoint.Name] = retained

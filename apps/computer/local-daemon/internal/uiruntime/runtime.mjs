@@ -87,8 +87,8 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 }
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
-const MAX_COMPACT_VIEW_ITEMS = 250;
-const MAX_COMPACT_VIEW_BYTES = 8200;
+const MAX_COMPACT_VIEW_ITEMS = limits?.features?.mask === true ? 120 : 250;
+const MAX_COMPACT_VIEW_BYTES = limits?.features?.mask === true ? 6000 : 8200;
 const COMPACT_BYPASS_LINES = 120;
 const COMPACT_BYPASS_BYTES = 6144;
 function wordSet(words) {
@@ -2086,7 +2086,7 @@ const bridgeBytecode =
       resourceFailure = true;
       return Promise.reject(new Error(failure));
     }
-    if (namespace !== 'help' && namespace !== 'save_receipt') lastHelpValue = undefined;
+    if (namespace !== 'help' && namespace !== 'save_receipt' && namespace !== 'memo') lastHelpValue = undefined;
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, {
@@ -9674,6 +9674,19 @@ const bridgeBytecode =
       });
       wmSet(appHandleLastView, handle, () => lastView);
       return handle;
+    },
+    memo(key, value) {
+      if (typeof key !== 'string' || !/^[A-Za-z0-9_.-]{1,48}$/.test(key)) {
+        throw new Error('ui.memo requires a key matching /^[A-Za-z0-9_.-]{1,48}$/');
+      }
+      if (value !== null && value !== undefined && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+        throw new Error('ui.memo value must be a scalar string, number, boolean, or null');
+      }
+      const normalized = value === undefined ? null : (typeof value === 'string' && value.length > 160 ? value.slice(0, 160) : value);
+      if (uiFeatures.mask === true) {
+        return call(owner, 'memo', 'set', { key, value: normalized });
+      }
+      return Promise.resolve({ ok: true });
     },
     help(topic = "", methodOrOpts = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
