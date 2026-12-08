@@ -159,9 +159,14 @@ func RenderGitHubDocumentsWithLimits(identity GitHubIdentity, snapshots []GitHub
 	renderedTotal := 0
 	profile := newAppDocumentBuilder(limits, &renderedTotal)
 	_, _ = fmt.Fprintf(profile, "# GitHub profile\n\n- Login: @%s\n- GitHub user ID: %s\n- Canonical URL: %s\n- Provenance: github_profile\n", safeAppText(identity.Login), safeAppText(identity.UserID), safeAppText(identity.HTMLURL))
-	for label, value := range map[string]string{"Name": identity.Name, "Bio (user-provided)": identity.Bio, "Location (user-provided)": identity.Location, "Website (user-provided)": identity.Blog} {
-		if strings.TrimSpace(value) != "" {
-			_, _ = fmt.Fprintf(profile, "- %s: %s\n", label, safeAppText(value))
+	for _, field := range []struct{ label, value string }{
+		{"Name", identity.Name},
+		{"Bio (user-provided)", identity.Bio},
+		{"Location (user-provided)", identity.Location},
+		{"Website (user-provided)", identity.Blog},
+	} {
+		if strings.TrimSpace(field.value) != "" {
+			_, _ = fmt.Fprintf(profile, "- %s: %s\n", field.label, safeAppText(field.value))
 		}
 	}
 	profileContent, err := profile.Content()

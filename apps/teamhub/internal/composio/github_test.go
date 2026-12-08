@@ -125,3 +125,28 @@ func TestGitHubReadmeRejectsOversizeAndSurfacesRateLimit(t *testing.T) {
 		t.Fatalf("rate limit error=%v", err)
 	}
 }
+
+func TestGitHubProfileFieldOrderIsStable(t *testing.T) {
+	identity := GitHubIdentity{
+		UserID:   "1",
+		Login:    "owner",
+		HTMLURL:  "https://github.com/owner",
+		Name:     "Owner",
+		Bio:      "Builds things",
+		Location: "Earth",
+		Blog:     "https://example.com",
+	}
+	want := "# GitHub profile\n\n- Login: @owner\n- GitHub user ID: 1\n- Canonical URL: https://github.com/owner\n- Provenance: github_profile\n- Name: Owner\n- Bio (user-provided): Builds things\n- Location (user-provided): Earth\n- Website (user-provided): https://example.com\n"
+	for range 32 {
+		documents, err := RenderGitHubDocumentsWithLimits(identity, nil, DefaultAppImportLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(documents) != 1 {
+			t.Fatalf("documents len = %d, want 1", len(documents))
+		}
+		if got := string(documents[0].Markdown); got != want {
+			t.Fatalf("profile Markdown = %q, want %q", got, want)
+		}
+	}
+}

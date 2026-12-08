@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -245,7 +247,7 @@ type notionBlock struct {
 	Heading3    notionRichText  `json:"heading_3"`
 	Bulleted    notionRichText  `json:"bulleted_list_item"`
 	Numbered    notionRichText  `json:"numbered_list_item"`
-	ToDo        notionRichText  `json:"to_do"`
+	ToDo        notionTodo      `json:"to_do"`
 	Quote       notionRichText  `json:"quote"`
 	Callout     notionRichText  `json:"callout"`
 	Code        notionRichText  `json:"code"`
@@ -256,6 +258,11 @@ type notionRichText struct {
 	RichText []struct {
 		PlainText string `json:"plain_text"`
 	} `json:"rich_text"`
+}
+
+type notionTodo struct {
+	notionRichText
+	Checked bool `json:"checked"`
 }
 
 func notionBlockLine(block notionBlock) string {
@@ -271,13 +278,17 @@ func notionBlockLine(block notionBlock) string {
 	case "numbered_list_item":
 		return "1. " + notionRichPlain(block.Numbered)
 	case "to_do":
-		return "- [ ] " + notionRichPlain(block.ToDo)
+		marker := "- [ ] "
+		if block.ToDo.Checked {
+			marker = "- [x] "
+		}
+		return marker + notionRichPlain(block.ToDo.notionRichText)
 	case "quote":
 		return "> " + notionRichPlain(block.Quote)
 	case "callout":
 		return notionRichPlain(block.Callout)
 	case "code":
-		return "```\n" + strings.TrimSuffix(notionRichPlain(block.Code), "\n") + "\n```"
+		return fencedMarkdownCode(notionRichPlain(block.Code))
 	case "divider":
 		return "---"
 	case "paragraph":
@@ -285,6 +296,21 @@ func notionBlockLine(block notionBlock) string {
 	default:
 		return ""
 	}
+}
+
+func fencedMarkdownCode(code string) string {
+	code = strings.TrimSuffix(code, "\n")
+	longestRun, run := 0, 0
+	for _, character := range code {
+		if character == '`' {
+			run++
+			longestRun = max(longestRun, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longestRun+1))
+	return fence + "\n" + code + "\n" + fence
 }
 
 func notionRichPlain(value notionRichText) string {
@@ -324,14 +350,14 @@ func parseNotionResource(raw json.RawMessage) (NotionResource, bool) {
 }
 
 func firstNotionTitle(properties map[string]json.RawMessage) string {
-	for _, raw := range properties {
+	for _, name := range slices.Sorted(maps.Keys(properties)) {
 		var property struct {
 			Type  string `json:"type"`
 			Title []struct {
 				PlainText string `json:"plain_text"`
 			} `json:"title"`
 		}
-		if json.Unmarshal(raw, &property) != nil || property.Type != "title" {
+		if json.Unmarshal(properties[name], &property) != nil || property.Type != "title" {
 			continue
 		}
 		if title := strings.TrimSpace(joinPlainText(property.Title)); title != "" {
@@ -343,8 +369,8 @@ func firstNotionTitle(properties map[string]json.RawMessage) string {
 
 func notionPropertyValues(properties map[string]json.RawMessage) []string {
 	values := make([]string, 0, len(properties))
-	for name, raw := range properties {
-		text := notionPropertyPlain(raw)
+	for _, name := range slices.Sorted(maps.Keys(properties)) {
+		text := notionPropertyPlain(properties[name])
 		if text == "" {
 			continue
 		}
@@ -370,10 +396,10 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		Select *struct {
 			Name string `json:"name"`
 		} `json:"select"`
-		URL      string   `json:"url"`
-		Email    string   `json:"email"`
-		Checkbox bool     `json:"checkbox"`
-		Number   *float64 `json:"number"`
+		URL      string       `json:"url"`
+		Email    string       `json:"email"`
+		Checkbox bool         `json:"checkbox"`
+		Number   *json.Number `json:"number"`
 	}
 	if json.Unmarshal(raw, &property) != nil {
 		return ""
@@ -398,7 +424,7 @@ func notionPropertyPlain(raw json.RawMessage) string {
 		return "no"
 	case "number":
 		if property.Number != nil {
-			return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%f", *property.Number), "0"), ".")
+			return property.Number.String()
 		}
 	}
 	return ""

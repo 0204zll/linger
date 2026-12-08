@@ -107,3 +107,129 @@ func notionProxySendsVersion(requests []proxyRequest, endpoint string) bool {
 	}
 	return false
 }
+
+func TestNotionPagePreservesTodoCompletion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(`{"results":[
+			{"id":"todo-1","type":"to_do","to_do":{"checked":true,"rich_text":[{"plain_text":"Completed"}]}},
+			{"id":"todo-2","type":"to_do","to_do":{"checked":false,"rich_text":[{"plain_text":"Pending"}]}},
+			{"id":"todo-3","type":"to_do","to_do":{"rich_text":[{"plain_text":"Default"}]}}
+		],"has_more":false}`)})
+	}))
+	defer server.Close()
+
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.GetNotionPage(t.Context(), "notion-account", NotionResource{ID: "page-1", Kind: "notion_page"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- [x] Completed\n- [ ] Pending\n- [ ] Default\n"
+	if snapshot.Markdown != want {
+		t.Fatalf("page Markdown = %q, want %q", snapshot.Markdown, want)
+	}
+}
+
+func TestNotionDatabasePreservesNumberPrecision(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(`{"results":[
+			{"id":"small","properties":{"Value":{"type":"number","number":0.0000001}}},
+			{"id":"precise","properties":{"Value":{"type":"number","number":1.23456789}}},
+			{"id":"large","properties":{"Value":{"type":"number","number":9007199254740993}}},
+			{"id":"exponent","properties":{"Value":{"type":"number","number":1.25e-7}}},
+			{"id":"zero","properties":{"Value":{"type":"number","number":0}}},
+			{"id":"empty","properties":{"Value":{"type":"number","number":null}}}
+		],"has_more":false}`)})
+	}))
+	defer server.Close()
+
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := client.GetNotionDatabase(t.Context(), "notion-account", NotionResource{ID: "db-1", Kind: "notion_database"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- Value: 0.0000001\n- Value: 1.23456789\n- Value: 9007199254740993\n- Value: 1.25e-7\n- Value: 0\n"
+	if snapshot.Markdown != want {
+		t.Fatalf("database Markdown = %q, want %q", snapshot.Markdown, want)
+	}
+}
+
+func TestNotionPropertyOrderAndTitleSelectionAreStable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: json.RawMessage(`{"results":[{"id":"row","properties":{
+			"Zulu":{"type":"checkbox","checkbox":false},
+			"Alpha":{"type":"checkbox","checkbox":true},
+			"Delta":{"type":"checkbox","checkbox":false},
+			"Beta":{"type":"checkbox","checkbox":true}
+		}}],"has_more":false}`)})
+	}))
+	defer server.Close()
+
+	client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 32 {
+		snapshot, err := client.GetNotionDatabase(t.Context(), "notion-account", NotionResource{ID: "db-1", Kind: "notion_database"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "- Alpha: yes · Beta: yes · Delta: no · Zulu: no\n"
+		if snapshot.Markdown != want {
+			t.Fatalf("database Markdown = %q, want %q", snapshot.Markdown, want)
+		}
+	}
+
+	properties := map[string]json.RawMessage{
+		"ATitle":      json.RawMessage(`{"type":"title","title":[{"plain_text":"   "}]}`),
+		"ZuluTitle":   json.RawMessage(`{"type":"title","title":[{"plain_text":"Zulu"}]}`),
+		"BetaTitle":   json.RawMessage(`{"type":"title","title":[{"plain_text":"Beta"}]}`),
+		"MiddleTitle": json.RawMessage(`{"type":"title","title":[{"plain_text":"Middle"}]}`),
+	}
+	for range 32 {
+		if title := firstNotionTitle(properties); title != "Beta" {
+			t.Fatalf("firstNotionTitle = %q, want %q", title, "Beta")
+		}
+	}
+}
+
+func TestNotionCodeBlocksUseDynamicBacktickFences(t *testing.T) {
+	for _, test := range []struct {
+		name, code, markdown string
+	}{
+		{"ordinary", "fmt.Println(42)", "```\nfmt.Println(42)\n```\n"},
+		{"trailing newline", "fmt.Println(42)\n", "```\nfmt.Println(42)\n```\n"},
+		{"inline backticks", "run `go test` or ``fmt``", "```\nrun `go test` or ``fmt``\n```\n"},
+		{"triple backticks", "```go\nfmt.Println(42)\n```", "````\n```go\nfmt.Println(42)\n```\n````\n"},
+		{"quadruple backticks", "before\n````\nafter", "`````\nbefore\n````\nafter\n`````\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			encoded, err := json.Marshal(test.code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				data := json.RawMessage(`{"results":[{"id":"code","type":"code","code":{"rich_text":[{"plain_text":` + string(encoded) + `}]}}],"has_more":false}`)
+				_ = json.NewEncoder(response).Encode(proxyResponse{Status: http.StatusOK, Data: data})
+			}))
+			defer server.Close()
+
+			client, err := newTestClient(Config{BaseURL: server.URL, APIKey: "key", HTTPClient: server.Client(), RetryLimit: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := client.GetNotionPage(t.Context(), "notion-account", NotionResource{ID: "page-1", Kind: "notion_page"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.Markdown != test.markdown {
+				t.Fatalf("imported code = %q, want %q", snapshot.Markdown, test.markdown)
+			}
+		})
+	}
+}
