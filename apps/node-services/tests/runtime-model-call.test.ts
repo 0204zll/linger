@@ -2064,6 +2064,103 @@ describe("Structured model invoke outcomes and interactive-isolated background b
       "none",
     );
   });
+
+  it("clamps effort='none' upward to 'low' on local models without 'none' while preserving 'none' on models that allow it", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+
+    // Thinking-capable local models without "none" ([low, high, xhigh] and
+    // [low, medium, high]) deterministically clamp interactive and background
+    // effort="none" upward to "low".
+    for (const [modelId, allowedReasoningEffort] of [
+      ["localmodels-lib-qwen4/Qwen4-35B-A3B", ["low", "high", "xhigh"]],
+      ["localmodels-lib-qwen3/Qwen3.6-35B-A3B", ["low", "medium", "high"]],
+    ] as const) {
+      const { modelCall, invokeModel } = setup({
+        placements: [piPlacement],
+        runtimeModels: (_computerId, runtimeType) =>
+          runtimeType === "pi"
+            ? [
+                {
+                  id: modelId,
+                  isDefault: true,
+                  link: "api",
+                  allowedReasoningEffort: [...allowedReasoningEffort],
+                },
+              ]
+            : [],
+      });
+
+      await modelCall.text({
+        kind: "voice_ask",
+        key: `voice:none:${modelId}`,
+        placement: piPlacement,
+        effort: "none",
+        input: "quick voice question",
+      });
+      await modelCall.text({
+        kind: "memory",
+        key: `memory:none:${modelId}`,
+        placement: piPlacement,
+        effort: "none",
+        input: "background summary",
+      });
+      await modelCall.text({
+        kind: "wiki",
+        key: `wiki:none:${modelId}`,
+        placement: piPlacement,
+        effort: "none",
+        input: "route page",
+      });
+
+      expect(
+        invokeModel.mock.calls.map(([, req]) => req.reasoningEffort),
+      ).toEqual(["low", "low", "low"]);
+    }
+
+    // Cloud/BYOK models that advertise "none" continue passing "none" unchanged.
+    const byok = setup({
+      placements: [piPlacement],
+      runtimeModels: () => [
+        {
+          id: "localmodels-byok/remote-model",
+          isDefault: true,
+          link: "api",
+          allowedReasoningEffort: ["none", "low", "medium", "high"],
+        },
+      ],
+    });
+    await byok.modelCall.text({
+      kind: "voice_ask",
+      key: "voice:byok:none",
+      placement: piPlacement,
+      effort: "none",
+      input: "quick byok question",
+    });
+    expect(byok.invokeModel.mock.calls[0]![1].reasoningEffort).toBe("none");
+
+    // Non-thinking local models (empty allowedReasoningEffort) pass through without error.
+    const nonThinking = setup({
+      placements: [piPlacement],
+      runtimeModels: () => [
+        {
+          id: "localmodels-lib-lfm/LFM2.5-24B-A2B",
+          isDefault: true,
+          link: "api",
+          allowedReasoningEffort: [],
+        },
+      ],
+    });
+    await nonThinking.modelCall.text({
+      kind: "voice_ask",
+      key: "voice:non-thinking:none",
+      placement: piPlacement,
+      effort: "none",
+      input: "quick non-thinking question",
+    });
+    expect(nonThinking.invokeModel.mock.calls[0]![1].reasoningEffort).toBe(
+      "none",
+    );
+  });
 });
 
 describe("Model call usage accounting", () => {

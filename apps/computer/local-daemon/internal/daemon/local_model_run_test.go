@@ -795,7 +795,11 @@ func (f *fakeLocalModelPiSpecProvider) PiSpecForModel(piModel string) (localmode
 }
 
 func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
-	const qwen4PiModel = "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B"
+	const (
+		qwen4PiModel       = "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B"
+		nonThinkingPiModel = "localmodels-lib-lfm2-5-24b-a2b/LFM2.5-24B-A2B"
+		byokPiModel        = "localmodels-byok/remote-model"
+	)
 	d := &Daemon{
 		localModels: &fakeLocalModelPiSpecProvider{
 			piDir: "/tmp/managed-pi",
@@ -804,8 +808,13 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 					Provider:      "localmodels-lib-qwen4-35b-a3b",
 					Model:         "Qwen4-35B-A3B",
 					PiModel:       qwen4PiModel,
-					Efforts:       []string{"none", "low", "high", "xhigh"},
+					Efforts:       []string{"low", "high", "xhigh"},
 					DefaultEffort: "low",
+				},
+				nonThinkingPiModel: {
+					Provider: "localmodels-lib-lfm2-5-24b-a2b",
+					Model:    "LFM2.5-24B-A2B",
+					PiModel:  nonThinkingPiModel,
 				},
 			},
 		},
@@ -814,7 +823,8 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 	for requested, want := range map[string]string{
 		"":       "low",
 		"medium": "low",
-		"none":   "none",
+		"none":   "low",
+		"off":    "low",
 		"low":    "low",
 		"high":   "high",
 		"xhigh":  "xhigh",
@@ -834,5 +844,13 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 		if got := d.resolveLocalPiThinkingLevel("pi", qwen4PiModel, requested); got != want {
 			t.Fatalf("resolveLocalPiThinkingLevel(%q) = %q, want %q", requested, got, want)
 		}
+	}
+
+	// Non-thinking local models and BYOK models keep requested thinking level unchanged.
+	if got := d.resolveLocalPiThinkingLevel("pi", nonThinkingPiModel, ""); got != "" {
+		t.Fatalf("resolveLocalPiThinkingLevel(nonThinking, empty) = %q, want empty", got)
+	}
+	if got := d.resolveLocalPiThinkingLevel("pi", byokPiModel, "none"); got != "none" {
+		t.Fatalf("resolveLocalPiThinkingLevel(byok, none) = %q, want none", got)
 	}
 }

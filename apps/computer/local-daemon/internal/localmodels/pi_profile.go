@@ -177,18 +177,26 @@ type piSettingsFile struct {
 
 var preferredDefaultReasoningEfforts = []string{"medium", "low", "high"}
 
-// ResolveLocalDefaultEffort picks a supported default reasoning effort from
-// allowed, preferring an allowed explicit preferred value, then medium -> low
-// -> high -> first non-none level -> first allowed level.
-func ResolveLocalDefaultEffort(allowed []string, preferred string) string {
-	normalized := make([]string, 0, len(allowed))
-	for _, raw := range allowed {
+func normalizedLocalEfforts(efforts []string) []string {
+	normalized := make([]string, 0, len(efforts))
+	for _, raw := range efforts {
 		effort := strings.ToLower(strings.TrimSpace(raw))
+		if effort == "off" {
+			effort = "none"
+		}
 		if effort == "" || slices.Contains(normalized, effort) {
 			continue
 		}
 		normalized = append(normalized, effort)
 	}
+	return normalized
+}
+
+// ResolveLocalDefaultEffort picks a supported default reasoning effort from
+// allowed, preferring an allowed explicit preferred value, then medium -> low
+// -> high -> first non-none level -> first allowed level.
+func ResolveLocalDefaultEffort(allowed []string, preferred string) string {
+	normalized := normalizedLocalEfforts(allowed)
 	if len(normalized) == 0 {
 		return ""
 	}
@@ -205,7 +213,7 @@ func ResolveLocalDefaultEffort(allowed []string, preferred string) string {
 		}
 	}
 	for _, effort := range normalized {
-		if effort != "none" && effort != "off" {
+		if effort != "none" {
 			return effort
 		}
 	}
@@ -215,15 +223,9 @@ func ResolveLocalDefaultEffort(allowed []string, preferred string) string {
 // piDefaultThinkingLevel resolves Pi's settings.json thinking level token
 // ("off", "minimal", "low", "medium", "high", "xhigh", "max") for a local
 // model spec. Empty efforts mean a non-reasoning model and return "".
+// "off" is returned only when efforts explicitly declares "none" (or "off").
 func piDefaultThinkingLevel(efforts []string, preferred string) string {
-	if len(efforts) == 0 {
-		return ""
-	}
-	pref := strings.ToLower(strings.TrimSpace(preferred))
-	if pref == "off" || pref == "none" {
-		return "off"
-	}
-	resolved := ResolveLocalDefaultEffort(efforts, pref)
+	resolved := ResolveLocalDefaultEffort(efforts, preferred)
 	if resolved == "none" {
 		return "off"
 	}
@@ -233,38 +235,23 @@ func piDefaultThinkingLevel(efforts []string, preferred string) string {
 // ResolveLocalSpecThinkingLevel resolves a Run or model-call reasoning effort
 // against a loaded local model's DirectPiModelSpec. Models without declared
 // efforts leave the level empty; omitted efforts select the model's default
-// effort, supported levels (including "none"/"off") are preserved, and
-// unsupported efforts clamp downward on ties via NormalizeReasoningEffort.
+// effort, declared levels are preserved, and unsupported levels (including
+// "off"/"none" when omitted from spec.Efforts) clamp via NormalizeReasoningEffort.
 func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) string {
-	if len(spec.Efforts) == 0 {
+	allowed := normalizedLocalEfforts(spec.Efforts)
+	if len(allowed) == 0 {
 		return ""
 	}
 	trimmed := strings.ToLower(strings.TrimSpace(requested))
 	if trimmed == "off" {
 		trimmed = "none"
 	}
-	defaultEffort := ResolveLocalDefaultEffort(spec.Efforts, spec.DefaultEffort)
+	defaultEffort := ResolveLocalDefaultEffort(allowed, spec.DefaultEffort)
 	if trimmed == "" {
 		return defaultEffort
 	}
-	// Pi always allows "off"/"none" on managed local models because
-	// piThinkingLevelMap never emits "off": null.
-	if trimmed == "none" {
-		return "none"
-	}
-	allowed := make([]string, 0, len(spec.Efforts)+1)
-	allowed = append(allowed, "none")
-	for _, raw := range spec.Efforts {
-		effort := strings.ToLower(strings.TrimSpace(raw))
-		if effort == "" {
-			continue
-		}
-		if effort == trimmed {
-			return trimmed
-		}
-		if !slices.Contains(allowed, effort) {
-			allowed = append(allowed, effort)
-		}
+	if slices.Contains(allowed, trimmed) {
+		return trimmed
 	}
 	return native.NormalizeReasoningEffort(trimmed, allowed, defaultEffort)
 }
@@ -354,7 +341,14 @@ func isManagedLocalPiProvider(id string) bool {
 	return strings.HasPrefix(id, localPiProviderPrefix) || id == "localmodels" || id == "localmodels-library"
 }
 
-func piThinkingLevelMap(efforts []string) map[string]*string {
+// piThinkingLevelMap builds Pi's thinkingLevelMap for a model. When
+// allowImplicitOff is true (BYOK), omitting "none" from efforts leaves "off"
+// unmapped so Pi can omit reasoning_effort when thinking is off. When
+// allowImplicitOff is false (managed local models), non-empty efforts that
+// omit "none" map "off": null so Pi, catalog discovery, and live clamping
+// disallow "off"/"none" instead of omitting reasoning_effort and silently
+// falling back to the local engine's default effort.
+func piThinkingLevelMap(efforts []string, allowImplicitOff bool) map[string]*string {
 	normalized := make([]string, 0, len(efforts))
 	hasNone := false
 	for _, raw := range efforts {
@@ -362,7 +356,7 @@ func piThinkingLevelMap(efforts []string) map[string]*string {
 		if effort == "" {
 			continue
 		}
-		if effort == "none" {
+		if effort == "none" || effort == "off" {
 			hasNone = true
 			continue
 		}
@@ -371,10 +365,12 @@ func piThinkingLevelMap(efforts []string) map[string]*string {
 	result := make(map[string]*string, len(piThinkingLevels)+1)
 	if hasNone {
 		// Emit an explicit wire value for Pi's "off" level so models whose
-		// templates treat an omitted reasoning_effort as "high" receive
+		// templates treat an omitted reasoning_effort as higher effort receive
 		// top-level reasoning_effort="none" instead of omitting the field.
 		noneValue := "none"
 		result["off"] = &noneValue
+	} else if !allowImplicitOff && len(normalized) > 0 {
+		result["off"] = nil
 	}
 	for _, level := range piThinkingLevels {
 		if slices.Contains(normalized, level) {
@@ -838,7 +834,7 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 				ID:               creds.ModelID,
 				Name:             creds.ModelID,
 				Reasoning:        true,
-				ThinkingLevelMap: piThinkingLevelMap(efforts),
+				ThinkingLevelMap: piThinkingLevelMap(efforts, true),
 				Input:            []string{"text", "image"},
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
@@ -1070,8 +1066,8 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 				{
 					ID:               spec.Model,
 					Name:             displayName,
-					Reasoning:        len(spec.Efforts) > 0,
-					ThinkingLevelMap: piThinkingLevelMap(spec.Efforts),
+					Reasoning:        len(normalizedLocalEfforts(spec.Efforts)) > 0,
+					ThinkingLevelMap: piThinkingLevelMap(spec.Efforts, false),
 					Input:            input,
 					ContextWindow:    contextWindow,
 					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
@@ -1110,6 +1106,8 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		specByKey[key] = spec
 		if level := piDefaultThinkingLevel(spec.Efforts, spec.DefaultEffort); level != "" {
 			localLevels[key] = level
+		} else {
+			delete(localLevels, key)
 		}
 	}
 	keepExistingDefault := preferredPiModel == "" &&
@@ -1167,18 +1165,24 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 	return piDir, defaultPiModel, nil
 }
 
+// specAllowsThinkingLevel reports whether level is a valid Pi settings.json
+// thinking-level token permitted by efforts. Pi represents product effort
+// "none" as "off" in settings.json, so "none" is never a valid settings token
+// and "off" is allowed only when efforts explicitly declares "none" (or "off").
 func specAllowsThinkingLevel(efforts []string, level string) bool {
 	if len(efforts) == 0 {
 		return false
 	}
-	if level == "off" {
-		return true
-	}
-	if level == "none" {
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	if normalized == "" || normalized == "none" {
 		return false
 	}
 	for _, raw := range efforts {
-		if strings.ToLower(strings.TrimSpace(raw)) == level {
+		effort := strings.ToLower(strings.TrimSpace(raw))
+		if normalized == "off" && (effort == "none" || effort == "off") {
+			return true
+		}
+		if effort == normalized {
 			return true
 		}
 	}

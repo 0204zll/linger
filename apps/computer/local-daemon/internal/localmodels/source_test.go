@@ -1356,7 +1356,7 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 		Name:          "Qwen4 35B A3B",
 		BaseURL:       "http://127.0.0.1:18200/v1",
 		ContextTokens: 65536,
-		Efforts:       []string{"none", "low", "high", "xhigh"},
+		Efforts:       []string{"low", "high", "xhigh"},
 		DefaultEffort: "",
 	}
 	other := DirectPiModelSpec{
@@ -1369,10 +1369,30 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 		Efforts:       []string{"low", "medium", "high"},
 		DefaultEffort: "medium",
 	}
+	nonThinking := DirectPiModelSpec{
+		Provider:      "localmodels-lib-lfm2-5-24b-a2b",
+		Model:         "LFM2.5-24B-A2B",
+		PiModel:       "localmodels-lib-lfm2-5-24b-a2b/LFM2.5-24B-A2B",
+		Name:          "LFM2.5 24B A2B",
+		BaseURL:       "http://127.0.0.1:18202/v1",
+		ContextTokens: 32768,
+	}
+	legacyWithNone := DirectPiModelSpec{
+		Provider:      "localmodels-lib-legacy-none",
+		Model:         "Legacy-None",
+		PiModel:       "localmodels-lib-legacy-none/Legacy-None",
+		Name:          "Legacy None",
+		BaseURL:       "http://127.0.0.1:18203/v1",
+		ContextTokens: 65536,
+		Efforts:       []string{"none", "low", "high", "xhigh"},
+		DefaultEffort: "",
+	}
 
-	// Sync with Qwen4 preferred and omitted DefaultEffort: models.json must map
-	// "off" -> "none" and disable "medium", while settings.json must default to "low".
-	if _, gotDefault, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{other, qwen4}, qwen4.PiModel, false); err != nil {
+	// Sync with Qwen4 preferred and omitted DefaultEffort: thinking-capable local
+	// models without "none" must map "off": null, non-thinking models keep
+	// reasoning=false without "off": null, and legacy specs declaring "none"
+	// retain "off": "none".
+	if _, gotDefault, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{other, qwen4, nonThinking, legacyWithNone}, qwen4.PiModel, false); err != nil {
 		t.Fatalf("syncLocalPiProfileWithMode: %v", err)
 	} else if gotDefault != qwen4.PiModel {
 		t.Fatalf("defaultPiModel = %q, want %q", gotDefault, qwen4.PiModel)
@@ -1384,8 +1404,8 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 		t.Fatalf("qwen4 models.json entry = %+v", qwenEntry)
 	}
 	tmap := qwenEntry.Models[0].ThinkingLevelMap
-	if tmap["off"] == nil || *tmap["off"] != "none" {
-		t.Fatalf("qwen4 thinkingLevelMap[off] = %v, want \"none\"", tmap["off"])
+	if offVal, hasOff := tmap["off"]; !hasOff || offVal != nil {
+		t.Fatalf("qwen4 thinkingLevelMap[off] = (%v, present=%v), want explicit null", offVal, hasOff)
 	}
 	if tmap["medium"] != nil || tmap["minimal"] != nil || tmap["max"] != nil {
 		t.Fatalf("qwen4 unsupported levels must be null, got %+v", tmap)
@@ -1395,93 +1415,250 @@ func TestSyncLocalPiProfileQwen4ReasoningEffortsAndDefaults(t *testing.T) {
 			t.Fatalf("qwen4 thinkingLevelMap[%s] = %v, want %q", supported, tmap[supported], supported)
 		}
 	}
-	// A model whose efforts omit "none" keeps "off" omitted from thinkingLevelMap.
-	if _, hasOff := providers[other.Provider].Models[0].ThinkingLevelMap["off"]; hasOff {
-		t.Fatalf("other model without none should omit off from thinkingLevelMap: %+v", providers[other.Provider].Models[0].ThinkingLevelMap)
+
+	// Standard [low, medium, high] thinking local model also disables "off": null
+	// and keeps "medium" as its default.
+	otherMap := providers[other.Provider].Models[0].ThinkingLevelMap
+	if offVal, hasOff := otherMap["off"]; !hasOff || offVal != nil {
+		t.Fatalf("other thinking model thinkingLevelMap[off] = (%v, present=%v), want explicit null", offVal, hasOff)
+	}
+
+	// Non-thinking local model stays reasoning=false and omits "off" from thinkingLevelMap.
+	nonThinkingModel := providers[nonThinking.Provider].Models[0]
+	if nonThinkingModel.Reasoning {
+		t.Fatalf("non-thinking model reasoning = true, want false: %+v", nonThinkingModel)
+	}
+	if _, hasOff := nonThinkingModel.ThinkingLevelMap["off"]; hasOff {
+		t.Fatalf("non-thinking model should not disable off in thinkingLevelMap: %+v", nonThinkingModel.ThinkingLevelMap)
+	}
+
+	// Legacy/custom local spec explicitly declaring "none" maps "off" -> "none".
+	legacyMap := providers[legacyWithNone.Provider].Models[0].ThinkingLevelMap
+	if legacyMap["off"] == nil || *legacyMap["off"] != "none" {
+		t.Fatalf("legacy model thinkingLevelMap[off] = %v, want \"none\"", legacyMap["off"])
 	}
 
 	settings := readManagedPiSettings(piDir)
 	if settings.DefaultThinkingLevel != "low" {
 		t.Fatalf("defaultThinkingLevel = %q, want low", settings.DefaultThinkingLevel)
 	}
-	if settings.ModelThinkingLevels[qwen4.PiModel] != "low" || settings.ModelThinkingLevels[other.PiModel] != "medium" {
-		t.Fatalf("modelThinkingLevels = %+v, want qwen4=low and other=medium", settings.ModelThinkingLevels)
+	if settings.ModelThinkingLevels[qwen4.PiModel] != "low" ||
+		settings.ModelThinkingLevels[other.PiModel] != "medium" ||
+		settings.ModelThinkingLevels[legacyWithNone.PiModel] != "low" {
+		t.Fatalf("modelThinkingLevels = %+v, want qwen4=low, other=medium, legacy=low", settings.ModelThinkingLevels)
+	}
+	if _, hasNonThinking := settings.ModelThinkingLevels[nonThinking.PiModel]; hasNonThinking {
+		t.Fatalf("non-thinking model should not have a modelThinkingLevels entry: %+v", settings.ModelThinkingLevels)
 	}
 
-	// Unsupported default_effort="medium" on Qwen4 must clamp down to "low",
-	// and managedPiMatchesLocalSpec must detect stale models.json/settings.json.
-	qwen4StaleMedium := qwen4
-	qwen4StaleMedium.DefaultEffort = "medium"
-	if !managedPiMatchesLocalSpec(stateDir, qwen4StaleMedium) {
-		t.Fatal("expected managedPiMatchesLocalSpec == true when synced profile matches resolved low default")
+	// specAllowsThinkingLevel rejects "off" and "none" when "none" is omitted,
+	// allows "off" (but never "none") when "none" is declared, and rejects all on
+	// non-thinking specs.
+	if specAllowsThinkingLevel(qwen4.Efforts, "off") || specAllowsThinkingLevel(qwen4.Efforts, "none") {
+		t.Fatal("specAllowsThinkingLevel(qwen4, off/none) = true, want false")
 	}
-	if err := writeManagedPiSettings(piDir, piSettingsFile{
-		DefaultProvider:      qwen4.Provider,
-		DefaultModel:         qwen4.Model,
-		DefaultThinkingLevel: "medium",
-		ModelThinkingLevels:  map[string]string{"external/model": "high"},
-	}); err != nil {
+	if !specAllowsThinkingLevel(qwen4.Efforts, "low") || !specAllowsThinkingLevel(qwen4.Efforts, "high") || !specAllowsThinkingLevel(qwen4.Efforts, "xhigh") {
+		t.Fatal("specAllowsThinkingLevel(qwen4) rejected a declared effort")
+	}
+	if !specAllowsThinkingLevel(legacyWithNone.Efforts, "off") || specAllowsThinkingLevel(legacyWithNone.Efforts, "none") {
+		t.Fatal("specAllowsThinkingLevel(legacyWithNone) must allow Pi token off and reject none")
+	}
+	if specAllowsThinkingLevel(nonThinking.Efforts, "off") || specAllowsThinkingLevel(nonThinking.Efforts, "low") {
+		t.Fatal("specAllowsThinkingLevel(nonThinking) = true, want false")
+	}
+
+	// Unsupported default_effort="medium", "off", or "none" on Qwen4 must resolve
+	// to "low", and managedPiMatchesLocalSpec must detect stale persisted "off"
+	// or "medium" in settings.json and repair them cleanly.
+	for _, unsupportedDefault := range []string{"medium", "off", "none"} {
+		qwen4Unsupported := qwen4
+		qwen4Unsupported.DefaultEffort = unsupportedDefault
+		if !managedPiMatchesLocalSpec(stateDir, qwen4Unsupported) {
+			t.Fatalf("expected managedPiMatchesLocalSpec == true for unsupported default_effort=%q matching resolved low", unsupportedDefault)
+		}
+		if got := piDefaultThinkingLevel(qwen4Unsupported.Efforts, qwen4Unsupported.DefaultEffort); got != "low" {
+			t.Fatalf("piDefaultThinkingLevel(qwen4, %q) = %q, want low", unsupportedDefault, got)
+		}
+	}
+	for _, staleDefault := range []string{"medium", "off", "none"} {
+		if err := writeManagedPiSettings(piDir, piSettingsFile{
+			DefaultProvider:      qwen4.Provider,
+			DefaultModel:         qwen4.Model,
+			DefaultThinkingLevel: staleDefault,
+			ModelThinkingLevels: map[string]string{
+				"external/model": "high",
+				qwen4.PiModel:    staleDefault,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if managedPiMatchesLocalSpec(stateDir, qwen4) {
+			t.Fatalf("expected managedPiMatchesLocalSpec == false when settings.json has stale %q default", staleDefault)
+		}
+		if _, _, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{other, qwen4}, "", false); err != nil {
+			t.Fatal(err)
+		}
+		repaired := readManagedPiSettings(piDir)
+		if repaired.DefaultThinkingLevel != "low" {
+			t.Fatalf("repaired defaultThinkingLevel from %q = %q, want low", staleDefault, repaired.DefaultThinkingLevel)
+		}
+		if repaired.ModelThinkingLevels["external/model"] != "high" || repaired.ModelThinkingLevels[qwen4.PiModel] != "low" {
+			t.Fatalf("repaired modelThinkingLevels = %+v, want external preserved and qwen4=low", repaired.ModelThinkingLevels)
+		}
+	}
+
+	// Stale pre-upgrade models.json omitting "off": null on a thinking local model
+	// must fail managedPiMatchesLocalSpec and rewrite with explicit "off": null.
+	staleModels := readManagedPiModels(piDir)
+	delete(staleModels[qwen4.Provider].Models[0].ThinkingLevelMap, "off")
+	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{Providers: staleModels}); err != nil {
 		t.Fatal(err)
 	}
 	if managedPiMatchesLocalSpec(stateDir, qwen4) {
-		t.Fatal("expected managedPiMatchesLocalSpec == false when settings.json has stale medium default")
+		t.Fatal("expected managedPiMatchesLocalSpec == false when models.json omits off: null")
 	}
-	if _, _, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{other, qwen4StaleMedium}, "", false); err != nil {
+	if _, _, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{other, qwen4}, "", false); err != nil {
 		t.Fatal(err)
 	}
-	repaired := readManagedPiSettings(piDir)
-	if repaired.DefaultThinkingLevel != "low" {
-		t.Fatalf("repaired defaultThinkingLevel = %q, want low", repaired.DefaultThinkingLevel)
+	if !managedPiMatchesLocalSpec(stateDir, qwen4) {
+		t.Fatal("expected managedPiMatchesLocalSpec == true after rewriting models.json with off: null")
 	}
-	if repaired.ModelThinkingLevels["external/model"] != "high" || repaired.ModelThinkingLevels[qwen4.PiModel] != "low" {
-		t.Fatalf("repaired modelThinkingLevels = %+v, want external preserved and qwen4=low", repaired.ModelThinkingLevels)
+	if offVal, hasOff := readManagedPiModels(piDir)[qwen4.Provider].Models[0].ThinkingLevelMap["off"]; !hasOff || offVal != nil {
+		t.Fatalf("upgraded qwen4 thinkingLevelMap[off] = (%v, present=%v), want explicit null", offVal, hasOff)
 	}
 
-	// Explicit default_effort="none" writes valid Pi token "off".
-	qwen4None := qwen4
-	qwen4None.DefaultEffort = "none"
-	if _, _, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{qwen4None}, qwen4None.PiModel, false); err != nil {
+	// Explicit default_effort="none" writes Pi token "off" only when "none" is declared.
+	legacyNone := legacyWithNone
+	legacyNone.DefaultEffort = "none"
+	if _, _, err := syncLocalPiProfileWithMode(stateDir, []DirectPiModelSpec{legacyNone}, legacyNone.PiModel, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := readManagedPiSettings(piDir).DefaultThinkingLevel; got != "off" {
-		t.Fatalf("explicit none defaultThinkingLevel = %q, want off", got)
+		t.Fatalf("explicit none on legacy spec defaultThinkingLevel = %q, want off", got)
+	}
+
+	// BYOK remains untouched: "off" is omitted from thinkingLevelMap and
+	// defaultThinkingLevel remains "off".
+	byokStateDir := t.TempDir()
+	byokPiDir, _, err := WriteByokPiProfile(byokStateDir, ByokCredentials{
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-byok",
+		ModelID:       "remote-model",
+		ContextWindow: 131072,
+	}, "https://api.example.com/v1", "openai-completions")
+	if err != nil {
+		t.Fatalf("WriteByokPiProfile: %v", err)
+	}
+	byokMap := readManagedPiModels(byokPiDir)[byokPiProviderID].Models[0].ThinkingLevelMap
+	if _, hasOff := byokMap["off"]; hasOff {
+		t.Fatalf("BYOK thinkingLevelMap unexpectedly set off: %+v", byokMap)
+	}
+	if got := readManagedPiSettings(byokPiDir).DefaultThinkingLevel; got != "off" {
+		t.Fatalf("BYOK defaultThinkingLevel = %q, want off", got)
 	}
 }
 
 func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
-	spec := DirectPiModelSpec{
+	qwen4 := DirectPiModelSpec{
 		Provider:      "localmodels-lib-qwen4-35b-a3b",
 		Model:         "Qwen4-35B-A3B",
 		PiModel:       "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B",
-		Efforts:       []string{"none", "low", "high", "xhigh"},
+		Efforts:       []string{"low", "high", "xhigh"},
 		DefaultEffort: "",
 	}
 	for requested, want := range map[string]string{
 		"":        "low",
 		"medium":  "low",
 		"minimal": "low",
-		"none":    "none",
-		"off":     "none",
+		"none":    "low",
+		"off":     "low",
 		"low":     "low",
 		"high":    "high",
 		"xhigh":   "xhigh",
 		"max":     "xhigh",
 	} {
-		if got := ResolveLocalSpecThinkingLevel(spec, requested); got != want {
+		if got := ResolveLocalSpecThinkingLevel(qwen4, requested); got != want {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(qwen4, %q) = %q, want %q", requested, got, want)
 		}
 	}
 
-	// agentRuntimeModel must select "low" (not AllowedReasoningEffort[0]="none")
-	// when DefaultReasoningEffort is omitted for Qwen4.
-	model, effort := agentRuntimeModel("local", "pi", spec.PiModel, []RuntimeModelOption{
+	// Standard [low, medium, high] local model defaults to "medium" and clamps
+	// unsupported "none"/"off" to nearest supported "low".
+	standard := DirectPiModelSpec{
+		Provider:      "localmodels-lib-qwen3-6-35b",
+		Model:         "Qwen3.6-35B",
+		PiModel:       "localmodels-lib-qwen3-6-35b/Qwen3.6-35B",
+		Efforts:       []string{"low", "medium", "high"},
+		DefaultEffort: "",
+	}
+	for requested, want := range map[string]string{
+		"":       "medium",
+		"none":   "low",
+		"off":    "low",
+		"low":    "low",
+		"medium": "medium",
+		"high":   "high",
+		"xhigh":  "high",
+	} {
+		if got := ResolveLocalSpecThinkingLevel(standard, requested); got != want {
+			t.Fatalf("ResolveLocalSpecThinkingLevel(standard, %q) = %q, want %q", requested, got, want)
+		}
+	}
+
+	// Non-thinking local model leaves thinking level empty for every request.
+	nonThinking := DirectPiModelSpec{
+		Provider: "localmodels-lib-lfm2-5-24b-a2b",
+		Model:    "LFM2.5-24B-A2B",
+		PiModel:  "localmodels-lib-lfm2-5-24b-a2b/LFM2.5-24B-A2B",
+	}
+	for _, requested := range []string{"", "off", "none", "low", "high"} {
+		if got := ResolveLocalSpecThinkingLevel(nonThinking, requested); got != "" {
+			t.Fatalf("ResolveLocalSpecThinkingLevel(nonThinking, %q) = %q, want empty", requested, got)
+		}
+	}
+
+	// Legacy/custom local spec declaring "none" preserves "none"/"off".
+	legacyWithNone := DirectPiModelSpec{
+		Provider:      "localmodels-lib-legacy",
+		Model:         "Legacy-Model",
+		PiModel:       "localmodels-lib-legacy/Legacy-Model",
+		Efforts:       []string{"none", "low", "high", "xhigh"},
+		DefaultEffort: "",
+	}
+	for requested, want := range map[string]string{
+		"":       "low",
+		"none":   "none",
+		"off":    "none",
+		"medium": "low",
+		"high":   "high",
+	} {
+		if got := ResolveLocalSpecThinkingLevel(legacyWithNone, requested); got != want {
+			t.Fatalf("ResolveLocalSpecThinkingLevel(legacyWithNone, %q) = %q, want %q", requested, got, want)
+		}
+	}
+
+	// agentRuntimeModel selects "low" for Qwen4 ([low, high, xhigh]) and
+	// "medium" for [low, medium, high] when DefaultReasoningEffort is omitted.
+	model, effort := agentRuntimeModel("local", "pi", qwen4.PiModel, []RuntimeModelOption{
 		{
-			ID:                     spec.PiModel,
-			AllowedReasoningEffort: []string{"none", "low", "high", "xhigh"},
+			ID:                     qwen4.PiModel,
+			AllowedReasoningEffort: []string{"low", "high", "xhigh"},
 		},
 	}, true)
-	if model != spec.PiModel || effort != "low" {
-		t.Fatalf("agentRuntimeModel(qwen4) = (%q, %q), want (%q, \"low\")", model, effort, spec.PiModel)
+	if model != qwen4.PiModel || effort != "low" {
+		t.Fatalf("agentRuntimeModel(qwen4) = (%q, %q), want (%q, \"low\")", model, effort, qwen4.PiModel)
+	}
+	stdModel, stdEffort := agentRuntimeModel("local", "pi", standard.PiModel, []RuntimeModelOption{
+		{
+			ID:                     standard.PiModel,
+			AllowedReasoningEffort: []string{"low", "medium", "high"},
+		},
+	}, true)
+	if stdModel != standard.PiModel || stdEffort != "medium" {
+		t.Fatalf("agentRuntimeModel(standard) = (%q, %q), want (%q, \"medium\")", stdModel, stdEffort, standard.PiModel)
 	}
 
 	// Disk fallback with catalog_entry.reasoning_efforts preserves Qwen4 efforts
@@ -1491,7 +1668,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"id": "qwen4-35b-a3b:Q4_K_M",
 		"state": "loaded",
 		"pi_model": "localmodels-lib-qwen4-35b-a3b/Qwen4-35B-A3B",
-		"catalog_entry": {"reasoning_efforts": ["none", "low", "high", "xhigh"]},
+		"catalog_entry": {"reasoning_efforts": ["low", "high", "xhigh"]},
 		"plan": {
 			"endpoint": {"base_url": "http://127.0.0.1:18200/v1", "model": "Qwen4-35B-A3B"},
 			"launch": {"window": 65536}
@@ -1505,8 +1682,8 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 	if !ok {
 		t.Fatal("toDirectPiSpec failed")
 	}
-	if !slices.Equal(diskSpec.Efforts, []string{"none", "low", "high", "xhigh"}) || diskSpec.DefaultEffort != "low" {
-		t.Fatalf("diskSpec efforts=%v default=%q, want [none low high xhigh] / low", diskSpec.Efforts, diskSpec.DefaultEffort)
+	if !slices.Equal(diskSpec.Efforts, []string{"low", "high", "xhigh"}) || diskSpec.DefaultEffort != "low" {
+		t.Fatalf("diskSpec efforts=%v default=%q, want [low high xhigh] / low", diskSpec.Efforts, diskSpec.DefaultEffort)
 	}
 }
 

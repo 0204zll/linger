@@ -820,8 +820,8 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 		return false
 	}
 	expectedCompat := piModelCompatForEndpoint(expectedAPI, expectedBaseURL)
-	expectedReasoning := len(spec.Efforts) > 0
-	expectedMap := piThinkingLevelMap(spec.Efforts)
+	expectedReasoning := len(normalizedLocalEfforts(spec.Efforts)) > 0
+	expectedMap := piThinkingLevelMap(spec.Efforts, false)
 	expectedContextWindow := spec.ContextTokens
 	if expectedContextWindow == 0 {
 		expectedContextWindow = defaultLocalContext

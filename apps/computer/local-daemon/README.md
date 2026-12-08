@@ -543,12 +543,15 @@ before a Run, the downloaded model that Run's Agent names.
   env vars. Each model's `pi_model`
   (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
   reports it; the endpoint keeps only the loaded engine's `base_url`.
-  `SyncLocalPiProfile` also maps `"none"` in `pi_spec.efforts` to
-  `thinkingLevelMap["off"] = "none"` (so models whose templates treat an
-  omitted `reasoning_effort` as `high` still receive top-level
-  `"reasoning_effort": "none"`) and records each loaded model's resolved
-  default effort in `settings.json` (`defaultThinkingLevel` and per-model
-  `modelThinkingLevels`), clamping equal-distance effort ties downward. Managed
+  `SyncLocalPiProfile` maps `"none"` in `pi_spec.efforts` to
+  `thinkingLevelMap["off"] = "none"` when declared, and writes
+  `thinkingLevelMap["off"] = null` for thinking-capable local models whose
+  `pi_spec.efforts` omits `"none"` (so Pi, catalog discovery, and live clamping
+  disallow `"off"`/`"none"` instead of omitting `reasoning_effort`, while BYOK
+  leaves `"off"` unmapped and non-thinking models keep `reasoning: false`). It
+  also records each loaded model's resolved default effort in `settings.json`
+  (`defaultThinkingLevel` and per-model `modelThinkingLevels`), repairing stale
+  or unsupported saved levels and clamping equal-distance effort ties downward. Managed
   local models default `maxTokens` to `min(max(contextWindow/4, 8192), 32768)`
   clamped to `max(contextWindow/2, 1)` on small context windows (`16384` when
   unknown), upgrading legacy auto-generated defaults in place while preserving

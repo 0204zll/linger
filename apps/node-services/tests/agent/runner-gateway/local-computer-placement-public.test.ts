@@ -1050,12 +1050,7 @@ describe("RunnerGateway", () => {
               {
                 id: "local/qwen4-35b-a3b",
                 label: "Qwen4-35B-A3B",
-                allowed_reasoning_effort: [
-                  "none",
-                  "low",
-                  "high",
-                  "xhigh",
-                ] as const,
+                allowed_reasoning_effort: ["low", "high", "xhigh"] as const,
               },
               {
                 id: "local/qwen3.6-35b-a3b",
@@ -1125,7 +1120,7 @@ describe("RunnerGateway", () => {
       }),
       expect.objectContaining({
         id: "local/qwen4-35b-a3b",
-        allowedReasoningEffort: ["none", "low", "high", "xhigh"],
+        allowedReasoningEffort: ["low", "high", "xhigh"],
         defaultReasoningEffort: "low",
       }),
       expect.objectContaining({
@@ -1248,7 +1243,29 @@ describe("RunnerGateway", () => {
     await acknowledgeEnsuredAgent(connection, peer);
     await expect(qwen4OmittedReadiness).resolves.toBe(1);
 
-    for (const effort of ["none", "low", "high", "xhigh"] as const) {
+    // Persisted Agents with reasoningEffort="none" fall back cleanly to "low"
+    // when the local model no longer advertises "none".
+    const qwen4NoneReadiness = gateway.ensureReadyLocalAgentRunner({
+      placement,
+      modelId: "local/qwen4-35b-a3b",
+      reasoningEffort: "none",
+      agentId: "agent-qwen4-none",
+    });
+    await vi.waitFor(() =>
+      expect(peer.sent.at(-1)).toMatchObject({
+        type: "agent_runner.ensure",
+        agent_id: "agent-qwen4-none",
+        runtime: {
+          type: "pi",
+          model: "local/qwen4-35b-a3b",
+          reasoning_effort: "low",
+        },
+      }),
+    );
+    await acknowledgeEnsuredAgent(connection, peer);
+    await expect(qwen4NoneReadiness).resolves.toBe(1);
+
+    for (const effort of ["low", "high", "xhigh"] as const) {
       const agentId = `agent-qwen4-${effort}`;
       const preservedReadiness = gateway.ensureReadyLocalAgentRunner({
         placement,

@@ -250,11 +250,17 @@ func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 			"reasoning": true,
 			"thinkingLevelMap": {"off": "none", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh", "max": null}
 		}`),
+		json.RawMessage(`{
+			"provider": "localmodels-lib-qwen4-no-off",
+			"id": "Qwen4-35B-A3B-NoOff",
+			"reasoning": true,
+			"thinkingLevelMap": {"off": null, "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh", "max": null}
+		}`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Models) != 4 {
+	if len(list.Models) != 5 {
 		t.Fatalf("models = %+v", list.Models)
 	}
 	effortValues := func(m ModelOption) []string {
@@ -281,6 +287,9 @@ func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 	}
 	if got := effortValues(list.Models[3]); !slices.Equal(got, []string{"none", "low", "high", "xhigh"}) {
 		t.Fatalf("qwen4 model efforts = %v; want [none low high xhigh]", got)
+	}
+	if got := effortValues(list.Models[4]); !slices.Equal(got, []string{"low", "high", "xhigh"}) {
+		t.Fatalf("qwen4 no-off model efforts = %v; want [low high xhigh]", got)
 	}
 	// Verify piStateThinkingLevel clamps unsupported medium on Qwen4 downward to low
 	// even if Pi itself reported high after its own upward clamp.
@@ -310,6 +319,31 @@ func TestPiCatalogBifrostRealisticThinkingLevelMaps(t *testing.T) {
 		if clamped, needSet := piStateThinkingLevel(s, level); needSet {
 			t.Fatalf("piStateThinkingLevel(qwen4, %s) = (%q, %v); want no change", level, clamped, needSet)
 		}
+	}
+	// When thinkingLevelMap sets "off": null, piStateThinkingLevel clamps "off"
+	// upward to "low" and keeps "medium" clamping downward to "low".
+	qwen4NoOffState := piCatalogState{
+		Model: piCatalogModel{
+			Provider:  "localmodels-lib-qwen4-no-off",
+			ID:        "Qwen4-35B-A3B-NoOff",
+			Reasoning: true,
+			ThinkingLevelMap: map[string]json.RawMessage{
+				"off":     json.RawMessage(`null`),
+				"minimal": json.RawMessage(`null`),
+				"low":     json.RawMessage(`"low"`),
+				"medium":  json.RawMessage(`null`),
+				"high":    json.RawMessage(`"high"`),
+				"xhigh":   json.RawMessage(`"xhigh"`),
+				"max":     json.RawMessage(`null`),
+			},
+		},
+		ThinkingLevel: "off",
+	}
+	if clamped, needSet := piStateThinkingLevel(qwen4NoOffState, "off"); !needSet || clamped != "low" {
+		t.Fatalf("piStateThinkingLevel(qwen4-no-off, off) = (%q, %v); want (low, true)", clamped, needSet)
+	}
+	if clamped, needSet := piStateThinkingLevel(qwen4NoOffState, "medium"); !needSet || clamped != "low" {
+		t.Fatalf("piStateThinkingLevel(qwen4-no-off, medium) = (%q, %v); want (low, true)", clamped, needSet)
 	}
 }
 

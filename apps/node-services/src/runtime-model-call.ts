@@ -475,7 +475,11 @@ function defaultRuntimeModel(
  * API/local models never run above medium, while interactive calls keep
  * supported high effort. Whenever the target effort is omitted from the model's
  * allowed list, both interactive and background calls clamp downward first so
- * unsupported efforts are never sent or promoted upward to high.
+ * unsupported efforts are never sent or promoted upward to high; when no lower
+ * effort is allowed (for example `effort: "none"` on thinking-capable local
+ * models that do not expose `"none"`), it clamps deterministically upward to
+ * the lowest allowed effort (typically `"low"`), while cloud/BYOK models that
+ * advertise `"none"` keep `"none"`.
  */
 function resolveModelCallEffort(
   requested: ModelCallEffort,
