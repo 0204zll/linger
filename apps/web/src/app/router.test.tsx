@@ -173,6 +173,45 @@ describe("Web app route contract", () => {
     );
   });
 
+  it("sends settings/models?tab=keys to settings/services and loads settings/models without a tab", async () => {
+    const routes = createAppRoutes(
+      new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+      createTestTeamHubRuntime(),
+    );
+    expect(
+      matchRoutes(routes, "/t/tenant-a/settings/services")?.at(-1)?.route.path,
+    ).toBe("services");
+    const route = matchRoutes(routes, "/t/tenant-a/settings/models")?.at(
+      -1,
+    )?.route;
+    expect(route?.path).toBe("models");
+    const loader = route?.loader as LoaderFunction;
+    function load(search: string) {
+      const url = `http://localhost/t/tenant-a/settings/models${search}`;
+      return loader({
+        context: new RouterContextProvider(),
+        params: { tenantId: "tenant-a" },
+        pattern: "/t/:tenantId/settings/models",
+        request: new Request(url),
+        url: new URL(url),
+      });
+    }
+
+    let thrown: unknown;
+    try {
+      await load("?tab=keys");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).headers.get("Location")).toBe(
+      "/t/tenant-a/settings/services",
+    );
+
+    expect(await load("")).toBeNull();
+    expect(await load("?computer=comp-1")).toBeNull();
+  });
+
   it.each([
     ["settings/security", "security"],
     ["settings/account", "account"],

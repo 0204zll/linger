@@ -178,9 +178,9 @@ async function renderPage(
 }
 
 function cards() {
-  return within(
-    screen.getByRole("region", { name: "Models & Keys" }),
-  ).getAllByRole("article");
+  return within(screen.getByRole("region", { name: "Models" })).getAllByRole(
+    "article",
+  );
 }
 
 function card(name: string) {
@@ -216,7 +216,7 @@ function openBlocked() {
 }
 
 async function findModels() {
-  return screen.findByRole("region", { name: "Models & Keys" });
+  return screen.findByRole("region", { name: "Models" });
 }
 
 function publishSnapshot(fixture: Fixture, view: LocalModelsView) {
@@ -1018,7 +1018,7 @@ describe("LocalModelsPage", () => {
     await findModels();
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-      "Models & Keys",
+      "Models",
     );
     expect(
       screen.getByText(
@@ -1311,7 +1311,7 @@ describe("LocalModelsPage", () => {
       expect(empty).toHaveTextContent(body);
       expect(empty).not.toHaveTextContent("raw tool output");
       expect(
-        screen.queryByRole("region", { name: "Models & Keys" }),
+        screen.queryByRole("region", { name: "Models" }),
       ).not.toBeInTheDocument();
       expect(
         screen.queryByRole("button", { name: "Details" }),
@@ -3090,12 +3090,10 @@ describe("Model source", () => {
     await renderPage(fixture);
     await findModels();
 
-    // Service API keys stay reachable while the Computer is offline, while
-    // model-source switching (BYOK) waits until status loads online.
+    // Model-source switching (BYOK) waits until status loads online.
     expect(
       screen.queryByRole("tab", { name: /BYOK/u }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "API keys" })).toBeVisible();
 
     online = true;
     publishSnapshot(fixture, labView());
@@ -7267,79 +7265,28 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     }
   });
 
-  it("exposes service API keys on the API keys tab with and without computers, and honors ?tab=keys", async () => {
-    await renderPage(setup([labView()]), "?tab=keys");
-    const keysTab = await screen.findByRole("tab", {
-      name: "API keys",
-      selected: true,
-    });
-    expect(keysTab).toBeVisible();
-    const keysRegion = await screen.findByRole("region", { name: "API keys" });
-    expect(within(keysRegion).getByText("Composio")).toBeVisible();
+  it("offers no API keys tab on the Models page with or without a Computer", async () => {
+    await renderPage(setup([labView()]));
+    await findModels();
     expect(
-      within(keysRegion).queryByRole("heading", { name: "API keys" }),
+      await screen.findByRole("tab", { name: /Local model/u }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("tab", { name: "API keys" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "API keys" }),
     ).not.toBeInTheDocument();
 
-    // Switching back to Local model reveals the model list and clears ?tab=keys.
-    fireEvent.click(screen.getByRole("tab", { name: /Local model/u }));
-    expect(await findModels()).toBeVisible();
-    expect(screen.getByText(/Address search:/)).not.toHaveTextContent(
-      "tab=keys",
-    );
-
-    // Service API keys stay synced in URL across computer switches and in-page navigation.
-    cleanup();
-    const router = await renderPage(setup([labView(), macView()]), "?tab=keys");
-    await screen.findByRole("tab", { name: "API keys", selected: true });
-    // Leave API keys -> switch computer: stays on Local model instead of bouncing back.
-    fireEvent.click(screen.getByRole("tab", { name: /Local model/u }));
-    await findModels();
-    await reactAct(async () => {
-      await router.navigate(
-        `/t/${tenantId}/settings/models?computer=computer-mac`,
-      );
-    });
-    await findModels();
-    expect(screen.getByRole("tab", { name: "API keys" })).toHaveAttribute(
-      "aria-selected",
-      "false",
-    );
-
-    // Enter API keys -> URL gains ?tab=keys and survives switching back to lab.
-    fireEvent.click(screen.getByRole("tab", { name: "API keys" }));
-    await screen.findByRole("tab", { name: "API keys", selected: true });
-    expect(screen.getByText(/Address search:/)).toHaveTextContent("tab=keys");
-    fireEvent.click(screen.getByRole("combobox", { name: "Computer" }));
-    fireEvent.click(await screen.findByRole("option", { name: /lab-118/u }));
-    expect(
-      await screen.findByRole("tab", { name: "API keys", selected: true }),
-    ).toBeVisible();
-
-    // Navigating away and back to ?tab=keys while mounted reflects the URL.
-    await reactAct(async () => {
-      await router.navigate(
-        `/t/${tenantId}/settings/models?computer=computer-lab`,
-      );
-    });
-    await findModels();
-    await reactAct(async () => {
-      await router.navigate(
-        `/t/${tenantId}/settings/models?computer=computer-lab&tab=keys`,
-      );
-    });
-    expect(
-      await screen.findByRole("tab", { name: "API keys", selected: true }),
-    ).toBeVisible();
-
-    // Service API keys stay reachable even when zero computers are connected.
     cleanup();
     await renderPage(setup([], []));
-    fireEvent.click(await screen.findByRole("tab", { name: "API keys" }));
     expect(
-      await within(
-        await screen.findByRole("region", { name: "API keys" }),
-      ).findByText("Composio"),
+      await screen.findByRole("heading", { level: 1, name: "Models" }),
     ).toBeVisible();
-    expect(screen.getByText(/Address search:/)).toHaveTextContent("tab=keys");
+    expect(
+      screen.getByRole("region", { name: "No computers yet" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 });

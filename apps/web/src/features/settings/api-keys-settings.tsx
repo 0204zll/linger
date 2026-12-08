@@ -25,7 +25,7 @@ import { accountSettingsMessages } from "./account-settings.messages";
 /** Composio serves its own mark the same way it serves connector logos. */
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
-/** Every provider key this server uses, managed in one list under Models & Keys. */
+/** Every provider key this server uses, managed in one list on Settings › Services. */
 export function ApiKeysSettings({
   hideHeading = false,
 }: {

@@ -1,5 +1,6 @@
 import {
   AiChipIcon,
+  Key01Icon,
   LaptopIcon,
   Mic01Icon,
   SmartPhone01Icon,
@@ -96,6 +97,11 @@ export function SettingsLayout() {
               icon={<Icon icon={Mic01Icon} size={14} />}
               label={t(settingsMessages.voice)}
               to="voice"
+            />
+            <SettingsLink
+              icon={<Icon icon={Key01Icon} size={14} />}
+              label={t(settingsMessages.services)}
+              to="services"
             />
           </div>
         </nav>

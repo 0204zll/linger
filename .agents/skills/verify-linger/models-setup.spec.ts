@@ -74,13 +74,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     const settingsNav = page.getByRole("navigation", {
       name: "Settings sections",
     });
-    for (const label of [
-      "General",
-      "Computers",
-      "Phones",
-      "Models & Keys",
-      "Voice",
-    ]) {
+    for (const label of ["General", "Computers", "Phones", "Models", "Voice"]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
       ).toBeVisible();
@@ -90,7 +84,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await expect(
       page.getByRole("heading", {
         level: 1,
-        name: "Models & Keys",
+        name: "Models",
         exact: true,
       }),
     ).toBeVisible();
@@ -107,9 +101,9 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       fullPage: true,
     });
 
-    // Navigate cleanly to Settings -> Models & Keys with zero enrolled Computers -> EmptyState.
+    // Navigate cleanly to Settings -> Models with zero enrolled Computers -> EmptyState.
     await settingsNav
-      .getByRole("link", { name: "Models & Keys", exact: true })
+      .getByRole("link", { name: "Models", exact: true })
       .click();
     await expect(page).toHaveURL(new RegExp(`/t/${tenantId}/settings/models$`));
     const emptySection = page.locator('section[aria-label="No computers yet"]');
@@ -336,7 +330,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await expect(
       page.getByRole("heading", {
         level: 1,
-        name: "Models & Keys",
+        name: "Models",
         exact: true,
       }),
     ).toBeVisible();
@@ -347,7 +341,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     await expect(
       page.getByRole("heading", {
         level: 1,
-        name: "Models & Keys",
+        name: "Models",
         exact: true,
       }),
     ).toBeVisible();

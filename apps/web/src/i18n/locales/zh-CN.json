@@ -37,9 +37,10 @@
     "groupAiAndVoice": "AI 与语音",
     "general": "通用",
     "computers": "电脑",
-    "models": "模型与密钥",
+    "models": "模型",
     "phones": "手机",
     "voice": "语音",
+    "services": "服务",
     "preferences": "通用偏好",
     "loadingComputers": "正在加载电脑",
     "loadingContent": "正在加载内容",
@@ -1246,8 +1247,7 @@
     "fileAccessHint": "如需上传本地文件，请在 Linger 扩展设置中开启“允许访问文件网址”。"
   },
   "localModels": {
-    "title": "模型与密钥",
-    "tabApiKeys": "服务密钥",
+    "title": "模型",
     "noComputersTitle": "还没有电脑",
     "noComputersBody": "先在<link>电脑</link>设置中连接一台电脑，就能在上面下载和运行模型。",
     "thisComputer": "这台电脑",

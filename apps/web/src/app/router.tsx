@@ -771,6 +771,18 @@ function createSettingsRoute(): RouteObject {
     );
   }
 
+  function openServicesForKeysTab({
+    params,
+    request,
+  }: {
+    params: { tenantId?: string };
+    request: Request;
+  }): null {
+    if (new URL(request.url).searchParams.get("tab") !== "keys") return null;
+    const tenantId = requireRoomRouteParam(params.tenantId, "Tenant");
+    throw redirect(`/t/${tenantId}/settings/services`);
+  }
+
   return {
     children: [
       { index: true, loader: openGeneral },
@@ -793,6 +805,8 @@ function createSettingsRoute(): RouteObject {
           Component: (await import("@/features/local-models/local-models-page"))
             .ModelsPage,
         }),
+        // Service API keys live on Services; a `?tab=keys` link lands there.
+        loader: openServicesForKeysTab,
         path: "models",
       },
       {
@@ -810,11 +824,19 @@ function createSettingsRoute(): RouteObject {
         }),
         path: "voice",
       },
+      {
+        lazy: async () => ({
+          Component: (
+            await import("@/features/settings/services-settings-page")
+          ).ServicesSettingsPage,
+        }),
+        path: "services",
+      },
       { loader: openGeneral, path: "account" },
       { loader: openGeneral, path: "language" },
       { loader: openModels, path: "local-models" },
       { loader: openGeneral, path: "administration" },
-      // Security merged into General / Models & Keys; old links land on General.
+      // Security merged into General; old links land on General.
       { loader: openGeneral, path: "security" },
     ],
     ErrorBoundary: PanelRouteErrorSurface,

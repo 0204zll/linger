@@ -193,8 +193,9 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
       "General",
       "Computers",
       "Phones",
-      "Models & Keys",
+      "Models",
       "Voice",
+      "Services",
     ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
@@ -435,8 +436,8 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
     }
   });
 
-  await test.step("Verify Models & Keys API keys cross-links to Settings Voice, plus Phones and General redirects", async () => {
-    await page.goto(`/t/${tenantId}/settings/models?tab=keys`);
+  await test.step("Verify Services API keys cross-links to Settings Voice, plus Phones and General redirects", async () => {
+    await page.goto(`/t/${tenantId}/settings/services`);
     await expect(page.locator('section[aria-label="API keys"]')).toBeVisible();
     await expect(
       page.locator("p").filter({ hasText: /^Composio/ }),

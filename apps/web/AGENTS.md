@@ -29,10 +29,11 @@ build:assets` to check the initial JS budget.
   with `include_quota=false`, so it never makes TeamHub call a provider; the
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
-- `src/features/local-models`: Settings › Models & Keys (`settings/models?computer=<id>`).
+- `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
   Its tabs read and switch the Computer's model source (Local model, BYOK)
-  plus the orthogonal Voice tab and API keys tab (`?tab=keys`, hosting
-  `ApiKeysSettings` even when no Computer is connected)
+  plus the orthogonal Voice tab; service API keys live on Settings › Services
+  (`settings/services`, `ApiKeysSettings`), and an old `models?tab=keys` link
+  redirects there,
   through TeamHub's `model-source` API, which asks the Computer live; the page
   offers no switch to Subscription, and a Computer already on one opens on
   Local model; the page never holds a saved API key (reusing a saved key only
