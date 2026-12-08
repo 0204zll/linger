@@ -16,8 +16,12 @@ const localSpeechPollMs = 1_000;
  * policy before the Computer reconnects and reports its local speech, so a
  * saved local speech choice reads as no voice at all and the click would ask
  * for a cloud key. This reads the policy again and, while the saved choice is
- * local speech, waits up to 15 seconds for the Computer to report it. It
- * returns the last policy read, undefined only when no read answered.
+ * local speech and no online Computer has reported local speech yet, waits up
+ * to 15 seconds for the Computer to report it. Once a Computer has already
+ * reported `local_speech_available: true` without a ready model (for example
+ * after the user deleted the model), waiting will not make one appear, so it
+ * returns immediately for the setup dialog. It returns the last policy read,
+ * undefined only when no read answered.
  */
 export async function resolveLocalSpeechPolicy(input: {
   client: TeamHubClient;
@@ -30,7 +34,12 @@ export async function resolveLocalSpeechPolicy(input: {
 }): Promise<TeamHubVoiceMediaPolicy | undefined> {
   const { client, ready, signal, tenantId } = input;
   let policy = await refreshVoiceMediaPolicy(client, tenantId, signal);
-  if (!policy || ready(policy) || policy.local_speech_enabled !== true)
+  if (
+    !policy ||
+    ready(policy) ||
+    policy.local_speech_enabled !== true ||
+    policy.local_speech_available === true
+  )
     return policy;
   const settings = await teamHubData(
     client.api.GET("/v0/tenants/{tenantId}/voice-settings", {
@@ -46,7 +55,7 @@ export async function resolveLocalSpeechPolicy(input: {
     if (signal?.aborted) break;
     policy =
       (await refreshVoiceMediaPolicy(client, tenantId, signal)) ?? policy;
-    if (ready(policy)) break;
+    if (ready(policy) || policy.local_speech_available === true) break;
   }
   return policy;
 }

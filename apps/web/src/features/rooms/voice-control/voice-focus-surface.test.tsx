@@ -1305,7 +1305,7 @@ describe("VoiceFocusSurface", () => {
       xai_key: { can_save: true, source: "none" },
     };
 
-    it("navigates main window to ?tab=local during active recording in PiP without interrupting capture or closing window", () => {
+    it("navigates the main window to Voice settings during active recording in PiP without interrupting capture or closing window", () => {
       const showMainWindow = vi.fn(async () => undefined);
       const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
       defineGlobalProperty(window, "lingerDesktop", {
@@ -1345,7 +1345,7 @@ describe("VoiceFocusSurface", () => {
         fireEvent.click(cta);
 
         expect(screen.getByTestId("location-full")).toHaveTextContent(
-          "/t/tenant-1/settings/voice?tab=local",
+          "/t/tenant-1/settings/voice",
         );
         expect(showMainWindow).toHaveBeenCalledOnce();
         expect(focusSpy).toHaveBeenCalledOnce();
@@ -1452,7 +1452,7 @@ describe("VoiceFocusSurface", () => {
       fireEvent.click(cta);
 
       expect(
-        await screen.findByRole("radio", { name: /On this computer/ }),
+        await screen.findByRole("radio", { name: "Local" }),
       ).toHaveAttribute("aria-checked", "true");
     });
 

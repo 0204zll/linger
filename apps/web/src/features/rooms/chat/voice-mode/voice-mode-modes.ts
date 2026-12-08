@@ -1,31 +1,34 @@
-import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubVoiceMediaPolicy,
+  TeamHubVoiceSpeechProvider,
+} from "@/features/teamhub/teamhub-types";
 
 import type { VoiceModeModes } from "./voice-mode-session";
 
-/** The Human's Voice Mode switches; each defaults to on. */
-export interface VoiceModePreferences {
-  readonly asrEnabled?: boolean;
-  readonly liveEnabled?: boolean;
-}
-
-/** The Voice Mode kinds a policy offers: dictation, a live conversation. */
+/** The Voice Mode kinds a policy offers: dictation, or live (xAI or cascaded). */
 export function voiceModes(
   policy: TeamHubVoiceMediaPolicy | undefined,
-  preferences?: VoiceModePreferences,
+  savedSpeechProvider?: TeamHubVoiceSpeechProvider,
 ): VoiceModeModes {
-  return {
-    dictation:
-      (preferences?.asrEnabled ?? true) &&
-      policy?.voice_media_supported === true,
-    live: (preferences?.liveEnabled ?? true) && policy?.live_supported === true,
-  };
+  const dictation = policy?.voice_media_supported === true;
+  const speechProvider = policy?.speech_provider ?? savedSpeechProvider;
+  const localSource =
+    speechProvider === "local" || policy?.active_speech_provider === "local";
+  const xaiLive = !localSource && policy?.live_supported === true;
+  if (xaiLive) {
+    return { dictation, live: true };
+  }
+  if (policy?.cascaded_live_supported === true) {
+    return { dictation, live: true, liveEngine: "cascaded" };
+  }
+  return { dictation, live: false };
 }
 
-/** Whether a policy offers any Voice Mode the Human has switched on. */
+/** Whether a policy offers any Voice Mode. */
 export function voiceModeAvailable(
   policy: TeamHubVoiceMediaPolicy,
-  preferences?: VoiceModePreferences,
+  savedSpeechProvider?: TeamHubVoiceSpeechProvider,
 ) {
-  const modes = voiceModes(policy, preferences);
+  const modes = voiceModes(policy, savedSpeechProvider);
   return modes.dictation || modes.live;
 }

@@ -30,10 +30,10 @@ build:assets` to check the initial JS budget.
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
-  Its tabs read and switch the Computer's model source (Local model, BYOK)
-  plus the orthogonal Voice tab; service API keys live on Settings › Services
-  (`settings/services`, `ApiKeysSettings`), and an old `models?tab=keys` link
-  redirects there,
+  Its tabs read and switch the Computer's model source (Local model, BYOK);
+  Voice models live only in Settings › Voice, and service API keys live on
+  Settings › Services (`settings/services`, `ApiKeysSettings`), with an old
+  `models?tab=keys` link redirecting there,
   through TeamHub's `model-source` API, which asks the Computer live; the page
   offers no switch to Subscription, and a Computer already on one opens on
   Local model; the page never holds a saved API key (reusing a saved key only
@@ -175,114 +175,126 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
   pill, and reads no local model library state itself.
-- `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
-  shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
-  `Voice` tab of Settings › Models, and the `Speech-to-text` subsection under
-  Settings › Models › Local model. Local voice titles use compact model names
-  and tinted inline feature capsules (Accurate, Efficient, Multilingual), keyed
-  by model ID. Voice model selectors
-  show only the short name while closed; their menus align feature capsules on
-  the right and check the selected item. Only downloaded local models appear in
-  those menus; absent and downloading models stay in Manage. Soniox setup and
-  System speech remain separate trailing options, with dividers outside their
-  selectable rows. An unavailable explicitly selected local ASR model does not
-  appear as a selected cloud provider. Names and capsules in the
-  model library wrap on narrow screens. Information
-  hints retain the full model name and description. TTS lists and selectors put
-  MOSS first without changing the selected model or default fallback.
-  Speech model rows show download size first, followed only by meaningful
-  status (such as In use, Loading, or Failed); downloaded idle rows show size
-  alone. MOSS and Kokoro use bundled official publisher avatars. Both ASR and TTS
-  surfaces resolve selection like TeamHub dispatch: saved model, Computer's
-  configured or active model, then the first downloaded model. Idle unloading
-  does not clear selection, and an unavailable saved model does not select a
-  fallback.
-  Settings › Voice renders `Soniox Cloud` and
-  local speech models in one unified list without provider tabs (configured
-  Soniox Cloud first, unconfigured last), sharing the same 3-part expanded spec
-  layout (`SpecTile` / `MetaItem`), `Remove from Computer` inside expanded
-  local rows, inline Refresh in the heading row, and shared Language + Use GPU
-  controls (silence auto-stop and idle-unload TTL are fixed to defaults of `0`
-  and `900s`). Manages local speech models (`local-speech` invalidation hints,
-  background `load` prewarm on selection, GPU/CPU badges and fallback notices,
-  and the shared `ModelLicenseDialog` pre-download confirmation for
-  custom-licensed models reused by `LocalQuickSetupPanel`), Soniox cloud setup, and browser-local microphone selection
-  (`localStorage` only) with clash-safe live level testing
-  (`use-microphone-test.ts`). Changing speech config or active speech provider
-  retires idle live `VoiceControlProvider` sessions so the next recording picks
-  up the new provider/model immediately without interrupting active captures. A
-  runtime in state `error` shows a danger card naming the model, with the
-  Computer's detail folded under Technical details, and Try again (a `load`
-  action), Use another downloaded model, Switch to Cloud and Save diagnostics,
-  and that model's row reads Failed to load instead of In use; the Models
-  `Voice` tab's dot then turns red (Speech-to-text model failed to load) instead of In
-  use. The microphone test is labelled as an input level check only (not
-  transcription). An accepted download stays Downloading until its model leaves
-  the state it was requested from (or 60 seconds pass), reads Starting
-  download until the first bytes arrive, and shares `steadyModelDownload`
-  (across local speech, local TTS, voice quick setup, local LLM rows, and
-  engine upgrade staging) so progress stays monotonic across multi-file
-  verification and never falsely jumps to 100% before all bytes complete; bytes
-  that restart after final verification keep showing Verifying. A
-  download or load answered `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit
-  started after the answer deadline) waits the same way, and says the
-  action was not confirmed only if nothing moved. Progress shows sizes and
-  speed in KB below 1 MB, plus the time left, with throttled 25%-step
-  `aria-live="polite"` announcements. Every local speech
-  entry (the Models `Voice` tab, `Speech-to-text` and `Text-to-speech` under
-  `Local model`, the local speech and TTS rows and Use GPU switch in Settings ›
-  Voice, and local quick setup in
-  the voice key dialog) shows only when the Voice media policy reports
-  `local_speech_enabled: true`; otherwise Settings › Voice is cloud setup,
-  language and microphone only. Every `useVoiceMediaPolicy` reader and the
-  voice backend (`VoiceBackendController`) read the policy again on its
-  Tenant's `computers` and `local-speech` hints and on a stream resync, and a
-  Voice Mode, Meetings, or Pocket Notes dictation click whose policy offers no
-  voice reads it again and, while the saved choice is local speech, waits up
-  to 15 seconds for the Computer to report it (the control's hint or status
-  says so) before asking for a cloud key, so a Room opened before the Computer
-  reconnects after a restart still starts local speech. In activation mode,
-  `VoiceKeyDialog` offers direct cloud switching (`Use Soniox`) when a Soniox
-  key is already configured while `speech_provider` is `local` and local speech
-  is unavailable, and switches `speech_provider` to `cloud` automatically after
-  saving a new Soniox key; key-management mode (`preferCloud`) accepts a saved
-  key without changing `speech_provider`. Completing Soniox activation from
-  `VoiceModeControls` also persists `asr_enabled` as `true`. The voice backend
-  loads its engine from the first policy that offers transcription and keeps
-  it for the Tenant; later reads change only the capabilities, so a new active
-  Room or a Computer dropping mid-meeting never ends a running recording.
-  Settings › Voice uses a compact preferences layout with four blocks:
-  1. `Voice Mode engine` (`VoiceModeSection`, a 2-way radio card group between
-     `Live voice`—disabled without an xAI key, with inline key add/replace—
-     and `Standard`, stored per Tenant in
-     `localStorage["linger.voice.live_enabled.<tenantId>"]`);
-  2. `Speech-to-text` (with scope badge and header toggle stored in
-     `linger.voice.asr_enabled.<tenantId>`): a symmetric 3-row card combining a
-     compact `Model` selector (installed local models + `Soniox`) and a
-     `Manage…` modal (`ModalDialog` hosting `VoiceLocalModelsSection` +
-     `CloudSpeechRow`, opening automatically on `?tab=cloud`, and on `?tab=local`
-     with local models listed before `Soniox Cloud`), `Language`, and
-     browser `Input` microphone testing (which remains undimmed while Live voice is
-     active). Choosing an unconfigured Soniox option opens its key setup
-     without changing the active provider;
-  3. `Text-to-speech` (`VoiceTtsSection`, with scope badge and header toggle
-     stored in `linger.voice.tts_enabled.<tenantId>`): a matching 3-row card
-     combining a compact `Model` selector (installed local TTS models +
-     `System speech`) with a `Manage…` modal (`ModalDialog` hosting
-     `VoiceTtsModelRow` with inline `Download` / `Cancel` / `Use`, live `local-tts`
-     progress, expandable specs + `Remove`, and `System speech` fallback), `Voice`
-     with inline `Preview` via local TTS synthesis or `window.speechSynthesis` plus
-     GB 45438-2025 notice on cloning voices, and `Speed`;
-  4. collapsible `Advanced & hardware` (shown only when `local_speech_enabled`
-     is true), holding the `Computer` picker/status and shared `Use GPU` switch
-     (forwarding configure to both local speech and local TTS); local synthesis
-     requests carry `use_gpu`. Non-Live Voice Mode (`chat_dictation`) with
-     `tts_engine: "local"` speaks replies itself: it subscribes to the runtime's
-     `linger-dictation-reply` LiveKit audio track (preserving native WebRTC AEC
-     for spoken barge-in), streams newly arriving Agent replies via
-     `voice-dictation-reply-watcher.ts` and `linger.voice.dictation.tts`, and
-     exposes the reply `soundOff` mute toggle in both `VoiceModeControls` and
-     `VoiceModeMiniWindow`.
+- `src/features/voice-settings`: Settings › Voice (`settings/voice`), the only
+  place voice models live; Settings › Models has no voice tab or
+  sections. One `Voice mode` choice, a `Cloud` | `Local` radio switch
+  (`[data-voice-source]`), decides how every voice feature runs, and the page
+  shows that source's setup (`[data-voice-source-panel]`) after waiting for
+  both `voice-settings` and `voice-media-policy` so Local users see a loading
+  skeleton instead of a Cloud panel flash. The choice is `speech_provider`
+  (`cloud` or `local`, saved with `local_computer_id`; `auto` reads as what
+  TeamHub dispatches to, preferring Local on cold start when an online Computer
+  is available and no cloud key is active). TeamHub's `VoiceMediaPolicy` is the
+  single source of truth for Voice Mode routing (no browser `localStorage`
+  live-mode flag): Cloud uses xAI Live when `live_supported` is true (else
+  cascaded Live or dictation), while Local (`speech_provider === "local"` or
+  `active_speech_provider === "local"`) never starts xAI Live and uses cascaded
+  Live or dictation. Local is offered only when the Voice media policy reports
+  `local_speech_enabled: true`; otherwise the page is Cloud only and reads no
+  Computers. Switching to Local waits for the Computers list and forwards
+  `configure` to local speech and local TTS. Sections are labelled regions built
+  from `voice-settings-layout.tsx`:
+  1. Cloud: two separate provider sections — `Live voice calls` (`xAI`) and
+     `Meeting recording` (`Soniox`) — each with its own card and one provider
+     row (`[data-voice-provider-key]`) showing Ready, Set by your server, or
+     Not set, and an identical muted icon tile.
+     Each provider starts collapsed; its header toggles a panel with one key
+     field. Stored keys are strictly write-only / replace-only: a saved key
+     stays read-only with a masked placeholder and a pencil button as the only
+     way to enter edit mode (no stored-key reveal endpoint or eye button).
+     Clicking the pencil unlocks the field with the paste placeholder, an eye
+     toggle for the unsaved draft only, and inline cancel and save icons; Enter
+     saves and Escape cancels. Cancelling, collapsing (`useProviderKeyForm.hide`),
+     or saving clears any draft, edit mode, visibility, and error and restores
+     the mask. Server-managed environment keys remain read-only without edit
+     controls. Saving uses `PUT /v0/voice-provider-keys/{provider}`. Missing
+     cloud keys lead here from `VoiceKeyDialog` through `?provider=xai` or
+     `?provider=soniox`, which opens the Cloud panel with that provider
+     expanded even when `speech_provider` is `local` (showing an info banner
+     with a `Switch to Cloud` action without mutating the saved source on
+     navigation). `ApiKeysSettings` manages only Composio; voice keys have no
+     second form there or in the setup dialog. Get a key links to the provider's
+     console from the missing-key field. Cloud shows `Language` and microphone
+     `Input` together in one card below the provider sections, without a
+     `Speaking` section.
+  2. Local: `Listening` (`VoiceLocalModelsSection` listed inline, then one card
+     with `Language` and microphone `Input`) and `Speaking` (`VoiceTtsSection`:
+     `VoiceTtsModelRow` listing local TTS models inline without a `System speech`
+     option, then `Voice` with `Preview`; switching voices stops active preview,
+     fallback notices render once, and idle local TTS pre-warming runs only when
+     local TTS is selected); playback uses the saved `tts_speed`,
+     which the page does not edit, because the Human can ask Live to speak
+     faster or slower.
+     Voice settings has no separate `Microphone` heading, advanced hardware
+     section, Computer picker, or GPU toggle. Local speech prefers an online
+     Computer (configured, desktop, then first available), falling back to an
+     offline Computer only when none are online. Synthesis requests retain
+     the saved `use_gpu` preference.
+     Both local lists are radio groups of `ModelChoiceRow`s
+     (`voice-model-choice.tsx`); the row itself is the radio that picks the
+     model. Rows carry no brand icon or model name: the title is a capability
+     label from structured fields only (`quality_rating`, `language_count`,
+     `disk_size_bytes`: Accurate, Multilingual, Tiny, Standard; models sharing a
+     label read Higher or Best quality by size) and the one line under it is
+     `{count} languages · {size}`, replaced by download, loading or failure
+     status while one applies. Download, Cancel, Retry, and (once downloaded) a
+     direct Delete icon button sit at the row's end, with no expandable details
+     drawer. The delete and runtime-failure dialogs name the model by its label.
+     TTS lists put MOSS first without changing the selected model or default
+     fallback. Both ASR and TTS lists resolve the model in use like TeamHub
+     dispatch: saved model, Computer's configured or active model, then the
+     first downloaded model. Idle unloading does not clear selection, an
+     unavailable saved model does not select a fallback, and removing the model
+     in use clears only `local_model_id`, keeping the Human's Cloud or Local
+     choice. Refresh appears on the card of a Computer that reports local speech
+     unavailable (silence auto-stop and idle-unload TTL are fixed to defaults of
+     `0` and `900s`). Manages local speech models (`local-speech` invalidation
+     hints, background `load` prewarm on selection, and fallback notices) and
+     browser-local
+     microphone selection (`localStorage` only) with clash-safe live level
+     testing (`use-microphone-test.ts`). Changing speech config or active speech
+     provider retires idle live `VoiceControlProvider` sessions so the next
+     recording picks up the new provider/model immediately without interrupting
+     active captures. A runtime in state `error` shows a danger card naming the
+     model's label, with the Computer's detail folded under Technical details,
+     and Try again (a `load` action), Use another downloaded model, Switch to Cloud
+     (selecting Cloud) and Save diagnostics, and that model's row reads Failed to
+     load instead of In use. A TTS model that carries its own load error shows it
+     on its row only. The microphone test is labelled as an input level check
+     only (not transcription). An accepted download stays Downloading until its
+     model leaves the state it was requested from (or 60 seconds pass) and shares
+     `steadyModelDownload` (across local speech, local TTS, voice quick setup,
+     local LLM rows, and engine upgrade staging) so progress stays monotonic
+     across multi-file verification and never falsely jumps to 100% before all
+     bytes complete; bytes that restart after final verification keep showing
+     100% with the verifying progress bar. A download or load answered
+     `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit started after the answer
+     deadline) waits the same way, and says the action was not confirmed only if
+     nothing moved. Downloading rows show the Local Models status dot with
+     `Downloading · {percent}%` and the progress bar, with throttled 25%-step
+     `aria-live="polite"` announcements. Local
+     quick setup in the voice key dialog also shows only when the policy reports
+     `local_speech_enabled: true`. Every `useVoiceMediaPolicy` reader and the
+     voice backend (`VoiceBackendController`) read the policy again on its
+     Tenant's `computers`, `local-speech`, and `local-tts` hints and on a stream
+     resync, and a Voice Mode, Meetings, or Pocket Notes dictation click whose
+     policy offers no voice reads it again and, while the saved choice is local
+     speech, waits up to 15 seconds for the Computer to report it (the control's
+     hint or status says so) before asking for a cloud key, so a Room opened
+     before the Computer reconnects after a restart still starts local speech.
+     When a Soniox key is already configured while `voice_media_supported` is
+     false (local-only speech unavailable), `VoiceKeyDialog` offers direct
+     one-click cloud activation (`Use Soniox`) without adding a duplicate key
+     form. The voice backend loads its engine from the first policy that offers
+     transcription and keeps it for the Tenant; later reads change only the
+     capabilities, so a new active Room or a Computer dropping mid-meeting never
+     ends a running recording. Non-Live Voice Mode (`chat_dictation`) with
+     `tts_engine: "local"` or `"system"` speaks replies itself: local TTS
+     subscribes to the runtime's `linger-dictation-reply` LiveKit audio track
+     (preserving native WebRTC AEC for spoken barge-in), streams newly arriving
+     Agent replies via `voice-dictation-reply-watcher.ts` and
+     `linger.voice.dictation.tts`, and exposes the reply `soundOff` mute toggle
+     in both `VoiceModeControls` and `VoiceModeMiniWindow`.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,
@@ -377,7 +389,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `Switch to Local Speech Model` (`Switch to Local Speech` once ready) CTA:
   in-page non-recording surfaces open `VoiceKeyDialog` with `preferLocal`, while
   active Meeting recordings and floating PiP windows navigate the main window to
-  `/t/:tenantId/settings/voice?tab=local` (and restore/focus the main window via
+  `/t/:tenantId/settings/voice` (and restore/focus the main window via
   `window.lingerDesktop.voiceWindow.showMainWindow` + `window.focus()`) without
   interrupting active audio capture.
   In the Room the Human's live words fade in phrase by phrase as in the

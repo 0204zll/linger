@@ -686,7 +686,7 @@ describe("PocketNoteLauncher", () => {
         screen.getByRole("button", { name: "Switch to Local Speech Model" }),
       );
       expect(
-        await screen.findByRole("radio", { name: /On this computer/ }),
+        await screen.findByRole("radio", { name: "Local" }),
       ).toHaveAttribute("aria-checked", "true");
     });
 

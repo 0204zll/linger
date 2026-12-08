@@ -59,12 +59,16 @@ export interface VoiceModeRoomBinding {
 export interface VoiceModeModes {
   dictation: boolean;
   live: boolean;
+  /** Selected live backend engine when `live` is enabled; omitted uses xAI. */
+  liveEngine?: "xai" | "cascaded";
 }
 
 /** Present while the live model answers by voice. */
 export interface VoiceModeLivePresentation {
   /** The reply's speaker is silenced; the microphone is unaffected. */
   soundOff: boolean;
+  /** True while the live model is preparing a reply to the latest user turn. */
+  thinking?: boolean;
   /** This call's exchanges in the order they were said. */
   transcript: readonly VoiceLiveLine[];
   /**

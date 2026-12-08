@@ -5,7 +5,6 @@ import { translate } from "@/i18n/language";
 import {
   applySteadyDownload,
   formatSpeechDownloadPercent,
-  formatSpeechDownloadStats,
   formatSpeechSize,
   steadyModelDownload,
 } from "./voice-speech-copy";
@@ -75,9 +74,6 @@ describe("steadyModelDownload", () => {
       steady,
     );
     expect(formatSpeechDownloadPercent(verifyView)).toBe(4);
-    expect(formatSpeechDownloadStats(verifyView!, translate)).toBe(
-      "Verifying… · ModelScope",
-    );
 
     // Next file starts downloading at a lower byte count before catching up:
     // transitions cleanly out of verify while holding 42 MB (4%).
@@ -131,6 +127,24 @@ describe("steadyModelDownload", () => {
   });
 
   it("handles cumulative multi-file verify, unknown-total verify, and post-final-verify restarts", () => {
+    expect(formatSpeechDownloadPercent(undefined)).toBe(0);
+    expect(
+      formatSpeechDownloadPercent({
+        bytes_per_second: 0,
+        done_bytes: 0,
+        step: "download",
+        total_bytes: 200 * MB,
+      }),
+    ).toBe(0);
+    expect(
+      formatSpeechDownloadPercent({
+        bytes_per_second: 10 * MB,
+        done_bytes: 50 * MB,
+        source: "modelscope",
+        step: "download",
+        total_bytes: 200 * MB,
+      }),
+    ).toBe(25);
     // Unknown-total verify still reports 100%.
     expect(
       formatSpeechDownloadPercent({
@@ -183,22 +197,5 @@ describe("steadyModelDownload", () => {
       totalBytes: TOTAL,
       verifying: true,
     });
-  });
-
-  it("omits placeholder source label before the first downloaded bytes arrive", () => {
-    expect(
-      formatSpeechDownloadStats(
-        {
-          bytes_per_second: 0,
-          done_bytes: 0,
-          source: "huggingface",
-          step: "download",
-          total_bytes: TOTAL,
-        },
-        translate,
-      ),
-    ).toBe(
-      "Choosing the fastest download source (up to a minute on a slow network)…",
-    );
   });
 });

@@ -46,6 +46,15 @@ export function continuesTurn(earlier: string, later: string) {
   );
 }
 
+/**
+ * The later turn re-commits the exact same unanswered words (for example after
+ * an empty barge-in re-commits carried speech with no new words).
+ */
+function repeatsUnansweredTurn(earlier: string, later: string) {
+  const before = comparableSpeech(earlier);
+  return before.length >= 2 && before === comparableSpeech(later);
+}
+
 const pageSyncMs = 700;
 
 export interface VoicePageSource {
@@ -66,6 +75,7 @@ interface LiveTurn {
   /** The reply text was first shown. */
   shown: boolean;
   heard: boolean;
+  isSettled: boolean;
   /** Settles once the turn's whole reply ended, or the turn was continued. */
   settled: Promise<void>;
   settle: () => void;
@@ -102,6 +112,8 @@ export function createVoiceLiveArbiter(options: {
   prepare: (text: string, eventId: string) => VoiceModeTurnSend;
   /** This call's exchanges, in the order they were said. */
   onTranscript: (lines: readonly VoiceLiveLine[]) => void;
+  /** True while the latest user turn is waiting for the live model's reply. */
+  onThinking?: (thinking: boolean) => void;
   /** The page the Human sees; when given, where they are is kept in sync. */
   page?: VoicePageSource;
   /** The page tools the live model calls; defaults to this page's. */
@@ -139,14 +151,30 @@ export function createVoiceLiveArbiter(options: {
         toldPage = state.key;
     }, pageSyncMs);
   const turns = new Map<string, LiveTurn>();
+  let latestTurnId: string | undefined;
+  let activePartialTurnId: string | undefined;
+  let lastThinking = false;
+  const computeThinking = () => {
+    if (disposed || !options.active() || activePartialTurnId || !latestTurnId)
+      return false;
+    const latest = turns.get(latestTurnId);
+    if (!latest) return false;
+    return !latest.isSettled && !latest.shown && !latest.interrupted;
+  };
+  const syncThinking = () => {
+    const next = computeThinking();
+    if (next === lastThinking) return;
+    lastThinking = next;
+    options.onThinking?.(next);
+  };
   // Captions and speech may precede the final user turn. Creating this display
   // state does not save anything.
   const ensureTurn = (turnId: string) => {
     const existing = turns.get(turnId);
     if (existing) return existing;
-    let settle!: () => void;
+    let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => {
-      settle = resolve;
+      resolveSettled = resolve;
     });
     const turn: LiveTurn = {
       receivedAt: now(),
@@ -154,8 +182,14 @@ export function createVoiceLiveArbiter(options: {
       interrupted: false,
       shown: false,
       heard: false,
+      isSettled: false,
       settled,
-      settle,
+      settle: () => {
+        if (turn.isSettled) return;
+        turn.isSettled = true;
+        resolveSettled();
+        syncThinking();
+      },
     };
     turns.set(turnId, turn);
     if (turns.size > transcriptLines) turns.delete(turns.keys().next().value!);
@@ -195,6 +229,7 @@ export function createVoiceLiveArbiter(options: {
     });
     if (turn.shown) return;
     turn.shown = true;
+    syncThinking();
     logVoiceLiveMetric("first_subtitle_ms", now() - turn.receivedAt);
   };
   /** Background updates the runtime said, by their speech ID. */
@@ -209,7 +244,6 @@ export function createVoiceLiveArbiter(options: {
     ended = true;
     options.context.exitVoiceMode();
   };
-  let latestTurnId: string | undefined;
   const pageActions = new Set<string>();
   const toolRequest = async (event: TeamHubVoiceLiveRuntimeEvent) => {
     const callId = event.call_id;
@@ -271,21 +305,40 @@ export function createVoiceLiveArbiter(options: {
   return {
     /** Shows a turn as soon as it is heard; returns its one-time save. */
     prepareTurn(turnId: string, text: string) {
-      writeLine({ id: turnId, speaker: "you", text });
-      const sendTurn = options.prepare(text, turnId);
-      const previous = latestTurnId ? turns.get(latestTurnId) : undefined;
+      const previousId = latestTurnId;
+      const previous =
+        previousId && previousId !== turnId ? turns.get(previousId) : undefined;
       if (
         previous &&
         !previous.posted &&
         previous.text !== undefined &&
-        continuesTurn(previous.text, text)
+        (continuesTurn(previous.text, text) ||
+          (!previous.shown && repeatsUnansweredTurn(previous.text, text)))
       ) {
         previous.continued = true;
         previous.settle();
-      } else if (previous && !previous.posted) previous.superseded = true;
+        // Replace the un-replied bubble in the voice window too so merged
+        // continuations and identical re-commits never render twice while saving once.
+        if (!previous.shown) {
+          const previousIndex = transcript.findIndex(
+            (item) => item.id === previousId,
+          );
+          if (previousIndex >= 0) transcript.splice(previousIndex, 1);
+        }
+      } else if (previous && !previous.posted) {
+        previous.superseded = true;
+        // Settle the superseded turn immediately so it saves in chronological
+        // order and never stalls later turns in VoiceModeController's serial
+        // queue until the 20 s turn-settle timeout expires.
+        previous.settle();
+      }
+      writeLine({ id: turnId, speaker: "you", text });
+      const sendTurn = options.prepare(text, turnId);
+      activePartialTurnId = undefined;
       latestTurnId = turnId;
       const turn = ensureTurn(turnId);
       turn.text = text;
+      syncThinking();
       const heardBy = options.active() ? options.voiceSessionId() : undefined;
       const sendHeardTurn = (onQueued?: () => void) =>
         track(
@@ -300,6 +353,7 @@ export function createVoiceLiveArbiter(options: {
               }),
             ]);
             clearTimeout(timer);
+            turn.settle();
             // A turn the Human goes on with is saved once, as the longer turn.
             if (turn.continued) return;
             turn.posted = true;
@@ -341,7 +395,24 @@ export function createVoiceLiveArbiter(options: {
         return;
       }
       if (event.type === "user_partial") {
+        const hasText = Boolean(event.text?.trim());
         if (event.turn_id) ensureTurn(event.turn_id);
+        if (hasText && event.turn_id && event.turn_id !== latestTurnId) {
+          activePartialTurnId = event.turn_id;
+          syncThinking();
+        } else if (!hasText && activePartialTurnId !== undefined) {
+          // Any empty partial means no barge-in speech is active; clear
+          // partial state even if turn_id was omitted or rotated on discard.
+          activePartialTurnId = undefined;
+          syncThinking();
+        }
+        return;
+      }
+      if (event.type === "user_turn") {
+        if (!event.text?.trim() && activePartialTurnId !== undefined) {
+          activePartialTurnId = undefined;
+          syncThinking();
+        }
         return;
       }
       if (event.type === "tool_request") {
@@ -366,6 +437,13 @@ export function createVoiceLiveArbiter(options: {
           : turns.get(event.turn_id);
       if (!turn) return;
       turn.answered = true;
+      if (
+        activePartialTurnId !== undefined &&
+        (event.turn_id === activePartialTurnId ||
+          event.turn_id === latestTurnId)
+      ) {
+        activePartialTurnId = undefined;
+      }
       if (event.type === "reply_interrupted") {
         turn.interrupted = true;
         turn.settle();
@@ -403,8 +481,10 @@ export function createVoiceLiveArbiter(options: {
     },
     dispose() {
       disposed = true;
+      activePartialTurnId = undefined;
       // Turns still waiting are saved now, as whatever they became.
       for (const turn of turns.values()) turn.settle();
+      syncThinking();
       clearTimeout(endTimer);
       if (pageSync) clearInterval(pageSync);
     },

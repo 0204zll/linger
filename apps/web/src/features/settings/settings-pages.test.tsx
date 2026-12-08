@@ -403,104 +403,19 @@ describe("Settings surfaces", () => {
   });
 });
 
-describe("Voice API keys", () => {
-  it("shows where each voice key comes from and saves one", async () => {
-    const runtime = await testRuntime();
-    let saved = false;
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
-        voice_available: true,
-        voice_media_supported: saved,
-        live_supported: true,
-        soniox_key: saved
-          ? { source: "stored", can_save: true }
-          : { source: "none", can_save: true },
-        xai_key: { source: "environment", can_save: false },
-      }))
-      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
-        expect(params.provider).toBe("soniox");
-        saved = true;
-        return { source: "stored", can_save: true };
-      });
-    renderSettings(runtime, "/t/tenant-northstar/settings/services");
-
-    const addSoniox = await screen.findByRole("button", {
-      name: "Add Soniox key",
-    });
-    expect(
-      screen.getByText(/Enables real-time two-way Live Voice conversations/u),
-    ).toHaveTextContent("Set with XAI_API_KEY on the server.");
-    expect(screen.getByText("Set by your server")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /xAI key/u })).toBeNull();
-    const voiceLinks = screen.getAllByRole("link", { name: "Voice settings" });
-    expect(voiceLinks.map((link) => link.getAttribute("href"))).toEqual([
-      "/t/tenant-northstar/settings/voice?tab=cloud",
-      "/t/tenant-northstar/settings/voice",
-    ]);
-
-    fireEvent.click(addSoniox);
-    const dialog = await screen.findByRole("dialog", { name: "Soniox key" });
-    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-
-    expect(await screen.findByText("Soniox key saved")).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: "Soniox key" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Replace Soniox key" }),
-    ).toBeVisible();
-  });
-
-  it("saves a Soniox key on the Services page without overwriting local-only speech_provider when voice_media_supported stays false", async () => {
-    const runtime = await testRuntime();
-    let saved = false;
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
-        active_speech_provider: "none" as const,
-        live_supported: false,
-        local_speech_available: false,
-        local_speech_enabled: true,
-        local_speech_ready: false,
-        soniox_key: saved
-          ? { source: "stored" as const, can_save: true }
-          : { source: "none" as const, can_save: true },
-        voice_available: true,
-        voice_media_supported: false,
-        xai_key: { source: "none" as const, can_save: true },
-      }))
-      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
-        expect(params.provider).toBe("soniox");
-        saved = true;
-        return { source: "stored", can_save: true };
-      });
-    renderSettings(runtime, "/t/tenant-northstar/settings/services");
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Add Soniox key" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Soniox key" });
-    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-
-    expect(await screen.findByText("Soniox key saved")).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: "Soniox key" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Replace Soniox key" }),
-    ).toBeVisible();
-    expect(
-      runtime.server.requestsTo("PUT", "/v0/tenants/{tenantId}/voice-settings"),
-    ).toHaveLength(0);
-  });
-
-  it("hides the voice rows where the deployment cannot run voice", async () => {
+describe("Account API keys", () => {
+  it("keeps Composio on Settings › Services and leaves voice providers in Voice settings", async () => {
     const runtime = await testRuntime();
     runtime.server.on(
       "GET",
       "/v0/tenants/{tenantId}/voice-media-policy",
-      () => ({ voice_available: false, voice_media_supported: false }),
+      () => ({
+        voice_available: true,
+        voice_media_supported: true,
+        live_supported: true,
+        soniox_key: { source: "stored", can_save: true },
+        xai_key: { source: "environment", can_save: false },
+      }),
     );
     renderSettings(runtime, "/t/tenant-northstar/settings/services");
 
@@ -508,6 +423,10 @@ describe("Voice API keys", () => {
     await act(async () => undefined);
     expect(screen.queryByText("Soniox")).toBeNull();
     expect(screen.queryByText("xAI")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Soniox key|xAI key/u }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "Voice settings" })).toBeNull();
   });
 });
 

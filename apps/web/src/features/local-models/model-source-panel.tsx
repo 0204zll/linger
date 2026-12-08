@@ -245,39 +245,25 @@ function TerminateTasksDialog({
   );
 }
 
-/** UI-only tab union for Settings → Models; Agent LLM ModelSourceMode stays orthogonal. */
-export type ModelsPageTab = ModelSourceMode | "voice";
-
-/** What the Voice tab's dot says: local speech is in use, or its model failed to load. */
-export type ModelsVoiceTabStatus = "in-use" | "failed";
+/** Tab union for Settings → Models. */
+export type ModelsPageTab = ModelSourceMode;
 
 /** The offered model sources as a segmented control; a dot marks the one in use. */
 export function ModelSourceTabs({
   active,
   onChange,
-  showVoiceTab = false,
   value,
-  voiceLabel,
-  voiceStatus,
 }: {
   active: ModelSourceMode;
   onChange: (mode: ModelsPageTab) => void;
-  showVoiceTab?: boolean;
   value: ModelsPageTab;
-  voiceLabel?: string;
-  voiceStatus?: ModelsVoiceTabStatus;
 }) {
   const t = useT();
-  const visibleTabs: readonly ModelsPageTab[] = showVoiceTab
-    ? [...modes, "voice"]
-    : modes;
 
   return (
     <SegmentedTabs
-      items={visibleTabs.map((mode) => {
-        const voiceFailed = mode === "voice" && voiceStatus === "failed";
-        const hasActiveDot =
-          mode === "voice" ? voiceStatus === "in-use" : mode === active;
+      items={modes.map((mode) => {
+        const hasActiveDot = mode === active;
         return {
           id: mode,
           label: (
@@ -288,16 +274,8 @@ export function ModelSourceTabs({
                   className="size-1.5 rounded-full bg-app-success"
                   role="img"
                 />
-              ) : voiceFailed ? (
-                <span
-                  aria-label={t(m.voiceFailedToLoad)}
-                  className="size-1.5 rounded-full bg-app-danger"
-                  role="img"
-                />
               ) : null}
-              {mode === "voice"
-                ? (voiceLabel ?? "Voice")
-                : t(modelSourceModeLabels[mode])}
+              {t(modelSourceModeLabels[mode])}
             </>
           ),
           wrap:

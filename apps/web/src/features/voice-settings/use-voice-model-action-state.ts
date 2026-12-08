@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 const VOICE_MODEL_DOWNLOAD_POLL_MS = 1_500;
 // A Computer that accepted an action but never reports its effect stops
@@ -282,8 +288,30 @@ export function useVoiceModelActionState<
     return false;
   }
 
+  const clearConfirmed = useCallback(
+    (view: VoiceModelLibraryView | undefined): void => {
+      if (!computerId || !view) return;
+      setAcceptedByModel((current) => {
+        let changed = false;
+        let next = current;
+        for (const [key, entry] of Object.entries(current)) {
+          if (entry.computerId !== computerId) continue;
+          if (isUnreportedVoiceModelAction(entry, view)) continue;
+          if (!changed) {
+            next = { ...current };
+            changed = true;
+          }
+          delete next[key];
+        }
+        return changed ? next : current;
+      });
+    },
+    [computerId],
+  );
+
   return {
     beginAction,
+    clearConfirmed,
     clearPending,
     getRowPendingAction,
     isLatestSeq,

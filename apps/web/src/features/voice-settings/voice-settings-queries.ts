@@ -39,28 +39,19 @@ export interface ResolveSpeechComputerInput {
   computers: readonly SpeechInventoryComputer[];
   configuredComputerId?: string | null;
   desktopComputerId?: string | null;
-  selectedComputerId?: string | null;
 }
 
 /**
  * Picks the target Computer for local speech using consistent online-preferred
  * rules across Settings → Voice and the voice quick-setup dialog:
- * 1. Explicit picker selection (when present in inventory)
- * 2. Online Computer: configured -> desktop -> first online
- * 3. Offline fallback (configured -> desktop -> first) only when none are online
+ * 1. Online Computer: configured -> desktop -> first online
+ * 2. Offline fallback (configured -> desktop -> first) only when none are online
  */
 export function resolveSpeechComputer({
   computers,
   configuredComputerId,
   desktopComputerId,
-  selectedComputerId,
 }: ResolveSpeechComputerInput): SpeechInventoryComputer | undefined {
-  if (selectedComputerId) {
-    const selected = computers.find(
-      (item) => item.computer_id === selectedComputerId,
-    );
-    if (selected) return selected;
-  }
   const online = computers.filter((item) => item.status === "online");
   if (online.length > 0) {
     if (configuredComputerId) {

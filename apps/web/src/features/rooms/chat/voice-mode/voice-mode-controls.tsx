@@ -8,19 +8,16 @@ import {
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
-import {
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-} from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import type {
   TeamHubActorRef,
   TeamHubVoiceMediaPolicy,
+  TeamHubVoiceSpeechProvider,
 } from "@/features/teamhub/teamhub-types";
+import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { subscribeSpeechConfigChanged } from "@/features/rooms/voice-control/use-voice-media-policy";
 import type { VoiceTurnPrefix } from "./voice-mode-room-sender";
 import {
   useOptionalVoiceModeSession,
@@ -31,17 +28,8 @@ import styles from "./voice-mode.module.css";
 import { voiceModeStatusLabel } from "./voice-mode-presentation";
 import { openVoicePip } from "./voice-pip";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
-import {
-  readAsrEnabled,
-  readLiveModeEnabled,
-  subscribeAsrEnabled,
-  subscribeLiveModeEnabled,
-  writeAsrEnabled,
-  writeLiveModeEnabled,
-} from "@/features/rooms/voice-control/voice-control-storage";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { resolveLocalSpeechPolicy } from "@/features/rooms/voice-control/local-speech-policy-wait";
-import { refreshVoiceMediaPolicy } from "@/features/voice-settings/voice-settings-queries";
 import { voiceModeAvailable, voiceModes } from "./voice-mode-modes";
 import { useT } from "@/i18n/use-translation";
 import { voiceModeMessages } from "./voice-mode.messages";
@@ -77,22 +65,56 @@ export function VoiceModeControls(props: {
   const runtime = useOptionalTeamHubRuntime();
   const voice = useOptionalVoiceModeSession();
   const { roomId, tenantId } = props.target;
-  const livePreference = useSyncExternalStore(
-    subscribeLiveModeEnabled,
-    () => readLiveModeEnabled(tenantId),
-    () => true,
-  );
-  const asrPreference = useSyncExternalStore(
-    subscribeAsrEnabled,
-    () => readAsrEnabled(tenantId),
-    () => true,
-  );
-  // xAI makes Voice Mode a Live conversation when enabled; otherwise it uses ASR + TTS.
+  // TeamHub policy is the single source of truth for Cloud xAI Live vs Local Cascaded Live / dictation.
+  // Against older TeamHub releases that omit policy.speech_provider while advertising xAI Live,
+  // read voice-settings before launching xAI so an explicit Local choice never streams to Cloud.
   const policy = props.policy;
-  const modes: VoiceModeModes = voiceModes(policy, {
-    asrEnabled: asrPreference,
-    liveEnabled: livePreference,
-  });
+  const [fallbackSpeechProvider, setFallbackSpeechProvider] = useState<{
+    provider: TeamHubVoiceSpeechProvider;
+    tenantId: string;
+  }>();
+  const savedSpeechProvider =
+    policy?.speech_provider ??
+    (fallbackSpeechProvider?.tenantId === tenantId
+      ? fallbackSpeechProvider.provider
+      : undefined);
+  const needsFallbackSpeechProvider = Boolean(
+    runtime &&
+    policy &&
+    policy.speech_provider === undefined &&
+    policy.live_supported === true &&
+    policy.active_speech_provider !== "local",
+  );
+  useEffect(() => {
+    if (!runtime || !needsFallbackSpeechProvider) return;
+    const abort = new AbortController();
+    const read = () =>
+      void teamHubData(
+        runtime.client.api.GET("/v0/tenants/{tenantId}/voice-settings", {
+          params: { path: { tenantId } },
+          signal: abort.signal,
+        }),
+      ).then(
+        (settings) => {
+          if (!abort.signal.aborted) {
+            setFallbackSpeechProvider({
+              provider: settings.speech_provider,
+              tenantId,
+            });
+          }
+        },
+        () => undefined,
+      );
+    read();
+    const unsubscribe = subscribeSpeechConfigChanged((changedTenantId) => {
+      if (changedTenantId === tenantId) read();
+    });
+    return () => {
+      abort.abort();
+      unsubscribe();
+    };
+  }, [needsFallbackSpeechProvider, runtime, tenantId]);
+  const modes: VoiceModeModes = voiceModes(policy, savedSpeechProvider);
   const supported = modes.dictation || modes.live;
   // A deployment that runs voice offers Voice Mode before any key exists;
   // the click then asks for a Soniox or xAI key.
@@ -120,10 +142,40 @@ export function VoiceModeControls(props: {
   const elsewhere = session && !here ? session : undefined;
   const entered = Boolean(here?.entered);
   const closing = Boolean(here?.closing);
+  const readFallbackSpeechProvider = async (
+    candidate: TeamHubVoiceMediaPolicy | undefined,
+    known: TeamHubVoiceSpeechProvider | undefined,
+    signal?: AbortSignal,
+  ): Promise<TeamHubVoiceSpeechProvider | undefined> => {
+    if (!candidate) return known;
+    if (candidate.speech_provider !== undefined) {
+      return candidate.speech_provider;
+    }
+    if (
+      known !== undefined ||
+      !runtime ||
+      candidate.live_supported !== true ||
+      candidate.active_speech_provider === "local"
+    ) {
+      return known;
+    }
+    const settings = await teamHubData(
+      runtime.client.api.GET("/v0/tenants/{tenantId}/voice-settings", {
+        params: { path: { tenantId } },
+        signal,
+      }),
+    ).catch(() => undefined);
+    if (!settings || signal?.aborted) return undefined;
+    setFallbackSpeechProvider({
+      provider: settings.speech_provider,
+      tenantId,
+    });
+    return settings.speech_provider;
+  };
   // The policy this composer read may predate the Computer reporting local
   // speech (right after Linger starts), so a click without a mode reads it
   // again, and waits for a saved local choice, before asking for a key.
-  const resolve = () => {
+  const resolve = (knownSpeechProvider = savedSpeechProvider) => {
     if (!runtime) {
       setKeyDialogOpen(true);
       return;
@@ -133,24 +185,23 @@ export function VoiceModeControls(props: {
     waiting.current = wait;
     setStarting(true);
     setStartError(undefined);
-    const preferences = {
-      asrEnabled: asrPreference,
-      liveEnabled: livePreference,
-    };
-    // Local speech only dictates, so with dictation off nothing waits for it.
-    const answer = asrPreference
-      ? resolveLocalSpeechPolicy({
-          client: runtime.client,
-          tenantId,
-          ready: (fresh) => voiceModeAvailable(fresh, preferences),
-          signal: wait.signal,
-          onWaitingForLocalSpeech: () => setWaitingForLocal(true),
-        })
-      : refreshVoiceMediaPolicy(runtime.client, tenantId, wait.signal);
+    const answer = resolveLocalSpeechPolicy({
+      client: runtime.client,
+      tenantId,
+      ready: (fresh) => voiceModeAvailable(fresh, knownSpeechProvider),
+      signal: wait.signal,
+      onWaitingForLocalSpeech: () => setWaitingForLocal(true),
+    });
     void answer
-      .then((fresh) => {
+      .then(async (fresh) => {
         if (wait.signal.aborted) return;
-        const next = voiceModes(fresh, preferences);
+        const provider = await readFallbackSpeechProvider(
+          fresh,
+          knownSpeechProvider,
+          wait.signal,
+        );
+        if (wait.signal.aborted) return;
+        const next = voiceModes(fresh, provider);
         setStarting(false);
         if (next.dictation || next.live) begin(next);
         else setKeyDialogOpen(true);
@@ -167,10 +218,38 @@ export function VoiceModeControls(props: {
         setWaitingForLocal(false);
       });
   };
-  const enter = (next = modes) => {
+  const enter = (next = modes, resolvedPolicy = policy) => {
     if (!voice || props.disabled || session || starting) return;
+    if (
+      runtime &&
+      resolvedPolicy?.speech_provider === undefined &&
+      savedSpeechProvider === undefined &&
+      next.live &&
+      next.liveEngine !== "cascaded"
+    ) {
+      waiting.current?.abort();
+      const wait = new AbortController();
+      waiting.current = wait;
+      setStarting(true);
+      setStartError(undefined);
+      void readFallbackSpeechProvider(resolvedPolicy, undefined, wait.signal)
+        .then((provider) => {
+          if (wait.signal.aborted) return;
+          if (waiting.current === wait) waiting.current = undefined;
+          setStarting(false);
+          const checked = voiceModes(resolvedPolicy, provider);
+          if (checked.dictation || checked.live) begin(checked);
+          else if (offered) resolve(provider);
+        })
+        .finally(() => {
+          if (waiting.current !== wait) return;
+          waiting.current = undefined;
+          setStarting(false);
+        });
+      return;
+    }
     if (!next.dictation && !next.live) {
-      if (offered) resolve();
+      if (offered) resolve(savedSpeechProvider);
       return;
     }
     begin(next);
@@ -264,19 +343,22 @@ export function VoiceModeControls(props: {
         {keyDialogOpen ? (
           <LazyVoiceKeyDialog
             onClose={() => setKeyDialogOpen(false)}
-            onReady={(provider, next) => {
-              setKeyDialogOpen(false);
-              if (provider === "xai") {
-                writeLiveModeEnabled(tenantId, true);
-              } else if (provider === "soniox") {
-                writeAsrEnabled(tenantId, true);
+            onReady={(_provider, next) => {
+              const nextSpeechProvider =
+                next.speech_provider ??
+                (next.active_speech_provider === "cloud"
+                  ? "cloud"
+                  : next.active_speech_provider === "local"
+                    ? "local"
+                    : undefined);
+              if (nextSpeechProvider !== undefined) {
+                setFallbackSpeechProvider({
+                  provider: nextSpeechProvider,
+                  tenantId,
+                });
               }
-              enter(
-                voiceModes(next, {
-                  asrEnabled: provider === "soniox" ? true : asrPreference,
-                  liveEnabled: provider === "xai" ? true : livePreference,
-                }),
-              );
+              setKeyDialogOpen(false);
+              enter(voiceModes(next, nextSpeechProvider), next);
             }}
             policy={policy}
             providers={["xai", "soniox"]}

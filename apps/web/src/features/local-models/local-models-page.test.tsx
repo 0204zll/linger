@@ -4970,31 +4970,21 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     );
   });
 
-  it("supports keyboard arrow switching on ModelSourceTabs and hides manual download source controls across Local model, BYOK, and Voice tabs", async () => {
+  it("supports keyboard arrow switching on ModelSourceTabs and hides manual download source controls across Local model and BYOK tabs", async () => {
     const fixture = setup([labView()]);
-    fixture.runtime.server
-      .on("GET", switchPath, ({ params }) =>
-        Response.json({
-          computer_id: params.computerId,
-          online: true,
-          status: {
-            byok: { configured: false, key_saved: false },
-            mode: "local",
-            runtime: "pi",
-            runtime_model: "localmodels-library/qwen3-coder-30b",
-          },
-          viewer_is_owner: true,
-        }),
-      )
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        Response.json({
-          active_speech_provider: "local",
-          cloud_speech_configured: false,
-          local_speech_enabled: true,
-          local_speech_ready: false,
-          voice_mode_available: false,
-        }),
-      );
+    fixture.runtime.server.on("GET", switchPath, ({ params }) =>
+      Response.json({
+        computer_id: params.computerId,
+        online: true,
+        status: {
+          byok: { configured: false, key_saved: false },
+          mode: "local",
+          runtime: "pi",
+          runtime_model: "localmodels-library/qwen3-coder-30b",
+        },
+        viewer_is_owner: true,
+      }),
+    );
     await renderPage(fixture);
 
     function expectNoManualDownloadSourceControls() {
@@ -5018,7 +5008,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       name: /Local model/u,
       selected: true,
     });
-    await screen.findByRole("tab", { name: /Voice/u });
+    // Voice models live on Settings › Voice, and service API keys live on Settings › Services.
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.queryByRole("tab", { name: /Voice/u })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /API keys/u })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
@@ -5037,23 +5030,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).not.toBeInTheDocument();
     expectNoManualDownloadSourceControls();
 
-    fireEvent.keyDown(byokTab, { key: "ArrowRight" });
-    const voiceTab = await screen.findByRole("tab", {
-      name: /Voice/u,
-      selected: true,
-    });
-    expect(voiceTab).toHaveFocus();
-    expect(
-      screen.queryByRole("button", { name: "Recheck memory" }),
-    ).not.toBeInTheDocument();
-    expectNoManualDownloadSourceControls();
-
-    fireEvent.keyDown(voiceTab, { key: "ArrowLeft" });
-    const backToByok = await screen.findByRole("tab", {
-      name: /BYOK/u,
-      selected: true,
-    });
-    fireEvent.keyDown(backToByok, { key: "ArrowLeft" });
+    fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
     expect(
       await screen.findByRole("tab", { name: /Local model/u, selected: true }),
     ).toHaveFocus();
@@ -5759,7 +5736,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toBeNull();
   });
 
-  it("prewarms bundled Pi only for active local/BYOK sources or explicit Pi actions on the local Desktop computer, never for Subscription, Voice, or remote computers", async () => {
+  it("prewarms bundled Pi only for active local/BYOK sources or explicit Pi actions on the local Desktop computer, never for Subscription or remote computers", async () => {
     const installDesktopBridge = (options: {
       computerId: string;
       prewarm?: ReturnType<typeof vi.fn>;
@@ -5786,7 +5763,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     const withSourceMode = (
       fixture: Fixture,
       mode: "local" | "byok" | "subscription",
-      options: { localSpeechEnabled?: boolean } = {},
     ) => {
       fixture.runtime.server
         .on("GET", modelSourcePath, ({ params }) =>
@@ -5825,74 +5801,23 @@ describe("Featured Inkling 2 Mini spotlight", () => {
             viewer_is_owner: true,
           }),
         );
-      if (options.localSpeechEnabled) {
-        fixture.runtime.server
-          .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-            Response.json({
-              active_speech_provider: "local",
-              cloud_speech_configured: false,
-              local_speech_enabled: true,
-              local_speech_ready: false,
-              voice_mode_available: false,
-            }),
-          )
-          .on(
-            "GET",
-            "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
-            ({ params }) =>
-              Response.json({
-                available: true,
-                computer: {
-                  computer_id: params.computerId,
-                  display_name: "Lab",
-                  status: "online",
-                },
-                config: {
-                  keep_loaded_seconds: 900,
-                  language: "auto",
-                  model_id: "sensevoice-small",
-                  use_gpu: true,
-                },
-                models: [],
-                observed_at: "2026-12-02T00:00:00Z",
-                runtime: {
-                  active_model: null,
-                  active_sessions: 0,
-                  effective_device: "cpu",
-                  engine: "sherpa-onnx",
-                  fallback_detail: null,
-                  fallback_reason: null,
-                  idle_remaining_seconds: 0,
-                  keep_loaded_seconds: 900,
-                  ram_used_bytes: 0,
-                  requested_device: "gpu",
-                  running: false,
-                  state: "idle",
-                  vram_used_bytes: 0,
-                },
-                viewer_is_owner: true,
-              }),
-          );
-      }
     };
 
-    // 1. Subscription (Codex/Claude) opening Settings › Models and visiting Voice
-    //    or running non-adoptive actions (Recheck memory) never prewarms Pi.
+    // 1. Subscription (Codex/Claude) opening Settings › Models or running
+    //    non-adoptive actions (Recheck memory) never prewarms Pi.
     const subscriptionPrewarm = vi.fn(async () => {});
     installDesktopBridge({
       computerId: "computer-lab",
       prewarm: subscriptionPrewarm,
     });
     const subFixture = setup([labView()]);
-    withSourceMode(subFixture, "subscription", { localSpeechEnabled: true });
+    withSourceMode(subFixture, "subscription");
     await renderPage(subFixture);
     await findModels();
-    const voiceTab = await screen.findByRole("tab", { name: "Voice" });
     expect(subscriptionPrewarm).not.toHaveBeenCalled();
 
-    // Visiting Voice, returning to Local model, unloading a model, or rechecking
-    // memory still never prewarms Pi.
-    fireEvent.click(voiceTab);
+    // Returning to Local model, unloading a model, or rechecking memory still
+    // never prewarms Pi.
     fireEvent.click(screen.getByRole("tab", { name: "Local model" }));
     fireEvent.click(
       within(card("Qwen3 Coder 30B")).getByRole("button", {

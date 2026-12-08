@@ -547,8 +547,9 @@ function MiniWindow({
       style={conversationSize}
     >
       <div className="space-y-2" ref={contentRef}>
-        {(transcript ? transcript.length : turns.length || replying.length) ||
-        live ? null : (
+        {(transcript
+          ? transcript.length || Boolean(session.live?.thinking)
+          : turns.length || replying.length) || live ? null : (
           <p className="py-4 text-center text-xs text-app-muted">
             {t(m.empty)}
           </p>
@@ -569,6 +570,17 @@ function MiniWindow({
                 text={line.text}
               />
             ))}
+            {session.live?.thinking && !saying ? (
+              <Bubble
+                agent
+                author={session.target.recipient?.display_name || t(m.reply)}
+                key="live-thinking"
+                own={false}
+                pending
+                thinking
+                text={t(m.working)}
+              />
+            ) : null}
             {saying ? (
               <Bubble
                 author={t(commonMessages.you)}
@@ -926,12 +938,14 @@ const Bubble = memo(function Bubble({
   author,
   own,
   pending = false,
+  thinking = false,
   text,
 }: {
   agent?: boolean;
   author: string;
   own: boolean;
   pending?: boolean;
+  thinking?: boolean;
   text: string;
 }) {
   // A line still being said when it first shows fades in; lines already
@@ -953,9 +967,21 @@ const Bubble = memo(function Bubble({
             : agent
               ? "px-1 text-foreground"
               : "rounded-2xl bg-muted px-3 py-1.5 text-foreground"
-        } ${pending && !own ? "opacity-70" : ""}`}
+        } ${pending && !own && !thinking ? "opacity-70" : ""}`}
       >
-        <FadingText text={text} />
+        {thinking ? (
+          <span
+            aria-label={text}
+            className="town-dots inline-flex py-1 text-app-subtle"
+            role="status"
+          >
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : (
+          <FadingText text={text} />
+        )}
       </p>
     </div>
   );

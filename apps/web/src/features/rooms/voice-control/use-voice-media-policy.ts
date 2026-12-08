@@ -51,9 +51,9 @@ export function subscribeSpeechConfigChanged(
   };
 }
 
-// The policy follows its Tenant's Computers and their local speech reports: a
-// Computer that reconnects after Linger starts turns local speech on.
-const policyResources = new Set(["computers", "local-speech"]);
+// The policy follows its Tenant's Computers and their local speech/TTS reports:
+// a Computer that reconnects or downloads a local TTS model updates availability.
+const policyResources = new Set(["computers", "local-speech", "local-tts"]);
 
 /** Whether an event-stream signal can change `tenantId`'s voice policy. */
 export function changesVoicePolicy(

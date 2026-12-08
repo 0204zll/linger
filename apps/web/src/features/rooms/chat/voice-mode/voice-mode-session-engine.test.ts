@@ -2,12 +2,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubVoiceLiveRuntimeEvent } from "@/features/teamhub/teamhub-types";
 import type { VoiceModeEvent } from "./voice-mode-controller";
 import type { VoiceModeSession } from "./voice-mode-session";
 import { createVoiceModeSessionEngine } from "./voice-mode-session-engine";
 
 interface Opened {
   receive: (event: VoiceModeEvent) => void;
+  runtime?: (event: TeamHubVoiceLiveRuntimeEvent) => void;
   fail: (error: unknown) => void;
   onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: {
@@ -130,6 +132,7 @@ describe("Voice Mode session engine live mode", () => {
     await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
     expect(session()?.live).toEqual({
       soundOff: false,
+      thinking: false,
       transcript: [],
       waking: false,
     });
@@ -190,7 +193,12 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setSoundOff).toHaveBeenCalledWith(true);
     expect(session()).toEqual(
       expect.objectContaining({
-        live: { soundOff: true, transcript: [], waking: false },
+        live: {
+          soundOff: true,
+          thinking: false,
+          transcript: [],
+          waking: false,
+        },
         muted: false,
       }),
     );
@@ -200,6 +208,28 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setMuted).toHaveBeenCalledWith(true);
     expect(session()?.live?.soundOff).toBe(true);
     expect(live.connection.setSoundOff).toHaveBeenCalledOnce();
+    engine.dispose();
+  });
+
+  it("exposes live thinking while waiting for the first reply delta", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+    expect(session()?.live?.thinking).toBe(false);
+
+    live.opened!.receive({
+      kind: "turn",
+      id: "lt_1",
+      text: "Check my schedule",
+      endOffsetMs: 2,
+    });
+    expect(session()?.live?.thinking).toBe(true);
+
+    live.opened!.runtime!({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "Sure.",
+    });
+    expect(session()?.live?.thinking).toBe(false);
     engine.dispose();
   });
 

@@ -365,6 +365,18 @@ describe("live Voice Mode transport", () => {
       [{ type: "reply_delta", turn_id: "lt_1", text: "Sunny" }],
     ]);
 
+    // Empty finalized barge-in turns also reach the arbiter so partial state clears.
+    emit(
+      "data",
+      packet({ type: "user_turn", turn_id: "lt_2", text: "   " }),
+      runtime,
+      undefined,
+      voiceLiveTopic,
+    );
+    expect(f.options.runtime.mock.calls.at(-1)).toEqual([
+      { type: "user_turn", turn_id: "lt_2", text: "   " },
+    ]);
+
     connection.send({ type: "tool_result", call_id: "c1", text: "{}" });
     const [[data, options]] = media.publishData.mock.calls as unknown as [
       [Uint8Array, unknown],

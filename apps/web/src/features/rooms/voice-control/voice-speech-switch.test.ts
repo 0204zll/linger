@@ -154,7 +154,7 @@ describe("switchToLocalSpeechMessage and deep link", () => {
       "\u5207\u6362\u5230\u672c\u5730\u8bed\u97f3",
     );
     expect(voiceLocalSettingsPath("tenant-1")).toBe(
-      "/t/tenant-1/settings/voice?tab=local",
+      "/t/tenant-1/settings/voice",
     );
   });
 });

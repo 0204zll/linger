@@ -1,28 +1,19 @@
 import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
+  Delete02Icon,
   Download01Icon,
-  InformationCircleIcon,
-  LinkSquare02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
-import { AutoHeight } from "@/components/ui/auto-height";
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/ui/status-pill";
-import { Hint } from "@/features/local-computer/computer-hint";
-import { SpeechModelBrandIcon } from "@/features/local-models/local-model-brand-icon";
-import {
-  MetaItem,
-  SpecTile,
-} from "@/features/local-models/local-model-details";
+import { localModelsMessages } from "@/features/local-models/local-models.messages";
 import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { SaveDiagnosticsButton } from "@/features/settings/save-diagnostics-button";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
@@ -30,22 +21,25 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalSpeechActionRequest,
   TeamHubLocalSpeechModel,
-  TeamHubLocalSpeechRuntime,
   TeamHubLocalSpeechView,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
-import { ModelLicenseDialog } from "./model-license-dialog";
 import {
   requestedVoiceModelSnapshot,
   type RequestedVoiceModelSnapshot,
   useVoiceModelActionState,
   voiceModelRowKey,
 } from "./use-voice-model-action-state";
-import { VoiceModelFeatureBadge } from "./voice-model-feature-badge";
+import {
+  ModelChoiceRow,
+  ModelDownloadingDetail,
+  ModelDownloadProgress,
+  voiceModelCapabilityLabels,
+  voiceModelSummary,
+} from "./voice-model-choice";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -63,39 +57,20 @@ import {
 import {
   fallbackReasonCopy,
   formatDownloadLiveAnnouncement,
-  formatLicenseDisplayName,
   formatSpeechDownloadPercent,
-  formatSpeechDownloadStats,
   formatSpeechSize,
-  isGpuDevice,
-  requiresLicenseDisclosure,
   resolveSelectedSpeechModel,
   speechActionErrorCopy,
-  speechModelDescription,
-  speechModelDetailsMeta,
-  speechModelDisplayName,
   speechUnavailableMessage,
   useSteadyModelDownload,
 } from "./voice-speech-copy";
 
 export interface VoiceLocalModelsSectionProps {
-  /** Compact mode for Settings → Models (adds Voice settings link). */
-  compact?: boolean;
   computerId?: string;
   computerName?: string;
   computerOffline?: boolean;
-  /** Optional custom heading label in compact mode. */
-  heading?: string;
-  /** Heading element level in compact mode; defaults to h2. */
-  headingLevel?: "h2" | "h3";
-  /** Hide the built-in refresh button when the parent renders one in its heading. */
-  hideRefreshButton?: boolean;
-  /** Optional row placed at the top of the same unified model list card. */
-  leadingRow?: ReactNode;
   onSwitchToCloud?: () => void;
   tenantId: string;
-  /** Optional row placed at the bottom of the same unified model list card. */
-  trailingRow?: ReactNode;
 }
 
 interface LocalSpeechActionVariables {
@@ -124,22 +99,16 @@ interface ScopedSpeechModelTarget {
 }
 
 /**
- * Shared local speech model library mounted in both Settings → Voice and
- * Settings → Models → Voice. Reads and mutates the same TanStack Query cache
- * so download progress, active model, and GPU/CPU runtime state stay synced.
+ * Local speech-to-text model library mounted in Settings → Voice.
+ * Reads and mutates the shared TanStack Query cache so download progress,
+ * active model, and GPU/CPU runtime state stay synced with quick setup.
  */
 export function VoiceLocalModelsSection({
-  compact = false,
   computerId,
   computerName,
   computerOffline = false,
-  heading,
-  headingLevel = "h2",
-  hideRefreshButton = false,
-  leadingRow,
   onSwitchToCloud,
   tenantId,
-  trailingRow,
 }: VoiceLocalModelsSectionProps) {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -151,13 +120,10 @@ export function VoiceLocalModelsSection({
   >({});
   const [deleteTarget, setDeleteTarget] =
     useState<ScopedSpeechModelTarget | null>(null);
-  const [licenseTarget, setLicenseTarget] =
-    useState<ScopedSpeechModelTarget | null>(null);
   const [dialogComputerId, setDialogComputerId] = useState(computerId);
   if (dialogComputerId !== computerId) {
     setDialogComputerId(computerId);
     if (deleteTarget !== null) setDeleteTarget(null);
-    if (licenseTarget !== null) setLicenseTarget(null);
   }
   const [refreshingByComputer, setRefreshingByComputer] = useState<
     Record<string, number>
@@ -169,10 +135,6 @@ export function VoiceLocalModelsSection({
   const activeDeleteTarget =
     deleteTarget && deleteTarget.computerId === computerId
       ? deleteTarget
-      : null;
-  const activeLicenseTarget =
-    licenseTarget && licenseTarget.computerId === computerId
-      ? licenseTarget
       : null;
 
   function setComputerActionError(targetComputerId: string, message: string) {
@@ -327,12 +289,9 @@ export function VoiceLocalModelsSection({
           (!latestSettings.local_model_id ||
             latestSettings.local_model_id === request.model_id);
         if (stillTargetsRemovedModel) {
-          void updateVoiceSettings(client, tenantId, {
-            local_model_id: "",
-            ...(latestSettings.speech_provider === "local"
-              ? { speech_provider: "auto" }
-              : {}),
-          })
+          // The Human's Cloud or Local choice stays; only the removed model
+          // stops being the saved one.
+          void updateVoiceSettings(client, tenantId, { local_model_id: "" })
             .then((updated) => {
               queryClient.setQueryData(
                 voiceSettingsQueryKey(tenantId),
@@ -470,18 +429,7 @@ export function VoiceLocalModelsSection({
 
   function handleDownload(model: TeamHubLocalSpeechModel) {
     if (!computerId) return;
-    if (requiresLicenseDisclosure(model) && model.state === "absent") {
-      setLicenseTarget({ computerId, model });
-      return;
-    }
     startDownload(computerId, model);
-  }
-
-  function handleConfirmLicenseDownload() {
-    if (!activeLicenseTarget) return;
-    const { computerId: targetComputerId, model: target } = activeLicenseTarget;
-    setLicenseTarget(null);
-    startDownload(targetComputerId, target);
   }
 
   function handleCancel(model: TeamHubLocalSpeechModel) {
@@ -560,49 +508,9 @@ export function VoiceLocalModelsSection({
       )
     : undefined;
 
-  const compactHeadingText = heading ?? t(m.speechModelHeading);
-  const compactHeader = compact ? (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2">
-        {headingLevel === "h3" ? (
-          <h3 className="px-1 text-xs font-medium text-muted-foreground">
-            {compactHeadingText}
-          </h3>
-        ) : (
-          <h2 className="text-sm font-medium text-foreground">
-            {compactHeadingText}
-          </h2>
-        )}
-        {view?.available && runtime ? (
-          <RuntimeDevicePill runtime={runtime} />
-        ) : null}
-      </div>
-      <Link
-        className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        to={`/t/${tenantId}/settings/voice`}
-      >
-        {t(m.voiceSettingsLink)}
-        <Icon icon={ArrowRight01Icon} size={14} />
-      </Link>
-    </div>
-  ) : null;
-
-  const fallbackLeadingCard = leadingRow ? (
-    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
-      {leadingRow}
-    </div>
-  ) : null;
-  const fallbackTrailingCard = trailingRow ? (
-    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
-      {trailingRow}
-    </div>
-  ) : null;
-
   if (!computerId) {
     return (
       <div className="space-y-3">
-        {compactHeader}
-        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -619,7 +527,6 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
-        {fallbackTrailingCard}
       </div>
     );
   }
@@ -627,8 +534,6 @@ export function VoiceLocalModelsSection({
   if (speechQuery.isLoading && !view) {
     return (
       <div className="space-y-3">
-        {compactHeader}
-        {fallbackLeadingCard}
         <div
           aria-busy="true"
           className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4 shadow-xs"
@@ -638,7 +543,6 @@ export function VoiceLocalModelsSection({
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-14 w-full" />
         </div>
-        {fallbackTrailingCard}
       </div>
     );
   }
@@ -650,8 +554,6 @@ export function VoiceLocalModelsSection({
         : undefined;
     return (
       <div className="space-y-3">
-        {compactHeader}
-        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             <Button onClick={() => void speechQuery.refetch()} size="compact">
@@ -664,7 +566,6 @@ export function VoiceLocalModelsSection({
         >
           {speechActionErrorCopy(errorCode, t)}
         </UnavailableCard>
-        {fallbackTrailingCard}
       </div>
     );
   }
@@ -672,8 +573,6 @@ export function VoiceLocalModelsSection({
   if (isOffline && (!view || !view.available || view.models.length === 0)) {
     return (
       <div className="space-y-3">
-        {compactHeader}
-        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -693,7 +592,6 @@ export function VoiceLocalModelsSection({
             values={{ name: resolvedComputerName || t(m.tabLocal) }}
           />
         </UnavailableCard>
-        {fallbackTrailingCard}
       </div>
     );
   }
@@ -702,8 +600,6 @@ export function VoiceLocalModelsSection({
     const message = speechUnavailableMessage(view.reason?.code);
     return (
       <div className="space-y-3">
-        {compactHeader}
-        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             canAct ? (
@@ -732,45 +628,29 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
-        {fallbackTrailingCard}
       </div>
     );
   }
 
   const models = view?.models ?? [];
+  const capabilityLabels = voiceModelCapabilityLabels(models, t);
+  const labelOf = (model: TeamHubLocalSpeechModel) =>
+    capabilityLabels.get(model.id) ?? model.name;
   const showTopBar = Boolean(
-    !compact &&
-    view?.available &&
-    (runtime?.state === "error" ||
-      runtime?.state === "loading" ||
-      isOffline ||
-      (canAct && !hideRefreshButton)),
+    view?.available && (runtime?.state === "error" || isOffline),
   );
 
   return (
     <div className="space-y-3">
-      {compactHeader}
-
       {showTopBar ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            {runtime ? <RuntimeDevicePill runtime={runtime} /> : null}
-            {isOffline ? (
-              <StatusPill tone="warning">
-                {t(m.unavailableOfflineTitle, { name: resolvedComputerName })}
-              </StatusPill>
-            ) : null}
-          </div>
-          {canAct && !hideRefreshButton ? (
-            <Button
-              loading={isRefreshing}
-              onClick={() => refreshMutation.mutate(computerId)}
-              size="compact"
-              tone="ghost"
-            >
-              {isRefreshing ? null : <Icon icon={RefreshIcon} size={14} />}
-              {t(m.actionRefresh)}
-            </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {runtime?.state === "error" ? (
+            <StatusPill tone="danger">{t(m.runtimeError)}</StatusPill>
+          ) : null}
+          {isOffline ? (
+            <StatusPill tone="warning">
+              {t(m.unavailableOfflineTitle, { name: resolvedComputerName })}
+            </StatusPill>
           ) : null}
         </div>
       ) : null}
@@ -809,6 +689,7 @@ export function VoiceLocalModelsSection({
         <RuntimeFailureCard
           alternative={canAct ? alternativeModel : undefined}
           canAct={canAct}
+          labelOf={labelOf}
           model={failedModel}
           onRetry={failedModel ? () => handleRetryLoad(failedModel) : undefined}
           onSwitchToCloud={onSwitchToCloud}
@@ -820,8 +701,11 @@ export function VoiceLocalModelsSection({
         />
       ) : null}
 
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
-        {leadingRow}
+      <div
+        aria-label={t(m.speechModelHeading)}
+        className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
+        role="radiogroup"
+      >
         {models.map((model) => {
           const isSelected = selectedForLocal && selectedModel?.id === model.id;
           const pendingAction = actionState.getRowPendingAction(model.id, view);
@@ -830,6 +714,7 @@ export function VoiceLocalModelsSection({
               canAct={canAct}
               isSelected={isSelected}
               key={voiceModelRowKey(computerId, model.id)}
+              label={labelOf(model)}
               loadFailed={runtimeFailed && model.id === failedModelId}
               model={model}
               onCancel={() => handleCancel(model)}
@@ -837,23 +722,11 @@ export function VoiceLocalModelsSection({
               onDownload={() => handleDownload(model)}
               onUse={() => handleUse(model)}
               pendingAction={pendingAction}
-              runtime={runtime}
+              rowKey={voiceModelRowKey(computerId, model.id)}
             />
           );
         })}
-        {trailingRow}
       </div>
-
-      {activeLicenseTarget ? (
-        <ModelLicenseDialog
-          license={activeLicenseTarget.model.license}
-          licenseUrl={activeLicenseTarget.model.license_url}
-          modelName={activeLicenseTarget.model.name}
-          modelId={activeLicenseTarget.model.id}
-          onClose={() => setLicenseTarget(null)}
-          onConfirm={handleConfirmLicenseDownload}
-        />
-      ) : null}
 
       {activeDeleteTarget ? (
         <ModalDialog
@@ -883,10 +756,7 @@ export function VoiceLocalModelsSection({
         >
           <p className="px-5 py-4 text-sm text-muted-foreground">
             {t(m.deleteDialogBody, {
-              name: speechModelDisplayName(
-                activeDeleteTarget.model.name,
-                activeDeleteTarget.model.id,
-              ),
+              name: labelOf(activeDeleteTarget.model),
               size: formatSpeechSize(
                 activeDeleteTarget.model.disk_size_bytes,
                 t,
@@ -899,28 +769,10 @@ export function VoiceLocalModelsSection({
   );
 }
 
-function RuntimeDevicePill({
-  runtime,
-}: {
-  runtime: TeamHubLocalSpeechRuntime;
-}) {
-  const t = useT();
-  if (runtime.state === "error") {
-    return <StatusPill tone="danger">{t(m.runtimeError)}</StatusPill>;
-  }
-  if (runtime.state === "loading") {
-    return (
-      <StatusPill tone="info">
-        <span className="town-shimmer-text">{t(m.runtimeLoading)}</span>
-      </StatusPill>
-    );
-  }
-  return null;
-}
-
 function SpeechModelRow({
   canAct,
   isSelected,
+  label,
   loadFailed = false,
   model,
   onCancel,
@@ -928,10 +780,11 @@ function SpeechModelRow({
   onDownload,
   onUse,
   pendingAction,
-  runtime,
+  rowKey,
 }: {
   canAct: boolean;
   isSelected: boolean;
+  label: string;
   /** The runtime could not load this model; it is not in use. */
   loadFailed?: boolean;
   model: TeamHubLocalSpeechModel;
@@ -940,12 +793,11 @@ function SpeechModelRow({
   onDownload: () => void;
   onUse: () => void;
   pendingAction?: TeamHubLocalSpeechActionRequest["action"] | "use";
-  runtime?: TeamHubLocalSpeechRuntime;
+  rowKey: string;
 }) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
   const { download } = useSteadyModelDownload(
-    model.id,
+    rowKey,
     model.state,
     model.download,
   );
@@ -961,409 +813,120 @@ function SpeechModelRow({
   const isInUse =
     !isLoadFailed && isSelected && (isIdle || isLoading || isLoaded);
   const isVerifying = download?.step === "verify";
-
-  const needsDisclosure = requiresLicenseDisclosure(model);
-  const licenseName = formatLicenseDisplayName(model.license);
-  const displayName = speechModelDisplayName(model.name, model.id);
   const progressPercent = formatSpeechDownloadPercent(download);
-  const sizeLabel = formatSpeechSize(model.disk_size_bytes, t);
-  const description = speechModelDescription(model, t);
-  const detailsMeta = speechModelDetailsMeta(model);
-  const isOnComputer = isIdle || isLoading || isLoaded;
-  const memoryBytes =
-    model.vram_estimate_bytes > 0
-      ? model.vram_estimate_bytes
-      : model.ram_estimate_bytes;
-  const languagesValue =
-    model.language_count <= 10
-      ? t(m.factLanguagesExact, { count: model.language_count })
-      : t(m.modelLanguagesCount, { count: model.language_count });
-  const languagesSubline =
-    model.id === "sensevoice-small" || model.quality_rating === "fast-cjk"
-      ? t(m.factLanguagesSensevoice)
-      : model.id === "qwen3-asr-0.6b"
-        ? t(m.factLanguagesQwen3Asr)
-        : t(m.factLanguagesMultilingual);
 
-  const deviceBadge =
-    isInUse && runtime?.active_model === model.id && runtime.effective_device
-      ? isGpuDevice(runtime.effective_device)
-        ? t(m.badgeGpu)
-        : t(m.badgeCpu)
-      : isInUse && !model.gpu_supported
-        ? t(m.badgeCpu)
-        : null;
-
-  const statusDotClass = isInUse
-    ? "bg-app-success"
-    : isDownloading || isLoading
-      ? "bg-app-info"
-      : isFailed || isLoadFailed
-        ? "bg-app-danger"
-        : undefined;
-
-  const statusLabel =
-    pendingAction === "cancel"
-      ? t(m.endingCancel)
-      : pendingAction === "remove"
-        ? t(m.endingRemove)
-        : isDownloading
-          ? download
-            ? formatSpeechDownloadStats(download, t)
-            : t(m.statusDownloading)
-          : isLoading
-            ? t(m.statusLoading)
-            : isLoadFailed
-              ? t(m.statusLoadFailed)
-              : isInUse
-                ? t(m.statusInUse)
-                : isFailed
-                  ? t(m.statusFailed)
-                  : undefined;
-
-  const liveAnnouncement = formatDownloadLiveAnnouncement({
-    displayName,
-    download,
-    isDownloading,
-    progressPercent,
-    statusDownloadingText: t(m.statusDownloading),
-    t,
-  });
-
-  const rowClasses = cn(
-    "overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
-    isFailed || isLoadFailed
-      ? "bg-[var(--app-status-danger-surface)]/30 hover:bg-[var(--app-status-danger-surface)]/45"
-      : expanded
-        ? "bg-muted/[0.14]"
-        : "bg-card hover:bg-muted/30",
-  );
+  const showingDownloadDetail =
+    pendingAction !== "cancel" && pendingAction !== "remove" && isDownloading;
+  const busyDetail =
+    pendingAction === "cancel" ? (
+      t(m.endingCancel)
+    ) : pendingAction === "remove" ? (
+      t(m.endingRemove)
+    ) : isDownloading ? (
+      <ModelDownloadingDetail
+        percent={download ? progressPercent : undefined}
+      />
+    ) : isLoading ? (
+      t(m.statusLoading)
+    ) : undefined;
+  const failedDetail = isLoadFailed
+    ? t(m.statusLoadFailed)
+    : isFailed
+      ? t(m.statusFailed)
+      : undefined;
 
   return (
-    <article
-      className={cn("@container", rowClasses)}
-      data-speech-model={model.id}
-    >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3">
-        <button
-          aria-expanded={expanded}
-          className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline-none"
-          onClick={() => setExpanded((value) => !value)}
-          type="button"
-        >
-          <SpeechModelBrandIcon
-            modelId={model.id}
-            muted={isFailed || isLoadFailed}
-          />
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-                <span className="truncate text-sm font-medium text-foreground">
-                  {displayName}
-                </span>
-                <Hint
-                  align="start"
-                  floating
-                  placement="top"
-                  text={
-                    <span className="whitespace-pre-line">
-                      {`${model.name}\n${description}`}
-                    </span>
-                  }
-                >
-                  <span
-                    aria-hidden
-                    className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
-                  >
-                    <Icon icon={InformationCircleIcon} size={13} />
-                  </span>
-                </Hint>
-              </span>
-              <VoiceModelFeatureBadge modelId={model.id} />
-            </span>
-            {isDownloading ? (
-              <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
-                {statusDotClass ? (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "mt-1.5 size-1.5 shrink-0 rounded-full",
-                      statusDotClass,
-                    )}
-                  />
-                ) : null}
-                {statusLabel ? (
-                  <span className="min-w-0 town-shimmer-text">
-                    {statusLabel}
-                  </span>
-                ) : null}
-              </span>
-            ) : (
-              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
-                <span>{sizeLabel}</span>
-                {statusLabel ? <span>{"·"}</span> : null}
-                {statusLabel && statusDotClass ? (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      statusDotClass,
-                    )}
-                  />
-                ) : null}
-                {statusLabel ? (
-                  <span
-                    className={cn(
-                      isInUse && "font-medium text-app-success",
-                      (isFailed || isLoadFailed) && "text-app-danger",
-                      isLoading && "town-shimmer-text",
-                    )}
-                  >
-                    {statusLabel}
-                  </span>
-                ) : null}
-              </span>
+    <ModelChoiceRow
+      action={
+        isAbsent ? (
+          <Button
+            aria-label={`${t(m.actionDownload)} ${label}`}
+            disabled={!canAct || pendingAction !== undefined}
+            onClick={onDownload}
+            size="compact"
+            tone="subtle"
+          >
+            <Icon icon={Download01Icon} size={13} />
+            <span>{t(m.actionDownload)}</span>
+          </Button>
+        ) : isDownloading ? (
+          <Button
+            aria-label={`${t(m.actionCancel)} ${label}`}
+            disabled={!canAct || pendingAction === "cancel"}
+            loading={pendingAction === "cancel"}
+            onClick={onCancel}
+            size="compact"
+            tone="secondary"
+          >
+            {t(m.actionCancel)}
+          </Button>
+        ) : isFailed ? (
+          <Button
+            aria-label={`${t(m.actionRetry)} ${label}`}
+            disabled={!canAct || pendingAction !== undefined}
+            onClick={onDownload}
+            size="compact"
+            tone="secondary"
+          >
+            {t(m.actionRetry)}
+          </Button>
+        ) : canAct && (isIdle || isLoaded || isLoadFailed) ? (
+          <Button
+            aria-label={`${t(m.deleteDialogConfirm)} ${label}`}
+            className="hover:text-destructive"
+            data-voice-risk="never"
+            disabled={pendingAction !== undefined}
+            loading={pendingAction === "remove"}
+            onClick={onDelete}
+            size="compactIcon"
+            title={t(m.deleteDialogConfirm)}
+            tone="ghost"
+          >
+            {pendingAction === "remove" ? null : (
+              <Icon icon={Delete02Icon} size={14} />
             )}
-          </span>
-        </button>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {isAbsent ? (
-            <Button
-              aria-label={`${t(m.actionDownload)} ${displayName}`}
-              disabled={!canAct || pendingAction !== undefined}
-              onClick={onDownload}
-              size="compact"
-              tone="subtle"
-            >
-              <Icon icon={Download01Icon} size={13} />
-              <span>{t(m.actionDownload)}</span>
-            </Button>
-          ) : null}
-
-          {isDownloading ? (
-            <Button
-              aria-label={`${t(m.actionCancel)} ${displayName}`}
-              disabled={!canAct || pendingAction === "cancel"}
-              loading={pendingAction === "cancel"}
-              onClick={onCancel}
-              size="compact"
-              tone="secondary"
-            >
-              {t(m.actionCancel)}
-            </Button>
-          ) : null}
-
-          {(isIdle || isLoaded) && !isInUse && !isLoadFailed ? (
-            <Button
-              aria-label={`${t(m.actionUse)} ${displayName}`}
-              disabled={!canAct || pendingAction !== undefined}
-              loading={pendingAction === "use"}
-              onClick={onUse}
-              size="compact"
-              tone="primary"
-            >
-              {t(m.actionUse)}
-            </Button>
-          ) : null}
-
-          {isInUse && deviceBadge ? (
-            <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
-              {deviceBadge}
-            </span>
-          ) : null}
-
-          {isFailed ? (
-            <Button
-              aria-label={`${t(m.actionRetry)} ${displayName}`}
-              disabled={!canAct || pendingAction !== undefined}
-              onClick={onDownload}
-              size="compact"
-              tone="secondary"
-            >
-              {t(m.actionRetry)}
-            </Button>
-          ) : null}
-
-          <button
-            aria-expanded={expanded}
-            aria-label={displayName}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => setExpanded((value) => !value)}
-            type="button"
-          >
-            <Icon
-              className={cn(
-                "transition-transform duration-150 motion-reduce:transition-none",
-                expanded ? "rotate-0" : "-rotate-90",
-              )}
-              icon={ArrowDown01Icon}
-              size={14}
-            />
-          </button>
-        </div>
-      </div>
-
-      {isDownloading ? (
-        <div className="px-4 pb-3">
-          <div
-            aria-label={t(m.downloadProgressLabel, { name: displayName })}
-            aria-valuemax={100}
-            aria-valuemin={0}
-            aria-valuenow={progressPercent}
-            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-          >
-            <div
-              className={cn(
-                "h-full rounded-full bg-app-info transition-[width] duration-200 motion-reduce:transition-none",
-                isVerifying && "animate-pulse motion-reduce:animate-none",
-              )}
-              data-download-step={download?.step}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-          <span aria-live="polite" className="sr-only">
-            {liveAnnouncement}
-          </span>
-        </div>
-      ) : null}
-
-      {isFailed && model.error?.message ? (
-        <div className="px-4 pb-3">
-          <p className="text-xs text-app-danger" role="alert">
-            {model.error.message}
-          </p>
-        </div>
-      ) : null}
-
-      <AutoHeight open={expanded}>
-        <div className="border-t border-border/40 bg-muted/20 px-5 py-4">
-          <div className="space-y-4">
-            <div
-              className={cn(
-                "grid grid-cols-2 gap-x-6 gap-y-4",
-                detailsMeta.parameters ? "@lg:grid-cols-4" : "@lg:grid-cols-3",
-              )}
-            >
-              {detailsMeta.parameters ? (
-                <SpecTile
-                  label={t(m.factParameters)}
-                  value={detailsMeta.parameters}
-                />
-              ) : null}
-              <SpecTile
-                label={t(m.factMemory)}
-                subline={t(
-                  model.gpu_supported ? m.factMemoryGpuOrCpu : m.factMemoryCpu,
-                )}
-                value={formatSpeechSize(memoryBytes, t)}
-              />
-              <SpecTile
-                label={t(isOnComputer ? m.factOnDisk : m.factDownload)}
-                subline={t(m.factDiskSpace)}
-                value={sizeLabel}
-              />
-              <SpecTile
-                label={t(m.factLanguages)}
-                subline={languagesSubline}
-                value={languagesValue}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-3">
-              {detailsMeta.publisher ? (
-                <MetaItem
-                  label={t(m.factPublisher)}
-                  value={detailsMeta.publisher}
-                />
-              ) : null}
-              <MetaItem
-                label={t(m.factDevice)}
-                value={t(
-                  model.gpu_supported
-                    ? m.factDeviceGpuOrCpu
-                    : m.factDeviceCpuOnly,
-                )}
-              />
-              <MetaItem
-                label={t(m.factLicense)}
-                subline={
-                  needsDisclosure ? t(m.modelLicenseOptInNotice) : undefined
-                }
-                value={
-                  <a
-                    className="inline-flex max-w-full items-center gap-1 text-xs font-medium text-foreground/90 underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    href={model.license_url}
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    <span className="truncate">{licenseName}</span>
-                    <Icon
-                      className="shrink-0 text-muted-foreground"
-                      icon={LinkSquare02Icon}
-                      size={11}
-                    />
-                  </a>
-                }
-                wrapSubline
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border/40 pt-3 text-xs">
-              <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2">
-                {detailsMeta.sourceUrl && detailsMeta.sourceLabel ? (
-                  <a
-                    className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    href={detailsMeta.sourceUrl}
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    <span className="truncate">{detailsMeta.sourceLabel}</span>
-                    <Icon
-                      className="shrink-0"
-                      icon={LinkSquare02Icon}
-                      size={12}
-                    />
-                  </a>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {detailsMeta.quant ? (
-                  <code className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 font-mono text-[11px] font-medium text-muted-foreground">
-                    {detailsMeta.quant}
-                  </code>
-                ) : null}
-                <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
-                  {t(m.capabilitySpeech)}
-                </span>
-              </div>
-            </div>
-
-            {canAct && (isIdle || isLoaded || isLoadFailed) ? (
-              <div className="flex flex-wrap items-center gap-2 border-t border-border/40 pt-3">
-                <Button
-                  aria-label={`${t(m.actionRemoveFromComputer)} ${displayName}`}
-                  data-voice-risk="never"
-                  disabled={pendingAction !== undefined}
-                  onClick={onDelete}
-                  size="compact"
-                  tone="danger"
-                >
-                  {t(m.actionRemoveFromComputer)}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </AutoHeight>
-    </article>
+          </Button>
+        ) : undefined
+      }
+      alert={isFailed ? model.error?.message : undefined}
+      attributes={{ "data-speech-model": model.id }}
+      checked={isInUse}
+      danger={isFailed || isLoadFailed}
+      detail={busyDetail ?? failedDetail ?? voiceModelSummary(model, t)}
+      detailDot={showingDownloadDetail ? "bg-app-info" : undefined}
+      detailTone={busyDetail ? "busy" : failedDetail ? "danger" : "muted"}
+      label={label}
+      onSelect={onUse}
+      progress={
+        isDownloading ? (
+          <ModelDownloadProgress
+            announcement={formatDownloadLiveAnnouncement({
+              displayName: label,
+              download,
+              isDownloading,
+              progressPercent,
+              statusDownloadingText: t(localModelsMessages.statusDownloading),
+            })}
+            label={t(m.downloadProgressLabel, { name: label })}
+            percent={progressPercent}
+            verifying={isVerifying}
+          />
+        ) : undefined
+      }
+      selectable={
+        canAct &&
+        pendingAction === undefined &&
+        (isIdle || isLoaded) &&
+        !isLoadFailed
+      }
+    />
   );
 }
 
 function RuntimeFailureCard({
   alternative,
   canAct,
+  labelOf,
   model,
   onRetry,
   onSwitchToCloud,
@@ -1372,6 +935,7 @@ function RuntimeFailureCard({
 }: {
   alternative?: TeamHubLocalSpeechModel;
   canAct: boolean;
+  labelOf: (model: TeamHubLocalSpeechModel) => string;
   model?: TeamHubLocalSpeechModel;
   onRetry?: () => void;
   onSwitchToCloud?: () => void;
@@ -1389,7 +953,7 @@ function RuntimeFailureCard({
       <p className="text-sm font-medium text-app-danger">
         {model
           ? t(m.runtimeFailedTitle, {
-              name: speechModelDisplayName(model.name, model.id),
+              name: labelOf(model),
             })
           : t(m.runtimeFailedTitleUnnamed)}
       </p>
@@ -1429,7 +993,7 @@ function RuntimeFailureCard({
             tone="secondary"
           >
             {t(m.actionUseInstead, {
-              name: speechModelDisplayName(alternative.name, alternative.id),
+              name: labelOf(alternative),
             })}
           </Button>
         ) : null}

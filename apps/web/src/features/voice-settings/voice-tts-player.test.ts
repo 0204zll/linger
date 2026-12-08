@@ -84,7 +84,7 @@ describe("voice-tts-player", () => {
     expect(cancel).toHaveBeenCalled();
   });
 
-  it("picks a curated voice in the Human's language when system voice is unset or points to a legacy Eloquence voice", async () => {
+  it("picks a voice in the Human's language when system voice is unset or points to a legacy Eloquence voice, while honoring explicitly saved non-novelty voices", async () => {
     const chosenVoices: Array<{ lang?: string; name?: string } | null> = [];
     const tingting = {
       lang: "zh-CN",
@@ -150,13 +150,22 @@ describe("voice-tts-player", () => {
         voice: eddy.voiceURI,
         volume: 100,
       });
+      await player.play({
+        engine: "system",
+        speed: 1,
+        text: "Hello \u4f60\u597d",
+        voice: samantha.voiceURI,
+        volume: 100,
+      });
     }
 
     expect(chosenVoices.map((voice) => voice?.name)).toEqual([
       "Samantha",
       "Samantha",
+      "Samantha",
       "Tingting",
       "Tingting",
+      "Samantha",
     ]);
   });
 
@@ -511,5 +520,89 @@ describe("voice-tts-player", () => {
       expect(chunk.length).toBeLessThanOrEqual(60);
     }
     expect(spokenChunks.join("")).toBe(sentence.repeat(9));
+  });
+
+  it("plays bundled staticPreviewUrl immediately with playbackRate and falls back to live synthesis on error", async () => {
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:fallback-wav");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const created: Array<{
+      playbackRate: number;
+      src: string;
+      volume: number;
+    }> = [];
+    let failStatic = false;
+    vi.stubGlobal(
+      "Audio",
+      class FakeAudio {
+        onended: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        pause = vi.fn();
+        play = vi.fn(() => {
+          if (failStatic && this.src.startsWith("/voice-previews/")) {
+            queueMicrotask(() => this.onerror?.());
+          } else {
+            queueMicrotask(() => this.onended?.());
+          }
+          return Promise.resolve();
+        });
+        playbackRate = 1;
+        src: string;
+        volume = 1;
+        constructor(src = "") {
+          this.src = src;
+          created.push(this);
+        }
+      },
+    );
+
+    const states: string[] = [];
+    const player = createVoiceTtsPlayer();
+    await player.play({
+      engine: "local",
+      onProgress: (state) => states.push(state.status),
+      speed: 1.35,
+      staticPreviewUrl: "/voice-previews/moss-tts-nano-100m/Ava.mp3",
+      text: "Preview sample",
+      volume: 80,
+    });
+
+    expect(created).toHaveLength(1);
+    expect(created[0]?.src).toBe("/voice-previews/moss-tts-nano-100m/Ava.mp3");
+    expect(created[0]?.playbackRate).toBeCloseTo(1.35);
+    expect(created[0]?.volume).toBeCloseTo(0.8);
+    expect(states).toEqual(["playing", "idle"]);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    // When static playback fails, fall back cleanly to live TeamHub synthesis.
+    failStatic = true;
+    const postSpy = vi.fn().mockResolvedValue({
+      data: {
+        audio_wav_base64: btoa("RIFF"),
+        content_type: "audio/wav",
+        effective_device: "cpu",
+      },
+      response: new Response(null, { status: 200 }),
+    });
+    await player.play({
+      client: { api: { POST: postSpy } } as never,
+      computerId: "computer_1",
+      engine: "local",
+      modelId: "moss-tts-nano-100m",
+      speed: 1,
+      staticPreviewUrl: "/voice-previews/moss-tts-nano-100m/Ava.mp3",
+      tenantId: "tenant_1",
+      text: "Preview sample",
+      voice: "Ava",
+      volume: 100,
+    });
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 });

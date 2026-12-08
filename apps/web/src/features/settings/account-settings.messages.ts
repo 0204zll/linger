@@ -160,12 +160,8 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   keySetByServer: "Set by your server",
   keyActive: "Active",
   keyNotSet: "Not set",
-  replaceProviderKey: "Replace {provider} key",
-  addProviderKey: "Add {provider} key",
   replaceKey: "Replace key",
   addKey: "Add key",
-  voiceKeyFromEnvironment: "{detail} Set with {variable} on the server.",
-  voiceKeyCannotSave: "{detail} Set {variable} on the server.",
   composioDetail: "Connects Gmail, GitHub, Slack, Notion and other apps.",
   composioDetailFromEnvironment:
     "Connects Gmail, GitHub, Slack, Notion and other apps. Set with COMPOSIO_API_KEY on the server.",

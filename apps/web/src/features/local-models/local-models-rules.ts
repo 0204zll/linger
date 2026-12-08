@@ -890,8 +890,19 @@ export function makesRoom(check: LoadCheck, selectedIds: ReadonlySet<string>) {
 }
 
 /** Whole-percent download progress. */
-export function downloadPercent(model: LocalModel) {
-  const download = model.download;
+export interface DownloadProgressInfo {
+  readonly bytes_per_second?: number;
+  readonly done_bytes: number;
+  readonly source?: string;
+  readonly step?: string;
+  readonly total_bytes: number;
+}
+
+export function downloadProgressPercent(
+  download:
+    | Pick<DownloadProgressInfo, "done_bytes" | "step" | "total_bytes">
+    | undefined,
+): number {
   if (!download) return 0;
   if (download.step === "verify" && !download.total_bytes) return 100;
   if (!download.total_bytes) return 0;
@@ -899,6 +910,10 @@ export function downloadPercent(model: LocalModel) {
     100,
     Math.max(0, Math.floor((download.done_bytes / download.total_bytes) * 100)),
   );
+}
+
+export function downloadPercent(model: LocalModel) {
+  return downloadProgressPercent(model.download);
 }
 
 /** Context length in thousands of tokens, or undefined below 1K, so every context label rounds alike. */

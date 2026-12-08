@@ -3,7 +3,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
 import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
-import { readTtsEnabled } from "@/features/rooms/voice-control/voice-control-storage";
 import {
   VoiceModeController,
   VoiceModeReopen,
@@ -43,6 +42,7 @@ import { voiceSessionMessages as m } from "./voice-session.messages";
 
 interface LiveView {
   connection?: VoiceLiveConnection;
+  thinking?: boolean;
   transcript?: readonly VoiceLiveLine[];
   /** The live model is not connected yet, or is reconnecting. */
   waking?: boolean;
@@ -221,11 +221,7 @@ export function runVoiceModeSession({
       tenantId,
       roomId,
       startedAt,
-      isActive: () =>
-        entered() &&
-        mode === "dictation" &&
-        !soundOff() &&
-        readTtsEnabled(tenantId),
+      isActive: () => entered() && mode === "dictation" && !soundOff(),
       onReply: (reply) => {
         if (reply.engine === "system") {
           dictationConnection?.cancelReplySpeech?.("system_reply");
@@ -280,6 +276,7 @@ export function runVoiceModeSession({
     signal: AbortSignal,
   ) => {
     let transcript: readonly VoiceLiveLine[] = [];
+    let thinking = false;
     let waking = true;
     const live = createVoiceLiveArbiter({
       voiceSessionId: () => connection?.voiceSessionId,
@@ -290,7 +287,13 @@ export function runVoiceModeSession({
       page: { state: voicePageState, read: readVoicePage },
       onTranscript: (next) => {
         transcript = next;
-        if (arbiter === live) onLive({ connection, transcript, waking });
+        if (arbiter === live)
+          onLive({ connection, thinking, transcript, waking });
+      },
+      onThinking: (next) => {
+        thinking = next;
+        if (arbiter === live)
+          onLive({ connection, thinking, transcript, waking });
       },
     });
     arbiter = live;
@@ -298,6 +301,7 @@ export function runVoiceModeSession({
     return openVoiceLive({
       client: runtime.client,
       roomId,
+      ...(modes.liveEngine ? { liveEngine: modes.liveEngine } : {}),
       acquireMicrophone,
       deviceId: hardware()?.boundDevice?.deviceId,
       receive,
@@ -323,12 +327,12 @@ export function runVoiceModeSession({
       channel: (opened) => {
         if (arbiter !== live) return;
         connection = opened;
-        onLive({ connection, transcript, waking });
+        onLive({ connection, thinking, transcript, waking });
       },
       providerReady: (ready) => {
         if (arbiter !== live) return;
         waking = !ready;
-        onLive({ connection, transcript, waking });
+        onLive({ connection, thinking, transcript, waking });
       },
       audible: live.audible,
       beforeClose: live.settle,
@@ -533,6 +537,7 @@ export function createVoiceModeSessionEngine({
     );
   const liveView = (): VoiceModeLivePresentation => ({
     soundOff,
+    thinking: Boolean(live?.thinking),
     transcript: live?.transcript ?? [],
     waking: live?.waking ?? true,
   });

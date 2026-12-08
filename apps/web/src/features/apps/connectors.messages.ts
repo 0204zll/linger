@@ -130,6 +130,7 @@ export const connectorMessages = defineMessages("connectors", {
   // API key form and status. Read All and Write All are labels in Composio.
   getAKey: "Get a key",
   apiKeyPlaceholder: "Paste your API key",
+  editApiKey: "Edit API key",
   showApiKey: "Show API key",
   hideApiKey: "Hide API key",
   composioKeyReminder:

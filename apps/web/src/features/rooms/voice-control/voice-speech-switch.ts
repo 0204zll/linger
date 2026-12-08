@@ -62,5 +62,5 @@ export function switchToLocalSpeechMessage(
 }
 
 export function voiceLocalSettingsPath(tenantId: string) {
-  return `/t/${tenantId}/settings/voice?tab=local`;
+  return `/t/${tenantId}/settings/voice`;
 }

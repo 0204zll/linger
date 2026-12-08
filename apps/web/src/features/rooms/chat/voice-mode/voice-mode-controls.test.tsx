@@ -10,7 +10,6 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
@@ -605,42 +604,58 @@ describe("Voice Mode right after Linger starts", () => {
       ),
     );
   });
+
+  it("opens VoiceKeyDialog immediately when local speech is online with no downloaded model after deleting it", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const onlineNoModel = {
+      ...notYetReported,
+      local_speech_available: true,
+      local_speech_ready: false,
+    };
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => onlineNoModel,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: null,
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    renderControls(runtime);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    fireEvent.click(start);
+    expect(
+      await screen.findByRole("dialog", { name: "Turn on voice" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Waiting for speech recognition on this computer…"),
+    ).toBeNull();
+  });
 });
 
 describe("Voice Mode without a voice key", () => {
-  it("asks for a key when neither exists and enters Live once xAI is saved", async () => {
+  it("guides missing Live keys to the xAI entry in Voice settings", async () => {
     const runtime = createTestTeamHubRuntime();
     const missing = { source: "none" as const, can_save: true };
-    let saved = false;
-    const liveSessions: unknown[] = [];
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        saved
-          ? {
-              voice_available: true,
-              voice_media_supported: false,
-              live_supported: true,
-              live_enabled: true,
-              soniox_key: missing,
-              xai_key: { source: "stored", can_save: true },
-            }
-          : {
-              voice_available: true,
-              voice_media_supported: false,
-              live_supported: false,
-              soniox_key: missing,
-              xai_key: missing,
-            },
-      )
-      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
-        expect(params.provider).toBe("xai");
-        saved = true;
-        return { source: "stored", can_save: true };
-      })
-      .on("POST", "/v0/rooms/{roomId}/voice-sessions", ({ body }) => {
-        liveSessions.push(body);
-        return teamHubErrorResponse(503, "VOICE_PROVIDER_UNAVAILABLE");
-      });
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        voice_available: true,
+        voice_media_supported: false,
+        live_supported: false,
+        soniox_key: missing,
+        xai_key: missing,
+      }),
+    );
     render(
       <QueryClientProvider client={new QueryClient()}>
         <TeamHubRuntimeProvider runtime={runtime}>
@@ -663,133 +678,260 @@ describe("Voice Mode without a voice key", () => {
       await screen.findByRole("button", { name: "Start Voice Mode" }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Turn on voice" });
-    expect(within(dialog).getByRole("radio", { name: "Soniox" })).toBeVisible();
-    fireEvent.click(within(dialog).getByRole("radio", { name: "xAI" }));
-    fireEvent.change(within(dialog).getByLabelText("xAI API key"), {
-      target: { value: "xai-key" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-    // Live opens its own session; the dictation transport stays unused.
-    await waitFor(() =>
-      expect(liveSessions).toEqual([{ purpose: "chat_live" }]),
+    const xaiRow = dialog.querySelector(
+      '[data-quick-cloud-provider="xai"]',
+    ) as HTMLElement;
+    const sonioxRow = dialog.querySelector(
+      '[data-quick-cloud-provider="soniox"]',
+    ) as HTMLElement;
+    expect(xaiRow).toBeInTheDocument();
+    expect(sonioxRow).toBeInTheDocument();
+    expect(
+      within(xaiRow).getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/voice?provider=xai",
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(dialog).queryByLabelText("xAI API key")).toBeNull();
+    expect(
+      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
+    ).toHaveLength(0);
     expect(transport.open).not.toHaveBeenCalled();
   });
 
-  it("routes Voice Mode to ASR + TTS dictation when the user turns Live voice off despite an xAI key", async () => {
-    const { liveModeStorageKey, writeLiveModeEnabled } =
-      await import("@/features/rooms/voice-control/voice-control-storage");
-    writeLiveModeEnabled("tenant-northstar", false);
-    try {
-      const runtime = createTestTeamHubRuntime();
-      runtime.server.on(
-        "GET",
-        "/v0/tenants/{tenantId}/voice-media-policy",
-        () => ({
-          voice_available: true,
-          voice_media_supported: true,
-          live_supported: true,
-          live_enabled: true,
-          soniox_key: { source: "stored", can_save: true },
-          xai_key: { source: "stored", can_save: true },
-        }),
-      );
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <TeamHubRuntimeProvider runtime={runtime}>
-            <VoiceModeSessionProvider>
-              <BoundControls
-                target={{
-                  tenantId: "tenant-northstar",
-                  roomId: "room-another-me",
-                }}
-                disabled={false}
-                empty
-                onChange={vi.fn()}
-                onSend={vi.fn()}
-              />
-            </VoiceModeSessionProvider>
-          </TeamHubRuntimeProvider>
-        </QueryClientProvider>,
-      );
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Start Voice Mode" }),
-      );
-      await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
-    } finally {
-      window.localStorage.removeItem(liveModeStorageKey("tenant-northstar"));
-    }
+  it("routes Voice Mode to dictation when policy sets speech_provider to local without cascaded Live despite an xAI key", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => ({
+        active_speech_provider: "local",
+        cascaded_live_supported: false,
+        live_supported: true,
+        soniox_key: { source: "stored", can_save: true },
+        speech_provider: "local",
+        voice_available: true,
+        voice_media_supported: true,
+        xai_key: { source: "stored", can_save: true },
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start Voice Mode" }),
+    );
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
   });
 
-  it("persists asrEnabled when enabling Soniox from VoiceKeyDialog after ASR was disabled", async () => {
-    const { asrEnabledStorageKey, readAsrEnabled, writeAsrEnabled } =
-      await import("@/features/rooms/voice-control/voice-control-storage");
-    writeAsrEnabled("tenant-northstar", false);
-    try {
-      const runtime = createTestTeamHubRuntime();
-      const missing = { source: "none" as const, can_save: true };
-      let saved = false;
-      runtime.server
-        .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-          saved
-            ? {
-                voice_available: true,
-                voice_media_supported: true,
-                live_supported: false,
-                soniox_key: { source: "stored", can_save: true },
-                xai_key: missing,
-              }
-            : {
-                voice_available: true,
-                voice_media_supported: false,
-                live_supported: false,
-                soniox_key: missing,
-                xai_key: missing,
-              },
-        )
-        .on("PUT", "/v0/voice-provider-keys/{provider}", ({ params }) => {
-          expect(params.provider).toBe("soniox");
-          saved = true;
-          return { source: "stored", can_save: true };
+  it("opens VoiceKeyDialog instead of Cloud xAI Live when an older TeamHub policy omits speech_provider but voice-settings is local", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
+        active_speech_provider: "none" as const,
+        live_supported: true,
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: false,
+        soniox_key: { source: "none" as const, can_save: true },
+        voice_available: true,
+        voice_media_supported: false,
+        xai_key: { source: "environment" as const, can_save: false },
+      }))
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: null,
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start Voice Mode" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Turn on voice" }),
+    ).toBeInTheDocument();
+    expect(transport.open).not.toHaveBeenCalled();
+  });
+
+  it("activates a configured Soniox key directly from VoiceKeyDialog and starts dictation", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const missing = { source: "none" as const, can_save: true };
+    let switched = false;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        switched
+          ? {
+              active_speech_provider: "cloud",
+              live_supported: false,
+              soniox_key: { source: "stored", can_save: true },
+              speech_provider: "cloud",
+              voice_available: true,
+              voice_media_supported: true,
+              xai_key: missing,
+            }
+          : {
+              active_speech_provider: "none",
+              live_supported: false,
+              soniox_key: { source: "stored", can_save: true },
+              speech_provider: "local",
+              voice_available: true,
+              voice_media_supported: false,
+              xai_key: missing,
+            },
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        expect(body).toEqual({ speech_provider: "cloud" });
+        switched = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: null,
+          local_model_id: null,
+          silence_timeout_seconds: 0,
+          speech_provider: "cloud" as const,
+          use_gpu: true,
+        };
+      });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start Voice Mode" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Turn on voice",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
+
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("clears starting state when enter() is aborted during the legacy voice-settings fallback read", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let resolveSettings: (() => void) | undefined;
+    let settingsRequests = 0;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
+        active_speech_provider: "none" as const,
+        live_supported: true,
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: false,
+        soniox_key: { source: "none" as const, can_save: true },
+        voice_available: true,
+        voice_media_supported: false,
+        xai_key: { source: "environment" as const, can_save: false },
+      }))
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => {
+        settingsRequests += 1;
+        return new Promise((resolve) => {
+          resolveSettings = () =>
+            resolve({
+              keep_loaded_seconds: 900,
+              language: "auto",
+              local_computer_id: null,
+              local_model_id: null,
+              silence_timeout_seconds: 0,
+              speech_provider: "local" as const,
+              use_gpu: true,
+            });
         });
-
-      render(
-        <QueryClientProvider client={new QueryClient()}>
-          <TeamHubRuntimeProvider runtime={runtime}>
-            <VoiceModeSessionProvider>
-              <BoundControls
-                target={{
-                  tenantId: "tenant-northstar",
-                  roomId: "room-another-me",
-                }}
-                disabled={false}
-                empty
-                onChange={vi.fn()}
-                onSend={vi.fn()}
-              />
-            </VoiceModeSessionProvider>
-          </TeamHubRuntimeProvider>
-        </QueryClientProvider>,
-      );
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Start Voice Mode" }),
-      );
-      const dialog = await screen.findByRole("dialog", {
-        name: "Turn on voice",
       });
-      fireEvent.click(within(dialog).getByRole("radio", { name: "Soniox" }));
-      fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-        target: { value: "soniox-key" },
-      });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
 
-      await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
-      expect(readAsrEnabled("tenant-northstar")).toBe(true);
-      expect(screen.queryByRole("dialog")).toBeNull();
-    } finally {
-      window.localStorage.removeItem(asrEnabledStorageKey("tenant-northstar"));
-    }
+    const queryClient = new QueryClient();
+    const renderControls = (empty: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty={empty}
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const view = render(renderControls(true));
+    const button = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+
+    // Click while the initial effect's voice-settings read is still pending, so enter() starts its own fallback read.
+    fireEvent.click(button);
+    await waitFor(() => expect(settingsRequests).toBeGreaterThanOrEqual(2));
+    expect(button).toBeDisabled();
+
+    // Typing in the composer aborts the in-flight fallback read; once the composer clears again, the button must recover.
+    view.rerender(renderControls(false));
+    resolveSettings?.();
+    view.rerender(renderControls(true));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start Voice Mode" }),
+      ).toBeEnabled(),
+    );
+    expect(transport.open).not.toHaveBeenCalled();
   });
 });

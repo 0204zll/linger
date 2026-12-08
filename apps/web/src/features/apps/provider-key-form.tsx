@@ -1,6 +1,12 @@
-import { ViewIcon, ViewOffIcon } from "@hugeicons/core-free-icons";
+import {
+  Cancel01Icon,
+  PencilEdit01Icon,
+  Tick02Icon,
+  ViewIcon,
+  ViewOffIcon,
+} from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -39,105 +45,235 @@ export function ProviderKeyLink({ href }: { href: string }) {
 }
 
 /**
- * Takes one provider API key and hands it to `save`. TeamHub checks a key
- * before keeping it and never returns it, so the field clears once it is
- * saved. Returns the field and the dialog's buttons apart, so a dialog puts
- * the buttons in its own footer where they stay in view. `resetKey` starts a
- * new draft when it changes, such as on another provider.
+ * Takes one provider API key and hands it to `save`. Returns the field and the
+ * dialog's buttons apart, so a dialog puts the buttons in its own footer where
+ * they stay in view. Inline fields keep stored keys write-only behind a
+ * read-only masked placeholder with a pencil icon as the only entry into
+ * editing, then switch to inline draft visibility, cancel, and save controls
+ * once editing begins.
  */
 export function useProviderKeyForm({
   describeError = (error) => error.message,
+  hasSavedKey = false,
   helper,
   label,
   labelAction,
+  layout = "stacked",
   onCancel,
   onSaved,
   pendingLabel,
-  placeholder,
-  resetKey = "",
+  readOnly = false,
   save,
 }: {
   /** The message shown under the field when `save` fails. */
   describeError?: (error: Error) => string;
+  /** Whether a saved key is active and will be replaced on save. */
+  hasSavedKey?: boolean;
   helper?: ReactNode;
   label: string;
   labelAction?: ReactNode;
+  layout?: "stacked" | "inline";
   onCancel?: () => void;
   onSaved?: () => void;
   /** The Save button's text while `save` runs; "Checking key..." without one. */
   pendingLabel?: string;
-  placeholder?: string;
-  resetKey?: string;
+  readOnly?: boolean;
   save: (apiKey: string) => Promise<unknown>;
-}): { actions: ReactNode; fields: ReactNode; pending: boolean } {
+}): {
+  actions: ReactNode;
+  fields: ReactNode;
+  hide: () => void;
+  pending: boolean;
+} {
   const t = useT();
   const formId = useId();
-  const [draft, setDraft] = useState({ for: resetKey, value: "" });
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [apiKey, setApiKey] = useState("");
   const [visible, setVisible] = useState(false);
-  const apiKey = draft.for === resetKey ? draft.value : "";
+  const [editing, setEditing] = useState(false);
+  const editable =
+    !readOnly && (layout === "stacked" || !hasSavedKey || editing);
+  const isVisible = editable && visible;
+
   const mutation = useMutation({
     mutationFn: (value: string) => save(value),
     onSuccess: () => {
-      setDraft({ for: resetKey, value: "" });
+      setApiKey("");
       setVisible(false);
+      setEditing(false);
       onSaved?.();
     },
   });
-  // A failure belongs to the draft it was for.
-  const error =
-    mutation.error && mutation.variables !== undefined && draft.for === resetKey
-      ? describeError(mutation.error)
-      : undefined;
+  const error = mutation.error ? describeError(mutation.error) : undefined;
+
+  function hide() {
+    setApiKey("");
+    setEditing(false);
+    setVisible(false);
+    mutation.reset();
+    inputRef.current?.blur();
+  }
+
+  function cancel() {
+    hide();
+    onCancel?.();
+  }
+
+  function change(value: string) {
+    setApiKey(value);
+    if (mutation.error) mutation.reset();
+  }
+
+  function toggleVisibility() {
+    if (!editable) return;
+    setVisible((current) => !current);
+  }
+
+  const visibilityButton = (
+    <Button
+      aria-label={t(isVisible ? m.hideApiKey : m.showApiKey)}
+      disabled={layout === "inline" && mutation.isPending}
+      onClick={toggleVisibility}
+      size="compactIcon"
+      title={t(isVisible ? m.hideApiKey : m.showApiKey)}
+      tone="ghost"
+    >
+      <Icon icon={isVisible ? ViewOffIcon : ViewIcon} size={16} />
+    </Button>
+  );
 
   const fields = (
     <form
       id={formId}
       onSubmit={(event) => {
         event.preventDefault();
-        if (apiKey.trim() && !mutation.isPending)
+        if (editable && apiKey.trim() && !mutation.isPending)
           mutation.mutate(apiKey.trim());
       }}
     >
-      <Field
-        autoComplete="off"
-        // The key is the dialog's one field; it takes focus over the "Get a
-        // key" link above it.
-        data-autofocus=""
-        error={error}
-        hint={helper}
-        inputClassName="font-mono placeholder:font-sans"
-        label={label}
-        labelAction={labelAction}
-        onChange={(event) => {
-          setDraft({ for: resetKey, value: event.target.value });
-          if (mutation.error) mutation.reset();
-        }}
-        placeholder={placeholder ?? t(m.apiKeyPlaceholder)}
-        spellCheck={false}
-        suffix={
-          <button
-            aria-label={t(visible ? m.hideApiKey : m.showApiKey)}
-            className="grid size-7 place-items-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => setVisible((current) => !current)}
-            type="button"
+      {layout === "inline" ? (
+        <>
+          <div
+            className={
+              editable
+                ? "flex items-center gap-1 rounded-lg bg-muted/50 px-3 py-2 ring-1 ring-inset ring-border/70 focus-within:ring-ring"
+                : "flex items-center gap-1 rounded-lg bg-muted/50 px-3 py-2"
+            }
           >
-            <Icon icon={visible ? ViewOffIcon : ViewIcon} size={16} />
-          </button>
-        }
-        type={visible ? "text" : "password"}
-        value={apiKey}
-      />
+            <input
+              aria-describedby={error ? `${formId}-error` : undefined}
+              aria-invalid={error ? true : undefined}
+              aria-label={label}
+              autoComplete="off"
+              className={
+                editable
+                  ? "min-w-0 flex-1 bg-transparent py-1 font-mono text-sm text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground"
+                  : "min-w-0 flex-1 cursor-default select-none bg-transparent py-1 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground"
+              }
+              onChange={(event) => {
+                if (!editable) return;
+                change(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (editable && !mutation.isPending && event.key === "Escape") {
+                  event.preventDefault();
+                  cancel();
+                }
+              }}
+              placeholder={editable ? t(m.apiKeyPlaceholder) : "••••••••••••"}
+              readOnly={!editable || mutation.isPending}
+              ref={inputRef}
+              spellCheck={false}
+              tabIndex={!editable ? -1 : undefined}
+              type={isVisible ? "text" : "password"}
+              value={editable ? apiKey : ""}
+            />
+            {editable ? (
+              <>
+                {visibilityButton}
+                <Button
+                  aria-label={t(commonMessages.cancel)}
+                  disabled={mutation.isPending}
+                  onClick={cancel}
+                  size="compactIcon"
+                  title={t(commonMessages.cancel)}
+                  tone="ghost"
+                >
+                  <Icon icon={Cancel01Icon} size={16} />
+                </Button>
+                <Button
+                  aria-label={
+                    mutation.isPending
+                      ? (pendingLabel ?? t(m.checkingKey))
+                      : t(m.saveKey)
+                  }
+                  disabled={!apiKey.trim()}
+                  loading={mutation.isPending}
+                  size="compactIcon"
+                  title={t(m.saveKey)}
+                  tone="primary"
+                  type="submit"
+                >
+                  {!mutation.isPending ? (
+                    <Icon icon={Tick02Icon} size={16} />
+                  ) : null}
+                </Button>
+              </>
+            ) : !readOnly ? (
+              <Button
+                aria-label={t(m.editApiKey)}
+                onClick={() => {
+                  setVisible(false);
+                  setEditing(true);
+                  inputRef.current?.focus();
+                }}
+                size="compactIcon"
+                title={t(m.editApiKey)}
+                tone="ghost"
+              >
+                <Icon icon={PencilEdit01Icon} size={16} />
+              </Button>
+            ) : null}
+          </div>
+          {error ? (
+            <p
+              className="mt-1.5 text-xs text-destructive"
+              id={`${formId}-error`}
+              role="alert"
+            >
+              {error}
+            </p>
+          ) : null}
+          {!hasSavedKey && labelAction ? (
+            <div className="mt-2">{labelAction}</div>
+          ) : null}
+        </>
+      ) : (
+        <Field
+          autoComplete="off"
+          // The key is the dialog's one field; it takes focus over the "Get a
+          // key" link above it.
+          data-autofocus=""
+          error={error}
+          hint={helper}
+          inputClassName="font-mono placeholder:font-sans"
+          label={label}
+          labelAction={labelAction}
+          onChange={(event) => change(event.target.value)}
+          placeholder={t(m.apiKeyPlaceholder)}
+          spellCheck={false}
+          suffix={visibilityButton}
+          type={visible ? "text" : "password"}
+          value={apiKey}
+        />
+      )}
     </form>
   );
 
   const actions = (
     <>
       {onCancel ? (
-        <Button
-          disabled={mutation.isPending}
-          onClick={onCancel}
-          tone="secondary"
-        >
+        <Button disabled={mutation.isPending} onClick={cancel} tone="secondary">
           {t(commonMessages.cancel)}
         </Button>
       ) : null}
@@ -153,7 +289,7 @@ export function useProviderKeyForm({
     </>
   );
 
-  return { actions, fields, pending: mutation.isPending };
+  return { actions, fields, hide, pending: mutation.isPending };
 }
 
 // A private deployment without COMPOSIO_API_KEY saves its key here.

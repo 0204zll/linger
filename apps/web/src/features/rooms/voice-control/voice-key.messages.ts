@@ -1,19 +1,16 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** The dialog that takes the Soniox or xAI key a voice action needs. */
+/** Voice setup guidance and provider key validation. */
 export const voiceKeyMessages = defineMessages("voiceKey", {
   title: "{provider} key",
   turnOnVoice: "Turn on voice",
-  voiceProvider: "Voice provider",
-  keyReplaceHint: "A key is active. Save a new key to replace it.",
+  manageInVoiceSettings: "Manage the {provider} key in Voice → Cloud.",
   sonioxPurpose:
     "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
   xaiPurpose: "Enables real-time two-way Live Voice conversations using xAI.",
   apiKey: "{provider} API key",
   turningOn: "Turning on voice…",
-  savedButOff: "The key is saved, but voice could not be turned on. Try again.",
-  keyFromEnvironmentNotice:
-    "This server sets the {provider} key with <code>{variable}</code>, so it cannot be changed here.",
+  setupFailed: "Voice could not be turned on. Try again.",
   cannotSaveHere:
     "This server cannot save a {provider} key here. Whoever runs it must set <code>{variable}</code>, or set <code>{storageVariable}</code> so keys can be saved here.",
   invalidKey: "Enter a valid API key.",

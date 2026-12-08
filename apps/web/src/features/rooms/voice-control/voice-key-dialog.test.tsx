@@ -139,21 +139,13 @@ describe("Recording entry visibility", () => {
 });
 
 describe("Recording without a Soniox key", () => {
-  it("asks for the key, waits for voice, then starts recording", async () => {
+  it("guides Meetings to the Soniox entry in Voice settings without starting a recording", async () => {
     const runtime = createTestTeamHubRuntime();
-    let saved = false;
-    let saves = 0;
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        saved ? sonioxSaved : noKeys,
-      )
-      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ body, params }) => {
-        expect(params.provider).toBe("soniox");
-        expect(body).toEqual({ api_key: "soniox-key" });
-        saves += 1;
-        saved = true;
-        return { source: "stored", can_save: true };
-      });
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-media-policy",
+      () => noKeys,
+    );
     const selectTargetRoom = vi.fn(async () => undefined);
     const recordingWindow: RecordingWindowState[] = [];
     renderWithRuntime(
@@ -166,36 +158,20 @@ describe("Recording without a Soniox key", () => {
         <RecordingWindowProbe seen={recordingWindow} />
       </VoiceWorkspace>,
     );
-    const entry = screen.getByRole("button", { name: "Meetings" });
-    expect(entry).toBeEnabled();
-    fireEvent.click(entry);
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
     const dialog = await screen.findByRole("dialog", { name: "Soniox key" });
-    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-      target: { value: " soniox-key " },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-    const closed = {
-      open: false,
-      minimized: false,
-      autoStart: false,
-      ending: false,
-    };
-    await waitFor(() =>
-      expect(recordingWindow).toEqual([
-        closed,
-        { ...closed, open: true, autoStart: true },
-      ]),
-    );
-    expect(selectTargetRoom).toHaveBeenCalledWith("another-me");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(saves).toBe(1);
-    // One fresh read on the click and one after the save; nothing polls.
     expect(
-      runtime.server.requestsTo(
-        "GET",
-        "/v0/tenants/{tenantId}/voice-media-policy",
-      ),
-    ).toHaveLength(2);
+      within(dialog).getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/voice?provider=soniox",
+    );
+    expect(within(dialog).queryByLabelText("Soniox API key")).toBeNull();
+    expect(selectTargetRoom).not.toHaveBeenCalled();
+    expect(recordingWindow.every((state) => !state.open)).toBe(true);
+    expect(
+      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
+    ).toHaveLength(0);
   });
 });
 
@@ -345,6 +321,48 @@ describe("Recording right after Linger starts", () => {
     fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
     await screen.findByRole("dialog", { name: "Soniox key" });
   });
+
+  it("opens the setup dialog immediately when local speech is online with no downloaded model", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const onlineNoModel: TeamHubVoiceMediaPolicy = {
+      ...notYetReported,
+      local_speech_available: true,
+      local_speech_ready: false,
+    };
+    let policyReads = 0;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => {
+        policyReads += 1;
+        return onlineNoModel;
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        ...savedLocalChoice,
+        local_computer_id: "computer-1",
+        local_model_id: null,
+        speech_provider: "local" as const,
+      }));
+    renderWithRuntime(
+      runtime,
+      <VoiceWorkspace
+        initial={onlineNoModel}
+        selectTargetRoom={vi.fn(async () => undefined)}
+      >
+        <RecordingEntry
+          anotherMeRoomId="another-me"
+          tenantId="tenant-northstar"
+        />
+      </VoiceWorkspace>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    await screen.findByRole("dialog", { name: "Turn on voice" });
+    expect(policyReads).toBe(1);
+    expect(
+      screen.getByRole("button", { name: "Meetings" }),
+    ).not.toHaveAttribute(
+      "title",
+      "Waiting for speech recognition on this computer…",
+    );
+  });
 });
 
 describe("VoiceKeyDialog", () => {
@@ -370,230 +388,64 @@ describe("VoiceKeyDialog", () => {
     return { onClose, onReady };
   }
 
-  it("renders the Option A form layout with inline link, helper, show/hide toggle, and Cancel", () => {
-    const runtime = createTestTeamHubRuntime();
-    const { onClose } = renderDialog(runtime, noKeys);
+  it.each([
+    noKeys,
+    sonioxSaved,
+    {
+      ...noKeys,
+      soniox_key: { source: "none" as const, can_save: false },
+    },
+  ])(
+    "guides unconfigured or already-active provider key statuses to Voice settings",
+    (policy) => {
+      const runtime = createTestTeamHubRuntime();
+      const { onClose, onReady } = renderDialog(runtime, policy);
+      const dialog = screen.getByRole("dialog", { name: "Soniox key" });
+      expect(
+        within(dialog).getByText("Manage the Soniox key in Voice → Cloud."),
+      ).toBeVisible();
+      expect(
+        within(dialog).getByRole("link", { name: "Voice settings" }),
+      ).toHaveAttribute(
+        "href",
+        "/t/tenant-northstar/settings/voice?provider=soniox",
+      );
+      expect(within(dialog).queryByLabelText("Soniox API key")).toBeNull();
+      expect(
+        within(dialog).queryByRole("link", { name: "Get a key" }),
+      ).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onReady).not.toHaveBeenCalled();
+    },
+  );
 
-    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    expect(dialog).toHaveAttribute("data-size", "sm");
-    expect(dialog.querySelector(".app-dialog-description")).toBeNull();
-    expect(dialog.querySelector("ol")).toBeNull();
-    expect(dialog).not.toHaveTextContent("Get your API key");
-    expect(
-      within(dialog).getByRole("link", { name: "Get a key" }),
-    ).toHaveAttribute("href", "https://console.soniox.com/");
-
-    const input = within(dialog).getByLabelText("Soniox API key");
-    expect(input).toHaveAttribute("data-autofocus");
-    expect(input).toHaveAttribute("type", "password");
-    expect(input).toHaveAttribute("placeholder", "Paste your API key");
-    expect(input).toHaveAccessibleDescription(
-      "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
-    );
-
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Show API key" }),
-    );
-    expect(input).toHaveAttribute("type", "text");
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Hide API key" }),
-    );
-    expect(input).toHaveAttribute("type", "password");
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows the replace hint when a single provider already has a stored key", () => {
-    const runtime = createTestTeamHubRuntime();
-    renderDialog(runtime, sonioxSaved);
-
-    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    expect(dialog.querySelector(".app-dialog-description")).toHaveTextContent(
-      "A key is active. Save a new key to replace it.",
-    );
-  });
-
-  it("switches providers with the segmented control without duplicating the purpose copy", () => {
-    const runtime = createTestTeamHubRuntime();
-    renderDialog(runtime, noKeys, vi.fn(), {
+  it("shows each cloud provider row with its Voice settings destination", () => {
+    renderDialog(createTestTeamHubRuntime(), noKeys, vi.fn(), {
       providers: ["soniox", "xai"],
     });
-
     const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
-    const group = within(dialog).getByRole("radiogroup", {
-      name: "Voice provider",
-    });
-    expect(within(group).getByRole("radio", { name: "Soniox" })).toBeChecked();
+    const sonioxRow = dialog.querySelector(
+      '[data-quick-cloud-provider="soniox"]',
+    ) as HTMLElement;
+    const xaiRow = dialog.querySelector(
+      '[data-quick-cloud-provider="xai"]',
+    ) as HTMLElement;
     expect(
-      within(dialog).getAllByText(
-        "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
-      ),
-    ).toHaveLength(1);
-
-    const xai = within(group).getByRole("radio", { name: "xAI" });
-    xai.focus();
-    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-      target: { value: "draft" },
-    });
-    xai.focus();
-    fireEvent.click(xai);
-    expect(xai).toBeChecked();
-    // Switching keeps focus on the switch and starts an empty draft.
-    expect(xai).toHaveFocus();
-    expect(within(dialog).getByLabelText("xAI API key")).toHaveValue("");
-    expect(
-      within(dialog).getByRole("link", { name: "Get a key" }),
-    ).toHaveAttribute("href", "https://console.x.ai/");
-    expect(
-      within(dialog).getByLabelText("xAI API key"),
-    ).toHaveAccessibleDescription(
-      "Enables real-time two-way Live Voice conversations using xAI.",
+      within(sonioxRow).getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/voice?provider=soniox",
     );
     expect(
-      within(dialog).getAllByText(
-        "Enables real-time two-way Live Voice conversations using xAI.",
-      ),
-    ).toHaveLength(1);
-  });
-
-  it("explains when the server sets a key from the environment", () => {
-    const runtime = createTestTeamHubRuntime();
-    renderDialog(runtime, {
-      ...noKeys,
-      soniox_key: { source: "environment", can_save: false },
-    });
-
-    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    expect(dialog.querySelector(".app-dialog-description")).toBeNull();
-    expect(within(dialog).queryByLabelText("Soniox API key")).toBeNull();
-    expect(dialog).toHaveTextContent(
-      "This server sets the Soniox key with SONIOX_API_KEY, so it cannot be changed here.",
-    );
-    expect(within(dialog).getByText("SONIOX_API_KEY").tagName).toBe("CODE");
-  });
-
-  it.each([
-    [
-      "VOICE_KEY_REJECTED",
-      400,
-      "Soniox rejected this key. Check it and try again.",
-    ],
-    [
-      "VOICE_KEY_NO_BALANCE",
-      400,
-      "Your Soniox account is out of balance or reached its monthly budget. Add funds or raise the budget in the Soniox Console, then try again.",
-    ],
-    [
-      "VOICE_KEY_NO_REALTIME_PERMISSION",
-      400,
-      "This key cannot use Soniox real-time transcription. Allow it for the key in the Soniox Console, or use another key.",
-    ],
-    [
-      "VOICE_PROVIDER_UNAVAILABLE",
-      503,
-      "Could not reach Soniox to check the key. Try again in a moment.",
-    ],
-    [
-      "VOICE_KEY_STORAGE_UNAVAILABLE",
-      503,
-      "This server cannot store keys. Whoever runs it must set TEAMHUB_SECRET_ENCRYPTION_KEY.",
-    ],
-  ])("keeps the dialog open on %s", async (code, status, message) => {
-    const runtime = createTestTeamHubRuntime();
-    runtime.server.on("PUT", "/v0/voice-provider-keys/{provider}", () =>
-      // The prose is irrelevant: only the code picks the message.
-      teamHubErrorResponse(status, code, "unrelated server prose"),
-    );
-    const { onReady } = renderDialog(runtime, noKeys);
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "bad-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-    expect(await screen.findByText(message)).toBeVisible();
-    expect(screen.getByRole("dialog", { name: "Soniox key" })).toBeVisible();
-    expect(screen.queryByText("unrelated server prose")).toBeNull();
-    expect(onReady).not.toHaveBeenCalled();
-  });
-
-  it("says voice is turning on while the save waits for it", async () => {
-    const runtime = createTestTeamHubRuntime();
-    let answer: (() => void) | undefined;
-    runtime.server.on(
-      "PUT",
-      "/v0/voice-provider-keys/{provider}",
-      () =>
-        new Promise((resolve) => {
-          answer = () => resolve({ source: "stored", can_save: true });
-        }),
-    );
-    renderDialog(runtime, noKeys);
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-    expect(
-      await screen.findByRole("button", { name: /Turning on voice/ }),
-    ).toBeDisabled();
-    answer!();
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: /Turning on voice/ }),
-      ).toBeNull(),
+      within(xaiRow).getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/voice?provider=xai",
     );
   });
 
-  it("explains that the deployment must configure a key it cannot save", () => {
-    const runtime = createTestTeamHubRuntime();
-    renderDialog(runtime, {
-      ...noKeys,
-      soniox_key: { source: "none", can_save: false },
-    });
-    expect(screen.queryByLabelText("Soniox API key")).toBeNull();
-    expect(
-      screen.getByText(/This server cannot save a Soniox key here/u),
-    ).toBeVisible();
-    expect(screen.getByText("SONIOX_API_KEY")).toBeVisible();
-  });
-
-  it("offers a retry when the fresh policy does not report voice", async () => {
-    const runtime = createTestTeamHubRuntime();
-    let reads = 0;
-    runtime.server
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => {
-        reads += 1;
-        return reads === 1
-          ? teamHubErrorResponse(503, "UNAVAILABLE")
-          : sonioxSaved;
-      })
-      .on("PUT", "/v0/voice-provider-keys/{provider}", () => ({
-        source: "stored",
-        can_save: true,
-      }));
-    const { onClose, onReady } = renderDialog(runtime, noKeys);
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The key is saved, but voice could not be turned on. Try again.",
-    );
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
-    expect(onReady).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(reads).toBe(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
-    );
-    expect(reads).toBe(2);
-    expect(
-      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
-    ).toHaveLength(1);
-  });
-
-  it("offers only the cloud keys when the deployment does not offer local speech", () => {
+  it("offers only the cloud providers when the deployment does not offer local speech", () => {
     renderWithRuntime(
       createTestTeamHubRuntime(),
       <MemoryRouter>
@@ -613,16 +465,17 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(
-      screen.queryByRole("radio", { name: /On this computer/u }),
-    ).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Local" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Cloud" })).toBeNull();
     expect(
       screen.queryByRole("link", { name: "More voice settings" }),
     ).toBeNull();
-    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(
+      document.querySelectorAll("[data-quick-cloud-provider]"),
+    ).toHaveLength(2);
   });
 
-  it("offers On this computer (Recommended) with FunASR license disclosure and 1-click Download & enable when local speech is available", async () => {
+  it("offers the shared Local / Cloud switch with capability rows and direct 1-click download when local speech is available", async () => {
     const runtime = createTestTeamHubRuntime();
     const computerId = runtime.seed.localComputers[0]!.computer_id;
     let modelState: "absent" | "idle" = "absent";
@@ -751,45 +604,28 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(
-      screen.getByRole("radio", { name: /On this computer \(Recommended\)/u }),
-    ).toBeChecked();
-    expect(await screen.findByText("SenseVoice")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Local" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Cloud" })).not.toBeChecked();
+    expect(await screen.findByText("Tiny")).toBeInTheDocument();
+    expect(screen.getByText("Accurate")).toBeInTheDocument();
     expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
-    expect(
-      screen.getByRole("link", { name: /FunASR MODEL_LICENSE v1\.1/u }),
-    ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "More voice settings" }),
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
-    const senseRow = screen
-      .getByText("SenseVoice")
-      .closest("[data-quick-speech-model]") as HTMLElement;
-    expect(
-      senseRow.querySelector('[data-brand="sensevoice"]'),
-    ).toBeInTheDocument();
-    const whisperRow = screen
-      .getByText("Whisper Large v3 Turbo")
-      .closest("[data-quick-speech-model]") as HTMLElement;
-    expect(
-      whisperRow.querySelector('[data-brand="openai"]'),
-    ).toBeInTheDocument();
+    const senseRow = document.querySelector(
+      '[data-quick-speech-model="sensevoice-small"]',
+    ) as HTMLElement;
+    expect(senseRow).toBeInTheDocument();
+    expect(within(senseRow).getByText("5 languages · 237 MB")).toBeVisible();
 
-    // Clicking Download & enable on a custom-license model opens the license review modal first.
+    // Clicking Download starts immediately without a pre-download license modal.
     fireEvent.click(
-      within(senseRow).getByRole("button", { name: "Download & enable" }),
+      within(senseRow).getByRole("button", { name: "Download Tiny" }),
     );
-    expect(actions).toEqual([]);
-    const licenseDialog = await screen.findByRole("dialog", {
-      name: "Review model license",
-    });
     expect(
-      within(licenseDialog).getByText(/^Before downloading SenseVoice, /u),
-    ).toBeInTheDocument();
-    fireEvent.click(
-      within(licenseDialog).getByRole("button", { name: "Agree & download" }),
-    );
+      screen.queryByRole("dialog", { name: "Review model license" }),
+    ).not.toBeInTheDocument();
 
     await waitFor(() =>
       expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy),
@@ -930,17 +766,206 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    const row = (await screen.findByText("Whisper Large v3 Turbo")).closest(
+    const row = (await screen.findByText("Accurate")).closest(
       "[data-quick-speech-model]",
     ) as HTMLElement;
     fireEvent.click(
-      within(row).getByRole("button", { name: "Download & enable" }),
+      within(row).getByRole("button", { name: "Retry Accurate" }),
     );
 
     await waitFor(() =>
       expect(onReady).toHaveBeenCalledWith("soniox", readyPolicy),
     );
     expect(screen.queryByText("Previous attempt failed")).toBeNull();
+  });
+
+  it("shows both Listening and Speaking local models for Live Voice and auto-starts once both are ready", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let speechState: "absent" | "idle" = "absent";
+    let ttsState: "absent" | "idle" = "absent";
+    let speechActivated = false;
+    let ttsActivated = false;
+
+    const currentPolicy = (): TeamHubVoiceMediaPolicy => ({
+      active_speech_provider: speechActivated ? "local" : "none",
+      cascaded_live_supported: speechActivated && ttsActivated,
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: speechActivated,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: speechActivated,
+      xai_key: missing,
+    });
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: speechActivated,
+              commercial_notice: null,
+              disk_size_bytes: 941_000_000,
+              engine: "qwen3-asr" as const,
+              gpu_supported: true,
+              id: "qwen3-asr-0.6b",
+              language_count: 30,
+              languages: ["auto"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "Qwen3-ASR 0.6B",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 1_200_000_000,
+              state: speechState,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          if ((body as { action: string }).action === "download") {
+            speechState = "idle";
+          }
+          return Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: ttsActivated,
+              commercial_notice: null,
+              default_voice: "Yuewen",
+              disk_size_bytes: 210_000_000,
+              engine: "moss-tts" as const,
+              gpu_supported: true,
+              id: "moss-tts-nano-100m",
+              language_count: 2,
+              languages: ["zh", "en"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "MOSS-TTS Nano",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 500_000_000,
+              state: ttsState,
+              voices: [{ id: "Yuewen", language: "zh", name: "Yuewen" }],
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions",
+        ({ body }) => {
+          if ((body as { action: string }).action === "download") {
+            ttsState = "idle";
+          }
+          return Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        const patch = body as {
+          local_model_id?: string;
+          tts_model_id?: string;
+        };
+        if (patch.local_model_id) speechActivated = true;
+        if (patch.tts_model_id) ttsActivated = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          local_model_id: speechActivated ? "qwen3-asr-0.6b" : null,
+          silence_timeout_seconds: 0,
+          speech_provider: "local" as const,
+          tts_engine: "local" as const,
+          tts_model_id: ttsActivated ? "moss-tts-nano-100m" : null,
+          tts_voice: ttsActivated ? "Yuewen" : null,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        currentPolicy(),
+      );
+
+    const onReady = vi.fn();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={onReady}
+          policy={currentPolicy()}
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Listening")).toBeVisible();
+    expect(await screen.findByText("Speaking")).toBeVisible();
+
+    const speechRow = document.querySelector(
+      '[data-quick-speech-model="qwen3-asr-0.6b"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(speechRow).getByRole("button", { name: "Download Accurate" }),
+    );
+
+    // Listening finishes first: dialog stays open for Speaking and offers dictation shortcut.
+    expect(
+      await screen.findByRole("button", { name: "Start dictation" }),
+    ).toBeVisible();
+    expect(onReady).not.toHaveBeenCalled();
+
+    const ttsRow = document.querySelector(
+      '[data-quick-tts-model="moss-tts-nano-100m"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(ttsRow).getByRole("button", { name: "Download Tiny" }),
+    );
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith(
+        "soniox",
+        expect.objectContaining({ cascaded_live_supported: true }),
+      ),
+    );
   });
 
   it("renders LocalQuickSetupPanel with preferLocal even when Soniox cloud is already configured", async () => {
@@ -1050,14 +1075,15 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    expect(
-      screen.getByRole("radio", { name: /On this computer/ }),
-    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Local" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(
       screen.getByRole("link", { name: "More voice settings" }),
-    ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
+    ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
-    const row = (await screen.findByText("SenseVoice")).closest(
+    const row = (await screen.findByText("Tiny")).closest(
       "[data-quick-speech-model]",
     ) as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Use model" }));
@@ -1072,7 +1098,7 @@ describe("VoiceKeyDialog", () => {
     });
   });
 
-  it("falls back to the cloud key form when preferLocal is set but local speech is unavailable", () => {
+  it("links to provider settings when preferLocal is set but local speech is unavailable", () => {
     const runtime = createTestTeamHubRuntime();
     renderWithRuntime(
       runtime,
@@ -1091,10 +1117,10 @@ describe("VoiceKeyDialog", () => {
         />
       </MemoryRouter>,
     );
+    expect(screen.queryByRole("radio", { name: "Local" })).toBeNull();
     expect(
-      screen.queryByRole("radio", { name: /On this computer/ }),
-    ).toBeNull();
-    expect(screen.getByLabelText("Soniox API key")).toBeVisible();
+      screen.getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute("href", "/t/tenant-1/settings/voice?provider=soniox");
   });
 
   it("offers direct cloud activation when a stored Soniox key is inactive under local-only speech", async () => {
@@ -1128,7 +1154,6 @@ describe("VoiceKeyDialog", () => {
 
     const { onReady } = renderDialog(runtime, storedInactive);
     const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    expect(dialog.querySelector(".app-dialog-description")).toBeNull();
     expect(within(dialog).queryByLabelText("Soniox API key")).toBeNull();
     expect(
       within(dialog).getByText(
@@ -1136,8 +1161,11 @@ describe("VoiceKeyDialog", () => {
       ),
     ).toBeVisible();
     expect(
-      within(dialog).getByRole("button", { name: "Replace key" }),
-    ).toBeEnabled();
+      within(dialog).getByRole("link", { name: "Voice settings" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/voice?provider=soniox",
+    );
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
 
@@ -1145,63 +1173,6 @@ describe("VoiceKeyDialog", () => {
       expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
     );
     expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
-  });
-
-  it("lets the user replace a stored Soniox key from the ready notice and switches to cloud on save", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const storedInactive: TeamHubVoiceMediaPolicy = {
-      ...noKeys,
-      active_speech_provider: "none",
-      soniox_key: { source: "stored", can_save: true },
-      voice_available: true,
-      voice_media_supported: false,
-    };
-    const settingsUpdates: unknown[] = [];
-    let switched = false;
-    runtime.server
-      .on("PUT", "/v0/voice-provider-keys/{provider}", ({ body, params }) => {
-        expect(params.provider).toBe("soniox");
-        expect(body).toEqual({ api_key: "replacement-key" });
-        return { source: "stored", can_save: true };
-      })
-      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
-        settingsUpdates.push(body);
-        switched = true;
-        return {
-          keep_loaded_seconds: 900,
-          language: "auto",
-          local_computer_id: null,
-          local_model_id: null,
-          silence_timeout_seconds: 0,
-          speech_provider: "cloud" as const,
-          use_gpu: true,
-        };
-      })
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        switched ? sonioxSaved : storedInactive,
-      );
-
-    const { onReady } = renderDialog(runtime, storedInactive);
-    const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "Replace key" }),
-    );
-
-    expect(dialog.querySelector(".app-dialog-description")).toHaveTextContent(
-      "A key is active. Save a new key to replace it.",
-    );
-    fireEvent.change(within(dialog).getByLabelText("Soniox API key"), {
-      target: { value: "replacement-key" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
-    );
-    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
-    expect(
-      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
-    ).toHaveLength(1);
   });
 
   it("offers direct cloud activation for an environment Soniox key when voice media is off", async () => {
@@ -1240,9 +1211,13 @@ describe("VoiceKeyDialog", () => {
 
     const { onReady } = renderDialog(runtime, envInactive);
     const dialog = screen.getByRole("dialog", { name: "Soniox key" });
-    expect(within(dialog).getByText("SONIOX_API_KEY").tagName).toBe("CODE");
     expect(
-      within(dialog).queryByRole("button", { name: "Replace key" }),
+      within(dialog).getByText(
+        "This server sets the Soniox key with SONIOX_API_KEY, so it cannot be changed here.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(dialog).queryByRole("link", { name: "Voice settings" }),
     ).toBeNull();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
@@ -1301,114 +1276,12 @@ describe("VoiceKeyDialog", () => {
     expect(attempts).toBe(2);
   });
 
-  it("switches speech_provider to cloud automatically after saving a new Soniox key in activation mode", async () => {
+  it("surfaces Use Soniox directly in the multi-provider Cloud card and disables switching while pending", async () => {
     const runtime = createTestTeamHubRuntime();
     const storedInactive: TeamHubVoiceMediaPolicy = {
       ...noKeys,
       active_speech_provider: "none",
-      soniox_key: { source: "stored", can_save: true },
-      voice_available: true,
-      voice_media_supported: false,
-    };
-    const settingsUpdates: unknown[] = [];
-    let switched = false;
-    runtime.server
-      .on("PUT", "/v0/voice-provider-keys/{provider}", () => ({
-        source: "stored",
-        can_save: true,
-      }))
-      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
-        settingsUpdates.push(body);
-        switched = true;
-        return {
-          keep_loaded_seconds: 900,
-          language: "auto",
-          local_computer_id: null,
-          local_model_id: null,
-          silence_timeout_seconds: 0,
-          speech_provider: "cloud" as const,
-          use_gpu: true,
-        };
-      })
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        switched ? sonioxSaved : storedInactive,
-      );
-
-    const { onReady } = renderDialog(runtime, noKeys);
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
-    );
-    expect(settingsUpdates).toEqual([{ speech_provider: "cloud" }]);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("retries switching to cloud via Try again without re-saving the Soniox key", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const storedInactive: TeamHubVoiceMediaPolicy = {
-      ...noKeys,
-      active_speech_provider: "none",
-      soniox_key: { source: "stored", can_save: true },
-      voice_available: true,
-      voice_media_supported: false,
-    };
-    let switchAttempts = 0;
-    runtime.server
-      .on("PUT", "/v0/voice-provider-keys/{provider}", () => ({
-        source: "stored",
-        can_save: true,
-      }))
-      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
-        switchAttempts += 1;
-        if (switchAttempts === 1) {
-          return teamHubErrorResponse(503, "UNAVAILABLE");
-        }
-        return {
-          keep_loaded_seconds: 900,
-          language: "auto",
-          local_computer_id: null,
-          local_model_id: null,
-          silence_timeout_seconds: 0,
-          speech_provider: "cloud" as const,
-          use_gpu: true,
-        };
-      })
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        switchAttempts >= 2 ? sonioxSaved : storedInactive,
-      );
-
-    const { onReady } = renderDialog(runtime, noKeys);
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The key is saved, but voice could not be turned on. Try again.",
-    );
-    expect(onReady).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
-    );
-    expect(switchAttempts).toBe(2);
-    expect(
-      runtime.server.requestsTo("PUT", "/v0/voice-provider-keys/{provider}"),
-    ).toHaveLength(1);
-  });
-
-  it("defaults a multi-provider dialog to a configured Soniox key and disables tabs while Use Soniox is pending", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const storedInactive: TeamHubVoiceMediaPolicy = {
-      ...noKeys,
-      active_speech_provider: "none",
-      local_speech_available: false,
+      local_speech_available: true,
       local_speech_enabled: true,
       local_speech_ready: false,
       soniox_key: { source: "stored", can_save: true },
@@ -1446,72 +1319,24 @@ describe("VoiceKeyDialog", () => {
       providers: ["xai", "soniox"],
     });
     const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
-    const sonioxTab = within(dialog).getByRole("radio", { name: "Soniox" });
-    const xaiTab = within(dialog).getByRole("radio", { name: "xAI" });
-    expect(sonioxTab).toBeChecked();
-    expect(xaiTab).not.toBeChecked();
+    const cloudTab = within(dialog).getByRole("radio", { name: "Cloud" });
+    const localTab = within(dialog).getByRole("radio", { name: "Local" });
+    fireEvent.click(cloudTab);
+    expect(cloudTab).toBeChecked();
     expect(
       within(dialog).getByRole("button", { name: "Use Soniox" }),
     ).toBeVisible();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Use Soniox" }));
 
-    await waitFor(() => expect(xaiTab).toBeDisabled());
-    expect(sonioxTab).toBeDisabled();
-    fireEvent.click(xaiTab);
-    expect(sonioxTab).toBeChecked();
+    await waitFor(() => expect(localTab).toBeDisabled());
+    fireEvent.click(localTab);
+    expect(cloudTab).toBeChecked();
 
     resolveSwitch!();
     await waitFor(() =>
       expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
     );
-  });
-
-  it("disables provider tabs while Save key is pending", async () => {
-    const runtime = createTestTeamHubRuntime();
-    let resolveSave: (() => void) | undefined;
-    let saved = false;
-    const xaiReady: TeamHubVoiceMediaPolicy = {
-      ...noKeys,
-      live_supported: true,
-      xai_key: { source: "stored", can_save: true },
-    };
-    runtime.server
-      .on(
-        "PUT",
-        "/v0/voice-provider-keys/{provider}",
-        () =>
-          new Promise((resolve) => {
-            resolveSave = () => {
-              saved = true;
-              resolve({ source: "stored", can_save: true });
-            };
-          }),
-      )
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        saved ? xaiReady : noKeys,
-      );
-
-    const { onReady } = renderDialog(runtime, noKeys, vi.fn(), {
-      providers: ["xai", "soniox"],
-    });
-    const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
-    const xaiTab = within(dialog).getByRole("radio", { name: "xAI" });
-    const sonioxTab = within(dialog).getByRole("radio", { name: "Soniox" });
-    expect(xaiTab).toBeChecked();
-
-    fireEvent.change(within(dialog).getByLabelText("xAI API key"), {
-      target: { value: "xai-key" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save key" }));
-
-    await waitFor(() => expect(sonioxTab).toBeDisabled());
-    expect(xaiTab).toBeDisabled();
-    fireEvent.click(sonioxTab);
-    expect(xaiTab).toBeChecked();
-
-    resolveSave!();
-    await waitFor(() => expect(onReady).toHaveBeenCalledWith("xai", xaiReady));
   });
 
   it("syncs voice settings cache and media policy when unmounted during Use Soniox without calling onReady", async () => {
@@ -1591,87 +1416,7 @@ describe("VoiceKeyDialog", () => {
     }
   });
 
-  it("keeps the Save key form pending when an SSE policy refresh arrives mid-save", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const queryClient = new QueryClient();
-    const storedInactive: TeamHubVoiceMediaPolicy = {
-      ...noKeys,
-      active_speech_provider: "none",
-      soniox_key: { source: "stored", can_save: true },
-      voice_available: true,
-      voice_media_supported: false,
-    };
-    let resolveSave: (() => void) | undefined;
-    let switched = false;
-    runtime.server
-      .on(
-        "PUT",
-        "/v0/voice-provider-keys/{provider}",
-        () =>
-          new Promise((resolve) => {
-            resolveSave = () => resolve({ source: "stored", can_save: true });
-          }),
-      )
-      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", () => {
-        switched = true;
-        return {
-          keep_loaded_seconds: 900,
-          language: "auto",
-          local_computer_id: null,
-          local_model_id: null,
-          silence_timeout_seconds: 0,
-          speech_provider: "cloud" as const,
-          use_gpu: true,
-        };
-      })
-      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
-        switched ? sonioxSaved : storedInactive,
-      );
-
-    const onReady = vi.fn();
-    const onClose = vi.fn();
-    const renderWithPolicy = (policy: TeamHubVoiceMediaPolicy) => (
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          <VoiceKeyDialog
-            onClose={onClose}
-            onReady={onReady}
-            policy={policy}
-            providers={["soniox"]}
-            tenantId="tenant-northstar"
-          />
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    );
-
-    const view = render(renderWithPolicy(noKeys));
-    fireEvent.change(screen.getByLabelText("Soniox API key"), {
-      target: { value: "soniox-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
-
-    expect(
-      await screen.findByRole("button", { name: /Turning on voice/ }),
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
-
-    // Simulate an SSE policy refresh reporting the stored key before PUT resolves.
-    view.rerender(renderWithPolicy(storedInactive));
-
-    expect(
-      screen.getByRole("button", { name: /Turning on voice/ }),
-    ).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Use Soniox" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Replace key" })).toBeNull();
-
-    resolveSave!();
-    await waitFor(() =>
-      expect(onReady).toHaveBeenCalledWith("soniox", sonioxSaved),
-    );
-  });
-
-  it("defaults a multi-provider dialog to configured Soniox even when xAI is also configured", () => {
+  it("shows Use Soniox immediately in the multi-provider Cloud card even when xAI is also configured", () => {
     const runtime = createTestTeamHubRuntime();
     const bothConfigured: TeamHubVoiceMediaPolicy = {
       ...noKeys,
@@ -1691,13 +1436,564 @@ describe("VoiceKeyDialog", () => {
     });
 
     const dialog = screen.getByRole("dialog", { name: "Turn on voice" });
-    expect(within(dialog).getByRole("radio", { name: "Soniox" })).toBeChecked();
-    expect(
-      within(dialog).getByRole("radio", { name: "xAI" }),
-    ).not.toBeChecked();
     expect(
       within(dialog).getByRole("button", { name: "Use Soniox" }),
     ).toBeVisible();
+    const xaiRow = dialog.querySelector(
+      '[data-quick-cloud-provider="xai"]',
+    ) as HTMLElement;
+    expect(within(xaiRow).getByText("Ready")).toBeVisible();
+  });
+
+  it("finishes local quick setup after Listening then Speaking when policy omits cascaded_live_supported", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let speechState: "absent" | "idle" = "absent";
+    let ttsState: "absent" | "idle" = "absent";
+    let speechActivated = false;
+    let ttsActivated = false;
+
+    const currentPolicy = (): TeamHubVoiceMediaPolicy => ({
+      active_speech_provider: speechActivated ? "local" : "none",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: speechActivated,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: speechActivated,
+      xai_key: missing,
+    });
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: speechActivated,
+              commercial_notice: null,
+              disk_size_bytes: 941_000_000,
+              engine: "qwen3-asr" as const,
+              gpu_supported: true,
+              id: "qwen3-asr-0.6b",
+              language_count: 30,
+              languages: ["auto"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "Qwen3-ASR 0.6B",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 1_200_000_000,
+              state: speechState,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          if ((body as { action: string }).action === "download") {
+            speechState = "idle";
+          }
+          return Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: ttsActivated,
+              commercial_notice: null,
+              default_voice: "Yuewen",
+              disk_size_bytes: 210_000_000,
+              engine: "moss-tts" as const,
+              gpu_supported: true,
+              id: "moss-tts-nano-100m",
+              language_count: 2,
+              languages: ["zh", "en"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "MOSS-TTS Nano",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 500_000_000,
+              state: ttsState,
+              voices: [{ id: "Yuewen", language: "zh", name: "Yuewen" }],
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions",
+        ({ body }) => {
+          if ((body as { action: string }).action === "download") {
+            ttsState = "idle";
+          }
+          return Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        const patch = body as {
+          local_model_id?: string;
+          tts_model_id?: string;
+        };
+        if (patch.local_model_id) speechActivated = true;
+        if (patch.tts_model_id) ttsActivated = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          local_model_id: speechActivated ? "qwen3-asr-0.6b" : null,
+          silence_timeout_seconds: 0,
+          speech_provider: "local" as const,
+          tts_engine: "local" as const,
+          tts_model_id: ttsActivated ? "moss-tts-nano-100m" : null,
+          tts_voice: ttsActivated ? "Yuewen" : null,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        currentPolicy(),
+      );
+
+    const onReady = vi.fn();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={onReady}
+          policy={currentPolicy()}
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Listening")).toBeVisible();
+    expect(await screen.findByText("Speaking")).toBeVisible();
+
+    const speechRow = document.querySelector(
+      '[data-quick-speech-model="qwen3-asr-0.6b"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(speechRow).getByRole("button", { name: "Download Accurate" }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Start dictation" }),
+    ).toBeVisible();
+    expect(onReady).not.toHaveBeenCalled();
+
+    const ttsRow = document.querySelector(
+      '[data-quick-tts-model="moss-tts-nano-100m"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(ttsRow).getByRole("button", { name: "Download Tiny" }),
+    );
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith(
+        "soniox",
+        expect.objectContaining({
+          active_speech_provider: "local",
+          voice_media_supported: true,
+        }),
+      ),
+    );
+  });
+
+  it("finishes local quick setup after Speaking then Listening when policy omits cascaded_live_supported", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let speechActivated = false;
+    let ttsActivated = false;
+
+    const currentPolicy = (): TeamHubVoiceMediaPolicy => ({
+      active_speech_provider: speechActivated ? "local" : "none",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: speechActivated,
+      soniox_key: missing,
+      voice_available: true,
+      voice_media_supported: speechActivated,
+      xai_key: missing,
+    });
+
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        local_model_id: null,
+        silence_timeout_seconds: 0,
+        speech_provider: "auto" as const,
+        tts_engine: "system" as const,
+        tts_model_id: null,
+        use_gpu: true,
+      }))
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: speechActivated,
+              commercial_notice: null,
+              disk_size_bytes: 941_000_000,
+              engine: "qwen3-asr" as const,
+              gpu_supported: true,
+              id: "qwen3-asr-0.6b",
+              language_count: 30,
+              languages: ["auto"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "Qwen3-ASR 0.6B",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 1_200_000_000,
+              state: "idle" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          ),
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: ttsActivated,
+              commercial_notice: null,
+              default_voice: "Yuewen",
+              disk_size_bytes: 210_000_000,
+              engine: "moss-tts" as const,
+              gpu_supported: true,
+              id: "moss-tts-nano-100m",
+              language_count: 2,
+              languages: ["zh", "en"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "MOSS-TTS Nano",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 500_000_000,
+              state: "idle" as const,
+              voices: [{ id: "Yuewen", language: "zh", name: "Yuewen" }],
+              vram_estimate_bytes: 0,
+            },
+          ],
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          ),
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        const patch = body as {
+          local_model_id?: string;
+          tts_model_id?: string;
+        };
+        if (patch.local_model_id) speechActivated = true;
+        if (patch.tts_model_id) ttsActivated = true;
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          local_model_id: speechActivated ? "qwen3-asr-0.6b" : null,
+          silence_timeout_seconds: 0,
+          speech_provider: "local" as const,
+          tts_engine: ttsActivated ? ("local" as const) : ("system" as const),
+          tts_model_id: ttsActivated ? "moss-tts-nano-100m" : null,
+          tts_voice: ttsActivated ? "Yuewen" : null,
+          use_gpu: true,
+        };
+      })
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        currentPolicy(),
+      );
+
+    const onReady = vi.fn();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={onReady}
+          policy={currentPolicy()}
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Listening")).toBeVisible();
+    expect(await screen.findByText("Speaking")).toBeVisible();
+
+    const ttsRow = document.querySelector(
+      '[data-quick-tts-model="moss-tts-nano-100m"]',
+    ) as HTMLElement;
+    fireEvent.click(within(ttsRow).getByRole("button", { name: "Use model" }));
+
+    await waitFor(() =>
+      expect(
+        within(ttsRow).queryByRole("button", { name: "Use model" }),
+      ).toBeNull(),
+    );
+    expect(onReady).not.toHaveBeenCalled();
+
+    const speechRow = document.querySelector(
+      '[data-quick-speech-model="qwen3-asr-0.6b"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(speechRow).getByRole("button", { name: "Use model" }),
+    );
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith(
+        "soniox",
+        expect.objectContaining({
+          active_speech_provider: "local",
+          voice_media_supported: true,
+        }),
+      ),
+    );
+  });
+
+  it("keeps showing downloading progress after 202 Accepted and clears enabling state if cancelled elsewhere", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let modelState: "absent" | "downloading" = "absent";
+    let observedAt = "2026-12-01T10:00:00Z";
+    const localPolicy: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+    };
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 248_512_512,
+              download:
+                modelState === "downloading"
+                  ? {
+                      bytes_per_second: 5_000_000,
+                      done_bytes: 62_000_000,
+                      eta_seconds: 37,
+                      source: "Hugging Face",
+                      step: "download",
+                      total_bytes: 248_512_512,
+                    }
+                  : undefined,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en"],
+              license: "MIT",
+              license_url: "https://example.com/license",
+              name: "SenseVoice Small (INT8)",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 629_145_600,
+              state: modelState,
+              vram_estimate_bytes: 0,
+            },
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 941_000_000,
+              engine: "qwen3-asr" as const,
+              gpu_supported: true,
+              id: "qwen3-asr-0.6b",
+              language_count: 30,
+              languages: ["auto"],
+              license: "Apache-2.0",
+              license_url: "https://example.com/apache",
+              name: "Qwen3-ASR 0.6B",
+              quality_rating: "high-multilingual" as const,
+              ram_estimate_bytes: 1_200_000_000,
+              state: "absent" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: observedAt,
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          ),
+      );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <VoiceKeyDialog
+              onClose={() => undefined}
+              onReady={() => undefined}
+              policy={localPolicy}
+              providers={["soniox"]}
+              tenantId="tenant-1"
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const tinyRow = (await screen.findByText("Tiny")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    const accurateRow = screen
+      .getByText("Accurate")
+      .closest("[data-quick-speech-model]") as HTMLElement;
+
+    fireEvent.click(
+      within(tinyRow).getByRole("button", { name: "Download Tiny" }),
+    );
+
+    // Wait for POST 202 and its invalidated GET refetch (still state: "absent").
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        ).length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+
+    // Row must stay in Downloading with Cancel + progress bar instead of flashing back to disabled Download.
+    expect(
+      within(tinyRow).getByRole("button", { name: "Cancel Tiny" }),
+    ).toBeVisible();
+    expect(within(tinyRow).getByRole("progressbar")).toBeVisible();
+    expect(
+      within(tinyRow).queryByRole("button", { name: "Download Tiny" }),
+    ).toBeNull();
+    expect(
+      within(accurateRow).getByRole("button", { name: "Download Accurate" }),
+    ).toBeDisabled();
+
+    // Daemon reports downloading progress.
+    modelState = "downloading";
+    observedAt = "2026-12-01T10:00:02Z";
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(within(tinyRow).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "25",
+      ),
+    );
+
+    // Another tab cancels the download, returning the model to absent.
+    modelState = "absent";
+    observedAt = "2026-12-01T10:00:04Z";
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+
+    await waitFor(() =>
+      expect(
+        within(tinyRow).getByRole("button", { name: "Download Tiny" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      within(accurateRow).getByRole("button", { name: "Download Accurate" }),
+    ).toBeEnabled();
   });
 
   it("keeps local quick-setup download progress monotonic across verify drops and isolates cancel state per model", async () => {
@@ -1853,11 +2149,11 @@ describe("VoiceKeyDialog", () => {
       </>,
     );
 
-    const qwenRow = (await screen.findByText("Qwen3")).closest(
+    const qwenRow = (await screen.findByText("Accurate")).closest(
       "[data-quick-speech-model]",
     ) as HTMLElement;
     const senseRow = screen
-      .getByText("SenseVoice")
+      .getByText("Tiny")
       .closest("[data-quick-speech-model]") as HTMLElement;
 
     expect(within(qwenRow).getByRole("progressbar")).toHaveAttribute(
@@ -1865,7 +2161,7 @@ describe("VoiceKeyDialog", () => {
       "15",
     );
 
-    // Mid-download verify drops to 8 MiB with huggingface source: bar must hold 15% and ModelScope.
+    // Mid-download verify drops to 8 MiB with huggingface source: bar must hold 15% in verify step.
     snapshot = {
       ...snapshot,
       models: [
@@ -1897,16 +2193,18 @@ describe("VoiceKeyDialog", () => {
 
     await waitFor(() =>
       expect(
-        within(qwenRow).getByText("Verifying… · ModelScope"),
-      ).toBeVisible(),
+        qwenRow.querySelector('[data-download-step="verify"]'),
+      ).not.toBeNull(),
     );
     expect(within(qwenRow).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       "15",
     );
 
-    // Cancelling SenseVoice must only disable SenseVoice's Cancel button, not Qwen3-ASR's.
-    fireEvent.click(within(senseRow).getByRole("button", { name: "Cancel" }));
+    // Cancelling Tiny must only disable Tiny's Cancel button, not Accurate's.
+    fireEvent.click(
+      within(senseRow).getByRole("button", { name: "Cancel Tiny" }),
+    );
     await waitFor(() =>
       expect(cancelRequests).toContainEqual({
         action: "cancel",
@@ -1914,10 +2212,117 @@ describe("VoiceKeyDialog", () => {
       }),
     );
     expect(
-      within(senseRow).getByRole("button", { name: "Cancel" }),
+      within(senseRow).getByRole("button", { name: "Cancel Tiny" }),
     ).toBeDisabled();
     expect(
-      within(qwenRow).getByRole("button", { name: "Cancel" }),
+      within(qwenRow).getByRole("button", { name: "Cancel Accurate" }),
     ).toBeEnabled();
+  });
+
+  it("keeps the disabled loading Cancel button while cancelling a pre-progress download", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    let resolveCancel: (() => void) | undefined;
+    const localPolicy: TeamHubVoiceMediaPolicy = {
+      ...noKeys,
+      active_speech_provider: "none",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+    };
+
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 248_512_512,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en"],
+              license: "MIT",
+              license_url: "https://example.com/license",
+              name: "SenseVoice Small (INT8)",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 629_145_600,
+              state: "absent" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-01T10:00:00Z",
+          viewer_is_owner: true,
+        }),
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          const action = (body as { action: string }).action;
+          if (action === "cancel") {
+            return new Promise((resolve) => {
+              resolveCancel = () =>
+                resolve(
+                  Response.json(
+                    { action: "cancel", computer_id: computerId },
+                    { status: 202 },
+                  ),
+                );
+            });
+          }
+          return Response.json(
+            { action, computer_id: computerId },
+            { status: 202 },
+          );
+        },
+      );
+
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={localPolicy}
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    const tinyRow = (await screen.findByText("Tiny")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+
+    fireEvent.click(
+      within(tinyRow).getByRole("button", { name: "Download Tiny" }),
+    );
+    const cancelButton = await within(tinyRow).findByRole("button", {
+      name: "Cancel Tiny",
+    });
+
+    // Cancel while snapshot is still state: "absent" (pre-progress): must keep disabled Cancel, not fall back to Download.
+    fireEvent.click(cancelButton);
+    await waitFor(() => expect(resolveCancel).toBeDefined());
+    expect(within(tinyRow).getByText("Cancelling…")).toBeVisible();
+    expect(
+      within(tinyRow).getByRole("button", { name: "Cancel Tiny" }),
+    ).toBeDisabled();
+    expect(
+      within(tinyRow).queryByRole("button", { name: "Download Tiny" }),
+    ).toBeNull();
+
+    resolveCancel!();
   });
 });

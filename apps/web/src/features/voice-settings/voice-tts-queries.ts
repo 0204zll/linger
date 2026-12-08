@@ -1,9 +1,10 @@
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubLocalTtsActionRequest,
+  TeamHubLocalTtsModel,
   TeamHubLocalTtsSynthesizeRequest,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
@@ -11,6 +12,9 @@ import type {
 import {
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,
+  refreshVoiceMediaPolicy,
+  updateVoiceSettings,
+  voiceSettingsQueryKey,
 } from "./voice-settings-queries";
 
 const localTtsPath =
@@ -127,4 +131,32 @@ export async function configureLocalComputerTts(
     use_gpu: settings.use_gpu,
     ...(resolvedVoice ? { voice: resolvedVoice } : {}),
   }).catch(() => undefined);
+}
+
+/**
+ * Persists a local TTS model as active, forwards the runtime configure action
+ * to the target Computer, updates the shared React Query settings cache, and
+ * refreshes the workspace VoiceMediaPolicy.
+ */
+export async function activateLocalTtsModel(
+  client: TeamHubClient,
+  tenantId: string,
+  computerId: string,
+  model: Pick<TeamHubLocalTtsModel, "default_voice" | "id" | "voices">,
+  queryClient?: QueryClient,
+) {
+  const nextVoice = model.default_voice ?? model.voices?.[0]?.id ?? null;
+  const settings = await updateVoiceSettings(client, tenantId, {
+    local_computer_id: computerId,
+    tts_engine: "local",
+    tts_model_id: model.id,
+    tts_voice: nextVoice,
+  });
+  queryClient?.setQueryData(voiceSettingsQueryKey(tenantId), settings);
+  await configureLocalComputerTts(client, tenantId, computerId, settings, {
+    modelId: model.id,
+    voice: nextVoice ?? undefined,
+  });
+  const policy = await refreshVoiceMediaPolicy(client, tenantId);
+  return { policy, settings };
 }

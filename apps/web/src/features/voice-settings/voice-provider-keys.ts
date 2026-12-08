@@ -32,6 +32,13 @@ export const VOICE_PROVIDER_DETAILS: Readonly<
   },
 };
 
+export function voiceProviderSettingsPath(
+  tenantId: string,
+  provider: TeamHubVoiceProvider,
+): string {
+  return `/t/${encodeURIComponent(tenantId)}/settings/voice?provider=${provider}`;
+}
+
 export function describeVoiceProviderSaveError(
   error: Error,
   provider: TeamHubVoiceProvider,

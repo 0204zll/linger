@@ -66,6 +66,7 @@ export type VoiceLiveConnection = VoiceModeConnection & {
 export async function openVoiceLive(input: {
   client: TeamHubClient;
   roomId: string;
+  liveEngine?: "xai" | "cascaded";
   acquireMicrophone: () => Promise<() => Promise<void>>;
   deviceId?: string;
   /** Transcripts, in the dictation event shape the controller queues. */
@@ -171,6 +172,9 @@ export async function openVoiceLive(input: {
         text: event.text ?? "",
         endOffsetMs: turns * 2,
       });
+      // Empty finalized barge-in turns skip prepareTurn in the controller;
+      // forward them so the arbiter clears any pending partial-turn state.
+      if (!event.text?.trim()) input.runtime(event);
     } else if (event.type === "session_failure")
       failed(
         new Error(translate(m.liveStopped, { code: event.code ?? "unknown" })),
@@ -194,7 +198,9 @@ export async function openVoiceLive(input: {
     creating = teamHubData(
       client.api.POST("/v0/rooms/{roomId}/voice-sessions", {
         params: { path: { roomId: input.roomId } },
-        body: { purpose: "chat_live" },
+        body: input.liveEngine
+          ? { purpose: "chat_live", live_engine: input.liveEngine }
+          : { purpose: "chat_live" },
       }),
     );
     closeAbandonedVoiceSession(client, creating, () => !live());

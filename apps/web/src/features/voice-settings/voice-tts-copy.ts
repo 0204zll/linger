@@ -9,10 +9,7 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
-import {
-  fallbackReasonCopy,
-  type SpeechModelDetailsMeta,
-} from "./voice-speech-copy";
+import { fallbackReasonCopy } from "./voice-speech-copy";
 
 type KnownTtsErrorCode =
   | TeamHubLocalTtsErrorCode
@@ -76,64 +73,6 @@ export function ttsUnavailableMessage(
   return m.ttsUnavailableToolNotInstalled;
 }
 
-const PERMISSIVE_TTS_LICENSES = new Set(["MIT", "APACHE-2.0"]);
-
-export function requiresTtsLicenseDisclosure(
-  model: TeamHubLocalTtsModel,
-): boolean {
-  return (
-    Boolean(model.opt_in_only) ||
-    Boolean(model.commercial_notice) ||
-    !PERMISSIVE_TTS_LICENSES.has(model.license.toUpperCase())
-  );
-}
-
-const knownTtsModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
-  "kokoro-v1.0-int8": {
-    parameters: "82M",
-    publisher: "Hexgrad",
-    quant: "INT8",
-    sourceLabel: "huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
-    sourceUrl: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
-  },
-  "moss-tts-nano-100m": {
-    parameters: "100M",
-    publisher: "OpenMOSS",
-    quant: "ONNX",
-    sourceLabel: "huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
-    sourceUrl: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
-  },
-};
-
-function extractTtsQuantFromName(name: string): string | undefined {
-  const match = /\(([A-Za-z0-9_.-]+)\)\s*$/u.exec(name.trim());
-  return match?.[1];
-}
-
-export function ttsModelDetailsMeta(
-  model: TeamHubLocalTtsModel,
-): SpeechModelDetailsMeta {
-  if (Object.hasOwn(knownTtsModelMeta, model.id)) {
-    return knownTtsModelMeta[model.id]!;
-  }
-  return {
-    quant: extractTtsQuantFromName(model.name),
-  };
-}
-
-export function ttsModelDescription(
-  model: TeamHubLocalTtsModel,
-  t: Translate,
-): string {
-  if (model.id === "kokoro-v1.0-int8") {
-    return t(m.modelKokoroDescription);
-  }
-  if (model.id === "moss-tts-nano-100m") {
-    return t(m.modelMossTtsDescription);
-  }
-  return t(m.modelLanguagesCount, { count: model.language_count });
-}
-
 export function formatTtsVoiceLabel(voice: TeamHubLocalTtsVoice): string {
   return voice.name;
 }
@@ -145,10 +84,6 @@ export function isCloningVoice(
   return voice?.is_clone === true;
 }
 
-export function formatSpeedBadge(speed: number): string {
-  return `${speed.toFixed(2)}x`;
-}
-
 export interface SystemVoiceDescriptor {
   readonly default?: boolean;
   readonly lang?: string;
@@ -156,18 +91,6 @@ export interface SystemVoiceDescriptor {
   readonly name: string;
   readonly voiceURI?: string;
 }
-
-export interface SystemVoiceOption {
-  readonly label: string;
-  readonly value: string;
-}
-
-export interface GroupedSystemVoices {
-  readonly other: readonly SystemVoiceOption[];
-  readonly preferred: readonly SystemVoiceOption[];
-}
-
-const MAX_CURATED_SYSTEM_VOICES = 6;
 
 // macOS exposes 120+ legacy robotic Eloquence voices and novelty sound effects.
 // Safari exposes them under bundle URI prefixes, while Chrome and Electron set
@@ -207,51 +130,31 @@ const LOW_PRIORITY_SYSTEM_VOICE_NAMES = new Set([
   "zarvox",
 ]);
 
-// Well-sounding OS voices on Windows (Natural neural + OneCore/SAPI) and macOS
-// (built-in + optional enhanced). The order only breaks ties among voices of
-// the same language; the Human's languages decide which languages come first.
-const CURATED_SYSTEM_VOICE_KEYS: readonly string[] = [
-  "microsoft xiaoxiao",
-  "microsoft yunxi",
-  "microsoft xiaoyi",
-  "microsoft yunjian",
-  "tingting",
-  "limu",
-  "yushu",
-  "yue",
-  "meijia",
-  "sinji",
-  "microsoft huihui",
-  "microsoft kangkang",
-  "microsoft yaoyao",
-  "microsoft yunyang",
-  "microsoft hsiaochen",
-  "microsoft hiumaan",
-  "microsoft hanhan",
-  "microsoft tracy",
-  "microsoft danny",
-  "microsoft zhiwei",
-  "microsoft wanlung",
-  "lili",
-  "han",
-  "shanshan",
-  "microsoft aria",
-  "microsoft jenny",
-  "microsoft guy",
-  "microsoft zira",
-  "microsoft david",
-  "samantha",
-  "daniel",
-  "karen",
-  "moira",
-  "tessa",
-  "alex",
-];
+const APPLE_VOICE_URI_RE =
+  /^com\.apple\.voice\.(super-compact|compact|enhanced|premium)\.([^.]+)\.([A-Za-z][A-Za-z0-9._-]*)$/u;
+
+function appleVoiceUriParts(
+  uri: string | undefined,
+): { readonly speaker: string; readonly tier: string } | undefined {
+  if (!uri) return undefined;
+  const match = APPLE_VOICE_URI_RE.exec(uri.trim());
+  if (!match) return undefined;
+  return { speaker: match[3]!, tier: match[1]! };
+}
+
+function formatSystemVoiceLabel(voice: SystemVoiceDescriptor): string {
+  // Drop trailing Windows " - <Language (Region)>" suffixes while preserving
+  // speaker names and quality markers such as "Online (Natural)" or "(Enhanced)".
+  const trimmed = voice.name.split(/\s+-\s+/u)[0]?.trim();
+  return trimmed || voice.name;
+}
 
 function extractSystemVoiceBaseName(name: string): string {
   // Strip ASCII "(" or fullwidth "\uFF08" parenthetical suffixes and Windows
   // " - <Locale>" suffixes so OS voice matching stays independent of OS locale.
-  const beforeParen = name.split(/[(\uFF08]/u)[0] ?? name;
+  const uriParts = appleVoiceUriParts(name);
+  const raw = uriParts ? uriParts.speaker : name;
+  const beforeParen = raw.split(/[(\uFF08]/u)[0] ?? raw;
   const beforeDash = beforeParen.split(/\s+-\s+/u)[0] ?? beforeParen;
   return beforeDash.trim().toLowerCase().replace(/\s+/gu, " ");
 }
@@ -262,6 +165,14 @@ function normalizeSystemVoiceSpeakerKey(name: string): string {
     .replace(/-/gu, "")
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+function systemVoiceSpeakerKey(voice: SystemVoiceDescriptor): string {
+  const uriParts = appleVoiceUriParts(voice.voiceURI);
+  if (uriParts) {
+    return normalizeSystemVoiceSpeakerKey(uriParts.speaker);
+  }
+  return normalizeSystemVoiceSpeakerKey(formatSystemVoiceLabel(voice));
 }
 
 /** Whether a SpeechSynthesis voice is a legacy Eloquence or novelty voice. */
@@ -307,10 +218,13 @@ function voiceQualityRank(voice: SystemVoiceDescriptor): number {
   if (isMicrosoftNaturalVoice(voice)) {
     return 2;
   }
+  if (uri.startsWith("com.apple.voice.super-compact.")) {
+    return 4;
+  }
   if (voice.localService !== false) {
     return 3;
   }
-  return 4;
+  return 5;
 }
 
 function primaryLangSubtag(tag: string | undefined): string {
@@ -322,21 +236,12 @@ function normalizedLangTag(tag: string | undefined): string {
   return (tag ?? "").trim().toLowerCase().replace(/_/gu, "-");
 }
 
-function curatedKeyRank(
-  voice: SystemVoiceDescriptor,
-  curatedKeys: readonly string[],
-): number {
-  const key = normalizeSystemVoiceSpeakerKey(voice.name);
-  const index = curatedKeys.indexOf(key);
-  return index >= 0 ? index : Number.POSITIVE_INFINITY;
-}
-
 function deduplicateSystemVoiceVariants<T extends SystemVoiceDescriptor>(
   voices: readonly T[],
 ): T[] {
   const bestBySpeaker = new Map<string, T>();
   for (const voice of voices) {
-    const speakerKey = normalizeSystemVoiceSpeakerKey(voice.name);
+    const speakerKey = systemVoiceSpeakerKey(voice);
     const langKey = normalizedLangTag(voice.lang);
     const dedupeKey = speakerKey
       ? `${speakerKey}|${langKey}`
@@ -359,50 +264,37 @@ function deduplicateSystemVoiceVariants<T extends SystemVoiceDescriptor>(
   return [...bestBySpeaker.values()];
 }
 
-function rankCuratedSystemVoices<T extends SystemVoiceDescriptor>(
-  voices: readonly T[],
-  preferredLanguages?: readonly string[],
-): T[] {
-  const { activePool, langRank } = curatedSystemVoicePool(
-    voices,
-    preferredLanguages,
+function compareRankedSystemVoices(
+  left: SystemVoiceDescriptor,
+  right: SystemVoiceDescriptor,
+  langRank: (lang: string | undefined) => number,
+): number {
+  const leftLangRank = langRank(left.lang);
+  const rightLangRank = langRank(right.lang);
+  if (leftLangRank !== rightLangRank) {
+    return leftLangRank < rightLangRank ? -1 : 1;
+  }
+  const qualityDiff = voiceQualityRank(left) - voiceQualityRank(right);
+  if (qualityDiff !== 0) return qualityDiff;
+  const localDiff =
+    Number(right.localService !== false) - Number(left.localService !== false);
+  if (localDiff !== 0) return localDiff;
+  const defaultDiff =
+    Number(Boolean(right.default)) - Number(Boolean(left.default));
+  if (defaultDiff !== 0) return defaultDiff;
+  const langDiff = normalizedLangTag(left.lang).localeCompare(
+    normalizedLangTag(right.lang),
   );
-  const preferredMatches = activePool.filter((voice) =>
-    Number.isFinite(langRank(voice.lang)),
+  if (langDiff !== 0) return langDiff;
+  return formatSystemVoiceLabel(left).localeCompare(
+    formatSystemVoiceLabel(right),
   );
-  const candidates =
-    preferredMatches.length > 0 ? preferredMatches : activePool;
-
-  return [...candidates]
-    .sort((left, right) => {
-      const rankDiff = langRank(left.lang) - langRank(right.lang);
-      if (rankDiff !== 0) return rankDiff;
-      const curatedDiff =
-        curatedKeyRank(left, CURATED_SYSTEM_VOICE_KEYS) -
-        curatedKeyRank(right, CURATED_SYSTEM_VOICE_KEYS);
-      if (curatedDiff !== 0) return curatedDiff;
-      const qualityDiff = voiceQualityRank(left) - voiceQualityRank(right);
-      if (qualityDiff !== 0) return qualityDiff;
-      const localDiff =
-        Number(right.localService !== false) -
-        Number(left.localService !== false);
-      if (localDiff !== 0) return localDiff;
-      const defaultDiff =
-        Number(Boolean(right.default)) - Number(Boolean(left.default));
-      if (defaultDiff !== 0) return defaultDiff;
-      const langDiff = normalizedLangTag(left.lang).localeCompare(
-        normalizedLangTag(right.lang),
-      );
-      if (langDiff !== 0) return langDiff;
-      return left.name.localeCompare(right.name);
-    })
-    .slice(0, MAX_CURATED_SYSTEM_VOICES);
 }
 
 /**
- * The deduplicated, reliable OS voices worth offering, and each language's
- * rank among the Human's preferred languages followed by the OS default
- * voice's language, so no language is favored by name.
+ * The deduplicated, reliable non-novelty OS voices worth offering, and each
+ * language's rank among the Human's preferred languages followed by the OS
+ * default voice's language, with neutral locale/name ordering as fallback.
  */
 function curatedSystemVoicePool<T extends SystemVoiceDescriptor>(
   voices: readonly T[],
@@ -410,6 +302,7 @@ function curatedSystemVoicePool<T extends SystemVoiceDescriptor>(
 ): {
   readonly activePool: T[];
   readonly langRank: (lang: string | undefined) => number;
+  readonly unique: T[];
 } {
   const seen = new Set<string>();
   const unique: T[] = [];
@@ -428,23 +321,38 @@ function curatedSystemVoicePool<T extends SystemVoiceDescriptor>(
   const reliablePool = pool.filter(isReliableOsVoice);
   const activePool = reliablePool.length > 0 ? reliablePool : pool;
 
-  const preferredSubtags: string[] = [];
+  const preferredEntries: Array<{
+    readonly full: string;
+    readonly primary: string;
+  }> = [];
+  const seenFull = new Set<string>();
   const languages = [
     ...(preferredLanguages ?? []),
     ...unique.filter((voice) => voice.default).map((voice) => voice.lang),
   ];
   for (const lang of languages) {
-    const subtag = primaryLangSubtag(lang);
-    if (subtag && !preferredSubtags.includes(subtag)) {
-      preferredSubtags.push(subtag);
-    }
+    const full = normalizedLangTag(lang);
+    const primary = primaryLangSubtag(lang);
+    if (!primary || seenFull.has(full)) continue;
+    seenFull.add(full);
+    preferredEntries.push({ full, primary });
   }
   const langRank = (lang: string | undefined): number => {
-    const subtag = primaryLangSubtag(lang);
-    const index = subtag ? preferredSubtags.indexOf(subtag) : -1;
-    return index >= 0 ? index : Number.POSITIVE_INFINITY;
+    const full = normalizedLangTag(lang);
+    const primary = primaryLangSubtag(lang);
+    if (!primary) return Number.POSITIVE_INFINITY;
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < preferredEntries.length; i += 1) {
+      const entry = preferredEntries[i]!;
+      if (entry.full === full) {
+        best = Math.min(best, i * 2);
+      } else if (entry.primary === primary) {
+        best = Math.min(best, i * 2 + 1);
+      }
+    }
+    return best;
   };
-  return { activePool, langRank };
+  return { activePool, langRank, unique };
 }
 
 /**
@@ -467,89 +375,65 @@ export function preferredSystemVoiceLanguages(): string[] {
 
 /**
  * Selects the default browser SpeechSynthesis voice when no explicit voice is
- * configured: a curated OS voice in the Human's first language that has one,
- * never a legacy Eloquence or novelty voice.
+ * configured: the highest-ranked reliable non-novelty OS voice for the Human's
+ * preferred languages, falling back neutrally by quality, locale, and name.
  */
 export function selectDefaultSystemVoice<T extends SystemVoiceDescriptor>(
   voices: readonly T[],
   preferredLanguages?: readonly string[],
 ): T | undefined {
-  return rankCuratedSystemVoices(voices, preferredLanguages)[0];
-}
-
-function formatSystemVoiceLabel(voice: SystemVoiceDescriptor): string {
-  // Drop trailing Windows " - <Language (Region)>" suffixes while preserving
-  // speaker names and quality markers such as "Online (Natural)" or "(Enhanced)".
-  const trimmed = voice.name.split(/\s+-\s+/u)[0]?.trim();
-  return trimmed || voice.name;
+  const { activePool, langRank } = curatedSystemVoicePool(
+    voices,
+    preferredLanguages,
+  );
+  const preferredMatches = activePool.filter((voice) =>
+    Number.isFinite(langRank(voice.lang)),
+  );
+  const candidates =
+    preferredMatches.length > 0 ? preferredMatches : activePool;
+  return [...candidates].sort((left, right) =>
+    compareRankedSystemVoices(left, right, langRank),
+  )[0];
 }
 
 /**
- * Deduplicates, strips macOS Eloquence/novelty clutter, and curates a concise
- * set of OS voices in the Human's languages, listing the reliable voices of
- * every other language after them. A saved voice is always listed.
+ * Resolves a saved or requested browser SpeechSynthesis voice, honoring any
+ * explicitly saved non-novelty OS voice before falling back to
+ * `selectDefaultSystemVoice`.
  */
-export function groupSystemVoices(
-  voices: readonly SystemVoiceDescriptor[],
-  options?: {
-    readonly preferredLanguages?: readonly string[];
-    readonly selectedVoiceId?: string | null;
-  },
-): GroupedSystemVoices {
-  const curated = rankCuratedSystemVoices(voices, options?.preferredLanguages);
-  const { activePool } = curatedSystemVoicePool(
-    voices,
-    options?.preferredLanguages,
-  );
-  const shownLanguages = new Set(
-    curated.map((voice) => primaryLangSubtag(voice.lang)),
-  );
-  const curatedIds = new Set(curated.map(systemVoiceId));
-  const otherVoices = activePool
-    .filter(
-      (voice) =>
-        !curatedIds.has(systemVoiceId(voice)) &&
-        !shownLanguages.has(primaryLangSubtag(voice.lang)),
-    )
-    .sort(
-      (left, right) =>
-        normalizedLangTag(left.lang).localeCompare(
-          normalizedLangTag(right.lang),
-        ) || left.name.localeCompare(right.name),
+export function resolvePlayableSystemVoice<T extends SystemVoiceDescriptor>(
+  voices: readonly T[],
+  requestedVoiceId: string | undefined,
+  preferredLanguages?: readonly string[],
+): T | undefined {
+  const trimmed = requestedVoiceId?.trim();
+  if (trimmed) {
+    const direct = voices.find(
+      (candidate) =>
+        (candidate.voiceURI === trimmed || candidate.name === trimmed) &&
+        !isLowPrioritySystemVoice(candidate),
     );
-  const preferredVoices = [...curated];
-
-  const selectedId = options?.selectedVoiceId;
-  const selected = selectedId
-    ? voices.find(
-        (voice) => voice.voiceURI === selectedId || voice.name === selectedId,
-      )
-    : undefined;
-  if (
-    selected &&
-    !isLowPrioritySystemVoice(selected) &&
-    ![...preferredVoices, ...otherVoices].some(
-      (voice) => systemVoiceId(voice) === systemVoiceId(selected),
-    )
-  ) {
-    (shownLanguages.has(primaryLangSubtag(selected.lang))
-      ? preferredVoices
-      : otherVoices
-    ).push(selected);
+    if (direct) return direct;
+    const isLowPriorityRequest =
+      LOW_PRIORITY_SYSTEM_URI_PREFIXES.some((prefix) =>
+        trimmed.startsWith(prefix),
+      ) ||
+      LOW_PRIORITY_SYSTEM_VOICE_NAMES.has(extractSystemVoiceBaseName(trimmed));
+    if (!isLowPriorityRequest) {
+      const requestedKey = normalizeSystemVoiceSpeakerKey(trimmed);
+      if (requestedKey) {
+        const { activePool } = curatedSystemVoicePool(
+          voices,
+          preferredLanguages,
+        );
+        const bySpeaker = activePool.find(
+          (candidate) => systemVoiceSpeakerKey(candidate) === requestedKey,
+        );
+        if (bySpeaker) return bySpeaker;
+      }
+    }
   }
-
-  const toOption = (voice: SystemVoiceDescriptor): SystemVoiceOption => ({
-    label: formatSystemVoiceLabel(voice),
-    value: systemVoiceId(voice),
-  });
-  return {
-    other: otherVoices.map(toOption),
-    preferred: preferredVoices.map(toOption),
-  };
-}
-
-function systemVoiceId(voice: SystemVoiceDescriptor): string {
-  return voice.voiceURI || voice.name;
+  return selectDefaultSystemVoice(voices, preferredLanguages);
 }
 
 export function resolveSelectedTtsModel(

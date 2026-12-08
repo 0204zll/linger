@@ -45,6 +45,7 @@ describe("useVoiceMediaPolicy", () => {
     supported = true;
     act(() => runtime.events.emitSignal(hint("rooms", "tenant-northstar")));
     act(() => runtime.events.emitSignal(hint("local-speech", "tenant-other")));
+    act(() => runtime.events.emitSignal(hint("local-tts", "tenant-other")));
     expect(runtime.server.requestsTo("GET", policyPath)).toHaveLength(1);
     act(() =>
       runtime.events.emitSignal(hint("local-speech", "tenant-northstar")),
@@ -53,6 +54,10 @@ describe("useVoiceMediaPolicy", () => {
     act(() => runtime.events.emitSignal(hint("computers", "tenant-northstar")));
     await waitFor(() =>
       expect(runtime.server.requestsTo("GET", policyPath)).toHaveLength(3),
+    );
+    act(() => runtime.events.emitSignal(hint("local-tts", "tenant-northstar")));
+    await waitFor(() =>
+      expect(runtime.server.requestsTo("GET", policyPath)).toHaveLength(4),
     );
   });
 

@@ -71,6 +71,8 @@ export type TeamHubDocumentTreeSummary =
   components["schemas"]["DocumentTreeSummary"];
 export type TeamHubVoiceSession = components["schemas"]["VoiceSession"];
 export type TeamHubVoiceMediaPolicy = components["schemas"]["VoiceMediaPolicy"];
+export type TeamHubVoiceSpeechProvider =
+  components["schemas"]["VoiceSpeechProvider"];
 export type TeamHubVoiceSettings = components["schemas"]["VoiceSettings"];
 export type TeamHubUpdateVoiceSettingsRequest =
   components["schemas"]["UpdateVoiceSettingsRequest"];

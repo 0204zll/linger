@@ -30,6 +30,7 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
   const sent: TeamHubVoiceLiveClientEvent[] = [];
   const posts: Array<{ text: string; eventId: string; marker?: unknown }> = [];
   const exits: number[] = [];
+  const thinkingHistory: boolean[] = [];
   let transcript: readonly VoiceLiveLine[] = [];
   const arbiter = createVoiceLiveArbiter({
     voiceSessionId: () => "live-session",
@@ -45,6 +46,9 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     onTranscript: (lines) => {
       transcript = lines;
     },
+    onThinking: (thinking) => {
+      thinkingHistory.push(thinking);
+    },
     pageTools,
     ...(page ? { page } : {}),
   });
@@ -53,6 +57,8 @@ function fixture(page?: VoicePageSource, isActive: () => boolean = () => true) {
     posts,
     sent,
     exits,
+    thinkingHistory,
+    thinking: () => thinkingHistory.at(-1) ?? false,
     transcript: () => transcript,
     liveTexts: () =>
       transcript
@@ -186,17 +192,17 @@ describe("voice live arbiter", () => {
     void f.arbiter.prepareTurn("lt_1", "Look at the group made earlier")();
     void f.arbiter.prepareTurn("lt_2", "then jump to the chat window")();
     f.arbiter.receive({ type: "reply_done", turn_id: "lt_2", text: "Done" });
-    await vi.advanceTimersByTimeAsync(voiceLiveTurnSettleMs);
+    await vi.advanceTimersByTimeAsync(0);
     expect(f.posts).toEqual([
-      {
-        text: "then jump to the chat window",
-        eventId: "lt_2",
-        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
-      },
       {
         text: "Look at the group made earlier",
         eventId: "lt_1",
         marker: { voice_session_id: "live-session", turn_id: "lt_1" },
+      },
+      {
+        text: "then jump to the chat window",
+        eventId: "lt_2",
+        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
       },
     ]);
   });
@@ -211,8 +217,43 @@ describe("voice live arbiter", () => {
     f.arbiter.receive({ type: "reply_done", turn_id: "lt_2", text: "Noted" });
     await vi.waitFor(() => expect(f.posts).toHaveLength(1));
     expect(f.posts[0]!.text).toBe("Note for me a meeting at three tomorrow");
+    expect(f.transcript()).toEqual([
+      {
+        id: "lt_2",
+        speaker: "you",
+        text: "Note for me a meeting at three tomorrow",
+      },
+      { id: "lt_2:reply", speaker: "live", text: "Noted" },
+    ]);
     expect(continuesTurn("Note for me.", "Note for me, tomorrow")).toBe(true);
     expect(continuesTurn("O", "OK")).toBe(false);
+  });
+
+  it("deduplicates an identical unanswered turn re-committed after an empty barge-in", async () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_1", "Can you speak in English.")();
+    void f.arbiter.prepareTurn("lt_2", "Can you speak in English.")();
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_2",
+      text: "Sure thing, switching to English.",
+    });
+    await vi.waitFor(() => expect(f.posts).toHaveLength(1));
+    expect(f.posts).toEqual([
+      {
+        text: "Can you speak in English.",
+        eventId: "lt_2",
+        marker: { voice_session_id: "live-session", turn_id: "lt_2" },
+      },
+    ]);
+    expect(f.transcript()).toEqual([
+      { id: "lt_2", speaker: "you", text: "Can you speak in English." },
+      {
+        id: "lt_2:reply",
+        speaker: "live",
+        text: "Sure thing, switching to English.",
+      },
+    ]);
   });
 
   it("reads and operates the page for the live model", async () => {
@@ -331,5 +372,139 @@ describe("voice live arbiter", () => {
     await vi.advanceTimersByTimeAsync(1_400);
     expect(f.sent.filter((event) => event.type === "context")).toHaveLength(1);
     f.arbiter.dispose();
+  });
+
+  it("reports thinking while a live turn awaits its first reply words", async () => {
+    const f = fixture();
+    expect(f.thinking()).toBe(false);
+
+    // Speaking partial does not show thinking dots yet.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_1",
+      text: "Check",
+    });
+    expect(f.thinking()).toBe(false);
+
+    // Finalized user turn starts thinking; silent tool execution keeps thinking true.
+    void f.arbiter.prepareTurn("lt_1", "Check the latest plan")();
+    expect(f.thinking()).toBe(true);
+    f.arbiter.receive({
+      type: "tool_request",
+      turn_id: "lt_1",
+      call_id: "r1",
+      tool: "read_page",
+      text: "",
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.sent.filter((event) => event.type === "tool_result"),
+      ).toHaveLength(1),
+    );
+    expect(f.thinking()).toBe(true);
+
+    // First spoken reply text clears thinking.
+    f.arbiter.receive({
+      type: "reply_delta",
+      turn_id: "lt_1",
+      text: "Sure, ",
+    });
+    expect(f.thinking()).toBe(false);
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_1",
+      text: "Sure, here it is.",
+    });
+    expect(f.thinking()).toBe(false);
+
+    // A newer non-empty user partial pauses thinking until the continued turn settles.
+    void f.arbiter.prepareTurn("lt_2", "One more thing")();
+    expect(f.thinking()).toBe(true);
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_3",
+      text: "actually",
+    });
+    expect(f.thinking()).toBe(false);
+    // Clearing that partial restores thinking for the pending turn.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_3",
+      text: "",
+    });
+    expect(f.thinking()).toBe(true);
+
+    // Interruption or disposal always clears thinking.
+    f.arbiter.receive({
+      type: "reply_interrupted",
+      turn_id: "lt_2",
+    });
+    expect(f.thinking()).toBe(false);
+
+    void f.arbiter.prepareTurn("lt_4", "Another question")();
+    expect(f.thinking()).toBe(true);
+    f.arbiter.dispose();
+    expect(f.thinking()).toBe(false);
+  });
+
+  it("clears activePartialTurnId on empty or discarded barge-in so thinking never sticks", () => {
+    const f = fixture();
+    void f.arbiter.prepareTurn("lt_1", "Check the release notes")();
+    expect(f.thinking()).toBe(true);
+
+    // 1. Empty partial without turn_id clears an active barge-in partial.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_2",
+      text: "um",
+    });
+    expect(f.thinking()).toBe(false);
+    f.arbiter.receive({
+      type: "user_partial",
+      text: "",
+    });
+    expect(f.thinking()).toBe(true);
+
+    // 2. Empty partial with a rotated turn_id still clears the previous partial.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_3",
+      text: "wait",
+    });
+    expect(f.thinking()).toBe(false);
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_4",
+      text: "   ",
+    });
+    expect(f.thinking()).toBe(true);
+
+    // 3. Empty finalized user_turn clears the barge-in partial cleanly.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_5",
+      text: "uh",
+    });
+    expect(f.thinking()).toBe(false);
+    f.arbiter.receive({
+      type: "user_turn",
+      turn_id: "lt_5",
+      text: "",
+    });
+    expect(f.thinking()).toBe(true);
+
+    // 4. Reply finishing for lt_1 clears any un-cleared barge-in partial cleanly.
+    f.arbiter.receive({
+      type: "user_partial",
+      turn_id: "lt_6",
+      text: "cough",
+    });
+    expect(f.thinking()).toBe(false);
+    f.arbiter.receive({
+      type: "reply_done",
+      turn_id: "lt_1",
+      text: "Here are the release notes.",
+    });
+    expect(f.thinking()).toBe(false);
   });
 });

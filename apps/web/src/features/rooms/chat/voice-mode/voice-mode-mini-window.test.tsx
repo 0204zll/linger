@@ -346,6 +346,63 @@ describe("Voice Mode mini window", () => {
     expect(voice.setMuted).not.toHaveBeenCalled();
   });
 
+  it("shows thinking dots in the live log while awaiting the reply and hides them once text arrives", async () => {
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      speakingText: "",
+      heardText: "",
+    };
+    voice.session!.live = {
+      soundOff: false,
+      thinking: true,
+      waking: false,
+      transcript: [
+        { id: "lt_1", speaker: "you", text: "What is on my calendar?" },
+      ],
+    };
+    const view = renderWindow();
+    const log = await screen.findByRole("log", {
+      name: "Voice Mode conversation",
+    });
+    expect(log.querySelector(".town-dots")).not.toBeNull();
+
+    // Once the user is actively speaking again, the thinking dots yield to the live draft.
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "Wait, tomorrow",
+      speakingText: "Wait, tomorrow",
+    };
+    view.refresh();
+    expect(log.querySelector(".town-dots")).toBeNull();
+
+    // Once reply text arrives and thinking clears, the dots stay hidden.
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      speakingText: "",
+    };
+    voice.session!.live = {
+      soundOff: false,
+      thinking: false,
+      waking: false,
+      transcript: [
+        { id: "lt_1", speaker: "you", text: "What is on my calendar?" },
+        {
+          id: "lt_1:reply",
+          speaker: "live",
+          text: "You have one review at 2 PM.",
+          pending: true,
+        },
+      ],
+    };
+    view.refresh();
+    expect(log.querySelector(".town-dots")).toBeNull();
+    expect(
+      within(log).getByText("You have one review at 2 PM."),
+    ).toBeInTheDocument();
+  });
+
   it("fades in each phrase of a reply as it arrives, and nothing already said", async () => {
     voice.session!.live = {
       soundOff: false,
@@ -1316,7 +1373,7 @@ describe("Voice Mode mini window", () => {
       });
       fireEvent.click(cta);
       expect(screen.getByTestId("location-full")).toHaveTextContent(
-        "/t/tenant-northstar/settings/voice?tab=local",
+        "/t/tenant-northstar/settings/voice",
       );
       expect(showMainWindow).toHaveBeenCalledOnce();
       expect(focusSpy).toHaveBeenCalledOnce();
