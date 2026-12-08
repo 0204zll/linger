@@ -770,6 +770,15 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
   failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
   `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
+  The same guard also stops a Run that keeps making the same calls of Pi's own
+  tools and getting the same results, failing or not: when the last one, two or
+  three calls (tool and input) have come round with identical results 3 times
+  it adds one warning to the result, and after 5 rounds it blocks every call
+  of that round until the Run does something else (`REPEAT_LOOP_WARN_THRESHOLD = 3`,
+  `REPEAT_LOOP_BLOCK_THRESHOLD = 5`, `REPEAT_LOOP_MAX_PERIOD = 3`). A changed
+  input or result ends the count. `mcp__*` calls are not counted and start the
+  count over, since a UI or browser call can move something and still read the
+  same; calls made by a script (`parentToolCallId`) are ignored.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft

@@ -17,7 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
 
@@ -2223,6 +2223,261 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
       input: { code: "await fresh()" },
     }),
   ).toBeUndefined();
+});
+
+describe("Pi repeat loop guard", () => {
+  interface Tracker {
+    reset: () => void;
+    beforeToolCall: (
+      event: Record<string, unknown>,
+    ) => { block: boolean; reason: string } | undefined;
+    onToolResult: (
+      event: Record<string, unknown>,
+    ) => { content?: { type: string; text: string }[] } | undefined;
+  }
+  const tracker = async () =>
+    (
+      (await import(new URL("../tools/pi-mcp.mjs", import.meta.url).href)) as {
+        createFailureLoopTracker: () => Tracker;
+      }
+    ).createFailureLoopTracker();
+  const read = (path: string) => ({ toolName: "read", input: { path } });
+  const grep = (pattern: string) => ({ toolName: "grep", input: { pattern } });
+  /** One call and its result: whether it was blocked, else the note added. */
+  const run = (
+    guard: Tracker,
+    call: Record<string, unknown>,
+    text = "same",
+    isError = false,
+  ) => {
+    const blocked = guard.beforeToolCall(call);
+    if (blocked) return { blocked: blocked.reason };
+    const patch = guard.onToolResult({
+      ...call,
+      isError,
+      content: [{ type: "text", text }],
+    });
+    return { note: patch?.content?.at(-1)?.text };
+  };
+
+  it("warns on the third identical call with the same result and blocks the sixth", async () => {
+    const guard = await tracker();
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md")).note).toContain(
+      "[Linger loop guard] This read call has returned the same result 3 times in a row.",
+    );
+    // The warning is given once.
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md")).blocked).toContain(
+      "Blocked: this read call returned the same result 5 times in a row",
+    );
+    // A blocked call stays blocked; any other call goes through.
+    expect(run(guard, read("a.md")).blocked).toBeDefined();
+    expect(run(guard, read("b.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+  });
+
+  it("does not count a call whose input or result changed", async () => {
+    const guard = await tracker();
+    for (let index = 0; index < 8; index += 1) {
+      // A status that is polled and moves, and a file read page by page.
+      expect(
+        run(
+          guard,
+          { toolName: "bash", input: { command: "make status" } },
+          `step ${index}`,
+        ),
+      ).toEqual({ note: undefined });
+      expect(
+        run(guard, {
+          toolName: "read",
+          input: { path: "a.md", offset: index * 100 + 1 },
+        }),
+      ).toEqual({ note: undefined });
+    }
+    // The same input in another key order is the same call.
+    const first = { toolName: "read", input: { path: "a.md", limit: 10 } };
+    const second = { toolName: "read", input: { limit: 10, path: "a.md" } };
+    run(guard, first);
+    run(guard, second);
+    expect(run(guard, first).note).toContain("3 times in a row");
+  });
+
+  it("sees two or three calls coming round, and blocks every call of the round", async () => {
+    const guard = await tracker();
+    const notes: (string | undefined)[] = [];
+    for (let round = 0; round < 5; round += 1) {
+      notes.push(run(guard, read("a.md"), "A").note);
+      notes.push(run(guard, grep("todo"), "B").note);
+    }
+    // Warned once, when the pair had come round three times.
+    expect(notes.map((note) => note !== undefined)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(notes[5]).toContain(
+      "The same 2 tool calls have come round 3 times with the same results.",
+    );
+    expect(run(guard, read("a.md"), "A").blocked).toContain(
+      "Blocked: the same 2 tool calls have come round 5 times",
+    );
+    // The other call of the pair is blocked too, in the same turn or the
+    // next, and again on a later try: the loop cannot start over.
+    expect(run(guard, grep("todo"), "B").blocked).toContain(
+      "Blocked: the same 2 tool calls have come round 5 times",
+    );
+    expect(run(guard, read("a.md"), "A").blocked).toBeDefined();
+    expect(run(guard, grep("todo"), "B").blocked).toBeDefined();
+    // Leaving the loop is allowed.
+    expect(run(guard, read("c.md"), "C")).toEqual({ note: undefined });
+    expect(run(guard, read("a.md"), "A")).toEqual({ note: undefined });
+
+    const three = await tracker();
+    const seen: boolean[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      for (const name of ["a.md", "b.md", "c.md"])
+        seen.push(run(three, read(name), name).note !== undefined);
+    }
+    expect(seen).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("blocks a repeated bash command through the extension, where pipefail rewrites the command", async () => {
+    const mod = (await import(
+      new URL("../tools/pi-mcp.mjs", import.meta.url).href
+    )) as {
+      default: (pi: Record<string, unknown>) => Promise<void>;
+      PIPEFAIL_PREFIX: string;
+    };
+    type Handler = (
+      event: Record<string, unknown>,
+      ctx?: Record<string, unknown>,
+    ) => unknown;
+    const handlers = new Map<string, Handler[]>();
+    const prevConfig = process.env.LINGER_PI_MANAGED_MCP_CONFIG;
+    delete process.env.LINGER_PI_MANAGED_MCP_CONFIG;
+    try {
+      await mod.default({
+        on: (event: string, handler: Handler) => {
+          handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+        },
+      });
+    } finally {
+      if (prevConfig !== undefined) {
+        process.env.LINGER_PI_MANAGED_MCP_CONFIG = prevConfig;
+      }
+    }
+    const ctx = { ui: { input: async () => JSON.stringify({ allow: true }) } };
+    // As Pi does: the call's handlers and its result's share one input
+    // object, and every new call gets a fresh one.
+    const turn = async (command: string) => {
+      const event = { toolCallId: "c", toolName: "bash", input: { command } };
+      for (const handler of handlers.get("tool_call") ?? []) {
+        const blocked = (await handler(event, ctx)) as
+          | { block?: boolean; reason?: string }
+          | undefined;
+        if (blocked?.block) return { blocked: blocked.reason };
+      }
+      expect(event.input.command.startsWith(mod.PIPEFAIL_PREFIX)).toBe(true);
+      let note: string | undefined;
+      for (const handler of handlers.get("tool_result") ?? []) {
+        const patch = (await handler(
+          { ...event, isError: false, content: [{ type: "text", text: "" }] },
+          ctx,
+        )) as { content?: { text: string }[] } | undefined;
+        note = patch?.content?.at(-1)?.text ?? note;
+      }
+      return { note };
+    };
+    const notes: (string | undefined)[] = [];
+    for (let index = 0; index < 5; index += 1)
+      notes.push((await turn("sleep 30; make status")).note);
+    expect(notes.map((note) => note !== undefined)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+    ]);
+    expect((await turn("sleep 30; make status")).blocked).toContain(
+      "Blocked: this bash call returned the same result 5 times in a row",
+    );
+    expect(await turn("sleep 60; make status")).toEqual({ note: undefined });
+  });
+
+  it("leaves UI, browser and script calls out, and starts over after one", async () => {
+    const guard = await tracker();
+    const press = {
+      toolName: "mcp__playwright__browser_press_key",
+      input: { key: "ArrowDown" },
+    };
+    for (let index = 0; index < 8; index += 1)
+      expect(run(guard, press, "ok")).toEqual({ note: undefined });
+    // The page may have changed between two reads of the same file.
+    for (let index = 0; index < 8; index += 1) {
+      expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+      expect(run(guard, press, "ok")).toEqual({ note: undefined });
+    }
+    // A script's own calls neither count nor start the count over.
+    run(guard, read("a.md"));
+    run(guard, read("a.md"));
+    for (let index = 0; index < 8; index += 1)
+      expect(
+        run(guard, { ...read("a.md"), parentToolCallId: "call_1" }),
+      ).toEqual({ note: undefined });
+    expect(run(guard, read("a.md")).note).toContain("3 times in a row");
+  });
+
+  it("counts a failing call of any Pi tool, gives a failing command one note, and resets", async () => {
+    const guard = await tracker();
+    const edit = {
+      toolName: "edit",
+      input: { path: "a.md", oldText: "x", newText: "y" },
+    };
+    run(guard, edit, "oldText not found", true);
+    run(guard, edit, "oldText not found", true);
+    expect(run(guard, edit, "oldText not found", true).note).toContain(
+      "This edit call has returned the same result 3 times in a row.",
+    );
+
+    guard.reset();
+    const command = { toolName: "bash", input: { command: "make build" } };
+    run(guard, command, "boom", true);
+    run(guard, command, "boom", true);
+    const third = guard.onToolResult({
+      ...command,
+      isError: true,
+      content: [{ type: "text", text: "boom" }],
+    });
+    // The failure guard's note stands alone.
+    expect(third?.content).toHaveLength(2);
+    expect(third?.content?.[1]?.text).toContain("has failed 3 times in a row");
+
+    guard.reset();
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+    guard.reset();
+    expect(run(guard, read("a.md"))).toEqual({ note: undefined });
+  });
 });
 
 it("wires loop guard reset on before_agent_start and blocks before review in managedExtension", async () => {

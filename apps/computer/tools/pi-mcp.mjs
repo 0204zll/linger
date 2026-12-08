@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
 // The Daemon puts the Computer tools on NODE_PATH so Pi can load this
@@ -519,18 +520,178 @@ function uiExecCodeSignature(input) {
   return `mcp__computer__ui_exec:code:${code}`;
 }
 
+// A Run that makes the same calls and gets the same results is not getting
+// anywhere, whether or not a call fails: reading one file again and again, or
+// going back and forth between two searches. The guard looks for the last one
+// to REPEAT_LOOP_MAX_PERIOD calls coming round again with the same results.
+const REPEAT_LOOP_WARN_THRESHOLD = 3;
+const REPEAT_LOOP_BLOCK_THRESHOLD = 5;
+const REPEAT_LOOP_MAX_PERIOD = 3;
+const REPEAT_LOOP_HISTORY =
+  REPEAT_LOOP_MAX_PERIOD * (REPEAT_LOOP_BLOCK_THRESHOLD + 1);
+
+// Only Pi's own tools are watched. A UI or browser call that reads the same
+// twice may still have moved something (a key press, a click on "Next"), and
+// ui_exec has its own guard above; a call made by a script is the script's
+// loop, not the model's.
+function repeatLoopWatches(event) {
+  return (
+    typeof event?.toolName === "string" &&
+    !event.toolName.startsWith("mcp__") &&
+    event.parentToolCallId === undefined
+  );
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function repeatLoopCall(event) {
+  let input = event.input ?? null;
+  // enablePipefail rewrites a bash command in place after the call is
+  // checked, so the result's event carries the prefix and the next call's
+  // does not. Both are the same call.
+  if (
+    event.toolName === "bash" &&
+    typeof input?.command === "string" &&
+    input.command.startsWith(PIPEFAIL_PREFIX)
+  ) {
+    input = { ...input, command: input.command.slice(PIPEFAIL_PREFIX.length) };
+  }
+  return `${event.toolName}\0${stableJson(input)}`;
+}
+
+function repeatLoopResult(event) {
+  const hash = createHash("sha256");
+  hash.update(event.isError === true ? "error" : "ok");
+  for (const block of Array.isArray(event.content) ? event.content : []) {
+    hash.update("\0");
+    hash.update(
+      block?.type === "text" && typeof block.text === "string"
+        ? block.text
+        : stableJson(block),
+    );
+  }
+  return hash.digest("hex");
+}
+
+// How many times in a row the last `period` entries have come round.
+function repeatLoopRounds(history, period) {
+  let rounds = 1;
+  for (;;) {
+    const start = history.length - (rounds + 1) * period;
+    if (start < 0) return rounds;
+    for (let index = 0; index < period; index += 1) {
+      if (
+        history[start + index].key !==
+        history[history.length - period + index].key
+      )
+        return rounds;
+    }
+    rounds += 1;
+  }
+}
+
+// The shortest run of calls that keeps coming round, and how often it has.
+function repeatLoopOf(history) {
+  let found = { period: 1, rounds: 1 };
+  for (let period = 1; period <= REPEAT_LOOP_MAX_PERIOD; period += 1) {
+    const rounds = repeatLoopRounds(history, period);
+    if (rounds > found.rounds) found = { period, rounds };
+  }
+  return found;
+}
+
 class FailureLoopTracker {
   #streakSignature = "";
   #streakCount = 0;
   #uiConsecutiveErrors = 0;
+  #repeatHistory = [];
+  #repeatWarned = false;
 
   reset() {
     this.#streakSignature = "";
     this.#streakCount = 0;
     this.#uiConsecutiveErrors = 0;
+    this.#repeatHistory = [];
+    this.#repeatWarned = false;
   }
 
   beforeToolCall(event) {
+    return this.#blockFailureLoop(event) ?? this.#blockRepeatLoop(event);
+  }
+
+  onToolResult(event) {
+    const patch = this.#noteFailureLoop(event);
+    const note = this.#noteRepeatLoop(event);
+    // One note is enough: a failure loop already says what to do.
+    if (!note || patch) return patch;
+    return {
+      content: [
+        ...(Array.isArray(event.content) ? event.content : []),
+        { type: "text", text: note },
+      ],
+      ...(event.structuredContent !== undefined
+        ? { structuredContent: event.structuredContent }
+        : {}),
+    };
+  }
+
+  #blockRepeatLoop(event) {
+    if (!repeatLoopWatches(event)) return undefined;
+    const history = this.#repeatHistory;
+    const { period, rounds } = repeatLoopOf(history);
+    // Any call of the round is blocked, not only the one that would start
+    // the next: with the first blocked, running the others would break the
+    // pattern in the history and let the loop start again.
+    const call = repeatLoopCall(event);
+    if (
+      rounds < REPEAT_LOOP_BLOCK_THRESHOLD ||
+      !history
+        .slice(history.length - period)
+        .some((entry) => entry.call === call)
+    ) {
+      return undefined;
+    }
+    return {
+      block: true,
+      reason:
+        period === 1
+          ? `[Linger loop guard] Blocked: this ${event.toolName} call returned the same result ${rounds} times in a row, and calling it again will not change it. Use the result you have, change approach, or stop and explain the blocker to the user.`
+          : `[Linger loop guard] Blocked: the same ${period} tool calls have come round ${rounds} times with the same results. Use the results you have, change approach, or stop and explain the blocker to the user.`,
+    };
+  }
+
+  #noteRepeatLoop(event) {
+    if (!repeatLoopWatches(event)) {
+      // Something outside the guard's view happened in between.
+      if (event?.parentToolCallId === undefined) this.#repeatHistory = [];
+      return undefined;
+    }
+    const call = repeatLoopCall(event);
+    const history = this.#repeatHistory;
+    history.push({ call, key: `${call}\0${repeatLoopResult(event)}` });
+    if (history.length > REPEAT_LOOP_HISTORY) history.shift();
+    const { period, rounds } = repeatLoopOf(history);
+    if (rounds < REPEAT_LOOP_WARN_THRESHOLD) {
+      this.#repeatWarned = false;
+      return undefined;
+    }
+    if (this.#repeatWarned) return undefined;
+    this.#repeatWarned = true;
+    return period === 1
+      ? `\n\n[Linger loop guard] This ${event.toolName} call has returned the same result ${rounds} times in a row. Calling it again will not change the result; use what you have, change approach, or report the blocker.`
+      : `\n\n[Linger loop guard] The same ${period} tool calls have come round ${rounds} times with the same results. Repeating them will not change the results; use what you have, change approach, or report the blocker.`;
+  }
+
+  #blockFailureLoop(event) {
     if (event?.toolName === "mcp__computer__ui_exec") {
       if (isPureUiHelpCall(event.input)) {
         return undefined;
@@ -585,7 +746,7 @@ class FailureLoopTracker {
     return undefined;
   }
 
-  onToolResult(event) {
+  #noteFailureLoop(event) {
     if (event?.isError !== true) {
       // Never let ui_reset defeat an active ui_exec failure streak, and keep
       // pure ui.help() lookups from clearing an active zero-action guard streak.
