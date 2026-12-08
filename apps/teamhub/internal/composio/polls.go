@@ -544,9 +544,18 @@ func (c *Client) ListGoogleCalendarChanges(ctx context.Context, connectedAccount
 }
 
 func googleCalendarTime(primary, fallback googleCalendarDateWire) string {
-	for _, candidate := range []string{primary.DateTime, primary.Date, fallback.DateTime, fallback.Date} {
-		if candidate != "" {
-			return candidate
+	for _, wire := range []googleCalendarDateWire{primary, fallback} {
+		if wire.DateTime != "" {
+			if _, err := time.Parse(time.RFC3339Nano, wire.DateTime); err == nil {
+				return wire.DateTime
+			}
+			if parsed, err := parseGoogleCalendarDateTime(wire.DateTime, wire.TimeZone, ""); err == nil {
+				return parsed.Format(time.RFC3339Nano)
+			}
+			return wire.DateTime
+		}
+		if wire.Date != "" {
+			return wire.Date
 		}
 	}
 	return ""

@@ -357,21 +357,55 @@ func googleCalendarEventDay(event GoogleCalendarEvent, calendarTimeZone string) 
 		}
 		return "", errors.New("Google Calendar event start was missing")
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, dateTime)
+	parsed, err := parseGoogleCalendarDateTime(dateTime, zone, calendarTimeZone)
 	if err != nil {
-		return "", errors.New("Google Calendar event start was invalid")
-	}
-	if zone == "" {
-		zone = calendarTimeZone
-	}
-	if zone != "" {
-		location, loadErr := time.LoadLocation(zone)
-		if loadErr != nil {
-			return "", errors.New("Google Calendar timezone was invalid")
-		}
-		parsed = parsed.In(location)
+		return "", err
 	}
 	return parsed.Format("2006-01-02"), nil
+}
+
+func parseGoogleCalendarDateTime(dateTime, explicitZone, fallbackZone string) (time.Time, error) {
+	if parsed, err := time.Parse(time.RFC3339Nano, dateTime); err == nil {
+		zone := explicitZone
+		if zone == "" {
+			zone = fallbackZone
+		}
+		if zone != "" {
+			location, loadErr := loadGoogleCalendarLocation(zone)
+			if loadErr != nil {
+				return time.Time{}, loadErr
+			}
+			parsed = parsed.In(location)
+		}
+		return parsed, nil
+	}
+	if explicitZone == "" || strings.Contains(dateTime, ",") {
+		return time.Time{}, errors.New("Google Calendar event start was invalid")
+	}
+	location, err := loadGoogleCalendarLocation(explicitZone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	const localLayout = "2006-01-02T15:04:05"
+	parsed, err := time.ParseInLocation(localLayout, dateTime, location)
+	// Reject nonexistent wall times rather than silently shifting across a DST gap.
+	if err != nil || !strings.HasPrefix(dateTime, parsed.Format(localLayout)) {
+		return time.Time{}, errors.New("Google Calendar event start was invalid")
+	}
+	return parsed, nil
+}
+
+func loadGoogleCalendarLocation(zone string) (*time.Location, error) {
+	trimmed := strings.TrimSpace(zone)
+	// Reject "Local" so host timezone never leaks into calendar timestamp resolution.
+	if trimmed == "" || strings.EqualFold(trimmed, "local") {
+		return nil, errors.New("Google Calendar timezone was invalid")
+	}
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, errors.New("Google Calendar timezone was invalid")
+	}
+	return location, nil
 }
 
 func calendarEventTime(date, dateTime, zone string) string {
