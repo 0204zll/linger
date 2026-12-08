@@ -488,8 +488,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Computer has a foreground local recording or connected dictation) while cloud
   sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
-  `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
-  and `local_speech_ready`.
+  `active_speech_provider`, `speech_provider`, `local_speech_enabled`,
+  `local_speech_available`, and `local_speech_ready`. An explicit
+  `speech_provider: "local"` gates cloud xAI `live_supported` to `false` and
+  refuses `chat_live` session creation so local-mode callers never stream
+  microphone audio to Cloud xAI.
   `LINGER_LOCAL_SPEECH` (`on`/`off`, on by default) gates local speech: off,
   speech resolution reads
   no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference

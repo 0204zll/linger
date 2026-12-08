@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -40,6 +41,18 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "resolve local speech state", err) {
 		return
 	}
+	response := buildVoiceMediaPolicyResponse(
+		available, a.voiceLocalSpeech, speech, soniox, xai, policy.LivekitRoomID,
+	)
+	c.JSON(http.StatusOK, response)
+}
+
+func buildVoiceMediaPolicyResponse(
+	available, localSpeechEnabled bool,
+	speech voice.SpeechResolution,
+	soniox, xai voicekey.Status,
+	activeRoomID string,
+) httpapi.VoiceMediaPolicy {
 	activeProvider := httpapi.VoiceMediaActiveSpeechProviderNone
 	if available {
 		switch speech.ActiveSpeechProvider {
@@ -50,10 +63,9 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		}
 	}
 	transcription := available && activeProvider != httpapi.VoiceMediaActiveSpeechProviderNone
-	localSpeechEnabled := a.voiceLocalSpeech
 	localSpeechAvailable := available && speech.LocalSpeechAvailable
 	localSpeechReady := available && speech.LocalSpeechReady
-	live := available && xai.Source != voicekey.SourceNone
+	live := available && xai.Source != voicekey.SourceNone && speech.Settings.SpeechProvider != voice.SpeechProviderLocal
 	sonioxStatus, xaiStatus := voiceProviderKeyModel(soniox), voiceProviderKeyModel(xai)
 	response := httpapi.VoiceMediaPolicy{
 		LiveSupported:        &live,
@@ -67,8 +79,12 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		SonioxKey:            &sonioxStatus,
 		XaiKey:               &xaiStatus,
 	}
-	if policy.LivekitRoomID != "" {
-		response.ActiveRoomId = &policy.LivekitRoomID
+	if speech.Settings.SpeechProvider != "" {
+		speechProvider := httpapi.VoiceSpeechProvider(speech.Settings.SpeechProvider)
+		response.SpeechProvider = &speechProvider
 	}
-	c.JSON(http.StatusOK, response)
+	if activeRoomID != "" {
+		response.ActiveRoomId = &activeRoomID
+	}
+	return response
 }

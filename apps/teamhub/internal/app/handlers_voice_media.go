@@ -73,6 +73,18 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	var speechConfig json.RawMessage
 	if purpose == voicemedia.PurposeChatLive {
 		// Live runs on xAI alone; the key is read now so a recent save counts.
+		// An explicit local voice choice never streams microphone audio to Cloud xAI.
+		if a.resolveRoomSpeech != nil || a.voice != nil {
+			accountID := currentPrincipal(c).Session.AccountID
+			speech, err := a.resolveRoomSpeechState(c.Request.Context(), accountID, roomID, false)
+			if a.writeVoiceMediaError(c, "resolve voice speech state", err) {
+				return
+			}
+			if speech.Settings.SpeechProvider == voice.SpeechProviderLocal {
+				a.writeVoiceMediaError(c, "resolve voice live provider", voicemedia.ErrProviderUnavailable)
+				return
+			}
+		}
 		key, err := a.voiceKeys.Effective(c.Request.Context(), voicekey.XAI)
 		if err == nil && key == "" {
 			err = voicemedia.ErrProviderUnavailable

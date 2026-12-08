@@ -8153,10 +8153,18 @@ export interface components {
      * @enum {string}
      */
     VoiceSessionClient: "web" | "mobile";
+    /**
+     * @description Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+     * @enum {string}
+     */
+    VoiceLiveEngine: "xai" | "cascaded";
     VoiceSessionCreateRequest: {
       purpose: components["schemas"]["VoiceSessionPurpose"];
       client?: components["schemas"]["VoiceSessionClient"];
+      live_engine?: components["schemas"]["VoiceLiveEngine"];
     };
+    /** @enum {string} */
+    VoiceSpeechProvider: "auto" | "local" | "cloud";
     VoiceProviderKeyStatus: {
       /**
        * @description Where the effective key comes from; the environment wins over a stored key.
@@ -8174,6 +8182,8 @@ export interface components {
        * @enum {string}
        */
       active_speech_provider?: "local" | "cloud" | "none";
+      /** @description Saved voice source preference (auto, local, or cloud) for this account in this tenant. */
+      speech_provider?: components["schemas"]["VoiceSpeechProvider"];
       /** @description The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off. */
       local_speech_enabled?: boolean;
       /** @description At least one owned online Local Computer reports local speech support. */
@@ -8181,8 +8191,10 @@ export interface components {
       /** @description The selected or default owned online Local Computer has a downloaded local speech model ready for transcription. */
       local_speech_ready?: boolean;
       active_room_id?: components["schemas"]["Id"];
-      /** @description Whether the xAI live voice provider is configured; Live does not need Soniox. */
+      /** @description Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox. */
       live_supported?: boolean;
+      /** @description Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode. */
+      cascaded_live_supported?: boolean;
       /** @description Whether this tenant may enter live voice mode. */
       live_enabled?: boolean;
       /** @description The deployment can run voice (TEAMHUB_VOICE_MEDIA=on); clients show voice entries only when true. */
@@ -8190,8 +8202,6 @@ export interface components {
       soniox_key?: components["schemas"]["VoiceProviderKeyStatus"];
       xai_key?: components["schemas"]["VoiceProviderKeyStatus"];
     };
-    /** @enum {string} */
-    VoiceSpeechProvider: "auto" | "local" | "cloud";
     /** @enum {string} */
     VoiceTtsEngine: "local" | "system" | "cloud";
     /** @enum {string} */

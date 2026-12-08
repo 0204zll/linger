@@ -25,6 +25,9 @@ components:
             - VoiceMediaActiveSpeechProviderCloud
             - VoiceMediaActiveSpeechProviderNone
           description: Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
+        speech_provider:
+          $ref: "#/components/schemas/VoiceSpeechProvider"
+          description: Saved voice source preference (auto, local, or cloud) for this account in this tenant.
         local_speech_enabled:
           type: boolean
           description: The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off.
@@ -38,7 +41,10 @@ components:
           $ref: "./common.yaml#/components/schemas/Id"
         live_supported:
           type: boolean
-          description: Whether the xAI live voice provider is configured; Live does not need Soniox.
+          description: Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox.
+        cascaded_live_supported:
+          type: boolean
+          description: Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode.
         live_enabled:
           type: boolean
           description: Whether this tenant may enter live voice mode.
@@ -269,6 +275,11 @@ components:
         - hardware_control
         - chat_dictation
         - chat_live
+    VoiceLiveEngine:
+      type: string
+      enum: [xai, cascaded]
+      x-enum-varnames: [VoiceLiveEngineXai, VoiceLiveEngineCascaded]
+      description: Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
     VoiceSessionCreateRequest:
       type: object
       additionalProperties: false
@@ -278,6 +289,8 @@ components:
           $ref: "#/components/schemas/VoiceSessionPurpose"
         client:
           $ref: "#/components/schemas/VoiceSessionClient"
+        live_engine:
+          $ref: "#/components/schemas/VoiceLiveEngine"
     VoiceSessionClient:
       type: string
       enum: [web, mobile]

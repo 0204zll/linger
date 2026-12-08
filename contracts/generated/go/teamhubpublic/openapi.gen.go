@@ -5273,6 +5273,24 @@ func (e VoiceEventKind) Valid() bool {
 	}
 }
 
+// Defines values for VoiceLiveEngine.
+const (
+	VoiceLiveEngineCascaded VoiceLiveEngine = "cascaded"
+	VoiceLiveEngineXai      VoiceLiveEngine = "xai"
+)
+
+// Valid indicates whether the value is a known member of the VoiceLiveEngine enum.
+func (e VoiceLiveEngine) Valid() bool {
+	switch e {
+	case VoiceLiveEngineCascaded:
+		return true
+	case VoiceLiveEngineXai:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for VoiceMediaPolicyActiveSpeechProvider.
 const (
 	VoiceMediaActiveSpeechProviderCloud VoiceMediaPolicyActiveSpeechProvider = "cloud"
@@ -11986,6 +12004,9 @@ type VoiceEventPage struct {
 	NextCursor string       `json:"next_cursor"`
 }
 
+// VoiceLiveEngine Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+type VoiceLiveEngine string
+
 // VoiceLiveTurnMarker Marks a Human Message as a turn the caller's own active chat_live VoiceSession answers. TeamHub records it once for that turn. A turn the live model handed to a live task (start_task or reply_to_task) is routed to Room Agents as usual; any other turn does not wake them. The marker never grants authority.
 type VoiceLiveTurnMarker struct {
 	// TurnId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -12003,10 +12024,13 @@ type VoiceMediaPolicy struct {
 	// ActiveSpeechProvider Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
 	ActiveSpeechProvider *VoiceMediaPolicyActiveSpeechProvider `json:"active_speech_provider,omitempty"`
 
+	// CascadedLiveSupported Whether cascaded full-duplex Live (ASR + low-reasoning LLM + local TTS) is ready for Standard Voice Mode.
+	CascadedLiveSupported *bool `json:"cascaded_live_supported,omitempty"`
+
 	// LiveEnabled Whether this tenant may enter live voice mode.
 	LiveEnabled *bool `json:"live_enabled,omitempty"`
 
-	// LiveSupported Whether the xAI live voice provider is configured; Live does not need Soniox.
+	// LiveSupported Whether the xAI live voice provider is configured and permitted by the caller's voice source choice; Live does not need Soniox.
 	LiveSupported *bool `json:"live_supported,omitempty"`
 
 	// LocalSpeechAvailable At least one owned online Local Computer reports local speech support.
@@ -12018,6 +12042,7 @@ type VoiceMediaPolicy struct {
 	// LocalSpeechReady The selected or default owned online Local Computer has a downloaded local speech model ready for transcription.
 	LocalSpeechReady *bool                   `json:"local_speech_ready,omitempty"`
 	SonioxKey        *VoiceProviderKeyStatus `json:"soniox_key,omitempty"`
+	SpeechProvider   *VoiceSpeechProvider    `json:"speech_provider,omitempty"`
 
 	// VoiceAvailable The deployment can run voice (TEAMHUB_VOICE_MEDIA=on); clients show voice entries only when true.
 	VoiceAvailable *bool `json:"voice_available,omitempty"`
@@ -12120,8 +12145,11 @@ type VoiceSessionClient string
 // VoiceSessionCreateRequest defines model for VoiceSessionCreateRequest.
 type VoiceSessionCreateRequest struct {
 	// Client The client that publishes the microphone. A mobile Live session has no page, so the live voice offers no page tools.
-	Client  *VoiceSessionClient `json:"client,omitempty"`
-	Purpose VoiceSessionPurpose `json:"purpose"`
+	Client *VoiceSessionClient `json:"client,omitempty"`
+
+	// LiveEngine Live voice backend engine; xai uses native xAI Realtime and cascaded uses streaming ASR + low-reasoning LLM + streaming TTS.
+	LiveEngine *VoiceLiveEngine    `json:"live_engine,omitempty"`
+	Purpose    VoiceSessionPurpose `json:"purpose"`
 }
 
 // VoiceSessionPurpose defines model for VoiceSessionPurpose.
