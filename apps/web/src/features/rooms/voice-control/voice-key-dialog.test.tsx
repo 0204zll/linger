@@ -12,6 +12,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TeamHubEventSync } from "@/features/rooms/event-sync";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import { voiceSettingsQueryKey } from "@/features/voice-settings/voice-settings-queries";
@@ -1697,5 +1698,226 @@ describe("VoiceKeyDialog", () => {
     expect(
       within(dialog).getByRole("button", { name: "Use Soniox" }),
     ).toBeVisible();
+  });
+
+  it("keeps local quick-setup download progress monotonic across verify drops and isolates cancel state per model", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const MB = 1024 * 1024;
+    const total = 941 * MB;
+    const cancelRequests: unknown[] = [];
+
+    let snapshot: {
+      available: true;
+      computer: {
+        computer_id: string;
+        display_name: string;
+        status: "online";
+      };
+      models: {
+        active: boolean;
+        commercial_notice: string | null;
+        disk_size_bytes: number;
+        download: {
+          bytes_per_second: number;
+          done_bytes: number;
+          source: string;
+          step: "download" | "verify";
+          total_bytes: number;
+        };
+        engine: "qwen-asr" | "sherpa-onnx";
+        gpu_supported: boolean;
+        id: string;
+        language_count: number;
+        languages: string[];
+        license: string;
+        license_url: string;
+        name: string;
+        quality_rating: "high-multilingual" | "fast-cjk";
+        ram_estimate_bytes: number;
+        state: "downloading";
+        vram_estimate_bytes: number;
+      }[];
+      observed_at: string;
+      viewer_is_owner: boolean;
+    } = {
+      available: true,
+      computer: {
+        computer_id: computerId,
+        display_name: "Studio Mac",
+        status: "online" as const,
+      },
+      models: [
+        {
+          active: false,
+          commercial_notice: null,
+          disk_size_bytes: total,
+          download: {
+            bytes_per_second: 15 * MB,
+            done_bytes: 140 * MB,
+            source: "modelscope",
+            step: "download" as const,
+            total_bytes: total,
+          },
+          engine: "qwen-asr" as const,
+          gpu_supported: true,
+          id: "qwen3-asr-0.6b",
+          language_count: 30,
+          languages: ["zh", "en"],
+          license: "Apache-2.0",
+          license_url: "https://example.com/apache-2.0",
+          name: "Qwen3 ASR 0.6B",
+          quality_rating: "high-multilingual" as const,
+          ram_estimate_bytes: 1_500_000_000,
+          state: "downloading" as const,
+          vram_estimate_bytes: 1_500_000_000,
+        },
+        {
+          active: false,
+          commercial_notice: null,
+          disk_size_bytes: 248_512_512,
+          download: {
+            bytes_per_second: 10 * MB,
+            done_bytes: 50 * MB,
+            source: "modelscope",
+            step: "download" as const,
+            total_bytes: 228 * MB,
+          },
+          engine: "sherpa-onnx" as const,
+          gpu_supported: false,
+          id: "sensevoice-small",
+          language_count: 5,
+          languages: ["zh", "en"],
+          license: "MIT",
+          license_url: "https://example.com/mit",
+          name: "SenseVoice Small (INT8)",
+          quality_rating: "fast-cjk" as const,
+          ram_estimate_bytes: 629_145_600,
+          state: "downloading" as const,
+          vram_estimate_bytes: 0,
+        },
+      ],
+      observed_at: "2026-12-08T10:00:00Z",
+      viewer_is_owner: true,
+    };
+
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        local_model_id: null,
+        silence_timeout_seconds: 0,
+        speech_provider: "auto" as const,
+        use_gpu: true,
+      }))
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => snapshot,
+      )
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) => {
+          cancelRequests.push(body);
+          return Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          );
+        },
+      );
+
+    renderWithRuntime(
+      runtime,
+      <>
+        <TeamHubEventSync />
+        <MemoryRouter>
+          <VoiceKeyDialog
+            onClose={() => undefined}
+            onReady={() => undefined}
+            policy={{
+              ...noKeys,
+              local_speech_available: true,
+              local_speech_enabled: true,
+              local_speech_ready: false,
+            }}
+            preferLocal
+            providers={["soniox"]}
+            tenantId="tenant-1"
+          />
+        </MemoryRouter>
+      </>,
+    );
+
+    const qwenRow = (await screen.findByText("Qwen3")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    const senseRow = screen
+      .getByText("SenseVoice")
+      .closest("[data-quick-speech-model]") as HTMLElement;
+
+    expect(within(qwenRow).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "15",
+    );
+
+    // Mid-download verify drops to 8 MiB with huggingface source: bar must hold 15% and ModelScope.
+    snapshot = {
+      ...snapshot,
+      models: [
+        {
+          ...snapshot.models[0]!,
+          download: {
+            bytes_per_second: 0,
+            done_bytes: 8 * MB,
+            source: "huggingface",
+            step: "verify" as const,
+            total_bytes: total,
+          },
+        },
+        snapshot.models[1]!,
+      ],
+      observed_at: "2026-12-08T10:00:02Z",
+    };
+
+    act(() => {
+      runtime.events.emitSignal({
+        hint: {
+          id: computerId,
+          resource: "local-speech",
+          tenant_id: "tenant-1",
+        },
+        type: "resource.invalidated",
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        within(qwenRow).getByText("Verifying… · ModelScope"),
+      ).toBeVisible(),
+    );
+    expect(within(qwenRow).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "15",
+    );
+
+    // Cancelling SenseVoice must only disable SenseVoice's Cancel button, not Qwen3-ASR's.
+    fireEvent.click(within(senseRow).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(cancelRequests).toContainEqual({
+        action: "cancel",
+        model_id: "sensevoice-small",
+      }),
+    );
+    expect(
+      within(senseRow).getByRole("button", { name: "Cancel" }),
+    ).toBeDisabled();
+    expect(
+      within(qwenRow).getByRole("button", { name: "Cancel" }),
+    ).toBeEnabled();
   });
 });

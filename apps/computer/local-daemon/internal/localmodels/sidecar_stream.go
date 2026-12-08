@@ -245,6 +245,7 @@ func (p *sidecarProgressPublisher[S]) commitAndPublishIf(
 	publish func(S),
 	snapshot S,
 	allowLocked func() bool,
+	prepareLocked func(prev *S, next *S),
 	onCommit func(),
 ) (S, bool) {
 	p.publishMu.Lock()
@@ -264,6 +265,9 @@ func (p *sidecarProgressPublisher[S]) commitAndPublishIf(
 	}
 	p.stopTimerLocked()
 	stored := cloneJSON(snapshot)
+	if prepareLocked != nil {
+		prepareLocked(*current, &stored)
+	}
 	*current = &stored
 	p.commits++
 	if onCommit != nil {

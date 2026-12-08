@@ -32,6 +32,7 @@ import type {
   LocalModelAction,
   LocalModelsView,
 } from "./local-models-queries";
+import { useSteadyModelDownload } from "./steady-download";
 import {
   blockedReason,
   downloadPercent,
@@ -261,6 +262,15 @@ export function ModelRow({
   // the row button's description.
   const issueId = useId();
   const { model } = entry;
+  const { download: steadyDownload } = useSteadyModelDownload(
+    model.id,
+    model.state,
+    model.download,
+  );
+  const steadyModel =
+    steadyDownload && steadyDownload !== model.download
+      ? { ...model, download: steadyDownload }
+      : model;
   // A requested load or download reads as started at once; the snapshot that
   // follows says how it went. A cancel can follow a download no snapshot
   // shows yet.
@@ -310,7 +320,7 @@ export function ModelRow({
             : status === "available"
               ? undefined
               : statusTags[status];
-  const progress = downloadPercent(model);
+  const progress = downloadPercent(steadyModel);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
   const bestForHost =
@@ -463,8 +473,8 @@ export function ModelRow({
               <RowStatusLine
                 progress={
                   tag?.label === m.statusDownloading &&
-                  model.download?.step !== "verify" &&
-                  model.download?.total_bytes
+                  steadyModel.download?.step !== "verify" &&
+                  steadyModel.download?.total_bytes
                     ? progress
                     : undefined
                 }
@@ -549,7 +559,7 @@ export function ModelRow({
         </div>
       </div>
       {entry.status === "downloading" ? (
-        <DownloadProgress model={model} progress={progress} />
+        <DownloadProgress model={steadyModel} progress={progress} />
       ) : null}
       <AutoHeight open={expanded}>
         <div

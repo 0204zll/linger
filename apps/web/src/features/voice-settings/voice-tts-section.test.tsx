@@ -22,6 +22,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { VoiceSettingsPage } from "./voice-settings-page";
 import { groupSystemVoices, resolveSelectedTtsModel } from "./voice-tts-copy";
+import { VoiceTtsModelRow } from "./voice-tts-model-row";
 
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
@@ -1114,5 +1115,180 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "Microsoft Zira - English (United States)",
       "Microsoft David - English (United States)",
     ]);
+  });
+
+  it("keeps TTS download progress monotonic across multi-file verify drops and isolates concurrent model actions", async () => {
+    const MB = 1024 * 1024;
+    const total = 683 * MB;
+    const fixture = setupTtsFixture({
+      view: ttsView({
+        models: [
+          kokoroModel({ state: "absent" }),
+          mossTtsModel({
+            download: {
+              bytes_per_second: 9 * MB,
+              done_bytes: 39 * MB,
+              source: "modelscope",
+              step: "download",
+              total_bytes: total,
+            },
+            state: "downloading",
+          }),
+          qwenTts06bModel(),
+          qwenTts17bModel(),
+        ],
+        observed_at: "2026-12-08T12:00:00Z",
+      }),
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", {
+      name: "Text-to-speech",
+    });
+    fireEvent.click(within(section).getByRole("button", { name: "Manage…" }));
+    const modal = await screen.findByRole("dialog", {
+      name: "Manage Text-to-speech models",
+    });
+
+    const mossArticle = (await within(modal).findByText("MOSS")).closest(
+      "article",
+    ) as HTMLElement;
+    const kokoroArticle = within(modal)
+      .getByText("Kokoro")
+      .closest("article") as HTMLElement;
+
+    expect(within(mossArticle).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "6",
+    );
+
+    // Mid-download verify drops to 8 MiB with huggingface source: bar must hold 6% and ModelScope.
+    fixture.view = ttsView({
+      models: [
+        kokoroModel({ state: "absent" }),
+        mossTtsModel({
+          download: {
+            bytes_per_second: 0,
+            done_bytes: 8 * MB,
+            source: "huggingface",
+            step: "verify",
+            total_bytes: total,
+          },
+          state: "downloading",
+        }),
+        qwenTts06bModel(),
+        qwenTts17bModel(),
+      ],
+      observed_at: "2026-12-08T12:00:02Z",
+    });
+    act(() => {
+      fixture.runtime.events.emitSignal({
+        hint: {
+          id: computerId,
+          resource: "local-tts",
+          tenant_id: tenantId,
+        },
+        type: "resource.invalidated",
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        within(mossArticle).getByText("Verifying… · ModelScope"),
+      ).toBeVisible(),
+    );
+    expect(within(mossArticle).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "6",
+    );
+
+    // Starting Kokoro download while cancelling MOSS keeps each row's own pending state isolated.
+    fireEvent.click(
+      within(kokoroArticle).getByRole("button", { name: "Download Kokoro" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        action: "download",
+        include_gpu_engine: false,
+        model_id: "kokoro-v1.0-int8",
+      }),
+    );
+    expect(within(kokoroArticle).getByText("Downloading…")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(mossArticle).getByRole("button", { name: "Cancel MOSS" }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        action: "cancel",
+        model_id: "moss-tts-nano-100m",
+      }),
+    );
+    // MOSS cancelling must not clear Kokoro's accepted Downloading state.
+    expect(within(kokoroArticle).getByText("Downloading…")).toBeInTheDocument();
+  });
+
+  it("resets TTS high-water progress when computerId changes without unmounting", () => {
+    const MB = 1024 * 1024;
+    const total = 683 * MB;
+    const modelAt = (doneMb: number) =>
+      mossTtsModel({
+        download: {
+          bytes_per_second: 10 * MB,
+          done_bytes: doneMb * MB,
+          source: "modelscope",
+          step: "download",
+          total_bytes: total,
+        },
+        state: "downloading",
+      });
+    const baseProps = {
+      canAct: true,
+      canRefresh: true,
+      computerOffline: false,
+      engine: "local" as const,
+      isError: false,
+      isLoading: false,
+      localSpeech: true,
+      onCancel: vi.fn(),
+      onDownload: vi.fn(),
+      onRefresh: vi.fn(),
+      onRemoveRequest: vi.fn(),
+      onRetryQuery: vi.fn(),
+      onSelectModel: vi.fn(),
+      onSwitchToSystem: vi.fn(),
+      refreshing: false,
+      savingSettings: false,
+      tenantId,
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <VoiceTtsModelRow
+          {...baseProps}
+          computerId="comp-a"
+          models={[modelAt(546)]}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "80",
+    );
+
+    // Switching to another Computer with the same model ID at 12% must not clamp to 80%.
+    rerender(
+      <MemoryRouter>
+        <VoiceTtsModelRow
+          {...baseProps}
+          computerId="comp-b"
+          models={[modelAt(82)]}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "12",
+    );
   });
 });

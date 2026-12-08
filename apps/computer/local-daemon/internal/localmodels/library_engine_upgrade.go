@@ -703,12 +703,15 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 			l.mu.Lock()
 			if cur := l.engineUpgrades[action.Model]; cur != nil && cur.id == overlayID && !cur.restarting {
 				cur.state = engineUpgradeStateStaging
-				cur.progress = &wire.LocalModelDownloadProgress{
+				merged := mergeModelDownloadProgress(cur.progress, &wire.LocalModelDownloadProgress{
 					Step:       "download",
 					DoneBytes:  0,
 					TotalBytes: stageTotal,
+				})
+				if !modelDownloadProgressEqual(cur.progress, merged) {
+					cur.progress = merged
+					changed = true
 				}
-				changed = true
 			}
 			l.mu.Unlock()
 			if changed {
@@ -720,7 +723,7 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 			if total == 0 {
 				total = stageTotal
 			}
-			progress := &wire.LocalModelDownloadProgress{
+			incoming := &wire.LocalModelDownloadProgress{
 				Step:           "download",
 				DoneBytes:      event.doneValue(),
 				TotalBytes:     total,
@@ -731,8 +734,11 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 			l.mu.Lock()
 			if cur := l.engineUpgrades[action.Model]; cur != nil && cur.id == overlayID && !cur.restarting {
 				cur.state = engineUpgradeStateStaging
-				cur.progress = progress
-				changed = true
+				merged := mergeModelDownloadProgress(cur.progress, incoming)
+				if !modelDownloadProgressEqual(cur.progress, merged) {
+					cur.progress = merged
+					changed = true
+				}
 			}
 			l.mu.Unlock()
 			if changed {

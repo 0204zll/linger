@@ -6,6 +6,11 @@
 // --download-local-model) that answers in JSON lines; LocalServer supplies
 // how to run it.
 
+import {
+  steadyModelDownload,
+  type SteadyModelDownload,
+} from "@linger/service-kit/steady-download";
+
 import type {
   SetupBackgroundModel,
   SetupRuntimeName,
@@ -509,22 +514,44 @@ export class BackgroundModel {
       ...(earlier?.total ? { total: earlier.total } : {}),
     };
     this.#changed();
+    let steady: SteadyModelDownload | null = earlier
+      ? steadyModelDownload(null, "downloading", {
+          done_bytes: earlier.completed,
+          step: "download",
+          total_bytes: earlier.total ?? 0,
+        })
+      : null;
     let outcome: Record<string, unknown> = {};
     let error: string | undefined;
     try {
       this.#process = await this.#run(["--download-local-model", model], {
         onLine: (line) => {
           if (line.event === "progress") {
-            const completed = count(line.completed);
-            if (completed === undefined) return;
-            const total = count(line.total);
-            const rate = count(line.bytesPerSecond);
+            const incomingCompleted = count(line.completed);
+            if (incomingCompleted === undefined) return;
+            const incomingTotal = count(line.total);
+            const incomingRate = count(line.bytesPerSecond);
+            const incomingPhase =
+              line.phase === "verify" ? "verify" : "download";
+            const merged = steadyModelDownload(steady, "downloading", {
+              bytes_per_second: incomingRate,
+              done_bytes: incomingCompleted,
+              step: incomingPhase,
+              total_bytes: incomingTotal ?? 0,
+            });
+            if (!merged) return;
+            steady = merged;
+            const rate = merged.verifying
+              ? 0
+              : merged.bytesPerSecond > 0
+                ? merged.bytesPerSecond
+                : incomingRate;
             this.#state = {
               model,
               state: "downloading",
-              phase: line.phase === "verify" ? "verify" : "download",
-              completed,
-              ...(total ? { total } : {}),
+              phase: merged.verifying ? "verify" : "download",
+              completed: merged.doneBytes,
+              ...(merged.totalBytes > 0 ? { total: merged.totalBytes } : {}),
               ...(rate !== undefined ? { bytesPerSecond: rate } : {}),
             };
             this.#changed();

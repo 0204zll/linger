@@ -576,6 +576,9 @@ func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnaps
 			s.publish,
 			snap,
 			func() bool { return s.mutationSeq == startMutationSeq },
+			func(prev, next *wire.LocalSpeechSnapshot) {
+				preserveSupervisedSpeechDownloadsLocked(prev, next, s.jobs)
+			},
 			func() {
 				if snap.Available {
 					s.lastRefreshAt = s.now()
@@ -775,28 +778,24 @@ func applyDiskSpeechJobs(
 			if model.Download != nil {
 				prevStep = model.Download.Step
 			}
-			if model.State == "downloading" && model.Download != nil &&
-				model.Download.Step == job.Step &&
-				model.Download.DoneBytes == job.DoneBytes &&
-				model.Download.TotalBytes == job.TotalBytes &&
-				model.Download.BytesPerSecond == job.BytesPerSecond &&
-				model.Download.Source == job.Source &&
-				equalUint64Ptr(model.Download.Connections, job.Connections) &&
-				model.Error == nil {
-				break
-			}
-			model.State = "downloading"
-			model.Download = &wire.LocalSpeechDownloadProgress{
+			merged := mergeSpeechDownloadProgress(model.Download, &wire.LocalSpeechDownloadProgress{
 				Step:           job.Step,
 				DoneBytes:      job.DoneBytes,
 				TotalBytes:     job.TotalBytes,
 				BytesPerSecond: job.BytesPerSecond,
 				Source:         job.Source,
 				Connections:    cloneUint64Ptr(job.Connections),
+			})
+			if model.State == "downloading" &&
+				speechDownloadProgressEqual(model.Download, merged) &&
+				model.Error == nil {
+				break
 			}
+			model.State = "downloading"
+			model.Download = merged
 			model.Error = nil
 			changed = true
-			if prevState != "downloading" || prevStep != job.Step {
+			if shouldPublishDownloadImmediately(prevState, prevStep, merged.Step, merged.DoneBytes, merged.TotalBytes) {
 				immediate = true
 			}
 			break
@@ -1406,14 +1405,20 @@ func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbac
 			}
 			prevState := model.State
 			prevStep := ""
-			if model.Download != nil {
+			var prevDownload *wire.LocalSpeechDownloadProgress
+			if prevState == "downloading" && model.Download != nil {
 				prevStep = model.Download.Step
+				prevDownload = model.Download
+			}
+			merged := mergeSpeechDownloadProgress(prevDownload, buildSidecarDownloadProgress(dlStep, ev))
+			if prevState == "downloading" && model.Error == nil && speechDownloadProgressEqual(model.Download, merged) {
+				return false, false
 			}
 			model.State = "downloading"
-			model.Download = buildSidecarDownloadProgress(dlStep, ev)
+			model.Download = merged
 			model.Error = nil
 			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
-			return true, prevState != "downloading" || prevStep != dlStep
+			return true, shouldPublishDownloadImmediately(prevState, prevStep, merged.Step, merged.DoneBytes, merged.TotalBytes)
 		case SpeechActionLoad:
 			if step != "" && step != "prepare" && step != "start" && step != "load" && step != "warm" {
 				return false, false

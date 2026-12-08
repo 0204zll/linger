@@ -146,7 +146,11 @@
   misses the answer deadline keeps running and is still supervised by tailing
   its JSONL event file directly into the cached snapshot (throttled updates
   with zero mid-flight `status` polls, followed by one final reconciliation
-  `Refresh` on process exit). `Tool` invocations also propagate
+  `Refresh` on process exit). Download progress across LLM, Speech, TTS, and
+  engine-upgrade staging is merged monotonically in the Daemon (holding
+  high-water bytes and download source across multi-file verification steps,
+  throttling mid-download step flips, and preserving active supervised download
+  progress across concurrent `Refresh` and `phaseStarted` snapshots). `Tool` invocations also propagate
   `SIMPLEX_REGION` (`cn` or `global` only for an explicit env or `region.json`
   `method: "user"`, otherwise `"auto"`) and `SIMPLEX_REGION_FILE` so a probe or
   fallback cache cannot bypass localmodels probing. `user` does not expire;

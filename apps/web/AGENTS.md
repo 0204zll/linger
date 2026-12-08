@@ -219,8 +219,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   use. The microphone test is labelled as an input level check only (not
   transcription). An accepted download stays Downloading until its model leaves
   the state it was requested from (or 60 seconds pass), reads Starting
-  download until the first bytes arrive, and uses `steadyModelDownload` so
-  progress never runs backwards: bytes that restart after Verifying keep showing Verifying. A
+  download until the first bytes arrive, and shares `steadyModelDownload`
+  (across local speech, local TTS, voice quick setup, local LLM rows, and
+  engine upgrade staging) so progress stays monotonic across multi-file
+  verification and never falsely jumps to 100% before all bytes complete; bytes
+  that restart after final verification keep showing Verifying. A
   download or load answered `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit
   started after the answer deadline) waits the same way, and says the
   action was not confirmed only if nothing moved. Progress shows sizes and

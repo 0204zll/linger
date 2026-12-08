@@ -892,10 +892,12 @@ export function makesRoom(check: LoadCheck, selectedIds: ReadonlySet<string>) {
 /** Whole-percent download progress. */
 export function downloadPercent(model: LocalModel) {
   const download = model.download;
-  if (!download?.total_bytes) return 0;
+  if (!download) return 0;
+  if (download.step === "verify" && !download.total_bytes) return 100;
+  if (!download.total_bytes) return 0;
   return Math.min(
     100,
-    Math.floor((download.done_bytes / download.total_bytes) * 100),
+    Math.max(0, Math.floor((download.done_bytes / download.total_bytes) * 100)),
   );
 }
 

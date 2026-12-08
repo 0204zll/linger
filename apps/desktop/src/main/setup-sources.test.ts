@@ -506,6 +506,114 @@ describe("BackgroundModel", () => {
     await model.start("qwen3-8b:Q4_K_M");
   });
 
+  it("keeps background model progress monotonic across verify drops and retains speed on zero-rate download ticks", async () => {
+    const { run, find } = commands();
+    const model = new BackgroundModel({ run, changed: () => undefined });
+    const downloading = model.start("qwen3-8b:Q4_K_M");
+    const command = await find("--download-local-model");
+    command.line({
+      event: "progress",
+      phase: "download",
+      completed: 42,
+      total: 100,
+      bytesPerSecond: 15,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "download",
+      completed: 42,
+      total: 100,
+      bytesPerSecond: 15,
+    });
+    command.line({
+      event: "progress",
+      phase: "verify",
+      completed: 8,
+      total: 100,
+      bytesPerSecond: 0,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "verify",
+      completed: 42,
+      total: 100,
+      bytesPerSecond: 0,
+    });
+    command.line({
+      event: "progress",
+      phase: "download",
+      completed: 20,
+      total: 100,
+      bytesPerSecond: 12,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "download",
+      completed: 42,
+      total: 100,
+      bytesPerSecond: 12,
+    });
+    command.line({
+      event: "progress",
+      phase: "download",
+      completed: 75,
+      bytesPerSecond: 0,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "download",
+      completed: 75,
+      total: 100,
+      bytesPerSecond: 12,
+    });
+    // A smaller single-file total with higher ratio (15/20 = 75%) but fewer bytes must not regress.
+    command.line({
+      event: "progress",
+      phase: "download",
+      completed: 15,
+      total: 20,
+      bytesPerSecond: 18,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "download",
+      completed: 75,
+      total: 100,
+      bytesPerSecond: 18,
+    });
+    // Final verify stays sticky across a legacy hash-restart download tick.
+    command.line({
+      event: "progress",
+      phase: "verify",
+      completed: 100,
+      total: 100,
+      bytesPerSecond: 0,
+    });
+    command.line({
+      event: "progress",
+      phase: "download",
+      completed: 8,
+      total: 100,
+      bytesPerSecond: 0,
+    });
+    expect(model.state()).toEqual({
+      model: "qwen3-8b:Q4_K_M",
+      state: "downloading",
+      phase: "verify",
+      completed: 100,
+      total: 100,
+      bytesPerSecond: 0,
+    });
+    command.line({ outcome: { state: "done" } });
+    command.end();
+    await downloading;
+  });
+
   it("reports a failed download, starts again from its bytes, and stops for good on quit", async () => {
     const { run, find, started } = commands();
     const model = new BackgroundModel({ run, changed: () => undefined });

@@ -818,3 +818,58 @@ func TestEngineUpgradeStageSkipsSwapWhenConcurrentJobOrUnloadActive(t *testing.T
 		}
 	}
 }
+
+func TestEngineUpgradeStagingProgressMonotonicAcrossMultiArchiveStageStart(t *testing.T) {
+	fake := newFakeTool(t)
+	writeEngineUpgradeCapableKit(t, fake)
+
+	beforeRow := modelWithEngineUpdate(testModel, "idle", true, "")
+	fake.write("status.json", status(beforeRow))
+	afterRow := model(testModel, "idle")
+	afterEncoded, _ := json.Marshal(status(afterRow))
+
+	fake.script("upgrade", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_start","engine_tag":"polystrata-0.2.20-poly.1-cu128","total":1000}`)},
+			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":600,"total":1000,"bytes_per_second":100,"source":"modelscope"}`)},
+			// Second archive stage_start must not roll back DoneBytes to 0.
+			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_start","engine_tag":"polystrata-0.2.20-poly.1-cu128","total":1000}`)},
+			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":200,"total":1000,"bytes_per_second":0,"source":"modelscope"}`)},
+			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_progress","engine_tag":"polystrata-0.2.20-poly.1-cu128","done":1000,"total":1000,"bytes_per_second":150,"source":"modelscope"}`)},
+			{DelayMS: 20, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true,"upgraded":["` + testModel + `"],"failed":[],"rolled_back":[]}`)},
+		},
+		StatusAfter: afterEncoded,
+	})
+
+	record := &recorder{}
+	lib := newLibrary(t, fake, record, 10*time.Millisecond)
+	lib.Refresh(context.Background())
+
+	refusal, answered := lib.Act(context.Background(), Action{Name: ActionUpgradeEngine, Model: testModel}, soon())
+	if !answered || refusal != nil {
+		t.Fatalf("Act(upgrade_engine) = (%+v, %v), want accepted", refusal, answered)
+	}
+	waitFor(t, "engine upgrade completes", func() bool {
+		row := modelState(record.last(), testModel)
+		return row != nil && row.EngineUpdate == nil
+	})
+
+	record.mu.Lock()
+	defer record.mu.Unlock()
+	var highWater uint64
+	sawStaging := false
+	for _, snap := range record.snapshots {
+		row := modelState(snap, testModel)
+		if row == nil || row.EngineUpdate == nil || row.EngineUpdate.UpgradeState != "staging" || row.EngineUpdate.Progress == nil {
+			continue
+		}
+		sawStaging = true
+		if row.EngineUpdate.Progress.DoneBytes < highWater {
+			t.Fatalf("engine upgrade staging regressed DoneBytes %d after %d", row.EngineUpdate.Progress.DoneBytes, highWater)
+		}
+		highWater = row.EngineUpdate.Progress.DoneBytes
+	}
+	if !sawStaging || highWater < 600 {
+		t.Fatalf("expected staging progress >= 600, sawStaging=%v highWater=%d", sawStaging, highWater)
+	}
+}

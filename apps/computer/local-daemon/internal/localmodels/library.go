@@ -1673,10 +1673,50 @@ func loadedKey(snapshot wire.LocalModelsSnapshot) string {
 	return strings.Join(loaded, "\x01")
 }
 
+func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSnapshot) {
+	if l.current == nil || !l.current.Available || snapshot == nil || !snapshot.Available || len(l.jobs) == 0 {
+		return
+	}
+	live := make(map[string]*wire.LocalModelDownloadProgress)
+	for i := range l.current.Models {
+		model := &l.current.Models[i]
+		activeJob := l.jobs[model.ID]
+		if activeJob != nil && activeJob.action.Name == ActionDownload && model.State == "downloading" && model.Download != nil {
+			live[model.ID] = model.Download
+		}
+	}
+	if len(live) == 0 {
+		return
+	}
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		prevDL, ok := live[model.ID]
+		if !ok {
+			continue
+		}
+		switch model.State {
+		case "downloading":
+			model.Download = mergeModelDownloadProgress(prevDL, model.Download)
+			model.Endpoint = nil
+			model.ConcurrencyProbing = nil
+			model.Error = nil
+			model.Note = nil
+		case "absent":
+			model.State = "downloading"
+			model.Download = cloneDownloadProgress(prevDL)
+			model.Endpoint = nil
+			model.ConcurrencyProbing = nil
+			model.Error = nil
+			model.Note = nil
+		}
+	}
+}
+
 func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
+	l.preserveSupervisedDownloadsLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	l.current = &snapshot
 	if snapshot.Available {
@@ -2204,14 +2244,15 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 		}
 	}
 	var final *libraryEvent
-	phase := ""
+	phaseGroup := ""
 	for event := range events {
 		switch event.Event {
 		case "progress":
 			reply(nil)
-			if event.Phase != phase {
-				phase = event.Phase
-				if event.Phase == "download" {
+			nextGroup := libraryPhaseGroup(event.Phase)
+			if nextGroup != phaseGroup {
+				phaseGroup = nextGroup
+				if nextGroup == "download" {
 					// Publish downloading right away so refreshes do not see the
 					// stale absent state while library status runs. Loads wait for
 					// phaseStarted so pool reservations and unloads appear atomically.
@@ -2310,10 +2351,16 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		l.reconcile(snapshot)
 		return
 	}
-	applyProgress(&snapshot, event)
+	if event.Phase == "load" || event.Phase == "warm" {
+		applyProgress(&snapshot, event)
+	}
 	l.reconcileProbes(&snapshot)
 	l.publishMu.Lock()
 	l.mu.Lock()
+	l.preserveSupervisedDownloadsLocked(&snapshot)
+	if event.Phase != "load" && event.Phase != "warm" {
+		applyProgress(&snapshot, event)
+	}
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
 	key := loadedKey(snapshot)
 	changed := l.loaded != nil && *l.loaded != key
@@ -2397,6 +2444,17 @@ func (l *Library) publishProgressLocked() {
 	l.publish(snapshot)
 }
 
+// libraryPhaseGroup collapses download and verify into one reservation phase so
+// multi-file verification flips do not spawn redundant library status reads.
+func libraryPhaseGroup(phase string) string {
+	switch phase {
+	case "download", "verify":
+		return "download"
+	default:
+		return phase
+	}
+}
+
 // applyProgress moves the progress line's model into downloading or
 // loading. It reports whether the snapshot changed.
 func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool {
@@ -2408,17 +2466,28 @@ func applyProgress(snapshot *wire.LocalModelsSnapshot, event libraryEvent) bool 
 		}
 		switch event.Phase {
 		case "download", "verify":
-			progress := &wire.LocalModelDownloadProgress{
-				Step: event.Phase, DoneBytes: bytesValue(event.Done), TotalBytes: bytesValue(event.Total),
+			var prevDownload *wire.LocalModelDownloadProgress
+			if model.State == "downloading" {
+				prevDownload = model.Download
+			}
+			incoming := &wire.LocalModelDownloadProgress{
+				Step:       event.Phase,
+				DoneBytes:  bytesValue(event.Done),
+				TotalBytes: bytesValue(event.Total),
+				Source:     clip(strings.TrimSpace(event.Source), 200),
 			}
 			if event.Phase == "download" {
 				rate := bytesValue(event.BytesPerSecond)
-				progress.BytesPerSecond = &rate
-				if source := clip(strings.TrimSpace(event.Source), 200); source != "" {
-					progress.Source = source
-				}
+				incoming.BytesPerSecond = &rate
 			}
-			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", progress, nil, nil, nil, nil
+			merged := mergeModelDownloadProgress(prevDownload, incoming)
+			if model.State == "downloading" &&
+				modelDownloadProgressEqual(model.Download, merged) &&
+				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
+				model.Error == nil && model.Note == nil {
+				return false
+			}
+			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "downloading", merged, nil, nil, nil, nil
 		case "load", "warm":
 			model.State, model.Download, model.Endpoint, model.ConcurrencyProbing, model.Error, model.Note = "loading", nil, nil, nil, nil, nil
 		default:
@@ -2608,27 +2677,25 @@ func applyDiskLibraryJob(snapshot *wire.LocalModelsSnapshot, job diskLibraryJob)
 			if model.Download != nil {
 				prevStep = model.Download.Step
 			}
-			if model.State == "downloading" && model.Download != nil &&
-				model.Download.Step == step &&
-				model.Download.DoneBytes == job.Done &&
-				model.Download.TotalBytes == job.Total &&
-				equalUint64Ptr(model.Download.BytesPerSecond, ratePtr) &&
+			merged := mergeModelDownloadProgress(model.Download, &wire.LocalModelDownloadProgress{
+				Step:           step,
+				DoneBytes:      job.Done,
+				TotalBytes:     job.Total,
+				BytesPerSecond: ratePtr,
+			})
+			if model.State == "downloading" &&
+				modelDownloadProgressEqual(model.Download, merged) &&
 				model.Endpoint == nil && model.ConcurrencyProbing == nil &&
 				model.Error == nil && model.Note == nil {
 				return false, false
 			}
 			model.State = "downloading"
-			model.Download = &wire.LocalModelDownloadProgress{
-				Step:           step,
-				DoneBytes:      job.Done,
-				TotalBytes:     job.Total,
-				BytesPerSecond: ratePtr,
-			}
+			model.Download = merged
 			model.Endpoint = nil
 			model.ConcurrencyProbing = nil
 			model.Error = nil
 			model.Note = nil
-			return true, prevState != "downloading" || prevStep != step
+			return true, shouldPublishDownloadImmediately(prevState, prevStep, merged.Step, merged.DoneBytes, merged.TotalBytes)
 		case "load":
 			if model.State == "loading" && model.Download == nil &&
 				model.Endpoint == nil && model.ConcurrencyProbing == nil &&

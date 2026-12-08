@@ -1115,3 +1115,147 @@ func TestApplyTtsProgressScopesByAction(t *testing.T) {
 		t.Fatalf("load step=prepare models = %+v", snap.Models)
 	}
 }
+
+func TestTtsDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
+	fake := newFakeTool(t)
+	const total uint64 = 683_000_000
+	statusDoc := func(modelState string, download map[string]any) map[string]any {
+		modelRow := map[string]any{
+			"id":                  "moss-tts-nano-100m",
+			"name":                "MOSS TTS Nano",
+			"engine":              "moss-tts",
+			"languages":           []string{"zh", "en"},
+			"language_count":      20,
+			"license":             "Apache-2.0",
+			"license_url":         "https://example.com/apache-2.0",
+			"disk_size_bytes":     total,
+			"vram_estimate_bytes": 0,
+			"ram_estimate_bytes":  800_000_000,
+			"gpu_supported":       false,
+			"streaming":           true,
+			"sample_rate":         48000,
+			"supports_clone":      false,
+			"voice_count":         2,
+			"state":               modelState,
+			"active":              false,
+		}
+		if download != nil {
+			modelRow["download"] = download
+		}
+		return map[string]any{
+			"schema":       ttsStatusSchema,
+			"observed_at":  "2026-12-08T00:00:00Z",
+			"tool_version": "0.1.0.dev113",
+			"config":       map[string]any{"use_gpu": false, "keep_loaded_seconds": 900},
+			"runtime":      map[string]any{"running": false, "state": "stopped", "requested_device": "cpu", "effective_device": "cpu", "active_sessions": 0, "keep_loaded_seconds": 900},
+			"models":       []map[string]any{modelRow},
+		}
+	}
+
+	fake.write("tts-status.json", statusDoc("absent", nil))
+	afterBytes, err := json.Marshal(statusDoc("idle", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gateMid := filepath.Join(fake.state, "tts-mono-mid")
+	gateEnd := filepath.Join(fake.state, "tts-mono-end")
+	for _, path := range []string{gateMid, gateEnd} {
+		if err := os.WriteFile(path, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		_ = os.Remove(gateMid)
+		_ = os.Remove(gateEnd)
+	}()
+
+	fake.write("tts-download-script.json", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"moss-tts-nano-100m","step":"download","done_bytes":39000000,"total_bytes":683000000,"bytes_per_second":9000000,"source":"modelscope","connections":4}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"moss-tts-nano-100m","step":"verify","done_bytes":8388608,"total_bytes":683000000,"bytes_per_second":0,"source":"huggingface","connections":0}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"moss-tts-nano-100m","step":"download","done_bytes":160000000,"total_bytes":683000000,"bytes_per_second":11000000,"source":"modelscope","connections":4}`)},
+			{WaitFile: "tts-mono-mid", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"moss-tts-nano-100m","step":"verify","done_bytes":683000000,"total_bytes":683000000,"bytes_per_second":0,"source":"huggingface","connections":0}`)},
+			{WaitFile: "tts-mono-end", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"result","ok":true,"model":"moss-tts-nano-100m","detail":"downloaded"}`)},
+		},
+		StatusAfter: afterBytes,
+		Exit:        0,
+	})
+
+	var pubMu sync.Mutex
+	var published []wire.LocalTtsSnapshot
+	lib := NewTts(TtsOptions{
+		Tool:             &fake.tool,
+		Environment:      fakeSpeechEnv(),
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		ProgressInterval: 20 * time.Millisecond,
+		Publish: func(s wire.LocalTtsSnapshot) {
+			pubMu.Lock()
+			published = append(published, s)
+			pubMu.Unlock()
+		},
+	})
+	defer lib.Close()
+
+	lib.Refresh(context.Background())
+	if refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionDownload, Model: "moss-tts-nano-100m"}, time.Now().Add(5*time.Second)); !answered || refusal != nil {
+		t.Fatalf("download Act = (%+v, %v), want (nil, true)", refusal, answered)
+	}
+
+	waitFor(t, "tts progress reaches 160MB", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil && snap.Models[0].Download.DoneBytes == 160_000_000 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Concurrent stale Refresh must not roll live 160 MB progress back to 12 MB or absent.
+	fake.write("tts-status.json", statusDoc("downloading", map[string]any{
+		"step": "download", "done_bytes": 12_000_000, "total_bytes": total, "bytes_per_second": 2_000_000, "source": "modelscope",
+	}))
+	staleRefresh := lib.Refresh(context.Background())
+	if len(staleRefresh.Models) != 1 || staleRefresh.Models[0].State != "downloading" || staleRefresh.Models[0].Download == nil || staleRefresh.Models[0].Download.DoneBytes != 160_000_000 {
+		t.Fatalf("stale TTS Refresh rolled back progress: %+v", staleRefresh.Models)
+	}
+
+	_ = os.Remove(gateMid)
+	waitFor(t, "tts final verify 683MB", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil && snap.Models[0].Download.Step == "verify" && snap.Models[0].Download.DoneBytes == total {
+				return true
+			}
+		}
+		return false
+	})
+
+	_ = os.Remove(gateEnd)
+	waitFor(t, "tts reaches idle", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		last := published[len(published)-1]
+		return len(last.Models) == 1 && last.Models[0].State == "idle"
+	})
+
+	pubMu.Lock()
+	defer pubMu.Unlock()
+	var highWater uint64
+	for _, snap := range published {
+		if len(snap.Models) != 1 || snap.Models[0].State != "downloading" || snap.Models[0].Download == nil {
+			continue
+		}
+		dl := snap.Models[0].Download
+		if dl.DoneBytes < highWater {
+			t.Fatalf("TTS published regressed DoneBytes %d after %d", dl.DoneBytes, highWater)
+		}
+		if dl.Source != "modelscope" {
+			t.Fatalf("TTS flashed source %q during download/verify, want modelscope", dl.Source)
+		}
+		highWater = dl.DoneBytes
+	}
+}

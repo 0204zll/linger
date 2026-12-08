@@ -75,8 +75,7 @@ import {
   speechModelDetailsMeta,
   speechModelDisplayName,
   speechUnavailableMessage,
-  steadyModelDownload,
-  type SteadyModelDownload,
+  useSteadyModelDownload,
 } from "./voice-speech-copy";
 
 export interface VoiceLocalModelsSectionProps {
@@ -945,18 +944,11 @@ function SpeechModelRow({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
-  const [steady, setSteady] = useState<SteadyModelDownload | null>(null);
-  const nextSteady = steadyModelDownload(steady, model.state, model.download);
-  if (nextSteady !== steady) setSteady(nextSteady);
-  const download: TeamHubLocalSpeechModel["download"] =
-    model.download && nextSteady
-      ? {
-          ...model.download,
-          bytes_per_second: nextSteady.bytesPerSecond,
-          done_bytes: nextSteady.doneBytes,
-          step: nextSteady.verifying ? "verify" : "download",
-        }
-      : model.download;
+  const { download } = useSteadyModelDownload(
+    model.id,
+    model.state,
+    model.download,
+  );
 
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
@@ -973,9 +965,7 @@ function SpeechModelRow({
   const needsDisclosure = requiresLicenseDisclosure(model);
   const licenseName = formatLicenseDisplayName(model.license);
   const displayName = speechModelDisplayName(model.name, model.id);
-  const progressPercent = isVerifying
-    ? 100
-    : formatSpeechDownloadPercent(download);
+  const progressPercent = formatSpeechDownloadPercent(download);
   const sizeLabel = formatSpeechSize(model.disk_size_bytes, t);
   const description = speechModelDescription(model, t);
   const detailsMeta = speechModelDetailsMeta(model);

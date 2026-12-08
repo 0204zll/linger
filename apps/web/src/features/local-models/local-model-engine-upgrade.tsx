@@ -20,6 +20,7 @@ import type {
   LocalModelsView,
 } from "./local-models-queries";
 import { joinList, type ModelEntry } from "./local-models-rules";
+import { useSteadyModelDownload } from "./steady-download";
 
 /** Extracts busy Agent names from a 409 AGENT_HAS_ACTIVE_RUNS error detail list. */
 export function parseBusyAgentNames(
@@ -75,28 +76,23 @@ function upgradeActionLabel(
     : t(m.engineUpgradeActionGeneric);
 }
 
-function stagingProgressPercent(update: LocalModelEngineUpdate): number {
-  const progress = update.progress;
-  if (!progress || !progress.total_bytes) return 0;
-  return Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round((progress.done_bytes / progress.total_bytes) * 100),
-    ),
-  );
-}
-
 function EngineUpgradeStagingView({
+  modelId,
   modelName,
   update,
 }: {
+  modelId: string;
   modelName: string;
   update: LocalModelEngineUpdate;
 }) {
   const t = useT();
-  const percent = stagingProgressPercent(update);
-  const progress = update.progress;
+  const { download: steadyProgress, steady } = useSteadyModelDownload(
+    modelId,
+    "downloading",
+    update.progress,
+  );
+  const progress = steadyProgress ?? update.progress;
+  const percent = steady?.percent ?? 0;
   const totalBytes = progress?.total_bytes ?? update.download_bytes ?? 0;
   const doneBytes = progress?.done_bytes ?? 0;
   const speedBps = progress?.bytes_per_second;
@@ -184,7 +180,13 @@ export function LocalModelEngineUpgradeSection({
   const canAct = view.viewer_is_owner && !offline && !disabled;
 
   if (state === "staging") {
-    return <EngineUpgradeStagingView modelName={model.name} update={update} />;
+    return (
+      <EngineUpgradeStagingView
+        modelId={model.id}
+        modelName={model.name}
+        update={update}
+      />
+    );
   }
 
   if (state === "waiting_for_idle") {

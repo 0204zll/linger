@@ -9,6 +9,14 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { downloadSourceMessage } from "@/features/local-models/download-source-label";
 import { formatRemainingTime } from "@/features/local-models/local-models-rules";
+export {
+  applySteadyDownload,
+  steadyModelDownload,
+  useSteadyModelDownload,
+  useSteadyModelDownloads,
+  type MonotonicDownloadInput,
+  type SteadyModelDownload,
+} from "@/features/local-models/steady-download";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 
@@ -152,9 +160,11 @@ export function formatSpeechDownloadStats(
   if (download.step === "verify") {
     return withDownloadSource(t(m.downloadStepVerify), download.source, t);
   }
-  // Until the first bytes arrive the kit is still resolving the source.
+  // Until the first bytes arrive the kit is still resolving the source, so omit
+  // any placeholder mirror label (such as the kit's default "huggingface") until
+  // bytes actually transfer.
   if (download.done_bytes === 0) {
-    return withDownloadSource(t(m.downloadStarting), download.source, t);
+    return t(m.downloadStarting);
   }
   const percent = formatSpeechDownloadPercent(download);
   const done = formatSpeechSize(download.done_bytes, t);
@@ -190,41 +200,6 @@ export function formatSpeechDownloadStats(
     download.source,
     t,
   );
-}
-
-/**
- * Monotonic download progress state so bars never run backwards when a kit
- * restarts byte counts while verifying a downloaded model file.
- */
-export interface SteadyModelDownload {
-  readonly bytesPerSecond: number;
-  readonly doneBytes: number;
-  readonly verifying: boolean;
-}
-
-export function steadyModelDownload(
-  previous: SteadyModelDownload | null,
-  state: string,
-  download: TeamHubLocalSpeechModel["download"],
-): SteadyModelDownload | null {
-  if (state !== "downloading" || !download) return null;
-  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
-  const verifying =
-    download.step === "verify" ||
-    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
-  const bytesPerSecond =
-    download.bytes_per_second > 0
-      ? download.bytes_per_second
-      : (previous?.bytesPerSecond ?? 0);
-  if (
-    previous &&
-    previous.doneBytes === doneBytes &&
-    previous.verifying === verifying &&
-    previous.bytesPerSecond === bytesPerSecond
-  ) {
-    return previous;
-  }
-  return { bytesPerSecond, doneBytes, verifying };
 }
 
 /**

@@ -1164,3 +1164,186 @@ func TestMapSpeechStatusDeduplicatesAndCapsAt64Models(t *testing.T) {
 		t.Fatalf("second row should skip duplicate id, got %+v", snap.Models[1])
 	}
 }
+
+func TestSpeechDownloadMonotonicAcrossVerifyAndRefreshRace(t *testing.T) {
+	fake := newFakeTool(t)
+	const total uint64 = 941_000_000
+	statusDoc := func(modelState string, download map[string]any) map[string]any {
+		modelRow := map[string]any{
+			"id":                  "qwen3-asr-0.6b",
+			"name":                "Qwen3 ASR 0.6B",
+			"engine":              "qwen-asr",
+			"languages":           []string{"zh", "en"},
+			"language_count":      30,
+			"quality_rating":      "high-multilingual",
+			"license":             "Apache-2.0",
+			"license_url":         "https://example.com/apache-2.0",
+			"disk_size_bytes":     total,
+			"vram_estimate_bytes": 1_500_000_000,
+			"ram_estimate_bytes":  1_500_000_000,
+			"gpu_supported":       true,
+			"state":               modelState,
+			"active":              false,
+		}
+		if download != nil {
+			modelRow["download"] = download
+		}
+		return map[string]any{
+			"schema":       speechStatusSchema,
+			"observed_at":  "2026-12-08T00:00:00Z",
+			"tool_version": "0.1.0.dev113",
+			"config":       map[string]any{"use_gpu": true, "keep_loaded_seconds": 900, "language": "auto"},
+			"runtime":      map[string]any{"running": false, "state": "stopped", "requested_device": "auto", "effective_device": "cpu", "active_sessions": 0, "keep_loaded_seconds": 900},
+			"models":       []map[string]any{modelRow},
+		}
+	}
+
+	fake.write("speech-status.json", statusDoc("absent", nil))
+	afterBytes, err := json.Marshal(statusDoc("idle", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gateMid := filepath.Join(fake.state, "speech-mono-mid")
+	gateEnd := filepath.Join(fake.state, "speech-mono-end")
+	for _, path := range []string{gateMid, gateEnd} {
+		if err := os.WriteFile(path, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		_ = os.Remove(gateMid)
+		_ = os.Remove(gateEnd)
+	}()
+
+	fake.write("speech-download-script.json", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"download","done_bytes":42000000,"total_bytes":941000000,"bytes_per_second":15000000,"source":"modelscope","connections":4}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"verify","done_bytes":8388608,"total_bytes":941000000,"bytes_per_second":0,"source":"huggingface","connections":0}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"download","done_bytes":16000000,"total_bytes":941000000,"bytes_per_second":12000000,"source":"modelscope","connections":4}`)},
+			{DelayMS: 30, Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"download","done_bytes":180000000,"total_bytes":941000000,"bytes_per_second":15000000,"source":"modelscope","connections":4}`)},
+			{WaitFile: "speech-mono-mid", Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"verify","done_bytes":941000000,"total_bytes":941000000,"bytes_per_second":0,"source":"huggingface","connections":0}`)},
+			{WaitFile: "speech-mono-end", Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"result","ok":true,"model":{"id":"qwen3-asr-0.6b","state":"idle"}}`)},
+		},
+		StatusAfter: afterBytes,
+		Exit:        0,
+	})
+
+	var pubMu sync.Mutex
+	var published []wire.LocalSpeechSnapshot
+	lib := NewSpeech(SpeechOptions{
+		Tool:             &fake.tool,
+		Environment:      fakeSpeechEnv(),
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		ProgressInterval: 20 * time.Millisecond,
+		Publish: func(s wire.LocalSpeechSnapshot) {
+			pubMu.Lock()
+			published = append(published, s)
+			pubMu.Unlock()
+		},
+	})
+	defer lib.Close()
+
+	lib.Refresh(context.Background())
+	if refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionDownload, Model: "qwen3-asr-0.6b"}, time.Now().Add(5*time.Second)); !answered || refusal != nil {
+		t.Fatalf("download Act = (%+v, %v), want (nil, true)", refusal, answered)
+	}
+
+	waitFor(t, "speech progress reaches 180MB", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil && snap.Models[0].Download.DoneBytes == 180_000_000 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Concurrent Refresh reading stale disk progress (10 MB) must not roll back live 180 MB progress.
+	fake.write("speech-status.json", statusDoc("downloading", map[string]any{
+		"step": "download", "done_bytes": 10_000_000, "total_bytes": total, "bytes_per_second": 1_000_000, "source": "modelscope",
+	}))
+	staleRefresh := lib.Refresh(context.Background())
+	if len(staleRefresh.Models) != 1 || staleRefresh.Models[0].State != "downloading" || staleRefresh.Models[0].Download == nil || staleRefresh.Models[0].Download.DoneBytes != 180_000_000 {
+		t.Fatalf("stale downloading Refresh rolled back progress: %+v", staleRefresh.Models)
+	}
+
+	// Concurrent Refresh seeing stale absent state while job is still supervised must keep downloading at 180 MB.
+	fake.write("speech-status.json", statusDoc("absent", nil))
+	absentRefresh := lib.Refresh(context.Background())
+	if len(absentRefresh.Models) != 1 || absentRefresh.Models[0].State != "downloading" || absentRefresh.Models[0].Download == nil || absentRefresh.Models[0].Download.DoneBytes != 180_000_000 {
+		t.Fatalf("stale absent Refresh clobbered active download: %+v", absentRefresh.Models)
+	}
+
+	_ = os.Remove(gateMid)
+	waitFor(t, "speech final verify 941MB", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].Download != nil && snap.Models[0].Download.Step == "verify" && snap.Models[0].Download.DoneBytes == total {
+				return true
+			}
+		}
+		return false
+	})
+
+	_ = os.Remove(gateEnd)
+	waitFor(t, "speech reaches idle", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		last := published[len(published)-1]
+		return len(last.Models) == 1 && last.Models[0].State == "idle"
+	})
+
+	pubMu.Lock()
+	var highWater uint64
+	for _, snap := range published {
+		if len(snap.Models) != 1 || snap.Models[0].State != "downloading" || snap.Models[0].Download == nil {
+			continue
+		}
+		dl := snap.Models[0].Download
+		if dl.DoneBytes < highWater {
+			pubMu.Unlock()
+			t.Fatalf("speech published regressed DoneBytes %d after %d", dl.DoneBytes, highWater)
+		}
+		if dl.Source != "modelscope" {
+			pubMu.Unlock()
+			t.Fatalf("speech flashed source %q during download/verify, want modelscope", dl.Source)
+		}
+		highWater = dl.DoneBytes
+	}
+	pubMu.Unlock()
+
+	// A brand-new download after the model returns to absent starts cleanly from a low byte count.
+	gateSecond := filepath.Join(fake.state, "speech-mono-second")
+	if err := os.WriteFile(gateSecond, []byte("hold"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(gateSecond) }()
+
+	fake.write("speech-status.json", statusDoc("absent", nil))
+	lib.Refresh(context.Background())
+	fake.write("speech-download-script.json", fakeScript{
+		Lines: []fakeLine{
+			{Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"progress","model":"qwen3-asr-0.6b","step":"download","done_bytes":5000000,"total_bytes":941000000,"bytes_per_second":10000000,"source":"modelscope","connections":4}`)},
+			{WaitFile: "speech-mono-second", Line: json.RawMessage(`{"schema":"localmodels.speech-event/v1","event":"result","ok":true,"model":{"id":"qwen3-asr-0.6b","state":"idle"}}`)},
+		},
+		StatusAfter: afterBytes,
+		Exit:        0,
+	})
+	if refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionDownload, Model: "qwen3-asr-0.6b"}, time.Now().Add(5*time.Second)); !answered || refusal != nil {
+		t.Fatalf("second download Act = (%+v, %v), want (nil, true)", refusal, answered)
+	}
+	waitFor(t, "second download starts cleanly at 5MB", func() bool {
+		pubMu.Lock()
+		defer pubMu.Unlock()
+		for _, snap := range published {
+			if len(snap.Models) == 1 && snap.Models[0].State == "downloading" && snap.Models[0].Download != nil && snap.Models[0].Download.DoneBytes == 5_000_000 {
+				return true
+			}
+		}
+		return false
+	})
+	_ = os.Remove(gateSecond)
+}

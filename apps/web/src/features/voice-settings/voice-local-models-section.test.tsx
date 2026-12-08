@@ -1278,6 +1278,74 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).queryByText(/4%/)).not.toBeInTheDocument();
   });
 
+  it("holds intermediate multi-file verify at cumulative percent without jumping to 100% or rolling back", async () => {
+    const MB = 1024 * 1024;
+    const total = 941 * MB;
+    const { state } = setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 15 * MB,
+          done_bytes: 42 * MB,
+          source: "modelscope",
+          step: "download",
+          total_bytes: total,
+        },
+        state: "downloading",
+      }),
+    );
+    const row = (await screen.findByText("SenseVoice")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "4",
+    );
+
+    // Legacy 8 MiB verify drop with default huggingface source must hold 4% and ModelScope.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 8 * MB,
+          source: "huggingface",
+          step: "verify",
+          total_bytes: total,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:03Z",
+    );
+    await waitFor(() =>
+      expect(within(row).getByText("Verifying… · ModelScope")).toBeVisible(),
+    );
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "4",
+    );
+
+    // Next file advances to 216 MB (23%) cleanly without snapping back from 100%.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 18 * MB,
+          done_bytes: 216 * MB,
+          source: "modelscope",
+          step: "download",
+          total_bytes: total,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:05Z",
+    );
+    await waitFor(() =>
+      expect(within(row).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "23",
+      ),
+    );
+    expect(within(row).getByText(/23% · 216 MB \/ 941 MB/u)).toBeVisible();
+  });
+
   it("shows a runtime that cannot load the selected model as an error with next steps", async () => {
     const detail =
       "sensevoice-small worker crashed 2 times in a row with exit status 3221225477";

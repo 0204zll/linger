@@ -704,4 +704,114 @@ describe("Local model in-place engine upgrade UI", () => {
       { action: "cancel" },
     ]);
   });
+
+  it("keeps staging progress monotonic across archive drops, unknown-total verify, and sibling model switches", () => {
+    const firstModel = makeModel(
+      { id: "qwen3-4b:Q4_K_M", name: "Qwen3 4B" },
+      {
+        available: true,
+        download_bytes: 100_000_000,
+        progress: {
+          bytes_per_second: 10_000_000,
+          done_bytes: 40_000_000,
+          step: "download",
+          total_bytes: 100_000_000,
+        },
+        reuses_weights: true,
+        upgrade_state: "staging",
+        upgradeable: true,
+      },
+    );
+    const { rerender } = render(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(firstModel, "loaded")}
+        view={makeView(firstModel)}
+      />,
+    );
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+      "40",
+    );
+
+    // Next archive resets done_bytes to a smaller single-archive total (15/20 = 75% > 40%):
+    // must keep 40% instead of dropping done_bytes and jumping to 75%.
+    const archiveDrop = makeModel(
+      { id: "qwen3-4b:Q4_K_M", name: "Qwen3 4B" },
+      {
+        available: true,
+        download_bytes: 100_000_000,
+        progress: {
+          bytes_per_second: 12_000_000,
+          done_bytes: 15_000_000,
+          step: "download",
+          total_bytes: 20_000_000,
+        },
+        reuses_weights: true,
+        upgrade_state: "staging",
+        upgradeable: true,
+      },
+    );
+    rerender(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(archiveDrop, "loaded")}
+        view={makeView(archiveDrop)}
+      />,
+    );
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+      "40",
+    );
+
+    // Switching to a sibling quantization sharing the same display name resets by model.id.
+    const siblingVerify = makeModel(
+      { id: "qwen3-4b:Q8_0", name: "Qwen3 4B" },
+      {
+        available: true,
+        download_bytes: 0,
+        progress: {
+          bytes_per_second: 0,
+          done_bytes: 0,
+          step: "verify",
+          total_bytes: 0,
+        },
+        reuses_weights: true,
+        upgrade_state: "staging",
+        upgradeable: true,
+      },
+    );
+    rerender(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(siblingVerify, "loaded")}
+        view={makeView(siblingVerify)}
+      />,
+    );
+    // Unknown-total verify uses steady.percent (100%) instead of 0%.
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+      "100",
+    );
+
+    const siblingFresh = makeModel(
+      { id: "qwen3-4b:Q6_K", name: "Qwen3 4B" },
+      {
+        available: true,
+        download_bytes: 100_000_000,
+        progress: {
+          bytes_per_second: 10_000_000,
+          done_bytes: 12_000_000,
+          step: "download",
+          total_bytes: 100_000_000,
+        },
+        reuses_weights: true,
+        upgrade_state: "staging",
+        upgradeable: true,
+      },
+    );
+    rerender(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(siblingFresh, "loaded")}
+        view={makeView(siblingFresh)}
+      />,
+    );
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+      "12",
+    );
+  });
 });

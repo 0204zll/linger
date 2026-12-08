@@ -261,7 +261,7 @@ func TestLibraryPollAdoptedWatchesDiskJobWithZeroPythonForks(t *testing.T) {
 	selfIdent := currentTestProcessIdentity(t)
 
 	downloading := model(testModel, "downloading")
-	downloading["progress"] = map[string]any{"phase": "download", "done": 100, "total": 1000, "bytes_per_second": 10}
+	downloading["download"] = map[string]any{"step": "download", "done_bytes": 100, "total_bytes": 1000, "bytes_per_second": 10}
 	fake.write("status.json", status(downloading))
 
 	writeDiskJobFiles(t, fake.state, "library", testModel, map[string]any{

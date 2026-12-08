@@ -26,6 +26,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { voiceModelRowKey } from "./use-voice-model-action-state";
 import { VoiceModelFeatureBadge } from "./voice-model-feature-badge";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
@@ -35,6 +36,7 @@ import {
   formatSpeechSize,
   isGpuDevice,
   speechModelDisplayName,
+  useSteadyModelDownload,
 } from "./voice-speech-copy";
 import {
   requiresTtsLicenseDisclosure,
@@ -51,6 +53,7 @@ export interface VoiceTtsModelRowProps {
   computerName?: string;
   computerOffline: boolean;
   engine: "local" | "system";
+  getPendingAction?: (modelId: string) => string | undefined;
   isError: boolean;
   isLoading: boolean;
   localSpeech: boolean;
@@ -62,7 +65,6 @@ export interface VoiceTtsModelRowProps {
   onRetryQuery: () => void;
   onSelectModel: (modelId: string) => void;
   onSwitchToSystem: () => void;
-  pendingAction?: { action: string; modelId: string } | null;
   refreshing: boolean;
   savingSettings: boolean;
   selectedModel?: TeamHubLocalTtsModel;
@@ -84,6 +86,7 @@ export function VoiceTtsModelRow({
   computerName,
   computerOffline,
   engine,
+  getPendingAction,
   isError,
   isLoading,
   localSpeech,
@@ -95,7 +98,6 @@ export function VoiceTtsModelRow({
   onRetryQuery,
   onSelectModel,
   onSwitchToSystem,
-  pendingAction,
   refreshing,
   savingSettings,
   selectedModel,
@@ -218,22 +220,20 @@ export function VoiceTtsModelRow({
       const isRuntimeFailed =
         runtime?.state === "error" &&
         (!runtime.active_model || runtime.active_model === model.id);
+      const rowKey = voiceModelRowKey(computerId ?? "", model.id);
       return (
         <TtsModelListItem
           canAct={canAct && !computerOffline}
           isOwner={view?.viewer_is_owner !== false}
           isSelected={engine === "local" && selectedModel?.id === model.id}
-          key={model.id}
+          key={rowKey}
           model={model}
           onCancel={() => onCancel(model)}
           onDownload={() => onDownload(model)}
           onRemoveRequest={() => onRemoveRequest(model)}
           onUse={() => onSelectModel(model.id)}
-          pendingAction={
-            pendingAction?.modelId === model.id
-              ? pendingAction.action
-              : undefined
-          }
+          pendingAction={getPendingAction?.(model.id)}
+          rowKey={rowKey}
           runtimeEffectiveDevice={
             runtime?.active_model === model.id
               ? runtime.effective_device
@@ -287,6 +287,7 @@ function TtsModelListItem({
   onRemoveRequest,
   onUse,
   pendingAction,
+  rowKey,
   runtimeEffectiveDevice,
   runtimeFailed = false,
   savingSettings,
@@ -300,12 +301,18 @@ function TtsModelListItem({
   onRemoveRequest: () => void;
   onUse: () => void;
   pendingAction?: string;
+  rowKey: string;
   runtimeEffectiveDevice?: string | null;
   runtimeFailed?: boolean;
   savingSettings: boolean;
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
+  const { download } = useSteadyModelDownload(
+    rowKey,
+    model.state,
+    model.download,
+  );
 
   const displayName = speechModelDisplayName(model.name, model.id);
   const isDownloading =
@@ -326,7 +333,7 @@ function TtsModelListItem({
   const errorMessage =
     model.error?.message ?? (runtimeFailed ? t(m.runtimeError) : undefined);
 
-  const percent = formatSpeechDownloadPercent(model.download);
+  const percent = formatSpeechDownloadPercent(download);
   const sizeLabel = formatSpeechSize(model.disk_size_bytes, t);
   const description = ttsModelDescription(model, t);
   const detailsMeta = ttsModelDetailsMeta(model);
@@ -372,8 +379,8 @@ function TtsModelListItem({
       : pendingAction === "remove"
         ? t(m.endingRemove)
         : isDownloading
-          ? model.download
-            ? formatSpeechDownloadStats(model.download, t)
+          ? download
+            ? formatSpeechDownloadStats(download, t)
             : t(m.statusDownloading)
           : isLoading
             ? t(m.statusLoading)

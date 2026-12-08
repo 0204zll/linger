@@ -25,6 +25,7 @@ import type {
   TeamHubVoiceProviderKeyStatus,
 } from "@/features/teamhub/teamhub-types";
 import { ModelLicenseDialog } from "@/features/voice-settings/model-license-dialog";
+import { voiceModelRowKey } from "@/features/voice-settings/use-voice-model-action-state";
 import {
   describeVoiceProviderSaveError,
   VOICE_KEY_STORAGE_VARIABLE,
@@ -44,6 +45,7 @@ import {
   voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 import {
+  applySteadyDownload,
   formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
@@ -53,6 +55,7 @@ import {
   speechActionErrorCopy,
   speechModelDescription,
   speechModelDisplayName,
+  useSteadyModelDownloads,
 } from "@/features/voice-settings/voice-speech-copy";
 import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
@@ -617,7 +620,12 @@ function LocalQuickSetupPanel({
     },
     onMutate: (model) => {
       setError(null);
-      setCancelling(null);
+      const cancelKey = voiceModelRowKey(computerId ?? "", model.id);
+      setCancellingByModel((current) => {
+        if (!(cancelKey in current)) return current;
+        const { [cancelKey]: _cleared, ...rest } = current;
+        return rest;
+      });
       requestedFromObservedAtRef.current = speechQuery.data?.observed_at;
       setEnablingModelId(model.id);
     },
@@ -630,37 +638,44 @@ function LocalQuickSetupPanel({
     },
   });
 
-  const [cancelling, setCancelling] = useState<{
-    modelId: string;
-    observedAt: string | undefined;
-  } | null>(null);
+  const [cancellingByModel, setCancellingByModel] = useState<
+    Record<string, string | undefined>
+  >({});
   const cancelMutation = useMutation({
-    mutationFn: async (modelId: string) => {
-      if (!computerId) throw new Error("No online computer");
-      return actOnLocalComputerSpeech(client, tenantId, computerId, {
+    mutationFn: async ({
+      computerId: targetComputerId,
+      modelId,
+    }: {
+      readonly computerId: string;
+      readonly modelId: string;
+    }) =>
+      actOnLocalComputerSpeech(client, tenantId, targetComputerId, {
         action: "cancel",
         model_id: modelId,
+      }),
+    onError: (cause, { computerId: targetComputerId, modelId }) => {
+      const cancelKey = voiceModelRowKey(targetComputerId, modelId);
+      setCancellingByModel((current) => {
+        if (!(cancelKey in current)) return current;
+        const { [cancelKey]: _cleared, ...rest } = current;
+        return rest;
       });
-    },
-    onError: (cause) => {
-      setCancelling(null);
       const code = cause instanceof TeamHubError ? cause.code : undefined;
       setError(speechActionErrorCopy(code, t));
     },
-    onMutate: (modelId) => {
-      setEnablingModelId(null);
-      setCancelling({
-        modelId,
-        observedAt: speechQuery.data?.observed_at,
-      });
+    onMutate: ({ computerId: targetComputerId, modelId }) => {
+      const cancelKey = voiceModelRowKey(targetComputerId, modelId);
+      setEnablingModelId((current) => (current === modelId ? null : current));
+      setCancellingByModel((current) => ({
+        ...current,
+        [cancelKey]: speechQuery.data?.observed_at,
+      }));
       setError(null);
     },
-    onSettled: () => {
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
+    onSettled: (_data, _error, { computerId: targetComputerId }) => {
+      void queryClient.invalidateQueries({
+        queryKey: localSpeechQueryKey(tenantId, targetComputerId),
+      });
     },
   });
 
@@ -699,6 +714,7 @@ function LocalQuickSetupPanel({
   }
 
   const models = speechQuery.data?.models ?? [];
+  const steadyByModel = useSteadyModelDownloads(models, computerId ?? "");
 
   return (
     <div className="space-y-3.5">
@@ -724,13 +740,24 @@ function LocalQuickSetupPanel({
             const isReady = model.state === "idle" || model.state === "loaded";
             const isActivating =
               activateModel.isPending && enablingModelId === model.id;
-            const percent = formatSpeechDownloadPercent(model.download);
+            const download = applySteadyDownload(
+              model.download,
+              steadyByModel[model.id] ?? null,
+            );
+            const percent = formatSpeechDownloadPercent(download);
             const displayName = speechModelDisplayName(model.name, model.id);
             const needsDisclosure = requiresLicenseDisclosure(model);
             const licenseName = formatLicenseDisplayName(model.license);
+            const cancelKey = voiceModelRowKey(computerId, model.id);
+            const isCancellingModel =
+              (cancelMutation.isPending &&
+                cancelMutation.variables?.computerId === computerId &&
+                cancelMutation.variables?.modelId === model.id) ||
+              (cancelKey in cancellingByModel &&
+                speechQuery.data?.observed_at === cancellingByModel[cancelKey]);
             const liveAnnouncement = formatDownloadLiveAnnouncement({
               displayName,
-              download: model.download,
+              download,
               isDownloading,
               progressPercent: percent,
               statusDownloadingText: t(vs.statusDownloading),
@@ -741,7 +768,7 @@ function LocalQuickSetupPanel({
               <div
                 className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
                 data-quick-speech-model={model.id}
-                key={model.id}
+                key={cancelKey}
               >
                 <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -761,8 +788,8 @@ function LocalQuickSetupPanel({
                       </p>
                       {isDownloading ? (
                         <p className="mt-1 text-xs tabular-nums text-app-info">
-                          {model.download
-                            ? formatSpeechDownloadStats(model.download, t)
+                          {download
+                            ? formatSpeechDownloadStats(download, t)
                             : t(vs.statusDownloading)}
                         </p>
                       ) : null}
@@ -772,21 +799,14 @@ function LocalQuickSetupPanel({
                   <div className="flex shrink-0 items-center gap-2 pl-11 sm:pl-0">
                     {isDownloading ? (
                       <Button
-                        disabled={
-                          (cancelMutation.isPending &&
-                            cancelMutation.variables === model.id) ||
-                          (cancelling?.modelId === model.id &&
-                            speechQuery.data?.observed_at ===
-                              cancelling.observedAt)
+                        disabled={isCancellingModel}
+                        loading={isCancellingModel}
+                        onClick={() =>
+                          cancelMutation.mutate({
+                            computerId,
+                            modelId: model.id,
+                          })
                         }
-                        loading={
-                          (cancelMutation.isPending &&
-                            cancelMutation.variables === model.id) ||
-                          (cancelling?.modelId === model.id &&
-                            speechQuery.data?.observed_at ===
-                              cancelling.observedAt)
-                        }
-                        onClick={() => cancelMutation.mutate(model.id)}
                         size="compact"
                         tone="secondary"
                       >
