@@ -932,11 +932,34 @@ func queryMacEnableElectronAX(ctx context.Context, pid int) (bool, error) {
 	return res.Applied, nil
 }
 
+// queryOnceNoRetry dispatches a side-effecting helper request at most once and
+// wraps pre-dispatch failures with errNotSent so callers can distinguish
+// unattempted writes from unknown-outcome writes after dispatch.
+func (c *macCGQueryClient) queryOnceNoRetry(ctx context.Context, payload map[string]any) (json.RawMessage, error) {
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: %w", errNotSent, ctx.Err())
+	}
+	proc, _, err := c.ensureProcess(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNotSent, err)
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, macQueryHelperLookupTimeout)
+	raw, callErr := proc.call(lookupCtx, payload)
+	cancel()
+	if callErr == nil {
+		return raw, nil
+	}
+	if proc.isClosed() || errors.Is(callErr, errMacQueryHelperClosed) || (ctx.Err() == nil && errors.Is(callErr, context.DeadlineExceeded)) {
+		c.evictAndClose(proc)
+	}
+	return nil, callErr
+}
+
 func queryMacBackgroundAXType(ctx context.Context, pid int, text string, replaceAll bool) (macBackgroundAXTypeResult, error) {
 	if pid <= 0 {
 		return macBackgroundAXTypeResult{Status: "ineligible", Reason: "invalid_pid"}, nil
 	}
-	raw, err := defaultMacCGQueryClient.query(ctx, map[string]any{
+	raw, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, map[string]any{
 		"op":          "background_ax_type",
 		"pid":         pid,
 		"text":        text,

@@ -5793,6 +5793,9 @@ const bridgeBytecode =
       if (hasURL && !requestedOrigin) {
         throw new Error('ui.humanPage requires a valid http:// or https:// URL');
       }
+      if (optsObj.observe === false || optsObj.scope === 'none') {
+        throw new Error('ui.humanPage does not allow { observe: false } or { scope: "none" }; watched/signed-in sites must always observe every step');
+      }
       const allowDeepLink = optsObj.allowDeepLink === true || optsObj.allow_deep_link === true;
       const initialAdvisoryNote = hasURL && isNonRootPath(trimmedURL, requestedOrigin) ? humanPageDirectPathNote : '';
       const pickWid = sc => {

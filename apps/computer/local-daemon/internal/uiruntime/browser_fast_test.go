@@ -128,3 +128,40 @@ return { skipped: Boolean(v.snapshotSkipped), hasText: v.text.includes("Save") }
 		t.Fatalf("rollback browser_fast=false must not send scope:none: %v", offCalls)
 	}
 }
+
+func TestQuickJSSaveReceiptAndMemoNamespacesAndHumanPageRejectsObserveFalse(t *testing.T) {
+	t.Parallel()
+	var seenNamespaces []string
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		seenNamespaces = append(seenNamespaces, c.Namespace+"."+c.Method)
+		switch c.Namespace {
+		case "memo":
+			return json.RawMessage(`{"ok":true}`), nil
+		case "save_receipt":
+			if c.Method == "mark" {
+				return json.RawMessage(`{"ok":true}`), nil
+			}
+			return json.RawMessage(`{"verified":true,"size_bytes":42}`), nil
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	}, Limits{})
+	r.opts.Features = map[string]bool{"mask": true, "save_v2": true, "browser_fast": true}
+
+	out := execute(t, r, `
+const m = await ui.memo("total", 5192);
+let humanRejected = false;
+try {
+  await ui.humanPage("https://example.com", { observe: false });
+} catch (e) {
+  humanRejected = String(e).includes("observe: false");
+}
+return { m, humanRejected };
+`)
+	if !strings.Contains(string(out.Value), `"humanRejected":true`) {
+		t.Fatalf("expected humanPage({observe:false}) to reject, got %s", out.Value)
+	}
+	if !strings.Contains(strings.Join(seenNamespaces, ","), "memo.set") {
+		t.Fatalf("expected real QuickJS runtime to dispatch memo.set, got %v", seenNamespaces)
+	}
+}

@@ -212,17 +212,22 @@ func (w *windowShareWatcher) stopWindow(windowID uint32) {
 	if w == nil || windowID == 0 {
 		return
 	}
+	var unpauseCB func(bool)
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return
+	if !w.closed {
+		if _, ok := w.watched[windowID]; ok {
+			delete(w.watched, windowID)
+			if w.stdin != nil {
+				w.sendLocked(map[string]any{"stop": windowID})
+			}
+			if len(w.watched) == 0 {
+				unpauseCB = w.onPauseToggled
+			}
+		}
 	}
-	if _, ok := w.watched[windowID]; !ok {
-		return
-	}
-	delete(w.watched, windowID)
-	if w.stdin != nil {
-		w.sendLocked(map[string]any{"stop": windowID})
+	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
 	}
 }
 
@@ -234,43 +239,54 @@ func (w *windowShareWatcher) stopApp(bundleID string, pid int) {
 	if normalizedBundle == "" && pid <= 0 {
 		return
 	}
+	var unpauseCB func(bool)
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return
-	}
-	matched := false
-	for id, entry := range w.watched {
-		if (pid > 0 && entry.pid == pid) || (normalizedBundle != "" && strings.EqualFold(entry.bundleID, normalizedBundle)) {
-			delete(w.watched, id)
-			matched = true
+	if !w.closed {
+		matched := false
+		for id, entry := range w.watched {
+			if (pid > 0 && entry.pid == pid) || (normalizedBundle != "" && strings.EqualFold(entry.bundleID, normalizedBundle)) {
+				delete(w.watched, id)
+				matched = true
+			}
+		}
+		if matched {
+			if w.stdin != nil {
+				payload := map[string]any{}
+				if pid > 0 {
+					payload["pid"] = pid
+				}
+				if normalizedBundle != "" {
+					payload["bundle_id"] = strings.TrimSpace(bundleID)
+				}
+				w.sendLocked(map[string]any{"stop_app": payload})
+			}
+			if len(w.watched) == 0 {
+				unpauseCB = w.onPauseToggled
+			}
 		}
 	}
-	if !matched || w.stdin == nil {
-		return
+	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
 	}
-	payload := map[string]any{}
-	if pid > 0 {
-		payload["pid"] = pid
-	}
-	if normalizedBundle != "" {
-		payload["bundle_id"] = strings.TrimSpace(bundleID)
-	}
-	w.sendLocked(map[string]any{"stop_app": payload})
 }
 
 func (w *windowShareWatcher) stopAll() {
 	if w == nil {
 		return
 	}
+	var unpauseCB func(bool)
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed || len(w.watched) == 0 {
-		return
+	if !w.closed && len(w.watched) > 0 {
+		clear(w.watched)
+		if w.stdin != nil {
+			w.sendLocked(map[string]any{"stop_all": true})
+		}
+		unpauseCB = w.onPauseToggled
 	}
-	clear(w.watched)
-	if w.stdin != nil {
-		w.sendLocked(map[string]any{"stop_all": true})
+	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
 	}
 }
 
@@ -287,9 +303,13 @@ func (w *windowShareWatcher) close() {
 	stdin := w.stdin
 	cmd := w.cmd
 	done := w.done
+	unpauseCB := w.onPauseToggled
 	w.stdin, w.cmd, w.done = nil, nil, nil
 	clear(w.watched)
 	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -385,7 +405,14 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		stored, hadStored := w.watched[windowID]
 		delete(w.watched, windowID)
 		cb := w.onStopped
+		var unpauseCB func(bool)
+		if len(w.watched) == 0 {
+			unpauseCB = w.onPauseToggled
+		}
 		w.mu.Unlock()
+		if unpauseCB != nil {
+			unpauseCB(false)
+		}
 		pid := event.PID
 		bundleID := event.BundleID
 		if hadStored {
@@ -414,8 +441,10 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 	w.mu.Lock()
 	var orphaned []watchedWindow
 	var cb func(windowShareStoppedEvent)
+	var unpauseCB func(bool)
 	if w.cmd == cmd {
 		w.cmd, w.stdin, w.done = nil, nil, nil
+		unpauseCB = w.onPauseToggled
 		if !w.closed {
 			cb = w.onStopped
 			for _, entry := range w.watched {
@@ -425,6 +454,9 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		clear(w.watched)
 	}
 	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
+	}
 	if cb != nil {
 		for _, entry := range orphaned {
 			cb(windowShareStoppedEvent{

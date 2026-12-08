@@ -3,6 +3,7 @@ package localtools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -143,33 +144,39 @@ func (c *cuaSession) maybeEnableElectronAX(ctx context.Context, rawPID any) {
 //  3. Whole-value semantics only (native editable controls that are empty).
 //  4. If AXValue write succeeds but readback differs, never replays HID keys.
 //
-// Returns (result, true) when the write was handled (verified or
-// readback_mismatch without HID replay), or (nil, false) to fall through to the
-// existing foreground sendKeys path.
-func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[string]any) (json.RawMessage, bool) {
+// Returns (result, true, nil) when handled cleanly, (nil, true, err) when the
+// background write outcome is unknown (caller must NEVER replay HID keys), or
+// (nil, false, nil) when the control was confirmed ineligible or unsent so
+// falling through to the existing foreground sendKeys path is safe.
+func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[string]any) (json.RawMessage, bool, error) {
 	if runtime.GOOS != "darwin" || !c.uiFeatures().AXBoost {
-		return nil, false
+		return nil, false, nil
 	}
 	pidVal, ok := asFloat64(arguments["pid"])
 	if !ok || pidVal <= 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	text, ok := arguments["text"].(string)
 	if !ok || text == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	pid := int(pidVal)
-	// Never bypass keyboard typing for browsers (web content / controlled inputs).
-	if bundleID, _, hasBundle := electronAXAppIdentity(ctx, pid); hasBundle && isMacBrowserBundle(bundleID) {
-		return nil, false
+	// Lock 1 (fail-closed): require confirmed non-browser app identity before
+	// ever attempting background AXValue writes.
+	bundleID, _, hasBundle := electronAXAppIdentity(ctx, pid)
+	if !hasBundle || strings.TrimSpace(bundleID) == "" || isMacBrowserBundle(bundleID) {
+		return nil, false, nil
 	}
 	// Only use background AXValue path when the target app is not already frontmost.
 	if front, err := frontmostPID(ctx); err == nil && front == pid {
-		return nil, false
+		return nil, false, nil
 	}
 	res, err := backgroundAXTypeFunc(ctx, pid, text, false)
 	if err != nil {
-		return nil, false
+		if errors.Is(err, errNotSent) {
+			return nil, false, nil
+		}
+		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome is unknown; do not replay: %w: %w", err, errOutcomeUnknown)
 	}
 	switch res.Status {
 	case "verified":
@@ -185,9 +192,9 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, false
+			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write completed but reply encoding failed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
-		return encoded, true
+		return encoded, true, nil
 	case "readback_mismatch":
 		// Lock 4: AXValue write succeeded but readback differed; NEVER replay
 		// HID keyboard (prevents double-typing on masked or controlled fields).
@@ -204,11 +211,13 @@ func (c *cuaSession) tryMacBackgroundAXType(ctx context.Context, arguments map[s
 			},
 		})
 		if marshalErr != nil {
-			return nil, false
+			return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: background AXValue write outcome unconfirmed: %w: %w", marshalErr, errOutcomeUnknown)
 		}
-		return encoded, true
+		return encoded, true, nil
+	case "ineligible", "write_failed":
+		return nil, false, nil
 	default:
-		return nil, false
+		return nil, true, fmt.Errorf("COMPUTER_ACTION_UNKNOWN: unexpected background AXValue status %q; do not replay: %w", res.Status, errOutcomeUnknown)
 	}
 }
 

@@ -410,13 +410,20 @@ private func enableElectronAccessibility(pid: Int) -> [String: Any] {
     ]
 }
 
-private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+private func axCopyStringAttr(_ element: AXUIElement, _ attr: CFString) -> (value: String, error: AXError) {
     var raw: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attr, &raw) == .success,
-          let str = raw as? String else {
-        return ""
+    let err = AXUIElementCopyAttributeValue(element, attr, &raw)
+    if err != .success {
+        return ("", err)
     }
-    return str
+    if let str = raw as? String {
+        return (str, .success)
+    }
+    return ("", .failure)
+}
+
+private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+    axCopyStringAttr(element, attr).value
 }
 
 private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [String: Any] {
@@ -434,8 +441,11 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     let focused = unsafeBitCast(rawRef, to: AXUIElement.self)
     AXUIElementSetMessagingTimeout(focused, 0.25)
 
-    // Lock 1: Never target password/secure fields or any web-content area.
-    let role = axStringAttr(focused, kAXRoleAttribute as CFString)
+    // Lock 1: Never target password/secure fields or any web-content area (fail-closed on unreadable role).
+    let (role, roleErr) = axCopyStringAttr(focused, kAXRoleAttribute as CFString)
+    guard roleErr == .success, !role.isEmpty else {
+        return ["status": "ineligible", "reason": "role_unreadable"]
+    }
     let subrole = axStringAttr(focused, kAXSubroleAttribute as CFString)
     if role == "AXSecureTextField" || subrole == "AXSecureTextField" || subrole == "AXPasswordField" || role == "AXWebArea" {
         return ["status": "ineligible", "reason": "secure_or_web_area", "role": role]
@@ -461,7 +471,7 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
         ancestor = parent
     }
 
-    // Lock 3: Whole-value write semantics on native editable text controls only.
+    // Lock 3: Whole-value write semantics on native editable text controls only (fail-closed if existing value cannot be confirmed empty).
     let allowedRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
     guard allowedRoles.contains(role) else {
         return ["status": "ineligible", "reason": "unsupported_role", "role": role]
@@ -471,9 +481,12 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
           settable.boolValue else {
         return ["status": "ineligible", "reason": "value_not_settable", "role": role]
     }
-    let existing = axStringAttr(focused, kAXValueAttribute as CFString)
-    if !replaceAll && !existing.isEmpty {
-        return ["status": "ineligible", "reason": "non_empty_field", "role": role]
+    if !replaceAll {
+        let (existing, existingErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+        let confirmedEmpty = (existingErr == .success && existing.isEmpty) || existingErr == .noValue
+        if !confirmedEmpty {
+            return ["status": "ineligible", "reason": "non_empty_or_unreadable_field", "role": role]
+        }
     }
 
     // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch.
@@ -481,8 +494,8 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     if setErr != .success {
         return ["status": "write_failed", "ax_error": Int(setErr.rawValue), "role": role]
     }
-    let readback = axStringAttr(focused, kAXValueAttribute as CFString)
-    if readback == text {
+    let (readback, readbackErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+    if readbackErr == .success && readback == text {
         return ["status": "verified", "role": role]
     }
     return ["status": "readback_mismatch", "written": true, "role": role]

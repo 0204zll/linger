@@ -82,6 +82,7 @@ private final class WindowStreamDelegate: NSObject, SCStreamDelegate, SCStreamOu
 @available(macOS 14.0, *)
 private struct WatchedWindowMeta {
     let windowID: UInt32
+    let token: UUID
     var pid: Int
     var appName: String
     var bundleID: String
@@ -221,6 +222,7 @@ private final class FloatingPIPController: NSObject {
     private var canvasView: PIPPreviewCanvasView?
 
     private var windows: [WatchedWindowMeta] = []
+    private var cancelledTokens: Set<UUID> = []
     private var selectedWindowID: UInt32 = 0
     private var isPaused = false
     private var manualCollapsed = false
@@ -275,6 +277,9 @@ private final class FloatingPIPController: NSObject {
     func upsertWindow(_ meta: WatchedWindowMeta) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if self.cancelledTokens.remove(meta.token) != nil {
+                return
+            }
             if let idx = self.windows.firstIndex(where: { $0.windowID == meta.windowID }) {
                 self.windows[idx] = meta
             } else {
@@ -292,16 +297,30 @@ private final class FloatingPIPController: NSObject {
         }
     }
 
-    func removeWindow(windowID: UInt32) {
+    func removeWindow(windowID: UInt32, token: UUID? = nil) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if let token {
+                if self.cancelledTokens.count > 128 {
+                    self.cancelledTokens.removeAll()
+                }
+                self.cancelledTokens.insert(token)
+            }
             self.windows.removeAll { $0.windowID == windowID }
             if self.selectedWindowID == windowID {
                 self.selectedWindowID = self.windows.last?.windowID ?? 0
                 self.canvasView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
             }
             if self.windows.isEmpty {
-                self.isPaused = false
+                if self.isPaused {
+                    self.isPaused = false
+                    emitJSON([
+                        "pause_toggled": true,
+                        "paused": false,
+                        "window_id": windowID,
+                        "pid": 0,
+                    ])
+                }
                 self.hidePanel()
             } else {
                 self.rebuildHeaderAndVisibility()
@@ -310,12 +329,27 @@ private final class FloatingPIPController: NSObject {
         }
     }
 
-    func removeAll() {
+    func removeAll(tokens: [UUID] = []) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            for token in tokens {
+                if self.cancelledTokens.count > 128 {
+                    self.cancelledTokens.removeAll()
+                }
+                self.cancelledTokens.insert(token)
+            }
+            let lastWID = self.selectedWindowID
             self.windows.removeAll()
             self.selectedWindowID = 0
-            self.isPaused = false
+            if self.isPaused {
+                self.isPaused = false
+                emitJSON([
+                    "pause_toggled": true,
+                    "paused": false,
+                    "window_id": lastWID,
+                    "pid": 0,
+                ])
+            }
             self.canvasView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
             self.hidePanel()
         }
@@ -727,7 +761,7 @@ private final class WindowShareManager: @unchecked Sendable {
             if let removed {
                 self.teardown(entries: [removed], wait: false)
             }
-            self.pipController?.removeWindow(windowID: windowID)
+            self.pipController?.removeWindow(windowID: windowID, token: removed?.token)
             emitJSON([
                 "stopped_by_user": windowID,
                 "pid": pid,
@@ -806,6 +840,7 @@ private final class WindowShareManager: @unchecked Sendable {
                         let aspect = window.frame.height > 1 ? (window.frame.width / window.frame.height) : (16.0 / 10.0)
                         return WatchedWindowMeta(
                             windowID: windowID,
+                            token: token,
                             pid: current.pid,
                             appName: current.appName,
                             bundleID: current.bundleID,
@@ -817,12 +852,14 @@ private final class WindowShareManager: @unchecked Sendable {
                     }
                     try await stream.startCapture()
                     let stillActive: Bool = self.queue.sync {
-                        self.streamsByWindowID[windowID]?.token == token
+                        let active = self.streamsByWindowID[windowID]?.token == token
+                        if active {
+                            self.pipController?.upsertWindow(startedMeta)
+                        }
+                        return active
                     }
                     if !stillActive {
                         try? await stream.stopCapture()
-                    } else {
-                        self.pipController?.upsertWindow(startedMeta)
                     }
                 } catch {
                     self.clearIfMatching(windowID: windowID, token: token)
@@ -838,7 +875,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 return
             }
             self.teardown(entries: [removed], wait: false)
-            self.pipController?.removeWindow(windowID: windowID)
+            self.pipController?.removeWindow(windowID: windowID, token: removed.token)
         }
     }
 
@@ -859,7 +896,7 @@ private final class WindowShareManager: @unchecked Sendable {
             if !removed.isEmpty {
                 self.teardown(entries: removed, wait: false)
                 for entry in removed {
-                    self.pipController?.removeWindow(windowID: entry.windowID)
+                    self.pipController?.removeWindow(windowID: entry.windowID, token: entry.token)
                 }
             }
         }
@@ -869,9 +906,9 @@ private final class WindowShareManager: @unchecked Sendable {
         let removed: [ActiveWindow] = queue.sync {
             let entries = Array(streamsByWindowID.values)
             streamsByWindowID.removeAll()
+            pipController?.removeAll(tokens: entries.map(\.token))
             return entries
         }
-        pipController?.removeAll()
         guard !removed.isEmpty else { return }
         teardown(entries: removed, wait: wait)
     }
@@ -906,7 +943,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 return
             }
             self.streamsByWindowID.removeValue(forKey: windowID)
-            self.pipController?.removeWindow(windowID: windowID)
+            self.pipController?.removeWindow(windowID: windowID, token: token)
             emitJSON([
                 "stopped": windowID,
                 "pid": current.pid,
@@ -925,7 +962,7 @@ private final class WindowShareManager: @unchecked Sendable {
             let pid = current.pid
             let bundleID = current.bundleID
             self.streamsByWindowID.removeValue(forKey: windowID)
-            self.pipController?.removeWindow(windowID: windowID)
+            self.pipController?.removeWindow(windowID: windowID, token: token)
             emitJSON([
                 byUser ? "stopped_by_user" : "stopped": windowID,
                 "pid": pid,
@@ -1337,13 +1374,20 @@ private func enableElectronAccessibility(pid: Int) -> [String: Any] {
     ]
 }
 
-private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+private func axCopyStringAttr(_ element: AXUIElement, _ attr: CFString) -> (value: String, error: AXError) {
     var raw: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, attr, &raw) == .success,
-          let str = raw as? String else {
-        return ""
+    let err = AXUIElementCopyAttributeValue(element, attr, &raw)
+    if err != .success {
+        return ("", err)
     }
-    return str
+    if let str = raw as? String {
+        return (str, .success)
+    }
+    return ("", .failure)
+}
+
+private func axStringAttr(_ element: AXUIElement, _ attr: CFString) -> String {
+    axCopyStringAttr(element, attr).value
 }
 
 private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [String: Any] {
@@ -1361,8 +1405,11 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     let focused = unsafeBitCast(rawRef, to: AXUIElement.self)
     AXUIElementSetMessagingTimeout(focused, 0.25)
 
-    // Lock 1: Never target password/secure fields or any web-content area.
-    let role = axStringAttr(focused, kAXRoleAttribute as CFString)
+    // Lock 1: Never target password/secure fields or any web-content area (fail-closed on unreadable role).
+    let (role, roleErr) = axCopyStringAttr(focused, kAXRoleAttribute as CFString)
+    guard roleErr == .success, !role.isEmpty else {
+        return ["status": "ineligible", "reason": "role_unreadable"]
+    }
     let subrole = axStringAttr(focused, kAXSubroleAttribute as CFString)
     if role == "AXSecureTextField" || subrole == "AXSecureTextField" || subrole == "AXPasswordField" || role == "AXWebArea" {
         return ["status": "ineligible", "reason": "secure_or_web_area", "role": role]
@@ -1388,7 +1435,7 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
         ancestor = parent
     }
 
-    // Lock 3: Whole-value write semantics on native editable text controls only.
+    // Lock 3: Whole-value write semantics on native editable text controls only (fail-closed if existing value cannot be confirmed empty).
     let allowedRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
     guard allowedRoles.contains(role) else {
         return ["status": "ineligible", "reason": "unsupported_role", "role": role]
@@ -1398,9 +1445,12 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
           settable.boolValue else {
         return ["status": "ineligible", "reason": "value_not_settable", "role": role]
     }
-    let existing = axStringAttr(focused, kAXValueAttribute as CFString)
-    if !replaceAll && !existing.isEmpty {
-        return ["status": "ineligible", "reason": "non_empty_field", "role": role]
+    if !replaceAll {
+        let (existing, existingErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+        let confirmedEmpty = (existingErr == .success && existing.isEmpty) || existingErr == .noValue
+        if !confirmedEmpty {
+            return ["status": "ineligible", "reason": "non_empty_or_unreadable_field", "role": role]
+        }
     }
 
     // Lock 4: Write AXValue once and verify readback; caller must never replay HID on mismatch.
@@ -1408,8 +1458,8 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     if setErr != .success {
         return ["status": "write_failed", "ax_error": Int(setErr.rawValue), "role": role]
     }
-    let readback = axStringAttr(focused, kAXValueAttribute as CFString)
-    if readback == text {
+    let (readback, readbackErr) = axCopyStringAttr(focused, kAXValueAttribute as CFString)
+    if readbackErr == .success && readback == text {
         return ["status": "verified", "role": role]
     }
     return ["status": "readback_mismatch", "written": true, "role": role]

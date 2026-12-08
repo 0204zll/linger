@@ -137,18 +137,19 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     "Active app hint: Finder (com.apple.finder)",
   );
 
-  // Single-slot CacheWarmer (max_tokens: 1) is suppressed right after masking epoch transition.
-  const beforeReq = handlers.get("before_provider_request")?.[0];
-  expect(beforeReq).toBeTypeOf("function");
-  expect(beforeReq!({ payload: { max_tokens: 1 } })).toEqual({ cancel: true });
-  expect(beforeReq!({ payload: { max_tokens: 1 } })).toBeUndefined();
+  // Masking must never register a before_provider_request hook that returns a bogus payload.
+  expect(handlers.get("before_provider_request")).toBeUndefined();
 
-  // Dual-hook zero-LLM compaction produces deterministic summary preserving state ledger.
+  // Dual-hook zero-LLM compaction produces deterministic summary preserving user prompts, app hints, and state ledger.
   const synthetic = buildZeroLlmUiCompaction(
     {
       reason: "threshold",
       preparation: {
-        messagesToSummarize: [obs1, obs3],
+        messagesToSummarize: [
+          { role: "user", content: "Export the report to /tmp/out.txt" },
+          obs1,
+          obs3,
+        ],
         firstKeptEntryId: "e3",
         tokensBefore: 18500,
       },
@@ -158,12 +159,37 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   );
   expect(synthetic).toBeDefined();
   expect(synthetic!.summary).toContain("Zero-LLM UI observation compaction");
+  expect(synthetic!.summary).toContain("Export the report to /tmp/out.txt");
   expect(synthetic!.summary).toContain("<ui_state_ledger>");
   expect(synthetic!.summary).toContain("memo.total=5192");
   expect(synthetic!.summary).toContain(
     "Active app hint: Finder (com.apple.finder)",
   );
   expect(synthetic!.firstKeptEntryId).toBe("e3");
+
+  // Mixed histories containing non-UI tool results defer to Pi's standard LLM compaction.
+  expect(
+    buildZeroLlmUiCompaction(
+      {
+        reason: "threshold",
+        preparation: {
+          messagesToSummarize: [
+            obs1,
+            {
+              role: "toolResult",
+              toolName: "bash",
+              isError: false,
+              content: [{ type: "text", text: "important shell output" }],
+            },
+          ],
+          firstKeptEntryId: "e3",
+          tokensBefore: 18500,
+        },
+      },
+      {},
+      { enabled: true },
+    ),
+  ).toBeUndefined();
 
   // Rollback (enabled: false) disables both masking and zero-LLM synthetic compaction.
   expect(registerUiObservationMasking(pi, { enabled: false })).toBe(false);
@@ -232,14 +258,15 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
     ),
   ).toBeUndefined();
 
-  // Turn 0 uses planning gear (512) without touching max_tokens.
+  // Turn 0 uses planning gear (512) and returns the flat provider payload directly (Pi SDK contract).
   const turn0 = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096, messages: [] } },
     localCtx,
-  ) as { payload: Record<string, unknown> };
-  expect(turn0.payload.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
-  expect(turn0.payload.max_tokens).toBe(4096);
+  ) as Record<string, unknown>;
+  expect(turn0.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  expect(turn0.max_tokens).toBe(4096);
+  expect("payload" in turn0).toBe(false);
   emit("message_end", {
     message: { role: "assistant", stopReason: "toolUse" },
   });
@@ -257,9 +284,9 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     localCtx,
-  ) as { payload: Record<string, unknown> };
-  expect(turn1.payload.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
-  expect(turn1.payload.max_tokens).toBe(4096);
+  ) as Record<string, unknown>;
+  expect(turn1.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(turn1.max_tokens).toBe(4096);
   emit("message_end", {
     message: { role: "assistant", stopReason: "toolUse" },
   });
@@ -274,16 +301,13 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     localCtx,
-  ) as { payload: Record<string, unknown> };
-  expect(turn2.payload.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  ) as Record<string, unknown>;
+  expect(turn2.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
 
-  // If the backend rejects reasoning_budget with HTTP 400, auto-disables for that model.
+  // If the backend rejects the request with structured HTTP 400 via after_provider_response, auto-disables for that model.
+  emit("after_provider_response", { status: 400, headers: {} });
   emit("message_end", {
-    message: {
-      role: "assistant",
-      stopReason: "error",
-      errorMessage: "HTTP 400: extra_forbidden reasoning_budget",
-    },
+    message: { role: "assistant", stopReason: "error" },
   });
   expect(
     emit(

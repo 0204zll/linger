@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
@@ -93,7 +94,8 @@ type cuaSession struct {
 	snapshots *snapshotRows
 	// windowShare keeps macOS's per-window ScreenCaptureKit indicator active
 	// and cancels the Operation immediately if the user clicks "Stop Sharing".
-	windowShare *windowShareWatcher
+	windowShare  *windowShareWatcher
+	lastPauseRev atomic.Uint64
 	// offscreen tracks window_ids last reported as hidden or minimized on macOS
 	// (excluding live open windows on another Space) so get_window_state can
 	// warn when reading a hidden ghost window.
@@ -644,9 +646,12 @@ func (c *cuaSession) permissions(ctx context.Context) (json.RawMessage, error) {
 
 func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
 	if c.op != nil && c.op.pauseGate != nil {
-		if _, resumed, waitErr := c.op.pauseGate.Wait(ctx); waitErr != nil {
+		_, resumed, waitErr := c.op.pauseGate.Wait(ctx)
+		if waitErr != nil {
 			return nil, waitErr
-		} else if resumed {
+		}
+		rev := c.op.pauseGate.Revision()
+		if resumed || rev != c.lastPauseRev.Swap(rev) {
 			c.invalidateSnapshotsAfterPause()
 		}
 	}
@@ -1024,7 +1029,12 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	var extraFocusMs int64
 	bgAXHandled := false
 	if runtime.GOOS == "darwin" && appKeys && name == "type_text" && !agentChrome && !foregroundInput(name, arguments) {
-		if bgResult, handled := c.tryMacBackgroundAXType(ctx, arguments); handled {
+		bgResult, handled, bgErr := c.tryMacBackgroundAXType(ctx, arguments)
+		if bgErr != nil {
+			confirmed = !errors.Is(bgErr, errOutcomeUnknown)
+			return nil, bgErr
+		}
+		if handled {
 			result = bgResult
 			bgAXHandled = true
 		}

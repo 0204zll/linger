@@ -1756,3 +1756,26 @@ func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
 		t.Fatalf("Node threshold = %d, Daemon piMinimalSkillsMaxContextWindow = %d", got, piMinimalSkillsMaxContextWindow)
 	}
 }
+
+func TestPiMicroPrefixEnabledParsingMatchesAllowlistAndNegations(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"", true},
+		{"all", true},
+		{"off", false},
+		{"-micro_prefix", false},
+		{"-pip,-think_gears", true},
+		{"guide_v2,settle_v2", false},
+		{"guide_v2,micro_prefix", true},
+		{"all,-micro_prefix", false},
+		{"off,+micro_prefix", true},
+	}
+	for _, tc := range cases {
+		if got := piMicroPrefixEnabled(tc.raw); got != tc.want {
+			t.Errorf("piMicroPrefixEnabled(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

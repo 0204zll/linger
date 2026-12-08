@@ -3737,12 +3737,37 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
     ? prep.messagesToSummarize
     : [];
   const uiMetaEntries = [];
+  const userPrompts = [];
   let latestLedger = null;
   let latestAppHint = null;
   let seq = 0;
   for (const msg of toSummarize) {
-    if (msg?.role !== "toolResult" || !isUiExecToolName(msg.toolName)) {
+    if (msg?.role === "user") {
+      let text = "";
+      if (typeof msg.content === "string") {
+        text = msg.content.trim();
+      } else if (Array.isArray(msg.content)) {
+        text = msg.content
+          .filter(
+            (part) => part?.type === "text" && typeof part.text === "string",
+          )
+          .map((part) => part.text.trim())
+          .filter(Boolean)
+          .join(" ");
+      }
+      if (text) {
+        userPrompts.push(text.length > 400 ? `${text.slice(0, 400)}...` : text);
+      }
       continue;
+    }
+    if (msg?.role !== "toolResult") {
+      continue;
+    }
+    if (!isUiExecToolName(msg.toolName)) {
+      // Non-UI tool outputs (bash, read, edit, etc.) carry non-UI state that
+      // deterministic UI receipt compaction cannot summarize losslessly;
+      // defer to Pi's standard compaction path.
+      return undefined;
     }
     seq += 1;
     const meta = extractUiExecObservationMeta(msg);
@@ -3760,6 +3785,12 @@ export function buildZeroLlmUiCompaction(event, _ctx, opts = {}) {
   const lines = [
     "Zero-LLM UI observation compaction (older UI snapshots replaced with verified action receipts):",
   ];
+  if (userPrompts.length > 0) {
+    lines.push("Preserved user instructions:");
+    for (const promptText of userPrompts.slice(-4)) {
+      lines.push(`- ${promptText}`);
+    }
+  }
   for (const entry of uiMetaEntries.slice(-16)) {
     lines.push("- " + buildUiObservationMaskStub(entry));
   }
@@ -3845,23 +3876,6 @@ export function registerUiObservationMasking(pi, opts = {}) {
   const minSavingsTokens =
     nonNegativeSafeInt(opts.minSavingsTokens) ??
     UI_OBS_DEFAULT_MIN_SAVINGS_TOKENS;
-
-  let skipWarmAfterMaskEpoch = false;
-
-  pi.on("before_provider_request", (event) => {
-    if (!skipWarmAfterMaskEpoch) {
-      return undefined;
-    }
-    const maxTok = extractRequestMaxTokens(event?.payload);
-    // On single-slot local servers, drop a 1-token CacheWarmer probe immediately
-    // after a masking epoch transition so the freshly masked context keeps the KV slot.
-    if (maxTok === 1) {
-      skipWarmAfterMaskEpoch = false;
-      return { cancel: true };
-    }
-    skipWarmAfterMaskEpoch = false;
-    return undefined;
-  });
 
   pi.on("tool_result", (event) => {
     if (!isUiExecToolName(event?.toolName)) {
@@ -4117,7 +4131,6 @@ export function registerUiObservationMasking(pi, opts = {}) {
       chosen = keepOne;
     }
 
-    skipWarmAfterMaskEpoch = true;
     // Preserve the most recent canonical app_hint if it was only present on
     // masked entries so epochal masking never drops active app guidance.
     let latestMaskedAppHint = null;
@@ -4231,20 +4244,18 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
     return undefined;
   });
 
+  pi.on("after_provider_response", (event) => {
+    if (lastInjectedModelKey && event?.status === 400) {
+      unsupportedModels.add(lastInjectedModelKey);
+      lastInjectedModelKey = "";
+    }
+    return undefined;
+  });
+
   pi.on("message_end", (event) => {
     if (event?.message?.role === "assistant") {
       assistantStreaming = false;
       turnCount += 1;
-      if (
-        lastInjectedModelKey &&
-        event.message.stopReason === "error" &&
-        typeof event.message.errorMessage === "string" &&
-        /(?:400|unknown|unrecognized|invalid.*reasoning_budget|extra_forbidden)/i.test(
-          event.message.errorMessage,
-        )
-      ) {
-        unsupportedModels.add(lastInjectedModelKey);
-      }
       lastInjectedModelKey = "";
     }
     return undefined;
@@ -4288,10 +4299,8 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
         : reactionTokens;
     lastInjectedModelKey = modelKey;
     return {
-      payload: {
-        ...event.payload,
-        reasoning_budget: budget,
-      },
+      ...event.payload,
+      reasoning_budget: budget,
     };
   });
 

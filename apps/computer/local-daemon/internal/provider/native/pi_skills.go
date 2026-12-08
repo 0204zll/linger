@@ -32,16 +32,33 @@ func piMicroPrefixEnabled(rawFeatures string) bool {
 	if trimmed == "off" || trimmed == "none" || trimmed == "0" || trimmed == "false" {
 		return false
 	}
-	for _, token := range strings.Split(trimmed, ",") {
-		t := strings.TrimSpace(token)
-		if t == "-micro_prefix" || t == "!micro_prefix" {
-			return false
+	tokens := strings.Split(trimmed, ",")
+	hasPositiveAllowlist := false
+	for _, raw := range tokens {
+		t := strings.TrimSpace(raw)
+		if t == "" || t == "all" || strings.HasPrefix(t, "-") || strings.HasPrefix(t, "!") {
+			continue
 		}
-		if t == "micro_prefix" || t == "+micro_prefix" {
-			return true
+		hasPositiveAllowlist = true
+		break
+	}
+	enabled := !hasPositiveAllowlist
+	for _, raw := range tokens {
+		t := strings.TrimSpace(raw)
+		switch t {
+		case "", "all":
+			if t == "all" {
+				enabled = true
+			}
+		case "off", "none", "0", "false":
+			enabled = false
+		case "-micro_prefix", "!micro_prefix":
+			enabled = false
+		case "micro_prefix", "+micro_prefix":
+			enabled = true
 		}
 	}
-	return true
+	return enabled
 }
 
 func usesMinimalSkillIndex(spec RunSpec) bool {

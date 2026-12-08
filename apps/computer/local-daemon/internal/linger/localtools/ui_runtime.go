@@ -32,7 +32,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/uiruntime"
 )
 
-const unifiedToolTimeout = 10 * time.Minute
+const unifiedToolTimeout = 20 * time.Minute
 const uiImageBudget = 12 * 1024 * 1024
 
 // maxReturnedTextBytes caps a single returned observation or text value sent
@@ -145,6 +145,7 @@ type uiExecution struct {
 	saveReceipts     saveReceiptTracker
 	ledger           uiStateLedger
 	pauseGate        *pauseGate
+	lastPauseRev     uint64
 	onPauseResumed   func()
 	// goos overrides runtime.GOOS in tests.
 	goos string
@@ -174,7 +175,11 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
+	maxWall := 9 * time.Minute
+	if u.pauseGate != nil {
+		maxWall = 19 * time.Minute
+	}
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: maxWall, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
@@ -569,8 +574,6 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			if shown != nil {
 				shown["ui_state_ledger"] = ledgerBlock
 			}
-			ledgerPart, _ := marshalJSONNoEscapeHTML(map[string]string{"type": "text", "text": ledgerBlock})
-			content = append(content, ledgerPart)
 		}
 	}
 	encoded, _ := marshalJSONNoEscapeHTML(shown)
@@ -1726,6 +1729,20 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	var object map[string]json.RawMessage
 	validObject := json.Unmarshal(call.Arguments, &object) == nil && object != nil
 	name := call.Method
+	if u.pauseGate != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
+	}
 	if call.Namespace == "browser" {
 		name = "browser_" + name
 	}
@@ -1776,6 +1793,20 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			}
 		}
 	}
+	if u.pauseGate != nil {
+		_, resumed, waitErr := u.pauseGate.Wait(ctx)
+		if waitErr != nil {
+			return nil, waitErr
+		}
+		rev := u.pauseGate.Revision()
+		if resumed || rev != u.lastPauseRev {
+			u.lastPauseRev = rev
+			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
+			if u.onPauseResumed != nil {
+				u.onPauseResumed()
+			}
+		}
+	}
 	if call.Namespace == "browser" {
 		rawCallArgs := call.Arguments
 		token, bound := object["expectedObservation"]
@@ -1822,16 +1853,6 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	write := !permission.ReadOnlyLocalTool(fullName, string(call.Arguments)) || isBlockedOnUnknownDesktopTool(endpoint.Name, name)
 	if write && u.blocked[endpoint.Name] {
 		return nil, errUnknownActionBlocked
-	}
-	if u.pauseGate != nil {
-		if _, resumed, waitErr := u.pauseGate.Wait(ctx); waitErr != nil {
-			return nil, waitErr
-		} else if resumed {
-			u.viewportObservation, u.viewportImageIDs, u.viewportDelivered, u.viewportDeliveredFull, u.viewportDeliveredRects = "", nil, false, false, nil
-			if u.onPauseResumed != nil {
-				u.onPauseResumed()
-			}
-		}
 	}
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: insufficient response budget")
