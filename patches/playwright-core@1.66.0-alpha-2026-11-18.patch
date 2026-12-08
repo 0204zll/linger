@@ -1,5 +1,5 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 038572b..581dc4f 100644
+index 038572bf53ce0b03d7ba52b037e463cd5dbb9581..fd479158ab21ccb887b0a070284645410e232502 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
 @@ -18290,16 +18290,21 @@ var init_validator = __esm({
@@ -1062,7 +1062,7 @@ index 038572b..581dc4f 100644
 -      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press")
 +      modifiers: z2.array(z2.enum(["Alt", "Control", "ControlOrMeta", "Meta", "Shift"])).optional().describe("Modifier keys to press"),
 +      force: z2.boolean().optional().describe("Whether to bypass pre-click occlusion and actionability checks"),
-+      scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
++      scope: z2.enum(["viewport", "full", "none"]).optional().describe("Snapshot scope for the post-action view")
      });
      click = defineTabTool({
        capability: "core",
@@ -1234,7 +1234,7 @@ index 038572b..581dc4f 100644
      selectOptionSchema = elementSchema.extend({
 -      values: z2.array(z2.string()).describe("Array of values to select in the dropdown. This can be a single value or multiple values.")
 +      values: z2.array(z2.string()).describe("Array of values to select in the dropdown. This can be a single value or multiple values."),
-+      scope: z2.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
++      scope: z2.enum(["viewport", "full", "none"]).optional().describe("Snapshot scope for the post-action view")
      });
      selectOption = defineTabTool({
        capability: "core",
@@ -1247,12 +1247,21 @@ index 038572b..581dc4f 100644
          const { locator: locator3, selector } = await tab2.targetLocator(params2);
          response2.addAction({ name: "select", selector, options: params2.values });
          await locator3.selectOption(params2.values, tab2.actionTimeoutOptions);
-@@ -67102,6 +68121,12 @@ var init_tab = __esm({
+@@ -67092,6 +68111,7 @@ var init_tab = __esm({
+         this._lastRequestIndex = 0;
+         this._navigationRequestIndex = 0;
+         this.crashed = false;
++        this.navGeneration = 0;
+         this._modalStates = [];
+         this._recentEventEntries = [];
+         this._eventHandlerErrors = [];
+@@ -67102,6 +68122,13 @@ var init_tab = __esm({
          const p = page;
          this._disposables = [
            eventsHelper.addEventListener(p, "console", (event) => this._handleConsoleMessage(messageToConsoleMessage(event))),
 +          eventsHelper.addEventListener(p, "framenavigated", (frame) => {
 +            if (frame === p.mainFrame()) {
++              this.navGeneration = (this.navGeneration || 0) + 1;
 +              this.viewportObservation = void 0;
 +              this.viewportGeometryAtCapture = void 0;
 +            }
@@ -1260,7 +1269,7 @@ index 038572b..581dc4f 100644
            eventsHelper.addEventListener(p, "pageerror", (error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error))),
            eventsHelper.addEventListener(p, "error", (error) => this.logError(error)),
            eventsHelper.addEventListener(p, "request", (request2) => this._handleRequest(request2)),
-@@ -67411,7 +68436,7 @@ var init_tab = __esm({
+@@ -67411,7 +68438,7 @@ var init_tab = __esm({
          await this._initializedPromise;
          this._requests.length = 0;
        }
@@ -1269,7 +1278,7 @@ index 038572b..581dc4f 100644
          await this._initializedPromise;
          const webmcpPromise = updateWebMCP ? this.updateWebMCPTools() : void 0;
          let tabSnapshot;
-@@ -67426,6 +68451,32 @@ var init_tab = __esm({
+@@ -67426,6 +68453,32 @@ var init_tab = __esm({
                  modalStates: [],
                  events: []
                };
@@ -1302,7 +1311,7 @@ index 038572b..581dc4f 100644
              } else {
                const ariaSnapshot = root ? await root.ariaSnapshot({ mode: "ai", depth, boxes }) : await this.page.ariaSnapshot({ mode: "ai", depth, boxes });
                tabSnapshot = {
-@@ -67483,6 +68534,1136 @@ var init_tab = __esm({
+@@ -67483,6 +68536,1136 @@ var init_tab = __esm({
            this.off(TabEvents.modalState, listener);
          }
        }
@@ -2439,7 +2448,18 @@ index 038572b..581dc4f 100644
        async waitForCompletion(callback) {
          await this._initializedPromise;
          await this._raceAgainstModalStates(() => waitForCompletion(this, callback));
-@@ -68164,16 +70345,18 @@ var init_response = __esm({
+@@ -68100,6 +70283,10 @@ var init_response = __esm({
+         this._clientWorkspace = options?.relativeTo ?? context.options.cwd;
+         this._json = options?.json ?? false;
+         this._raw = this._json || (options?.raw ?? false);
++        const startTab = context.currentTab();
++        this._startTab = startTab;
++        this._startNavGen = startTab ? (startTab.navGeneration || 0) : 0;
++        this._startURL = startTab ? String(startTab.page?.url?.() || "") : "";
+       }
+       _printablePath(fileName) {
+         if (this._context.config.filePaths === "absolute")
+@@ -68164,16 +70351,18 @@ var init_response = __esm({
        addAction(action) {
          this._code.push(actionInContext(action));
        }
@@ -2460,11 +2480,11 @@ index 038572b..581dc4f 100644
        }
        async serialize() {
          const allSections = await this._build();
-@@ -68229,8 +70412,17 @@ var init_response = __esm({
+@@ -68229,8 +70418,20 @@ var init_response = __esm({
            { type: "text", text: sanitizeUnicode(this._context.redactSecrets(serializedText)) },
            ...images
          ];
-+        const hasMeta = Boolean(this.viewportObservation || this.pageURL !== void 0 || this.hasSnapshot !== void 0 || this.frameURLs?.length);
++        const hasMeta = Boolean(this.viewportObservation || this.pageURL !== void 0 || this.hasSnapshot !== void 0 || this.frameURLs?.length || this.snapshotSkipped || this.snapshotAutoUpgraded || typeof this.navGeneration === "number");
          return {
            content,
 +          ...(hasMeta && {
@@ -2472,15 +2492,21 @@ index 038572b..581dc4f 100644
 +              ...(this.viewportObservation && { viewportObservation: this.viewportObservation, viewportPixels: Boolean(this.viewportGeometry), inlineGenericRows: this.inlineGenericRows, ...(this.viewportScope && { viewportScope: this.viewportScope }) }),
 +              ...(this.frameURLs?.length && { frameURLs: this.frameURLs }),
 +              ...(this.pageURL !== void 0 && { pageURL: this.pageURL, pageTitle: this.pageTitle }),
-+              ...(this.hasSnapshot !== void 0 && { hasSnapshot: this.hasSnapshot, ariaEmpty: Boolean(this.ariaEmpty) })
++              ...(this.hasSnapshot !== void 0 && { hasSnapshot: this.hasSnapshot, ariaEmpty: Boolean(this.ariaEmpty) }),
++              ...(this.snapshotSkipped && { snapshotSkipped: true }),
++              ...(this.snapshotAutoUpgraded && { snapshotAutoUpgraded: true }),
++              ...(typeof this.navGeneration === "number" && { navGeneration: this.navGeneration })
 +            }
 +          }),
            ...this._isClose ? { isClose: true } : {},
            ...isError4 ? { isError: true } : {}
          };
-@@ -68285,8 +70477,35 @@ var init_response = __esm({
-         const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
-         const updateWebMCP = this._includeSnapshot !== "none";
+@@ -68282,11 +70483,66 @@ var init_response = __esm({
+           addSection("Ran Playwright code", code, codeframeForLanguage(codegen2));
+         }
+         const snapshotToFile = this._includeSnapshot !== "explicit" || !!this._includeSnapshotFileName;
+-        const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
+-        const updateWebMCP = this._includeSnapshot !== "none";
          const logRelativeTo = this._context.config.filePaths === "absolute" ? void 0 : this._clientWorkspace;
 -        const tabSnapshot = this._context.currentTab() ? await this._context.currentTabOrDie().captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP) : void 0;
 +        const snapshotTab = this._context.currentTab();
@@ -2489,19 +2515,49 @@ index 038572b..581dc4f 100644
 +          throw new Error("Viewport changed during capture");
 +        if (this.viewportTab && this.viewportTab !== snapshotTab)
 +          return sections;
++        const requestedScope = this._includeSnapshotScope;
++        const skipRequested = requestedScope === "none" && this._includeSnapshot !== "explicit" && this._includeSnapshot !== "none";
++        let snapshotSkipped = false;
++        let snapshotAutoUpgraded = false;
++        if (skipRequested) {
++          const hasModal = Boolean(snapshotTab && snapshotTab.modalStates().length > 0);
++          const curNavGen = snapshotTab ? (snapshotTab.navGeneration || 0) : 0;
++          const curURL = snapshotTab ? String(snapshotTab.page?.url?.() || "") : "";
++          const navChanged = Boolean(snapshotTab && (curNavGen !== this._startNavGen || (this._startURL && curURL && curURL !== this._startURL)));
++          const hasErrors = this._errors.length > 0;
++          const tabChanged = Boolean(snapshotTab !== this._startTab);
++          if (hasModal || navChanged || hasErrors || tabChanged)
++            snapshotAutoUpgraded = true;
++          else
++            snapshotSkipped = true;
++        }
++        this.snapshotSkipped = snapshotSkipped;
++        this.snapshotAutoUpgraded = snapshotAutoUpgraded;
++        this.navGeneration = snapshotTab ? (snapshotTab.navGeneration || 0) : 0;
++        const ariaFormat = this._includeSnapshot === "none" || snapshotSkipped ? "none" : this._json && !snapshotToFile ? "json" : "text";
++        const updateWebMCP = this._includeSnapshot !== "none" && !snapshotSkipped;
 +        if (snapshotTab && (ariaFormat !== "none" || this.viewportGeometry)) {
 +          this.viewportObservation = createGuid();
 +          snapshotTab.viewportObservation = this.viewportObservation;
 +          snapshotTab.viewportGeometryAtCapture = this.viewportGeometry;
 +        }
-+        const requestedScope = this._includeSnapshotScope;
-+        const effectiveScope = requestedScope === "viewport" && !this._includeSnapshotRoot && ariaFormat === "text" ? "viewport" : requestedScope === "full" ? "full" : void 0;
++        const effectiveScope = (requestedScope === "viewport" || snapshotAutoUpgraded) && !this._includeSnapshotRoot && ariaFormat === "text" ? "viewport" : requestedScope === "full" ? "full" : void 0;
 +        const wantViewportSlice = !effectiveScope && ariaFormat === "text" && !this._includeSnapshotRoot && this._includeSnapshotDepth === void 0 && !this._includeSnapshotBoxes;
 +        const tabSnapshot = snapshotTab ? await snapshotTab.captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP, effectiveScope, wantViewportSlice) : void 0;
-+        this.hasSnapshot = Boolean(tabSnapshot && this._includeSnapshot !== "none");
-+        this.ariaEmpty = !tabSnapshot?.ariaSnapshot && tabSnapshot?.ariaSnapshotJSON === void 0 && !tabSnapshot?.viewportScope?.pruned && !(tabSnapshot?.viewportScope?.omitted > 0);
-+        if (Array.isArray(tabSnapshot?.frameURLs) && tabSnapshot.frameURLs.length)
++        this.hasSnapshot = Boolean(tabSnapshot && this._includeSnapshot !== "none" && !snapshotSkipped);
++        this.ariaEmpty = !snapshotSkipped && !tabSnapshot?.ariaSnapshot && tabSnapshot?.ariaSnapshotJSON === void 0 && !tabSnapshot?.viewportScope?.pruned && !(tabSnapshot?.viewportScope?.omitted > 0);
++        if (Array.isArray(tabSnapshot?.frameURLs) && tabSnapshot.frameURLs.length) {
 +          this.frameURLs = tabSnapshot.frameURLs.map((u) => sanitizeUnicode(this._context.redactSecrets(String(u))));
++        } else if (snapshotSkipped && snapshotTab?.page) {
++          const skipFrames = [];
++          const mainFrame = snapshotTab.page.mainFrame();
++          for (const f of snapshotTab.page.frames()) {
++            if (f === mainFrame) continue;
++            const fu = String(f.url() || "").trim();
++            if (fu && fu !== "about:blank") skipFrames.push(sanitizeUnicode(this._context.redactSecrets(fu)));
++          }
++          if (skipFrames.length) this.frameURLs = skipFrames;
++        }
 +        // Page logs and WebMCP descriptions can contain text that looks like an ARIA row.
 +        const pointerRows = tabSnapshot?.ariaSnapshot?.split("\n").filter((line) => line.trimStart().startsWith("- generic ") && line.includes("[cursor=pointer]: "));
 +        if (pointerRows?.length)
@@ -2515,12 +2571,22 @@ index 038572b..581dc4f 100644
          if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
            if (tabHeaders.length !== 1)
              addSection("Open tabs", renderTabsMarkdown(tabHeaders));
-@@ -68310,8 +70529,26 @@ var init_response = __esm({
+@@ -68302,7 +70558,7 @@ var init_response = __esm({
+         }
+         if (tabSnapshot?.modalStates.length)
+           addSection("Modal state", renderModalStates(this._context.config, tabSnapshot.modalStates));
+-        if (tabSnapshot && this._includeSnapshot !== "none") {
++        if (tabSnapshot && this._includeSnapshot !== "none" && !snapshotSkipped) {
+           const webmcpListing = this._context.currentTab()?.webmcpTools();
+           if (!snapshotToFile && tabSnapshot.ariaSnapshotJSON !== void 0) {
+             if (webmcpListing?.tools.length)
+@@ -68310,15 +70566,36 @@ var init_response = __esm({
              addSection("Snapshot", { json: tabSnapshot.ariaSnapshotJSON }, "json");
            } else {
              let ariaSnapshot = tabSnapshot.ariaSnapshot;
 -            if (webmcpListing?.tools.length)
 -              ariaSnapshot = renderWebMCPToolsYaml(webmcpListing).join("\n") + "\n\n" + ariaSnapshot;
+-            if (snapshotToFile) {
 +            let viewportSliceText = tabSnapshot.viewportScope?.mode === "slice" ? tabSnapshot.viewportScope.snapshot : void 0;
 +            if (webmcpListing?.tools.length) {
 +              const listing = renderWebMCPToolsYaml(webmcpListing).join("\n") + "\n\n";
@@ -2541,10 +2607,21 @@ index 038572b..581dc4f 100644
 +                ...(mode === "slice" && pruned && typeof viewportSliceText === "string" ? { snapshot: sanitizeUnicode(this._context.redactSecrets(viewportSliceText)) } : {})
 +              };
 +            }
-             if (snapshotToFile) {
++            const inlineMaxBytes = 256 * 1024;
++            const explicitFile = typeof this._includeSnapshotFileName === "string" && this._includeSnapshotFileName !== "" && this._includeSnapshotFileName !== "<auto>";
++            const inlineable = snapshotToFile && !explicitFile && typeof ariaSnapshot === "string" && Buffer.byteLength(ariaSnapshot, "utf8") <= inlineMaxBytes;
++            if (snapshotToFile && !inlineable) {
                const suggestedFilename = this._includeSnapshotFileName === "<auto>" ? void 0 : this._includeSnapshotFileName;
                const resolvedFile = await this.resolveClientOutputFile({ prefix: "page", ext: "yml", suggestedFilename }, "Snapshot");
-@@ -68453,11 +70690,39 @@ var init_browserBackend = __esm({
+               await this._writeFile(resolvedFile, ariaSnapshot);
+               addSection("Snapshot", [resolvedFile.printableLink]);
+             } else {
+-              addSection("Snapshot", [ariaSnapshot], "yaml");
++              addSection("Snapshot", [typeof ariaSnapshot === "string" ? ariaSnapshot.replace(/\n+$/, "") : ariaSnapshot], "yaml");
+             }
+           }
+         }
+@@ -68453,11 +70730,39 @@ var init_browserBackend = __esm({
        async callTool(name, rawArguments = {}, signal) {
          this._idleTimer?.poke();
          const json = !!rawArguments._meta?.json;
@@ -2589,7 +2666,7 @@ index 038572b..581dc4f 100644
          const context = this._context;
          const commandName = context.config.skillMode ? rawArguments._meta?.commandName : void 0;
          let parsedArguments;
-@@ -68495,12 +70760,25 @@ ${z5.prettifyError(error)}`);
+@@ -68495,12 +70800,25 @@ ${z5.prettifyError(error)}`);
            await handle(parsedArguments, response2);
            for (const reason of context.drainPendingUnhandledRejections())
              response2.addError(formatRejectionReason(reason));
@@ -2617,7 +2694,23 @@ index 038572b..581dc4f 100644
          }
          if (this._disconnected || responseObject.isClose) {
            delete responseObject.isClose;
-@@ -69278,7 +71556,8 @@ var init_keyboard = __esm({
+@@ -69235,11 +71553,14 @@ var init_form = __esm({
+             name: z14.string().describe("Human-readable field name"),
+             type: z14.enum(["textbox", "checkbox", "radio", "combobox", "slider"]).describe("Type of the field"),
+             value: z14.string().describe("Value to fill in the field. If the field is a checkbox, the value should be `true` or `false`. If the field is a combobox, the value should be the text of the option.")
+-          })).describe("Fields to fill in")
++          })).describe("Fields to fill in"),
++          scope: z14.enum(["viewport", "full", "none"]).optional().describe("Snapshot scope for the post-action view")
+         }),
+         type: "input"
+       },
+       handle: async (tab2, params2, response2) => {
++        if (params2.scope)
++          response2.setIncludeSnapshot(params2.scope);
+         for (const field of params2.fields) {
+           const { locator: locator3, selector } = await tab2.targetLocator({ element: field.name, target: field.target });
+           if (field.type === "textbox" || field.type === "slider") {
+@@ -69278,7 +71599,8 @@ var init_keyboard = __esm({
          title: "Press a key",
          description: "Press a key on the keyboard",
          inputSchema: z15.object({
@@ -2627,7 +2720,7 @@ index 038572b..581dc4f 100644
          }),
          type: "input"
        },
-@@ -69286,7 +71565,7 @@ var init_keyboard = __esm({
+@@ -69286,7 +71608,7 @@ var init_keyboard = __esm({
          response2.addCode(`// Press ${params2.key}`);
          response2.addCode(`await page.keyboard.press(${escapeWithQuotes(params2.key)});`);
          if (params2.key === "Enter") {
@@ -2636,17 +2729,17 @@ index 038572b..581dc4f 100644
            await tab2.waitForCompletion(async () => {
              await tab2.page.keyboard.press("Enter");
            });
-@@ -69324,7 +71603,8 @@ var init_keyboard = __esm({
+@@ -69324,7 +71646,8 @@ var init_keyboard = __esm({
      typeSchema = elementSchema.extend({
        text: z15.string().describe("Text to type into the element"),
        submit: z15.boolean().optional().describe("Whether to submit entered text (press Enter after)"),
 -      slowly: z15.boolean().optional().describe("Whether to type one character at a time. Useful for triggering key handlers in the page. By default entire text is filled in at once.")
 +      slowly: z15.boolean().optional().describe("Whether to type one character at a time. Useful for triggering key handlers in the page. By default entire text is filled in at once."),
-+      scope: z15.enum(["viewport", "full"]).optional().describe("Snapshot scope for the post-action view")
++      scope: z15.enum(["viewport", "full", "none"]).optional().describe("Snapshot scope for the post-action view")
      });
      type = defineTabTool({
        capability: "core-input",
-@@ -69340,7 +71620,7 @@ var init_keyboard = __esm({
+@@ -69340,15 +71663,17 @@ var init_keyboard = __esm({
          const secret = tab2.context.lookupSecret(params2.text);
          const action = async () => {
            if (params2.slowly) {
@@ -2655,7 +2748,9 @@ index 038572b..581dc4f 100644
              response2.addCode(`await page.${resolved}.pressSequentially(${secret.code});`);
              await locator3.pressSequentially(secret.value, tab2.actionTimeoutOptions);
            } else {
-@@ -69348,7 +71628,7 @@ var init_keyboard = __esm({
++            if (params2.scope)
++              response2.setIncludeSnapshot(params2.scope);
+             response2.addAction({ name: "fill", selector, text: secret.isSecret ? `SECRET_${params2.text}` : params2.text });
              await locator3.fill(secret.value, tab2.actionTimeoutOptions);
            }
            if (params2.submit) {
@@ -2664,7 +2759,7 @@ index 038572b..581dc4f 100644
              response2.addAction({ name: "press", selector, key: "Enter", modifiers: 0 });
              await locator3.press("Enter", tab2.actionTimeoutOptions);
            }
-@@ -69492,28 +71772,38 @@ var init_mouse = __esm({
+@@ -69492,28 +71817,38 @@ var init_mouse = __esm({
          title: "Click",
          description: "Click mouse button at a given position",
          inputSchema: z16.object({
@@ -2721,7 +2816,7 @@ index 038572b..581dc4f 100644
        }
      });
      mouseDrag = defineTabTool({
-@@ -69570,14 +71860,15 @@ var init_navigate = __esm({
+@@ -69570,14 +71905,15 @@ var init_navigate = __esm({
          title: "Navigate to a URL",
          description: "Navigate to a URL",
          inputSchema: z17.object({
@@ -2739,7 +2834,7 @@ index 038572b..581dc4f 100644
          response2.addAction({ name: "navigate", url: url3 });
        }
      });
-@@ -70227,6 +72518,7 @@ var init_screenshot = __esm({
+@@ -70227,6 +72563,7 @@ var init_screenshot = __esm({
      init_snapshot();
      z23 = require("./utilsBundle").z;
      screenshotSchema = optionalElementSchema.extend({
@@ -2747,7 +2842,7 @@ index 038572b..581dc4f 100644
        type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
        filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
        fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
-@@ -70254,7 +72546,17 @@ var init_screenshot = __esm({
+@@ -70254,7 +72591,17 @@ var init_screenshot = __esm({
          };
          const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
          const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
@@ -2765,7 +2860,7 @@ index 038572b..581dc4f 100644
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
-@@ -76100,7 +78402,30 @@ var init_cdpRelay = __esm({
+@@ -76100,7 +78447,30 @@ var init_cdpRelay = __esm({
        }
        async establishExtensionConnection(clientName, tabGroup) {
          debugLogger3("Establishing extension connection");
@@ -2797,7 +2892,7 @@ index 038572b..581dc4f 100644
          debugLogger3("Waiting for incoming extension connection");
          const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
          const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
-@@ -76112,7 +78437,8 @@ var init_cdpRelay = __esm({
+@@ -76112,7 +78482,8 @@ var init_cdpRelay = __esm({
        }
        async _openConnectPageInBrowser(clientName, tabGroup) {
          const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
@@ -2807,7 +2902,7 @@ index 038572b..581dc4f 100644
          url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
          const client = {
            name: clientName,
-@@ -76175,6 +78501,15 @@ var init_cdpRelay = __esm({
+@@ -76175,6 +78546,15 @@ var init_cdpRelay = __esm({
              if (!this._extensionReady.isDone())
                this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
              this._closeCDPConnection(`Extension disconnected: ${reason}`);

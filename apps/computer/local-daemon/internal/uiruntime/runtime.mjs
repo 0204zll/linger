@@ -4974,6 +4974,11 @@ const bridgeBytecode =
       const wantCompact = resolvedViewOpts.compact !== false;
       const capturedImageId = typeof resolvedViewOpts.capturedImageId === 'string' ? resolvedViewOpts.capturedImageId : '';
       const viewScope = normalizePageScope(resolvedViewOpts);
+      const isSkippedSnapshot = Boolean(resolvedViewOpts.snapshotSkipped === true || snapshot?._meta?.snapshotSkipped === true);
+      const refSnapshot = resolvedViewOpts.refSnapshot || snapshot;
+      const refNavGen = typeof resolvedViewOpts.navGeneration === 'number'
+        ? resolvedViewOpts.navGeneration
+        : (typeof snapshot?._meta?.navGeneration === 'number' ? snapshot._meta.navGeneration : null);
       const allowViewportWire = resolvedViewOpts.viewportWire !== false && viewScope !== 'full';
       const vpScope = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportScope, snapshot) ? wmGet(rawReplyViewportScope, snapshot) : null;
       const vpWire = snapshot && typeof snapshot === 'object' && wmHas(rawReplyViewportWire, snapshot) ? wmGet(rawReplyViewportWire, snapshot) : null;
@@ -5017,9 +5022,22 @@ const bridgeBytecode =
       };
       const expectedObservation = snapshot._meta?.viewportObservation;
       const resolveTarget = (snap, roleOrRef, name) => {
-        if (isDirectPageRef(roleOrRef)) return verifyPageRef(snap, roleOrRef);
+        if (isDirectPageRef(roleOrRef)) return verifyPageRef(isSkippedSnapshot ? refSnapshot : snap, roleOrRef);
+        if (isSkippedSnapshot) {
+          throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+        }
         if (name === undefined && isRoleNameTuple(roleOrRef)) return ui.ref(snap, roleOrRef[0], roleOrRef[1]);
         return ui.ref(snap, roleOrRef, name);
+      };
+      const attachSkippedTextGuard = obj => {
+        Object.defineProperty(obj, 'text', {
+          enumerable: false,
+          configurable: false,
+          get() {
+            throw new Error('Snapshot was skipped via { observe: false }; call await v.observe() before reading v.text');
+          },
+        });
+        return Object.freeze(obj);
       };
       const wrapVisualPageFrame = (baseSnapshot, baseRevision, transformed, includeBaseText) => {
         const legend = textOf(transformed);
@@ -5186,15 +5204,21 @@ const bridgeBytecode =
         }
         return meta;
       };
-      const act = async (method, argumentsForView) => {
+      const act = async (method, argumentsForView, actOpts = null) => {
         checkRevision();
-        let activeSnap = snapshot;
-        let activeText = snapshotText;
+        const skipObserveAllowed = method === 'click' || method === 'type' || method === 'select_option' || method === 'fill_form';
+        const wantSkipObserve = Boolean(actOpts && typeof actOpts === 'object' && actOpts.observe === false);
+        if (wantSkipObserve && !skipObserveAllowed) {
+          throw new Error('{ observe: false } is only supported on ref-addressed click, type, select, and fill');
+        }
+        const effectiveSkipObserve = wantSkipObserve && uiFeatures.browser_fast !== false;
+        let activeSnap = isSkippedSnapshot ? refSnapshot : snapshot;
+        let activeText = isSkippedSnapshot ? ui.text(refSnapshot) : snapshotText;
         let callArgs;
         try {
           callArgs = argumentsForView(activeSnap);
         } catch (resolveErr) {
-          if (isViewportIncomplete && resolveErr && typeof resolveErr === 'object' && resolveErr.__targetMiss === true) {
+          if (!isSkippedSnapshot && isViewportIncomplete && resolveErr && typeof resolveErr === 'object' && resolveErr.__targetMiss === true) {
             // Escalate once to a full-page snapshot on the same revision before dispatching any write.
             const escalatePending = b.snapshot({ scope: 'full' });
             const escalateRev = revisions.browser;
@@ -5226,13 +5250,18 @@ const bridgeBytecode =
           }
         }
         const trackPopup = Boolean(
-          (method === 'type' && targetMeta?.isPopupTrigger) ||
-          (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
+          !effectiveSkipObserve && (
+            (method === 'type' && targetMeta?.isPopupTrigger) ||
+            (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
+          )
         );
         const prePopupCount = trackPopup ? countPopupItemsInText(activeText) : 0;
-        const dispatchArgs = viewScope && method !== 'mouse_wheel' && method !== 'fill_form'
-          ? { ...callArgs, scope: viewScope }
-          : callArgs;
+        let dispatchArgs = callArgs;
+        if (effectiveSkipObserve) {
+          dispatchArgs = { ...callArgs, scope: 'none' };
+        } else if (viewScope && method !== 'mouse_wheel' && method !== 'fill_form') {
+          dispatchArgs = { ...callArgs, scope: viewScope };
+        }
         const pending = b[method](dispatchArgs);
         const nextRevision = revisions.browser;
         let result;
@@ -5249,11 +5278,36 @@ const bridgeBytecode =
           });
         }
         if (nextRevision !== revisions.browser) throw new Error('Page changed during action; observe again');
+        if (result?._meta?.bot_wall?.detected) {
+          lastPageURL = '';
+          if (effectiveSkipObserve) {
+            throw new Error('COMPUTER_BOT_WALL: page navigated to an anti-bot or challenge wall; stop immediately and call reportBlocker.');
+          }
+        }
         // Some Playwright actions return delivery only. Read once, without replaying the input.
         const resultHasSnapshot = hasSnapshotBlock(result);
+        const resultNavGen = typeof result?._meta?.navGeneration === 'number' ? result._meta.navGeneration : null;
+        const navChangedDuringSkip = Boolean(
+          effectiveSkipObserve && (
+            result?._meta?.snapshotAutoUpgraded === true ||
+            (refNavGen !== null && resultNavGen !== null && resultNavGen !== refNavGen) ||
+            (pageURL && typeof result?._meta?.pageURL === 'string' && result._meta.pageURL.trim() && result._meta.pageURL.trim() !== pageURL)
+          )
+        );
+        const resultSkipped = Boolean(effectiveSkipObserve && !resultHasSnapshot && !navChangedDuringSkip && result?._meta?.snapshotSkipped === true);
         let finalResult = result;
         let currentSnap = result;
         let next;
+        if (resultSkipped) {
+          next = buildPageView(result, nextRevision, ui, {
+            compact: wantCompact,
+            scope: viewScope,
+            snapshotSkipped: true,
+            refSnapshot: activeSnap,
+            navGeneration: resultNavGen !== null ? resultNavGen : refNavGen,
+          });
+          return attachSkippedTextGuard({ ...finalResult, ...next });
+        }
         if (resultHasSnapshot) {
           next = buildPageView(result, nextRevision, ui, { compact: wantCompact, scope: viewScope });
         } else {
@@ -5306,9 +5360,21 @@ const bridgeBytecode =
         return read({ compact: nextCompact, scope: 'full' });
       };
       let pageView;
-      const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      const waitFor = async (target, opts) => {
+        if (isSkippedSnapshot) {
+          const fresh = await read();
+          return fresh.waitFor(target, opts);
+        }
+        return runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision, false);
+      };
       const expectObserve = viewScope === 'viewport' ? () => read({ scope: 'full' }) : read;
-      const expect = (target, opts) => runExpect(pageView, expectObserve, target, opts, 'page', ui, checkRevision, false);
+      const expect = async (target, opts) => {
+        if (isSkippedSnapshot) {
+          const fresh = await expectObserve();
+          return fresh.expect(target, opts);
+        }
+        return runExpect(pageView, expectObserve, target, opts, 'page', ui, checkRevision, false);
+      };
       const pageBotWallDetected = Boolean(snapshot?._meta?.bot_wall?.detected);
       const frozenPageMeta = snapshot?._meta?.bot_wall
         ? Object.freeze({
@@ -5316,9 +5382,9 @@ const bridgeBytecode =
             bot_wall: Object.freeze({ ...snapshot._meta.bot_wall }),
           })
         : null;
-      pageView = Object.freeze({
+      const pageViewRaw = {
         ...(frozenPageMeta ? { _meta: frozenPageMeta } : {}),
-        text: snapshotText,
+        ...(isSkippedSnapshot ? { snapshotSkipped: true } : { text: snapshotText }),
         url: pageURL,
         title: pageTitle,
         observe: read,
@@ -5362,67 +5428,120 @@ const bridgeBytecode =
             : overlay;
           return await runVisualTransform(extractImageIDFromResult(shot), null, effectiveOverlay, previewSurface);
         },
-        click: (roleOrRef, nameOrOpts, maybeOpts) => act('click', snap => {
+        click: (roleOrRef, nameOrOpts, maybeOpts) => {
           const opts = (maybeOpts && typeof maybeOpts === 'object')
             ? maybeOpts
             : (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts) ? nameOrOpts : null);
           const name = opts === nameOrOpts ? undefined : nameOrOpts;
-          const args = {target: resolveTarget(snap, roleOrRef, name)};
-          if (opts?.force === true) args.force = true;
-          return args;
-        }),
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
+          }
+          return act('click', snap => {
+            const args = {target: resolveTarget(snap, roleOrRef, name)};
+            if (opts?.force === true) args.force = true;
+            return args;
+          }, opts);
+        },
         hover: (roleOrRef, name) => act('hover', snap => ({target: resolveTarget(snap, roleOrRef, name)})),
-        type: (roleOrRef, nameOrText, maybeText) => act('type', snap => {
-          if (maybeText === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snap, roleOrRef), text: normalizeTypeText(nameOrText)};
+        type: (roleOrRef, nameOrText, maybeText, maybeOpts) => {
+          const opts = maybeOpts && typeof maybeOpts === 'object'
+            ? maybeOpts
+            : (maybeText && typeof maybeText === 'object' && !Array.isArray(maybeText) ? maybeText : null);
+          const textArg = opts === maybeText ? undefined : maybeText;
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
           }
-          if (maybeText === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
+          return act('type', snap => {
+            if (textArg === undefined && isDirectPageRef(roleOrRef)) {
+              return {target: verifyPageRef(snap, roleOrRef), text: normalizeTypeText(nameOrText)};
+            }
+            if (isSkippedSnapshot) {
+              throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+            }
+            if (textArg === undefined && isRoleNameTuple(roleOrRef)) {
+              return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), text: normalizeTypeText(nameOrText)};
+            }
+            return {target: ui.ref(snap, roleOrRef, nameOrText), text: normalizeTypeText(textArg)};
+          }, opts);
+        },
+        select: (roleOrRef, nameOrValues, maybeValues, maybeOpts) => {
+          const opts = maybeOpts && typeof maybeOpts === 'object'
+            ? maybeOpts
+            : (maybeValues && typeof maybeValues === 'object' && !Array.isArray(maybeValues) ? maybeValues : null);
+          const valuesArg = opts === maybeValues ? undefined : maybeValues;
+          if (opts?.observe === false && !isDirectPageRef(roleOrRef)) {
+            throw new Error('{ observe: false } requires a direct ref target (e.g. "e4"), not a (role, name) locator');
           }
-          return {target: ui.ref(snap, roleOrRef, nameOrText), text: normalizeTypeText(maybeText)};
-        }),
-        select: (roleOrRef, nameOrValues, maybeValues) => act('select_option', snap => {
-          if (maybeValues === undefined && isDirectPageRef(roleOrRef)) {
-            return {target: verifyPageRef(snap, roleOrRef), values: normalizeSelectValues(nameOrValues)};
+          return act('select_option', snap => {
+            if (valuesArg === undefined && isDirectPageRef(roleOrRef)) {
+              return {target: verifyPageRef(snap, roleOrRef), values: normalizeSelectValues(nameOrValues)};
+            }
+            if (isSkippedSnapshot) {
+              throw new Error('Snapshot was skipped via { observe: false }; only direct ref targets or await v.observe() are allowed');
+            }
+            if (valuesArg === undefined && isRoleNameTuple(roleOrRef)) {
+              return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
+            }
+            return {target: ui.ref(snap, roleOrRef, nameOrValues), values: normalizeSelectValues(valuesArg)};
+          }, opts);
+        },
+        press: (key, pressOpts) => {
+          if (pressOpts && typeof pressOpts === 'object' && pressOpts.observe === false) {
+            throw new Error('{ observe: false } is not supported on press; key presses can trigger navigation or modals');
           }
-          if (maybeValues === undefined && isRoleNameTuple(roleOrRef)) {
-            return {target: ui.ref(snap, roleOrRef[0], roleOrRef[1]), values: normalizeSelectValues(nameOrValues)};
+          return act('press_key', () => {
+            const normalized = normalizePageKey(key);
+            if (!normalized) throw new Error('press requires a non-empty key name');
+            return {key: normalized};
+          });
+        },
+        scroll: (deltaY = 500, scrollOpts) => {
+          if (scrollOpts && typeof scrollOpts === 'object' && scrollOpts.observe === false) {
+            throw new Error('{ observe: false } is not supported on scroll');
           }
-          return {target: ui.ref(snap, roleOrRef, nameOrValues), values: normalizeSelectValues(maybeValues)};
-        }),
-        press: key => act('press_key', () => {
-          const normalized = normalizePageKey(key);
-          if (!normalized) throw new Error('press requires a non-empty key name');
-          return {key: normalized};
-        }),
-        scroll: (deltaY = 500) => act('mouse_wheel', () => {
-          if (deltaY && typeof deltaY === 'object') {
-            const dx = deltaY.deltaX ?? 0, dy = deltaY.deltaY ?? 500;
-            if (typeof dx !== 'number' || !Number.isFinite(dx) || typeof dy !== 'number' || !Number.isFinite(dy))
-              throw new Error('scroll requires finite numeric deltas');
-            return {deltaX: dx, deltaY: dy};
+          if (deltaY && typeof deltaY === 'object' && deltaY.observe === false) {
+            throw new Error('{ observe: false } is not supported on scroll');
           }
-          if (typeof deltaY !== 'number' || !Number.isFinite(deltaY))
-            throw new Error('scroll requires a finite numeric deltaY');
-          return {deltaX: 0, deltaY};
-        }),
+          return act('mouse_wheel', () => {
+            if (deltaY && typeof deltaY === 'object') {
+              const dx = deltaY.deltaX ?? 0, dy = deltaY.deltaY ?? 500;
+              if (typeof dx !== 'number' || !Number.isFinite(dx) || typeof dy !== 'number' || !Number.isFinite(dy))
+                throw new Error('scroll requires finite numeric deltas');
+              return {deltaX: dx, deltaY: dy};
+            }
+            if (typeof deltaY !== 'number' || !Number.isFinite(deltaY))
+              throw new Error('scroll requires a finite numeric deltaY');
+            return {deltaX: 0, deltaY};
+          });
+        },
         drag: (fromRef, toRef) => act('drag', snap => ({
           startTarget: verifyPageRef(snap, fromRef),
           endTarget: verifyPageRef(snap, toRef),
         })),
-        fill: fields => act('fill_form', snap => {
+        fill: (fields, fillOpts) => act('fill_form', snap => {
           if (!Array.isArray(fields) || !fields.length) throw new Error('Expected at least one form field');
+          const wantSkip = Boolean(fillOpts && typeof fillOpts === 'object' && fillOpts.observe === false);
           const targets = new Set();
-          return {fields: fields.map(({type, name, value}) => {
-            const target = ui.ref(snap, type, name);
+          return {fields: fields.map(({target: explicitTarget, ref: explicitRef, type, name, value}) => {
+            const directRef = explicitTarget || explicitRef;
+            let target;
+            if (directRef && isDirectPageRef(directRef)) {
+              target = verifyPageRef(snap, directRef);
+            } else {
+              if (wantSkip || isSkippedSnapshot) {
+                throw new Error('{ observe: false } on fill requires direct ref/target on every field');
+              }
+              target = ui.ref(snap, type, name);
+            }
             if (targets.has(target)) throw new Error('Form field appears more than once');
             targets.add(target);
-            return {target, type, name, value};
+            return {target, type, name: name ?? '', value};
           })};
-        }),
+        }, fillOpts),
         reportBlocker,
         report_blocker: reportBlocker,
-      });
+      };
+      pageView = isSkippedSnapshot ? attachSkippedTextGuard(pageViewRaw) : Object.freeze(pageViewRaw);
       if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
         wmSet(pageViewInlineRows, pageView, snapshot._meta.inlineGenericRows);
       }

@@ -1692,8 +1692,12 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if call.Namespace == "browser" && validObject {
 		if rawScope, hasScope := object["scope"]; hasScope {
 			var scopeVal string
-			if json.Unmarshal(rawScope, &scopeVal) == nil && (scopeVal == "viewport" || scopeVal == "full") {
-				if !catalogMethodSupportsStringEnumValue(methods, name, "scope", scopeVal) {
+			if json.Unmarshal(rawScope, &scopeVal) == nil && (scopeVal == "viewport" || scopeVal == "full" || scopeVal == "none") {
+				unsupported := !catalogMethodSupportsStringEnumValue(methods, name, "scope", scopeVal)
+				if scopeVal == "none" && !u.features.BrowserFast {
+					unsupported = true
+				}
+				if unsupported {
 					delete(object, "scope")
 					if encodedArgs, marshalErr := json.Marshal(object); marshalErr == nil {
 						call.Arguments = encodedArgs
