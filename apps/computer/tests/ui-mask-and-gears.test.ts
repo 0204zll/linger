@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import {
+  THINKING_GEAR_PLANNING_TOKENS,
+  THINKING_GEAR_REACTION_TOKENS,
   buildUiObservationMaskStub,
   buildZeroLlmUiCompaction,
+  registerThinkingBudgetGears,
   registerUiObservationMasking,
 } from "../tools/pi-mcp.mjs";
 
@@ -129,4 +132,109 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     summaryParsed: true,
   });
   expect(stub).toContain("computer.click:confirmed");
+});
+
+it("applies dual-gear thinking budgets only on local reasoning backends without touching max_tokens or templates", () => {
+  type Handler = (...args: unknown[]) => unknown;
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    on(event: string, fn: Handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+    },
+  };
+  expect(registerThinkingBudgetGears(pi, { enabled: true })).toBe(true);
+
+  const emit = (event: string, payload: unknown, ctx?: unknown) => {
+    let last: unknown;
+    for (const fn of handlers.get(event) ?? []) {
+      last = fn(payload, ctx);
+    }
+    return last;
+  };
+
+  const localCtx = {
+    model: {
+      provider: "localmodels-lib-inkling",
+      id: "inkling-2-mini",
+      reasoning: true,
+    },
+  };
+  const cloudCtx = {
+    model: { provider: "openai", id: "gpt-6.2-sol", reasoning: true },
+  };
+
+  // Cloud models are untouched.
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      cloudCtx,
+    ),
+  ).toBeUndefined();
+
+  // Turn 0 uses planning gear (512) without touching max_tokens.
+  const turn0 = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096, messages: [] } },
+    localCtx,
+  ) as { payload: Record<string, unknown> };
+  expect(turn0.payload.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+  expect(turn0.payload.max_tokens).toBe(4096);
+  emit("message_end", {
+    message: { role: "assistant", stopReason: "toolUse" },
+  });
+
+  // After a clean ui_exec result, shifts down to reaction gear (96).
+  emit("tool_result", {
+    toolName: "mcp__computer__ui_exec",
+    isError: false,
+    content: [
+      { type: "text", text: "window_id=1 ok" },
+      { type: "text", text: JSON.stringify({ generation: 1, receipts: [] }) },
+    ],
+  });
+  const turn1 = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096 } },
+    localCtx,
+  ) as { payload: Record<string, unknown> };
+  expect(turn1.payload.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(turn1.payload.max_tokens).toBe(4096);
+  emit("message_end", {
+    message: { role: "assistant", stopReason: "toolUse" },
+  });
+
+  // After a bot_wall / error result, shifts back up to planning gear (512).
+  emit("tool_result", {
+    toolName: "mcp__computer__ui_exec",
+    isError: true,
+    content: [{ type: "text", text: "COMPUTER_BOT_WALL detected" }],
+  });
+  const turn2 = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096 } },
+    localCtx,
+  ) as { payload: Record<string, unknown> };
+  expect(turn2.payload.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
+
+  // If the backend rejects reasoning_budget with HTTP 400, auto-disables for that model.
+  emit("message_end", {
+    message: {
+      role: "assistant",
+      stopReason: "error",
+      errorMessage: "HTTP 400: extra_forbidden reasoning_budget",
+    },
+  });
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { max_tokens: 4096 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
+
+  // Rollback disables gears cleanly.
+  expect(registerThinkingBudgetGears(pi, { enabled: false })).toBe(false);
 });

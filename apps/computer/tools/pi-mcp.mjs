@@ -4110,6 +4110,149 @@ export function registerUiObservationMasking(pi, opts = {}) {
   return true;
 }
 
+export const THINKING_GEAR_PLANNING_TOKENS = 512;
+export const THINKING_GEAR_REACTION_TOKENS = 96;
+
+function isLocalReasoningProvider(provider) {
+  return (
+    typeof provider === "string" &&
+    (provider.startsWith("localmodels-") || provider === "localmodels-byok")
+  );
+}
+
+function uiResultNeedsPlanningGear(event) {
+  if (!event || !isUiExecToolName(event.toolName)) {
+    return true;
+  }
+  if (event.isError) {
+    return true;
+  }
+  const meta = extractUiExecObservationMeta(event);
+  if (meta.errorCode || meta.escalation || meta.hasUnknownActions) {
+    return true;
+  }
+  const { textBlocks } = estimateContentCharsAndImages(event.content);
+  for (const text of textBlocks) {
+    if (
+      text.includes("### Modal state") ||
+      text.includes("COMPUTER_BOT_WALL") ||
+      text.includes('"pending_dialog":true') ||
+      text.includes("AXSheet")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Adaptive dual-gear thinking budget for local reasoning backends: keeps
+ * planning turns (turn 0, errors, modals, bot walls, and non-UI turns) at 512
+ * thinking tokens and shifts consecutive clean UI reaction steps to 96 tokens.
+ * Never modifies max_tokens, chat templates, system prompts, or tool schemas,
+ * and auto-disables per (provider, model) if the backend rejects the field.
+ */
+export function registerThinkingBudgetGears(pi, opts = {}) {
+  const enabled = opts.enabled ?? activeUiFeatures.think_gears;
+  if (!enabled || typeof pi?.on !== "function") {
+    return false;
+  }
+  const planningTokens =
+    positiveInt(opts.planningTokens) ?? THINKING_GEAR_PLANNING_TOKENS;
+  const reactionTokens =
+    positiveInt(opts.reactionTokens) ?? THINKING_GEAR_REACTION_TOKENS;
+  const forceLocal = opts.forceLocal === true;
+
+  let turnCount = 0;
+  let consecutiveCleanUiTurns = 0;
+  let needsPlanning = true;
+  let assistantStreaming = false;
+  let lastInjectedModelKey = "";
+  const unsupportedModels = new Set();
+
+  pi.on("agent_start", () => {
+    turnCount = 0;
+    consecutiveCleanUiTurns = 0;
+    needsPlanning = true;
+    assistantStreaming = false;
+    lastInjectedModelKey = "";
+    return undefined;
+  });
+
+  pi.on("message_start", (event) => {
+    if (event?.message?.role === "assistant") {
+      assistantStreaming = true;
+    }
+    return undefined;
+  });
+
+  pi.on("message_end", (event) => {
+    if (event?.message?.role === "assistant") {
+      assistantStreaming = false;
+      turnCount += 1;
+      if (
+        lastInjectedModelKey &&
+        event.message.stopReason === "error" &&
+        typeof event.message.errorMessage === "string" &&
+        /(?:400|unknown|unrecognized|invalid.*reasoning_budget|extra_forbidden)/i.test(
+          event.message.errorMessage,
+        )
+      ) {
+        unsupportedModels.add(lastInjectedModelKey);
+      }
+      lastInjectedModelKey = "";
+    }
+    return undefined;
+  });
+
+  pi.on("tool_result", (event) => {
+    if (uiResultNeedsPlanningGear(event)) {
+      needsPlanning = true;
+      consecutiveCleanUiTurns = 0;
+    } else {
+      consecutiveCleanUiTurns += 1;
+      needsPlanning = false;
+    }
+    return undefined;
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    if (assistantStreaming || !isPlainRecord(event?.payload)) {
+      return undefined;
+    }
+    if (extractRequestMaxTokens(event.payload) === 1) {
+      return undefined;
+    }
+    const model = ctx?.model;
+    if (!model?.reasoning) {
+      return undefined;
+    }
+    if (!forceLocal && !isLocalReasoningProvider(model.provider)) {
+      return undefined;
+    }
+    const modelKey = `${String(model.provider ?? "")}/${String(model.id ?? "")}`;
+    if (unsupportedModels.has(modelKey)) {
+      return undefined;
+    }
+    if ("reasoning_budget" in event.payload) {
+      return undefined;
+    }
+    const budget =
+      turnCount === 0 || needsPlanning || consecutiveCleanUiTurns < 1
+        ? planningTokens
+        : reactionTokens;
+    lastInjectedModelKey = modelKey;
+    return {
+      payload: {
+        ...event.payload,
+        reasoning_budget: budget,
+      },
+    };
+  });
+
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -4129,6 +4272,7 @@ export default async function managedExtension(pi) {
   } else {
     registerIncompleteResponseGuard(pi);
     registerUiObservationMasking(pi);
+    registerThinkingBudgetGears(pi);
   }
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;

@@ -15,7 +15,8 @@ import (
 // in apps/node-services/src/agent/prompt/instruction-tier.ts: models at or below
 // this window omit Pi's full-description --skill expansion and read a compact
 // inline skill index instead. Keep both constants equal.
-const piMinimalSkillsMaxContextWindow = 16 * 1024
+const piMinimalSkillsMaxContextWindow = 32 * 1024
+const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
 
 const (
 	piSkillFrontmatterReadLimit = 16 * 1024
@@ -23,8 +24,32 @@ const (
 	piSkillHintMaxRunes         = 56
 )
 
+func piMicroPrefixEnabled(rawFeatures string) bool {
+	trimmed := strings.TrimSpace(strings.ToLower(rawFeatures))
+	if trimmed == "" || trimmed == "all" {
+		return true
+	}
+	if trimmed == "off" || trimmed == "none" || trimmed == "0" || trimmed == "false" {
+		return false
+	}
+	for _, token := range strings.Split(trimmed, ",") {
+		t := strings.TrimSpace(token)
+		if t == "-micro_prefix" || t == "!micro_prefix" {
+			return false
+		}
+		if t == "micro_prefix" || t == "+micro_prefix" {
+			return true
+		}
+	}
+	return true
+}
+
 func usesMinimalSkillIndex(spec RunSpec) bool {
-	return spec.ContextWindow > 0 && spec.ContextWindow <= piMinimalSkillsMaxContextWindow
+	limit := piMinimalSkillsMaxContextWindow
+	if !piMicroPrefixEnabled(spec.UIFeatures) {
+		limit = piLegacyMinimalSkillsMaxContextWindow
+	}
+	return spec.ContextWindow > 0 && spec.ContextWindow <= limit
 }
 
 // piEffectiveSystemPrompt returns spec.SystemPrompt with the compact skill
