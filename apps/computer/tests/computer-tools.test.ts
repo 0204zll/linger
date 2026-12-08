@@ -8305,15 +8305,24 @@ it("prunes viewport snapshots CSS-safely in-page and preserves fixed overlays, d
           }>;
         };
       };
+      for (const toolName of ["browser_snapshot", "browser_navigate"]) {
+        const tool = listed.result?.tools?.find((t) => t.name === toolName);
+        expect(tool?.inputSchema?.properties?.scope?.enum).toEqual([
+          "viewport",
+          "full",
+        ]);
+      }
       for (const toolName of [
-        "browser_snapshot",
-        "browser_navigate",
         "browser_click",
+        "browser_type",
+        "browser_select_option",
+        "browser_fill_form",
       ]) {
         const tool = listed.result?.tools?.find((t) => t.name === toolName);
         expect(tool?.inputSchema?.properties?.scope?.enum).toEqual([
           "viewport",
           "full",
+          "none",
         ]);
       }
 

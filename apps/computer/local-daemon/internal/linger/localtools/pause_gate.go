@@ -17,16 +17,16 @@ var errPauseBudgetExceeded = errors.New("COMPUTER_USER_TOOK_OVER: user pause exc
 // calls external callbacks or acquires other daemon locks, and releases its
 // mutex before blocking in Wait.
 type pauseGate struct {
-	mu           sync.Mutex
-	paused       bool
-	closed       bool
-	resumedCh    chan struct{}
-	stateCh      chan struct{}
-	pausedAt     time.Time
-	totalPaused  time.Duration
-	maxPause     time.Duration
-	now          func() time.Time
-	revision     atomic.Uint64
+	mu          sync.Mutex
+	paused      bool
+	closed      bool
+	resumedCh   chan struct{}
+	stateCh     chan struct{}
+	pausedAt    time.Time
+	totalPaused time.Duration
+	maxPause    time.Duration
+	now         func() time.Time
+	revision    atomic.Uint64
 }
 
 func newPauseGate(maxPause time.Duration) *pauseGate {

@@ -1,15 +1,56 @@
 import { expect, it } from "vitest";
-import {
-  THINKING_GEAR_PLANNING_TOKENS,
-  THINKING_GEAR_REACTION_TOKENS,
-  buildUiObservationMaskStub,
-  buildZeroLlmUiCompaction,
-  registerThinkingBudgetGears,
-  registerUiObservationMasking,
-} from "../tools/pi-mcp.mjs";
 
-it("masks historical ui_exec observations at watermark while preserving latest, unknown receipts, and zero-LLM synthetic compaction", () => {
-  type Handler = (...args: unknown[]) => unknown;
+type Handler = (...args: unknown[]) => unknown;
+
+interface MaskEdit {
+  type: string;
+  targetId: string;
+  replacement: {
+    content: Array<{ type: string; text: string }>;
+  };
+}
+
+interface MaskTurnEndResult {
+  entries: MaskEdit[];
+}
+
+interface SyntheticCompaction {
+  summary: string;
+  firstKeptEntryId: string;
+  tokensBefore: number;
+}
+
+interface PiMcpExports {
+  THINKING_GEAR_PLANNING_TOKENS: number;
+  THINKING_GEAR_REACTION_TOKENS: number;
+  buildUiObservationMaskStub: (entry: Record<string, unknown>) => string;
+  buildZeroLlmUiCompaction: (
+    event: unknown,
+    ctx: unknown,
+    opts?: Record<string, unknown>,
+  ) => SyntheticCompaction | undefined;
+  registerThinkingBudgetGears: (
+    pi: unknown,
+    opts?: Record<string, unknown>,
+  ) => boolean;
+  registerUiObservationMasking: (
+    pi: unknown,
+    opts?: Record<string, unknown>,
+  ) => boolean;
+}
+
+async function loadPiMcp(): Promise<PiMcpExports> {
+  const url = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  return (await import(url)) as PiMcpExports;
+}
+
+it("masks historical ui_exec observations at watermark while preserving latest, unknown receipts, and zero-LLM synthetic compaction", async () => {
+  const {
+    buildUiObservationMaskStub,
+    buildZeroLlmUiCompaction,
+    registerUiObservationMasking,
+  } = await loadPiMcp();
+
   const handlers = new Map<string, Handler[]>();
   const pi = {
     on(event: string, fn: Handler) {
@@ -54,8 +95,9 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     ui_state_ledger: "<ui_state_ledger>\nmemo.total=5192\n</ui_state_ledger>",
   });
 
-  const turnEnd = handlers.get("turn_end")![0];
-  const res = turnEnd(
+  const turnEnd = handlers.get("turn_end")?.[0];
+  expect(turnEnd).toBeTypeOf("function");
+  const res = turnEnd!(
     {
       message: { stopReason: "toolUse", usage: { input: 15000, output: 100 } },
       toolResults: [obs3],
@@ -82,22 +124,24 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
       model: { contextWindow: 24000 },
       getContextUsage: () => ({ tokens: 16500 }),
     },
-  );
+  ) as MaskTurnEndResult | undefined;
 
   // Only e1 should be masked; e2 has unknown receipt and e3 is current turn.
-  expect(res?.entries?.length).toBe(1);
-  expect(res.entries[0].targetId).toBe("e1");
-  expect(res.entries[0].replacement.content[0].text).toContain(
+  expect(res?.entries.length).toBe(1);
+  const firstEdit = res?.entries[0];
+  expect(firstEdit?.targetId).toBe("e1");
+  expect(firstEdit?.replacement.content[0]?.text).toContain(
     "ui_exec obs #1 masked",
   );
-  expect(res.entries[0].replacement.content[0].text).toContain(
+  expect(firstEdit?.replacement.content[0]?.text).toContain(
     "Active app hint: Finder (com.apple.finder)",
   );
 
   // Single-slot CacheWarmer (max_tokens: 1) is suppressed right after masking epoch transition.
-  const beforeReq = handlers.get("before_provider_request")![0];
-  expect(beforeReq({ payload: { max_tokens: 1 } })).toEqual({ cancel: true });
-  expect(beforeReq({ payload: { max_tokens: 1 } })).toBeUndefined();
+  const beforeReq = handlers.get("before_provider_request")?.[0];
+  expect(beforeReq).toBeTypeOf("function");
+  expect(beforeReq!({ payload: { max_tokens: 1 } })).toEqual({ cancel: true });
+  expect(beforeReq!({ payload: { max_tokens: 1 } })).toBeUndefined();
 
   // Dual-hook zero-LLM compaction produces deterministic summary preserving state ledger.
   const synthetic = buildZeroLlmUiCompaction(
@@ -143,8 +187,13 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(stub).toContain("computer.click:confirmed");
 });
 
-it("applies dual-gear thinking budgets only on local reasoning backends without touching max_tokens or templates", () => {
-  type Handler = (...args: unknown[]) => unknown;
+it("applies dual-gear thinking budgets only on local reasoning backends without touching max_tokens or templates", async () => {
+  const {
+    THINKING_GEAR_PLANNING_TOKENS,
+    THINKING_GEAR_REACTION_TOKENS,
+    registerThinkingBudgetGears,
+  } = await loadPiMcp();
+
   const handlers = new Map<string, Handler[]>();
   const pi = {
     on(event: string, fn: Handler) {

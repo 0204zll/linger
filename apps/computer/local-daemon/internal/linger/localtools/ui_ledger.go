@@ -23,12 +23,12 @@ var ledgerMemoKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,48}$`)
 // trailing <ui_state_ledger> block appended only to the tail of the latest
 // ui_exec tool result (never to the system prompt prefix).
 type uiStateLedger struct {
-	mu          sync.Mutex
-	memos       map[string]string
-	pageURL     string
-	desktopPID  int
-	desktopWID  int64
-	desktopApp  string
+	mu         sync.Mutex
+	memos      map[string]string
+	pageURL    string
+	desktopPID int
+	desktopWID int64
+	desktopApp string
 }
 
 func (l *uiStateLedger) Reset() {

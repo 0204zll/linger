@@ -1883,8 +1883,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
-		Structured json.RawMessage                      `json:"structuredContent"`
-		Meta struct {
+		Structured json.RawMessage `json:"structuredContent"`
+		Meta       struct {
 			ViewportObservation string `json:"viewportObservation"`
 			PageURL             string `json:"pageURL"`
 		} `json:"_meta"`
