@@ -3,8 +3,8 @@
  * The committed row continues the sending row's entrance from there instead
  * of jumping to its settled size.
  */
-// Matches --chat-pop-duration.
-export const OWN_ENTRANCE_MS = 450;
+// Matches --chat-own-send-duration (0.24s).
+export const OWN_ENTRANCE_MS = 240;
 
 const startedAt = new Map<string, number>();
 

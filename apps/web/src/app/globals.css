@@ -215,6 +215,10 @@
      question's next step, a button press. */
   --chat-pop-duration: 0.45s;
   --chat-pop-fade-duration: 0.18s;
+  /* Critically-damped, zero-overshoot rise for the person's own sends. */
+  --chat-own-send-duration: 0.24s;
+  --chat-own-send-fade-duration: 0.14s;
+  --chat-own-send-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* An Agent reply's words sweep in partway through the pop. */
   --chat-sweep-delay: 0.15s;
   --chat-sweep-duration: 1.6s;
@@ -2436,17 +2440,25 @@ a[href][aria-disabled="true"],
     both;
 }
 
-/* A Message that lands after the Room opened pops in whole, like iMessage:
-   it springs up from the corner of its sender's side, overshooting a little
-   before it settles, so an Agent's reply rises from the bottom left and the
-   person's own words from the bottom right. The scale follows one damped
-   spring (CSS linear()); the fade is quicker, so it reads as solid early. */
+/* A Message that lands after the Room opened enters by role: Agent and peer
+   replies pop gently from the bottom left (paired with text sweep), while the
+   person's own sends glide up from the composer with zero overshoot so rapid
+   Enter bursts stay crisp and grounded. */
 @keyframes room-message-pop {
   from {
     transform: scale(0.6);
   }
   to {
     transform: scale(1);
+  }
+}
+
+@keyframes room-own-message-send {
+  from {
+    transform: translateY(14px) scale(0.965);
+  }
+  to {
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -2466,6 +2478,11 @@ a[href][aria-disabled="true"],
 .room-timeline[data-initial-scroll-ready="true"]
   [data-entering="true"][data-current-actor="true"] {
   transform-origin: bottom right;
+  animation:
+    room-own-message-send var(--chat-own-send-duration)
+      var(--chat-own-send-ease) both,
+    room-message-fade var(--chat-own-send-fade-duration) var(--ease-town-out)
+      both;
 }
 
 /* A question card's next step fades in while the card eases to its height. */
@@ -2922,10 +2939,17 @@ a[href][aria-disabled="true"],
 .message-composer-send {
   background: var(--composer-send);
   color: #fff;
+  transition:
+    background-color 140ms var(--ease-town-out),
+    scale 110ms var(--chat-own-send-ease);
 }
 
 .message-composer-send:hover {
   background: var(--composer-send-hover);
+}
+
+.message-composer-send:active:not(:disabled) {
+  scale: 0.92;
 }
 
 .message-composer-editor {
@@ -4863,6 +4887,17 @@ button.question-choice:focus-visible {
   .workspace-route-enter,
   .dropdown-options {
     animation: none;
+  }
+
+  .room-timeline[data-initial-scroll-ready="true"]
+    [data-entering="true"][data-current-actor="true"] {
+    animation: room-message-fade 0.12s var(--ease-town-out) both;
+  }
+
+  .message-composer-send,
+  .message-composer-send:active:not(:disabled) {
+    scale: none;
+    transition: none;
   }
 
   .row-reveal-action,

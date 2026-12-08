@@ -7,6 +7,10 @@ import {
 } from "./recent-own-sends";
 
 describe("recentOwnSends", () => {
+  it("matches the 240ms critically-damped own-send entrance duration", () => {
+    expect(OWN_ENTRANCE_MS).toBe(240);
+  });
+
   it("keeps the start time of a send inside the entrance window", () => {
     rememberOwnSend("m1", 1_000);
     expect(ownSendStartedAt("m1")).toBe(1_000);
