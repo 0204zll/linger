@@ -255,32 +255,29 @@ export type ModelsVoiceTabStatus = "in-use" | "failed";
 export function ModelSourceTabs({
   active,
   onChange,
-  showSourceTabs = true,
   showVoiceTab = false,
   value,
   voiceLabel,
   voiceStatus,
 }: {
-  active?: ModelSourceMode;
+  active: ModelSourceMode;
   onChange: (mode: ModelsPageTab) => void;
-  showSourceTabs?: boolean;
   showVoiceTab?: boolean;
   value: ModelsPageTab;
   voiceLabel?: string;
   voiceStatus?: ModelsVoiceTabStatus;
 }) {
   const t = useT();
-  const visibleTabs: ModelsPageTab[] = showSourceTabs ? [...modes] : ["local"];
-  if (showSourceTabs && showVoiceTab) visibleTabs.push("voice");
+  const visibleTabs: readonly ModelsPageTab[] = showVoiceTab
+    ? [...modes, "voice"]
+    : modes;
 
   return (
     <SegmentedTabs
       items={visibleTabs.map((mode) => {
         const voiceFailed = mode === "voice" && voiceStatus === "failed";
         const hasActiveDot =
-          mode === "voice"
-            ? voiceStatus === "in-use"
-            : active !== undefined && mode === active;
+          mode === "voice" ? voiceStatus === "in-use" : mode === active;
         return {
           id: mode,
           label: (

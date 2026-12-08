@@ -10,7 +10,7 @@ export function ServicesSettingsPage() {
   return (
     <div className="mx-auto flex w-full max-w-(--app-settings-width) flex-col gap-8 pb-4">
       <SettingsPageHeading title={t(settingsMessages.services)} />
-      <ApiKeysSettings hideHeading />
+      <ApiKeysSettings />
     </div>
   );
 }

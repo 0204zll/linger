@@ -26,11 +26,7 @@ import { accountSettingsMessages } from "./account-settings.messages";
 const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
 /** Every provider key this server uses, managed in one list on Settings › Services. */
-export function ApiKeysSettings({
-  hideHeading = false,
-}: {
-  hideHeading?: boolean;
-} = {}) {
+export function ApiKeysSettings() {
   const t = useT();
   const [dialogOpen, setDialogOpen] = useState(false);
   // The provider whose key was just saved, named in the notice below.
@@ -50,15 +46,11 @@ export function ApiKeysSettings({
   }
 
   return (
+    // The Services page heading names the list, so it carries no heading.
     <section
-      aria-label={hideHeading ? t(accountSettingsMessages.apiKeys) : undefined}
+      aria-label={t(accountSettingsMessages.apiKeys)}
       className="flex flex-col gap-3"
     >
-      {hideHeading ? null : (
-        <h2 className="text-base font-medium text-foreground">
-          {t(accountSettingsMessages.apiKeys)}
-        </h2>
-      )}
       <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         <ComposioKeyRow onOpen={open} />
         {voicePolicy?.voice_available ? (

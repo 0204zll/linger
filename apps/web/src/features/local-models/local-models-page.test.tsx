@@ -3092,7 +3092,7 @@ describe("Model source", () => {
 
     // Model-source switching (BYOK) waits until status loads online.
     expect(
-      screen.queryByRole("tab", { name: /BYOK/u }),
+      screen.queryByRole("tablist", { name: "Model source" }),
     ).not.toBeInTheDocument();
 
     online = true;
@@ -7268,9 +7268,10 @@ describe("Featured Inkling 2 Mini spotlight", () => {
   it("offers no API keys tab on the Models page with or without a Computer", async () => {
     await renderPage(setup([labView()]));
     await findModels();
+    // Without a model source to switch, the page shows no tabs at all.
     expect(
-      await screen.findByRole("tab", { name: /Local model/u }),
-    ).toBeVisible();
+      screen.queryByRole("tablist", { name: "Model source" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("tab", { name: "API keys" }),
     ).not.toBeInTheDocument();

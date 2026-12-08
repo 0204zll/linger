@@ -74,7 +74,14 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     const settingsNav = page.getByRole("navigation", {
       name: "Settings sections",
     });
-    for (const label of ["General", "Computers", "Phones", "Models", "Voice"]) {
+    for (const label of [
+      "General",
+      "Computers",
+      "Phones",
+      "Models",
+      "Voice",
+      "Services",
+    ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
       ).toBeVisible();

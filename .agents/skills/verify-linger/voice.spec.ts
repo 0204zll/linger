@@ -578,7 +578,7 @@ test("voice: verify Settings Voice, speech policy/persistence, entry dialogs, an
           "GET/PUT /v0/tenants/:tenantId/voice-settings (validation, legacy normalization, STT + Text-to-speech defaults, fresh-context persistence)",
           "GET /v0/tenants/:tenantId/local-computers/:computerId/local-speech & /local-tts LINGER_LOCAL_SPEECH gating",
           "Settings > Voice redesigned layout (Voice Mode engine, Speech-to-text + Manage modal + ?tab=cloud auto-expand, Text-to-speech + Manage modal + System speech switch, collapsible Advanced & hardware with Use GPU)",
-          "Settings > Account > API keys Soniox/xAI rows and dual Voice settings cross-links",
+          "Settings > Services API keys Soniox/xAI rows and dual Voice settings cross-links",
           "Room composer Start Voice Mode, sidebar Meetings, and Pocket Note Dictate -> VoiceKeyDialog",
           "Settings > Phones gated placeholder (mobile_enabled: false)",
         ],

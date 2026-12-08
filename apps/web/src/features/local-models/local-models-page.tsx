@@ -785,36 +785,36 @@ function ComputerModels({
         ) : null}
       </header>
 
-      <div
-        className="mt-5 flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
-        data-models-toolbar=""
-      >
-        <div className="flex min-h-8.5 items-center">
-          {status ? (
-            <ModelSourceTabs
-              active={status.mode}
-              onChange={changeTab}
-              showVoiceTab={localSpeechEnabled}
-              value={shownTab}
-              voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
-              voiceStatus={voiceStatus}
-            />
-          ) : showTabsSkeleton ? (
-            <div aria-hidden className="flex" data-model-source-tabs-loading="">
-              <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-                <Skeleton className="h-7 w-[88px] rounded-md" />
-                <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
+      {status || showTabsSkeleton ? (
+        <div
+          className="mt-5 flex flex-wrap items-start justify-between gap-x-3 gap-y-2"
+          data-models-toolbar=""
+        >
+          <div className="flex min-h-8.5 items-center">
+            {status ? (
+              <ModelSourceTabs
+                active={status.mode}
+                onChange={changeTab}
+                showVoiceTab={localSpeechEnabled}
+                value={shownTab}
+                voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
+                voiceStatus={voiceStatus}
+              />
+            ) : (
+              <div
+                aria-hidden
+                className="flex"
+                data-model-source-tabs-loading=""
+              >
+                <div className="inline-flex h-8 items-center gap-0.5 rounded-lg bg-muted p-0.5">
+                  <Skeleton className="h-7 w-[88px] rounded-md" />
+                  <Skeleton className="h-7 w-[58px] rounded-md opacity-50" />
+                </div>
               </div>
-            </div>
-          ) : (
-            <ModelSourceTabs
-              onChange={changeTab}
-              showSourceTabs={false}
-              value="local"
-            />
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      ) : null}
       {source.isError && !switcher.failure && !offline ? (
         <div className="mt-4">
           <FormFeedback tone="danger">
