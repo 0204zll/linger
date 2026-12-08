@@ -1077,14 +1077,6 @@
   color: var(--app-ink);
 }
 
-.room-document-blocknote
-  .bn-editor
-  .bn-block-content[data-content-type="codeBlock"]
-  > div
-  > select {
-  color: var(--app-muted);
-}
-
 /* The block's own 3px inset would sit inside the fill; as margin it keeps the
    same gap between blocks outside it. */
 .room-document-blocknote
@@ -1102,6 +1094,7 @@
   top: 4px;
   right: 10px;
   left: auto;
+  color: var(--app-muted);
 }
 
 /* Inline code reads in the body font; code blocks stay monospace. */
