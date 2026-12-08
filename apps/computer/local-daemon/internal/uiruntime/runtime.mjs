@@ -1803,6 +1803,7 @@ const bridgeBytecode =
     return __hostUtf8Bytes(str);
   };
   const platform = ${JSON.stringify(String(limits.platform || ""))};
+  const uiFeatures = ${JSON.stringify(limits.features && typeof limits.features === "object" ? limits.features : {})};
   const isDarwin = platform === 'darwin';
   const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
@@ -9459,9 +9460,21 @@ const bridgeBytecode =
       wmSet(appHandleLastView, handle, () => lastView);
       return handle;
     },
-    help(topic = "") {
+    help(topic = "", methodOrOpts = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
-      return call(owner, 'help', topic, {}).then(res => {
+      const helpArgs = {};
+      if (typeof methodOrOpts === 'string' && methodOrOpts.trim()) {
+        if (methodOrOpts.length > 256) throw new Error('UI help method name is too long');
+        helpArgs.method = methodOrOpts.trim();
+      } else if (methodOrOpts && typeof methodOrOpts === 'object') {
+        if (typeof methodOrOpts.method === 'string' && methodOrOpts.method.trim()) {
+          helpArgs.method = methodOrOpts.method.trim();
+        }
+        if (methodOrOpts.full === true) {
+          helpArgs.full = true;
+        }
+      }
+      return call(owner, 'help', topic, helpArgs).then(res => {
         if (owner === epoch) lastHelpValue = res;
         return res;
       });

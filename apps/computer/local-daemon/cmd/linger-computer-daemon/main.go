@@ -456,6 +456,7 @@ func run(args []string) (resultErr error) {
 			return err
 		}
 		toolBinder, piExtension = toolManager, toolInstallation.PiExtension
+		resolver.CodexGuideV2 = computer.UIFeatures.GuideV2
 		if runtime.GOOS == "darwin" {
 			resolver.ToolGuide = localtools.MacToolGuide
 		} else if runtime.GOOS == "linux" {

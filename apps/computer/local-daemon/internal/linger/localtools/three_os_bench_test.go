@@ -1011,6 +1011,9 @@ func TestUIBenchmarkHost(t *testing.T) {
 	case "linux":
 		toolGuide = NativeLinuxToolGuide
 	}
+	if m.features().GuideV2 {
+		toolGuide = toolGuide + "\n\n" + CodexUIExecDirectGuide
+	}
 	info, _ := json.MarshalIndent(map[string]any{
 		"url":        url,
 		"os":         runtime.GOOS,

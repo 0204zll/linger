@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -136,6 +137,7 @@ type uiExecution struct {
 	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
 	guideInjected bool
+	features      computerconfig.UIFeatures
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -151,7 +153,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return errors.New("managed UI JavaScript runtime is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, goos: m.goos}
+	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
 	for _, endpoint := range endpoints {
 		if endpoint.Name != "computer" && endpoint.Name != "browser" {
 			cancel()
@@ -160,7 +162,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Platform: u.targetOS(), Features: uiFeatureFlagMap(u.features), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
@@ -201,9 +203,9 @@ func unifiedUIToolsForOS(goos string) []tool {
 
 var (
 	leadingJSCommentsPattern = regexp.MustCompile(`^(?:\s*(?://[^\r\n\x{2028}\x{2029}]*|/\*[\s\S]*?\*/))+`)
-	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?$`)
-	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
-	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
+	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?$`)
+	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
+	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*")(?:\s*,\s*(?:'[A-Za-z0-9_.-]*'|"[A-Za-z0-9_.-]*"))?\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
 )
 
 func isPureUIHelpScript(code string) bool {
@@ -233,9 +235,27 @@ func (u *uiExecution) targetOS() string {
 	return runtime.GOOS
 }
 
+func uiFeatureFlagMap(f computerconfig.UIFeatures) map[string]bool {
+	return map[string]bool{
+		"guide_v2":     f.GuideV2,
+		"settle_v2":    f.SettleV2,
+		"save_v2":      f.SaveV2,
+		"ax_boost":     f.AXBoost,
+		"browser_fast": f.BrowserFast,
+		"mask":         f.Mask,
+		"think_gears":  f.ThinkGears,
+		"micro_prefix": f.MicroPrefix,
+		"app_hints":    f.AppHints,
+		"pip":          f.PiP,
+	}
+}
+
 func (u *uiExecution) playbook() string {
 	_, hasBrowser := u.endpoints["browser"]
 	_, hasComputer := u.endpoints["computer"]
+	if u.features.GuideV2 {
+		return buildUIPlaybookV2(u.targetOS(), hasBrowser, hasComputer)
+	}
 	return buildUIPlaybook(u.targetOS(), hasBrowser, hasComputer)
 }
 
@@ -1624,7 +1644,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	if call.Namespace == "help" {
 		u.helpCalled = true
-		return u.help(ctx, call.Method)
+		return u.helpWithArgs(ctx, call.Method, call.Arguments)
 	}
 	if call.Namespace == "visual" {
 		skipDriverFailed = true
@@ -2107,11 +2127,29 @@ func (u *uiExecution) availableNamespaces() []string {
 }
 
 func (u *uiExecution) help(ctx context.Context, topic string) (json.RawMessage, error) {
+	return u.helpWithArgs(ctx, topic, nil)
+}
+
+func (u *uiExecution) helpWithArgs(ctx context.Context, topic string, rawArgs json.RawMessage) (json.RawMessage, error) {
+	var opts struct {
+		Method string `json:"method"`
+		Full   bool   `json:"full"`
+	}
+	if len(rawArgs) > 0 {
+		_ = json.Unmarshal(rawArgs, &opts)
+	}
+	methodName := strings.TrimSpace(opts.Method)
+	if methodName == "" {
+		if ns, meth, ok := strings.Cut(strings.TrimSpace(topic), "."); ok && ns != "" && meth != "" {
+			topic = ns
+			methodName = meth
+		}
+	}
 	if topic == "" {
 		return json.Marshal(map[string]any{
 			"namespaces": u.availableNamespaces(),
 			"topics":     append([]string{"guide"}, u.availableNamespaces()...),
-			"state":      "Only properties of the global state object persist across calls. Await each method. Use ui.emit(result) for native images and selected output. Call ui.help('guide') for the full OS-scoped UI playbook, or ui.help('<namespace>') for method schemas. Methods return original MCP content and optional structuredContent. Errors throw; unknown effects cannot be retried.",
+			"state":      "Only properties of the global state object persist across calls. Await each method. Use ui.emit(result) for native images and selected output. Call ui.help('guide') for the full OS-scoped UI playbook, ui.help('<namespace>') for a method index, or ui.help('<namespace>', '<method>') for one method's schema. Methods return original MCP content and optional structuredContent. Errors throw; unknown effects cannot be retried.",
 			"scope":      "This Operation and execution lease only; resets invalidate state and image handles.",
 		})
 	}
@@ -2145,6 +2183,36 @@ func (u *uiExecution) help(ctx context.Context, topic string) (json.RawMessage, 
 		return nil, err
 	}
 	listed := compactHelpMethods(topic, methods)
+	if methodName != "" {
+		lookup := methodName
+		if topic == "browser" {
+			lookup = strings.TrimPrefix(lookup, "browser_")
+		}
+		for _, item := range listed {
+			if item.Name == lookup {
+				return json.Marshal(map[string]any{"namespace": topic, "method": item})
+			}
+		}
+		names := make([]string, 0, len(listed))
+		for _, item := range listed {
+			names = append(names, item.Name)
+		}
+		return nil, fmt.Errorf("UI method %s.%s not found; available: %s", topic, lookup, strings.Join(names, ", "))
+	}
+	if u.features.GuideV2 && !opts.Full {
+		index := make([]map[string]string, 0, len(listed))
+		for _, item := range listed {
+			index = append(index, map[string]string{
+				"name":    item.Name,
+				"summary": compactHelpText(item.Description, 72),
+			})
+		}
+		return json.Marshal(map[string]any{
+			"namespace": topic,
+			"methods":   index,
+			"hint":      fmt.Sprintf("Call ui.help(%q, '<method>') for one method's full schema.", topic),
+		})
+	}
 	return json.Marshal(map[string]any{"namespace": topic, "methods": listed})
 }
 

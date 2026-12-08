@@ -187,7 +187,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}()
 	if chrome != nil {
 		reused = op.browser != nil
-		return op.userChromeCall(ctx, chrome, name, args, &confirmed, &timing)
+		return op.userChromeCallTimed(ctx, chrome, name, args, &confirmed, &timing)
 	}
 	if op.nativeBrowser == nil {
 		op.nativeBrowser, err = op.manager.nativeBrowserFor(ctx, op.spec.AgentID)
@@ -237,7 +237,11 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 // closes that browser; it owns only the Playwright child behind the extension,
 // which later tasks of the same Agent reuse.
 // A rejected token fails the call: it never falls back to the Agent profile.
-func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool, timing *browserCallTiming) (json.RawMessage, error) {
+func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool) (json.RawMessage, error) {
+	return op.userChromeCallTimed(ctx, chrome, name, args, confirmed, nil)
+}
+
+func (op *operation) userChromeCallTimed(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool, timing *browserCallTiming) (json.RawMessage, error) {
 	if name == "browser_file_upload" && uploadsFiles(args) {
 		if chrome.effectiveExtensionKind() == browserExtensionLinger {
 			if op.manager.lingerFileAccessOff(chrome) {

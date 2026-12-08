@@ -134,6 +134,8 @@ type Options struct {
 	// Platform overrides runtime.GOOS for OS-specific UI runtime behavior;
 	// empty defaults to runtime.GOOS.
 	Platform string
+	// Features carries optional rollout flags forwarded into runtime.mjs.
+	Features map[string]bool
 	Dispatch func(context.Context, Call) (json.RawMessage, error)
 	Limits   Limits
 }
@@ -652,7 +654,7 @@ func (r *Runtime) ensureChild(hard, scheduling context.Context) (*child, error) 
 	if plat == "" {
 		plat = runtime.GOOS
 	}
-	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
+	cfg, _ := json.Marshal(map[string]any{"engineDirectory": engineDir, "platform": plat, "features": r.opts.Features, "heapBytes": r.opts.Limits.HeapMiB * 1024 * 1024, "maxProtocolBytes": r.opts.Limits.MaxProtocolBytes, "maxOutputBytes": r.opts.Limits.MaxOutputBytes, "maxReturnedTextBytes": r.opts.Limits.MaxReturnedTextBytes, "maxCalls": r.opts.Limits.MaxCalls, "rssBytes": r.opts.Limits.RSSMiB * 1024 * 1024, "pumpMs": r.opts.Limits.PumpTimeout.Milliseconds()})
 	cmd := exec.Command(r.opts.NodePath, "--permission", "--allow-fs-read="+engineDir, "--allow-fs-read="+scriptPath, "--no-addons", "--max-old-space-size="+strconv.Itoa(r.opts.Limits.HeapMiB), scriptPath, string(cfg))
 	cmd.Env = []string{}
 	cmd.Stderr = io.Discard
