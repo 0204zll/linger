@@ -5163,8 +5163,25 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 	if c.snapshots != nil && c.snapshots.hasBaseline(pid, windowID) && !c.isWindowAXUnresolved(windowID) {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	probeBudget := 800 * time.Millisecond
+	timeoutMS := 500
+	if c.uiFeatures().SaveV2 {
+		probeBudget = 1800 * time.Millisecond
+		timeoutMS = 1500
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
+	if c.uiFeatures().SaveV2 {
+		if deadline, ok := probeCtx.Deadline(); ok {
+			rem := int(time.Until(deadline).Milliseconds())
+			if rem <= 0 {
+				return false
+			}
+			if rem < timeoutMS {
+				timeoutMS = rem
+			}
+		}
+	}
 	if session == nil {
 		session = c.label
 	}
@@ -5176,7 +5193,7 @@ func (c *cuaSession) windowHasUnresolvedAXUnobserved(ctx context.Context, pid an
 			"include_screenshot": false,
 			"max_depth":          1,
 			"max_elements":       5,
-			"timeout_ms":         500,
+			"timeout_ms":         timeoutMS,
 			"session":            session,
 		},
 	})
@@ -5194,24 +5211,79 @@ func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID
 	if c.client == nil || pid <= 0 || windowID <= 0 {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
 	if session == nil {
 		session = c.label
 	}
-	data, err := c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
-		"name": "get_window_state",
-		"arguments": map[string]any{
+	if !c.uiFeatures().SaveV2 {
+		probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		defer cancel()
+		data, err := c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
+			"name": "get_window_state",
+			"arguments": map[string]any{
+				"pid":                        pid,
+				"window_id":                  windowID,
+				"session":                    session,
+				"include_screenshot":         false,
+				"include_accessibility_tree": true,
+				"tree_format":                "both",
+				"max_depth":                  float64(3),
+				"timeout_ms":                 float64(800),
+			},
+		})
+		if c.snapshots != nil {
+			c.snapshots.forgetWindow(pid, windowID)
+		}
+		return err == nil && !failed(data) && isMacSheetHostState(data)
+	}
+	// AXSheet is a depth-1 child of AXWindow; keep the probe shallow and give
+	// macOS XPC ViewBridge sheets enough time to respond.
+	probeCtx, cancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+	defer cancel()
+	probe := func(maxDepth, maxElements float64) (json.RawMessage, error) {
+		timeoutMS := float64(2500)
+		if deadline, ok := probeCtx.Deadline(); ok {
+			rem := float64(time.Until(deadline).Milliseconds())
+			if rem <= 0 {
+				return nil, context.DeadlineExceeded
+			}
+			if rem < timeoutMS {
+				timeoutMS = rem
+			}
+		}
+		args := map[string]any{
 			"pid":                        pid,
 			"window_id":                  windowID,
 			"session":                    session,
 			"include_screenshot":         false,
 			"include_accessibility_tree": true,
 			"tree_format":                "both",
-			"max_depth":                  float64(3),
-			"timeout_ms":                 float64(800),
-		},
-	})
+			"max_depth":                  maxDepth,
+			"timeout_ms":                 timeoutMS,
+		}
+		if maxElements > 0 {
+			args["max_elements"] = maxElements
+		}
+		return c.client.requestUnobserved(probeCtx, "tools/call", map[string]any{
+			"name":      "get_window_state",
+			"arguments": args,
+		})
+	}
+	data, err := probe(2, 32)
+	matched := err == nil && !failed(data) && isMacSheetHostState(data)
+	if !matched && err == nil && !failed(data) && probeCtx.Err() == nil {
+		// Wide document windows can fill 32 depth-2 nodes before reaching a
+		// direct-child AXSheet; re-probe depth-1 children only within the same budget.
+		var state struct {
+			Structured struct {
+				Truncated bool `json:"truncated"`
+			} `json:"structuredContent"`
+		}
+		if json.Unmarshal(data, &state) == nil && state.Structured.Truncated {
+			if shallow, shallowErr := probe(1, 0); shallowErr == nil && !failed(shallow) {
+				matched = isMacSheetHostState(shallow)
+			}
+		}
+	}
 	// The shallow unobserved probe replaces cua-driver's window snapshot without
 	// recording full rows in c.snapshots; drop the baseline so the immediate
 	// post-input withWindowState performs a clean full read instead of diffing
@@ -5219,7 +5291,7 @@ func (c *cuaSession) windowHostsAttachedSheet(ctx context.Context, pid, windowID
 	if c.snapshots != nil {
 		c.snapshots.forgetWindow(pid, windowID)
 	}
-	return err == nil && !failed(data) && isMacSheetHostState(data)
+	return matched
 }
 
 func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid float64, windows []listedWindow, targetIdx int, top *listedWindow, session any) (bool, map[float64]bool) {
@@ -5229,6 +5301,12 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 	target := windows[targetIdx]
 	if target.Layer != 0 || !target.IsOnScreen {
 		return false, nil
+	}
+	verifyCtx := ctx
+	if c.uiFeatures().SaveV2 {
+		var verifyCancel context.CancelFunc
+		verifyCtx, verifyCancel = context.WithTimeout(ctx, 4500*time.Millisecond)
+		defer verifyCancel()
 	}
 	checkedTop := top == nil || top.Layer == floatingPanelLayer
 	var unresolved map[float64]bool
@@ -5246,7 +5324,7 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 		if w.Layer == floatingPanelLayer {
 			continue
 		}
-		if w.Layer != 0 || !c.windowHasUnresolvedAXUnobserved(ctx, pid, w.WindowID, session) {
+		if verifyCtx.Err() != nil || w.Layer != 0 || !c.windowHasUnresolvedAXUnobserved(verifyCtx, pid, w.WindowID, session) {
 			return false, nil
 		}
 		if unresolved == nil {
@@ -5257,7 +5335,7 @@ func (c *cuaSession) verifiedAttachedSheetAboveTarget(ctx context.Context, pid f
 	if !checkedTop || len(unresolved) == 0 {
 		return false, nil
 	}
-	if !c.windowHostsAttachedSheet(ctx, pid, target.WindowID, session) {
+	if verifyCtx.Err() != nil || !c.windowHostsAttachedSheet(verifyCtx, pid, target.WindowID, session) {
 		return false, nil
 	}
 	return true, unresolved

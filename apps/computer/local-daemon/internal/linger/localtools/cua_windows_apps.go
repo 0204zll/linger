@@ -1825,12 +1825,31 @@ func (c *cuaSession) callWindowsClick(ctx context.Context, arguments map[string]
 	if !id.Exists || !id.Visible || id.PID != pid {
 		return result, nil
 	}
-	if sleepContext(ctx, windowsDialogSettleDelay) != nil || ctx.Err() != nil {
-		c.snapshots.forgetWindow(float64(pid), float64(windowID))
-		return result, nil
+	waitDialogClose := func(maxWait time.Duration) (windowsWindowIdentity, bool) {
+		if !c.uiFeatures().SaveV2 || maxWait <= 25*time.Millisecond {
+			if sleepContext(ctx, maxWait) != nil || ctx.Err() != nil {
+				return windowsWindowIdentity{}, false
+			}
+			cur := windowsInspectWindow(pid, windowID)
+			return cur, cur.Exists && cur.Visible && cur.PID == pid
+		}
+		deadline := time.Now().Add(maxWait)
+		for {
+			cur := windowsInspectWindow(pid, windowID)
+			if !cur.Exists || !cur.Visible || cur.PID != pid {
+				return cur, false
+			}
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				return cur, true
+			}
+			step := min(rem, 25*time.Millisecond)
+			if sleepContext(ctx, step) != nil || ctx.Err() != nil {
+				return cur, false
+			}
+		}
 	}
-	id = windowsInspectWindow(pid, windowID)
-	if !id.Exists || !id.Visible || id.PID != pid {
+	if _, stillVisible := waitDialogClose(windowsDialogSettleDelay); !stillVisible {
 		c.snapshots.forgetWindow(float64(pid), float64(windowID))
 		return result, nil
 	}
@@ -1841,7 +1860,7 @@ func (c *cuaSession) callWindowsClick(ctx context.Context, arguments map[string]
 		return result, nil
 	}
 	if windowsPostDialogOK(pid, windowID) {
-		if sleepContext(ctx, windowsDialogSettleDelay) != nil || ctx.Err() != nil {
+		if _, stillVisible := waitDialogClose(windowsDialogSettleDelay); !stillVisible {
 			c.snapshots.forgetWindow(float64(pid), float64(windowID))
 			return result, nil
 		}
@@ -1863,7 +1882,7 @@ func (c *cuaSession) callWindowsClick(ctx context.Context, arguments map[string]
 				c.snapshots.forgetWindow(float64(pid), float64(windowID))
 				return nil, pressErr
 			}
-			_ = sleepContext(ctx, windowsDialogSettleDelay)
+			_, _ = waitDialogClose(windowsDialogSettleDelay)
 		}
 	}
 	c.snapshots.forgetWindow(float64(pid), float64(windowID))

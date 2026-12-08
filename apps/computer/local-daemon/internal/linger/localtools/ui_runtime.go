@@ -138,6 +138,7 @@ type uiExecution struct {
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
 	guideInjected bool
 	features      computerconfig.UIFeatures
+	saveReceipts  saveReceiptTracker
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -1649,6 +1650,10 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if call.Namespace == "visual" {
 		skipDriverFailed = true
 		return u.handleVisualCall(call.Method, call.Arguments)
+	}
+	if call.Namespace == "save_receipt" {
+		skipDriverFailed = true
+		return u.handleSaveReceiptCall(call.Method, call.Arguments)
 	}
 	endpoint, ok := u.endpoints[call.Namespace]
 	if !ok {

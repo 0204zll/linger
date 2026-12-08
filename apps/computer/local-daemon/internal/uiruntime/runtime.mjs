@@ -2086,7 +2086,7 @@ const bridgeBytecode =
       resourceFailure = true;
       return Promise.reject(new Error(failure));
     }
-    if (namespace !== 'help') lastHelpValue = undefined;
+    if (namespace !== 'help' && namespace !== 'save_receipt') lastHelpValue = undefined;
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, {
@@ -8898,12 +8898,14 @@ const bridgeBytecode =
           const fieldKey = r => (r.elemId ? 'id:' + r.elemId : r.index + ':' + r.role + ':' + r.name);
           const preFieldKeys = new Set(rows.filter(isMacGoToRole).map(fieldKey));
           const pickAllowedGoToModal = (...sources) => {
+            let fallbackPreWid = 0;
             for (const src of sources) {
               for (const id of extractAllModalWindowIds(src)) {
-                if (id === preWid || !preGoModals.has(id)) return id;
+                if (!preGoModals.has(id)) return id;
+                if (id === preWid && fallbackPreWid === 0) fallbackPreWid = id;
               }
             }
-            return 0;
+            return fallbackPreWid;
           };
           const observeAfterGoToStep = async (curView, goWid, goWasSeparate) => {
             if (goWasSeparate && goWid > 0) {
@@ -8923,6 +8925,28 @@ const bridgeBytecode =
           };
           let goField = findExplicitMacGoToField(rows);
           if (!goField) {
+            const preGoWindowIds = new Set([...preGoModals]);
+            if (preWid > 0) preGoWindowIds.add(preWid);
+            let preListedWins = [];
+            if (uiFeatures.save_v2 !== false) {
+              const preListed = await c.list_windows({pid});
+              preListedWins = Array.isArray(preListed?.structuredContent?.windows) ? preListed.structuredContent.windows : [];
+            }
+            for (const w of preListedWins) {
+              const id = Number(w?.window_id);
+              if (Number.isSafeInteger(id) && id > 0) preGoWindowIds.add(id);
+            }
+            const pickNewlyListedWindow = listedRes => {
+              const wins = Array.isArray(listedRes?.structuredContent?.windows) ? listedRes.structuredContent.windows : [];
+              for (const w of wins) {
+                const id = Number(w?.window_id);
+                if (w && w.is_on_screen !== false && Number.isSafeInteger(id) && id > 0 && !preGoWindowIds.has(id)) {
+                  return id;
+                }
+              }
+              return 0;
+            };
+            let retriedGoToHotkey = false;
             v = await v.hotkey(['cmd', 'shift', 'g']);
             recordAppActionResult(v);
             for (let attempt = 0; attempt < 4; attempt++) {
@@ -8946,8 +8970,29 @@ const bridgeBytecode =
               if (goField) break;
               const listed = await c.list_windows({pid});
               const mWid = pickAllowedGoToModal(v, listed);
+              const newWinId = uiFeatures.save_v2 !== false ? pickNewlyListedWindow(listed) : 0;
               if (mWid > 0 && mWid !== Number(v?.window_id)) {
                 v = await observe({window_id: mWid});
+              } else if (newWinId > 0 && newWinId !== Number(v?.window_id)) {
+                v = await observe({window_id: newWinId});
+              } else if (
+                uiFeatures.save_v2 !== false &&
+                attempt === 1 &&
+                !retriedGoToHotkey &&
+                (mWid === 0 || mWid === preWid) &&
+                newWinId === 0 &&
+                (preWid <= 0 || currWid === preWid) &&
+                !resolved.rows.some(r => r.elemId === 'GoToWindow') &&
+                resolved.rows.some(
+                  r =>
+                    isMacPanelRow(r, 'save-panel') ||
+                    isMacPanelRow(r, 'open-panel') ||
+                    r.elemId === 'saveAsNameTextField',
+                )
+              ) {
+                retriedGoToHotkey = true;
+                v = await v.hotkey(['cmd', 'shift', 'g']);
+                recordAppActionResult(v);
               } else if (mWid > 0) {
                 v = await observe({window_id: mWid, full: true});
               } else if (preWid > 0) {
@@ -9215,6 +9260,33 @@ const bridgeBytecode =
           );
           return {opened: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
         };
+        const markSaveReceipt = async targetPath => {
+          if (uiFeatures.save_v2 !== true) return '';
+          try {
+            const res = await call(owner, 'save_receipt', 'mark', { path: targetPath });
+            return typeof res?.token === 'string' ? res.token : '';
+          } catch {
+            return '';
+          }
+        };
+        const verifySaveReceipt = async (token, maxWaitMs = 0) => {
+          if (uiFeatures.save_v2 !== true || !token) return null;
+          const deadline = dateNow() + Math.max(0, maxWaitMs);
+          for (let attempt = 0; attempt < 12; attempt++) {
+            try {
+              const res = await call(owner, 'save_receipt', 'verify', { token });
+              if (res && res.verified === true && Number(res.size_bytes) > 0) {
+                return { verified: true, size_bytes: Number(res.size_bytes) };
+              }
+            } catch {
+              return null;
+            }
+            const rem = deadline - dateNow();
+            if (rem <= 0) break;
+            await sleepMs(owner, Math.min(50, rem));
+          }
+          return null;
+        };
         const saveSheet = async (targetPath, saveOpts) => {
           if (typeof targetPath !== 'string' || !targetPath.trim()) {
             throw new Error('saveSheet requires a non-empty target file path');
@@ -9288,6 +9360,7 @@ const bridgeBytecode =
               throw new Error('Save dialog file name field not found; aborting saveSheet without confirming');
             }
             const preConfirmModals = new Set([...initial.preExistingWids, ...extractAllModalWindowIds(v)]);
+            const receiptToken = await markSaveReceipt(full);
             v = await setField(v, nameField, name);
             const afterSet = await resolveViewRows(v);
             v = afterSet.view;
@@ -9322,10 +9395,14 @@ const bridgeBytecode =
             }
             const post = await resolveViewRows(v);
             v = post.view;
-            const stillOpen = isMacSaveDialogRows(post.rows) ||
+            const uiStillOpen = isMacSaveDialogRows(post.rows) ||
               post.rows.some(matchOverwrite) ||
               extractAllModalWindowIds(v).some(id => id === initial.dialogWid || !initial.preExistingWids.has(id));
-            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+            const fileReceipt = await verifySaveReceipt(receiptToken, uiStillOpen ? 500 : 150);
+            const stillOpen = fileReceipt?.verified === true ? false : uiStillOpen;
+            const macOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+            if (fileReceipt?.verified === true) macOut.file_receipt = fileReceipt;
+            return macOut;
           }
 
           if (platform === 'windows') {
@@ -9336,6 +9413,7 @@ const bridgeBytecode =
               'No Save/Export dialog detected on Windows; open Save As first or pass {openShortcut: ["ctrl", "s"]}',
             );
             const isSeparateDialog = dlg.activeDialogWid !== dlg.ownerWid;
+            const receiptToken = await markSaveReceipt(full);
             let v = await setField(dlg.view, dlg.nameField, full);
             const afterSet = await resolveViewRows(v);
             v = afterSet.view;
@@ -9347,51 +9425,59 @@ const bridgeBytecode =
             }
             recordAppActionResult(v);
             if (allowOverwrite) {
-              const afterConfirm = await resolveViewRows(v);
-              v = afterConfirm.view;
-              let yesBtn = afterConfirm.rows.find(matchOverwrite);
-              if (!yesBtn) {
-                try {
-                  const listedAfter = await c.list_windows({pid});
-                  const winsAfter = Array.isArray(listedAfter?.structuredContent?.windows) ? listedAfter.structuredContent.windows : [];
-                  const freshWins = winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && !dlg.preExistingWids.has(Number(w.window_id)));
-                  const fallbackWins = freshWins.length > 0
-                    ? freshWins
-                    : winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && Number(w.window_id) !== dlg.ownerWid && Number(w.window_id) !== dlg.activeDialogWid);
-                  for (const confirmWin of fallbackWins) {
-                    const candConfirmView = await ui.window(pid, Number(confirmWin.window_id)).observe();
-                    const candResolved = await resolveViewRows(candConfirmView);
-                    const foundYes = candResolved.rows.find(matchOverwrite);
-                    if (foundYes) {
-                      v = candResolved.view;
-                      yesBtn = foundYes;
-                      break;
+              const earlyReceipt = await verifySaveReceipt(receiptToken, 0);
+              if (!earlyReceipt?.verified) {
+                const afterConfirm = await resolveViewRows(v);
+                v = afterConfirm.view;
+                let yesBtn = afterConfirm.rows.find(matchOverwrite);
+                if (!yesBtn) {
+                  try {
+                    const listedAfter = await c.list_windows({pid});
+                    const winsAfter = Array.isArray(listedAfter?.structuredContent?.windows) ? listedAfter.structuredContent.windows : [];
+                    const freshWins = winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && !dlg.preExistingWids.has(Number(w.window_id)));
+                    const fallbackWins = freshWins.length > 0
+                      ? freshWins
+                      : winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && Number(w.window_id) !== dlg.ownerWid && Number(w.window_id) !== dlg.activeDialogWid);
+                    for (const confirmWin of fallbackWins) {
+                      const candConfirmView = await ui.window(pid, Number(confirmWin.window_id)).observe();
+                      const candResolved = await resolveViewRows(candConfirmView);
+                      const foundYes = candResolved.rows.find(matchOverwrite);
+                      if (foundYes) {
+                        v = candResolved.view;
+                        yesBtn = foundYes;
+                        break;
+                      }
                     }
+                  } catch (confirmErr) {
+                    if (!shouldAttachAutoContext(confirmErr)) throw confirmErr;
                   }
-                } catch (confirmErr) {
-                  if (!shouldAttachAutoContext(confirmErr)) throw confirmErr;
                 }
-              }
-              if (yesBtn) {
-                v = await v.click(yesBtn.index);
-                recordAppActionResult(v);
+                if (yesBtn) {
+                  v = await v.click(yesBtn.index);
+                  recordAppActionResult(v);
+                }
               }
             }
             const post = await resolveViewRows(v);
             v = post.view;
-            let stillOpen = post.rows.some(matchConfirm) || post.rows.some(matchOverwrite);
-            if (isSeparateDialog) {
+            let uiStillOpen = post.rows.some(matchConfirm) || post.rows.some(matchOverwrite);
+            const fileReceipt = await verifySaveReceipt(receiptToken, uiStillOpen ? 500 : 150);
+            if (isSeparateDialog && !fileReceipt?.verified) {
               try {
                 const postList = await c.list_windows({pid});
                 const postWins = Array.isArray(postList?.structuredContent?.windows) ? postList.structuredContent.windows : [];
-                stillOpen = stillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
+                uiStillOpen = uiStillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
               } catch {
-                stillOpen = true;
+                uiStillOpen = true;
               }
             }
-            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+            const stillOpen = fileReceipt?.verified === true ? false : uiStillOpen;
+            const winOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+            if (fileReceipt?.verified === true) winOut.file_receipt = fileReceipt;
+            return winOut;
           }
 
+          const receiptToken = await markSaveReceipt(full);
           const linuxRes = await runLinuxFileDialog(
             optsObj,
             full,
@@ -9400,7 +9486,11 @@ const bridgeBytecode =
             allowOverwrite,
             'No Save/Export dialog detected on Linux; open Save dialog first or pass {openShortcut: ["ctrl", "s"]}',
           );
-          return {saved: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, dir, name, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+          const fileReceipt = await verifySaveReceipt(receiptToken, linuxRes.stillOpen ? 500 : 150);
+          const stillOpen = fileReceipt?.verified === true ? false : linuxRes.stillOpen;
+          const linuxOut = {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+          if (fileReceipt?.verified === true) linuxOut.file_receipt = fileReceipt;
+          return linuxOut;
         };
       const handle = Object.freeze({
         get pid() { return pid; },
