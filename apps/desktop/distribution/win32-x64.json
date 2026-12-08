@@ -2,22 +2,24 @@
   "platform": "win32",
   "arch": "x64",
   "localmodelsTool": {
-    "version": "0.1.0.dev113",
-    "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev113/win32-x64.tgz",
+    "version": "0.1.0.dev115",
+    "url": "https://releases.heylinger.com/cli/localmodels/0.1.0.dev115/win32-x64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-win32-x64/-/localmodels-win32-x64-0.1.0-dev.113.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-win32-x64/0.1.0-dev.113/localmodels-win32-x64-0.1.0-dev.113.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-win32-x64/-/localmodels-win32-x64-0.1.0-dev.115.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-win32-x64/0.1.0-dev.115/localmodels-win32-x64-0.1.0-dev.115.tgz"
     ],
-    "sha256": "8e59419f2b5f6021c8d56fc66a6915146748c0b1c7367314b2a87ff5b2607241",
-    "bytes": 23547787,
-    "sourceCommit": "0a89c934d48242c56d3cd94169ad2dd71f5b900b",
-    "manifestSha256": "6bdf189cd49d4a1defc1ca0737e1688a4343e39aada9db6f0ef398c721d59d7c",
+    "sha256": "fdf25146336773bd994c08173b22fceb7e1ca52be989d472079c8dfdca7ee0d3",
+    "bytes": 23728362,
+    "sourceCommit": "c6b0e45d5043cb987196d061d2155c27713bdfd5",
+    "manifestSha256": "c3f548f3c7426f34734624964b060012d30b8d79e9e5af38a77d0dd5d1699543",
     "runtimeVersions": {
+      "antigravity": "1.5.20",
       "claude": "2.1.326",
       "codex": "0.171.0",
       "pi": "1.5.2"
     },
     "runtimeBaselines": {
+      "antigravity": "1.5.12",
       "claude": "2.1.282",
       "codex": "0.166.0",
       "pi": "1.2.0"
