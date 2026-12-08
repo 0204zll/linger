@@ -83,14 +83,16 @@ describe("Document card version metadata", () => {
       { wrapper, initialProps: { title: "Before" } },
     );
     await waitFor(() =>
-      expect(result.current.doc?.version?.filename).toBe("budget.xlsx"),
+      expect(result.current.metadata.doc?.version?.filename).toBe(
+        "budget.xlsx",
+      ),
     );
-    const before = result.current;
+    const before = result.current.metadata;
     rerender({ title: "Before" });
-    expect(result.current).toBe(before);
+    expect(result.current.metadata).toBe(before);
     rerender({ title: "After" });
-    expect(result.current.doc?.title).toBe("After");
-    expect(result.current.doc?.version?.filename).toBe("budget.xlsx");
+    expect(result.current.metadata.doc?.title).toBe("After");
+    expect(result.current.metadata.doc?.version?.filename).toBe("budget.xlsx");
   });
 
   it("resolves the current Version for an attachment without a document segment", async () => {
@@ -128,9 +130,9 @@ describe("Document card version metadata", () => {
       { wrapper },
     );
     await waitFor(() =>
-      expect(result.result.current[uploaded.id]?.current_version?.id).toBe(
-        uploaded.current_version!.id,
-      ),
+      expect(
+        result.result.current.metadata[uploaded.id]?.current_version?.id,
+      ).toBe(uploaded.current_version!.id),
     );
     expect(lookup).toHaveBeenCalledWith(
       expect.objectContaining({ params: { documentId: uploaded.id } }),
@@ -156,7 +158,7 @@ describe("Document card version metadata", () => {
     );
     expect(lookup).not.toHaveBeenCalled();
     rerender({ pending: false, documents: [document] });
-    expect(result.current.doc?.title).toBe("Budget.md");
+    expect(result.current.metadata.doc?.title).toBe("Budget.md");
     expect(lookup).not.toHaveBeenCalled();
     rerender({ pending: false, documents: [] });
     await waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
@@ -187,7 +189,7 @@ describe("Document card version metadata", () => {
       },
     );
     await waitFor(() =>
-      expect(result.result.current[reference.document_id]?.title).toBe(
+      expect(result.result.current.metadata[reference.document_id]?.title).toBe(
         "product-v0-brief.md",
       ),
     );
@@ -216,13 +218,16 @@ describe("Document card version metadata", () => {
         ),
       },
     );
+    expect(result.result.current.loadingIds.has("doc")).toBe(true);
     await waitFor(() =>
       expect(
         queryClient.getQueryState(["teamhub", "tenant", "document", "doc"])
           ?.status,
       ).toBe("error"),
     );
-    expect(result.result.current.doc).toBeUndefined();
+    expect(result.result.current.metadata.doc).toBeUndefined();
+    // A failed lookup is unavailable, not loading, so its card stops waiting.
+    expect(result.result.current.loadingIds.has("doc")).toBe(false);
   });
   it("deduplicates repeated references and follows a replacement current Version", async () => {
     const getDocumentVersion = vi.fn(({ params }: TestRouteRequest) =>
@@ -255,7 +260,9 @@ describe("Document card version metadata", () => {
       },
     );
     await waitFor(() =>
-      expect(result.result.current.doc?.version?.filename).toBe("budget.xlsx"),
+      expect(result.result.current.metadata.doc?.version?.filename).toBe(
+        "budget.xlsx",
+      ),
     );
     expect(getDocumentVersion).toHaveBeenCalledTimes(1);
     result.rerender({ versionId: "v2" });
@@ -265,7 +272,9 @@ describe("Document card version metadata", () => {
       ),
     );
     await waitFor(() =>
-      expect(result.result.current.doc?.version?.filename).toBe("budget.xlsx"),
+      expect(result.result.current.metadata.doc?.version?.filename).toBe(
+        "budget.xlsx",
+      ),
     );
     expect(getDocumentVersion).toHaveBeenCalledTimes(2);
   });
@@ -322,8 +331,8 @@ describe("Document card version metadata", () => {
         ])?.status,
       ).toBe("error"),
     );
-    expect(result.result.current.doc?.title).toBe("Budget.md");
-    expect(result.result.current.doc?.version).toBeUndefined();
+    expect(result.result.current.metadata.doc?.title).toBe("Budget.md");
+    expect(result.result.current.metadata.doc?.version).toBeUndefined();
   });
 });
 

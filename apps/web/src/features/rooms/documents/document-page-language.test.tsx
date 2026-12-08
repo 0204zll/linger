@@ -103,7 +103,7 @@ describe("the Document page in the language on screen", () => {
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: page.documentMode }),
-    ).toHaveTextContent(new RegExp(`${page.editMode}|${page.readMode}`));
+    ).toHaveTextContent(new RegExp(`${zhCN.common.edit}|${page.read}`));
 
     fireEvent.click(screen.getByRole("button", { name: page.moreActions }));
     expect(

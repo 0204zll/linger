@@ -80,6 +80,7 @@ import { ReadOnlySelectionCommentControl } from "./room-document-readonly-commen
 import { continueTableCellList } from "./room-document-table-list";
 import { filterRoomDocumentSlashMenuItems } from "./room-document-slash-menu";
 import { createRoomDocumentCursorRenderer } from "./room-document-presence-model";
+import { bindRoomDocumentDragPreview } from "./room-document-drag-preview";
 import { restoreRoomDocumentCollaborationUndo } from "./room-document-undo";
 import {
   knowledgeHiddenBlockIds,
@@ -375,6 +376,10 @@ export function RoomDocumentBlockNoteEditor({
       restoreRoomDocumentCollaborationUndo(editor);
     }
   }, [editable, editor]);
+  useEffect(() => {
+    const root = editorRootRef.current;
+    return root ? bindRoomDocumentDragPreview(root) : undefined;
+  }, []);
   const [isEmptyDocument, setIsEmptyDocument] = useState(() =>
     roomDocumentBlocksAreEmpty(editor.document),
   );

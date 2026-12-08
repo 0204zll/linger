@@ -46,14 +46,15 @@ import type { RoomDocumentCollaborationSession } from "./room-document-collabora
 import { RoomDocumentPresence } from "./room-document-presence";
 import { collaborationColor } from "./room-document-presence-model";
 import { DocumentActionsMenu } from "./room-document-actions-menu";
+import { RoomDocumentSaveIndicator } from "./unified-document-body";
 import type { UnifiedDocumentPageModel } from "./use-unified-document-page-model";
 import { MailCanvasStatus } from "./canvas/canvas-mail-status";
 import { documentPageMessages as m } from "./document-page.messages";
 import { isMailCanvasTarget } from "./canvas/canvas-targets";
 
 interface UnifiedDocumentPageHeaderProps {
-  /** Only the actions, for the byline row under the page title, which
-      already names the Document. */
+  /** Only the save status and actions, for the top-right bar above a page
+      whose title already names the Document. */
   byline?: boolean;
   documentContentRef: MutableRefObject<HTMLDivElement | null>;
   isWikiPage: boolean;
@@ -349,6 +350,9 @@ function UnifiedDocumentHeader({
       <div className="room-document-header-actions">
         {breadcrumb}
         {treeButton}
+        {session ? (
+          <RoomDocumentSaveIndicator isEditing={isEditing} session={session} />
+        ) : null}
         {actions}
         {rename.dialog}
       </div>
@@ -558,6 +562,8 @@ function RoomDocumentActions({
       initialFocusIndex={isEditing ? 0 : 1}
       itemClassName="flex min-h-9 w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-sm outline-none hover:bg-app-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-focus disabled:pointer-events-none disabled:opacity-45"
       label={t(m.documentMode)}
+      menuClassName="app-popover-card fixed z-[100] w-[128px] p-1"
+      placement="bottom-start"
       items={[
         {
           label: t(commonMessages.edit),
@@ -593,7 +599,7 @@ function RoomDocumentActions({
       ]}
       trigger={
         <>
-          <span>{isEditing ? t(m.editMode) : t(m.readMode)}</span>
+          <span>{isEditing ? t(commonMessages.edit) : t(m.read)}</span>
           <Icon icon={ArrowDown01Icon} size={14} />
         </>
       }

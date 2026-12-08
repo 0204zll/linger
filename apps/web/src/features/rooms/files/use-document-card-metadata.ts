@@ -1,4 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
+import { useMemo } from "react";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type {
@@ -36,7 +37,11 @@ export function useDocumentCardMetadata(
       Partial<Pick<TeamHubMessage, "attachments">>
   >,
   options: { documentsPending?: boolean } = {},
-): Record<string, DocumentCardMetadata> {
+): {
+  metadata: Record<string, DocumentCardMetadata>;
+  /** Referenced Documents whose metadata is still loading, not unavailable. */
+  loadingIds: ReadonlySet<string>;
+} {
   const referencedIds = new Set(
     messages.flatMap((message) => [
       ...(message.attachments ?? []).map(
@@ -80,7 +85,7 @@ export function useDocumentCardMetadata(
       document.representation_format === "binary" &&
       document.current_version,
   );
-  return useQueries({
+  const metadata = useQueries({
     queries: versionDocuments.map((document) => ({
       queryKey: documentCardVersionQueryKey(
         tenantId,
@@ -118,4 +123,13 @@ export function useDocumentCardMetadata(
       return metadata;
     },
   });
+  // A query waiting on the Room's Document list is pending too.
+  const loadingKey = missingIds
+    .filter((_, index) => missingDocuments[index]?.isPending)
+    .join("\n");
+  const loadingIds = useMemo(
+    () => new Set(loadingKey ? loadingKey.split("\n") : []),
+    [loadingKey],
+  );
+  return { metadata, loadingIds };
 }

@@ -33,14 +33,14 @@
   margin-top: 16px;
   margin-bottom: 8px;
   font-size: 16px;
-  font-weight: 580;
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.5;
 }
 
 .read-only-blocknote-document:not([data-knowledge-presentation]) .bn-editor h1 {
   margin-top: 32px;
-  font-size: 26px;
+  font-size: 28px;
   font-weight: 640;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -150,6 +150,25 @@
   background: hsl(var(--town-muted));
   font-family: inherit;
   font-size: inherit;
+}
+
+/* Code blocks match the editor's muted grey instead of BlockNote's
+   near-black; a Mermaid block keeps its own surface. */
+.read-only-blocknote-document
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]:not(
+    :has(> .room-document-mermaid)
+  ) {
+  background: hsl(var(--town-muted));
+  color: var(--app-ink);
+}
+
+.read-only-blocknote-document
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]
+  > div
+  > select {
+  color: var(--app-muted);
 }
 
 /* Space consecutive paragraphs; list items and headings keep their own rhythm. */

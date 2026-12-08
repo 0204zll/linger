@@ -235,12 +235,8 @@ function ThreadPanelContent({
     messages: threadMessages,
     roomMessagePresentations: rootPresentations,
   });
-  const documentMetadata = useDocumentCardMetadata(
-    client,
-    tenantId,
-    [],
-    threadMessages,
-  );
+  const { metadata: documentMetadata, loadingIds: loadingDocumentIds } =
+    useDocumentCardMetadata(client, tenantId, [], threadMessages);
   const documentTitles = useMemo(
     () =>
       Object.fromEntries(
@@ -302,6 +298,7 @@ function ThreadPanelContent({
           canMentionAuthor={rowContext.mentionableIds.has(message.author.id)}
           currentActorId={currentActorId}
           documentMetadata={documentMetadata}
+          loadingDocumentIds={loadingDocumentIds}
           documentTitles={documentTitles}
           isAuthorMember={rowContext.memberIds.has(message.author.id)}
           message={message}

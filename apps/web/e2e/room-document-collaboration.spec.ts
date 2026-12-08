@@ -146,7 +146,7 @@ test("renames the Document from its title and keeps the body editable", async ({
       .toBe(true);
     await appendRoomDocumentText(opened.editor, " after title", opened.surface);
     await opened.waitForSaveStatus("Saved");
-    await expect(opened.visibleStatus).toHaveText("Saved");
+    await expect(opened.visibleStatus).toHaveCount(0);
     await opened.page.reload();
     await expect(
       opened.surface.getByRole("heading", { name: "Durable title command" }),

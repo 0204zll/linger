@@ -62,7 +62,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 10px;
-  border: 1px solid var(--app-border);
+  border: 0;
   border-radius: 6px;
   color: var(--app-ink);
   font-size: 12px;
@@ -73,7 +73,6 @@
 }
 
 .room-document-mode-trigger:hover {
-  border-color: color-mix(in srgb, var(--app-ink) 15%, transparent);
   background: hsl(var(--town-accent));
 }
 
@@ -83,7 +82,7 @@
 }
 
 .room-document-page-title {
-  font-size: 40px;
+  font-size: 36px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -131,7 +130,7 @@
 
 /* The page title tops the Town docs scale: above every heading in the body. */
 .room-document-layout--knowledge .room-document-page-title {
-  font-size: 32px;
+  font-size: 36px;
   font-weight: 640;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -156,20 +155,22 @@
   visibility: hidden;
 }
 
-/* Notion's type scale (page title 40, headings 30, 24, 20, body 16), the
-   same in Edit and Read so a heading never jumps
-   between modes (Wiki reading uses it through knowledge-document.css). The
-   caret and generated placeholder inherit it through BlockNote's --level. */
+/* The Town docs scale (page title 36, headings 28, 22, 18, body 15:
+   Notion's step ratios fitted to the 15px body), shared
+   with read-only Documents and Wiki reading (knowledge-document.css) and the
+   same in Edit and Read so a heading never jumps between modes. The body
+   matches chat messages. The caret and generated placeholder inherit it
+   through BlockNote's --level. */
 .room-document-blocknote:not([data-knowledge-presentation]) .bn-editor {
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 .room-document-blocknote:not([data-knowledge-presentation])
   .bn-editor
   .bn-block-content[data-content-type="heading"] {
   --level: 16px;
-  font-weight: 580;
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.5;
 }
@@ -180,8 +181,7 @@
     [data-level="1"],
     :not([data-level])
   ) {
-  --level: 30px;
-  font-weight: 600;
+  --level: 28px;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
@@ -189,14 +189,14 @@
 .room-document-blocknote:not([data-knowledge-presentation])
   .bn-editor
   .bn-block-content[data-content-type="heading"][data-level="2"] {
-  --level: 24px;
+  --level: 22px;
   line-height: 1.35;
 }
 
 .room-document-blocknote:not([data-knowledge-presentation])
   .bn-editor
   .bn-block-content[data-content-type="heading"][data-level="3"] {
-  --level: 20px;
+  --level: 18px;
   line-height: 1.4;
 }
 
@@ -206,16 +206,32 @@
   :is(h1, h2, h3, h4, h5, h6) {
   font-size: var(--level);
   /* Set on the tag: BlockNote's first-block heading rule would win as 700. */
-  font-weight: 580;
+  font-weight: 600;
   letter-spacing: inherit;
   line-height: inherit;
 }
 
+/* BlockNote centres a block's handles in a side menu as tall as its default
+   heading sizes. Each height here is twice the heading's 18px top padding plus
+   half its line height, so the handles centre on the scaled heading's line. */
 .room-document-blocknote:not([data-knowledge-presentation])
-  .bn-editor
-  .bn-block-content[data-content-type="heading"]
-  h1 {
-  font-weight: 600;
+  .bn-side-menu[data-block-type="heading"] {
+  height: 60px;
+}
+
+.room-document-blocknote:not([data-knowledge-presentation])
+  .bn-side-menu[data-block-type="heading"][data-level="1"] {
+  height: 71px;
+}
+
+.room-document-blocknote:not([data-knowledge-presentation])
+  .bn-side-menu[data-block-type="heading"][data-level="2"] {
+  height: 65.7px;
+}
+
+.room-document-blocknote:not([data-knowledge-presentation])
+  .bn-side-menu[data-block-type="heading"][data-level="3"] {
+  height: 61.2px;
 }
 
 .room-document-blocknote__view--read-only
@@ -894,9 +910,14 @@
   flex-shrink: 0;
 }
 
-/* On the byline the actions keep the row's height, so it does not grow. */
-.room-document-content-lane > .room-document-header-actions {
-  margin-block: -4px;
+.room-document-topbar {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  min-height: var(--app-header-height);
+  padding: 4px 16px;
+  color: var(--app-muted);
+  font-size: 14px;
 }
 
 .room-document-header-actions > button {
@@ -955,6 +976,75 @@
   border-color: hsl(var(--town-border));
 }
 
+/* A table's row and column handles straddle a cell's edge. At rest each is
+   a thin bar on that edge, clear of the cell's text; under the pointer, with
+   its menu open or while dragging, it opens into BlockNote's full handle.
+   The bar is drawn upright and turns with the column handle, which BlockNote
+   rotates. */
+.room-document-blocknote
+  .bn-table-handle:not(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"],
+    .bn-table-handle-dragging
+  ) {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.room-document-blocknote
+  .bn-table-handle:not(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"],
+    .bn-table-handle-dragging
+  )
+  > * {
+  opacity: 0;
+}
+
+.room-document-blocknote
+  .bn-table-handle:not(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"],
+    .bn-table-handle-dragging
+  )::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: hsl(var(--town-border-hover));
+  content: "";
+  /* BlockNote centres the handle 1px inside the cell; this centres the bar
+     on the border line. The column handle's rotation turns its x into y. */
+  translate: calc(-50% - 1px) -50%;
+}
+
+.room-document-blocknote
+  .bn-table-handle[style*="rotate"]:not(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"],
+    .bn-table-handle-dragging
+  )::after {
+  translate: calc(-50% + 1px) -50%;
+}
+
+/* Nesting shows through indentation alone, without BlockNote's guide line. */
+.room-document-blocknote
+  .bn-editor
+  .bn-block-group
+  .bn-block
+  .bn-block-group
+  .bn-block-outer:not([data-prev-depth-changed])::before {
+  border-left: 0;
+}
+
 .room-document-blocknote .bn-editor [data-content-type="quote"] blockquote {
   border-left-color: hsl(var(--town-border-hover));
   color: var(--app-muted);
@@ -962,6 +1052,56 @@
 
 .room-document-blocknote .bn-editor [data-content-type="divider"] hr {
   border-top-color: hsl(var(--town-border));
+}
+
+/* Code blocks match chat's size; BlockNote's default inherits the body's.
+   The inset is tighter than BlockNote's, so the language picker moves from
+   the top-left inset to the top-right corner, clear of the first line. */
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]
+  > pre {
+  padding: 10px 16px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* The product's muted grey, as inline code, instead of BlockNote's near-black;
+   a Mermaid block keeps its own surface. */
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]:not(
+    :has(> .room-document-mermaid)
+  ) {
+  background: hsl(var(--town-muted));
+  color: var(--app-ink);
+}
+
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]
+  > div
+  > select {
+  color: var(--app-muted);
+}
+
+/* The block's own 3px inset would sit inside the fill; as margin it keeps the
+   same gap between blocks outside it. */
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"] {
+  margin: 3px 0;
+  padding: 0;
+}
+
+.room-document-blocknote
+  .bn-editor
+  .bn-block-content[data-content-type="codeBlock"]
+  > div
+  > select {
+  top: 4px;
+  right: 10px;
+  left: auto;
 }
 
 /* Inline code reads in the body font; code blocks stay monospace. */

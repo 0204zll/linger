@@ -104,13 +104,14 @@ export function useRoomChatConversationState({
       members,
       tenantId,
     });
-  const documentMetadata = useDocumentCardMetadata(
-    client,
-    tenantId,
-    roomDocuments.data?.items ?? [],
-    interactionMessages,
-    { documentsPending: roomDocuments.isPending },
-  );
+  const { metadata: documentMetadata, loadingIds: loadingDocumentIds } =
+    useDocumentCardMetadata(
+      client,
+      tenantId,
+      roomDocuments.data?.items ?? [],
+      interactionMessages,
+      { documentsPending: roomDocuments.isPending },
+    );
   const { documentOptions, documentTitles, skillOptions } =
     useRoomComposerOptions(
       composerDocuments,
@@ -425,6 +426,7 @@ export function useRoomChatConversationState({
     dockVisible,
     documentMetadata,
     documentOptions,
+    loadingDocumentIds,
     documentTitles,
     draftScope,
     initialDraft,

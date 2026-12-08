@@ -36,12 +36,12 @@ import type { UnifiedDocumentPageModel } from "./use-unified-document-page-model
 import { isMailCanvasTarget } from "./canvas/canvas-targets";
 
 interface UnifiedDocumentBodyProps {
-  /** The Document actions, shown at the end of the byline row. */
-  bylineActions?: ReactNode;
   documentContentRef: MutableRefObject<HTMLDivElement | null>;
   isWikiPage: boolean;
   knowledgeTitle: string | undefined;
   model: UnifiedDocumentPageModel;
+  /** The actions above a page's title, scrolling away with it. */
+  topbar?: ReactNode;
   wikiLinks: ReturnType<typeof useWikiDocumentLinks>;
 }
 
@@ -50,11 +50,11 @@ interface UnifiedDocumentBodyProps {
  * Version preview, the collaborative editor, or the loading skeleton.
  */
 export function UnifiedDocumentBody({
-  bylineActions,
   documentContentRef,
   isWikiPage,
   knowledgeTitle,
   model,
+  topbar,
   wikiLinks,
 }: UnifiedDocumentBodyProps) {
   const t = useT();
@@ -79,6 +79,7 @@ export function UnifiedDocumentBody({
         if (event.key === "Enter") wikiLinks.openLink(event);
       }}
     >
+      {topbar}
       <DocumentStatusBanner
         documentActionError={documentActionError}
         exportError={exportError}
@@ -111,7 +112,6 @@ export function UnifiedDocumentBody({
       ) : session && document && actor ? (
         <UnifiedDocumentEditorLayout
           actorId={actor.id}
-          bylineActions={bylineActions}
           document={document}
           isWikiPage={isWikiPage}
           knowledgeTitle={knowledgeTitle}
@@ -127,7 +127,6 @@ export function UnifiedDocumentBody({
 
 interface UnifiedDocumentEditorLayoutProps {
   actorId: string;
-  bylineActions: ReactNode;
   document: TeamHubDocument;
   isWikiPage: boolean;
   knowledgeTitle: string | undefined;
@@ -137,14 +136,12 @@ interface UnifiedDocumentEditorLayoutProps {
 
 function UnifiedDocumentEditorLayout({
   actorId,
-  bylineActions,
   document,
   isWikiPage,
   knowledgeTitle,
   model,
   session,
 }: UnifiedDocumentEditorLayoutProps) {
-  const t = useT();
   const {
     autoFocusTitle,
     client,
@@ -168,7 +165,7 @@ function UnifiedDocumentEditorLayout({
       className={`room-document-layout mx-auto min-h-full${knowledgeTitle !== undefined ? " room-document-layout--knowledge" : ""}`}
     >
       <div
-        className={`room-document-content-lane mx-auto ${mailCanvas ? "" : knowledgeTitle !== undefined ? "mb-6 pb-5" : "mb-3"}`}
+        className={`room-document-content-lane mx-auto ${mailCanvas ? "" : knowledgeTitle !== undefined ? "mb-6 pb-5" : "mb-6"}`}
       >
         <RoomDocumentConnectionStatus
           onRetry={resyncSession}
@@ -189,18 +186,6 @@ function UnifiedDocumentEditorLayout({
           />
         ) : null}
       </div>
-      {knowledgeTitle === undefined && !mailCanvas ? (
-        <div className="room-document-content-lane mx-auto mb-8 flex min-h-8 flex-wrap items-center gap-2 text-sm text-app-muted">
-          <span>{t(m.byOwner, { name: document.owner.display_name })}</span>
-          <span aria-hidden="true">·</span>
-          <RoomDocumentSaveIndicator
-            alwaysVisible
-            isEditing={isEditing}
-            session={session}
-          />
-          {bylineActions}
-        </div>
-      ) : null}
       <div
         className={`room-document-content-lane mx-auto${mailCanvas ? "" : " mb-4"}`}
       >

@@ -20,13 +20,10 @@ export const documentPageMessages = defineMessages("documentPage", {
   documentMode: "Document mode",
   read: "Read",
   currentMode: "Current mode",
-  editMode: "Edit mode",
-  readMode: "Read mode",
   moreActions: "More Document actions",
   pageHistory: "Page history",
 
   openingWikiPage: "Opening Wiki page...",
-  byOwner: "By {name}",
   openingDocument: "Opening document",
   openingDocumentStatus: "Opening document...",
   downloadRecoveryCopy: "Download recovery copy",

@@ -161,6 +161,9 @@ vi.mock("./room-document-blocknote-editor-loader", () => ({
         <button onClick={() => onCanvasTargetChange?.("gmail")} type="button">
           Report mail canvas
         </button>
+        <button onClick={() => onCanvasTargetChange?.("outlook")} type="button">
+          Report Outlook canvas
+        </button>
       </div>
     );
   },
@@ -240,7 +243,7 @@ describe("Unified Document legacy convergence", () => {
     }
   });
 
-  it("keeps a sent mail canvas in Read mode", async () => {
+  it("keeps a sent mail canvas read-only", async () => {
     const runtime = createDocumentTestRuntime();
     const document = seedRoomDocument(runtime, "sent-mail-canvas");
     showDocument(runtime, { ...document, can_edit_native_content: true });
@@ -256,7 +259,7 @@ describe("Unified Document legacy convergence", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Document mode" }),
-      ).toHaveTextContent("Read mode"),
+      ).toHaveTextContent("Read"),
     );
     expect(screen.getByTestId("document-body")).toHaveAttribute(
       "data-editable",
@@ -266,37 +269,43 @@ describe("Unified Document legacy convergence", () => {
     expect(screen.getByRole("menuitem", { name: "Edit" })).toBeDisabled();
   });
 
-  it("uses the Mail header and removes generic document chrome for a mail canvas", async () => {
-    const runtime = createDocumentTestRuntime();
-    const document = seedRoomDocument(runtime, "mail-canvas-layout");
-    showDocument(runtime, { ...document, can_edit_native_content: true });
-    renderUnifiedDocumentPage(
-      runtime,
-      `/t/tenant-northstar/documents/${document.id}`,
-    );
-    await screen.findByTestId("document-body");
-    fireEvent.click(screen.getByRole("button", { name: "Report mail canvas" }));
-    expect(await screen.findByText("Mail", { exact: true })).toBeVisible();
-    const header = window.document.querySelector(
-      "header.room-document-header",
-    ) as HTMLElement;
-    expect(
-      within(header).getByRole("button", { name: "More Document actions" }),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Document mode" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Table of contents" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Report sent canvas" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("document-body")).toHaveAttribute(
-        "data-editable",
-        "false",
-      ),
-    );
-  });
+  it.each(["Report mail canvas", "Report Outlook canvas"])(
+    "uses the Mail header and removes generic document chrome after %s",
+    async (report) => {
+      const runtime = createDocumentTestRuntime();
+      const document = seedRoomDocument(runtime, "mail-canvas-layout");
+      showDocument(runtime, { ...document, can_edit_native_content: true });
+      renderUnifiedDocumentPage(
+        runtime,
+        `/t/tenant-northstar/documents/${document.id}`,
+      );
+      await screen.findByTestId("document-body");
+      fireEvent.click(screen.getByRole("button", { name: report }));
+      expect(await screen.findByText("Mail", { exact: true })).toBeVisible();
+      const header = window.document.querySelector(
+        "header.room-document-header",
+      ) as HTMLElement;
+      expect(
+        within(header).getByRole("button", { name: "More Document actions" }),
+      ).toBeVisible();
+      expect(window.document.querySelector(".room-document-topbar")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Document mode" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Table of contents" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Report sent canvas" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("document-body")).toHaveAttribute(
+          "data-editable",
+          "false",
+        ),
+      );
+    },
+  );
 
   it.each(["wiki_page", "wiki_source"] as const)(
     "defaults only generated Wiki pages to knowledge reading, not %s source editing",
@@ -334,22 +343,23 @@ describe("Unified Document legacy convergence", () => {
         expect(body).not.toHaveAttribute("data-knowledge-title");
         expect(
           screen.getByRole("button", { name: "Document mode" }),
-        ).toHaveTextContent("Edit mode");
+        ).toHaveTextContent("Edit");
         expect(
           screen.getByRole("status", { name: /people in this document/ }),
         ).toBeVisible();
         expect(
-          screen.getByText(`By ${document.owner.display_name}`),
-        ).toBeVisible();
+          screen.queryByText(`By ${document.owner.display_name}`),
+        ).toBeNull();
         expect(
           window.document.querySelector("header.room-document-header"),
         ).toBeNull();
-        const byline = within(
+        const topbar = within(
           screen
-            .getByText(`By ${document.owner.display_name}`)
-            .closest(".room-document-content-lane") as HTMLElement,
+            .getByRole("status", { name: /people in this document/ })
+            .closest(".room-document-topbar") as HTMLElement,
         );
-        expect(byline.getByRole("button", { name: "Comments" })).toBeVisible();
+        expect(topbar.getByRole("button", { name: "Comments" })).toBeVisible();
+        expect(screen.queryByText("Saved")).toBeNull();
         return;
       }
       expect(body).toHaveAttribute("data-knowledge-title", "Casey example");
@@ -1040,7 +1050,7 @@ describe("Unified Document page", () => {
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Document mode" }),
-      ).toHaveTextContent("Read mode"),
+      ).toHaveTextContent("Read"),
     );
     fireEvent.click(screen.getByRole("button", { name: "Document mode" }));
     expect(screen.getByRole("menuitem", { name: "Edit" })).toBeDisabled();
@@ -1312,7 +1322,7 @@ describe("Unified Document page", () => {
     ).not.toBeNull();
     expect(
       screen.getByRole("button", { name: "Document mode" }),
-    ).toHaveTextContent("Edit mode");
+    ).toHaveTextContent("Edit");
     expect(screen.getByRole("button", { name: "Comments" })).toBeVisible();
     expect(screen.getByTestId("document-body")).toHaveAttribute(
       "data-editable",

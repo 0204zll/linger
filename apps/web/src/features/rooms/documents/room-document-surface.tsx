@@ -26,6 +26,7 @@ import { libraryMessages } from "@/features/library/library.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { DocumentVersionSelectionCommentControl } from "./document-version-selection-comment-control";
+import { isMailCanvasTarget } from "./canvas/canvas-targets";
 import { documentPageMessages as m } from "./document-page.messages";
 import { UnifiedDocumentBody } from "./unified-document-body";
 import { UnifiedDocumentPageHeader } from "./unified-document-header";
@@ -149,14 +150,15 @@ function UnifiedDocumentPageView({
     !isEditing && isWikiPage && document
       ? documentLogicalTitle(document)
       : undefined;
-  // An editable Document's title heads the page, so its actions sit on the
-  // byline under it instead of in a bar that would name it a second time.
-  // Only the body tells a mail canvas, which keeps its bar, from a page, so
+  // An editable Document's title heads the page, so its actions sit alone at
+  // the top right of the scrolling page instead of in a bar that would name it
+  // a second time. Only
+  // the body tells a mail canvas, which keeps its full bar, from a page, so
   // the actions wait for the editor to read it rather than show in one place
-  // and then move.
+  // and then move; the empty bar keeps its height meanwhile.
   const bylineLayout =
     !isWikiPage &&
-    model.canvasTarget !== "gmail" &&
+    !isMailCanvasTarget(model.canvasTarget) &&
     !model.error &&
     (!document ||
       (document.format === "blocknote" &&
@@ -194,14 +196,18 @@ function UnifiedDocumentPageView({
           }
         >
           <UnifiedDocumentBody
-            bylineActions={
-              bylineLayout && model.canvasKnown ? (
-                <UnifiedDocumentPageHeader
-                  byline
-                  documentContentRef={documentContentRef}
-                  isWikiPage={isWikiPage}
-                  model={model}
-                />
+            topbar={
+              bylineLayout ? (
+                <div className="room-document-topbar">
+                  {model.canvasKnown ? (
+                    <UnifiedDocumentPageHeader
+                      byline
+                      documentContentRef={documentContentRef}
+                      isWikiPage={isWikiPage}
+                      model={model}
+                    />
+                  ) : null}
+                </div>
               ) : undefined
             }
             documentContentRef={documentContentRef}

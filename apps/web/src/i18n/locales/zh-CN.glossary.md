@@ -211,7 +211,7 @@ elsewhere.
 | Collaborator                  | 协作者                     | A person editing the same Document.               |
 | Share (a Document)            | 分享                       |                                                   |
 | Page history / Checkpoint     | 页面历史 / 版本            | A saved point in a Document's history.            |
-| Edit mode / Read mode         | 编辑模式 / 阅读模式        |                                                   |
+| Edit / Read (document mode)   | 编辑 / 阅读                |                                                   |
 | Link access                   | 链接权限                   | Who can open a Document's share link.             |
 | Can view / Can edit           | 可查看 / 可编辑            |                                                   |
 | Reset link                    | 重置链接                   |                                                   |

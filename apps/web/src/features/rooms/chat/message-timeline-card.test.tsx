@@ -344,6 +344,39 @@ describe("Room Message timeline cards", () => {
     expect(screen.getAllByText("An ordinary Agent answer")).toHaveLength(2);
   });
 
+  it("shows a document card as a placeholder, not a guessed type, until its metadata loads", () => {
+    const message = ordinaryAgentMessage();
+    message.segments = [
+      {
+        type: "document",
+        document_id: "plan",
+        content: "Plan.md",
+        presentation: "card",
+      },
+    ];
+    const view = renderTimeline(message, {
+      loadingDocumentIds: new Set(["plan"]),
+    });
+    expect(
+      screen.getByRole("status", { name: "Loading Plan.md" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Markdown")).toBeNull();
+    view.rerender(
+      timelineElement(message, {
+        documentMetadata: {
+          plan: {
+            title: "Plan",
+            format: "blocknote",
+            representation_format: "markdown",
+          },
+        },
+      }),
+    );
+    expect(
+      screen.queryByRole("status", { name: "Loading Plan.md" }),
+    ).toBeNull();
+    expect(screen.getByText("Online document")).toBeVisible();
+  });
   it("renders the same Document consistently across Human and Agent labels and metadata refreshes", () => {
     const human = ordinaryHumanMessage();
     const agent = ordinaryAgentMessage();
@@ -3621,6 +3654,7 @@ function renderTimeline(
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];
+    loadingDocumentIds?: ReadonlySet<string>;
     actorDisplayNames?: Readonly<Record<string, string>>;
     linkedSource?: ComponentProps<typeof MessageTimeline>["linkedSource"];
     memberActorIds?: ReadonlySet<string>;

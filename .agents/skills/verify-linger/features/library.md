@@ -39,7 +39,7 @@ Label the API restoration separately from UI actions. Delete only this recipe's
 owned copies during cleanup; do not infer that Trash is immediate physical erasure.
 
 **Evidence:** Keep the source filename/content, Document ID, visible tree, resulting metadata and fresh read.
-Current UI hints include `Create in My pages` and `Actions for <title>` on the Library home, `Create in Owned by Me`, `Actions for <filename>`, and `Actions for <folder>` in the Document sidebar, `Actions for shared document <filename>` / `Actions for shared folder <name>` in the Shared with me tree, and `More Document actions` (on the byline row below the title for editable native Documents, and in the top header for versioned previews/HTML/mail canvases; omitted on Wiki pages).
+Current UI hints include `Create in My pages` and `Actions for <title>` on the Library home, `Create in Owned by Me`, `Actions for <filename>`, and `Actions for <folder>` in the Document sidebar, `Actions for shared document <filename>` / `Actions for shared folder <name>` in the Shared with me tree, and `More Document actions` (in the top-right bar above the title for editable native Documents, which shows save status only for Read only, Connecting, Offline, or a save error, and also Saving in Read mode, and in the top header for versioned previews/HTML/mail canvases; omitted on Wiki pages).
 Verify current labels before driving a refactored build.
 
 ## Cross-entry reading and previews

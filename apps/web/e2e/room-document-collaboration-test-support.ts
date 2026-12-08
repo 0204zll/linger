@@ -173,7 +173,7 @@ export async function enterRoomDocumentReadMode(surface: Locator) {
     name: "Document mode",
     exact: true,
   });
-  if ((await mode.textContent())?.includes("Edit mode")) {
+  if ((await mode.textContent())?.trim() === "Edit") {
     await mode.click();
     await surface
       .page()
@@ -192,7 +192,7 @@ export async function enterRoomDocumentEditMode(surface: Locator) {
     name: "Document mode",
     exact: true,
   });
-  if ((await mode.textContent())?.includes("Read mode")) {
+  if ((await mode.textContent())?.trim() === "Read") {
     await mode.click();
     await surface
       .page()
