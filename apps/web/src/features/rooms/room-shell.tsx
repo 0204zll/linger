@@ -20,6 +20,10 @@ import {
 import { DesktopBarSlot } from "@/app/desktop-frame";
 import { isDesktopShell } from "@/app/desktop-shell";
 import { AccountMenu } from "@/features/auth/account-menu";
+import {
+  DesktopUpdateEntry,
+  hasDesktopUpdateBridge,
+} from "@/features/desktop-update/desktop-update-entry";
 import { authMessages } from "@/features/auth/auth.messages";
 import { useLogout } from "@/features/auth/use-logout";
 
@@ -361,17 +365,21 @@ function RoomShellContent({
           <RoomNavigation
             username={spaceOwnerNameFor(identity, tenantId)}
             accountMenu={
-              <AccountMenu
-                identity={identity}
-                tenantId={tenantId}
-                isPending={logout.isPending}
-                onLogout={logout.mutate}
-                onNavigate={() => setMobileNavigationOpen(false)}
-                onOpenSettings={() =>
-                  void navigate(`/t/${tenantId}/settings/account`)
-                }
-                settingsOpen={settingsOpen}
-              />
+              <>
+                <DesktopUpdateEntry />
+                <AccountMenu
+                  hideUpdateDot={hasDesktopUpdateBridge()}
+                  identity={identity}
+                  tenantId={tenantId}
+                  isPending={logout.isPending}
+                  onLogout={logout.mutate}
+                  onNavigate={() => setMobileNavigationOpen(false)}
+                  onOpenSettings={() =>
+                    void navigate(`/t/${tenantId}/settings/account`)
+                  }
+                  settingsOpen={settingsOpen}
+                />
+              </>
             }
             mobileOpen={mobileNavigationOpen}
             onCloseMobile={() => setMobileNavigationOpen(false)}

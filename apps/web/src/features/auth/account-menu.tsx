@@ -99,6 +99,7 @@ function updatePresentation(
 }
 
 export function AccountMenu({
+  hideUpdateDot = false,
   identity,
   tenantId,
   isPending,
@@ -107,6 +108,7 @@ export function AccountMenu({
   onOpenSettings,
   settingsOpen = false,
 }: {
+  hideUpdateDot?: boolean;
   identity: TeamHubCurrentIdentity;
   tenantId: string;
   isPending: boolean;
@@ -156,7 +158,7 @@ export function AccountMenu({
             name={name}
             size="xs"
           />
-          {desktop && update.attention ? (
+          {desktop && update.attention && !hideUpdateDot ? (
             <span
               aria-hidden="true"
               className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-(--app-unread) ring-2 ring-app-sidebar"

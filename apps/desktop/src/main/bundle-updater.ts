@@ -190,16 +190,20 @@ export class BundleUpdaterModule implements Module {
     this.#timer = setTimeout(() => {
       if (this.#generation !== generation || !this.#started) return;
       this.#timer = undefined;
-      void this.check();
+      void this.#runCheck(true);
     }, delay);
     this.#timer.unref?.();
   }
 
   check(): Promise<void> {
+    return this.#runCheck(false);
+  }
+
+  #runCheck(background: boolean): Promise<void> {
     if (this.#options.enabled === false) return Promise.resolve();
     if (this.#checking) return this.#checking;
     const generation = this.#generation;
-    this.#checking = this.#check().finally(() => {
+    this.#checking = this.#check(background).finally(() => {
       this.#checking = undefined;
       if (this.#started && this.#generation === generation) {
         this.#schedule(
@@ -213,7 +217,7 @@ export class BundleUpdaterModule implements Module {
     return this.#checking;
   }
 
-  async #check(): Promise<void> {
+  async #check(background: boolean): Promise<void> {
     if (!this.#started || !this.#abortController) return;
     const generation = this.#generation;
     const stopSignal = this.#abortController.signal;
@@ -246,7 +250,15 @@ export class BundleUpdaterModule implements Module {
     const publicKey = this.#options.publicKey ?? UPDATE_PUBLIC_KEY;
 
     const previousState = this.#state;
-    this.#setState({ kind: "checking" });
+    // Periodic polls keep an already-actionable update visible instead of
+    // flickering through transient `checking` while refreshing the manifest.
+    const preserveDuringPoll =
+      background &&
+      (previousState.kind === "staged" ||
+        previousState.kind === "shell-required");
+    if (!preserveDuringPoll) {
+      this.#setState({ kind: "checking" });
+    }
     try {
       const urls = channelFeedUrls(feed, channel);
       const manifest = await this.#fetchSignedManifest(
@@ -329,7 +341,9 @@ export class BundleUpdaterModule implements Module {
       ) {
         this.#consecutiveFailures = 0;
         this.#lastCheckSucceeded = true;
-        this.#setState(previousState);
+        if (this.#state !== previousState) {
+          this.#setState(previousState);
+        }
         return;
       }
 
@@ -404,11 +418,7 @@ export class BundleUpdaterModule implements Module {
 
     this.#ctx?.bus.emit("shell.update_required", compat.minShellVersion);
     if (compat.status === "shell-upgrade-required") {
-      this.#setState({
-        kind: "shell-required",
-        version: manifest.appVersion,
-        minShellVersion: compat.minShellVersion,
-      });
+      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
       return undefined;
     }
 
@@ -420,11 +430,7 @@ export class BundleUpdaterModule implements Module {
       stopSignal,
     );
     if (!fallback) {
-      this.#setState({
-        kind: "shell-required",
-        version: manifest.appVersion,
-        minShellVersion: compat.minShellVersion,
-      });
+      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
       return undefined;
     }
     const recheck = evaluateShellCompatibility(
@@ -432,14 +438,21 @@ export class BundleUpdaterModule implements Module {
       this.#options.shellVersion,
     );
     if (recheck.status !== "compatible") {
-      this.#setState({
-        kind: "shell-required",
-        version: manifest.appVersion,
-        minShellVersion: compat.minShellVersion,
-      });
+      this.#setShellRequired(manifest.appVersion, compat.minShellVersion);
       return undefined;
     }
     return fallback;
+  }
+
+  #setShellRequired(version: string, minShellVersion: string): void {
+    if (
+      this.#state.kind === "shell-required" &&
+      this.#state.version === version &&
+      this.#state.minShellVersion === minShellVersion
+    ) {
+      return;
+    }
+    this.#setState({ kind: "shell-required", version, minShellVersion });
   }
 
   async #downloadAndStageDiff(

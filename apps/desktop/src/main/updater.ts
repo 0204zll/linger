@@ -283,7 +283,7 @@ export class UpdaterModule implements Module {
       if (this.#generation !== generation) return;
       this.#timer = setTimeout(() => {
         if (this.#generation !== generation) return;
-        void this.check().finally(() => {
+        void this.#runCheck(true).finally(() => {
           if (this.#generation !== generation) return;
           schedule(
             this.#state.kind === "failed" || this.#consecutiveCheckFailures > 0
@@ -317,6 +317,10 @@ export class UpdaterModule implements Module {
   // background re-check still inspects the feed so users who delay restarting
   // jump straight to the newest release without losing the staged build.
   check(): Promise<void> {
+    return this.#runCheck(false);
+  }
+
+  #runCheck(background: boolean): Promise<void> {
     if (!this.#options.install) return Promise.resolve();
     if (this.#checking) return this.#checking;
     const state = this.#state;
@@ -326,7 +330,9 @@ export class UpdaterModule implements Module {
       state.kind === "available" ||
       state.kind === "ready";
     if (!settled) return Promise.resolve();
-    this.#checking = this.#check().finally(() => (this.#checking = undefined));
+    this.#checking = this.#check(background).finally(
+      () => (this.#checking = undefined),
+    );
     return this.#checking;
   }
 
@@ -381,7 +387,7 @@ export class UpdaterModule implements Module {
     }
   }
 
-  async #check(): Promise<void> {
+  async #check(background: boolean): Promise<void> {
     const generation = this.#generation;
     const ctx = this.#ctx!;
     const install = this.#options.install!;
@@ -394,7 +400,11 @@ export class UpdaterModule implements Module {
       priorStaged !== undefined &&
       this.#state.kind === "ready" &&
       this.#staged === priorStaged;
-    if (!priorStaged) this.#setState({ kind: "checking" });
+    // Periodic polls keep an available shell update steady instead of
+    // flickering through transient `checking` while refreshing the manifest.
+    if (!priorStaged && !(background && this.#state.kind === "available")) {
+      this.#setState({ kind: "checking" });
+    }
     try {
       if (new URL(feed).protocol !== "https:")
         throw new UpdateError("The update feed must use https");
@@ -463,11 +473,19 @@ export class UpdaterModule implements Module {
       const version = manifest.version;
       if (install.kind === "download") {
         this.#clearCheckFailures();
+        const url = releasePageUrl(feed, version);
+        if (
+          this.#state.kind === "available" &&
+          this.#state.version === version &&
+          this.#state.url === url
+        ) {
+          return;
+        }
         ctx.log.info("update.available", { version });
         this.#announce({
           kind: "available",
           version,
-          url: releasePageUrl(feed, version),
+          url,
         });
         return;
       }

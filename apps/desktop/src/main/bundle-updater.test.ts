@@ -931,4 +931,130 @@ describe("BundleUpdaterModule", () => {
     expect(fetchCalls).toBe(0);
     expect(updater.state()).toEqual({ kind: "idle" });
   });
+
+  it("preserves shell-required during periodic background polls without emitting transient checking", async () => {
+    const home = await makeTempDir("linger-poll-guard-home-");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const publicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString();
+    const store = new BundleStoreModule({ home, target: "darwin-arm64" });
+    const config = new ConfigStore(path.join(home, "config.json"), {
+      updateFeedUrl: "https://cdn.example.com/linger",
+    });
+    const dummyRef = {
+      artifactId: "x-111111111111",
+      format: "tar.zst" as const,
+      url: "https://cdn.example.com/x.tar.zst",
+      sha256: "a".repeat(64),
+      size: 10,
+    };
+    const manifest: AppManifestV3 = {
+      schema: 3,
+      channel: "stable",
+      releaseId: "r-0.2.0",
+      appVersion: "0.2.0",
+      publishedAt: "2026-12-04T00:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: "0.2.0",
+        minNativeDepsHash: `sha256:${"a".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 892,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: "0.2.0",
+          inputHash: "1".repeat(64),
+          artifact: dummyRef,
+        },
+        backend: {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "2".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+        "node-native-deps": {
+          arch: "per-target",
+          originAppVersion: "0.2.0",
+          inputHash: "3".repeat(64),
+          targets: { "darwin-arm64": dummyRef },
+        },
+      },
+    };
+    const signed = makeSignedPayload(manifest, privateKey);
+    let manifestFetches = 0;
+    const bus = new EventBus();
+    const transitions: string[] = [];
+    bus.on("bundle.update_changed", (kind) => transitions.push(kind));
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const updater = new BundleUpdaterModule({
+        shellVersion: "0.1.16",
+        target: "darwin-arm64",
+        checkDelayMs: 20,
+        checkIntervalMs: 40,
+        publicKey: publicPem,
+        fetch: async (url) => {
+          if (url.toString().endsWith(".sig")) {
+            return new Response(signed.sig, { status: 200 });
+          }
+          manifestFetches += 1;
+          return new Response(new Uint8Array(signed.bytes), { status: 200 });
+        },
+      });
+      const host = new ModuleHost(
+        [
+          {
+            name: "Config",
+            dependsOn: [],
+            start: async () => {},
+            stop: async () => {},
+          },
+          store,
+          updater,
+        ],
+        { config, log: noopLog, bus },
+      );
+      await host.start();
+      try {
+        // Initial delayed poll + two periodic interval polls, advanced
+        // deterministically so no background poll can overlap manual check().
+        await vi.advanceTimersByTimeAsync(20);
+        expect(updater.state()).toEqual({
+          kind: "shell-required",
+          version: "0.2.0",
+          minShellVersion: "0.2.0",
+        });
+        expect(manifestFetches).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(40);
+        expect(manifestFetches).toBe(2);
+
+        await vi.advanceTimersByTimeAsync(40);
+        expect(manifestFetches).toBe(3);
+
+        // Only the initial idle -> checking -> shell-required transitions ran;
+        // subsequent periodic polls did not flicker through `checking` or re-emit.
+        expect(transitions).toEqual(["checking", "shell-required"]);
+
+        // Explicit manual check() still shows checking feedback.
+        await updater.check();
+        expect(manifestFetches).toBe(4);
+        expect(transitions).toEqual([
+          "checking",
+          "shell-required",
+          "checking",
+          "shell-required",
+        ]);
+      } finally {
+        await host.stop("quit");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

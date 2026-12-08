@@ -2466,6 +2466,80 @@ describe("UpdaterModule deferred startup cleanup", () => {
     expect(readdirSync(downloads)).toEqual(["Linger-0.16.0-stale.tar.gz"]);
   });
 
+  it("keeps available steady during periodic background polls without transient checking or concurrent checks", async () => {
+    vi.useFakeTimers();
+    try {
+      const feed = release("0.17.0");
+      let manifestCalls = 0;
+      let releaseSecondPoll: (() => void) | undefined;
+      const gatedFetch = (async (url: URL) => {
+        if (url.pathname.endsWith("/manifest.json")) {
+          manifestCalls += 1;
+          if (manifestCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecondPoll = resolve;
+            });
+          }
+        }
+        return feed.fetch(url);
+      }) as unknown as typeof globalThis.fetch;
+
+      const root = tempDirectory();
+      const updater = new UpdaterModule({
+        version: "0.16.7",
+        platform: "darwin",
+        arch: "arm64",
+        install: { kind: "download" },
+        downloadDirectory: path.join(root, "updates"),
+        logDirectory: path.join(tempDirectory(), "logs"),
+        restart: async () => {},
+        quit: async () => {},
+        openExternal: async () => {},
+        fetch: gatedFetch,
+        publicKey: feed.publicKey,
+        checkDelayMs: 1_000,
+        retryDelayMs: 5_000,
+        checkIntervalMs: 10_000,
+      });
+      const host = testHost([
+        stubModule("Config"),
+        stubModule("ComputerDaemon"),
+        updater,
+      ]);
+      const transitions: string[] = [];
+      host.ctx.bus.on("update.changed", (state) => transitions.push(state));
+      await host.start();
+
+      // First poll transitions idle -> checking -> available.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(updater.state().kind).toBe("available");
+      expect(transitions).toEqual(["checking", "available"]);
+
+      // Second (periodic) poll keeps state on `available` and coalesces overlapping check().
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(manifestCalls).toBe(2);
+      expect(updater.state().kind).toBe("available");
+      expect(transitions).toEqual(["checking", "available"]);
+      const overlapped = updater.check();
+      expect(manifestCalls).toBe(2);
+      releaseSecondPoll!();
+      await overlapped;
+      expect(transitions).toEqual(["checking", "available"]);
+
+      // Manual check after completion still surfaces checking feedback.
+      await updater.check();
+      expect(transitions).toEqual([
+        "checking",
+        "available",
+        "checking",
+        "available",
+      ]);
+      await updater.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("exits check() without downloading if stop() races in-flight cleanup", async () => {
     const { rm: realRm } =
       await vi.importActual<typeof import("node:fs/promises")>(
