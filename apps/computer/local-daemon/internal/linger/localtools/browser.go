@@ -795,7 +795,7 @@ func (op *operation) retryClose() {
 // page snapshot after an action: the line right under the Snapshot heading.
 var snapshotLink = regexp.MustCompile(`### Snapshot\n- \[Snapshot\]\(([^)\n]+\.yml)\)`)
 
-// requestBrowser calls one Playwright tool. After an action, Playwright
+// requestBrowserTimed calls one Playwright tool. After an action, Playwright
 // saves the page snapshot to a file and links it. The result carries the
 // snapshot itself instead, so the model sees the changed page without
 // spending a call on browser_snapshot.
@@ -807,10 +807,6 @@ func (op *operation) activeBrowserOutput() string {
 		return op.agentBrowserSession.output
 	}
 	return op.browserOutput()
-}
-
-func (op *operation) requestBrowser(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
-	return op.requestBrowserTimed(ctx, name, args, nil)
 }
 
 func (op *operation) requestBrowserTimed(ctx context.Context, name string, args json.RawMessage, timing *browserCallTiming) (json.RawMessage, error) {

@@ -3249,10 +3249,13 @@ const UI_OBS_ESCALATIONS = new Set([
   "use_different_tool",
 ]);
 const UI_OBS_MAX_RECEIPTS = 6;
-const UI_OBS_DEFAULT_WATERMARK_RATIO = 0.72;
-const UI_OBS_DEFAULT_TARGET_RATIO = 0.58;
+const UI_OBS_DEFAULT_WATERMARK_RATIO = 0.85;
+const UI_OBS_DEFAULT_TARGET_RATIO = 0.68;
+const UI_OBS_DEFAULT_EMERGENCY_RATIO = 0.94;
 const UI_OBS_DEFAULT_MIN_CHARS = 400;
 const UI_OBS_DEFAULT_MIN_SAVINGS_TOKENS = 250;
+const UI_OBS_DEFAULT_MIN_EPOCH_COUNT = 3;
+const UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS = 2000;
 const UI_OBS_MIN_RESERVE_TOKENS = 6144;
 const UI_OBS_MAX_RESERVE_TOKENS = 16384;
 
@@ -3881,12 +3884,23 @@ export function registerUiObservationMasking(pi, opts = {}) {
     opts.targetRatio > 0 &&
     opts.targetRatio < watermarkRatio
       ? opts.targetRatio
-      : UI_OBS_DEFAULT_TARGET_RATIO;
+      : Math.min(UI_OBS_DEFAULT_TARGET_RATIO, watermarkRatio * 0.85);
+  const emergencyRatio =
+    typeof opts.emergencyRatio === "number" &&
+    opts.emergencyRatio > watermarkRatio &&
+    opts.emergencyRatio <= 1
+      ? opts.emergencyRatio
+      : Math.max(UI_OBS_DEFAULT_EMERGENCY_RATIO, watermarkRatio);
   const minChars =
     nonNegativeSafeInt(opts.minChars) ?? UI_OBS_DEFAULT_MIN_CHARS;
   const minSavingsTokens =
     nonNegativeSafeInt(opts.minSavingsTokens) ??
     UI_OBS_DEFAULT_MIN_SAVINGS_TOKENS;
+  const minEpochCount =
+    nonNegativeSafeInt(opts.minEpochCount) ?? UI_OBS_DEFAULT_MIN_EPOCH_COUNT;
+  const minEpochSavingsTokens =
+    nonNegativeSafeInt(opts.minEpochSavingsTokens) ??
+    UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS;
 
   pi.on("tool_result", (event) => {
     if (!isUiExecToolName(event?.toolName)) {
@@ -4071,6 +4085,7 @@ export function registerUiObservationMasking(pi, opts = {}) {
 
     const watermarkTokens = Math.floor(compactThreshold * watermarkRatio);
     const targetTokens = Math.floor(compactThreshold * targetRatio);
+    const emergencyTokens = Math.floor(compactThreshold * emergencyRatio);
 
     let projectedTokens;
     if (priorHadContextEdit) {
@@ -4142,6 +4157,17 @@ export function registerUiObservationMasking(pi, opts = {}) {
       chosen = keepOne;
     }
 
+    // Epochal anti-KV-thrash gate: below the pre-compaction emergency ratio,
+    // defer masking until enough historical observations or reclaimable tokens
+    // accumulate to amortize the KV prefix rebuild across multiple turns.
+    if (
+      projectedTokens < emergencyTokens &&
+      chosen.selected.length < minEpochCount &&
+      chosen.totalSaved < minEpochSavingsTokens
+    ) {
+      return undefined;
+    }
+
     // Preserve the most recent canonical app_hint if it was only present on
     // masked entries so epochal masking never drops active app guidance.
     let latestMaskedAppHint = null;
@@ -4185,7 +4211,9 @@ export const THINKING_GEAR_REACTION_TOKENS = 96;
 function isLocalReasoningProvider(provider) {
   return (
     typeof provider === "string" &&
-    (provider.startsWith("localmodels-") || provider === "localmodels-byok")
+    (provider === "localmodels" ||
+      provider.startsWith("localmodels-") ||
+      provider === "localmodels-byok")
   );
 }
 

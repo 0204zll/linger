@@ -122,11 +122,11 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
     },
     {
       model: { contextWindow: 24000 },
-      getContextUsage: () => ({ tokens: 16500 }),
+      getContextUsage: () => ({ tokens: 19000 }),
     },
   ) as MaskTurnEndResult | undefined;
 
-  // Only e1 should be masked; e2 has unknown receipt and e3 is current turn.
+  // Only e1 should be masked at emergency watermark; e2 has unknown receipt and e3 is current turn.
   expect(res?.entries.length).toBe(1);
   const firstEdit = res?.entries[0];
   expect(firstEdit?.targetId).toBe("e1");
@@ -136,6 +136,71 @@ it("masks historical ui_exec observations at watermark while preserving latest, 
   expect(firstEdit?.replacement.content[0]?.text).toContain(
     "Active app hint: Finder (com.apple.finder)",
   );
+
+  // Anti-KV-thrash epochal gate: between watermark (85%) and emergency (94%), a single
+  // modest historical observation (<3 entries and <2000 saved tokens) does not bust KV cache.
+  const deferred = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 17000, output: 100 } },
+      toolResults: [obs3],
+      toolResultEntryIds: ["e3"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: obs1 },
+            messages: [obs1],
+          },
+          {
+            sourceEntry: { id: "e3", type: "message", message: obs3 },
+            messages: [obs3],
+          },
+        ],
+        contextMessages: [obs1, obs3],
+      },
+    },
+    {
+      model: { contextWindow: 24000 },
+      getContextUsage: () => ({ tokens: 17500 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(deferred).toBeUndefined();
+
+  // Once 3 historical observations accumulate above watermark, one epochal sweep masks them together.
+  const obs4 = bigObs(4);
+  const obs5 = bigObs(5);
+  const batched = turnEnd!(
+    {
+      message: { stopReason: "toolUse", usage: { input: 17000, output: 100 } },
+      toolResults: [obs5],
+      toolResultEntryIds: ["e5"],
+      context: {
+        contextEntries: [
+          {
+            sourceEntry: { id: "e1", type: "message", message: obs1 },
+            messages: [obs1],
+          },
+          {
+            sourceEntry: { id: "e3", type: "message", message: obs3 },
+            messages: [obs3],
+          },
+          {
+            sourceEntry: { id: "e4", type: "message", message: obs4 },
+            messages: [obs4],
+          },
+          {
+            sourceEntry: { id: "e5", type: "message", message: obs5 },
+            messages: [obs5],
+          },
+        ],
+        contextMessages: [obs1, obs3, obs4, obs5],
+      },
+    },
+    {
+      model: { contextWindow: 24000 },
+      getContextUsage: () => ({ tokens: 17500 }),
+    },
+  ) as MaskTurnEndResult | undefined;
+  expect(batched?.entries.map((e) => e.targetId)).toEqual(["e1", "e3", "e4"]);
 
   // Masking must never register a before_provider_request hook that returns a bogus payload.
   expect(handlers.get("before_provider_request")).toBeUndefined();
@@ -350,6 +415,21 @@ it("applies dual-gear thinking budgets only on local reasoning backends without 
       localCtx2,
     ),
   ).toBeUndefined();
+
+  // Plain "localmodels" provider (used by local llama.cpp profiles) must also activate gears.
+  const plainLocalCtx = {
+    model: {
+      provider: "localmodels",
+      id: "Inkling-2-Mini-UD-Q4_K_M",
+      reasoning: true,
+    },
+  };
+  const plainLocalReq = emit(
+    "before_provider_request",
+    { payload: { max_tokens: 4096 } },
+    plainLocalCtx,
+  ) as Record<string, unknown>;
+  expect(plainLocalReq.reasoning_budget).toBe(THINKING_GEAR_PLANNING_TOKENS);
 
   // Rollback disables gears cleanly.
   expect(registerThinkingBudgetGears(pi, { enabled: false })).toBe(false);
