@@ -232,7 +232,11 @@ func (s *Service) runVoiceLiveAppTool(ctx context.Context, session voicelive.Ses
 			if minutes <= 0 {
 				minutes = 30
 			}
-			return voicelive.Output(map[string]any{"free": voicelive.FreeSlots(raw, "primary", from, to, minutes)}), nil
+			slots := voicelive.FreeSlots(raw, "primary", from, to, minutes)
+			if slots == nil {
+				return voicelive.ErrorOutput("incomplete_response"), nil
+			}
+			return voicelive.Output(map[string]any{"free": slots}), nil
 		}
 		arguments := map[string]any{
 			"calendarId": "primary", "maxResults": voicelive.AppResultLimit, "timeMin": from.Format(time.RFC3339),

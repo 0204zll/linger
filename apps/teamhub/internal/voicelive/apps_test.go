@@ -2,6 +2,7 @@ package voicelive
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,6 +128,42 @@ func TestFreeSlotsAreTheGapsBetweenBusyTimes(t *testing.T) {
 	}
 	if _, _, ok := AppTimeRange("2026-01-01", "2026-06-01", now); ok {
 		t.Fatal("overlong range accepted")
+	}
+}
+
+func TestFreeSlotsDistinguishUnavailableFromFree(t *testing.T) {
+	from := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+	to := from.Add(2 * time.Hour)
+	for _, tc := range []struct {
+		name, response string
+		wantCount      int
+	}{
+		{"calendar error", `{"calendars":{"primary":{"errors":[{"domain":"global","reason":"internalError"}]}}}`, -1},
+		{"calendar error with an empty busy list", `{"calendars":{"primary":{"errors":[{"reason":"notFound"}],"busy":[]}}}`, -1},
+		{"missing requested calendar", `{"calendars":{"other":{"busy":[]}}}`, -1},
+		{"missing busy list", `{"calendars":{"primary":{}}}`, -1},
+		{"unreadable busy interval", `{"calendars":{"primary":{"busy":[{"start":"2026-11-04T09:00:00Z","end":"unknown"}]}}}`, -1},
+		{"unexpected busy entry", `{"calendars":{"primary":{"busy":[null]}}}`, -1},
+		{"verified free", `{"calendars":{"primary":{"errors":[],"busy":[]}}}`, 1},
+		{"verified free with null errors", `{"calendars":{"primary":{"errors":null,"busy":[]}}}`, 1},
+		{"verified fully busy", `{"calendars":{"primary":{"busy":[{"start":"2026-11-04T09:00:00Z","end":"2026-11-04T11:00:00Z"}]}}}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw map[string]any
+			if err := json.Unmarshal([]byte(tc.response), &raw); err != nil {
+				t.Fatal(err)
+			}
+			got := FreeSlots(raw, "primary", from, to, 30)
+			if tc.wantCount < 0 {
+				if got != nil {
+					t.Fatalf("unavailable schedule advertised as %v", got)
+				}
+				return
+			}
+			if got == nil || len(got) != tc.wantCount {
+				t.Fatalf("got %v, want %d verified slots", got, tc.wantCount)
+			}
+		})
 	}
 }
 

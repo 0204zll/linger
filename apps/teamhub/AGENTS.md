@@ -191,6 +191,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   to first with revision checks; a conflict stops the rewrite and reports
   whether earlier runs changed. Gmail canvases keep their separate header,
   body and attachment rules; an inline image still blocks a body rewrite.
+- Live voice reports calendar availability only when the requested calendar
+  returns a complete busy list. Calendar-specific errors and unreadable
+  intervals produce `incomplete_response`.
 - Live voice write tools that finish a send return a `next` asking the model
   to say it was sent; a result without one can leave the voice silent. Creating
   a Room or an Agent and adding members return `voicelive.DoneNext`, and an

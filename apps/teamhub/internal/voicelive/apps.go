@@ -589,17 +589,30 @@ func AppTimeRange(from, to string, now time.Time) (time.Time, time.Time, bool) {
 	return start, end, end.After(start) && end.Sub(start) <= 62*24*time.Hour
 }
 
-// FreeSlots are the free gaps of at least minutes between from and to,
-// around the busy intervals of a free/busy answer.
+// FreeSlots returns the gaps in a verified free/busy answer and nil when the
+// requested calendar's availability could not be determined.
 func FreeSlots(raw map[string]any, calendarID string, from, to time.Time, minutes int) []map[string]string {
+	calendar := record(record(raw["calendars"])[calendarID])
+	if value := calendar["errors"]; value != nil {
+		providerErrors, ok := value.([]any)
+		if !ok || len(providerErrors) > 0 {
+			return nil
+		}
+	}
+	periods, ok := calendar["busy"].([]any)
+	if !ok || periods == nil {
+		return nil
+	}
 	type interval struct{ start, end time.Time }
-	busy := []interval{}
-	for _, period := range rows(record(record(raw["calendars"])[calendarID])["busy"]) {
+	busy := make([]interval, 0, len(periods))
+	for _, entry := range periods {
+		period := record(entry)
 		start, err1 := time.Parse(time.RFC3339, text(period["start"]))
 		end, err2 := time.Parse(time.RFC3339, text(period["end"]))
-		if err1 == nil && err2 == nil && end.After(start) {
-			busy = append(busy, interval{start, end})
+		if err1 != nil || err2 != nil || !end.After(start) {
+			return nil
 		}
+		busy = append(busy, interval{start, end})
 	}
 	sort.Slice(busy, func(i, j int) bool { return busy[i].start.Before(busy[j].start) })
 	slots := []map[string]string{}
