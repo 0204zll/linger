@@ -376,6 +376,39 @@ func (s *snapshotRows) rowByToken(token string) (string, bool) {
 	return body, true
 }
 
+// rowPressMeta returns the remembered row body and logical screen center (if known)
+// for a valid token belonging to the specified window.
+func (s *snapshotRows) rowPressMeta(pid, windowID any, token string) (body string, screenX, screenY float64, hasPoint bool, ok bool) {
+	if s == nil {
+		return "", 0, 0, false, false
+	}
+	snapshot, index, cut := strings.Cut(token, ":")
+	if !cut {
+		return "", 0, 0, false, false
+	}
+	wantWindow := fmt.Sprintf("%v:%v", pid, windowID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read, found := s.reads[snapshot]
+	if !found || read.window != wantWindow {
+		return "", 0, 0, false, false
+	}
+	row, found := read.rows[index]
+	if !found {
+		return "", 0, 0, false, false
+	}
+	_, body, cut = strings.Cut(row, "] ")
+	if !cut {
+		return "", 0, 0, false, false
+	}
+	if center, okCenter := read.centers[index]; okCenter && read.winW > 0 && read.winH > 0 {
+		screenX = read.winX + center.relX
+		screenY = read.winY + center.relY
+		hasPoint = true
+	}
+	return body, screenX, screenY, hasPoint, true
+}
+
 // elementCenter returns the validated window-relative center (in logical points),
 // recorded window dimensions, and screenshot pixel scale for token, if available.
 func (s *snapshotRows) elementCenter(token string) (relX, relY, winW, winH, scaleX, scaleY float64, ok bool) {

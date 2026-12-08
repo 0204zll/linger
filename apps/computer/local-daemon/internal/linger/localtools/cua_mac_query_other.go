@@ -42,3 +42,7 @@ func queryMacEnableElectronAX(context.Context, int) (bool, error) {
 func queryMacBackgroundAXType(context.Context, int, string, bool) (macBackgroundAXTypeResult, error) {
 	return macBackgroundAXTypeResult{Status: "ineligible"}, errMacQueryUnsupportedOS
 }
+
+func queryMacBackgroundAXPress(context.Context, macBackgroundAXPressRequest) (macBackgroundAXPressResult, error) {
+	return macBackgroundAXPressResult{Status: "ineligible"}, errMacQueryUnsupportedOS
+}

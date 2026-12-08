@@ -529,6 +529,169 @@ private func backgroundAXTypeText(pid: Int, text: String, replaceAll: Bool) -> [
     return ["status": "readback_mismatch", "written": true, "role": role]
 }
 
+private func axElementFrame(_ element: AXUIElement) -> CGRect? {
+    var rawPos: CFTypeRef?
+    var rawSize: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &rawPos) == .success,
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &rawSize) == .success,
+          let posRef = rawPos, let sizeRef = rawSize,
+          CFGetTypeID(posRef) == AXValueGetTypeID(),
+          CFGetTypeID(sizeRef) == AXValueGetTypeID() else {
+        return nil
+    }
+    var pt = CGPoint.zero
+    var sz = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &pt),
+          AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &sz),
+          sz.width > 0, sz.height > 0 else {
+        return nil
+    }
+    return CGRect(origin: pt, size: sz)
+}
+
+private func backgroundAXPress(
+    pid: Int,
+    windowID: Int64,
+    role: String,
+    identifier: String,
+    label: String,
+    hasPoint: Bool,
+    screenX: Double,
+    screenY: Double
+) -> [String: Any] {
+    guard pid > 0, pid <= Int(Int32.max),
+          windowID > 0, windowID <= Int64(UInt32.max),
+          !role.isEmpty,
+          (!identifier.isEmpty || !label.isEmpty),
+          AXIsProcessTrusted() else {
+        return ["status": "ineligible", "reason": "invalid_or_untrusted"]
+    }
+    let totalBudgetNs: UInt64 = 250_000_000
+    let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ totalBudgetNs
+    func remainingSec() -> Float? {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if now >= deadlineNs { return nil }
+        let rem = Float(Double(deadlineNs - now) / 1_000_000_000.0)
+        return rem > 0 ? min(0.20, rem) : nil
+    }
+    guard let appT = remainingSec() else {
+        return ["status": "ineligible", "reason": "budget_exceeded"]
+    }
+    let app = AXUIElementCreateApplication(pid_t(pid))
+    AXUIElementSetMessagingTimeout(app, appT)
+    var rawWindows: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+          let axWindows = rawWindows as? [AXUIElement] else {
+        return ["status": "ineligible", "reason": "no_windows"]
+    }
+    var targetWindow: AXUIElement?
+    let wantWID = CGWindowID(windowID)
+    for axWin in axWindows {
+        guard let t = remainingSec() else { break }
+        AXUIElementSetMessagingTimeout(axWin, t)
+        var wid: CGWindowID = 0
+        if lingerCGQueryAXGetWindow(axWin, &wid) == .success, wid == wantWID {
+            targetWindow = axWin
+            break
+        }
+    }
+    guard let rootWin = targetWindow else {
+        return ["status": "ineligible", "reason": "window_not_found"]
+    }
+
+    // Walk native AX descendants of targetWindow, skipping AXWebArea and AXMenuBar.
+    var queue: [AXUIElement] = [rootWin]
+    var head = 0
+    var visited = 0
+    let maxNodes = 512
+    var matches: [AXUIElement] = []
+    while head < queue.count && visited < maxNodes {
+        guard let t = remainingSec() else {
+            return ["status": "ineligible", "reason": "walk_timeout"]
+        }
+        let el = queue[head]
+        head += 1
+        visited += 1
+        AXUIElementSetMessagingTimeout(el, t)
+        let elRole = axStringAttr(el, kAXRoleAttribute as CFString)
+        if elRole == "AXWebArea" || elRole == "AXMenuBar" {
+            continue
+        }
+        if elRole == role {
+            let subrole = axStringAttr(el, kAXSubroleAttribute as CFString)
+            if subrole == "AXCloseButton" || subrole == "AXMinimizeButton" || subrole == "AXZoomButton" || subrole == "AXFullScreenButton" {
+                continue
+            }
+            var matched = false
+            if !identifier.isEmpty {
+                let elID = axStringAttr(el, kAXIdentifierAttribute as CFString)
+                matched = (elID == identifier)
+            } else {
+                let title = axStringAttr(el, kAXTitleAttribute as CFString)
+                let desc = axStringAttr(el, kAXDescriptionAttribute as CFString)
+                matched = (title == label || desc == label)
+            }
+            if matched {
+                matches.append(el)
+            }
+        }
+        var rawKids: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &rawKids) == .success,
+           let kids = rawKids as? [AXUIElement] {
+            for kid in kids where queue.count < maxNodes {
+                queue.append(kid)
+            }
+        }
+    }
+    if matches.isEmpty {
+        return ["status": "ineligible", "reason": "not_found"]
+    }
+    if matches.count > 1 && !identifier.isEmpty && !label.isEmpty {
+        let refined = matches.filter { el in
+            axStringAttr(el, kAXTitleAttribute as CFString) == label ||
+                axStringAttr(el, kAXDescriptionAttribute as CFString) == label
+        }
+        if !refined.isEmpty {
+            matches = refined
+        }
+    }
+    if matches.count > 1 && hasPoint {
+        let pt = CGPoint(x: screenX, y: screenY)
+        let byFrame = matches.filter { el in
+            guard let frame = axElementFrame(el) else { return false }
+            return frame.insetBy(dx: -4, dy: -4).contains(pt)
+        }
+        if !byFrame.isEmpty {
+            matches = byFrame
+        }
+    }
+    guard matches.count == 1, let target = matches.first else {
+        return ["status": "ineligible", "reason": "ambiguous_match", "count": matches.count]
+    }
+    var rawEnabled: CFTypeRef?
+    if AXUIElementCopyAttributeValue(target, kAXEnabledAttribute as CFString, &rawEnabled) == .success,
+       let enabled = rawEnabled as? Bool, !enabled {
+        return ["status": "ineligible", "reason": "disabled"]
+    }
+    var rawActions: CFArray?
+    guard AXUIElementCopyActionNames(target, &rawActions) == .success,
+          let actions = rawActions as? [String],
+          actions.contains(kAXPressAction as String) else {
+        return ["status": "ineligible", "reason": "no_press_action"]
+    }
+    AXUIElementSetMessagingTimeout(target, 0.5)
+    let pressErr = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    if pressErr == .success {
+        return ["status": "pressed", "role": role]
+    }
+    switch pressErr {
+    case .actionUnsupported, .attributeUnsupported, .illegalArgument, .invalidUIElement, .notImplemented, .apiDisabled, .parameterizedAttributeUnsupported:
+        return ["status": "press_not_applied", "ax_error": Int(pressErr.rawValue), "role": role]
+    default:
+        return ["status": "press_unknown", "ax_error": Int(pressErr.rawValue), "role": role]
+    }
+}
+
 private func runMacCGQueryDaemon() {
     emitMacCGQueryJSON(["ready": macCGQueryReadyProtocol])
     while let line = readLine(strippingNewline: true) {
@@ -601,6 +764,29 @@ private func runMacCGQueryDaemon() {
                     "id": reqID,
                     "ok": true,
                     "result": backgroundAXTypeText(pid: pid, text: text, replaceAll: replaceAll),
+                ])
+            case "background_ax_press":
+                let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
+                let wid = (object["window_id"] as? NSNumber)?.int64Value ?? 0
+                let role = (object["role"] as? String) ?? ""
+                let identifier = (object["identifier"] as? String) ?? ""
+                let label = (object["label"] as? String) ?? ""
+                let hasPoint = (object["has_point"] as? Bool) == true
+                let screenX = sanitizeFiniteDouble((object["screen_x"] as? NSNumber)?.doubleValue ?? 0.0)
+                let screenY = sanitizeFiniteDouble((object["screen_y"] as? NSNumber)?.doubleValue ?? 0.0)
+                emitMacCGQueryJSON([
+                    "id": reqID,
+                    "ok": true,
+                    "result": backgroundAXPress(
+                        pid: pid,
+                        windowID: wid,
+                        role: role,
+                        identifier: identifier,
+                        label: label,
+                        hasPoint: hasPoint,
+                        screenX: screenX,
+                        screenY: screenY
+                    ),
                 ])
             default:
                 emitMacCGQueryJSON([

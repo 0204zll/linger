@@ -1808,6 +1808,7 @@ const bridgeBytecode =
   const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
   const appHandleCache = new Map();
+  const appHandlesByPID = new Map();
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
   const rawReplyCompact = new WeakMap();
@@ -7778,6 +7779,26 @@ const bridgeBytecode =
           rightClick,
           right_click: rightClick,
           clickMany,
+          saveSheet: (targetPath, saveOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.saveSheet(targetPath, saveOpts);
+            return Promise.reject(new Error('saveSheet requires an app handle: call const app = await ui.app(name); await app.saveSheet(path, opts)'));
+          },
+          save_sheet: (targetPath, saveOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.saveSheet(targetPath, saveOpts);
+            return Promise.reject(new Error('saveSheet requires an app handle: call const app = await ui.app(name); await app.saveSheet(path, opts)'));
+          },
+          openSheet: (targetPath, openOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.openSheet(targetPath, openOpts);
+            return Promise.reject(new Error('openSheet requires an app handle: call const app = await ui.app(name); await app.openSheet(path, opts)'));
+          },
+          open_sheet: (targetPath, openOpts) => {
+            const appH = appHandlesByPID.get(pid);
+            if (appH) return appH.openSheet(targetPath, openOpts);
+            return Promise.reject(new Error('openSheet requires an app handle: call const app = await ui.app(name); await app.openSheet(path, opts)'));
+          },
           type: (roleOrIdx, nameOrValue, maybeValue) => {
             if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
               return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
@@ -9676,6 +9697,7 @@ const bridgeBytecode =
         hotkey: (...args) => actOnApp('hotkey', args),
       });
       wmSet(appHandleLastView, handle, () => lastView);
+      if (pid > 0) appHandlesByPID.set(pid, handle);
       return handle;
     },
     memo(key, value) {

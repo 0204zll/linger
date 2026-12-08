@@ -264,6 +264,9 @@ func (p *macCGQueryProcess) call(ctx context.Context, payload map[string]any) (j
 			return nil, reply.err
 		}
 		if !reply.ok {
+			if reply.errMsg == "unsupported_op" {
+				return nil, fmt.Errorf("macos query helper error: %s: %w", reply.errMsg, errNotSent)
+			}
 			if reply.errMsg != "" {
 				return nil, fmt.Errorf("macos query helper error: %s", reply.errMsg)
 			}
@@ -971,6 +974,32 @@ func queryMacBackgroundAXType(ctx context.Context, pid int, text string, replace
 	var res macBackgroundAXTypeResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return macBackgroundAXTypeResult{}, err
+	}
+	return res, nil
+}
+
+func queryMacBackgroundAXPress(ctx context.Context, req macBackgroundAXPressRequest) (macBackgroundAXPressResult, error) {
+	if req.PID <= 0 || req.WindowID <= 0 {
+		return macBackgroundAXPressResult{Status: "ineligible", Reason: "invalid_target"}, nil
+	}
+	payload := map[string]any{
+		"op":         "background_ax_press",
+		"pid":        req.PID,
+		"window_id":  req.WindowID,
+		"role":       req.Role,
+		"identifier": req.Identifier,
+		"label":      req.Label,
+		"has_point":  req.HasPoint,
+		"screen_x":   req.ScreenX,
+		"screen_y":   req.ScreenY,
+	}
+	raw, err := defaultMacCGQueryClient.queryOnceNoRetry(ctx, payload)
+	if err != nil {
+		return macBackgroundAXPressResult{}, err
+	}
+	var res macBackgroundAXPressResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return macBackgroundAXPressResult{}, err
 	}
 	return res, nil
 }

@@ -1078,6 +1078,17 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if inBatch && batch.dispatched != nil {
 		*batch.dispatched = true
 	}
+	if !bgAXHandled && runtime.GOOS == "darwin" && !appKeys && name == "click" && !agentChrome && !foregroundInput(name, arguments) {
+		pressRes, pressHandled, pressErr := c.tryMacBackgroundAXPress(ctx, arguments)
+		if pressErr != nil {
+			confirmed = !errors.Is(pressErr, errOutcomeUnknown)
+			return nil, pressErr
+		}
+		if pressHandled {
+			result = pressRes
+			bgAXHandled = true
+		}
+	}
 	if !bgAXHandled {
 		result, activatedForeground, extraFocusMs, err = c.sendInputDetailed(ctx, name, arguments, appKeys, agentChrome)
 	}
@@ -3432,14 +3443,16 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 type cuaInternalInput struct{}
 
 type cuaBatchContext struct {
-	checked      bool
-	focusManaged bool
-	journaled    bool
-	dispatched   *bool
-	escalated    *bool
-	unknown      *bool
-	trackedPID   *int
-	trackedWID   *uint32
+	checked        bool
+	focusManaged   bool
+	journaled      bool
+	targetPID      int
+	targetBundleID string
+	dispatched     *bool
+	escalated      *bool
+	unknown        *bool
+	trackedPID     *int
+	trackedWID     *uint32
 }
 
 func (c *cuaSession) uiFeatures() computerconfig.UIFeatures {
@@ -3562,6 +3575,12 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 	}
 	batchFocusManaged := allBackground && batchTargetPID > 0 && batchPrevFrontPID > 0
+	batchTargetBundleID := ""
+	if allBackground && batchTargetPID > 0 && runtime.GOOS == "darwin" {
+		if bid, _, ok := electronAXAppIdentity(ctx, batchTargetPID); ok {
+			batchTargetBundleID = bid
+		}
+	}
 	batchDispatched := false
 	batchEscalated := false
 	batchUnknown := false
@@ -3633,14 +3652,16 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	sawPostMessageHotkey := false
 	send := func(last int, name string, arguments any) (json.RawMessage, error) {
 		stepCtx := context.WithValue(ctx, cuaInternalInput{}, cuaBatchContext{
-			checked:      allBackground && last > 0,
-			focusManaged: batchFocusManaged,
-			journaled:    batchJournaled,
-			dispatched:   &batchDispatched,
-			escalated:    &batchEscalated,
-			unknown:      &batchUnknown,
-			trackedPID:   &batchTrackedPID,
-			trackedWID:   &batchTrackedWID,
+			checked:        allBackground && last > 0,
+			focusManaged:   batchFocusManaged,
+			journaled:      batchJournaled,
+			targetPID:      batchTargetPID,
+			targetBundleID: batchTargetBundleID,
+			dispatched:     &batchDispatched,
+			escalated:      &batchEscalated,
+			unknown:        &batchUnknown,
+			trackedPID:     &batchTrackedPID,
+			trackedWID:     &batchTrackedWID,
 		})
 		encoded, _ := json.Marshal(arguments)
 		result, err := c.call(stepCtx, name, encoded)
