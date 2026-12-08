@@ -51,6 +51,34 @@ func TestWithoutLinkTrackingKeepsLinksAndDropsTheirTracking(t *testing.T) {
 	}
 }
 
+func TestImportedMailPreservesFragmentRoute(t *testing.T) {
+	client, err := newTestClient(Config{APIKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "https://documents.example.test/"
+	const route = "#/view?document=3c8679ae-39a5-4ba2-8eae-fdb7574ab8d8&tab=notes"
+	for _, query := range []string{"", "?utm_source=email", "?view=compact&fbclid=test"} {
+		t.Run("query="+query, func(t *testing.T) {
+			input := ImportedMail{ID: "m1", From: "alex@example.test", Outbound: true, Body: "Review " + host + query + route + "."}
+			doc, admitted, err := client.RenderImportedMail("feishu_mail", input)
+			if err != nil || !admitted {
+				t.Fatalf("render admitted=%t err=%v", admitted, err)
+			}
+			want := host + route + "."
+			if strings.HasPrefix(query, "?view=") {
+				want = host + "?view=compact" + route + "."
+			}
+			for _, markdown := range [][]byte{doc.Markdown, doc.ProfileMarkdown} {
+				got := string(markdown)
+				if !strings.Contains(got, want) || strings.Contains(got, "utm_source") || strings.Contains(got, "fbclid") {
+					t.Errorf("expected cleaned link %s in:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
 func TestGmailMailImportFiltersSendersWithoutReadingTheirBodies(t *testing.T) {
 	end := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
 	bodyReads := 0

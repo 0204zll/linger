@@ -45,11 +45,11 @@ const maxLinkParameterRunes = 24
 func withoutLinkTracking(body string) string {
 	return mailLink.ReplaceAllStringFunc(body, func(link string) string {
 		trimmed := strings.TrimRight(link, ".,;:!?")
-		address, query, found := strings.Cut(trimmed, "?")
+		beforeFragment, fragment, hasFragment := strings.Cut(trimmed, "#")
+		address, query, found := strings.Cut(beforeFragment, "?")
 		if !found {
 			return link
 		}
-		query, fragment, hasFragment := strings.Cut(query, "#")
 		kept := make([]string, 0)
 		for _, parameter := range strings.Split(query, "&") {
 			key, value, _ := strings.Cut(parameter, "=")
