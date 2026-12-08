@@ -831,10 +831,31 @@ export function renderV5SuiteScorecardMarkdown(report) {
       `- **V5 Gate (${gate.mode})**: **${gate.passed ? "PASS" : "FAIL"}**`,
       `- **Dev pass@1**: \`${(gate.dev.passAt1 * 100).toFixed(1)}%\` (${gate.dev.passed}/${gate.dev.rounds}, Wilson 95%: \`[${(gate.dev.wilson95.lower * 100).toFixed(1)}%, ${(gate.dev.wilson95.upper * 100).toFixed(1)}%]\`)`,
     );
+    if (
+      typeof gate.dev.guiFunctionalPassed === "number" &&
+      gate.dev.rounds > 0
+    ) {
+      const devFuncRate = (
+        (gate.dev.guiFunctionalPassed / gate.dev.rounds) *
+        100
+      ).toFixed(1);
+      lines.push(
+        `- **Dev GUI Functional**: \`${devFuncRate}%\` (${gate.dev.guiFunctionalPassed}/${gate.dev.rounds}, post-GUI read-only shell: \`${gate.dev.postGuiReadOnlyShellCount || 0}\`)`,
+      );
+    }
     if (gate.holdout.rounds > 0) {
       lines.push(
         `- **Hold-out pass@1**: \`${(gate.holdout.passAt1 * 100).toFixed(1)}%\` (${gate.holdout.passed}/${gate.holdout.rounds})`,
       );
+      if (typeof gate.holdout.guiFunctionalPassed === "number") {
+        const holdFuncRate = (
+          (gate.holdout.guiFunctionalPassed / gate.holdout.rounds) *
+          100
+        ).toFixed(1);
+        lines.push(
+          `- **Hold-out GUI Functional**: \`${holdFuncRate}%\` (${gate.holdout.guiFunctionalPassed}/${gate.holdout.rounds}, post-GUI read-only shell: \`${gate.holdout.postGuiReadOnlyShellCount || 0}\`)`,
+        );
+      }
     }
     if (gate.e4.rounds > 0) {
       lines.push(

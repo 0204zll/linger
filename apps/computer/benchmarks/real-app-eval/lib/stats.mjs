@@ -186,6 +186,24 @@ export function computeCaseStats(caseId, rounds, opts = {}) {
     : [];
   const n = list.length;
   const passed = list.filter((r) => Boolean(r.strictPass ?? r.pass)).length;
+  const guiFunctionalPassed = list.filter((r) =>
+    Boolean(r.guiFunctionalPass ?? r.functionalPass ?? r.strictPass ?? r.pass),
+  ).length;
+  const postGuiReadOnlyShellCount = list.filter((r) => {
+    if (typeof r.postGuiReadOnlyShell === "boolean") {
+      return r.postGuiReadOnlyShell;
+    }
+    const strict = Boolean(r.strictPass ?? r.pass);
+    const func = Boolean(
+      r.guiFunctionalPass ?? r.functionalPass ?? r.strictPass ?? r.pass,
+    );
+    return (
+      func &&
+      !strict &&
+      Boolean(r.shellClassification?.hasReadOnlyInspection) &&
+      !r.shellClassification?.hasMutationCheat
+    );
+  }).length;
   const hat = passHatK(n, passed, k);
   const kvSamples = list
     .map((r) => r.kvHitRatio)
@@ -201,6 +219,10 @@ export function computeCaseStats(caseId, rounds, opts = {}) {
     rounds: n,
     passed,
     passRate: n > 0 ? Number((passed / n).toFixed(6)) : 0,
+    guiFunctionalPassed,
+    guiFunctionalPassRate:
+      n > 0 ? Number((guiFunctionalPassed / n).toFixed(6)) : 0,
+    postGuiReadOnlyShellCount,
     passAt1: passAtK(n, passed, 1),
     passHatK: hat.strict,
     passHatKEstimate: hat.estimate,
@@ -260,8 +282,20 @@ export function evaluateV5Gates(caseStatsList, opts = {}) {
       (acc, c) => ({
         passed: acc.passed + (c.passed || 0),
         rounds: acc.rounds + (c.rounds || 0),
+        guiFunctionalPassed:
+          acc.guiFunctionalPassed +
+          (typeof c.guiFunctionalPassed === "number"
+            ? c.guiFunctionalPassed
+            : c.passed || 0),
+        postGuiReadOnlyShellCount:
+          acc.postGuiReadOnlyShellCount + (c.postGuiReadOnlyShellCount || 0),
       }),
-      { passed: 0, rounds: 0 },
+      {
+        passed: 0,
+        rounds: 0,
+        guiFunctionalPassed: 0,
+        postGuiReadOnlyShellCount: 0,
+      },
     );
 
   const e4Totals = sumRounds(e4);
@@ -403,6 +437,12 @@ export function evaluateV5Gates(caseStatsList, opts = {}) {
         devTotals.rounds > 0
           ? Number((devTotals.passed / devTotals.rounds).toFixed(6))
           : 0,
+      guiFunctionalPassRate:
+        devTotals.rounds > 0
+          ? Number(
+              (devTotals.guiFunctionalPassed / devTotals.rounds).toFixed(6),
+            )
+          : 0,
       wilson95: devWilson,
     },
     holdout: {
@@ -410,6 +450,14 @@ export function evaluateV5Gates(caseStatsList, opts = {}) {
       passAt1:
         holdoutTotals.rounds > 0
           ? Number((holdoutTotals.passed / holdoutTotals.rounds).toFixed(6))
+          : null,
+      guiFunctionalPassRate:
+        holdoutTotals.rounds > 0
+          ? Number(
+              (
+                holdoutTotals.guiFunctionalPassed / holdoutTotals.rounds
+              ).toFixed(6),
+            )
           : null,
       wilson95: holdoutWilson,
     },
