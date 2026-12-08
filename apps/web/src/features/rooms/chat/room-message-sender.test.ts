@@ -11,6 +11,57 @@ import {
 import { roomMessageSender } from "./room-message-sender";
 
 describe("roomMessageSender", () => {
+  it.each([
+    { name: "a text-only send", staged: false },
+    { name: "a send with an already staged attachment", staged: true },
+  ])(
+    "does not create $name when cancelled before the command",
+    async ({ staged }) => {
+      const controller = new AbortController();
+      const uploadMessageAttachment = vi
+        .fn()
+        .mockResolvedValue({ id: "upload-a" });
+      const { client, server } = senderClient(uploadMessageAttachment);
+      const createMessage = vi.fn<TestRouteHandler>(() =>
+        committedLiveMessage(),
+      );
+      const cancelUpload = vi.fn<TestRouteHandler>(() => undefined);
+      server.on("POST", "/v0/rooms/{roomId}/messages", createMessage);
+      server.on(
+        "DELETE",
+        "/v0/rooms/{roomId}/message-attachment-uploads/{attachmentUploadId}",
+        cancelUpload,
+      );
+      const adapter = roomMessageSender(client);
+      const attachment = {
+        clientId: "client-a",
+        file: new File(["a"], "a.txt"),
+      };
+      const idempotencyKey = "message-before-command-12345678";
+      if (staged) {
+        await adapter.stageAttachment({
+          attachment,
+          idempotencyKey,
+          roomId: "room-1",
+        });
+      }
+
+      const pending = adapter.createMessage({
+        attachments: staged ? [attachment] : [],
+        body: "Cancelled message",
+        idempotencyKey,
+        mentions: [],
+        roomId: "room-1",
+        signal: controller.signal,
+      });
+      controller.abort();
+
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(createMessage).not.toHaveBeenCalled();
+      expect(cancelUpload).toHaveBeenCalledTimes(staged ? 1 : 0);
+    },
+  );
+
   it("stages files in order and atomically submits their upload IDs", async () => {
     const progress = vi.fn();
     const uploadMessageAttachment = vi

@@ -201,6 +201,7 @@ function createRoomMessageSender(client: RoomMessageClient): RoomMessageSender {
       if (failedUpload) {
         throw failedUpload.reason;
       }
+      input.signal?.throwIfAborted();
       const uploads = uploadResults.map((result) => {
         if (result.status !== "fulfilled") {
           throw new Error("unreachable upload state");
