@@ -199,11 +199,14 @@ skills:
         version: 1.0.1
         package_path: builtin/pdf/1.0.1
   - skill_id: simplexai_builtin_pptx
-    bootstrap_manifest_id: skill_manifest_simplexai_builtin_pptx_1_0_6
+    bootstrap_manifest_id: skill_manifest_simplexai_builtin_pptx_1_0_7
     default_agent_types:
       - anotherme
       - general
     manifests:
+      - manifest_id: skill_manifest_simplexai_builtin_pptx_1_0_7
+        version: 1.0.7
+        package_path: builtin/pptx/1.0.7
       - manifest_id: skill_manifest_simplexai_builtin_pptx_1_0_6
         version: 1.0.6
         package_path: builtin/pptx/1.0.6
