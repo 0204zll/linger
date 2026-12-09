@@ -13,7 +13,20 @@ export const folderFanMessages = defineMessages("folderFan", {
   rangeLabel: "{start}\u2013{end} / {total}",
   downloadZip: "Download ZIP",
   downloadingZip: "Packing ZIP\u2026",
+  showZipInFinder: "Show ZIP in Finder",
+  showZipInExplorer: "Show ZIP in Explorer",
+  showZipInFolder: "Show ZIP in folder",
+  zipShownInFinder: "Shown {name}.zip in Finder",
+  zipShownInExplorer: "Shown {name}.zip in Explorer",
+  zipShownInFolder: "Shown {name}.zip in folder",
+  zipRedownloadedAndShownInFinder:
+    "Original ZIP was moved or deleted — re-downloaded and shown in Finder",
+  zipRedownloadedAndShownInExplorer:
+    "Original ZIP was moved or deleted — re-downloaded and shown in Explorer",
+  zipRedownloadedAndShownInFolder:
+    "Original ZIP was moved or deleted — re-downloaded and shown in folder",
   downloadStarted: "Downloading {name}.zip",
+  zipDownloaded: "Downloaded {name}.zip",
   downloadFailed: "Could not download ZIP. Try again.",
   openInFinder: "Open in Finder",
   openInExplorer: "Open in Explorer",

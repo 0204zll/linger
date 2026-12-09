@@ -1,12 +1,23 @@
-import type { ReactNode } from "react";
+import {
+  CheckmarkCircle02Icon,
+  Download04Icon,
+  Folder01Icon,
+  LinkSquare02Icon,
+  ViewIcon,
+} from "@hugeicons/core-free-icons";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
+import { Icon } from "@/components/ui/icon";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format-bytes";
 
 import { chatMessages } from "../chat/chat.messages";
+import type { DesktopArtifactFileActions } from "./desktop-artifact-files";
 import {
   FileDownloadActionButton,
   FileDownloadProgressBar,
@@ -46,12 +57,12 @@ export function MessageFileItemSkeleton({ name }: { name: string }) {
  * One file in a chat Message, whatever attached it: an uploaded or delivered
  * file, a shared Document, or a published folder. It sits in a small white box
  * outside the text, as a compact raised card with the file icon, the name
- * and one detail line; the whole card opens or previews it, and a download
- * button at its end saves the file with inline progress, cancel, completion,
- * and retry feedback when the caller offers one.
+ * and one detail line; the whole card opens or previews it, and trailing action
+ * slots provide download / reveal / desktop default-app actions.
  */
 export function MessageFileItem({
   actionLabel = "Open",
+  desktopActions,
   detail,
   disabled = false,
   downloadState = IDLE_FILE_DOWNLOAD_STATE,
@@ -62,6 +73,8 @@ export function MessageFileItem({
   visual,
 }: {
   actionLabel?: "Open" | "Preview";
+  /** Desktop-only output file actions; strictly absent in web browsers. */
+  desktopActions?: DesktopArtifactFileActions;
   detail: string;
   disabled?: boolean;
   downloadState?: FileDownloadState;
@@ -75,18 +88,84 @@ export function MessageFileItem({
   visual: ReactNode;
 }) {
   const t = useT();
-  const download = onDownload && !disabled;
-  const isFailed = downloadState.status === "error";
+  const [contextMenu, setContextMenu] = useState<{
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [contextMenu]);
+
+  const effectiveDesktop = !disabled ? desktopActions : undefined;
+  const effectiveDownloadState = effectiveDesktop
+    ? effectiveDesktop.downloadState
+    : downloadState;
+  const effectiveOnDownload = effectiveDesktop
+    ? effectiveDesktop.downloadFile
+    : onDownload;
+  const effectiveOnCancel = effectiveDesktop ? undefined : onCancelDownload;
+  const download = Boolean(effectiveOnDownload) && !disabled;
+  const isDownloading =
+    effectiveDownloadState.status === "preparing" ||
+    effectiveDownloadState.status === "downloading";
+  const showOpenDefault =
+    Boolean(effectiveDesktop) && !effectiveDesktop!.blockedExecutable;
+  const showRevealInPlace =
+    Boolean(effectiveDesktop) && effectiveDesktop!.downloaded && !isDownloading;
+  const actionSlotCount =
+    (showOpenDefault ? 1 : 0) + (download || showRevealInPlace ? 1 : 0);
+  const isFailed =
+    effectiveDownloadState.status === "error" ||
+    Boolean(effectiveDesktop?.actionError);
+
   const row = cn(
     "flex w-full min-w-0 items-center gap-3 rounded-xl p-4 text-left",
-    download && "pr-14",
+    actionSlotCount >= 2 ? "pr-[5.25rem]" : actionSlotCount === 1 && "pr-14",
   );
 
+  const revealFileAriaLabel = effectiveDesktop
+    ? effectiveDesktop.revealKind === "finder"
+      ? t(filePreviewMessages.showFileInFinder, { name })
+      : effectiveDesktop.revealKind === "explorer"
+        ? t(filePreviewMessages.showFileInExplorer, { name })
+        : t(filePreviewMessages.showFileInFolder, { name })
+    : "";
+
   const detailLine = renderDetailLine({
+    desktopActions: effectiveDesktop,
     detail,
-    downloadState,
+    downloadState: effectiveDownloadState,
     t,
   });
+
+  const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    if (!effectiveDesktop) return;
+    event.preventDefault();
+    const x =
+      typeof window !== "undefined"
+        ? Math.min(event.clientX, Math.max(8, window.innerWidth - 208))
+        : event.clientX;
+    const y =
+      typeof window !== "undefined"
+        ? Math.min(event.clientY, Math.max(8, window.innerHeight - 196))
+        : event.clientY;
+    setContextMenu({ x, y });
+  };
 
   const content = (
     <>
@@ -109,56 +188,122 @@ export function MessageFileItem({
         isFailed ? "border-[var(--app-danger-border)]" : "border-app-border",
         disabled && "opacity-55",
       )}
-      data-download-status={downloadState.status}
+      data-desktop-file-downloaded={showRevealInPlace ? "true" : undefined}
+      data-download-status={effectiveDownloadState.status}
       data-message-file-item
+      onContextMenu={effectiveDesktop ? handleContextMenu : undefined}
     >
-      {disabled ? (
-        <button
-          aria-label={t(chatMessages.fileUnavailable, { name })}
-          className={cn(row, "cursor-not-allowed")}
-          disabled
-          type="button"
+      <div className="relative">
+        {disabled ? (
+          <button
+            aria-label={t(chatMessages.fileUnavailable, { name })}
+            className={cn(row, "cursor-not-allowed")}
+            disabled
+            type="button"
+          >
+            {content}
+          </button>
+        ) : onOpen ? (
+          <button
+            aria-label={t(
+              actionLabel === "Open"
+                ? chatMessages.openFile
+                : chatMessages.previewFile,
+              { name },
+            )}
+            className={cn(
+              row,
+              "group/item transition-colors duration-150 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/40 motion-reduce:transition-none",
+            )}
+            onClick={onOpen}
+            type="button"
+          >
+            {content}
+          </button>
+        ) : (
+          <div aria-label={name} className={row} role="group">
+            {content}
+          </div>
+        )}
+        {actionSlotCount > 0 ? (
+          <span className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5">
+            {showOpenDefault && effectiveDesktop ? (
+              <button
+                aria-label={t(filePreviewMessages.openFileWithDefaultApp, {
+                  name,
+                })}
+                className="ui-button-icon relative inline-flex shrink-0 items-center justify-center font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none motion-reduce:active:scale-100"
+                data-file-open-default
+                disabled={effectiveDesktop.openingDefault}
+                onClick={effectiveDesktop.openWithDefaultApp}
+                title={t(filePreviewMessages.openWithDefaultApp)}
+                type="button"
+              >
+                {effectiveDesktop.openingDefault ? (
+                  <Spinner size={14} />
+                ) : (
+                  <Icon icon={LinkSquare02Icon} size={16} />
+                )}
+              </button>
+            ) : null}
+            {showRevealInPlace && effectiveDesktop ? (
+              <button
+                aria-label={revealFileAriaLabel}
+                className="ui-button-icon relative inline-flex shrink-0 items-center justify-center font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none motion-reduce:active:scale-100"
+                data-file-reveal-folder
+                disabled={effectiveDesktop.revealing}
+                onClick={effectiveDesktop.revealInFolder}
+                title={effectiveDesktop.revealLabel}
+                type="button"
+              >
+                {effectiveDesktop.revealing ? (
+                  <Spinner size={14} />
+                ) : (
+                  <Icon icon={Folder01Icon} size={16} />
+                )}
+              </button>
+            ) : download && effectiveOnDownload ? (
+              <FileDownloadActionButton
+                filename={name}
+                onCancel={effectiveOnCancel}
+                onDownload={effectiveOnDownload}
+                state={effectiveDownloadState}
+              />
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      {effectiveDesktop?.actionError ? (
+        <div
+          className="flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive rounded-b-xl"
+          role="alert"
         >
-          {content}
-        </button>
-      ) : onOpen ? (
-        <button
-          aria-label={t(
-            actionLabel === "Open"
-              ? chatMessages.openFile
-              : chatMessages.previewFile,
-            { name },
-          )}
-          className={cn(
-            row,
-            "group/item transition-colors duration-150 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/40 motion-reduce:transition-none",
-          )}
-          onClick={onOpen}
-          type="button"
-        >
-          {content}
-        </button>
-      ) : (
-        <div aria-label={name} className={row} role="group">
-          {content}
+          <span className="truncate">
+            {effectiveDesktop.actionError.message}
+          </span>
+          {effectiveDesktop.actionError.canRevealFallback ? (
+            <button
+              className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
+              onClick={() => {
+                effectiveDesktop.dismissError();
+                effectiveDesktop.revealInFolder();
+              }}
+              type="button"
+            >
+              {effectiveDesktop.revealLabel}
+            </button>
+          ) : null}
         </div>
-      )}
-      {download ? (
-        <span className="absolute top-1/2 right-3 flex -translate-y-1/2">
-          <FileDownloadActionButton
-            filename={name}
-            onCancel={onCancelDownload}
-            onDownload={onDownload}
-            state={downloadState}
-          />
-        </span>
       ) : null}
       {download ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden rounded-b-xl">
-          <FileDownloadProgressBar filename={name} state={downloadState} />
+          <FileDownloadProgressBar
+            filename={name}
+            state={effectiveDownloadState}
+          />
         </div>
       ) : null}
-      {download && downloadState.status === "error" ? (
+      {download && effectiveDownloadState.status === "error" ? (
         <span
           aria-label={t(chatMessages.downloadFileFailed, { name })}
           className="sr-only"
@@ -167,29 +312,127 @@ export function MessageFileItem({
           {t(filePreviewMessages.downloadFailedShort)}
         </span>
       ) : download &&
-        (downloadState.status === "preparing" ||
-          downloadState.status === "done") ? (
+        (effectiveDownloadState.status === "preparing" ||
+          effectiveDownloadState.status === "done") ? (
         <span className="sr-only" role="status">
           {t(
-            downloadState.status === "done"
+            effectiveDownloadState.status === "done"
               ? filePreviewMessages.downloaded
               : filePreviewMessages.preparingDownload,
           )}
         </span>
       ) : null}
+      {contextMenu && effectiveDesktop && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              aria-label={name}
+              className="artifact-context-menu"
+              data-artifact-context-menu
+              onPointerDown={(event) => event.stopPropagation()}
+              role="menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+            >
+              {onOpen ? (
+                <button
+                  className="artifact-context-menu-item"
+                  onClick={() => {
+                    setContextMenu(null);
+                    onOpen();
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <Icon icon={ViewIcon} size={14} />
+                  <span>{t(filePreviewMessages.previewInLinger)}</span>
+                </button>
+              ) : null}
+              {!effectiveDesktop.blockedExecutable ? (
+                <button
+                  className="artifact-context-menu-item"
+                  disabled={effectiveDesktop.openingDefault}
+                  onClick={() => {
+                    setContextMenu(null);
+                    effectiveDesktop.openWithDefaultApp();
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <Icon icon={LinkSquare02Icon} size={14} />
+                  <span>{t(filePreviewMessages.openWithDefaultApp)}</span>
+                </button>
+              ) : null}
+              <button
+                className="artifact-context-menu-item"
+                disabled={effectiveDesktop.revealing}
+                onClick={() => {
+                  setContextMenu(null);
+                  effectiveDesktop.revealInFolder();
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <Icon icon={Folder01Icon} size={14} />
+                <span>{effectiveDesktop.revealLabel}</span>
+              </button>
+              <div className="artifact-context-menu-sep" role="separator" />
+              <button
+                className="artifact-context-menu-item"
+                disabled={isDownloading}
+                onClick={() => {
+                  setContextMenu(null);
+                  if (effectiveDesktop.downloaded) {
+                    effectiveDesktop.downloadCopy();
+                  } else {
+                    effectiveDesktop.downloadFile();
+                  }
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <Icon icon={Download04Icon} size={14} />
+                <span>
+                  {t(
+                    effectiveDesktop.downloaded
+                      ? filePreviewMessages.downloadCopy
+                      : filePreviewMessages.download,
+                  )}
+                </span>
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
+      {effectiveDesktop?.feedbackToast && typeof document !== "undefined"
+        ? createPortal(
+            <div aria-live="polite" className="folder-deck-toast" role="status">
+              <Icon icon={CheckmarkCircle02Icon} size={14} />
+              <span>{effectiveDesktop.feedbackToast}</span>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
 
 function renderDetailLine({
+  desktopActions,
   detail,
   downloadState,
   t,
 }: {
+  desktopActions?: DesktopArtifactFileActions;
   detail: string;
   downloadState: FileDownloadState;
   t: Translate;
 }) {
+  if (desktopActions?.openingDefault) {
+    return (
+      <span className="text-app-muted">
+        {t(filePreviewMessages.openingWithDefaultApp)}
+      </span>
+    );
+  }
   if (
     downloadState.status === "preparing" ||
     downloadState.status === "downloading"

@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 import type { DesktopPlatform } from "@/app/desktop-shell";
 import type { TeamHubArtifactTreePreviewItem } from "@/features/teamhub/teamhub-types";
 
@@ -11,7 +13,11 @@ export type DesktopArtifactFolderErrorCode =
   | "OPEN_FAILED";
 
 export type DesktopArtifactFolderActionResult =
-  | { readonly ok: true; readonly path: string }
+  | {
+      readonly ok: true;
+      readonly path: string;
+      readonly redownloaded?: boolean;
+    }
   | {
       readonly ok: false;
       readonly code: DesktopArtifactFolderErrorCode;
@@ -20,6 +26,16 @@ export type DesktopArtifactFolderActionResult =
 
 export interface DesktopArtifactFoldersApi {
   openFolder(request: {
+    readonly publicationGroupId: string;
+    readonly rootPath: string;
+    readonly roomId?: string;
+  }): Promise<DesktopArtifactFolderActionResult>;
+  downloadZip?(request: {
+    readonly publicationGroupId: string;
+    readonly rootPath: string;
+    readonly roomId?: string;
+  }): Promise<DesktopArtifactFolderActionResult>;
+  revealZip?(request: {
     readonly publicationGroupId: string;
     readonly rootPath: string;
     readonly roomId?: string;
@@ -43,6 +59,43 @@ export function desktopArtifactFolders():
     ? undefined
     : (window as WindowWithDesktopArtifactFolders).lingerDesktop
         ?.artifactFolders;
+}
+
+// Session registry so collapsing and re-expanding a FolderFanCard preserves
+// its "Show ZIP in Finder" state after a desktop ZIP download completes.
+const downloadedArtifactZipGroupIds = new Set<string>();
+const zipStoreListeners = new Set<() => void>();
+
+function emitZipStoreChange() {
+  for (const listener of zipStoreListeners) listener();
+}
+
+function subscribeZipStore(listener: () => void) {
+  zipStoreListeners.add(listener);
+  return () => {
+    zipStoreListeners.delete(listener);
+  };
+}
+
+export function markArtifactZipDownloaded(publicationGroupId: string): void {
+  if (downloadedArtifactZipGroupIds.has(publicationGroupId)) return;
+  downloadedArtifactZipGroupIds.add(publicationGroupId);
+  emitZipStoreChange();
+}
+
+export function resetDesktopArtifactZipStoreForTests(): void {
+  downloadedArtifactZipGroupIds.clear();
+  emitZipStoreChange();
+}
+
+export function useDesktopArtifactZipDownloaded(
+  publicationGroupId: string,
+): boolean {
+  return useSyncExternalStore(
+    subscribeZipStore,
+    () => downloadedArtifactZipGroupIds.has(publicationGroupId),
+    () => false,
+  );
 }
 
 /** Extracts a short uppercase badge label (e.g. MD, PDF, JSON, PNG) from a file. */

@@ -57,6 +57,7 @@ export function FileDownloadActionButton({
   onCancel,
   onDownload,
   state,
+  suppressTitle = false,
   tone = "ghost",
 }: {
   className?: string;
@@ -67,6 +68,8 @@ export function FileDownloadActionButton({
   onCancel?: () => void;
   onDownload: () => void;
   state: FileDownloadState;
+  /** Omits the native `title` attribute when a custom hover tooltip wraps the control. */
+  suppressTitle?: boolean;
   tone?: "ghost" | "subtle";
 }) {
   const t = useT();
@@ -137,7 +140,7 @@ export function FileDownloadActionButton({
       )}
       disabled={isActive ? !onCancel : disabled}
       onClick={isActive ? onCancel : onDownload}
-      title={title}
+      title={suppressTitle ? undefined : title}
       type="button"
     >
       {isActive ? (

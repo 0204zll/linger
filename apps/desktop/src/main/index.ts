@@ -23,6 +23,7 @@ import { isValidSemver } from "@linger/local-installation/localmodels-active";
 
 import { matchLanguage, translator } from "../i18n/language.js";
 import { AppLifecycle, quitRequested } from "./app-window.js";
+import { ArtifactFiles } from "./artifact-files.js";
 import { ArtifactFolders } from "./artifact-folders.js";
 import { BundleStoreModule } from "./bundle-store.js";
 import { BundleUpdaterModule } from "./bundle-updater.js";
@@ -1006,8 +1007,22 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         openWithXdg,
         showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
       }),
+      artifactFiles: new ArtifactFiles({
+        cacheRoot: path.join(userData, "artifact-files"),
+        downloadsDir: app.getPath("downloads"),
+        resolveServerUrl: () => config.get().serverUrl,
+        fetchFile: (url, signal) =>
+          (windows.webContents()?.session ?? session.defaultSession).fetch(
+            url,
+            { credentials: "include", signal },
+          ),
+        openPath: (filePath) => shell.openPath(filePath),
+        openWithXdg,
+        showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
+      }),
       artifactFolders: new ArtifactFolders({
         cacheRoot: path.join(userData, "artifact-folders"),
+        downloadsDir: app.getPath("downloads"),
         resolveServerUrl: () => config.get().serverUrl,
         fetchArchive: (url, signal) =>
           (windows.webContents()?.session ?? session.defaultSession).fetch(

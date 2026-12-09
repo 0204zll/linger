@@ -20,6 +20,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import {
   folderBadgeTone,
   folderHasMixedTypes,
+  resetDesktopArtifactZipStoreForTests,
   safeZipDownloadName,
 } from "./desktop-artifact-folders";
 import { FolderFanCard } from "./folder-fan-card";
@@ -449,5 +450,113 @@ describe("FolderFanCard", () => {
       await screen.findByRole("button", { name: "Open 00-section.md" }),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Download ZIP" })).toBeDisabled();
+  });
+
+  it("downloads Desktop ZIP, persists Show ZIP in Finder across collapse, and handles redownloaded reveal", async () => {
+    resetDesktopArtifactZipStoreForTests();
+    const items = makeItems(3);
+    const downloadZip = vi.fn(async () => ({
+      ok: true as const,
+      path: "/Users/alice/Downloads/release-bundle.zip",
+    }));
+    const revealZip = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        path: "/Users/alice/Downloads/release-bundle.zip",
+        redownloaded: false,
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        path: "/Users/alice/Downloads/release-bundle.zip",
+        redownloaded: true,
+      });
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      artifactFolders: {
+        downloadZip,
+        openFolder: vi.fn(async () => ({
+          ok: true as const,
+          path: "/Users/alice/artifact-folders/g-zip/release-bundle",
+        })),
+        revealZip,
+      },
+      platform: "darwin",
+    };
+
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/document-publication-groups/{publicationGroupId}/items",
+      () => ({
+        file_count: 3,
+        items,
+        publication_group_id: "document_publication_group_desktop_zip",
+        root_path: "release-bundle",
+        total_bytes: 24 * 1024,
+      }),
+    );
+
+    renderCard(
+      {
+        content: "release-bundle",
+        directory_count: 1,
+        file_count: 3,
+        preview_items: items,
+        publication_group_id: "document_publication_group_desktop_zip",
+        root_path: "release-bundle",
+        total_bytes: 24 * 1024,
+        type: "artifact_tree",
+      },
+      { roomId: "room_zip", runtime },
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand folder release-bundle" }),
+    );
+    await screen.findByRole("button", { name: "Open 00-section.md" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Show ZIP in Finder" }),
+      ).toBeInTheDocument(),
+    );
+    expect(downloadZip).toHaveBeenCalledWith({
+      publicationGroupId: "document_publication_group_desktop_zip",
+      roomId: "room_zip",
+      rootPath: "release-bundle",
+    });
+    expect(
+      screen.getByText("Downloaded release-bundle.zip"),
+    ).toBeInTheDocument();
+
+    // Collapsing and re-expanding preserves the downloaded ZIP state.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Collapse folder release-bundle" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand folder release-bundle" }),
+    );
+    const showZipBtn = await screen.findByRole("button", {
+      name: "Show ZIP in Finder",
+    });
+
+    fireEvent.click(showZipBtn);
+    await waitFor(() =>
+      expect(
+        screen.getByText("Shown release-bundle.zip in Finder"),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.click(showZipBtn);
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "Original ZIP was moved or deleted — re-downloaded and shown in Finder",
+        ),
+      ).toBeInTheDocument(),
+    );
+    expect(revealZip).toHaveBeenCalledTimes(2);
+    resetDesktopArtifactZipStoreForTests();
   });
 });

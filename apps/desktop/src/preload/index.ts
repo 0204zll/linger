@@ -162,6 +162,18 @@ const api: LingerDesktopApi = {
   artifactFolders: {
     openFolder: (request) =>
       ipcRenderer.invoke(IPC.artifactFoldersOpen, request),
+    downloadZip: (request) =>
+      ipcRenderer.invoke(IPC.artifactFoldersDownloadZip, request),
+    revealZip: (request) =>
+      ipcRenderer.invoke(IPC.artifactFoldersRevealZip, request),
+  },
+  artifactFiles: {
+    openWithDefaultApp: (request) =>
+      ipcRenderer.invoke(IPC.artifactFilesOpenDefault, request),
+    downloadFile: (request) =>
+      ipcRenderer.invoke(IPC.artifactFilesDownload, request),
+    revealInFolder: (request) =>
+      ipcRenderer.invoke(IPC.artifactFilesReveal, request),
   },
   piRuntime: {
     prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),

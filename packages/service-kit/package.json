@@ -27,6 +27,11 @@
       "linger-production": "./dist/channel-bridge.js",
       "default": "./src/channel-bridge.ts"
     },
+    "./executable-artifact": {
+      "types": "./src/executable-artifact.ts",
+      "linger-production": "./dist/executable-artifact.js",
+      "default": "./src/executable-artifact.ts"
+    },
     "./featured-models": {
       "types": "./src/featured-models.ts",
       "linger-production": "./dist/featured-models.js",

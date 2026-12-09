@@ -7420,6 +7420,152 @@ button.question-choice:focus-visible {
   pointer-events: none;
 }
 
+.artifact-hdr-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--app-surface, #ffffff);
+  color: hsl(var(--town-foreground));
+  font-size: 12px;
+  font-weight: 480;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 0.5px rgba(26, 25, 23, 0.12),
+    0 1px 2px rgba(26, 25, 23, 0.04);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    transform 110ms cubic-bezier(0.2, 0.9, 0.28, 1);
+}
+
+.artifact-hdr-btn:hover:not(:disabled) {
+  background: hsl(var(--town-muted));
+}
+
+.dark .artifact-hdr-btn {
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.dark .artifact-hdr-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.artifact-hdr-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.artifact-hdr-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.artifact-hdr-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--app-border);
+  flex-shrink: 0;
+}
+
+.artifact-hdr-tip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.artifact-hdr-tip {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-2px);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(24, 24, 22, 0.92);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 470;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 60;
+  box-shadow: 0 4px 12px rgba(22, 22, 20, 0.16);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.artifact-hdr-tip-wrap:hover .artifact-hdr-tip,
+.artifact-hdr-tip-wrap:focus-within .artifact-hdr-tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.artifact-context-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 184px;
+  padding: 5px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow:
+    0 12px 32px rgba(20, 20, 18, 0.14),
+    0 2px 6px rgba(20, 20, 18, 0.06),
+    0 0 0 0.5px rgba(26, 25, 23, 0.12);
+}
+
+.dark .artifact-context-menu {
+  background: rgba(32, 32, 30, 0.9);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.36),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+}
+
+.artifact-context-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 6px 9px;
+  font-size: 12.5px;
+  font-weight: 460;
+  color: hsl(var(--town-foreground));
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease;
+}
+
+.artifact-context-menu-item:hover:not(:disabled),
+.artifact-context-menu-item:focus-visible {
+  background: hsl(var(--town-muted));
+  outline: none;
+}
+
+.artifact-context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.artifact-context-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--app-border);
+}
+
 @media (max-width: 520px) {
   .folder-fan-trigger {
     width: 100%;

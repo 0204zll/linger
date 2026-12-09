@@ -8,9 +8,16 @@ import { renameRetrying } from "@linger/local-installation/fs-retry";
 
 import type { ArtifactFolderActionResult } from "../shared/api.js";
 import {
+  placeFileWithoutClobber,
+  sanitizeFolderSegment,
+  writeBoundedResponseToFile,
+} from "./artifact-fs.js";
+import {
   isPathWithinRoot,
   normalizePlatformPath,
 } from "./local-models-storage.js";
+
+export { sanitizeFolderSegment };
 
 const inflateRawAsync = promisify(zlib.inflateRaw);
 
@@ -32,31 +39,6 @@ const LOCAL_HEADER_SIGNATURE = 0x04034b50;
 const UNIX_FILE_TYPE_MASK = 0o170000;
 const UNIX_SYMLINK_MODE = 0o120000;
 const UNIX_DIR_MODE = 0o040000;
-
-const WINDOWS_RESERVED_NAMES = new Set([
-  "CON",
-  "PRN",
-  "AUX",
-  "NUL",
-  "COM1",
-  "COM2",
-  "COM3",
-  "COM4",
-  "COM5",
-  "COM6",
-  "COM7",
-  "COM8",
-  "COM9",
-  "LPT1",
-  "LPT2",
-  "LPT3",
-  "LPT4",
-  "LPT5",
-  "LPT6",
-  "LPT7",
-  "LPT8",
-  "LPT9",
-]);
 
 // Directory extensions that macOS LaunchServices executes/opens as packages
 // instead of browsing inside Finder when passed to shell.openPath.
@@ -93,11 +75,18 @@ export interface ArtifactFoldersHost {
   openFolder(
     request: OpenArtifactFolderRequest,
   ): Promise<ArtifactFolderActionResult>;
+  downloadZip?(
+    request: OpenArtifactFolderRequest,
+  ): Promise<ArtifactFolderActionResult>;
+  revealZip?(
+    request: OpenArtifactFolderRequest,
+  ): Promise<ArtifactFolderActionResult>;
   dispose(): void;
 }
 
 export interface ArtifactFoldersOptions {
   readonly cacheRoot: string;
+  readonly downloadsDir?: string;
   readonly platform?: NodeJS.Platform;
   readonly resolveServerUrl: () => string | undefined;
   readonly fetchArchive: (
@@ -117,26 +106,6 @@ interface ParsedZipEntry {
   readonly uncompressedSize: number;
   readonly localHeaderOffset: number;
   readonly isDirectory: boolean;
-}
-
-/** Sanitizes a single folder or file name segment for cross-platform safety. */
-export function sanitizeFolderSegment(raw: string): string {
-  const cleaned = [...raw]
-    .filter((ch) => {
-      const code = ch.charCodeAt(0);
-      return ch !== "/" && ch !== "\\" && code >= 0x20 && code !== 0x7f;
-    })
-    .join("")
-    .replaceAll(/[<>:"|?*]/g, "_")
-    .replace(/^[ .]+|[ .]+$/g, "");
-  if (!cleaned || cleaned === "." || cleaned === "..") {
-    return "";
-  }
-  const stem = cleaned.split(".")[0]?.toUpperCase() ?? "";
-  if (WINDOWS_RESERVED_NAMES.has(stem)) {
-    return `_${cleaned}`;
-  }
-  return cleaned.length > 160 ? cleaned.slice(0, 160) : cleaned;
 }
 
 /** Reports whether a directory name looks like an executable macOS bundle. */
@@ -517,49 +486,6 @@ async function decompressEntry(
   throw new Error("UNSUPPORTED_COMPRESSION");
 }
 
-async function writeBoundedResponseToFile(
-  response: Response,
-  destPath: string,
-  maxBytes: number,
-): Promise<void> {
-  const contentLength = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    throw new Error("ARCHIVE_TOO_LARGE");
-  }
-  if (!response.body) {
-    const buf = new Uint8Array(await response.arrayBuffer());
-    if (buf.byteLength > maxBytes) throw new Error("ARCHIVE_TOO_LARGE");
-    await fs.writeFile(destPath, buf, { mode: 0o600 });
-    return;
-  }
-  const handle = await fs.open(destPath, "w", 0o600);
-  const reader = response.body.getReader();
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error("ARCHIVE_TOO_LARGE");
-      }
-      let written = 0;
-      while (written < value.byteLength) {
-        const result = await handle.write(
-          value,
-          written,
-          value.byteLength - written,
-        );
-        written += result.bytesWritten;
-      }
-    }
-  } finally {
-    reader.releaseLock();
-    await handle.close();
-  }
-}
-
 /**
  * Downloads, safely caches, and opens published `artifact_tree` folders inside
  * the OS file manager (Finder / Explorer / xdg-open). All filesystem writes are
@@ -567,6 +493,7 @@ async function writeBoundedResponseToFile(
  */
 export class ArtifactFolders implements ArtifactFoldersHost {
   readonly #cacheRoot: string;
+  readonly #downloadsDir: string | undefined;
   readonly #platform: NodeJS.Platform;
   readonly #resolveServerUrl: () => string | undefined;
   readonly #fetchArchive: (
@@ -578,11 +505,21 @@ export class ArtifactFolders implements ArtifactFoldersHost {
   readonly #showItemInFolder: (targetPath: string) => void;
   readonly #fetchTimeoutMs: number;
   readonly #inFlight = new Map<string, Promise<ArtifactFolderActionResult>>();
+  readonly #inFlightZip = new Map<
+    string,
+    Promise<ArtifactFolderActionResult>
+  >();
+  readonly #inFlightRevealZip = new Map<
+    string,
+    Promise<ArtifactFolderActionResult>
+  >();
+  readonly #downloadedZips = new Map<string, string>();
   readonly #controllers = new Set<AbortController>();
   #disposed = false;
 
   constructor(options: ArtifactFoldersOptions) {
     this.#cacheRoot = options.cacheRoot;
+    this.#downloadsDir = options.downloadsDir;
     this.#platform = options.platform ?? process.platform;
     this.#resolveServerUrl = options.resolveServerUrl;
     this.#fetchArchive = options.fetchArchive;
@@ -629,6 +566,216 @@ export class ArtifactFolders implements ArtifactFoldersHost {
     });
     this.#inFlight.set(groupId, task);
     return task;
+  }
+
+  async downloadZip(
+    request: OpenArtifactFolderRequest,
+  ): Promise<ArtifactFolderActionResult> {
+    if (this.#disposed || !this.#downloadsDir) {
+      return { ok: false, code: "NOT_AVAILABLE" };
+    }
+    const groupId = request.publicationGroupId.trim();
+    const roomId = request.roomId?.trim();
+    if (
+      !PUBLICATION_GROUP_ID_PATTERN.test(groupId) ||
+      (roomId !== undefined &&
+        roomId !== "" &&
+        !PUBLICATION_GROUP_ID_PATTERN.test(roomId))
+    ) {
+      return { ok: false, code: "INVALID_REQUEST" };
+    }
+    const existing = this.#inFlightZip.get(groupId);
+    if (existing) return existing;
+    const task = this.#downloadZipImpl(
+      groupId,
+      request.rootPath,
+      roomId || undefined,
+    ).finally(() => {
+      this.#inFlightZip.delete(groupId);
+    });
+    this.#inFlightZip.set(groupId, task);
+    return task;
+  }
+
+  async revealZip(
+    request: OpenArtifactFolderRequest,
+  ): Promise<ArtifactFolderActionResult> {
+    if (this.#disposed || !this.#downloadsDir) {
+      return { ok: false, code: "NOT_AVAILABLE" };
+    }
+    const groupId = request.publicationGroupId.trim();
+    const roomId = request.roomId?.trim();
+    if (
+      !PUBLICATION_GROUP_ID_PATTERN.test(groupId) ||
+      (roomId !== undefined &&
+        roomId !== "" &&
+        !PUBLICATION_GROUP_ID_PATTERN.test(roomId))
+    ) {
+      return { ok: false, code: "INVALID_REQUEST" };
+    }
+    const existing = this.#inFlightRevealZip.get(groupId);
+    if (existing) return existing;
+    const task = this.#revealZipImpl(groupId, request).finally(() => {
+      this.#inFlightRevealZip.delete(groupId);
+    });
+    this.#inFlightRevealZip.set(groupId, task);
+    return task;
+  }
+
+  async #revealZipImpl(
+    groupId: string,
+    request: OpenArtifactFolderRequest,
+  ): Promise<ArtifactFolderActionResult> {
+    const hadRecord = this.#downloadedZips.has(groupId);
+    const existingPath = await this.#verifyDownloadedZip(groupId);
+    if (existingPath) {
+      return this.#showZipInFolder(existingPath, false);
+    }
+    if (hadRecord) {
+      this.#downloadedZips.delete(groupId);
+    }
+    const downloaded = await this.downloadZip(request);
+    if (!downloaded.ok) return downloaded;
+    return this.#showZipInFolder(downloaded.path, hadRecord);
+  }
+
+  #showZipInFolder(
+    targetPath: string,
+    redownloaded: boolean,
+  ): ArtifactFolderActionResult {
+    try {
+      this.#showItemInFolder(targetPath);
+      return { ok: true, path: targetPath, redownloaded };
+    } catch (error) {
+      return {
+        ok: false,
+        code: "OPEN_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async #verifyDownloadedZip(groupId: string): Promise<string | null> {
+    const recorded = this.#downloadedZips.get(groupId);
+    if (!recorded || !this.#downloadsDir) return null;
+    try {
+      const realDownloads = await fs.realpath(this.#downloadsDir);
+      const stat = await fs.lstat(recorded);
+      if (!stat.isFile() || stat.isSymbolicLink()) return null;
+      const realTarget = await fs.realpath(recorded);
+      if (!isPathWithinRoot(realDownloads, realTarget, this.#platform)) {
+        return null;
+      }
+      return normalizePlatformPath(realTarget, this.#platform);
+    } catch {
+      return null;
+    }
+  }
+
+  async #downloadZipImpl(
+    groupId: string,
+    rawRootPath: string,
+    roomId?: string,
+  ): Promise<ArtifactFolderActionResult> {
+    const downloadsDir = this.#downloadsDir;
+    const serverUrl = this.#resolveServerUrl();
+    if (!downloadsDir || !serverUrl) {
+      return { ok: false, code: "NOT_AVAILABLE" };
+    }
+    let archiveUrl: URL;
+    try {
+      archiveUrl = new URL(
+        `/v0/document-publication-groups/${encodeURIComponent(groupId)}/archive.zip`,
+        serverUrl,
+      );
+      if (roomId) {
+        archiveUrl.searchParams.set("room_id", roomId);
+      }
+    } catch {
+      return { ok: false, code: "NOT_AVAILABLE" };
+    }
+
+    const safeStem =
+      sanitizeFolderSegment(
+        path.posix.basename(rawRootPath.replaceAll("\\", "/")),
+      ) || groupId;
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.#fetchTimeoutMs);
+    this.#controllers.add(controller);
+
+    let stagingPath: string | undefined;
+    try {
+      await fs.mkdir(downloadsDir, { recursive: true });
+      const realDownloads = await fs.realpath(downloadsDir);
+      const runId = crypto.randomUUID();
+      stagingPath = path.join(
+        realDownloads,
+        `.linger-zip-${groupId}-${runId}.tmp`,
+      );
+      const response = await this.#fetchArchive(
+        archiveUrl.href,
+        controller.signal,
+      );
+      if (response.status === 404) {
+        return { ok: false, code: "NOT_FOUND" };
+      }
+      if (!response.ok) {
+        return {
+          ok: false,
+          code: "DOWNLOAD_FAILED",
+          message: `HTTP ${response.status}`,
+        };
+      }
+      await writeBoundedResponseToFile(
+        response,
+        stagingPath,
+        MAX_TOTAL_BYTES + MAX_ARCHIVE_OVERHEAD_BYTES,
+      );
+      await fs.chmod(stagingPath, 0o644);
+      if (this.#disposed) {
+        return { ok: false, code: "CANCELLED" };
+      }
+
+      const targetPath = await placeFileWithoutClobber(
+        stagingPath,
+        realDownloads,
+        `${safeStem}.zip`,
+        this.#platform,
+      );
+      const realTarget = await fs.realpath(targetPath);
+      if (!isPathWithinRoot(realDownloads, realTarget, this.#platform)) {
+        return { ok: false, code: "DOWNLOAD_FAILED" };
+      }
+      const cleanPath = normalizePlatformPath(realTarget, this.#platform);
+      this.#downloadedZips.set(groupId, cleanPath);
+      return { ok: true, path: cleanPath };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return timedOut
+          ? {
+              ok: false,
+              code: "DOWNLOAD_FAILED",
+              message: "Archive download timed out",
+            }
+          : { ok: false, code: "CANCELLED" };
+      }
+      return {
+        ok: false,
+        code: "DOWNLOAD_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      clearTimeout(timer);
+      this.#controllers.delete(controller);
+      if (stagingPath) {
+        await fs.rm(stagingPath, { force: true });
+      }
+    }
   }
 
   async #openOrDownload(

@@ -37,7 +37,9 @@ import {
   folderFileExtTag,
   folderHasMixedTypes,
   folderOpenActionKind,
+  markArtifactZipDownloaded,
   safeZipDownloadName,
+  useDesktopArtifactZipDownloaded,
 } from "./desktop-artifact-folders";
 import { folderFanMessages as m } from "./folder-fan.messages";
 
@@ -169,6 +171,7 @@ export function FolderFanDeck({
     startIndex: 0,
   });
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [revealingZip, setRevealingZip] = useState(false);
   const [openingFolder, setOpeningFolder] = useState(false);
   const [browsingModal, setBrowsingModal] = useState(false);
   const [filterText, setFilterText] = useState("");
@@ -176,6 +179,7 @@ export function FolderFanDeck({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const groupId = segment.publication_group_id;
+  const zipDownloaded = useDesktopArtifactZipDownloaded(groupId);
   const embeddedPreviews = segment.preview_items ?? [];
   const { data, isError, isPending, refetch } = useQuery({
     enabled: Boolean(client),
@@ -298,8 +302,79 @@ export function FolderFanDeck({
     }));
   };
 
+  const desktopZipSupported = Boolean(
+    desktopOpener?.downloadZip && desktopOpener?.revealZip,
+  );
+
   const handleDownloadZip = async () => {
-    if (downloadingZip || !client) return;
+    if (downloadingZip || revealingZip) return;
+    if (desktopZipSupported && desktopOpener?.downloadZip) {
+      setActionError(null);
+      if (zipDownloaded && desktopOpener.revealZip) {
+        setRevealingZip(true);
+        try {
+          const result = await desktopOpener.revealZip({
+            publicationGroupId: groupId,
+            rootPath: segment.root_path,
+            ...(roomId ? { roomId } : {}),
+          });
+          if (!result.ok) {
+            if (result.code !== "CANCELLED") {
+              setActionError(t(m.downloadFailed));
+            }
+            return;
+          }
+          const stem = safeZipDownloadName(segment.root_path).replace(
+            /\.zip$/i,
+            "",
+          );
+          const toastMsg = result.redownloaded
+            ? openKind === "finder"
+              ? m.zipRedownloadedAndShownInFinder
+              : openKind === "explorer"
+                ? m.zipRedownloadedAndShownInExplorer
+                : m.zipRedownloadedAndShownInFolder
+            : openKind === "finder"
+              ? m.zipShownInFinder
+              : openKind === "explorer"
+                ? m.zipShownInExplorer
+                : m.zipShownInFolder;
+          showToast(t(toastMsg, { name: stem }));
+        } catch {
+          setActionError(t(m.downloadFailed));
+        } finally {
+          setRevealingZip(false);
+        }
+        return;
+      }
+
+      setDownloadingZip(true);
+      try {
+        const result = await desktopOpener.downloadZip({
+          publicationGroupId: groupId,
+          rootPath: segment.root_path,
+          ...(roomId ? { roomId } : {}),
+        });
+        if (!result.ok) {
+          if (result.code !== "CANCELLED") {
+            setActionError(t(m.downloadFailed));
+          }
+          return;
+        }
+        markArtifactZipDownloaded(groupId);
+        const filename = safeZipDownloadName(segment.root_path);
+        showToast(
+          t(m.zipDownloaded, { name: filename.replace(/\.zip$/i, "") }),
+        );
+      } catch {
+        setActionError(t(m.downloadFailed));
+      } finally {
+        setDownloadingZip(false);
+      }
+      return;
+    }
+
+    if (!client) return;
     setActionError(null);
     setDownloadingZip(true);
     try {
@@ -371,6 +446,16 @@ export function FolderFanDeck({
       title: item.name,
     });
   };
+
+  const zipButtonLabel = downloadingZip
+    ? t(m.downloadingZip)
+    : desktopZipSupported && zipDownloaded
+      ? openKind === "finder"
+        ? t(m.showZipInFinder)
+        : openKind === "explorer"
+          ? t(m.showZipInExplorer)
+          : t(m.showZipInFolder)
+      : t(m.downloadZip);
 
   const primaryLabel = openingFolder
     ? t(m.openingFolder)
@@ -625,14 +710,23 @@ export function FolderFanDeck({
           <div className="folder-deck-actions">
             <button
               className="folder-deck-btn-soft"
-              disabled={downloadingZip || !client}
+              disabled={
+                downloadingZip ||
+                revealingZip ||
+                (!desktopZipSupported && !client)
+              }
               onClick={() => void handleDownloadZip()}
               type="button"
             >
-              <Icon icon={Download04Icon} size={13} />
-              <span>
-                {downloadingZip ? t(m.downloadingZip) : t(m.downloadZip)}
-              </span>
+              <Icon
+                icon={
+                  desktopZipSupported && zipDownloaded
+                    ? Folder01Icon
+                    : Download04Icon
+                }
+                size={13}
+              />
+              <span>{zipButtonLabel}</span>
             </button>
             <button
               className="folder-deck-btn-ink"
@@ -668,14 +762,23 @@ export function FolderFanDeck({
             <div className="flex items-center gap-2">
               <button
                 className="folder-deck-btn-soft"
-                disabled={downloadingZip || !client}
+                disabled={
+                  downloadingZip ||
+                  revealingZip ||
+                  (!desktopZipSupported && !client)
+                }
                 onClick={() => void handleDownloadZip()}
                 type="button"
               >
-                <Icon icon={Download04Icon} size={13} />
-                <span>
-                  {downloadingZip ? t(m.downloadingZip) : t(m.downloadZip)}
-                </span>
+                <Icon
+                  icon={
+                    desktopZipSupported && zipDownloaded
+                      ? Folder01Icon
+                      : Download04Icon
+                  }
+                  size={13}
+                />
+                <span>{zipButtonLabel}</span>
               </button>
               <button
                 className="folder-deck-btn-ink"

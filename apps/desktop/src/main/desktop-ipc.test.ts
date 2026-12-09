@@ -145,10 +145,37 @@ const fixture = async (
     openFolder: vi.fn(async () => ({ ok: true as const })),
     revealPath: vi.fn(async () => ({ ok: true as const })),
   };
+  const artifactFiles = {
+    openWithDefaultApp: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/artifact-files/v-1/report.xlsx",
+      cached: false,
+    })),
+    downloadFile: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/downloads/report.xlsx",
+      sizeBytes: 128,
+    })),
+    revealInFolder: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/downloads/report.xlsx",
+      redownloaded: false,
+    })),
+    dispose: vi.fn(),
+  };
   const artifactFolders = {
     openFolder: vi.fn(async () => ({
       ok: true as const,
       path: "/tmp/artifact-folders/group_1/docs",
+    })),
+    downloadZip: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/downloads/docs.zip",
+    })),
+    revealZip: vi.fn(async () => ({
+      ok: true as const,
+      path: "/tmp/downloads/docs.zip",
+      redownloaded: false,
     })),
     dispose: vi.fn(),
   };
@@ -193,6 +220,7 @@ const fixture = async (
         permissions,
         driverUpdater,
         localModelsStorage,
+        artifactFiles,
         artifactFolders,
         piPrewarmer,
         ...(options.changelog ? { changelog: options.changelog } : {}),
@@ -251,6 +279,7 @@ const fixture = async (
     diagnostics,
     driverUpdater,
     localModelsStorage,
+    artifactFiles,
     artifactFolders,
     piPrewarmer,
     permissionCalls,
@@ -894,6 +923,76 @@ describe("DesktopIpcModule artifactFolders", () => {
 
     await f.host.stop("quit");
     expect(f.artifactFolders.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("validates artifactFiles IPC requests, enforces main-frame origin, and disposes on stop", async () => {
+    const f = await fixture();
+    expect(
+      await f.invoke(IPC.artifactFilesOpenDefault, SERVER, {
+        documentId: "doc_1",
+        versionId: "ver_1",
+        filename: "report.xlsx",
+      }),
+    ).toEqual({
+      ok: true,
+      path: "/tmp/artifact-files/v-1/report.xlsx",
+      cached: false,
+    });
+    expect(
+      await f.invoke(IPC.artifactFilesDownload, SERVER, {
+        documentId: "doc_1",
+        filename: "report.xlsx",
+        saveCopy: true,
+      }),
+    ).toEqual({
+      ok: true,
+      path: "/tmp/downloads/report.xlsx",
+      sizeBytes: 128,
+    });
+    expect(
+      await f.invoke(IPC.artifactFilesReveal, SERVER, {
+        documentId: "doc_1",
+        filename: "report.xlsx",
+      }),
+    ).toEqual({
+      ok: true,
+      path: "/tmp/downloads/report.xlsx",
+      redownloaded: false,
+    });
+
+    // Reject traversal IDs and unknown properties.
+    expect(
+      await f.invoke(IPC.artifactFilesOpenDefault, SERVER, {
+        documentId: "../evil",
+        filename: "report.xlsx",
+      }),
+    ).toEqual({ code: "INVALID_REQUEST", ok: false });
+    expect(
+      await f.invoke(IPC.artifactFilesReveal, SERVER, {
+        documentId: "doc_1",
+        filename: "report.xlsx",
+        extra: 1,
+      }),
+    ).toEqual({ code: "INVALID_REQUEST", ok: false });
+
+    // Reject untrusted origins and subframes on every artifact file channel.
+    for (const channel of [
+      IPC.artifactFilesOpenDefault,
+      IPC.artifactFilesDownload,
+      IPC.artifactFilesReveal,
+      IPC.artifactFoldersDownloadZip,
+      IPC.artifactFoldersRevealZip,
+    ]) {
+      expect(() => f.invoke(channel, "https://evil.example.com", {})).toThrow(
+        "Not allowed",
+      );
+      expect(() => f.invokeSubframe(channel, SERVER, {})).toThrow(
+        "Not allowed",
+      );
+    }
+
+    await f.host.stop("quit");
+    expect(f.artifactFiles.dispose).toHaveBeenCalledOnce();
   });
 });
 

@@ -26,6 +26,7 @@ import {
   artifactFileTypeLabel,
   type ArtifactFileKind,
 } from "./artifact-file-kind";
+import { useDesktopArtifactFileActions } from "./desktop-artifact-files";
 import {
   FileDownloadActionButton,
   FileDownloadProgressBar,
@@ -87,9 +88,22 @@ export function MessageFileAttachment({
   // be downloaded.
   const client = useOptionalTeamHubRuntime()?.client;
   const activeDocumentId = canOpen ? documentId : undefined;
+  const resolvedFilename = downloadFilename ?? sourceFilename;
+  const image =
+    canOpen && documentId && versionId && renderer === "image"
+      ? { documentId, versionId }
+      : undefined;
+  // Target the latest document (matching Web's downloadLatestDocument below)
+  // so updated documents never download stale pinned versions on Desktop.
+  const desktopActions = useDesktopArtifactFileActions({
+    disabled: !canOpen,
+    documentId: activeDocumentId,
+    filename: resolvedFilename,
+    mediaType,
+  });
   const download = useFileDownload({
     download:
-      activeDocumentId && client
+      activeDocumentId && client && (!desktopActions || Boolean(image))
         ? async ({ onProgress, signal }) =>
             (
               await client.downloadLatestDocument(activeDocumentId, {
@@ -98,13 +112,9 @@ export function MessageFileAttachment({
               })
             ).blob
         : undefined,
-    filename: downloadFilename ?? sourceFilename,
+    filename: resolvedFilename,
     resetKey: activeDocumentId,
   });
-  const image =
-    canOpen && documentId && versionId && renderer === "image"
-      ? { documentId, versionId }
-      : undefined;
   const video =
     canOpen &&
     versionId &&
@@ -126,6 +136,7 @@ export function MessageFileAttachment({
       actionLabel={
         actionLabel ?? (renderer === "download" ? "Open" : "Preview")
       }
+      desktopActions={desktopActions}
       detail={fileItemDetail(
         typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
         sizeBytes,

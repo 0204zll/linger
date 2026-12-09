@@ -1362,8 +1362,22 @@ Gateway and runs Agents. The daemon exits with the app.
   configured `serverUrl` via the window session, enforces zip-slip, symlink,
   count (`<= 64`), single-file (`<= 50 MiB`), and total-size (`<= 512 MiB`)
   limits during extraction, cancels in-flight fetches on `DesktopIpcModule.stop()`,
-  and reveals macOS executable package extensions / `Contents/Info.plist` folders
-  in Finder via `shell.showItemInFolder` instead of `shell.openPath`.
+  reveals macOS executable package extensions / `Contents/Info.plist` folders
+  in Finder via `shell.showItemInFolder` instead of `shell.openPath`, and
+  provides `downloadZip` / `revealZip` to save archives atomically without
+  clobbering under the user's Downloads directory and reveal or transparently
+  re-download them if moved or deleted.
+- `artifactFiles` (`src/main/artifact-files.ts`, exposed on
+  `window.lingerDesktop.artifactFiles`) shares the same trusted main-frame IPC
+  guard and manages single-file `openWithDefaultApp`, `downloadFile`, and
+  `revealInFolder`. Immutable versions cache privately (`0o600`) under
+  `<userData>/artifact-files/v-<versionId>/`, while mutable unversioned
+  documents always re-fetch fresh from `/v0/documents/{documentId}/downloads`.
+  User downloads are placed atomically without clobbering in the OS Downloads
+  directory (`placeFileWithoutClobber`). Direct launches via `shell.openPath`
+  (or Linux `xdg-open`) enforce the canonical `@linger/service-kit/executable-artifact`
+  blocklist against request metadata, server `Content-Type` /
+  `Content-Disposition` headers, and final on-disk filenames.
 - Keep Electron imports out of files with unit tests; inject Electron APIs.
 
 ## Local Full Stack

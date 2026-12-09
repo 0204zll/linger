@@ -33,6 +33,38 @@ export const filePreviewMessages = defineMessages("filePreview", {
   previewExpired: "Preview expired. Refresh to load linked resources.",
   refreshPreview: "Refresh preview",
   downloadOriginal: "Download original",
+  openWithDefaultApp: "Open with default app",
+  openWithDefaultAppShort: "Open in app",
+  openFileWithDefaultApp: "Open {name} with default app",
+  openingWithDefaultApp: "Opening with default app...",
+  openedWithDefaultApp: "Opened {name} with default app",
+  openWithDefaultAppFailed:
+    "Could not open with default app. Try showing it in folder instead.",
+  executableOpenBlocked:
+    "Executable files cannot be opened directly from Linger for safety.",
+  executableFallbackNote:
+    "For your safety, executable scripts and installers cannot be launched directly. Download or inspect the file locally first.",
+  desktopPreviewFallbackDescription:
+    "This format cannot be previewed here. Open it directly with your default app.",
+  showInFinder: "Show in Finder",
+  showInExplorer: "Show in Explorer",
+  showInFolder: "Show in folder",
+  showFileInFinder: "Show {name} in Finder",
+  showFileInExplorer: "Show {name} in Explorer",
+  showFileInFolder: "Show {name} in folder",
+  shownInFinder: "Shown {name} in Finder",
+  shownInExplorer: "Shown {name} in Explorer",
+  shownInFolder: "Shown {name} in folder",
+  redownloadedAndShownInFinder:
+    "Original file was moved or deleted — re-downloaded and shown in Finder",
+  redownloadedAndShownInExplorer:
+    "Original file was moved or deleted — re-downloaded and shown in Explorer",
+  redownloadedAndShownInFolder:
+    "Original file was moved or deleted — re-downloaded and shown in folder",
+  revealInFolderFailed: "Could not show this file locally.",
+  previewInLinger: "Preview in Linger",
+  downloadCopy: "Download a copy",
+  downloadedCopyToast: "Saved a new copy of {name}",
 
   // Renderers.
   readOnlyMarkdown: "Read-only Markdown document",
