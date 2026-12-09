@@ -837,6 +837,20 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 		roomKind := teamhubinternal.AgentExecutionContextRoomKind(value.RoomKind)
 		result.RoomKind = &roomKind
 	}
+	if len(value.TaskSkills) > 0 {
+		skills := make([]teamhubinternal.AgentRuntimeTaskSkill, 0, len(value.TaskSkills))
+		for _, skill := range value.TaskSkills {
+			item := teamhubinternal.AgentRuntimeTaskSkill{Name: skill.Name, Description: skill.Description}
+			if skill.ThinkingEffort != "" {
+				item.ThinkingEffort = ptr(teamhubinternal.TaskSkillThinkingEffort(skill.ThinkingEffort))
+			}
+			skills = append(skills, item)
+		}
+		result.TaskSkills = &skills
+	}
+	if value.TaskThinkingEffort != "" {
+		result.TaskThinkingEffort = ptr(teamhubinternal.TaskSkillThinkingEffort(value.TaskThinkingEffort))
+	}
 	if scope := value.SharedTaskScope; scope != nil {
 		result.SharedTaskScope = &teamhubinternal.AgentRuntimeSharedTaskScope{
 			Version: teamhubinternal.AgentRuntimeSharedTaskScopeVersion(scope.Version), TenantId: scope.TenantID,

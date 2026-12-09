@@ -2471,6 +2471,42 @@ func (e TaskProgressTaskStatus) Valid() bool {
 	}
 }
 
+// Defines values for TaskSkillThinkingEffort.
+const (
+	TaskSkillThinkingEffortHigh    TaskSkillThinkingEffort = "high"
+	TaskSkillThinkingEffortLow     TaskSkillThinkingEffort = "low"
+	TaskSkillThinkingEffortMax     TaskSkillThinkingEffort = "max"
+	TaskSkillThinkingEffortMedium  TaskSkillThinkingEffort = "medium"
+	TaskSkillThinkingEffortMinimal TaskSkillThinkingEffort = "minimal"
+	TaskSkillThinkingEffortNone    TaskSkillThinkingEffort = "none"
+	TaskSkillThinkingEffortUltra   TaskSkillThinkingEffort = "ultra"
+	TaskSkillThinkingEffortXhigh   TaskSkillThinkingEffort = "xhigh"
+)
+
+// Valid indicates whether the value is a known member of the TaskSkillThinkingEffort enum.
+func (e TaskSkillThinkingEffort) Valid() bool {
+	switch e {
+	case TaskSkillThinkingEffortHigh:
+		return true
+	case TaskSkillThinkingEffortLow:
+		return true
+	case TaskSkillThinkingEffortMax:
+		return true
+	case TaskSkillThinkingEffortMedium:
+		return true
+	case TaskSkillThinkingEffortMinimal:
+		return true
+	case TaskSkillThinkingEffortNone:
+		return true
+	case TaskSkillThinkingEffortUltra:
+		return true
+	case TaskSkillThinkingEffortXhigh:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TaskWorkerTransitionRequestTransition.
 const (
 	Advance                TaskWorkerTransitionRequestTransition = "advance"
@@ -3038,6 +3074,12 @@ type AgentExecutionContext struct {
 	StateRevision   AgentRuntimePositiveInt64            `json:"state_revision"`
 	TargetResidency AgentExecutionContextTargetResidency `json:"target_residency"`
 
+	// TaskSkills Skill pointers frozen for an AlterEgo's Task generation.
+	TaskSkills *[]AgentRuntimeTaskSkill `json:"task_skills,omitempty"`
+
+	// TaskThinkingEffort Highest thinking effort declared by the AlterEgo's selected Skills.
+	TaskThinkingEffort *TaskSkillThinkingEffort `json:"task_thinking_effort,omitempty"`
+
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId       Id                                   `json:"tenant_id"`
 	TerminalReason *AgentExecutionContextTerminalReason `json:"terminal_reason,omitempty"`
@@ -3581,6 +3623,13 @@ type AgentRuntimeSharedTaskScopeVersion int
 // AgentRuntimeSuccessResult defines model for AgentRuntimeSuccessResult.
 type AgentRuntimeSuccessResult struct {
 	Success bool `json:"success"`
+}
+
+// AgentRuntimeTaskSkill defines model for AgentRuntimeTaskSkill.
+type AgentRuntimeTaskSkill struct {
+	Description    string                   `json:"description"`
+	Name           string                   `json:"name"`
+	ThinkingEffort *TaskSkillThinkingEffort `json:"thinking_effort,omitempty"`
 }
 
 // AgentRuntimeWaitingContexts defines model for AgentRuntimeWaitingContexts.
@@ -5611,6 +5660,9 @@ type TaskRunSpecV1 struct {
 	ResultAgentActorId Id  `json:"result_agent_actor_id"`
 	SchemaVersion      int `json:"schema_version"`
 }
+
+// TaskSkillThinkingEffort defines model for TaskSkillThinkingEffort.
+type TaskSkillThinkingEffort string
 
 // TaskWorkerClaimRequest defines model for TaskWorkerClaimRequest.
 type TaskWorkerClaimRequest struct {

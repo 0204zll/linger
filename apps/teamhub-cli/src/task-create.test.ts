@@ -103,9 +103,14 @@ describe("delegated Task creation CLI", () => {
       "Long brief",
       "--requirement-file",
       brief,
+      "--skill",
+      "pptx",
+      "--skill",
+      "review-deck",
     ]);
     expect(code).toBe(0);
     expect(f.calls[0]!.body.requirement).toBe("Line one.\nLine two.");
+    expect(f.calls[0]!.body.skills).toEqual(["pptx", "review-deck"]);
     expect(f.stdout.join("")).toContain("Task created and running");
     expect(f.stdout.join("")).toContain("task_1");
   });
@@ -115,6 +120,47 @@ describe("delegated Task creation CLI", () => {
     expect(await f.run(["--name", "No brief"])).not.toBe(0);
     expect(f.fetcher).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    "shows the effective Skill names on rejection (JSON=%s)",
+    async (json) => {
+      const f = await fixture(undefined, () =>
+        Response.json(
+          {
+            error: {
+              code: "invalid_request",
+              message: "Invalid Skill selection",
+              details: {
+                unknown_skills: ["slides"],
+                available_skills: ["pptx"],
+              },
+            },
+          },
+          { status: 400 },
+        ),
+      );
+      const code = await f.run([
+        "--name",
+        "Deck",
+        "--requirement",
+        "Build a deck.",
+        "--skill",
+        "slides",
+        ...(json ? ["--json"] : []),
+      ]);
+      expect(code).toBe(2);
+      const error = f.stderr.join("");
+      if (json) {
+        expect(JSON.parse(error).error.details).toMatchObject({
+          unknown_skills: ["slides"],
+          available_skills: ["pptx"],
+        });
+      } else {
+        expect(error).toContain("Unknown or unavailable Skills: slides");
+        expect(error).toContain("Available Skills: pptx");
+      }
+    },
+  );
 
   it("needs a Room Context and does not run in a Task Context", async () => {
     const f = await fixture({ kind: "task", id: "task_parent" });

@@ -696,11 +696,26 @@ export function resolveDefaultReasoningEffort(
   return allowed.find((effort) => effort !== "none") ?? allowed[0];
 }
 
+const REASONING_EFFORT_ORDER: readonly string[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+];
+
+/** Orders canonical effort tokens from lowest to highest. */
+export function reasoningEffortRank(effort: LocalReasoningEffort): number {
+  return REASONING_EFFORT_ORDER.indexOf(effort === "off" ? "none" : effort);
+}
+
 /**
- * Resolves the reasoning effort to run on a connected Computer's model.
- * Models without advertised effort levels run without one; an omitted or
- * unsupported effort falls back to the model's default effort instead of
- * failing with `model_not_offered`.
+ * Keeps exact advertised tokens, including provider-specific levels. An
+ * unsupported canonical effort steps down to the closest offered level.
+ * Use the model's default when there is no comparable lower level or request.
  */
 export function resolveSupportedReasoningEffort(
   model: LocalRuntimeModelDefinition,
@@ -709,8 +724,19 @@ export function resolveSupportedReasoningEffort(
   const allowed = model.allowedReasoningEffort ?? [];
   // A model without effort levels runs without one.
   if (allowed.length === 0) return undefined;
-  if (reasoningEffort !== undefined && allowed.includes(reasoningEffort)) {
-    return reasoningEffort;
+  if (reasoningEffort !== undefined) {
+    if (allowed.includes(reasoningEffort)) return reasoningEffort;
+    const requestedRank = reasoningEffortRank(reasoningEffort);
+    let best: LocalReasoningEffort | undefined;
+    let bestRank = -1;
+    for (const effort of allowed) {
+      const rank = reasoningEffortRank(effort);
+      if (rank <= requestedRank && rank > bestRank) {
+        best = effort;
+        bestRank = rank;
+      }
+    }
+    if (best !== undefined) return best;
   }
   return resolveDefaultReasoningEffort(allowed, model.defaultReasoningEffort);
 }
@@ -731,8 +757,7 @@ export const resolveRuntimeModel = (
 
 /**
  * Normalizes a runtime config's reasoning effort against the Computer model's
- * advertised levels: omits it when the model offers none, and substitutes the
- * model's default when omitted or falling back from an unavailable default.
+ * advertised levels and omits it when the model offers none.
  */
 export const withSupportedReasoningEffort = <
   T extends {

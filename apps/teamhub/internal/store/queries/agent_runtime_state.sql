@@ -1448,16 +1448,15 @@ SET status='handled',selection_result=jsonb_build_object('selected','discard','r
     updated_at=clock_timestamp()
 WHERE context_key=sqlc.arg(context_key)::text AND status='steering';
 
--- name: ListTaskCoordinatorContextKeys :many
--- Shared Task directories key on the frozen coordinator of the current
--- generation; one batched read serves a Context list.
-SELECT item.id AS task_id, item.tenant_id, generation.coordinator_context_key
+-- name: ListTaskContextMetadata :many
+-- One batched read of the current generation serves a Context list.
+SELECT item.id AS task_id, item.tenant_id, generation.coordinator_context_key,
+       generation.spec
 FROM work_items item
 JOIN task_execution_generations generation
   ON generation.task_id=item.id AND generation.tenant_id=item.tenant_id
  AND generation.generation=item.task_execution_generation
-WHERE item.id = ANY(sqlc.arg(task_ids)::text[])
-  AND generation.coordinator_context_key IS NOT NULL;
+WHERE item.id = ANY(sqlc.arg(task_ids)::text[]);
 
 -- name: ListAgentContextMessageSteers :many
 -- Steers TeamHub queued from Messages for this Context that the Agent

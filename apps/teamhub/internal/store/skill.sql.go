@@ -191,6 +191,146 @@ func (q *Queries) ListBindableSkillManifests(ctx context.Context, arg ListBindab
 	return items, nil
 }
 
+const listEffectiveDefaultSkills = `-- name: ListEffectiveDefaultSkills :many
+SELECT skill.skill_id,COALESCE(manifest.manifest_id,'') AS manifest_id,COALESCE(manifest.manifest_version,'') AS manifest_version,
+       skill.name,COALESCE(encode(manifest.content_hash,'hex'),'')::text AS package_sha256,
+       '{}'::jsonb AS config,COALESCE(manifest.config_schema,'{}'::jsonb) AS config_schema,
+       COALESCE(manifest.description,'') AS description,
+       COALESCE(manifest.frontmatter_extra,'{}'::jsonb) AS frontmatter_extra,
+       CASE
+           WHEN skill.owner_kind<>'platform'
+                OR manifest.package_state IS DISTINCT FROM 'sealed'
+                OR manifest.state IS DISTINCT FROM 'active'
+               THEN skill.skill_id || ': unavailable default Skill'
+           ELSE ''
+       END AS problem
+FROM skills skill
+LEFT JOIN skill_manifests manifest
+  ON manifest.manifest_id=skill.latest_manifest_id
+ AND manifest.skill_id=skill.skill_id
+WHERE $1::text=ANY(skill.default_agent_types)
+ORDER BY skill.skill_id COLLATE "C"
+`
+
+type ListEffectiveDefaultSkillsRow struct {
+	SkillID          string `json:"skill_id"`
+	ManifestID       string `json:"manifest_id"`
+	ManifestVersion  string `json:"manifest_version"`
+	Name             string `json:"name"`
+	PackageSha256    string `json:"package_sha256"`
+	Config           []byte `json:"config"`
+	ConfigSchema     []byte `json:"config_schema"`
+	Description      string `json:"description"`
+	FrontmatterExtra []byte `json:"frontmatter_extra"`
+	Problem          string `json:"problem"`
+}
+
+func (q *Queries) ListEffectiveDefaultSkills(ctx context.Context, agentType string) ([]ListEffectiveDefaultSkillsRow, error) {
+	rows, err := q.db.Query(ctx, listEffectiveDefaultSkills, agentType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEffectiveDefaultSkillsRow{}
+	for rows.Next() {
+		var i ListEffectiveDefaultSkillsRow
+		if err := rows.Scan(
+			&i.SkillID,
+			&i.ManifestID,
+			&i.ManifestVersion,
+			&i.Name,
+			&i.PackageSha256,
+			&i.Config,
+			&i.ConfigSchema,
+			&i.Description,
+			&i.FrontmatterExtra,
+			&i.Problem,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEffectiveExplicitSkills = `-- name: ListEffectiveExplicitSkills :many
+SELECT binding.skill_id,COALESCE(manifest.manifest_id,'') AS manifest_id,binding.manifest_version,
+       COALESCE(skill.name,'') AS name,COALESCE(encode(manifest.content_hash,'hex'),'')::text AS package_sha256,
+       binding.config,COALESCE(manifest.config_schema,'{}'::jsonb) AS config_schema,
+       COALESCE(manifest.description,'') AS description,
+       COALESCE(manifest.frontmatter_extra,'{}'::jsonb) AS frontmatter_extra,
+       CASE
+           WHEN cardinality(skill.default_agent_types)>0
+               THEN binding.id || ': explicit binding selects a default-only Skill'
+           WHEN skill.skill_id IS NULL
+                OR NOT (skill.owner_kind='platform' OR skill.tenant_id=$1::text)
+                OR manifest.package_state IS DISTINCT FROM 'sealed'
+                OR manifest.state IS DISTINCT FROM 'active'
+               THEN binding.id || ': binding references an unavailable Skill'
+           ELSE ''
+       END AS problem
+FROM agent_skill_bindings binding
+LEFT JOIN skills skill ON skill.skill_id=binding.skill_id
+LEFT JOIN skill_manifests manifest
+  ON manifest.skill_id=binding.skill_id
+ AND manifest.manifest_version=binding.manifest_version
+WHERE binding.agent_actor_id=$2::text AND binding.tenant_id=$1::text
+  AND binding.enabled AND binding.deleted_at IS NULL
+ORDER BY binding.skill_id COLLATE "C"
+`
+
+type ListEffectiveExplicitSkillsParams struct {
+	TenantID     string `json:"tenant_id"`
+	AgentActorID string `json:"agent_actor_id"`
+}
+
+type ListEffectiveExplicitSkillsRow struct {
+	SkillID          string `json:"skill_id"`
+	ManifestID       string `json:"manifest_id"`
+	ManifestVersion  string `json:"manifest_version"`
+	Name             string `json:"name"`
+	PackageSha256    string `json:"package_sha256"`
+	Config           []byte `json:"config"`
+	ConfigSchema     []byte `json:"config_schema"`
+	Description      string `json:"description"`
+	FrontmatterExtra []byte `json:"frontmatter_extra"`
+	Problem          string `json:"problem"`
+}
+
+func (q *Queries) ListEffectiveExplicitSkills(ctx context.Context, arg ListEffectiveExplicitSkillsParams) ([]ListEffectiveExplicitSkillsRow, error) {
+	rows, err := q.db.Query(ctx, listEffectiveExplicitSkills, arg.TenantID, arg.AgentActorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEffectiveExplicitSkillsRow{}
+	for rows.Next() {
+		var i ListEffectiveExplicitSkillsRow
+		if err := rows.Scan(
+			&i.SkillID,
+			&i.ManifestID,
+			&i.ManifestVersion,
+			&i.Name,
+			&i.PackageSha256,
+			&i.Config,
+			&i.ConfigSchema,
+			&i.Description,
+			&i.FrontmatterExtra,
+			&i.Problem,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const sealSkillManifest = `-- name: SealSkillManifest :exec
 UPDATE skill_manifests
 SET package_state='sealed',sealed_at=now()

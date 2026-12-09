@@ -236,6 +236,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Document reads are live-latest and mutations retain CAS. CLI business
   operations use current Agent/resource authority, not Context/Run prerequisites.
 
+- `teamhub task create --skill <name>` selects effective Skills by name.
+  Delegation resolves the list under the Skill policy lock and freezes each
+  selected manifest's identity, description, and effort in the Task
+  generation's run spec. It also stores the highest selected effort there.
+  `thinking-effort` takes precedence over `effort` when both are set.
+  Uploads validate both fields and store canonical lowercase values with
+  `off` stored as `none`. An AlterEgo reads the frozen selection with its
+  Execution Context. Skill bindings still govern access to projected files.
+
 - An Agent writes only in its Context Room. To act in another Room, an
   AnotherMe in its direct chat uses Room handoff (`internal/agentroomhandoff`,
   `teamhub room handoff`): TeamHub posts a hidden `agent_runtime` message,

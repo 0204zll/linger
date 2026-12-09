@@ -17,6 +17,36 @@ type zipEntry struct {
 	mode    os.FileMode
 }
 
+func TestSkillFrontmatterThinkingEffort(t *testing.T) {
+	for _, test := range []struct {
+		name, fields, want, wantExtra string
+	}{
+		{name: "legacy effort", fields: "effort: HIGH\n", want: "high", wantExtra: `{"effort":"high"}`},
+		{name: "preferred field", fields: "effort: ultra\nthinking-effort: Off\n", want: "none", wantExtra: `{"effort":"ultra","thinking-effort":"none"}`},
+		{name: "invalid preferred field", fields: "thinking-effort: null\n"},
+		{name: "invalid secondary field", fields: "effort: hottest\nthinking-effort: medium\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			matter, err := decodePackageFrontmatter([]byte("name: write-report\ndescription: Write a report\n" + test.fields))
+			if test.want == "" {
+				if err == nil {
+					t.Fatal("accepted invalid Skill thinking effort")
+				}
+				return
+			}
+			if err != nil || string(matter.FrontmatterExtra) != test.wantExtra {
+				t.Fatalf("frontmatter extra=%s err=%v", matter.FrontmatterExtra, err)
+			}
+			if got := OptionalFrontmatterThinkingEffort(matter.FrontmatterExtra); got != test.want {
+				t.Fatalf("effort=%q want=%q", got, test.want)
+			}
+		})
+	}
+	if got := OptionalFrontmatterThinkingEffort([]byte(`{"effort":" HIGH "}`)); got != "high" {
+		t.Fatalf("effort from a sealed manifest=%q", got)
+	}
+}
+
 func TestParsePackageNormalizesAndHashesFileCollection(t *testing.T) {
 	flat := makeSkillZIP(t, []zipEntry{
 		{name: "references/examples.md", content: "# Example\n"},

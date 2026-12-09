@@ -18,7 +18,11 @@ export const createContextInstructionsFeature = (): FeatureDeclaration =>
           const ref = view.ref;
           const contextPromptInput =
             ref.kind === "alter_ego"
-              ? ({ contextKind: ref.kind, taskId: ref.taskId } as const)
+              ? ({
+                  contextKind: ref.kind,
+                  taskId: ref.taskId,
+                  taskSkills: view.taskSkills,
+                } as const)
               : ref.kind === "document"
                 ? ({ contextKind: ref.kind } as const)
                 : // The core validity check rejects a Meta Context without a

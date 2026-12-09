@@ -1868,6 +1868,9 @@ export class ContextExecutor<TRuntimeSettings> {
       const savedResources = await state.getExecutionResources?.();
       activated = await this.#services.activator.activate({
         ref: this.ref,
+        ...(this.record.taskThinkingEffort === undefined
+          ? {}
+          : { taskThinkingEffort: this.record.taskThinkingEffort }),
         ...(this.record.sharedTaskScope
           ? { sharedTaskScope: this.record.sharedTaskScope }
           : {}),
@@ -1943,6 +1946,9 @@ export class ContextExecutor<TRuntimeSettings> {
           : undefined;
       const execution = new RunLoop({
         executionContextRef: this.ref,
+        ...(this.record.taskSkills === undefined
+          ? {}
+          : { taskSkills: this.record.taskSkills }),
         activationFinishedAtMs: () => this.#activationFinishedAtMs,
         logger: this.#runtimeLogger,
         provider: activated.provider,

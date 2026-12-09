@@ -233,6 +233,8 @@ export function formatCommandError(
       "origin",
       "reason",
       "ready_backends",
+      "unknown_skills",
+      "available_skills",
       "retry_after_seconds",
       "group",
       "commands",
@@ -296,6 +298,12 @@ export function renderCommandError(error: CommandError): string {
     Array.isArray(error.details?.ready_backends) &&
     error.details.ready_backends.length
       ? `Ready backends: ${error.details.ready_backends.map((item) => singleLine(displayText(item))).join(", ")}`
+      : "",
+    Array.isArray(error.details?.unknown_skills)
+      ? `Unknown or unavailable Skills: ${error.details.unknown_skills.map((item) => singleLine(displayText(item))).join(", ")}`
+      : "",
+    Array.isArray(error.details?.available_skills)
+      ? `Available Skills: ${error.details.available_skills.map((item) => singleLine(displayText(item))).join(", ") || "(none)"}`
       : "",
     ...(Array.isArray(error.details?.partial_receipts)
       ? error.details.partial_receipts

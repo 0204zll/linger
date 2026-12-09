@@ -349,6 +349,16 @@ components:
           description: >-
             Trusted TeamHub Room shape. Present only for a Room-bound Meta
             Context and derived from TeamHub Room authority.
+        task_skills:
+          type: array
+          description: Skill pointers frozen for an AlterEgo's Task generation.
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/AgentRuntimeTaskSkill"
+        task_thinking_effort:
+          description: Highest thinking effort declared by the AlterEgo's selected Skills.
+          allOf:
+            - $ref: "#/components/schemas/TaskSkillThinkingEffort"
         target_residency:
           type: string
           enum: [active, suspended]
@@ -373,6 +383,32 @@ components:
           $ref: "#/components/schemas/AgentRuntimeSharedTaskScope"
         compaction_state:
           $ref: "#/components/schemas/AgentRuntimeCompactionState"
+    TaskSkillThinkingEffort:
+      type: string
+      enum: [none, minimal, low, medium, high, xhigh, max, ultra]
+      x-enum-varnames:
+        - TaskSkillThinkingEffortNone
+        - TaskSkillThinkingEffortMinimal
+        - TaskSkillThinkingEffortLow
+        - TaskSkillThinkingEffortMedium
+        - TaskSkillThinkingEffortHigh
+        - TaskSkillThinkingEffortXhigh
+        - TaskSkillThinkingEffortMax
+        - TaskSkillThinkingEffortUltra
+    AgentRuntimeTaskSkill:
+      type: object
+      additionalProperties: false
+      required: [name, description]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description:
+          type: string
+          maxLength: 1024
+        thinking_effort:
+          $ref: "#/components/schemas/TaskSkillThinkingEffort"
     AgentRuntimeCompactionState:
       type: object
       additionalProperties: false

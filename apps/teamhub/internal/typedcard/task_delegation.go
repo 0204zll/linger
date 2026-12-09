@@ -21,11 +21,13 @@ type DelegatedTaskInput struct {
 	Agent             store.Actor
 	AgentManagementID string
 	// Sponsor owns the Work Room; it must be a Human with an Account.
-	Sponsor     store.Actor
-	Name        string
-	Requirement string
-	SourceKey   string
-	Hidden      bool
+	Sponsor        store.Actor
+	Name           string
+	Requirement    string
+	SelectedSkills []taskexecution.TaskSkillSpec
+	ThinkingEffort string
+	SourceKey      string
+	Hidden         bool
 	// Quiet marks a Task started during a proactive wake or a Routine that
 	// serves a Tracking Item.
 	Quiet bool
@@ -101,7 +103,9 @@ func CreateDelegatedTaskInTx(
 		SourceKey: input.SourceKey, Quiet: input.Quiet,
 		RunSpec: taskexecution.RunSpecV1{
 			SchemaVersion: 1, ResultAgentActorID: input.Agent.ID,
-			AttemptPolicy: taskexecution.DelegatedAttemptPolicyV1(),
+			AttemptPolicy:  taskexecution.DelegatedAttemptPolicyV1(),
+			SelectedSkills: input.SelectedSkills,
+			ThinkingEffort: input.ThinkingEffort,
 		},
 		Participant: taskexecution.ParticipantInput{
 			ActorID: input.Agent.ID, AgentManagementID: input.AgentManagementID,

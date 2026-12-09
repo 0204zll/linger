@@ -209,20 +209,24 @@ export class RunnerOperationPreparation {
     // Resolve the model exactly as the following run.start will, so the
     // Daemon resolves the same spec and does not recycle the prepared process.
     let runtime: RuntimeConfig;
+    let model: LocalRuntimeModelDefinition | undefined;
     try {
-      const model = this.requireEligibleRunner(target, options.runtime);
+      model = this.requireEligibleRunner(target, options.runtime);
       runtime = resolveRuntimeModel(options.runtime, model);
     } catch {
       // An ineligible Runtime or grant is left to the run.start that follows.
       return undefined;
     }
-    const desired = this.owners.lifecycle().desiredReadyOperation({
-      computerId: target.runnerId,
-      tenantId: target.tenantId,
-      agentId: target.agentId,
-      runtime,
-      workspaceGrantId: target.workspaceGrantId,
-    });
+    const desired = this.owners.lifecycle().desiredReadyOperation(
+      {
+        computerId: target.runnerId,
+        tenantId: target.tenantId,
+        agentId: target.agentId,
+        runtime,
+        workspaceGrantId: target.workspaceGrantId,
+      },
+      model,
+    );
     if (!desired) return undefined;
     const prepareId = this.context.createId();
     const runContext = filterProviderPrepareRunContext(

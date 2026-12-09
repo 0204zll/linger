@@ -3399,34 +3399,39 @@ func (q *Queries) ListRuntimePresentationRunsForAccountByRoom(ctx context.Contex
 	return items, nil
 }
 
-const listTaskCoordinatorContextKeys = `-- name: ListTaskCoordinatorContextKeys :many
-SELECT item.id AS task_id, item.tenant_id, generation.coordinator_context_key
+const listTaskContextMetadata = `-- name: ListTaskContextMetadata :many
+SELECT item.id AS task_id, item.tenant_id, generation.coordinator_context_key,
+       generation.spec
 FROM work_items item
 JOIN task_execution_generations generation
   ON generation.task_id=item.id AND generation.tenant_id=item.tenant_id
  AND generation.generation=item.task_execution_generation
 WHERE item.id = ANY($1::text[])
-  AND generation.coordinator_context_key IS NOT NULL
 `
 
-type ListTaskCoordinatorContextKeysRow struct {
+type ListTaskContextMetadataRow struct {
 	TaskID                string      `json:"task_id"`
 	TenantID              string      `json:"tenant_id"`
 	CoordinatorContextKey pgtype.Text `json:"coordinator_context_key"`
+	Spec                  []byte      `json:"spec"`
 }
 
-// Shared Task directories key on the frozen coordinator of the current
-// generation; one batched read serves a Context list.
-func (q *Queries) ListTaskCoordinatorContextKeys(ctx context.Context, taskIds []string) ([]ListTaskCoordinatorContextKeysRow, error) {
-	rows, err := q.db.Query(ctx, listTaskCoordinatorContextKeys, taskIds)
+// One batched read of the current generation serves a Context list.
+func (q *Queries) ListTaskContextMetadata(ctx context.Context, taskIds []string) ([]ListTaskContextMetadataRow, error) {
+	rows, err := q.db.Query(ctx, listTaskContextMetadata, taskIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListTaskCoordinatorContextKeysRow{}
+	items := []ListTaskContextMetadataRow{}
 	for rows.Next() {
-		var i ListTaskCoordinatorContextKeysRow
-		if err := rows.Scan(&i.TaskID, &i.TenantID, &i.CoordinatorContextKey); err != nil {
+		var i ListTaskContextMetadataRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.TenantID,
+			&i.CoordinatorContextKey,
+			&i.Spec,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

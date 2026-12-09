@@ -19,6 +19,8 @@ import type {
 import {
   LocalComputerOfflineError,
   LocalRuntimeAdmissionUnavailableError,
+  reasoningEffortRank,
+  resolveSupportedReasoningEffort,
   type LocalAgentRunnerManagement,
 } from "../runner-gateway/local-computer-management.js";
 import type {
@@ -570,12 +572,33 @@ async function activateLocalContextRuntime(
       },
     });
 
+    let reasoningEffort = request.runtime.reasoningEffort;
+    if (
+      request.ref.kind === "alter_ego" &&
+      request.taskThinkingEffort !== undefined
+    ) {
+      const model = options.gateway.requireLocalPlacement(
+        request.runtime.placement,
+        modelId,
+        reasoningEffort,
+      );
+      const base = resolveSupportedReasoningEffort(model, reasoningEffort);
+      // Provider-specific levels have no canonical rank and keep the Agent's
+      // configured behavior.
+      const baseRank = base === undefined ? -1 : reasoningEffortRank(base);
+      reasoningEffort =
+        base !== undefined &&
+        (baseRank < 0 ||
+          baseRank >= reasoningEffortRank(request.taskThinkingEffort))
+          ? base
+          : request.taskThinkingEffort;
+    }
     const runtime: RuntimeConfig = {
       type: request.runtime.placement.runtimeType,
       model: modelId,
-      ...(request.runtime.reasoningEffort === undefined
+      ...(reasoningEffort === undefined
         ? {}
-        : { reasoning_effort: request.runtime.reasoningEffort }),
+        : { reasoning_effort: reasoningEffort }),
     };
     const provider = new RemoteCodexProvider({
       ...(request.instructionTier

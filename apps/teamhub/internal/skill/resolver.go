@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 const maxSkills = 100
@@ -31,15 +32,17 @@ type Identity struct {
 	AgentType    string
 }
 
+// Item is a Skill manifest selected by the Agent's effective policy.
 type Item struct {
 	SkillID         string
 	ManifestID      string
 	ManifestVersion string
 	Name            string
+	Description     string
+	ThinkingEffort  string
 	PackageSHA256   string
 	Source          string
 	Config          map[string]any
-	configSchema    []byte
 }
 
 // ResolveEffectiveInTx reads current Agent policy without creating a Context,
@@ -110,28 +113,13 @@ func resolveEffectiveItems(ctx context.Context, tx pgx.Tx, identity Identity) ([
 	}
 	// Every enabled binding must resolve; one that no longer does needs repair
 	// rather than silently dropping out of the effective set.
-	explicit, err := queryItems(ctx, tx, `
-		SELECT binding.skill_id,COALESCE(manifest.manifest_id,''),binding.manifest_version,
-		       COALESCE(skill.name,''),COALESCE(encode(manifest.content_hash,'hex'),''),'explicit'::text,
-		       binding.config,COALESCE(manifest.config_schema,'{}'::jsonb),
-		       CASE
-		           WHEN cardinality(skill.default_agent_types)>0
-		               THEN binding.id || ': explicit binding selects a default-only Skill'
-		           WHEN skill.skill_id IS NULL
-		                OR NOT (skill.owner_kind='platform' OR skill.tenant_id=$2)
-		                OR manifest.package_state IS DISTINCT FROM 'sealed'
-		                OR manifest.state IS DISTINCT FROM 'active'
-		               THEN binding.id || ': binding references an unavailable Skill'
-		           ELSE ''
-		       END
-		FROM agent_skill_bindings binding
-		LEFT JOIN skills skill ON skill.skill_id=binding.skill_id
-		LEFT JOIN skill_manifests manifest
-		  ON manifest.skill_id=binding.skill_id
-		 AND manifest.manifest_version=binding.manifest_version
-		WHERE binding.agent_actor_id=$1 AND binding.tenant_id=$2
-		  AND binding.enabled AND binding.deleted_at IS NULL
-		ORDER BY binding.skill_id COLLATE "C"`, identity.AgentActorID, identity.TenantID)
+	rows, err := store.New(tx).ListEffectiveExplicitSkills(ctx, store.ListEffectiveExplicitSkillsParams{
+		AgentActorID: identity.AgentActorID, TenantID: identity.TenantID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	explicit, err := effectiveItems(rows, "explicit")
 	if err != nil {
 		return nil, err
 	}
@@ -142,23 +130,11 @@ func resolveEffectiveItems(ctx context.Context, tx pgx.Tx, identity Identity) ([
 // a default for agentType; a default without an active sealed latest Manifest
 // needs repair.
 func queryDefaultItems(ctx context.Context, tx pgx.Tx, agentType string) ([]Item, error) {
-	return queryItems(ctx, tx, `
-		SELECT skill.skill_id,COALESCE(manifest.manifest_id,''),COALESCE(manifest.manifest_version,''),
-		       skill.name,COALESCE(encode(manifest.content_hash,'hex'),''),'default'::text,
-		       '{}'::jsonb,COALESCE(manifest.config_schema,'{}'::jsonb),
-		       CASE
-		           WHEN skill.owner_kind<>'platform'
-		                OR manifest.package_state IS DISTINCT FROM 'sealed'
-		                OR manifest.state IS DISTINCT FROM 'active'
-		               THEN skill.skill_id || ': unavailable default Skill'
-		           ELSE ''
-		       END
-		FROM skills skill
-		LEFT JOIN skill_manifests manifest
-		  ON manifest.manifest_id=skill.latest_manifest_id
-		 AND manifest.skill_id=skill.skill_id
-		WHERE $1=ANY(skill.default_agent_types)
-		ORDER BY skill.skill_id COLLATE "C"`, agentType)
+	rows, err := store.New(tx).ListEffectiveDefaultSkills(ctx, agentType)
+	if err != nil {
+		return nil, err
+	}
+	return effectiveItems(rows, "default")
 }
 
 func validateResolvedItems(candidates []Item) ([]Item, error) {
@@ -184,39 +160,28 @@ func validateResolvedItems(candidates []Item) ([]Item, error) {
 	return items, nil
 }
 
-func queryItems(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Item, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+func effectiveItems[T store.ListEffectiveDefaultSkillsRow | store.ListEffectiveExplicitSkillsRow](rows []T, source string) ([]Item, error) {
 	var items []Item
 	var unavailable []string
-	for rows.Next() {
-		var item Item
-		var rawConfig []byte
-		var problem string
-		if err := rows.Scan(
-			&item.SkillID, &item.ManifestID, &item.ManifestVersion, &item.Name,
-			&item.PackageSHA256, &item.Source, &rawConfig, &item.configSchema, &problem,
-		); err != nil {
-			return nil, err
-		}
-		if problem != "" {
-			unavailable = append(unavailable, problem)
+	for _, raw := range rows {
+		row := store.ListEffectiveDefaultSkillsRow(raw)
+		if row.Problem != "" {
+			unavailable = append(unavailable, row.Problem)
 			continue
 		}
-		if err := json.Unmarshal(rawConfig, &item.Config); err != nil || item.Config == nil {
+		item := Item{
+			SkillID: row.SkillID, ManifestID: row.ManifestID, ManifestVersion: row.ManifestVersion,
+			Name: row.Name, PackageSHA256: row.PackageSha256, Source: source,
+			Description: row.Description, ThinkingEffort: OptionalFrontmatterThinkingEffort(row.FrontmatterExtra),
+		}
+		if err := json.Unmarshal(row.Config, &item.Config); err != nil || item.Config == nil {
 			return nil, newPolicyConflict("invalid Skill configuration", item.SkillID)
 		}
-		compiled, err := ValidateManifest(item.configSchema)
-		if err != nil || ValidateConfig(compiled, rawConfig) != nil {
+		compiled, err := ValidateManifest(row.ConfigSchema)
+		if err != nil || ValidateConfig(compiled, row.Config) != nil {
 			return nil, newPolicyConflict("invalid Skill configuration", item.SkillID)
 		}
 		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if len(unavailable) > 0 {
 		return nil, newPolicyConflict("invalid Skill references", unavailable...)

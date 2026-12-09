@@ -141,6 +141,14 @@ take precedence.
   Agent Service stores no Skill bytes. TeamHub configuration still selects
   versions; cached bytes confer no authority. Do not reintroduce Run Tokens,
   Run grants, Run-scoped resource snapshots, staging, or checkpoint hooks.
+- A delegated AlterEgo reads its frozen Skill pointers and effort from its
+  Execution Context. The Context instructions put the Skill reminder after
+  the static prefix marker. The initial brief carries the same reminder in
+  its rendered input. Tasks combine the Skill effort with the Agent's effort
+  by taking the higher level, then step down to the nearest advertised level
+  when needed. These settings travel on the operation while Runner readiness
+  uses the Agent's base configuration. This adds no network round trip or
+  file walk before `provider_ready`.
 - Agent Memory files and the recall summary come from one published document
   read at Context activation. The read-only files are inline Context View
   content, retained with the View rather than backed by a shared directory.

@@ -925,6 +925,16 @@ components:
             IDs or file paths, the completion standard, and what to report.
           minLength: 1
           maxLength: 20000
+        skills:
+          type: array
+          description: >-
+            Effective Skill names the Task must follow. Duplicates are removed
+            in first-seen order.
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
     AgentCreateTaskResponse:
       type: object
       description: The created and started delegated Task.

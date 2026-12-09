@@ -2081,6 +2081,21 @@ export interface components {
           document_id: components["schemas"]["Id"];
         };
     AgentRuntimeContextKey: string;
+    /** @enum {string} */
+    TaskSkillThinkingEffort:
+      | "none"
+      | "minimal"
+      | "low"
+      | "medium"
+      | "high"
+      | "xhigh"
+      | "max"
+      | "ultra";
+    AgentRuntimeTaskSkill: {
+      name: string;
+      description: string;
+      thinking_effort?: components["schemas"]["TaskSkillThinkingEffort"];
+    };
     AgentRuntimeInt64: string;
     /** @description Trusted identity of the shared Task directory this Context reads or writes. Present for a Room-bound Meta Context (role meta, no task_id) and for an alter_ego Context whose current Task generation is coordinated by a Room-bound Meta Context of the same Agent (role alter_ego, task_id required). The origin Room is that frozen coordinator's Room, never the Task Room. */
     AgentRuntimeSharedTaskScope: {
@@ -2112,6 +2127,10 @@ export interface components {
        * @enum {string}
        */
       room_kind?: "direct" | "collaboration";
+      /** @description Skill pointers frozen for an AlterEgo's Task generation. */
+      task_skills?: components["schemas"]["AgentRuntimeTaskSkill"][];
+      /** @description Highest thinking effort declared by the AlterEgo's selected Skills. */
+      task_thinking_effort?: components["schemas"]["TaskSkillThinkingEffort"];
       /** @enum {string} */
       target_residency: "active" | "suspended";
       state_revision: components["schemas"]["AgentRuntimePositiveInt64"];

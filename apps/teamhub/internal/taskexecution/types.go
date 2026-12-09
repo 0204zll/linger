@@ -20,6 +20,17 @@ type RunSpecV1 struct {
 	SchemaVersion      int             `json:"schema_version"`
 	ResultAgentActorID string          `json:"result_agent_actor_id"`
 	AttemptPolicy      AttemptPolicyV1 `json:"attempt_policy"`
+	SelectedSkills     []TaskSkillSpec `json:"selected_skills,omitempty"`
+	ThinkingEffort     string          `json:"thinking_effort,omitempty"`
+}
+
+// TaskSkillSpec records the Skill manifest selected when a Task was delegated.
+type TaskSkillSpec struct {
+	SkillID         string `json:"skill_id"`
+	Name            string `json:"name"`
+	Description     string `json:"description,omitempty"`
+	ManifestVersion string `json:"manifest_version"`
+	ThinkingEffort  string `json:"thinking_effort,omitempty"`
 }
 
 type AttemptPolicyV1 struct {

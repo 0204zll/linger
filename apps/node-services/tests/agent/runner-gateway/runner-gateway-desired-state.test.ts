@@ -7,6 +7,7 @@ import type {
   AgentToDaemonEnvelope,
   DaemonToAgentEnvelope,
   RunnerHello,
+  RuntimeConfig,
 } from "@linger/wire-contracts/runner-gateway/types";
 
 import {
@@ -97,7 +98,7 @@ const placement = (
     agentId: string;
     workspaceGrantId: string;
     assignmentRevision: number;
-    runtime: { type: "codex" | "claude"; model?: string };
+    runtime: RuntimeConfig;
   }> = {},
 ) => {
   const runtime = overrides.runtime ?? { type: "codex" as const };
@@ -138,7 +139,7 @@ const operationTarget = (
   overrides: Partial<{
     agentId: string;
     workspaceGrantId: string;
-    runtime: { type: "codex" | "claude"; model?: string };
+    runtime: RuntimeConfig;
   }> = {},
 ) => ({
   tenantId: "tenant-acme",
@@ -589,7 +590,9 @@ describe("RunnerGateway Agent Runner lifecycle", () => {
     const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
     placeAgent(
       gateway,
-      placement({ runtime: { type: "codex", model: "gpt-fast" } }),
+      placement({
+        runtime: { type: "codex", model: "gpt-fast", reasoning_effort: "none" },
+      }),
     );
     const greeting = hello();
     for (const diagnostic of greeting.runtime_diagnostics)
@@ -597,7 +600,8 @@ describe("RunnerGateway Agent Runner lifecycle", () => {
         diagnostic.models = ["gpt-fast", "gpt-deep"].map((id) => ({
           id,
           label: id,
-          allowed_reasoning_effort: [],
+          allowed_reasoning_effort: ["none", "low", "medium", "high"],
+          default_reasoning_effort: "none",
         }));
     const peer = new RecordingPeer();
     const connection = await gateway.acceptConnection(
@@ -606,7 +610,11 @@ describe("RunnerGateway Agent Runner lifecycle", () => {
       peer,
     );
     const ensure = requireCommand(peer, "agent_runner.ensure");
-    expect(ensure.runtime).toEqual({ type: "codex", model: "gpt-fast" });
+    expect(ensure.runtime).toEqual({
+      type: "codex",
+      model: "gpt-fast",
+      reasoning_effort: "none",
+    });
     await acknowledgeReady(connection, ensure);
 
     for (const target of [
@@ -617,11 +625,32 @@ describe("RunnerGateway Agent Runner lifecycle", () => {
       await expect(gateway.startOperation(target)).rejects.toThrow(
         "Agent Runner placement does not match Operation",
       );
-    await expect(
-      gateway.startOperation(
-        operationTarget({ runtime: { type: "codex", model: "gpt-fast" } }),
-      ),
-    ).resolves.toBeDefined();
+    const runtime = {
+      type: "codex",
+      model: "gpt-fast",
+      reasoning_effort: "xhigh",
+    } as const;
+    const target = operationTarget({ runtime });
+    expect(
+      gateway.prepareProvider(target, {
+        runtime,
+        sessionOptions: { thread_name: "Reviewer" },
+        session: { threadId: "thread-existing" },
+        contextViewRef: { view_digest: "a".repeat(64) },
+      }),
+    ).toBeDefined();
+    const operation = await gateway.startOperation(target);
+    void operation.result.catch(() => undefined);
+    const start = peer.sent.find(({ type }) => type === "operation.start");
+    if (start?.type !== "operation.start")
+      throw new Error("Expected operation.start");
+    expect(start.runner_revision).toBe(ensure.runner_revision);
+    expect(start.request.runtime).toEqual({
+      ...runtime,
+      reasoning_effort: "high",
+    });
+    expect(commands(peer, "agent_runner.ensure")).toHaveLength(1);
+    connection.disconnect();
   });
 
   it.each(["codex", "claude"] as const)(

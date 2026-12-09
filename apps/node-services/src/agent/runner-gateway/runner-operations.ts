@@ -317,13 +317,16 @@ export class RunnerOperations {
       .preparation()
       .requireEligibleRunner(target, target.request.runtime);
     const resolvedTarget = resolveOperationModel(target, model);
-    const desiredRunner = this.owners.lifecycle().desiredAssertOperation({
-      computerId: resolvedTarget.runnerId,
-      tenantId: resolvedTarget.tenantId,
-      agentId: resolvedTarget.agentId,
-      runtime: resolvedTarget.request.runtime,
-      workspaceGrantId: resolvedTarget.workspaceGrantId,
-    });
+    const desiredRunner = this.owners.lifecycle().desiredAssertOperation(
+      {
+        computerId: resolvedTarget.runnerId,
+        tenantId: resolvedTarget.tenantId,
+        agentId: resolvedTarget.agentId,
+        runtime: resolvedTarget.request.runtime,
+        workspaceGrantId: resolvedTarget.workspaceGrantId,
+      },
+      model,
+    );
     const connection = this.owners
       .connections()
       .getConnection(resolvedTarget.runnerId);

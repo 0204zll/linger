@@ -1,3 +1,4 @@
+import type { TaskSkill } from "../executor/context-ref.js";
 import type { InstructionTier } from "./instruction-tier.js";
 
 /**
@@ -154,4 +155,23 @@ export function renderAlterEgoTaskContext(
 - The current Task is ${trimmed}. Its requirement arrives in your input; later instructions from the Meta and approval results arrive in your private Inbox meta:<your-actor-id>:${trimmed}.
 - Write your outputs under ./playground/${trimmed}/.
 </task-context>`;
+}
+
+/** Points the AlterEgo to the selected Skills in its projected workspace. */
+export function renderTaskSkillReminder(skills: readonly TaskSkill[]): string {
+  const entries = skills.map(({ name, description }) => {
+    const summary = description
+      .replace(/\s+/gu, " ")
+      .trim()
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    return `- ${name} (\`.agents/skills/${name}/SKILL.md\`)${summary ? `: ${summary}` : ""}`;
+  });
+  return [
+    "<skill-reminder>",
+    "This Task requires the following Skills. Read each SKILL.md before starting and follow its workflow:",
+    ...entries,
+    "</skill-reminder>",
+  ].join("\n");
 }

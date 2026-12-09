@@ -177,6 +177,17 @@ export const createTaskInputSchema = z
       max: MAX_TASK_REQUIREMENT_CODE_POINTS,
       nonBlank: true,
     }),
+    skills: z
+      .array(
+        codePointString({
+          description: "Name of a Skill enabled for the calling Agent.",
+          max: 64,
+          nonBlank: true,
+        }),
+      )
+      .max(10)
+      .describe("Effective Skill names the Task must follow, in order.")
+      .optional(),
   })
   .strict()
   .describe(

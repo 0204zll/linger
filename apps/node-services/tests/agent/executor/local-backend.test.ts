@@ -30,7 +30,10 @@ import type {
   RunnerOperationTarget,
 } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import type { LocalRuntimeSettings } from "../../../src/agent/runtime-settings.js";
-import type { RunnerContextDebugInspector } from "../../../src/agent/runner-gateway/runner-gateway-context.js";
+import type {
+  LocalAgentRunnerOptions,
+  RunnerContextDebugInspector,
+} from "../../../src/agent/runner-gateway/runner-gateway-context.js";
 
 const CONTEXT_KEY = encodeExecutionContextRef({
   kind: "meta",
@@ -114,7 +117,9 @@ function completedOperation(
 
 function backendFixture(
   content: ContextViewContent,
-  ensureReady: () => Promise<number> = async () => 7,
+  ensureReady: (
+    options: LocalAgentRunnerOptions,
+  ) => Promise<number> = async () => 7,
   placedModel: LocalRuntimeModelDefinition = {
     id: "codex-default",
     label: "Codex default",
@@ -199,6 +204,69 @@ const SECOND = "b".repeat(64);
 const THIRD = "c".repeat(64);
 
 describe("Local Context Runtime backend", () => {
+  it.each([
+    ["pi", "none", "high", "high"],
+    ["codex", "low", "xhigh", "xhigh"],
+    ["claude", "max", "high", "max"],
+    ["antigravity", undefined, "low", "high"],
+  ] as const)(
+    "uses the Task's effort floor on %s without changing Runner readiness",
+    async (runtimeType, reasoningEffort, taskThinkingEffort, expected) => {
+      const ensureReady = vi.fn(async (_options: LocalAgentRunnerOptions) => 7);
+      const { backend, targets } = backendFixture(
+        viewContent(FIRST).content,
+        ensureReady,
+        {
+          id: "task-model",
+          label: "Task model",
+          allowedReasoningEffort: ["none", "low", "high", "xhigh", "max"],
+          defaultReasoningEffort: "high",
+        },
+      );
+      const base = requestFixture();
+      const ref = {
+        kind: "alter_ego",
+        agentId: base.ref.agentId,
+        taskId: "task-1",
+      } as const;
+      const contextKey = encodeExecutionContextRef(ref);
+      const activation = await backend.activate({
+        ...base,
+        ref,
+        taskThinkingEffort,
+        runtimeInstanceKey: contextKey,
+        viewPlan: { ref, contextKey, mappings: [] },
+        runtime: {
+          ...base.runtime,
+          model: "task-model",
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+          placement: { ...base.runtime.placement, runtimeType },
+        },
+      });
+      try {
+        await runOnce(activation, "run-1");
+        expect(ensureReady).toHaveBeenCalledOnce();
+        expect(ensureReady.mock.calls[0]?.[0]).toMatchObject({
+          placement: { runtimeType },
+        });
+        expect(ensureReady.mock.calls[0]?.[0]).toEqual(
+          reasoningEffort === undefined
+            ? expect.not.objectContaining({
+                reasoningEffort: expect.anything(),
+              })
+            : expect.objectContaining({ reasoningEffort }),
+        );
+        expect(targets.at(-1)?.request.runtime).toEqual({
+          type: runtimeType,
+          model: "task-model",
+          reasoning_effort: expected,
+        });
+      } finally {
+        await activation.deactivate();
+      }
+    },
+  );
+
   it("waits for the reconnected Runner revision before preparing CLI credentials", async () => {
     let revision = 7;
     const credentials = vi.fn(async (input: { runnerRevision: number }) => {

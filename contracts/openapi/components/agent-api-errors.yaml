@@ -146,6 +146,20 @@ components:
           items:
             type: string
             maxLength: 64
+        unknown_skills:
+          type: array
+          description: Requested Skill names outside the calling Agent's effective set.
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 64
+        available_skills:
+          type: array
+          description: Effective Skill names the calling Agent can delegate.
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 64
         retry_after_seconds:
           type: integer
           minimum: 0

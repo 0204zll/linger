@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/skill"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/taskexecution"
+	agentapi "github.com/simplexai-labs/linger/contracts-go/teamhubagentapi"
+	internalapi "github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 )
 
 type delegatedTaskResponse struct {
@@ -205,6 +210,94 @@ func TestMetaDelegatesTaskToItsOwnAlterEgo(t *testing.T) {
 			t.Fatalf("forbidden delegation created Tasks: %d -> %d", before, got)
 		}
 	})
+}
+
+func TestDelegationFreezesEffectiveTaskSkills(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice, issued, roomID := newAgentCLIIdentity(t)
+	const name, description = "review-deck", "Check a deck against its brief."
+	const skillID = "skill_delegation_review"
+	archive, err := skill.ArchiveSkillMarkdown([]byte("---\nname: " + name + "\ndescription: " + description + "\nthinking-effort: XHIGH\n---\nReview all slides.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.seedSkillPackage(acmeTenant, "actor_acme_alice", map[string]any{
+		"skill_id": skillID, "manifest_version": "1.0.0", "description": description, "config_schema": map[string]any{},
+	}, archive)
+	bindingPath := "/v0/tenants/" + acmeTenant + "/agents/actor_acme_official/skill-bindings/" + skillID
+	bind := func(revision int, enabled bool) {
+		t.Helper()
+		status, _, body := env.request(alice, http.MethodPut, bindingPath, map[string]any{
+			"expected_binding_version": revision, "manifest_version": "1.0.0", "enabled": enabled, "config": map[string]any{},
+		}, fmt.Sprintf("delegate-skill-binding-%d", revision))
+		if status != http.StatusOK {
+			t.Fatalf("binding=%d %s", status, body)
+		}
+	}
+	bind(1, true)
+	post := func(invocation string, names ...string) (int, []byte) {
+		t.Helper()
+		status, _, body := taskWorkerJSONRequest(t, env, http.MethodPost, "/api/agent/v1/tasks", issued.AccessToken, map[string]any{
+			"invocation_id": mcpCreationInvocationID(invocation), "name": "Build a deck",
+			"requirement": "Build and review the deck.", "skills": names,
+		}, taskDelegationRoomContext(roomID))
+		return status, body
+	}
+	status, body := post("select-skills", " pptx ", name, "pptx")
+	var created delegatedTaskResponse
+	if status != http.StatusOK || json.Unmarshal(body, &created) != nil || created.TaskID == "" {
+		t.Fatalf("delegation=%d %s", status, body)
+	}
+	var specJSON []byte
+	if err := env.pool.QueryRow(t.Context(), "SELECT spec FROM task_execution_generations WHERE task_id=$1", created.TaskID).Scan(&specJSON); err != nil {
+		t.Fatal(err)
+	}
+	var spec taskexecution.RunSpecV1
+	if err := json.Unmarshal(specJSON, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.SelectedSkills) != 2 || spec.SelectedSkills[0].Name != "pptx" ||
+		spec.SelectedSkills[0].ThinkingEffort != "high" || spec.SelectedSkills[0].ManifestVersion == "" ||
+		spec.SelectedSkills[1] != (taskexecution.TaskSkillSpec{
+			SkillID: skillID, Name: name, Description: description, ManifestVersion: "1.0.0", ThinkingEffort: "xhigh",
+		}) || spec.ThinkingEffort != "xhigh" {
+		t.Fatalf("Task spec=%s", specJSON)
+	}
+	bind(2, false)
+	status, body = post("select-skills", "pptx", name)
+	var replay delegatedTaskResponse
+	if status != http.StatusOK || json.Unmarshal(body, &replay) != nil || !replay.DuplicateRequest || replay.TaskID != created.TaskID {
+		t.Fatalf("delegation replay=%d %s", status, body)
+	}
+	if status, body = post("select-skills", name, "pptx"); status != http.StatusConflict {
+		t.Fatalf("reordered Skill selection=%d %s", status, body)
+	}
+	status, body = post("invalid-skills", name, "missing-skill")
+	var invalid agentapi.AgentApiErrorEnvelope
+	if status != http.StatusBadRequest || json.Unmarshal(body, &invalid) != nil ||
+		invalid.Error.Code != agentapi.AgentApiErrorCodeInvalidRequest || invalid.Error.Details == nil ||
+		invalid.Error.Details.UnknownSkills == nil || !slices.Equal(*invalid.Error.Details.UnknownSkills, []string{name, "missing-skill"}) ||
+		invalid.Error.Details.AvailableSkills == nil || !slices.Contains(*invalid.Error.Details.AvailableSkills, "pptx") ||
+		slices.Contains(*invalid.Error.Details.AvailableSkills, name) {
+		t.Fatalf("invalid Skill selection=%d %s", status, body)
+	}
+	if got := countRows(t, env, `SELECT count(*) FROM work_items WHERE title='Build a deck'`); got != 1 {
+		t.Fatalf("delegated Tasks=%d want=1", got)
+	}
+	status, body = agentRuntimeStateRequest(t, env.server.Config.Handler, http.MethodPost, "/v0/agent-runtime/contexts", teamHubInternalToken, map[string]any{
+		"target_residency": "active",
+		"ref":              map[string]any{"kind": "alter_ego", "agent_id": acmeOfficialAgentManagementID, "task_id": created.TaskID},
+	})
+	var ensured struct {
+		Context internalapi.AgentExecutionContext `json:"context"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &ensured) != nil ||
+		ensured.Context.TaskThinkingEffort == nil || *ensured.Context.TaskThinkingEffort != "xhigh" ||
+		ensured.Context.TaskSkills == nil || len(*ensured.Context.TaskSkills) != 2 ||
+		(*ensured.Context.TaskSkills)[0].Name != "pptx" || (*ensured.Context.TaskSkills)[1].Name != name ||
+		(*ensured.Context.TaskSkills)[1].Description != description {
+		t.Fatalf("AlterEgo Context with frozen Skills=%d %s", status, body)
+	}
 }
 
 func TestDelegatedRunningTasksAreCappedPerAgent(t *testing.T) {

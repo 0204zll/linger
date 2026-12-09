@@ -1753,6 +1753,10 @@ export interface components {
       existing_message_id?: string;
       interaction_id?: string;
       ready_backends?: string[];
+      /** @description Requested Skill names outside the calling Agent's effective set. */
+      unknown_skills?: string[];
+      /** @description Effective Skill names the calling Agent can delegate. */
+      available_skills?: string[];
       retry_after_seconds?: number;
     };
     /** @description Safe error detail returned by the TeamHub Agent API. */
@@ -2303,6 +2307,8 @@ export interface components {
       name: string;
       /** @description Self-contained plain-text brief: the work, the origin Room context it needs, Document IDs or file paths, the completion standard, and what to report. */
       requirement: string;
+      /** @description Effective Skill names the Task must follow. Duplicates are removed in first-seen order. */
+      skills?: string[];
     };
     /** @description The created and started delegated Task. */
     AgentCreateTaskResponse: {

@@ -30,6 +30,7 @@ import { createTeamHubRuntimeStateClientFake } from "../test-support/teamhub-run
 import {
   encodeExecutionContextRef,
   type ExecutionContextRef,
+  type TaskSkill,
 } from "../../../src/agent/executor/context-ref.js";
 import {
   createAgentLogger,
@@ -71,6 +72,47 @@ vi.mock("node:timers/promises", async (importOriginal) => {
 });
 
 describe("RunLoop", () => {
+  it.each([false, true])(
+    "renders selected Skill pointers only on the first Task input (continuation=%s)",
+    async (continuesContext) => {
+      const harness = createHarness(
+        undefined,
+        undefined,
+        undefined,
+        { threadId: "thread-1" },
+        { kind: "alter_ego", agentId: "agent-1", taskId: "task-1" },
+        undefined,
+        { taskSkills: [{ name: "pptx", description: "Build a deck." }] },
+      );
+      const claim = harness.state.claimLocalRun.bind(harness.state);
+      vi.spyOn(harness.state, "claimLocalRun").mockImplementation(() => {
+        const run = claim();
+        return run ? { ...run, continuesContext } : null;
+      });
+      const run = new FakeRun();
+      harness.provider.runs.push(run);
+      enqueue(
+        harness.state,
+        message("Build the slides.", "meta:agent-1:task-1"),
+      );
+      harness.execution.start();
+      await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+      const input = harness.provider.starts[0]!.input;
+      if (input.type !== "text") throw new Error("Expected text input");
+      expect(input.text).toContain("Build the slides.");
+      if (continuesContext) {
+        expect(input.text).not.toContain("<skill-reminder>");
+      } else {
+        expect(input.text).toContain(
+          "- pptx (`.agents/skills/pptx/SKILL.md`): Build a deck.",
+        );
+      }
+      run.complete("done");
+      await harness.execution.drain({ cancelActive: false });
+      harness.state.close();
+    },
+  );
+
   it.each([
     { continuesContext: false, materialized: false, expected: false },
     { continuesContext: true, materialized: false, expected: true },
@@ -5034,6 +5076,7 @@ const createHarness = (
     readonly prepareInput?: ExecutorFeaturePorts["prepareInput"];
     readonly onRunEvent?: ExecutorFeaturePorts["onRunEvent"];
     readonly replyRhythmSettings?: ReplyRhythmSettings;
+    readonly taskSkills?: readonly TaskSkill[];
   },
 ) => {
   const state =
@@ -5065,6 +5108,7 @@ const createHarness = (
   };
   const execution = new RunLoop({
     executionContextRef,
+    ...(features?.taskSkills ? { taskSkills: features.taskSkills } : {}),
     logger,
     provider,
     runtimeName: "pi",

@@ -989,16 +989,19 @@ const taskCreate = definition(
     "--requirement-file": flag(
       "Read the requirement from a UTF-8 file, or - for stdin.",
     ),
+    "--skill": flag("Effective Skill name. Repeat for up to 10 Skills.", true),
   },
   async (args, reader) => {
     assertPositionals(args, 0);
     const inline = option(args, "--requirement");
     const file = option(args, "--requirement-file");
+    const skills = values(args, "--skill");
     oneOf(args, ["--requirement", "--requirement-file"]);
     return {
       input: await validate("create_task", {
         name: requiredOption(args, "--name"),
         requirement: inline ?? (await reader.text(file!, "--requirement-file")),
+        ...(skills.length ? { skills } : {}),
       }),
     };
   },

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -127,6 +128,42 @@ func OptionalFrontmatterVersion(extra []byte) string {
 	}
 	version, _ := values["version"].(string)
 	return strings.TrimSpace(version)
+}
+
+var thinkingEffortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+
+// ThinkingEffortRank orders canonical Skill efforts from lowest to highest.
+// An absent or unrecognized effort ranks below none.
+func ThinkingEffortRank(effort string) int {
+	return slices.Index(thinkingEffortOrder, effort)
+}
+
+func normalizeThinkingEffort(effort string) string {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort == "off" {
+		return "none"
+	}
+	if ThinkingEffortRank(effort) < 0 {
+		return ""
+	}
+	return effort
+}
+
+// OptionalFrontmatterThinkingEffort reads thinking-effort before effort.
+// Older sealed manifests may contain unnormalized or unrecognized values.
+func OptionalFrontmatterThinkingEffort(extra []byte) string {
+	var values map[string]any
+	if json.Unmarshal(extra, &values) != nil {
+		return ""
+	}
+	for _, key := range []string{"thinking-effort", "effort"} {
+		if value, ok := values[key].(string); ok {
+			if effort := normalizeThinkingEffort(value); effort != "" {
+				return effort
+			}
+		}
+	}
+	return ""
 }
 
 func looksLikeZIP(content []byte) bool {
@@ -414,6 +451,16 @@ func decodePackageFrontmatter(data []byte) (PackageFrontmatter, error) {
 	}
 	if matter.AllowedTools, err = optionalFrontmatterString(raw, "allowed-tools"); err != nil {
 		return PackageFrontmatter{}, err
+	}
+	for _, key := range []string{"thinking-effort", "effort"} {
+		if value, present := raw[key]; present {
+			text, _ := value.(string)
+			effort := normalizeThinkingEffort(text)
+			if effort == "" {
+				return PackageFrontmatter{}, fmt.Errorf("frontmatter %s must be one of %s, or off", key, strings.Join(thinkingEffortOrder, ", "))
+			}
+			raw[key] = effort
+		}
 	}
 	if metadata, present := raw["metadata"]; present && metadata != nil {
 		values, ok := metadata.(map[string]any)

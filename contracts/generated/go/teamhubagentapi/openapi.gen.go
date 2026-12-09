@@ -1667,7 +1667,9 @@ type AgentApiErrorCode string
 
 // AgentApiErrorDetails Machine-readable facts a failure carries for the CLI to act on. A search_key_requested failure names the card it posted and the backend it shows; a quota or rate limit names the backend and the other backends ready now.
 type AgentApiErrorDetails struct {
-	Backend *string `json:"backend,omitempty"`
+	// AvailableSkills Effective Skill names the calling Agent can delegate.
+	AvailableSkills *[]string `json:"available_skills,omitempty"`
+	Backend         *string   `json:"backend,omitempty"`
 
 	// ExistingMessageId Identifier of the earlier visible Message in the same Run that matched a rejected duplicate_message send.
 	ExistingMessageId *string `json:"existing_message_id,omitempty"`
@@ -1680,6 +1682,9 @@ type AgentApiErrorDetails struct {
 	Reason            *AgentApiErrorDetailsReason `json:"reason,omitempty"`
 	RetryAfterSeconds *int                        `json:"retry_after_seconds,omitempty"`
 	RoomId            *string                     `json:"room_id,omitempty"`
+
+	// UnknownSkills Requested Skill names outside the calling Agent's effective set.
+	UnknownSkills *[]string `json:"unknown_skills,omitempty"`
 }
 
 // AgentApiErrorDetailsOrigin requested when the command named the backend the card shows; suggested when it named none and TeamHub picked one.
@@ -1878,6 +1883,9 @@ type AgentCreateTaskRequest struct {
 
 	// Requirement Self-contained plain-text brief: the work, the origin Room context it needs, Document IDs or file paths, the completion standard, and what to report.
 	Requirement string `json:"requirement"`
+
+	// Skills Effective Skill names the Task must follow. Duplicates are removed in first-seen order.
+	Skills *[]string `json:"skills,omitempty"`
 }
 
 // AgentCreateTaskResponse The created and started delegated Task.

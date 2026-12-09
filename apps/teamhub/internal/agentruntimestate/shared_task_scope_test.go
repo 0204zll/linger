@@ -7,7 +7,7 @@ import (
 
 func TestSharedTaskScopeUsesFrozenCoordinatorRoom(t *testing.T) {
 	roomMeta := `["meta","agent-a","room","room-origin"]`
-	coordinators := map[taskCoordinatorKey]string{
+	coordinators := map[taskContextKey]string{
 		{"tenant-a", "task-shared"}:      roomMeta,
 		{"tenant-a", "task-cross-room"}:  `["meta","agent-a"]`,
 		{"tenant-a", "task-other-agent"}: `["meta","agent-b","room","room-origin"]`,
@@ -32,7 +32,7 @@ func TestSharedTaskScopeUsesFrozenCoordinatorRoom(t *testing.T) {
 		{"alter_ego coordinator", "tenant-a", ContextRef{Kind: "alter_ego", AgentID: "agent-a", TaskID: "task-alter-ego"}, nil},
 		{"other tenant", "tenant-a", ContextRef{Kind: "alter_ego", AgentID: "agent-a", TaskID: "task-tenant"}, nil},
 	} {
-		if got := sharedTaskScope(test.tenant, test.ref, coordinators); !reflect.DeepEqual(got, test.want) {
+		if got := sharedTaskScope(test.tenant, test.ref, coordinators[taskContextKey{test.tenant, test.ref.TaskID}]); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s: scope=%+v want %+v", test.name, got, test.want)
 		}
 	}

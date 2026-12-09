@@ -25,9 +25,13 @@ func (a *App) createAgentTask(c *gin.Context) {
 		a.writeInvalidAgentTask(c)
 		return
 	}
-	result, err := a.taskDelegation.Create(c.Request.Context(), token, taskdelegation.CreateInput{
+	input := taskdelegation.CreateInput{
 		InvocationID: request.InvocationId, Name: request.Name, Requirement: request.Requirement,
-	})
+	}
+	if request.Skills != nil {
+		input.Skills = *request.Skills
+	}
+	result, err := a.taskDelegation.Create(c.Request.Context(), token, input)
 	if a.writeAgentTaskError(c, err) {
 		return
 	}
@@ -162,7 +166,13 @@ func (a *App) writeAgentTaskError(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
+	var unavailable *taskdelegation.UnavailableSkillsError
 	switch {
+	case errors.As(err, &unavailable):
+		a.writeAgentAPIErrorWithDetails(c, http.StatusBadRequest, teamhubagentapi.AgentApiErrorCodeInvalidRequest,
+			"Requested Skills are outside this Agent's effective Skill set", &teamhubagentapi.AgentApiErrorDetails{
+				UnknownSkills: &unavailable.Unknown, AvailableSkills: &unavailable.Available,
+			})
 	case errors.Is(err, taskdelegation.ErrInvalid), errors.Is(err, agentauth.ErrInvalid):
 		a.writeInvalidAgentTask(c)
 	case errors.Is(err, agentauth.ErrCredentialInvalid):

@@ -1008,7 +1008,7 @@ describe("RunnerGateway", () => {
           runtime: {
             type: "codex",
             model: "gpt-6-astra",
-            reasoning_effort: "low",
+            reasoning_effort: "xhigh",
           },
         }),
       );

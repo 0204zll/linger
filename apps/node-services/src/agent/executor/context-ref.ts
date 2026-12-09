@@ -1,7 +1,13 @@
+import type { components } from "@linger/wire-contracts/teamhub-internal/types";
 import type { AgentId } from "./types.js";
 
 export type TaskId = string;
 export type DocumentId = string;
+export type TaskSkill = Readonly<
+  components["schemas"]["AgentRuntimeTaskSkill"]
+>;
+export type TaskThinkingEffort =
+  components["schemas"]["TaskSkillThinkingEffort"];
 
 export interface MetaExecutionContextRef {
   readonly kind: "meta";
@@ -215,6 +221,8 @@ export interface ContextCompactionState {
 export interface ExecutionContextRecord {
   readonly ref: ExecutionContextRef;
   readonly roomKind?: MetaRoomKind;
+  readonly taskSkills?: readonly TaskSkill[];
+  readonly taskThinkingEffort?: TaskThinkingEffort;
   readonly sharedTaskScope?: SharedTaskScope;
   readonly targetResidency: ContextTargetResidency;
   readonly terminalReason?: "room_deleted" | "context_deleted";

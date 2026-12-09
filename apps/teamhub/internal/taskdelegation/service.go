@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,13 +18,16 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/skill"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/taskexecution"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/tenantmembership"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
 const (
-	createTaskTool = "create_task"
+	createTaskTool    = "create_task"
+	maxSelectedSkills = 10
 	// MaxRunningTasks bounds concurrent AlterEgos competing for one Computer.
 	MaxRunningTasks = 10
 )
@@ -38,10 +42,23 @@ var (
 	invocationPattern = regexp.MustCompile(`^agent-invocation-sha256:[a-f0-9]{64}$`)
 )
 
+// CreateInput is the brief and Skill selection submitted by a Room Meta.
 type CreateInput struct {
 	InvocationID string
 	Name         string
 	Requirement  string
+	Skills       []string
+}
+
+// UnavailableSkillsError describes requested names outside the Agent's effective Skill set.
+type UnavailableSkillsError struct {
+	Unknown   []string
+	Available []string
+}
+
+// Error describes the invalid selection.
+func (e *UnavailableSkillsError) Error() string {
+	return "requested Skills are outside the Agent's effective Skill set"
 }
 
 type CreateResult struct {
@@ -75,6 +92,10 @@ func (s *Service) Create(
 		utf8.RuneCountInString(input.Name) > 120 || utf8.RuneCountInString(input.Requirement) > 20000 {
 		return CreateResult{}, ErrInvalid
 	}
+	var err error
+	if input.Skills, err = normalizeSkillNames(input.Skills); err != nil {
+		return CreateResult{}, err
+	}
 	if s == nil || s.pool == nil || s.contexts == nil {
 		return CreateResult{}, ErrUnavailable
 	}
@@ -95,6 +116,12 @@ func (s *Service) Create(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	queries := store.New(tx)
+	if len(input.Skills) > 0 {
+		// Skill policy writers take this lock before Agent and Room locks.
+		if err := queries.AcquireUnifiedSkillPolicySharedLock(ctx); err != nil {
+			return CreateResult{}, err
+		}
+	}
 	// Take per-Agent advisory locks before any row lock or room-mutation fence:
 	// Work Room creation takes tenantmembership.LockAgent, and both Room and Agent
 	// deletion acquire it before agent_registrations and room-mutation locks.
@@ -130,6 +157,21 @@ func (s *Service) Create(
 		}
 		return CreateResult{TaskID: stored.TaskID, Replay: true}, nil
 	}
+	var selectedSkills []taskexecution.TaskSkillSpec
+	var thinkingEffort string
+	if len(input.Skills) > 0 {
+		effective, _, err := skill.ResolveEffectiveInTx(ctx, tx, skill.Identity{
+			AgentID: authorization.AgentID, AgentActorID: authorization.AgentActorID,
+			TenantID: authorization.TenantID, AgentType: authorization.AgentType,
+		})
+		if err != nil {
+			return CreateResult{}, err
+		}
+		selectedSkills, thinkingEffort, err = selectTaskSkills(input.Skills, effective)
+		if err != nil {
+			return CreateResult{}, err
+		}
+	}
 	if _, err := queries.LockActiveRoomForMutation(ctx, authorization.RoomID); errors.Is(err, pgx.ErrNoRows) {
 		return CreateResult{}, ErrForbidden
 	} else if err != nil {
@@ -163,6 +205,7 @@ func (s *Service) Create(
 		TenantID: authorization.TenantID, OriginRoomID: authorization.RoomID,
 		Agent: agent, AgentManagementID: authorization.AgentID, Sponsor: sponsor,
 		Name: input.Name, Requirement: input.Requirement,
+		SelectedSkills: selectedSkills, ThinkingEffort: thinkingEffort,
 		SourceKey: "task_delegation:" + operationKey(authorization, input.InvocationID),
 		Quiet:     quiet,
 	})
@@ -203,12 +246,64 @@ func startedByProactiveWake(ctx context.Context, queries *store.Queries, authori
 }
 
 func hashRequest(input CreateInput) ([]byte, error) {
-	encoded, err := json.Marshal([]string{input.Name, input.Requirement})
+	// Requests without Skills keep the same receipt hash across upgrades.
+	encoded, err := json.Marshal(append([]string{input.Name, input.Requirement}, input.Skills...))
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(encoded)
 	return digest[:], nil
+}
+
+func normalizeSkillNames(names []string) ([]string, error) {
+	if len(names) > maxSelectedSkills {
+		return nil, ErrInvalid
+	}
+	var normalized []string
+	for _, name := range names {
+		if utf8.RuneCountInString(name) > 64 {
+			return nil, ErrInvalid
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, ErrInvalid
+		}
+		if !slices.Contains(normalized, name) {
+			normalized = append(normalized, name)
+		}
+	}
+	return normalized, nil
+}
+
+func selectTaskSkills(names []string, effective []skill.Item) ([]taskexecution.TaskSkillSpec, string, error) {
+	byName := make(map[string]skill.Item, len(effective))
+	available := make([]string, 0, len(effective))
+	for _, item := range effective {
+		byName[item.Name] = item
+		available = append(available, item.Name)
+	}
+	selected := make([]taskexecution.TaskSkillSpec, 0, len(names))
+	var unknown []string
+	highest := ""
+	for _, name := range names {
+		item, exists := byName[name]
+		if !exists {
+			unknown = append(unknown, name)
+			continue
+		}
+		selected = append(selected, taskexecution.TaskSkillSpec{
+			SkillID: item.SkillID, Name: item.Name, Description: item.Description,
+			ManifestVersion: item.ManifestVersion, ThinkingEffort: item.ThinkingEffort,
+		})
+		if skill.ThinkingEffortRank(item.ThinkingEffort) > skill.ThinkingEffortRank(highest) {
+			highest = item.ThinkingEffort
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(available)
+		return nil, "", &UnavailableSkillsError{Unknown: unknown, Available: available}
+	}
+	return selected, highest, nil
 }
 
 func operationKey(authorization agentauth.Authorization, invocationID string) string {

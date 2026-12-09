@@ -306,6 +306,40 @@ describe("context-instructions feature", () => {
       }),
     ).toContain('"display_name":"Research Partner"');
   });
+
+  it("keeps Task Skills after the static marker", () => {
+    const { context } = makeTestFeatureContext({
+      ref: { kind: "alter_ego", agentId: "agent-1", taskId: "task-1" },
+    });
+    const facts = {
+      connectedApps: false,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      instructionTier: "full" as const,
+    };
+    const features = [createContextInstructionsFeature()];
+    const baseline = composeContextFeatures({ context, features });
+    const selected = composeContextFeatures({
+      context: {
+        ...context,
+        taskSkills: [
+          {
+            name: "review-deck",
+            description: "Review slides.",
+            thinking_effort: "high",
+          },
+        ],
+      },
+      features,
+    });
+    const instructions = selected.contextInstructions(facts)!;
+    const reminder =
+      "<skill-reminder>\nThis Task requires the following Skills. Read each SKILL.md before starting and follow its workflow:\n- review-deck (`.agents/skills/review-deck/SKILL.md`): Review slides.\n</skill-reminder>";
+    expect(staticPrefixBeforeMarker(instructions)).toBe(
+      staticPrefixBeforeMarker(baseline.contextInstructions(facts)!),
+    );
+    expect(instructions.split(STATIC_PREFIX_END_MARKER)[1]).toContain(reminder);
+  });
 });
 
 function staticPrefixBeforeMarker(instructions: string): string {
