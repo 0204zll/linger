@@ -899,6 +899,10 @@ describe("Room navigation pins", () => {
     const input = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Rename Design Ops",
     });
+    expect(input.closest("[data-renaming='true']")).toHaveClass(
+      "workspace-nav-row",
+      "room-nav-row-renaming",
+    );
     expect(input).toHaveFocus();
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe("Design Ops".length);

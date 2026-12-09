@@ -447,4 +447,38 @@ describe("Select", () => {
       });
     }
   });
+
+  it("disables itself and never mounts an empty popup when no options are provided", () => {
+    const { rerender } = render(
+      <Select
+        aria-label="Model"
+        onValueChange={vi.fn()}
+        placeholder="No models available"
+        value=""
+      >
+        {null}
+      </Select>,
+    );
+    const trigger = screen.getByRole("combobox", { name: "Model" });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveTextContent("No models available");
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-select-portal]")).toBeNull();
+
+    // Repopulating options re-enables the trigger without popping open unprompted.
+    rerender(
+      <Select
+        aria-label="Model"
+        onValueChange={vi.fn()}
+        placeholder="No models available"
+        value="gpt-5"
+      >
+        <SelectItem value="gpt-5">GPT-5</SelectItem>
+      </Select>,
+    );
+    expect(trigger).toBeEnabled();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
 });

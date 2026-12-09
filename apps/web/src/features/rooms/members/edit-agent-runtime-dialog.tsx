@@ -281,7 +281,10 @@ export function EditAgentRuntimeDialog({
           </SettingSelect>
           <SettingSelect
             aria-label={t(agentRuntimeMessages.modelLabel)}
-            disabled={field === "reasoning"}
+            disabled={
+              field === "reasoning" ||
+              (selection.modelOptions.length === 0 && !model)
+            }
             label={t(agentRuntimeMessages.model)}
             onValueChange={selection.selectModel}
             placeholder={t(agentRuntimeMessages.noModels)}

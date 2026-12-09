@@ -515,7 +515,7 @@ export function NavRowInlineRename({
 
   return (
     <div
-      className="room-nav-row-renaming flex min-h-14 items-center gap-2 rounded-lg px-2 py-2"
+      className="workspace-nav-row room-nav-row-renaming flex min-h-14 items-center gap-2 rounded-lg px-2 py-2"
       data-renaming="true"
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {

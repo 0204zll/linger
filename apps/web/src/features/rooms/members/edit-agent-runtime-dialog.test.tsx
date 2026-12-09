@@ -590,7 +590,11 @@ describe("EditAgentRuntimeDialog", () => {
       queryClient,
     });
     await choose("Runtime", "Claude Code", "Sign-in required");
-    expect(setting("Model")).toHaveTextContent("No models available");
+    const emptyModelTrigger = setting("Model");
+    expect(emptyModelTrigger).toHaveTextContent("No models available");
+    expect(emptyModelTrigger).toBeDisabled();
+    fireEvent.click(emptyModelTrigger);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save Runtime" })).toBeDisabled();
 
     await act(async () => {

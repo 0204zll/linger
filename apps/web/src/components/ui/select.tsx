@@ -73,6 +73,11 @@ export function Select({
     [children],
   );
   const selectedIndex = options.findIndex((option) => option.value === value);
+  const isDisabled = disabled || options.length === 0;
+  if (open && isDisabled) {
+    setOpen(false);
+  }
+  const isOpen = open && !isDisabled;
 
   function close(focusTrigger = false) {
     setOpen(false);
@@ -82,8 +87,8 @@ export function Select({
   return (
     <>
       <button
-        aria-controls={open ? listboxId : undefined}
-        aria-expanded={open}
+        aria-controls={isOpen ? listboxId : undefined}
+        aria-expanded={isOpen}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid || undefined}
         aria-label={ariaLabel}
@@ -96,11 +101,16 @@ export function Select({
               ? "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 text-left font-mono text-[11px] font-medium tracking-[-0.01em] text-foreground/80 transition-[color,background-color,box-shadow] duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
               : "ui-field-control flex min-w-0 items-center justify-between gap-2 px-3 text-left text-sm text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
         } ${className}`}
-        disabled={disabled}
+        disabled={isDisabled}
         id={id}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => {
+          if (!isDisabled) setOpen((current) => !current);
+        }}
         onKeyDown={(event) => {
-          if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
+          if (
+            !isDisabled &&
+            ["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)
+          ) {
             event.preventDefault();
             setOpen(true);
           }
@@ -118,12 +128,12 @@ export function Select({
             placeholder}
         </span>
         <Icon
-          className={`shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+          className={`shrink-0 text-muted-foreground transition-transform ${isOpen ? "rotate-180" : ""}`}
           icon={ArrowDown01Icon}
           size={variant === "subtle" ? 12 : 14}
         />
       </button>
-      {open ? (
+      {isOpen ? (
         <Suspense fallback={null}>
           <SelectPopup
             align={align}
