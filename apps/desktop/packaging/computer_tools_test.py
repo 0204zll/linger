@@ -54,6 +54,8 @@ def stage(root, target):
     files = {
         PLAYWRIGHT_ENTRY: b"console.log('playwright')\n",
         PI_EXTENSION: b"export default {}\n",
+        "extensions/pi-ui-masking.mjs": b"export {}\n",
+        "extensions/pi-think-gears.mjs": b"export {}\n",
         pi: b"#!/bin/sh\n" if not target.startswith("win32-") else b"MZ",
         "node_modules/native/prebuilt.node": MACHO,
     }
@@ -180,7 +182,7 @@ class ComputerToolsTest(unittest.TestCase):
         with tarfile.open(archive, "w:gz") as out:
             out.add(app, arcname="Linger")
         self.assertEqual(computer_tools.verify_archive(archive, "Linger/resources/", "linux-x64"),
-                         4 + len(FROZEN["quickjs"]))
+                         6 + len(FROZEN["quickjs"]))
 
         resources, _ = self.resources("win32-x64")
         archive = os.path.join(self.root, "Linger.zip")
@@ -190,7 +192,7 @@ class ComputerToolsTest(unittest.TestCase):
                     path = os.path.join(root, name)
                     out.write(path, "Linger/resources/" + os.path.relpath(path, resources))
         self.assertEqual(computer_tools.verify_archive(archive, "Linger/resources/", "win32-x64"),
-                         5 + len(FROZEN["quickjs"]))
+                         7 + len(FROZEN["quickjs"]))
 
         bare = os.path.join(self.root, "bare.tar.gz")
         with tarfile.open(bare, "w:gz") as out:
@@ -328,7 +330,8 @@ class MacSigningTest(unittest.TestCase):
             swiftc_bin, sdk_dir = toolchain
             out_bin = os.path.join(tempfile.mkdtemp(prefix="lws-query-test-"), "linger-window-share")
             self.addCleanup(shutil.rmtree, os.path.dirname(out_bin), True)
-            subprocess.run([swiftc_bin, "-sdk", sdk_dir, "-O", swift_path, "-o", out_bin], check=True)
+            floating_pip_path = os.path.join(HERE, "mac", "FloatingPIP.swift")
+            subprocess.run([swiftc_bin, "-sdk", sdk_dir, "-O", swift_path, floating_pip_path, "-o", out_bin], check=True)
             with subprocess.Popen(
                 [out_bin, "--query-daemon"],
                 stdin=subprocess.PIPE,

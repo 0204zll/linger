@@ -18,6 +18,8 @@ export const stageFixtureComputerTools = async (
   const piEntry = piRuntimeEntry(target);
   const files = [
     "extensions/pi-mcp.mjs",
+    "extensions/pi-ui-masking.mjs",
+    "extensions/pi-think-gears.mjs",
     "node_modules/@playwright/mcp/cli.js",
     piEntry,
     ...QUICKJS_TOOL_ASSETS,
