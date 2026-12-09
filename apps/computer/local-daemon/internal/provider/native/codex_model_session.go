@@ -13,19 +13,30 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
 
 const (
-	codexModelSessionIdle = 10 * time.Minute
+	codexModelSessionIdle = defaultModelSessionIdle
 	// codexModelSessionMaxInput retires a thread once one turn's prompt
 	// reaches it, so a session's history never crowds the context window.
-	codexModelSessionMaxInput  int64 = 150_000
+	codexModelSessionMaxInput  int64 = defaultModelSessionMaxInput
 	codexModelSessionStartup         = 30 * time.Second
 	codexModelSessionStopGrace       = 3 * time.Second
+	// codexModelDeltaStopGrace bounds waiting for the delta sender goroutine
+	// to exit on canceled or aborted turns so normal turns always join cleanly
+	// before runTurn returns while a permanently stuck callback cannot deadlock
+	// shutdown.
+	codexModelDeltaStopGrace = 500 * time.Millisecond
+	// codexModelDeltaChunkBytes caps each coalesced delta chunk passed to
+	// OnDelta well below the 64 KiB runner-gateway frame limit.
+	codexModelDeltaChunkBytes = 32 * 1024
+	// codexModelDeltaMaxBytes caps coalesced pending deltas when a consumer
+	// stalls completely; exceeding it aborts streaming for the rest of the turn
+	// so downstream extractors keep an exact prefix with no middle gaps.
+	codexModelDeltaMaxBytes = 4 * 1024 * 1024
 )
 
 // ErrCodexModelSessionBusy reports that the session's thread is answering
@@ -47,14 +58,14 @@ func (e *CodexModelFailureError) Error() string { return e.Message }
 
 // codexModelPartialBytes bounds the streamed text kept for a call that stops
 // early, so its receipt stays far below the frame limit.
-const codexModelPartialBytes = 256 << 10
+const codexModelPartialBytes = modelSessionPartialBytes
 
 // codexModelBlankRun stops a reply that streams this many whitespace
 // characters in a row. JSON allows whitespace between any two tokens, so a
 // structured reply whose schema forbids what the model wants to write next
 // can stream nothing else until its output limit; a real reply never holds a
 // run this long.
-const codexModelBlankRun = 2048
+const codexModelBlankRun = modelSessionBlankRun
 
 // CodexModelRuntime is the installed Codex a session process runs.
 type CodexModelRuntime struct {
@@ -73,26 +84,32 @@ type CodexModelRuntime struct {
 
 // CodexModelCall is one structured call in a session.
 type CodexModelCall struct {
-	Session      string
-	Instructions string
-	Input        string
-	OutputSchema json.RawMessage
-	Effort       string
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	Effort                    string
 	// MaxOutputChars interrupts the turn once its streamed reply passes this
 	// many characters; zero is no cap.
 	MaxOutputChars int
+	// OnDelta, when non-nil, receives each incremental agentMessage text delta
+	// as Codex emits it.
+	OnDelta func(string)
 }
 
 // CodexModelAnswer is the final message of a session call and the token
 // usage of its one request.
 type CodexModelAnswer struct {
-	Text        string
-	Model       string
-	Input       int64
-	CachedInput int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // CodexModelSessions runs the model calls that name a session on one Codex
@@ -119,10 +136,11 @@ type CodexModelSessions struct {
 }
 
 type codexModelThread struct {
-	server *codexModelServer
-	id     string
-	model  string
-	busy   bool
+	server     *codexModelServer
+	instanceID string
+	id         string
+	model      string
+	busy       bool
 }
 
 // Run answers one call in its session's thread, starting the process and the
@@ -130,11 +148,19 @@ type codexModelThread struct {
 // session starts a new one.
 func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime, call CodexModelCall) (CodexModelAnswer, error) {
 	key := codexModelThreadKey(call)
+	identity := strings.Join([]string{runtime.Executable, runtime.Version, runtime.Environment["CODEX_HOME"], runtime.Model}, "\x00")
 	s.mu.Lock()
 	thread := s.threads[key]
 	if thread != nil && thread.busy {
 		s.mu.Unlock()
 		return CodexModelAnswer{}, ErrCodexModelSessionBusy
+	}
+	if call.ExpectedSessionInstanceID != "" {
+		serverAlive := s.server != nil && s.server.identity == identity && !s.server.gone()
+		if !serverAlive || thread == nil || thread.server != s.server || thread.instanceID != call.ExpectedSessionInstanceID {
+			s.mu.Unlock()
+			return CodexModelAnswer{}, ErrModelSessionMismatch
+		}
 	}
 	s.stopIdleLocked()
 	server, err := s.serverLocked(ctx, runtime)
@@ -144,7 +170,7 @@ func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime,
 		return CodexModelAnswer{}, err
 	}
 	if thread == nil || thread.server != server {
-		thread = &codexModelThread{server: server}
+		thread = &codexModelThread{server: server, instanceID: newModelSessionInstanceID()}
 		s.threads[key] = thread
 	}
 	thread.busy = true
@@ -154,11 +180,16 @@ func (s *CodexModelSessions) Run(ctx context.Context, runtime CodexModelRuntime,
 
 	s.mu.Lock()
 	thread.busy = false
-	if (err != nil || answer.Input >= s.maxInput()) && s.threads[key] == thread {
+	shouldRetire := err != nil || ctx.Err() != nil || answer.Input >= s.maxInput() || server.gone()
+	if shouldRetire && s.threads[key] == thread {
 		delete(s.threads, key)
 		if thread.id != "" && !server.gone() {
 			go server.unsubscribe(thread.id)
 		}
+	}
+	answer.SessionRetained = !shouldRetire && s.threads[key] == thread
+	if answer.SessionRetained {
+		answer.SessionInstanceID = thread.instanceID
 	}
 	s.armIdleLocked()
 	s.mu.Unlock()
@@ -354,7 +385,7 @@ func (s *codexModelServer) gone() bool {
 	case <-s.exited:
 		return true
 	default:
-		return s.transport.isDead()
+		return s.transport.isDead() || s.transport.isInputClosed()
 	}
 }
 
@@ -391,7 +422,10 @@ func (s *codexModelServer) startThread(ctx context.Context, dir, instructions st
 		"cwd": dir, "baseInstructions": instructions, "approvalPolicy": "never",
 		"sandbox": "read-only", "ephemeral": true,
 	}
-	result, _, err := s.transport.call(ctx, "thread/start", params, codexModelSessionStartup, nil)
+	// Use bestEffort on shared-server calls so canceling one caller's ctx
+	// during a stdin write never closes the app-server pipe out from under
+	// sibling threads or subsequent turns.
+	result, _, err := s.transport.call(ctx, "thread/start", params, codexModelSessionStartup, &codexCallHooks{bestEffort: true})
 	if err != nil {
 		return "", "", s.failure("codex thread/start failed", err)
 	}
@@ -410,7 +444,19 @@ func (s *codexModelServer) startThread(ctx context.Context, dir, instructions st
 // runTurn sends the input as one turn and waits for its final message.
 // Ending ctx interrupts the turn.
 func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call CodexModelCall) (CodexModelAnswer, error) {
-	turn := &codexModelTurn{done: make(chan struct{}), overflow: make(chan struct{}), started: time.Now(), maxChars: call.MaxOutputChars}
+	turn := &codexModelTurn{
+		done:     make(chan struct{}),
+		overflow: make(chan struct{}),
+		started:  time.Now(),
+		tracker:  newPartialOutputLimitTracker(codexModelPartialBytes, call.MaxOutputChars, codexModelBlankRun),
+	}
+	if call.OnDelta != nil {
+		deltaCtx, deltaCancel := context.WithCancel(ctx)
+		turn.deltaNotify = make(chan struct{}, 1)
+		turn.deltaCancel = deltaCancel
+		turn.deltaDone = make(chan struct{})
+		go turn.runDeltaSender(deltaCtx, call.OnDelta)
+	}
 	s.mu.Lock()
 	s.turns[threadID] = turn
 	s.mu.Unlock()
@@ -418,15 +464,19 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		s.mu.Lock()
 		delete(s.turns, threadID)
 		s.mu.Unlock()
+		turn.stopDeltas()
 	}()
 	params := map[string]any{
-		"threadId":     threadID,
-		"input":        []any{map[string]any{"type": "text", "text": call.Input}},
-		"outputSchema": call.OutputSchema,
-		"effort":       call.Effort,
+		"threadId": threadID,
+		"input":    []any{map[string]any{"type": "text", "text": call.Input}},
+		"effort":   call.Effort,
 	}
-	result, _, err := s.transport.call(ctx, "turn/start", params, 0, nil)
+	if len(call.OutputSchema) > 0 {
+		params["outputSchema"] = call.OutputSchema
+	}
+	result, _, err := s.transport.call(ctx, "turn/start", params, 0, &codexCallHooks{bestEffort: true})
 	if err != nil {
+		turn.cancelDeltas()
 		answer := turn.usageSnapshot()
 		answer.Text = turn.partial()
 		return answer, s.failure("codex turn/start failed", err)
@@ -443,13 +493,15 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 	interrupt := func() {
 		if started.Turn.ID != "" {
 			interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexModelSessionStopGrace)
-			_, _, _ = s.transport.call(interruptCtx, "turn/interrupt", map[string]any{"threadId": threadID, "turnId": started.Turn.ID}, 0, nil)
+			_, _, _ = s.transport.call(interruptCtx, "turn/interrupt", map[string]any{"threadId": threadID, "turnId": started.Turn.ID}, 0, &codexCallHooks{bestEffort: true})
 			cancel()
 		}
 	}
 	select {
 	case <-turn.done:
+		turn.drainDeltas(ctx)
 	case <-turn.overflow:
+		turn.cancelDeltas()
 		slog.Warn("runner.model.session", "phase", "output_limited", "thread_id", threadID,
 			"max_output_chars", call.MaxOutputChars, "blank_run", turn.blankRunReached())
 		interrupt()
@@ -457,6 +509,7 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		answer.Text = turn.partial()
 		return answer, ErrCodexModelOutputLimit
 	case <-ctx.Done():
+		turn.cancelDeltas()
 		// The log keeps what the turn last did, to tell a stalled stream from
 		// a slow one; the answer carries what it streamed.
 		method, quiet := turn.last()
@@ -467,6 +520,7 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		answer.Text = turn.partial()
 		return answer, context.Cause(ctx)
 	case <-s.transport.dead:
+		turn.cancelDeltas()
 		answer := turn.usageSnapshot()
 		answer.Text = turn.partial()
 		return answer, s.failure("codex turn failed", s.transport.err())
@@ -478,7 +532,7 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 func (s *codexModelServer) unsubscribe(threadID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), codexModelSessionStopGrace)
 	defer cancel()
-	_, _, _ = s.transport.call(ctx, "thread/unsubscribe", map[string]any{"threadId": threadID}, 0, nil)
+	_, _, _ = s.transport.call(ctx, "thread/unsubscribe", map[string]any{"threadId": threadID}, 0, &codexCallHooks{bestEffort: true})
 }
 
 // failure adds what Codex wrote to stderr, which names auth and version
@@ -530,31 +584,133 @@ type codexModelTurn struct {
 	started     time.Time
 	lastEvent   string
 	lastAt      time.Time
-	// maxChars, streamed and overflow cap the reply; streamedText keeps its
-	// first codexModelPartialBytes for a call that stops early. blankRun
-	// counts the whitespace the reply has streamed since its last other
-	// character.
-	maxChars     int
-	streamed     int
-	blankRun     int
-	blankStop    bool
-	streamedText strings.Builder
-	overflow     chan struct{}
-	overflowed   bool
+	// tracker bounds the reply rune count, consecutive whitespace run, and
+	// partial text prefix kept for early stops.
+	tracker       outputLimitTracker
+	overflow      chan struct{}
+	overflowed    bool
+	deltaBuf      strings.Builder
+	deltaNotify   chan struct{}
+	deltaClosed   bool
+	deltaAborted  bool
+	deltaCancel   context.CancelFunc
+	deltaDone     chan struct{}
+	deltaStopOnce sync.Once
+}
+
+func (t *codexModelTurn) takePendingDelta() (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.deltaAborted {
+		return "", true
+	}
+	if t.deltaBuf.Len() > 0 {
+		pending := t.deltaBuf.String()
+		if len(pending) <= codexModelDeltaChunkBytes {
+			t.deltaBuf.Reset()
+			return pending, false
+		}
+		cut := codexModelDeltaChunkBytes
+		for cut > 0 && !utf8.RuneStart(pending[cut]) {
+			cut--
+		}
+		if cut == 0 {
+			cut = codexModelDeltaChunkBytes
+		}
+		chunk := pending[:cut]
+		rest := pending[cut:]
+		t.deltaBuf.Reset()
+		t.deltaBuf.WriteString(rest)
+		return chunk, false
+	}
+	return "", t.deltaClosed
+}
+
+func (t *codexModelTurn) runDeltaSender(deltaCtx context.Context, onDelta func(string)) {
+	defer close(t.deltaDone)
+	for {
+		chunk, closed := t.takePendingDelta()
+		if chunk != "" {
+			if deltaCtx.Err() != nil {
+				return
+			}
+			onDelta(chunk)
+			continue
+		}
+		if closed {
+			return
+		}
+		select {
+		case <-deltaCtx.Done():
+			return
+		case <-t.deltaNotify:
+		}
+	}
+}
+
+func (t *codexModelTurn) closeDeltaInput() {
+	t.mu.Lock()
+	if t.deltaNotify != nil && !t.deltaClosed {
+		t.deltaClosed = true
+		select {
+		case t.deltaNotify <- struct{}{}:
+		default:
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *codexModelTurn) drainDeltas(ctx context.Context) {
+	if t.deltaDone == nil {
+		return
+	}
+	t.closeDeltaInput()
+	select {
+	case <-t.deltaDone:
+	case <-ctx.Done():
+		t.stopDeltas()
+	}
+}
+
+func (t *codexModelTurn) cancelDeltas() {
+	if t.deltaCancel != nil {
+		t.deltaCancel()
+	}
+	t.closeDeltaInput()
+}
+
+func (t *codexModelTurn) stopDeltas() {
+	t.cancelDeltas()
+	if t.deltaDone == nil {
+		return
+	}
+	t.deltaStopOnce.Do(func() {
+		select {
+		case <-t.deltaDone:
+			return
+		default:
+		}
+		timer := time.NewTimer(codexModelDeltaStopGrace)
+		defer timer.Stop()
+		select {
+		case <-t.deltaDone:
+		case <-timer.C:
+		}
+	})
 }
 
 // blankRunReached reports whether the reply was stopped for a whitespace run.
 func (t *codexModelTurn) blankRunReached() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.blankStop
+	return t.tracker.blankStop
 }
 
 // partial is the reply streamed so far.
 func (t *codexModelTurn) partial() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.streamedText.String()
+	return t.tracker.text()
 }
 
 // last names the turn's latest event and how long it has been quiet since.
@@ -569,27 +725,30 @@ func (t *codexModelTurn) last() (string, time.Duration) {
 
 func (t *codexModelTurn) observe(method string, n *codexNotification) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.lastEvent, t.lastAt = method, time.Now()
 	switch method {
 	case "item/agentMessage/delta":
-		if room := codexModelPartialBytes - t.streamedText.Len(); room > 0 {
-			t.streamedText.WriteString(truncateBytes(n.Delta, room))
-		}
-		t.streamed += utf8.RuneCountInString(n.Delta)
-		for _, r := range n.Delta {
-			if unicode.IsSpace(r) {
-				t.blankRun++
-			} else {
-				t.blankRun = 0
-			}
-		}
-		if t.blankRun >= codexModelBlankRun {
-			t.blankStop = true
-		}
-		if (t.blankStop || t.maxChars > 0 && t.streamed > t.maxChars) && !t.overflowed {
+		if t.tracker.observe(n.Delta) && !t.overflowed {
 			t.overflowed = true
 			close(t.overflow)
+		}
+		if t.deltaNotify != nil && !t.deltaClosed && !t.deltaAborted && n.Delta != "" && !t.overflowed {
+			if t.deltaBuf.Len()+len(n.Delta) > codexModelDeltaMaxBytes {
+				// Stop streaming further deltas for this turn rather than
+				// dropping a middle chunk and breaking downstream prefix sync.
+				t.deltaAborted = true
+				t.deltaBuf.Reset()
+				select {
+				case t.deltaNotify <- struct{}{}:
+				default:
+				}
+			} else {
+				t.deltaBuf.WriteString(n.Delta)
+				select {
+				case t.deltaNotify <- struct{}{}:
+				default:
+				}
+			}
 		}
 	case "item/completed":
 		if n.Item.Type == "agentMessage" && n.Item.Text != "" && (n.Item.Phase == nil || *n.Item.Phase == "final_answer") {
@@ -641,6 +800,7 @@ func (t *codexModelTurn) observe(method string, n *codexNotification) {
 			close(t.done)
 		}
 	}
+	t.mu.Unlock()
 }
 
 func (t *codexModelTurn) usageLocked() CodexModelAnswer {
@@ -679,6 +839,10 @@ func (t *codexModelTurn) result() (CodexModelAnswer, error) {
 	}
 	if strings.TrimSpace(t.text) == "" {
 		return answer, errors.New("Runtime exited without a reply")
+	}
+	if len(t.text) > modelSessionMaxBuffer {
+		answer.Text = truncateBytes(t.text, codexModelPartialBytes)
+		return answer, ErrCodexModelOutputLimit
 	}
 	answer.Text = t.text
 	return answer, nil

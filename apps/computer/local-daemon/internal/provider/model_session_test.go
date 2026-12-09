@@ -146,7 +146,8 @@ func TestModelInvokerAnswersSessionCallsOnOneResidentCodex(t *testing.T) {
 	args := strings.Join(launch.Args, " ")
 	if launch.Args[0] != "app-server" || !strings.Contains(args, "--config features.shell_tool=false") ||
 		!strings.Contains(args, "--config features.sleep_tool=false") || strings.Contains(args, "--disable sleep_tool") ||
-		!strings.Contains(args, `--config web_search="disabled"`) {
+		!strings.Contains(args, `--config web_search="disabled"`) ||
+		!strings.Contains(args, "--config skills.include_instructions=false") {
 		t.Fatalf("app-server args %v", launch.Args)
 	}
 	if launch.CodexHome != filepath.Join(root, "codex-home") || launch.TempDir != filepath.Join(root, "tmp") || launch.TeamHub != "" {

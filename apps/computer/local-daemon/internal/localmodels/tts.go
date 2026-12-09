@@ -111,6 +111,7 @@ type TtsSynthesizeRequest struct {
 	UseGPU            *bool
 	KeepLoadedSeconds *int64
 	Instructions      string
+	ContextID         string
 }
 
 // TtsSynthesizeResult is the synthesized audio and runtime metadata returned
@@ -2109,6 +2110,9 @@ func (t *TtsLibrary) postSynthesis(
 	if instructions := strings.TrimSpace(req.Instructions); instructions != "" {
 		bodyMap["instructions"] = instructions
 	}
+	if contextID := strings.TrimSpace(req.ContextID); contextID != "" {
+		bodyMap["context_id"] = contextID
+	}
 	encodedBody, err := json.Marshal(bodyMap)
 	if err != nil {
 		return TtsSynthesizeResult{}, err
@@ -2344,6 +2348,9 @@ func (t *TtsLibrary) postSynthesisStream(
 	}
 	if instructions := strings.TrimSpace(req.Instructions); instructions != "" {
 		bodyMap["instructions"] = instructions
+	}
+	if contextID := strings.TrimSpace(req.ContextID); contextID != "" {
+		bodyMap["context_id"] = contextID
 	}
 	encodedBody, err := json.Marshal(bodyMap)
 	if err != nil {

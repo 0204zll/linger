@@ -371,6 +371,16 @@ take precedence.
   answers 501 `LOCAL_TTS_STREAM_UNSUPPORTED` before sending anything, and Voice
   Runtime falls back to batch WAV synthesis (`local_tts_synthesize`, Computer
   0.73.0 or later).
+- `model_invoke_delta` in `runner.welcome`'s `service_features` is advertised
+  to every Computer (`>= 0.52.0`; a Daemon ignores unknown features). Sending
+  `stream_deltas` and `expected_session_instance_id` on `execute`
+  `model_invoke` and sending `context_id` on `local_tts_synthesize` /
+  `local_tts_stream` require Computer 0.78.0 or later
+  (`FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION`). Below 0.78.0, `stream_deltas`
+  and `context_id` are omitted, and a `model_invoke` carrying
+  `expected_session_instance_id` fails fast before sending with
+  `session_mismatch: true` (so callers re-seed with full history rather than
+  running a delta-only turn context-free).
 - `execute` `download_source` goes only to Computer 0.75.0 or later
   (`FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION`). An older Computer closes the
   connection on a kind it cannot decode, so Agent Service refuses the command

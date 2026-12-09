@@ -235,6 +235,9 @@
           "$ref": "#/$defs/SessionCompacted"
         },
         {
+          "$ref": "#/$defs/ModelInvokeDelta"
+        },
+        {
           "$ref": "#/$defs/ModelInvoked"
         },
         {
@@ -314,7 +317,8 @@
         "local_models_kit_update",
         "local_models_kit_current_engines",
         "local_models_engine_upgrade",
-        "byok_concurrency"
+        "byok_concurrency",
+        "model_invoke_delta"
       ]
     },
     "ReasoningEffort": {
@@ -5386,6 +5390,11 @@
             "instructions": {
               "type": "string",
               "maxLength": 1000
+            },
+            "context_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           }
         }
@@ -5547,6 +5556,11 @@
             "instructions": {
               "type": "string",
               "maxLength": 1000
+            },
+            "context_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           }
         }
@@ -7525,6 +7539,16 @@
         "wake_local_model": {
           "description": "Whether the Computer may load an unloaded local model to answer this call. Omitted defaults to true for backward compatibility; sent only to a Computer release that decodes it.",
           "type": "boolean"
+        },
+        "stream_deltas": {
+          "description": "Whether the Computer should emit incremental model_invoke.delta frames as reply tokens arrive. Omitted defaults to false; sent only to a Computer release that decodes it (0.78.0 and later).",
+          "type": "boolean"
+        },
+        "expected_session_instance_id": {
+          "description": "Optional resident session instance identifier previously returned in ModelInvoked.session_instance_id. When set, the Daemon executes only if the live retained resident session for session_key matches this instance and otherwise fails fast with session_mismatch=true without spawning an empty process. Sent only to Computer 0.78.0 and later.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       }
     },
@@ -7542,6 +7566,41 @@
           "type": "string",
           "maxLength": 2796204,
           "contentEncoding": "base64"
+        }
+      }
+    },
+    "ModelInvokeDelta": {
+      "description": "Advisory streamed text chunk emitted during one model_invoke with stream_deltas=true. Sent only after a runner.welcome whose service_features names model_invoke_delta; a chunk nobody waits for is ignored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "command_id",
+        "runner_id",
+        "invoke_id",
+        "seq",
+        "delta"
+      ],
+      "properties": {
+        "type": {
+          "const": "model_invoke.delta"
+        },
+        "command_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "runner_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "invoke_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "seq": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "delta": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
         }
       }
     },
@@ -7609,6 +7668,20 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "stateful_session": {
+          "description": "True when the Runtime executed this call inside a resident stateful session for the requested session_key and retained that session for follow-up turns. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          "type": "boolean"
+        },
+        "session_instance_id": {
+          "description": "Opaque identifier of the live retained resident session instance when stateful_session is true. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "session_mismatch": {
+          "description": "True on a failed outcome when expected_session_instance_id did not match a live retained resident session on the Computer, instructing the caller to re-seed with full history. Sent only after a runner.welcome whose service_features names model_invoke_delta.",
+          "type": "boolean"
         },
         "usage": {
           "type": "object",

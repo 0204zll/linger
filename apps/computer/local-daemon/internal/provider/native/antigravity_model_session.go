@@ -2,6 +2,7 @@ package native
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,14 +21,9 @@ import (
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
-const (
-	antigravityModelSessionIdle = 10 * time.Minute
-	// antigravityModelSessionMaxInput retires a resident conversation once a
-	// turn's total input reaches it, so accumulated history stays bounded.
-	antigravityModelSessionMaxInput int64 = 150_000
-)
-
-const antigravityModelSessionMaxProcs = 4
+// antigravityModelSessionMaxInput retires a resident conversation once a
+// turn's total input reaches it, so accumulated history stays bounded.
+const antigravityModelSessionMaxInput int64 = defaultModelSessionMaxInput
 
 // ErrAntigravityModelSessionBusy reports that the session's resident process
 // is answering another call or the session pool is full. The caller runs this
@@ -65,24 +61,30 @@ type AntigravityModelRuntime struct {
 // AntigravityModelCall is one structured turn in a resident Antigravity
 // session.
 type AntigravityModelCall struct {
-	Session        string
-	Instructions   string
-	Input          string
-	OutputSchema   json.RawMessage
-	Effort         string
-	MaxOutputChars int
+	Session                   string
+	ExpectedSessionInstanceID string
+	Instructions              string
+	Input                     string
+	OutputSchema              json.RawMessage
+	Effort                    string
+	MaxOutputChars            int
+	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
+	// emits them.
+	OnDelta func(string)
 }
 
 // AntigravityModelAnswer is the final message of a session turn and the
 // per-turn delta token usage.
 type AntigravityModelAnswer struct {
-	Text        string
-	Model       string
-	Input       int64
-	CachedInput int64
-	CacheWrite  int64
-	Output      int64
-	Reasoning   int64
+	Text              string
+	Model             string
+	Input             int64
+	CachedInput       int64
+	CacheWrite        int64
+	Output            int64
+	Reasoning         int64
+	SessionRetained   bool
+	SessionInstanceID string
 }
 
 // AntigravityModelSessions manages resident headless `agy` processes
@@ -100,16 +102,11 @@ type AntigravityModelSessions struct {
 	// MaxProcs caps concurrent resident sessions; zero uses 4.
 	MaxProcs int
 
-	mu          sync.Mutex
-	prunedRoots map[string]bool
-	sessions    map[string]*antigravityModelSession
-	idle        *time.Timer
-	idleTurn    int
+	pool modelSessionPool[*antigravityModelSession]
 }
 
 type antigravityModelSession struct {
-	key            string
-	signature      string
+	structured     bool
 	apiKeyFallback bool
 	opTemp         *localworkspace.OperationTemp
 	proc           *antigravityPrintProcess
@@ -117,14 +114,16 @@ type antigravityModelSession struct {
 	model          string
 	turns          int
 	prevUsage      antigravityPrintUsage
-	lastUsed       time.Time
-	busy           bool
 	stopOnce       sync.Once
 	stopConfirmed  bool
 }
 
 func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call AntigravityModelCall) string {
 	digest := sha256.New()
+	modePart := "text"
+	if len(bytes.TrimSpace(call.OutputSchema)) > 0 {
+		modePart = "structured"
+	}
 	parts := []string{
 		runtime.Executable,
 		runtime.Version,
@@ -133,6 +132,7 @@ func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call Anti
 		runtime.AuthFingerprint,
 		localworkspace.EnvLookup(runtime.Environment, "GEMINI_API_KEY"),
 		localworkspace.EnvLookup(runtime.Environment, "GOOGLE_API_KEY"),
+		modePart,
 		call.Instructions,
 		string(call.OutputSchema),
 		antigravityPrintEffort(call.Effort),
@@ -150,18 +150,18 @@ func (s *AntigravityModelSessions) maxInput() int64 {
 	return antigravityModelSessionMaxInput
 }
 
-func (s *AntigravityModelSessions) maxProcs() int {
-	if s.MaxProcs > 0 {
-		return s.MaxProcs
+func (s *AntigravityModelSessions) poolConfig() modelSessionPoolConfig[*antigravityModelSession] {
+	return modelSessionPoolConfig[*antigravityModelSession]{
+		idle:     s.Idle,
+		maxProcs: s.MaxProcs,
+		busyErr:  ErrAntigravityModelSessionBusy,
+		alive: func(sess *antigravityModelSession) bool {
+			return sess != nil && sess.proc != nil && sess.proc.alive()
+		},
+		stop: func(sess *antigravityModelSession) {
+			sess.stop()
+		},
 	}
-	return antigravityModelSessionMaxProcs
-}
-
-func (s *AntigravityModelSessions) idleDuration() time.Duration {
-	if s.Idle > 0 {
-		return s.Idle
-	}
-	return antigravityModelSessionIdle
 }
 
 // Run answers one structured call on its session's resident Antigravity
@@ -173,203 +173,51 @@ func (s *AntigravityModelSessions) Run(
 	call AntigravityModelCall,
 ) (AntigravityModelAnswer, error) {
 	sig := antigravityModelSessionSignature(runtime, call)
-
-	s.mu.Lock()
-	if s.sessions == nil {
-		s.sessions = map[string]*antigravityModelSession{}
-	}
-	existing := s.sessions[call.Session]
-	if existing != nil && existing.busy {
-		s.mu.Unlock()
-		return AntigravityModelAnswer{}, ErrAntigravityModelSessionBusy
-	}
-	var toStop []*antigravityModelSession
-	if existing != nil && (existing.signature != sig || existing.proc.gone()) {
-		delete(s.sessions, call.Session)
-		toStop = append(toStop, existing)
-		existing = nil
-	}
-	if existing == nil && len(s.sessions) >= s.maxProcs() {
-		victim := s.oldestIdleLocked()
-		if victim == nil {
-			s.mu.Unlock()
-			return AntigravityModelAnswer{}, ErrAntigravityModelSessionBusy
-		}
-		delete(s.sessions, victim.key)
-		toStop = append(toStop, victim)
-	}
-	s.stopIdleLocked()
-	var sess *antigravityModelSession
-	if existing != nil {
-		existing.busy = true
-		sess = existing
-	} else {
-		needPrune := false
-		if runtime.Root != "" {
-			if s.prunedRoots == nil {
-				s.prunedRoots = map[string]bool{}
-			}
-			if !s.prunedRoots[runtime.Root] {
-				s.prunedRoots[runtime.Root] = true
-				needPrune = true
-			}
-		}
-		placeholder := &antigravityModelSession{key: call.Session, signature: sig, busy: true}
-		s.sessions[call.Session] = placeholder
-		s.mu.Unlock()
-
-		for _, victim := range toStop {
-			victim.stop()
-		}
-		toStop = nil
-		if needPrune {
-			_, _ = localworkspace.PruneTaskTempDirs(runtime.Root, runtime.Logger)
-		}
-		started, startErr := startAntigravityModelSession(ctx, runtime, call, sig, false)
-		if startErr != nil {
-			s.mu.Lock()
-			if s.sessions[call.Session] == placeholder {
-				delete(s.sessions, call.Session)
-			}
-			s.armIdleLocked()
-			s.mu.Unlock()
-			return AntigravityModelAnswer{}, startErr
-		}
-		s.mu.Lock()
-		if s.sessions[call.Session] == placeholder {
-			started.busy = true
-			s.sessions[call.Session] = started
-			sess = started
-		} else {
-			// Close() retired all sessions while we were starting.
-			s.mu.Unlock()
-			started.stop()
-			return AntigravityModelAnswer{}, context.Canceled
-		}
-	}
-	s.mu.Unlock()
-	for _, victim := range toStop {
-		victim.stop()
+	cfg := s.poolConfig()
+	entry, err := s.pool.acquire(
+		cfg,
+		call.Session,
+		call.ExpectedSessionInstanceID,
+		sig,
+		runtime.Root,
+		runtime.Logger,
+		func() (*antigravityModelSession, error) {
+			return startAntigravityModelSession(ctx, runtime, call, false)
+		},
+	)
+	if err != nil {
+		return AntigravityModelAnswer{}, err
 	}
 
-	answer, totalInput, err := sess.runTurn(ctx, call)
-	if err != nil && !sess.apiKeyFallback && sess.turns == 0 &&
+	sess := entry.session
+	answer, totalInput, cancelTriggered, err := sess.runTurn(ctx, call)
+	if err != nil && !cancelTriggered && !sess.apiKeyFallback && sess.turns == 0 &&
 		antigravitySessionNeedsAuth(err, sess.proc.stderr.sawAuthPrompt()) &&
 		ctx.Err() == nil && antigravityHasAPIKey(runtime.Environment) && sess.stop() {
-		if retrySess, retryStartErr := startAntigravityModelSession(ctx, runtime, call, sig, true); retryStartErr == nil {
-			s.mu.Lock()
-			if s.sessions[call.Session] == sess {
-				retrySess.busy = true
-				s.sessions[call.Session] = retrySess
-				s.mu.Unlock()
+		if retrySess, retryStartErr := startAntigravityModelSession(ctx, runtime, call, true); retryStartErr == nil {
+			if s.pool.replace(entry, retrySess) {
 				sess = retrySess
-				answer, totalInput, err = sess.runTurn(ctx, call)
+				answer, totalInput, cancelTriggered, err = sess.runTurn(ctx, call)
 			} else {
-				s.mu.Unlock()
 				retrySess.stop()
 				return AntigravityModelAnswer{}, context.Canceled
 			}
 		}
 	}
 
-	var retire *antigravityModelSession
-	s.mu.Lock()
-	sess.busy = false
-	sess.lastUsed = time.Now()
-	if (err != nil || totalInput >= s.maxInput() || sess.proc.gone()) && s.sessions[call.Session] == sess {
-		delete(s.sessions, call.Session)
-		retire = sess
-	}
-	s.armIdleLocked()
-	s.mu.Unlock()
-
-	if retire != nil {
-		retire.stop()
-	}
+	shouldRetire := err != nil ||
+		cancelTriggered ||
+		strings.TrimSpace(answer.Text) == "" ||
+		totalInput >= s.maxInput()
+	answer.SessionRetained, answer.SessionInstanceID = s.pool.release(cfg, entry, shouldRetire, nil)
 	return answer, err
 }
 
 // Close stops every resident Antigravity session and cleans up its temporary
 // directories.
 func (s *AntigravityModelSessions) Close() {
-	s.mu.Lock()
-	s.stopIdleLocked()
-	all := make([]*antigravityModelSession, 0, len(s.sessions))
-	for key, sess := range s.sessions {
-		all = append(all, sess)
-		delete(s.sessions, key)
-	}
-	s.mu.Unlock()
-	for _, sess := range all {
+	s.pool.close(func(sess *antigravityModelSession) {
 		sess.stop()
-	}
-}
-
-func (s *AntigravityModelSessions) oldestIdleLocked() *antigravityModelSession {
-	var oldest *antigravityModelSession
-	for _, sess := range s.sessions {
-		if sess.busy {
-			continue
-		}
-		if oldest == nil || sess.lastUsed.Before(oldest.lastUsed) {
-			oldest = sess
-		}
-	}
-	return oldest
-}
-
-func (s *AntigravityModelSessions) stopIdleLocked() {
-	s.idleTurn++
-	if s.idle != nil {
-		s.idle.Stop()
-		s.idle = nil
-	}
-}
-
-func (s *AntigravityModelSessions) armIdleLocked() {
-	if len(s.sessions) == 0 {
-		return
-	}
-	idle := s.idleDuration()
-	now := time.Now()
-	var nextDelay time.Duration
-	hasIdle := false
-	for _, sess := range s.sessions {
-		if sess.busy {
-			continue
-		}
-		remaining := idle - now.Sub(sess.lastUsed)
-		if remaining < 0 {
-			remaining = 0
-		}
-		if !hasIdle || remaining < nextDelay {
-			nextDelay = remaining
-			hasIdle = true
-		}
-	}
-	if !hasIdle {
-		return
-	}
-	s.idleTurn++
-	turn := s.idleTurn
-	s.idle = time.AfterFunc(nextDelay, func() {
-		var expired []*antigravityModelSession
-		s.mu.Lock()
-		if s.idleTurn == turn {
-			s.idle = nil
-			cutoff := time.Now().Add(-s.idleDuration())
-			for key, sess := range s.sessions {
-				if !sess.busy && !sess.lastUsed.After(cutoff) {
-					delete(s.sessions, key)
-					expired = append(expired, sess)
-				}
-			}
-			s.armIdleLocked()
-		}
-		s.mu.Unlock()
-		for _, sess := range expired {
-			sess.stop()
-		}
 	})
 }
 
@@ -377,7 +225,6 @@ func startAntigravityModelSession(
 	ctx context.Context,
 	runtime AntigravityModelRuntime,
 	call AntigravityModelCall,
-	signature string,
 	apiKeyFallback bool,
 ) (*antigravityModelSession, error) {
 	if err := ctx.Err(); err != nil {
@@ -416,8 +263,9 @@ func startAntigravityModelSession(
 		cleanupEarly("")
 		return nil, fmt.Errorf("locate Daemon executable for Antigravity model session hooks: %w", err)
 	}
+	structured := len(bytes.TrimSpace(call.OutputSchema)) > 0
 	hooksDir := filepath.Join(sessionDir, "antigravity-hooks")
-	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, true); err != nil {
+	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, structured); err != nil {
 		cleanupEarly(hooksDir)
 		return nil, err
 	}
@@ -438,11 +286,14 @@ func startAntigravityModelSession(
 		})
 		return releaseErr
 	}
-	schemaPath := filepath.Join(sessionDir, "schema.json")
-	if err := privatefs.WriteFile(schemaPath, call.OutputSchema, true); err != nil {
-		_ = releaseResources()
-		_ = opTemp.Close()
-		return nil, fmt.Errorf("write Antigravity session schema: %w", err)
+	schemaPath := ""
+	if structured {
+		schemaPath = filepath.Join(sessionDir, "schema.json")
+		if err := privatefs.WriteFile(schemaPath, call.OutputSchema, true); err != nil {
+			_ = releaseResources()
+			_ = opTemp.Close()
+			return nil, fmt.Errorf("write Antigravity session schema: %w", err)
+		}
 	}
 	logger := runtime.Logger
 	if logger == nil {
@@ -462,14 +313,12 @@ func startAntigravityModelSession(
 		reportedModel = runtime.Model
 	}
 	return &antigravityModelSession{
-		key:            call.Session,
-		signature:      signature,
+		structured:     structured,
 		apiKeyFallback: apiKeyFallback,
 		opTemp:         opTemp,
 		proc:           proc,
 		reader:         bufio.NewReaderSize(proc.stdout, 64<<10),
 		model:          reportedModel,
-		lastUsed:       time.Now(),
 	}, nil
 }
 
@@ -494,11 +343,15 @@ func (s *antigravityModelSession) stop() bool {
 	return s.stopConfirmed
 }
 
-func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityModelCall) (AntigravityModelAnswer, int64, error) {
-	stopWatch := context.AfterFunc(ctx, func() {
-		go s.proc.stop()
+func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityModelCall) (answer AntigravityModelAnswer, totalInput int64, cancelTriggered bool, err error) {
+	watcher := watchSessionCancel(ctx, func() {
+		s.stop()
 	})
-	defer stopWatch()
+	defer func() {
+		if watcher.disarm() {
+			cancelTriggered = true
+		}
+	}()
 
 	content := call.Input
 	if s.turns == 0 {
@@ -509,15 +362,16 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 		"message": map[string]any{"content": content},
 	})
 	if err != nil {
-		return AntigravityModelAnswer{}, 0, err
+		return AntigravityModelAnswer{}, 0, watcher.disarm(), err
 	}
 	if _, err := s.proc.stdin.Write(append(wireMessage, '\n')); err != nil {
-		return AntigravityModelAnswer{}, 0, s.failureError(ctx, "", err)
+		return AntigravityModelAnswer{}, 0, watcher.disarm(), s.failureError(ctx, "", err)
 	}
 
-	turnStream := readAntigravityTurnStream(s.reader, call.MaxOutputChars, true, func() {
-		go s.proc.stop()
+	turnStream := readAntigravityTurnStream(s.reader, call.MaxOutputChars, true, call.OnDelta, func() {
+		s.stop()
 	})
+	cancelTriggered = watcher.disarm()
 	if turnStream.model != "" {
 		s.model = turnStream.model
 	}
@@ -527,44 +381,49 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	finalResult := turnStream.finalResult
 
 	deltaUsage := antigravitySessionTurnUsage(finalResult, s.prevUsage, stepUsage)
-	answer := antigravityAnswerFromUsage(s.model, deltaUsage)
+	answer = antigravityAnswerFromUsage(s.model, deltaUsage)
+	totalInput = deltaUsage.totalInputTokens()
 
 	if s.proc.stderr.sawAuthPrompt() {
-		return answer, deltaUsage.totalInputTokens(), &AntigravityModelFailureError{
+		return answer, totalInput, cancelTriggered, &AntigravityModelFailureError{
 			FailureCode: "authentication_required",
 			Message:     "Antigravity sign-in is required",
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || cancelTriggered {
 		answer.Text = truncateBytes(streamed, antigravityModelPartialBytes)
-		return answer, deltaUsage.totalInputTokens(), context.Cause(ctx)
+		cause := context.Cause(ctx)
+		if cause == nil {
+			cause = context.Canceled
+		}
+		return answer, totalInput, true, cause
 	}
 	if overflowed {
 		answer.Text = truncateBytes(streamed, antigravityModelPartialBytes)
-		return answer, deltaUsage.totalInputTokens(), ErrAntigravityModelOutputLimit
+		return answer, totalInput, false, ErrAntigravityModelOutputLimit
 	}
 	if finalResult == nil {
 		acpWait(s.proc.exited, antigravityExitWait)
 		answer.Text = truncateBytes(streamed, antigravityModelPartialBytes)
-		return answer, deltaUsage.totalInputTokens(), s.failureError(ctx, "", s.proc.exitError())
+		return answer, totalInput, false, s.failureError(ctx, "", s.proc.exitError())
 	}
 	if finalResult.Usage != nil && finalResult.Usage.nonzero() {
 		s.prevUsage = *finalResult.Usage
 	}
 	if !strings.EqualFold(finalResult.Status, "SUCCESS") {
-		return answer, deltaUsage.totalInputTokens(), s.failureError(ctx, finalResult.Error, nil)
+		return answer, totalInput, false, s.failureError(ctx, finalResult.Error, nil)
 	}
-	output, extractErr := extractAntigravityResultOutput(finalResult, true, streamed)
+	output, extractErr := extractAntigravityResultOutput(finalResult, s.structured, streamed)
 	if extractErr != nil {
-		return answer, deltaUsage.totalInputTokens(), &AntigravityModelFailureError{Message: extractErr.Error()}
+		return answer, totalInput, false, &AntigravityModelFailureError{Message: extractErr.Error()}
 	}
 	if len(output) > antigravityModelInvokeMaxBuffer || (call.MaxOutputChars > 0 && utf8.RuneCountInString(output) > call.MaxOutputChars) {
 		answer.Text = truncateBytes(output, antigravityModelPartialBytes)
-		return answer, deltaUsage.totalInputTokens(), ErrAntigravityModelOutputLimit
+		return answer, totalInput, false, ErrAntigravityModelOutputLimit
 	}
 	s.turns++
 	answer.Text = output
-	return answer, deltaUsage.totalInputTokens(), nil
+	return answer, totalInput, false, nil
 }
 
 func antigravitySessionNeedsAuth(err error, sawAuthPrompt bool) bool {

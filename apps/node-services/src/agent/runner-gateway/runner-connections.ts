@@ -26,6 +26,7 @@ import {
   LocalRuntimeAuthenticationRequiredError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_CANCEL_COMPUTER_VERSION,
+  FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_MODEL_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION,
@@ -597,6 +598,7 @@ export class RunnerConnections {
               "local_models_kit_current_engines",
               "local_models_engine_upgrade",
               "byok_concurrency",
+              "model_invoke_delta",
             ],
           }
         : {}),
@@ -959,6 +961,14 @@ export class RunnerConnections {
         .receiveSessionCompacted(connection.runnerId, envelope);
       return;
     }
+    if (envelope.type === "model_invoke.delta") {
+      // Advisory streamed text chunk; chunks for an abandoned or completed
+      // invocation are ignored.
+      this.owners
+        .modelInvocation()
+        .receiveModelInvokeDelta(connection.runnerId, envelope);
+      return;
+    }
     if (envelope.type === "executed" && envelope.kind === "model_invoke") {
       // Advisory: a reply whose caller stopped waiting only frees its slot.
       logAgentEvent("info", "runner.model.invoked", {
@@ -1101,6 +1111,19 @@ export class RunnerConnections {
       isComputerVersionAtLeast(
         connection.hello.daemon_version,
         FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION,
+      )
+    );
+  }
+
+  /** Whether the Computer on this connection decodes `stream_deltas` and `expected_session_instance_id` on `model_invoke`. */
+  supportsModelInvokeDelta(runnerId: string, connectionEpoch: number): boolean {
+    const connection = this.#connections.get(runnerId);
+    return (
+      isServingConnection(connection) &&
+      connection.connectionEpoch === connectionEpoch &&
+      isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION,
       )
     );
   }

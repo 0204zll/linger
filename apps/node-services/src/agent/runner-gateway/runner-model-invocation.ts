@@ -2,6 +2,7 @@ import { isBackgroundModelCall, type ModelLease } from "../../model-tasks.js";
 import { modelInvokeInputIncludesCached } from "../../usage-totals.js";
 import type {
   ModelInvoke,
+  ModelInvokeDelta,
   ModelInvoked,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -53,6 +54,7 @@ export interface RunnerModelInvokeRequest {
   readonly outputSchema?: ModelInvoke["output_schema"];
   readonly workspaceFiles?: ModelInvoke["workspace_files"];
   readonly sessionKey?: ModelInvoke["session_key"];
+  readonly expectedSessionInstanceId?: ModelInvoke["expected_session_instance_id"];
   readonly timeoutMs: number;
   readonly maxOutputChars?: ModelInvoke["max_output_chars"];
   readonly callLease?: ModelLease;
@@ -66,6 +68,8 @@ export interface RunnerModelInvokeRequest {
   };
   /** Aborting stops waiting, including in the queue; the Daemon is not told. */
   readonly signal: AbortSignal;
+  /** Optional streaming callback invoked as raw text deltas arrive from the Daemon. */
+  readonly onDelta?: (delta: string) => void;
 }
 
 export type RunnerModelInvokeOutcome = Omit<
@@ -107,11 +111,16 @@ interface InFlightCall {
   readonly yieldable: boolean;
   readonly lease: Pick<ModelLease, "release">;
   readonly timer: NodeJS.Timeout;
+  /** Whether the execute command has finished sending to the current Runner. */
+  sent: boolean;
+  /** Cancel was requested while execute was still in-flight on the transport. */
+  cancelPending: boolean;
   /** A cancel to swap it out was sent; its reply frees the place. */
   yielding: boolean;
   waiter?: {
     readonly signal: AbortSignal;
     readonly onAbort: () => void;
+    readonly onDelta?: (delta: string) => void;
     resolve(outcome: RunnerModelInvokeOutcome): void;
     reject(error: unknown): void;
   };
@@ -146,6 +155,24 @@ export class RunnerModelInvocation {
       throw new RangeError("Model invocation prompt exceeds 3 MiB");
     }
     this.#assertAvailable(computerId, request.runtimeType);
+    if (request.expectedSessionInstanceId !== undefined) {
+      const connections = this.owners.connections();
+      const initialConnection = connections.getConnection(computerId);
+      if (
+        initialConnection &&
+        !connections.supportsModelInvokeDelta(
+          computerId,
+          initialConnection.connectionEpoch,
+        )
+      ) {
+        return {
+          outcome: "failed",
+          duration_ms: 0,
+          reason: "Resident model session is no longer active",
+          session_mismatch: true,
+        };
+      }
+    }
     const endpoint = { computerId, runtimeType: request.runtimeType };
     const { queue } = request;
     const batchKey = isBackgroundModelCall(queue.kind)
@@ -170,6 +197,21 @@ export class RunnerModelInvocation {
       const connection = connections.getConnection(computerId);
       this.#assertAvailable(computerId, request.runtimeType);
       if (!connection) throw new LocalComputerOfflineError();
+      const supportsDeltaFields = connections.supportsModelInvokeDelta(
+        computerId,
+        connection.connectionEpoch,
+      );
+      if (
+        request.expectedSessionInstanceId !== undefined &&
+        !supportsDeltaFields
+      ) {
+        return {
+          outcome: "failed",
+          duration_ms: 0,
+          reason: "Resident model session is no longer active",
+          session_mismatch: true,
+        };
+      }
       const wakeLocalModel = !isBackgroundModelCall(request.queue.kind);
       const command = this.#command(
         computerId,
@@ -184,9 +226,18 @@ export class RunnerModelInvocation {
         wakeLocalModel,
         batchKey,
       );
+      outcome.catch(() => undefined);
       sent = true;
       try {
         await connections.sendToCurrentRunner(command);
+        const call = this.#inFlight.get(command.invoke_id);
+        if (call) {
+          call.sent = true;
+          if (call.cancelPending) {
+            call.cancelPending = false;
+            this.#sendCancel(command.invoke_id, call);
+          }
+        }
       } catch {
         this.#finish(command.invoke_id, {
           error: new LocalComputerOfflineError(),
@@ -195,6 +246,18 @@ export class RunnerModelInvocation {
       return await outcome;
     } finally {
       if (!sent) lease.release({ outcome: "not_sent" });
+    }
+  }
+
+  /** Advisory: streamed text delta for an in-flight model invocation. */
+  receiveModelInvokeDelta(runnerId: string, envelope: ModelInvokeDelta): void {
+    const call = this.#inFlight.get(envelope.invoke_id);
+    if (call?.runnerId !== runnerId || !call.waiter?.onDelta) return;
+    if (!envelope.delta) return;
+    try {
+      call.waiter.onDelta(envelope.delta);
+    } catch {
+      // Delta observers are advisory and never disrupt the invocation lifecycle.
     }
   }
 
@@ -256,18 +319,11 @@ export class RunnerModelInvocation {
       .slice(0, count - alreadyYielding);
     for (const [invokeId, call] of candidates) {
       call.yielding = true;
-      const command = parseAgentToDaemonEnvelope({
-        type: "cancel",
-        target: "model_invoke",
-        protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
-        command_id: this.context.createId(),
-        invoke_id: invokeId,
-        runner_id: call.runnerId,
-        connection_epoch: call.connectionEpoch,
-        reason: "scheduler_yield",
-      });
-      // A lost connection stops every call on it and rejects its waiters.
-      connections.sendToCurrentRunner(command).catch(() => undefined);
+      if (call.sent) {
+        this.#sendCancel(invokeId, call);
+      } else {
+        call.cancelPending = true;
+      }
     }
     return alreadyYielding + candidates.length;
   }
@@ -315,6 +371,14 @@ export class RunnerModelInvocation {
       computerId,
       connectionEpoch,
     );
+    const supportsDeltaFields = connections.supportsModelInvokeDelta(
+      computerId,
+      connectionEpoch,
+    );
+    const includeStreamDeltas =
+      request.onDelta !== undefined && supportsDeltaFields;
+    const includeExpectedSessionInstance =
+      request.expectedSessionInstanceId !== undefined && supportsDeltaFields;
     const reasoningEffort =
       request.reasoningEffort === "none" &&
       !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
@@ -342,7 +406,11 @@ export class RunnerModelInvocation {
         ? { workspace_files: request.workspaceFiles }
         : {}),
       ...(request.sessionKey ? { session_key: request.sessionKey } : {}),
+      ...(includeExpectedSessionInstance
+        ? { expected_session_instance_id: request.expectedSessionInstanceId }
+        : {}),
       ...(includeWakeLocalModel ? { wake_local_model: wakeLocalModel } : {}),
+      ...(includeStreamDeltas ? { stream_deltas: true } : {}),
       timeout_ms: request.timeoutMs,
       ...(request.maxOutputChars === undefined
         ? {}
@@ -425,6 +493,23 @@ export class RunnerModelInvocation {
         if (!call?.waiter) return;
         call.waiter = undefined;
         reject(signal.reason ?? new Error("Model invocation was abandoned"));
+        // Stop abandoned interactive calls (such as barged-in voice_live turns)
+        // on the Computer so they free the model queue immediately instead of
+        // blocking the replacement turn.
+        if (
+          !call.yieldable &&
+          !call.yielding &&
+          this.owners
+            .connections()
+            .supportsModelInvokeCancel(call.runnerId, call.connectionEpoch)
+        ) {
+          call.yielding = true;
+          if (call.sent) {
+            this.#sendCancel(command.invoke_id, call);
+          } else {
+            call.cancelPending = true;
+          }
+        }
       };
       const { kind, priority } = request.queue;
       const requestedModel = command.model ?? request.model;
@@ -439,8 +524,16 @@ export class RunnerModelInvocation {
         yieldable: isBackgroundModelCall(kind),
         lease,
         timer,
+        sent: false,
+        cancelPending: false,
         yielding: false,
-        waiter: { signal, onAbort, resolve, reject },
+        waiter: {
+          signal,
+          onAbort,
+          ...(request.onDelta ? { onDelta: request.onDelta } : {}),
+          resolve,
+          reject,
+        },
       });
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
@@ -495,6 +588,24 @@ export class RunnerModelInvocation {
       waiter.reject(new RunnerModelInvokeYieldedError());
     else if ("outcome" in result) waiter.resolve(result.outcome);
     else waiter.reject(result.error);
+  }
+
+  #sendCancel(invokeId: string, call: InFlightCall): void {
+    const cancelCommand = parseAgentToDaemonEnvelope({
+      type: "cancel",
+      target: "model_invoke",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: this.context.createId(),
+      invoke_id: invokeId,
+      runner_id: call.runnerId,
+      connection_epoch: call.connectionEpoch,
+      reason: "scheduler_yield",
+    });
+    // A lost connection stops every call on it and rejects its waiters.
+    this.owners
+      .connections()
+      .sendToCurrentRunner(cancelCommand)
+      .catch(() => undefined);
   }
 }
 

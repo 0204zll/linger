@@ -1856,4 +1856,249 @@ describe("RunnerGateway model invocation", () => {
       connection.disconnect();
     }
   });
+
+  it("gates stream_deltas and expected_session_instance_id behind 0.78.0, fails fast with session_mismatch on older Daemons, and forwards model_invoke.delta frames to onDelta", async () => {
+    for (const daemonVersion of ["0.78.0", "dev"]) {
+      const current = await connect({
+        ...invokingHello(),
+        daemon_version: daemonVersion,
+      });
+      try {
+        const received: string[] = [];
+        const pending = current.gateway.invokeModel(
+          "runner-local",
+          request({
+            queue: queued("voice_live"),
+            sessionKey: "voice-sess-1",
+            expectedSessionInstanceId: "inst-abc",
+            onDelta: (delta) => received.push(delta),
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(current.peer)).toHaveLength(1),
+        );
+        const cmd = sentInvocations(current.peer)[0]!;
+        expect(cmd.stream_deltas).toBe(true);
+        expect(cmd.expected_session_instance_id).toBe("inst-abc");
+
+        await current.connection.receive({
+          type: "model_invoke.delta",
+          command_id: cmd.command_id,
+          runner_id: "runner-local",
+          invoke_id: cmd.invoke_id,
+          seq: 1,
+          delta: '{"speech":"Hi',
+        });
+        await current.connection.receive({
+          type: "model_invoke.delta",
+          command_id: cmd.command_id,
+          runner_id: "runner-local",
+          invoke_id: cmd.invoke_id,
+          seq: 2,
+          delta: ' there"}',
+        });
+        expect(received).toEqual(['{"speech":"Hi', ' there"}']);
+
+        await invoked(current.connection, cmd);
+        await expect(pending).resolves.toMatchObject({ outcome: "completed" });
+      } finally {
+        current.connection.disconnect();
+      }
+    }
+
+    for (const legacyVersion of ["0.74.0", "0.76.0", "0.77.0"]) {
+      const legacy = await connect({
+        ...invokingHello(),
+        daemon_version: legacyVersion,
+      });
+      try {
+        // Without expectedSessionInstanceId, legacy Daemons omit stream_deltas
+        // and execute normally.
+        const pending = legacy.gateway.invokeModel(
+          "runner-local",
+          request({
+            queue: queued("voice_live"),
+            sessionKey: "voice-sess-1",
+            onDelta: () => undefined,
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(legacy.peer)).toHaveLength(1),
+        );
+        expect(sentInvocations(legacy.peer)[0]!.stream_deltas).toBeUndefined();
+        expect(
+          sentInvocations(legacy.peer)[0]!.expected_session_instance_id,
+        ).toBeUndefined();
+        await invoked(legacy.connection, sentInvocations(legacy.peer)[0]!);
+        await pending;
+
+        // With expectedSessionInstanceId set on < 0.78.0, fail fast with
+        // session_mismatch without sending any frame to the Daemon.
+        const mismatch = await legacy.gateway.invokeModel(
+          "runner-local",
+          request({
+            queue: queued("voice_live"),
+            sessionKey: "voice-sess-1",
+            expectedSessionInstanceId: "inst-abc",
+            onDelta: () => undefined,
+          }),
+        );
+        expect(mismatch).toEqual({
+          outcome: "failed",
+          duration_ms: 0,
+          reason: "Resident model session is no longer active",
+          session_mismatch: true,
+        });
+        expect(sentInvocations(legacy.peer)).toHaveLength(1);
+      } finally {
+        legacy.connection.disconnect();
+      }
+    }
+  });
+
+  it("cancels an abandoned interactive voice_live invocation on the Computer so a replacement turn is not blocked", async () => {
+    const current = await connect();
+    try {
+      const abort = new AbortController();
+      const first = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "first turn",
+          queue: queued("voice_live"),
+          signal: abort.signal,
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(1),
+      );
+      const firstCmd = sentInvocations(current.peer)[0]!;
+
+      const second = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "barge-in replacement",
+          queue: queued("voice_live"),
+        }),
+      );
+      abort.abort(new Error("barge-in"));
+      await expect(first).rejects.toThrow("barge-in");
+
+      await vi.waitFor(() => expect(sentCancels(current.peer)).toHaveLength(1));
+      expect(sentCancels(current.peer)[0]).toMatchObject({
+        type: "cancel",
+        target: "model_invoke",
+        invoke_id: firstCmd.invoke_id,
+        reason: "scheduler_yield",
+      });
+
+      await invoked(current.connection, firstCmd, "canceled");
+      await vi.waitFor(() =>
+        expect(sentInvocations(current.peer)).toHaveLength(2),
+      );
+      const secondCmd = sentInvocations(current.peer)[1]!;
+      expect(secondCmd.input).toBe("barge-in replacement");
+      await invoked(current.connection, secondCmd);
+      await expect(second).resolves.toMatchObject({ outcome: "completed" });
+    } finally {
+      current.connection.disconnect();
+    }
+  });
+
+  it("defers cancel:model_invoke until execute send finishes and avoids unhandledRejection when aborted during in-flight send", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const current = await connect();
+    try {
+      const originalSend = current.peer.send.bind(current.peer);
+      let releaseExecuteSend!: () => void;
+      let rejectExecuteSend!: (error: Error) => void;
+      let holdNextExecute: "resolve" | "reject" | undefined = "resolve";
+      let executeSendStarted!: () => void;
+      let executeStarted = new Promise<void>((resolve) => {
+        executeSendStarted = resolve;
+      });
+      const frameOrder: string[] = [];
+
+      current.peer.send = async (envelope) => {
+        if (
+          envelope.type === "execute" &&
+          envelope.kind === "model_invoke" &&
+          holdNextExecute !== undefined
+        ) {
+          const mode = holdNextExecute;
+          holdNextExecute = undefined;
+          executeSendStarted();
+          await new Promise<void>((resolve, reject) => {
+            releaseExecuteSend = resolve;
+            rejectExecuteSend = reject;
+          });
+          if (mode === "resolve") {
+            frameOrder.push(`execute:${envelope.invoke_id}`);
+            await originalSend(envelope);
+          }
+          return;
+        }
+        if (envelope.type === "cancel" && envelope.target === "model_invoke") {
+          frameOrder.push(`cancel:${envelope.invoke_id}`);
+        }
+        await originalSend(envelope);
+      };
+
+      // 1. Abort while execute send is in-flight; cancel must wait until execute resolves.
+      const abort1 = new AbortController();
+      const first = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "in-flight abort",
+          queue: queued("voice_live"),
+          signal: abort1.signal,
+        }),
+      );
+      await executeStarted;
+      abort1.abort(new Error("aborted while sending"));
+      // Yield to the event loop so any premature cancel or unhandledRejection would fire.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCancels(current.peer)).toHaveLength(0);
+      expect(unhandled).toEqual([]);
+
+      releaseExecuteSend();
+      await expect(first).rejects.toThrow("aborted while sending");
+      await vi.waitFor(() => expect(sentCancels(current.peer)).toHaveLength(1));
+      const firstCmd = sentInvocations(current.peer)[0]!;
+      expect(frameOrder).toEqual([
+        `execute:${firstCmd.invoke_id}`,
+        `cancel:${firstCmd.invoke_id}`,
+      ]);
+      await invoked(current.connection, firstCmd, "canceled");
+
+      // 2. Abort while execute send is in-flight and execute send fails: never send cancel.
+      holdNextExecute = "reject";
+      executeStarted = new Promise<void>((resolve) => {
+        executeSendStarted = resolve;
+      });
+      const abort2 = new AbortController();
+      const second = current.gateway.invokeModel(
+        "runner-local",
+        request({
+          input: "in-flight send failure",
+          queue: queued("voice_live"),
+          signal: abort2.signal,
+        }),
+      );
+      await executeStarted;
+      abort2.abort(new Error("aborted before transport failure"));
+      await new Promise((resolve) => setImmediate(resolve));
+      rejectExecuteSend(new Error("socket closed"));
+      await expect(second).rejects.toThrow("aborted before transport failure");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCancels(current.peer)).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      current.connection.disconnect();
+    }
+  });
 });

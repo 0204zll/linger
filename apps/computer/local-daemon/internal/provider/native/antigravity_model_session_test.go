@@ -1,6 +1,7 @@
 package native
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -359,6 +360,69 @@ func TestAntigravityModelSessionsRetiresOnMaxInputLimitAndBusyFallback(t *testin
 			if rec1.PID == 0 || rec1.PID != rec2.PID || rec1.Turn != 1 || rec2.Turn != 2 || rec1.ModelProvider != "gemini" {
 				t.Fatalf("%s records mismatch: rec1=%+v rec2=%+v", fakeMode, rec1, rec2)
 			}
+		}
+	})
+
+	t.Run("cancel_at_turn_end_and_stopping_alive_check_retire_cleanly", func(t *testing.T) {
+		sessions := &AntigravityModelSessions{}
+		defer sessions.Close()
+		rt := AntigravityModelRuntime{
+			Executable:  program,
+			Version:     "1.5.21",
+			Model:       "gemini-flash",
+			Environment: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke-stream"},
+			Dir:         workDir,
+			Root:        t.TempDir(),
+		}
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		ans1, err := sessions.Run(ctx1, rt, AntigravityModelCall{
+			Session:      "agy-cancel-race",
+			Instructions: "Rules",
+			Input:        "turn-1",
+			Effort:       "low",
+			OnDelta: func(_ string) {
+				cancel1()
+			},
+		})
+		if err == nil || ans1.SessionRetained || ans1.SessionInstanceID != "" {
+			t.Fatalf("turn 1 = (%+v, %v), want canceled & retired session", ans1, err)
+		}
+		if remaining := sessions.pool.count(); remaining != 0 {
+			t.Fatalf("expected canceled Antigravity session removed from pool, remaining=%d", remaining)
+		}
+
+		// Turn 2 gets a clean retained process.
+		ans2, err := sessions.Run(t.Context(), rt, AntigravityModelCall{
+			Session:      "agy-cancel-race",
+			Instructions: "Rules",
+			Input:        "turn-2",
+			Effort:       "low",
+		})
+		if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID == "" {
+			t.Fatalf("turn 2 = (%+v, %v), want retained fresh session", ans2, err)
+		}
+
+		// Mark the underlying process as stopping (gone()==false, alive()==false):
+		// acquire must reject reuse with ErrModelSessionMismatch instead of reusing a stopping process.
+		sess2, ok := sessions.pool.lookup("agy-cancel-race")
+		if !ok || sess2 == nil {
+			t.Fatal("expected retained Antigravity session in pool")
+		}
+		sess2.proc.res.stopping.Store(true)
+		if sess2.proc.gone() {
+			t.Fatal("expected proc.gone()=false while only stopping flag is set")
+		}
+		if sess2.proc.alive() {
+			t.Fatal("expected proc.alive()=false when stopping flag is set")
+		}
+		if _, mismatchErr := sessions.Run(t.Context(), rt, AntigravityModelCall{
+			Session:                   "agy-cancel-race",
+			ExpectedSessionInstanceID: ans2.SessionInstanceID,
+			Instructions:              "Rules",
+			Input:                     "turn-3",
+			Effort:                    "low",
+		}); !errors.Is(mismatchErr, ErrModelSessionMismatch) {
+			t.Fatalf("expected ErrModelSessionMismatch on stopping process, got %v", mismatchErr)
 		}
 	})
 }

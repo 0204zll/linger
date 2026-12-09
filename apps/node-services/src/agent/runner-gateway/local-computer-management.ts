@@ -173,6 +173,14 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
 
+// The first release that decodes `stream_deltas` and
+// `expected_session_instance_id` on `execute:model_invoke`, emits
+// `model_invoke.delta` chunks when the welcome advertises
+// `model_invoke_delta`, and accepts `context_id` on `local_tts_*`. An older
+// Computer rejects unknown fields and closes the connection, so they are gated
+// on this floor.
+export const FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION = "0.78.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

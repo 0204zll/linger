@@ -45,7 +45,7 @@ func TestModelInvokerPi(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		reply := textReply
-		if strings.Contains(string(payload), "matching this schema") || strings.Contains(string(payload), `"response_format"`) {
+		if strings.Contains(string(payload), "matching the JSON Schema below") || strings.Contains(string(payload), `"response_format"`) {
 			reply = structuredReply
 		}
 		if _, err := fmt.Fprintf(w, `data: {"id":"test","object":"chat.completion.chunk","created":1,"model":"fixture","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}
@@ -91,7 +91,7 @@ data: [DONE]
 			if mode == ModelInvokeStructured {
 				want = structuredReply
 				request.OutputSchema = schema
-				wantUser = "Fixture source.\n\nReturn only a JSON object matching this schema:\n" + string(schema)
+				wantUser = structuredModelInvokeInput(request)
 			}
 			result := invoker.Invoke(t.Context(), request)
 			if result.Outcome != ModelInvokeCompleted || result.Text != want || result.Model != "localmodels-byok/fixture" {

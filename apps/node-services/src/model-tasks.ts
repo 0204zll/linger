@@ -6,6 +6,7 @@
 /** One-shot calls and chains; the only kinds the HTTP contract accepts. */
 const modelCallKinds = [
   "approval",
+  "voice_live",
   "voice_ask",
   "meeting_notes",
   "memory",
@@ -128,6 +129,12 @@ export const modelCallPolicies: Readonly<
     interactive: true,
     attempts: 1,
     timeoutMs: 15_000,
+  },
+  voice_live: {
+    priority: 0,
+    interactive: true,
+    attempts: 1,
+    timeoutMs: 30_000,
   },
   voice_ask: {
     priority: RECORDING_PRIORITY,

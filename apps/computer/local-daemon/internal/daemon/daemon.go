@@ -249,6 +249,9 @@ type Daemon struct {
 	// modelInvokeUsageDetails holds whether the current Agent Service declared
 	// serviceFeatureModelInvokeUsageDetails in its welcome.
 	modelInvokeUsageDetails atomic.Bool
+	// modelInvokeDelta holds whether the current Agent Service declared
+	// serviceFeatureModelInvokeDelta in its welcome.
+	modelInvokeDelta atomic.Bool
 	// sessionCompactUsage holds whether the current Agent Service declared
 	// serviceFeatureSessionCompactUsage in its welcome.
 	sessionCompactUsage atomic.Bool

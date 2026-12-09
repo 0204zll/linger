@@ -59,8 +59,9 @@ func TestCodexModelInvokeArgsPinEffortIsolationAndNoPrompt(t *testing.T) {
 		!slices.Contains(args, "--json") {
 		t.Fatalf("args = %q", args)
 	}
-	if !slices.Contains(args, `model_reasoning_effort="low"`) || !slices.Contains(args, `web_search="disabled"`) {
-		t.Fatalf("args lack effort or web search override: %q", args)
+	if !slices.Contains(args, `model_reasoning_effort="low"`) || !slices.Contains(args, `web_search="disabled"`) ||
+		!slices.Contains(args, "skills.include_instructions=false") {
+		t.Fatalf("args lack effort, web search or Skill list override: %q", args)
 	}
 	if slices.Contains(args, "--disable") {
 		t.Fatalf("codex exec must disable features via -c overrides rather than --disable: %q", args)
@@ -567,17 +568,17 @@ func TestModelInvokerRejectsUnsupportedOrMissingRuntimes(t *testing.T) {
 }
 
 func TestClaudeInvokeOutputReadsStructuredResultAndUsage(t *testing.T) {
-	var output claudeInvokeOutput
+	var output native.ClaudeStreamResult
 	encoded := `{"type":"result","is_error":false,"result":"","structured_output":{"answer":"ok"},` +
 		`"usage":{"input_tokens":30,"cache_read_input_tokens":5,"output_tokens":4},"modelUsage":{"claude-fixture":{}}}`
 	if err := json.Unmarshal([]byte(encoded), &output); err != nil {
 		t.Fatal(err)
 	}
-	if string(output.StructuredOutput) != `{"answer":"ok"}` || output.model() != "claude-fixture" ||
-		*output.usage() != (ModelInvokeUsage{InputTokens: 35, CachedInputTokens: 5, OutputTokens: 4}) {
+	if string(output.StructuredOutput) != `{"answer":"ok"}` || output.SingleModel() != "claude-fixture" ||
+		*claudeStreamResultUsage(output) != (ModelInvokeUsage{InputTokens: 35, CachedInputTokens: 5, OutputTokens: 4}) {
 		t.Fatalf("output = %+v", output)
 	}
-	var detailed claudeInvokeOutput
+	var detailed native.ClaudeStreamResult
 	detailedJSON := `{"type":"result","is_error":true,"result":"context exhausted","terminal_reason":"prompt_too_long",` +
 		`"usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50,"output_tokens":30,"reasoning_tokens":12},` +
 		`"modelUsage":{"claude-sonnet-4-6":{}}}`
@@ -591,8 +592,8 @@ func TestClaudeInvokeOutputReadsStructuredResultAndUsage(t *testing.T) {
 		OutputTokens:          30,
 		ReasoningTokens:       12,
 	}
-	if detailed.model() != "claude-sonnet-4-6" || detailed.usage() == nil || *detailed.usage() != wantDetailed {
-		t.Fatalf("detailed usage = %+v, want %+v", detailed.usage(), wantDetailed)
+	if detailed.SingleModel() != "claude-sonnet-4-6" || claudeStreamResultUsage(detailed) == nil || *claudeStreamResultUsage(detailed) != wantDetailed {
+		t.Fatalf("detailed usage = %+v, want %+v", claudeStreamResultUsage(detailed), wantDetailed)
 	}
 	failed := classifyModelInvokeFailure(context.Background(), context.Background(), errors.New("exit status 1"), "", "Not logged in · Please run /login")
 	if failed.Outcome != ModelInvokeAuthRequired {
@@ -994,15 +995,15 @@ func TestModelInvokerClampsClaudeEfforts(t *testing.T) {
 			wantValue: "disabled",
 		},
 		{
-			name: "clamps unsupported none effort to low",
+			name: "preserves none effort via thinking disabled even when catalog only lists effort levels",
 			models: []RuntimeModel{{
 				ID:                     "claude-sonnet",
 				AllowedReasoningEffort: []string{"low", "medium", "high"},
 				IsDefault:              true,
 			}},
 			requested: "none",
-			wantFlag:  "--effort",
-			wantValue: "low",
+			wantFlag:  "--thinking",
+			wantValue: "disabled",
 		},
 		{
 			name: "model without effort options preserves none via thinking disabled",
@@ -1041,10 +1042,10 @@ func TestModelInvokerClampsClaudeEfforts(t *testing.T) {
 			name:         "falls back to DefaultModel ID when IsDefault is unset",
 			defaultModel: "claude-sonnet",
 			models: []RuntimeModel{
-				{ID: "claude-sonnet", AllowedReasoningEffort: []string{"low", "high"}},
-				{ID: "claude-opus", AllowedReasoningEffort: []string{"none", "high"}},
+				{ID: "claude-sonnet", AllowedReasoningEffort: []string{"low"}},
+				{ID: "claude-opus", AllowedReasoningEffort: []string{"medium", "high"}},
 			},
-			requested: "none",
+			requested: "medium",
 			wantFlag:  "--effort",
 			wantValue: "low",
 		},
@@ -1270,4 +1271,179 @@ func TestModelInvokerPrepareTempRetainWithoutTempBase(t *testing.T) {
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("root survived after release: %v", err)
 	}
+}
+
+func TestClaudeModelInvokeStreamingOnlyWhenOnDeltaProvided(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	schema := json.RawMessage(`{"type":"object","properties":{"speech":{"type":"string"},"tool_calls":{"type":"array"}}}`)
+
+	t.Run("non_streaming_keeps_single_json_format", func(t *testing.T) {
+		var seenArgs []string
+		invoker := ModelInvoker{
+			TempBase: filepath.Join(t.TempDir(), "tmp"),
+			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				return ModelInvokeRuntime{
+					ExecutablePath: "/fixture/claude",
+					Version:        "2.1.309",
+					Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+				}, runtimeType == "claude", nil
+			},
+			Run: func(_ context.Context, command *exec.Cmd) error {
+				seenArgs = append([]string(nil), command.Args[1:]...)
+				_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":false,"result":"","structured_output":{"speech":"Hello","tool_calls":[]},"usage":{"input_tokens":20,"cache_read_input_tokens":80,"output_tokens":5},"modelUsage":{"claude-sonnet-4-6":{}}}`)
+				return nil
+			},
+		}
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType:  "claude",
+			Mode:         ModelInvokeStructured,
+			Input:        "hi",
+			OutputSchema: schema,
+			SessionKey:   "voice-live:test:0",
+			Timeout:      time.Minute,
+		})
+		if res.Outcome != ModelInvokeCompleted || res.StatefulSession {
+			t.Fatalf("unexpected result = %+v", res)
+		}
+		if argValue(seenArgs, "--output-format") != "json" || slices.Contains(seenArgs, "--include-partial-messages") || slices.Contains(seenArgs, "--verbose") {
+			t.Fatalf("non-streaming args changed unexpectedly: %q", seenArgs)
+		}
+	})
+
+	t.Run("structured_streams_tool_input_json_and_ignores_thinking_and_prose", func(t *testing.T) {
+		var seenArgs []string
+		var gotDeltas []string
+		invoker := ModelInvoker{
+			TempBase: filepath.Join(t.TempDir(), "tmp"),
+			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				return ModelInvokeRuntime{
+					ExecutablePath: "/fixture/claude",
+					Version:        "2.1.309",
+					Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+				}, runtimeType == "claude", nil
+			},
+			Run: func(_ context.Context, command *exec.Cmd) error {
+				seenArgs = append([]string(nil), command.Args[1:]...)
+				lines := []string{
+					`{"type":"system","subtype":"init","session_id":"s1"}`,
+					`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"secret reasoning"}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
+					`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me answer."}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_stop","index":1}}`,
+					`{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"StructuredOutput","input":{}}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"speech\":\"Good "}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"morning!\",\"tool_calls\":[]}"}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_stop","index":2}}`,
+					`{"type":"result","is_error":false,"result":"","structured_output":{"speech":"Good morning!","tool_calls":[]},"usage":{"input_tokens":15,"cache_read_input_tokens":200,"output_tokens":9},"modelUsage":{"claude-sonnet-4-6":{}}}`,
+				}
+				_, _ = io.WriteString(command.Stdout, strings.Join(lines, "\n")+"\n")
+				return nil
+			},
+		}
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType:  "claude",
+			Mode:         ModelInvokeStructured,
+			Input:        "say hi",
+			OutputSchema: schema,
+			SessionKey:   "voice-live:test:0",
+			Timeout:      time.Minute,
+			OnDelta:      func(chunk string) { gotDeltas = append(gotDeltas, chunk) },
+		})
+		if res.Outcome != ModelInvokeCompleted || res.StatefulSession || res.Model != "claude-sonnet-4-6" {
+			t.Fatalf("unexpected result = %+v", res)
+		}
+		if res.Text != `{"speech":"Good morning!","tool_calls":[]}` {
+			t.Fatalf("res.Text = %q", res.Text)
+		}
+		if argValue(seenArgs, "--output-format") != "stream-json" || !slices.Contains(seenArgs, "--verbose") || !slices.Contains(seenArgs, "--include-partial-messages") {
+			t.Fatalf("streaming args = %q", seenArgs)
+		}
+		wantDeltas := []string{`{"speech":"Good `, `morning!","tool_calls":[]}`}
+		if !slices.Equal(gotDeltas, wantDeltas) {
+			t.Fatalf("gotDeltas = %q, want %q", gotDeltas, wantDeltas)
+		}
+		if res.Usage == nil || res.Usage.InputTokens != 215 || res.Usage.CachedInputTokens != 200 || res.Usage.OutputTokens != 9 {
+			t.Fatalf("unexpected usage = %+v", res.Usage)
+		}
+	})
+
+	t.Run("structured_streams_native_json_text_deltas", func(t *testing.T) {
+		var gotDeltas []string
+		invoker := ModelInvoker{
+			TempBase: filepath.Join(t.TempDir(), "tmp"),
+			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				return ModelInvokeRuntime{
+					ExecutablePath: "/fixture/claude",
+					Version:        "2.1.309",
+					Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+				}, runtimeType == "claude", nil
+			},
+			Run: func(_ context.Context, command *exec.Cmd) error {
+				lines := []string{
+					`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"  {\"speech\":\"Fast"}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" path\",\"tool_calls\":[]}"}}}`,
+					`{"type":"result","is_error":false,"result":"{\"speech\":\"Fast path\",\"tool_calls\":[]}","structured_output":{"speech":"Fast path","tool_calls":[]}}`,
+				}
+				_, _ = io.WriteString(command.Stdout, strings.Join(lines, "\n")+"\n")
+				return nil
+			},
+		}
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType:  "claude",
+			Mode:         ModelInvokeStructured,
+			Input:        "say hi",
+			OutputSchema: schema,
+			Timeout:      time.Minute,
+			OnDelta:      func(chunk string) { gotDeltas = append(gotDeltas, chunk) },
+		})
+		if res.Outcome != ModelInvokeCompleted {
+			t.Fatalf("unexpected result = %+v", res)
+		}
+		if strings.Join(gotDeltas, "") != `{"speech":"Fast path","tool_calls":[]}` {
+			t.Fatalf("joined deltas = %q", strings.Join(gotDeltas, ""))
+		}
+	})
+
+	t.Run("text_mode_streams_text_deltas_and_preserves_error_result", func(t *testing.T) {
+		var gotDeltas []string
+		invoker := ModelInvoker{
+			TempBase: filepath.Join(t.TempDir(), "tmp"),
+			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				return ModelInvokeRuntime{
+					ExecutablePath: "/fixture/claude",
+					Version:        "2.1.309",
+					Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+				}, runtimeType == "claude", nil
+			},
+			Run: func(_ context.Context, command *exec.Cmd) error {
+				lines := []string{
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello "}}}`,
+					`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"world"}}}`,
+					`{"type":"result","is_error":false,"result":"Hello world"}`,
+				}
+				_, _ = io.WriteString(command.Stdout, strings.Join(lines, "\n")+"\n")
+				return nil
+			},
+		}
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType: "claude",
+			Mode:        ModelInvokeText,
+			Input:       "say hi",
+			Timeout:     time.Minute,
+			OnDelta:     func(chunk string) { gotDeltas = append(gotDeltas, chunk) },
+		})
+		if res.Outcome != ModelInvokeCompleted || res.Text != "Hello world" || !slices.Equal(gotDeltas, []string{"Hello ", "world"}) {
+			t.Fatalf("text streaming res = %+v deltas = %q", res, gotDeltas)
+		}
+	})
 }

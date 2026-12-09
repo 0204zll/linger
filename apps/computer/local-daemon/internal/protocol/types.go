@@ -189,6 +189,7 @@ const (
 	EventCapabilityDownloadSourceSucceeded     = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeSucceeded
 	EventCapabilityDownloadSourceFailed        = wire.TypeExecuted + ":" + wire.KindDownloadSource + ":" + wire.OutcomeFailed
 	EventSessionCompacted                      = wire.TypeExecuted + ":" + wire.KindSessionCompact
+	EventModelInvokeDelta                      = wire.TypeModelInvokeDelta
 	EventModelInvoked                          = wire.TypeExecuted + ":" + wire.KindModelInvoke
 	EventComputerToolResult                    = wire.TypeExecuted + ":" + wire.KindComputerTool
 	EventOperationPrepared                     = wire.TypePrepared + ":" + wire.TargetOperation

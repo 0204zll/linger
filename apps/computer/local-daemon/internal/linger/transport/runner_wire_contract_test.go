@@ -284,6 +284,7 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	appendEvent(protocol.EventOperationCancelled, map[string]any{"reason": "Fixture cancellation"})
 	appendEvent(protocol.EventProviderPrepared, map[string]any{"type": "prepared", "target": "provider", "command_id": "command-1", "runner_id": "computer-1", "prepare_id": "prepare-1", "execution_context_key": "context-1", "outcome": "ready", "duration_ms": 1})
 	appendEvent(protocol.EventSessionCompacted, map[string]any{"type": "executed", "kind": "session_compact", "command_id": "command-1", "runner_id": "computer-1", "compact_id": "compact-1", "execution_context_key": "context-1", "outcome": "compacted", "pre_tokens": 1200, "duration_ms": 1})
+	appendEvent(protocol.EventModelInvokeDelta, map[string]any{"type": "model_invoke.delta", "command_id": "command-1", "runner_id": "computer-1", "invoke_id": "invoke-1", "seq": 1, "delta": "hello"})
 	appendEvent(protocol.EventModelInvoked, map[string]any{"type": "executed", "kind": "model_invoke", "command_id": "command-1", "runner_id": "computer-1", "invoke_id": "invoke-1", "outcome": "completed", "text": `{"answer":"ok"}`, "workspace_files": []map[string]any{{"path": "pages/a.json", "content_base64": "e30="}}, "model": "fixture-model", "runtime_version": "0.166.0", "usage": map[string]any{"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 2}, "duration_ms": 1})
 	return events
 }

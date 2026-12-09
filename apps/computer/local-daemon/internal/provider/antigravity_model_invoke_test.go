@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -175,6 +176,7 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			RuntimeType:     "antigravity",
 			Mode:            ModelInvokeStructured,
 			SessionKey:      "dirty-check",
+			StreamDeltas:    true,
 			ReasoningEffort: "low",
 			Instructions:    "Rules.",
 			Input:           "hi",
@@ -222,7 +224,7 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(rawReq), "Return only a JSON object matching this schema:") {
+		if strings.Contains(string(rawReq), structuredSchemaInstructionLead) {
 			t.Fatalf("schema prose must not be appended when native --json-schema is active: %s", rawReq)
 		}
 	})
@@ -242,6 +244,7 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			Input:           "step 1",
 			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
 			SessionKey:      "wiki-task:123",
+			StreamDeltas:    true,
 			Timeout:         15 * time.Second,
 		}
 		res1 := invoker.Invoke(t.Context(), req)
@@ -269,6 +272,190 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID != t2.PID {
 			t.Fatalf("expected identical PID across session turns: %s", rawTurns)
+		}
+	})
+
+	t.Run("background_non_streaming_session_key_bypasses_resident_pool", func(t *testing.T) {
+		recordPath := filepath.Join(t.TempDir(), "bg-turns.jsonl")
+		invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_RECORD": recordPath})
+		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-bg-sessions")}
+		defer invoker.Close()
+
+		installed, ok, err := invoker.Lookup(t.Context(), "antigravity")
+		if err != nil || !ok {
+			t.Fatalf("lookup failed: ok=%v err=%v", ok, err)
+		}
+		req := ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Background memory step.",
+			Input:           "extract facts",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			SessionKey:      "memory-task/1",
+			Timeout:         15 * time.Second,
+		}
+		if _, handled := invoker.antigravitySessionInvoke(t.Context(), req, installed); handled {
+			t.Fatal("background non-streaming Antigravity call with SessionKey unexpectedly entered resident AntigravitySessions pool")
+		}
+		res1 := invoker.Invoke(t.Context(), req)
+		res2 := invoker.Invoke(t.Context(), req)
+		if res1.Outcome != ModelInvokeCompleted || res1.StatefulSession || res1.SessionInstanceID != "" {
+			t.Fatalf("background call 1 = %+v, want non-stateful completed", res1)
+		}
+		if res2.Outcome != ModelInvokeCompleted || res2.StatefulSession || res2.SessionInstanceID != "" {
+			t.Fatalf("background call 2 = %+v, want non-stateful completed", res2)
+		}
+		rawTurns, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawTurns)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 one-shot records, got %d: %s", len(lines), rawTurns)
+		}
+		var t1, t2 struct {
+			PID int `json:"pid"`
+		}
+		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID == t2.PID {
+			t.Fatalf("expected distinct one-shot PIDs for background calls: %s", rawTurns)
+		}
+	})
+
+	t.Run("streams_deltas_in_stateless_and_session_modes", func(t *testing.T) {
+		var textDeltas []string
+		resText := makeInvoker("model-invoke-stream", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeText,
+			ReasoningEffort: "low",
+			Instructions:    "Be concise.",
+			Input:           "say hi",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { textDeltas = append(textDeltas, chunk) },
+		})
+		if resText.Outcome != ModelInvokeCompleted || resText.Text != "Hello from Antigravity!" {
+			t.Fatalf("stateless stream text = %+v", resText)
+		}
+		if strings.Join(textDeltas, "") != "Hello from Antigravity!" || len(textDeltas) != 3 {
+			t.Fatalf("stateless text deltas = %q, want 3 chunks joining to full reply", textDeltas)
+		}
+
+		var toolDeltas []string
+		resTool := makeInvoker("model-invoke-tool", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "check tools",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { toolDeltas = append(toolDeltas, chunk) },
+		})
+		if resTool.Outcome != ModelInvokeCompleted || resTool.Text != "run=deny finish=deny" {
+			t.Fatalf("streaming structured tool policy result = %+v, want deny-all including finish", resTool)
+		}
+		if strings.Join(toolDeltas, "") != "run=deny finish=deny" {
+			t.Fatalf("streaming structured tool policy deltas = %q", toolDeltas)
+		}
+
+		metaPath := filepath.Join(t.TempDir(), "stream-session-meta.json")
+		recordPath := filepath.Join(t.TempDir(), "stream-session.jsonl")
+		invoker := makeInvoker("model-invoke-stream-json", map[string]string{
+			"AGY_FAKE_META":   metaPath,
+			"AGY_FAKE_RECORD": recordPath,
+		})
+		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-sessions")}
+		defer invoker.Close()
+
+		var s1Deltas []string
+		req := ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "turn 1",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			SessionKey:      "live:stream",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { s1Deltas = append(s1Deltas, chunk) },
+		}
+		res1 := invoker.Invoke(t.Context(), req)
+		if res1.Outcome != ModelInvokeCompleted || !res1.StatefulSession || res1.Text != `{"ok":true,"speech":"hello world","turn":1}` {
+			t.Fatalf("session stream turn 1 = %+v", res1)
+		}
+		if strings.Join(s1Deltas, "") != `{"ok":true,"speech":"hello world","turn":1}` || len(s1Deltas) < 2 {
+			t.Fatalf("session turn 1 deltas = %q", s1Deltas)
+		}
+
+		var s2Deltas []string
+		req.Input = "turn 2"
+		req.OnDelta = func(chunk string) { s2Deltas = append(s2Deltas, chunk) }
+		res2 := invoker.Invoke(t.Context(), req)
+		if res2.Outcome != ModelInvokeCompleted || !res2.StatefulSession || res2.Text != `{"ok":true,"speech":"hello world","turn":2}` {
+			t.Fatalf("session stream turn 2 = %+v", res2)
+		}
+		if strings.Join(s2Deltas, "") != `{"ok":true,"speech":"hello world","turn":2}` || len(s2Deltas) < 2 {
+			t.Fatalf("session turn 2 deltas = %q", s2Deltas)
+		}
+
+		rawMeta, err := os.ReadFile(metaPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			Args   []string `json:"args"`
+			Schema string   `json:"schema"`
+		}
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta.Schema != "" || slices.Contains(meta.Args, "--json-schema") {
+			t.Fatalf("streaming structured session must omit --json-schema, got meta=%+v", meta)
+		}
+		rawTurns, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turnLines := strings.Split(strings.TrimSpace(string(rawTurns)), "\n")
+		if len(turnLines) != 2 {
+			t.Fatalf("expected 2 session turns, got %d: %s", len(turnLines), rawTurns)
+		}
+		var t1, t2 struct {
+			PID     int    `json:"pid"`
+			Content string `json:"content"`
+		}
+		if json.Unmarshal([]byte(turnLines[0]), &t1) != nil || json.Unmarshal([]byte(turnLines[1]), &t2) != nil {
+			t.Fatalf("failed to decode session records: %s", rawTurns)
+		}
+		if t1.PID == 0 || t1.PID != t2.PID {
+			t.Fatalf("expected resident PID reuse across streaming structured turns: t1=%+v t2=%+v", t1, t2)
+		}
+		if !strings.Contains(t1.Content, structuredSchemaInstructionLead) || strings.Contains(t2.Content, structuredSchemaInstructionLead) {
+			t.Fatalf("schema instructions should be embedded once in turn 1 only: t1=%q t2=%q", t1.Content, t2.Content)
+		}
+
+		textInvoker := makeInvoker("model-invoke-stream", nil)
+		textInvoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-text-sessions")}
+		defer textInvoker.Close()
+		var textSessionDeltas []string
+		resTextSess := textInvoker.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeText,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Be concise.",
+			Input:           "plain speech",
+			SessionKey:      "live:stream-text",
+			Timeout:         15 * time.Second,
+			OnDelta:         func(chunk string) { textSessionDeltas = append(textSessionDeltas, chunk) },
+		})
+		if resTextSess.Outcome != ModelInvokeCompleted || !resTextSess.StatefulSession || resTextSess.Text != "Hello from Antigravity!" {
+			t.Fatalf("text session stream = %+v", resTextSess)
+		}
+		if strings.Join(textSessionDeltas, "") != "Hello from Antigravity!" || len(textSessionDeltas) != 3 {
+			t.Fatalf("text session deltas = %q", textSessionDeltas)
 		}
 	})
 

@@ -17,7 +17,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
@@ -26,10 +25,10 @@ import (
 )
 
 const (
-	antigravityModelInvokeMaxBuffer = (1 << 20) + 4096
+	antigravityModelInvokeMaxBuffer = modelSessionMaxBuffer
 	antigravityModelMaxLineBytes    = 4 << 20
-	antigravityModelPartialBytes    = 256 << 10
-	antigravityModelBlankRun        = 2048
+	antigravityModelPartialBytes    = modelSessionPartialBytes
+	antigravityModelBlankRun        = modelSessionBlankRun
 )
 
 // AntigravityModelInvokeOptions configures one stateless headless Antigravity
@@ -43,6 +42,9 @@ type AntigravityModelInvokeOptions struct {
 	Effort         string
 	OutputSchema   json.RawMessage
 	MaxOutputChars int
+	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
+	// emits them.
+	OnDelta func(string)
 }
 
 type antigravityPrintEvent struct {
@@ -555,13 +557,12 @@ func readAntigravityTurnStream(
 	reader *bufio.Reader,
 	maxOutputChars int,
 	stopOnResult bool,
+	onDelta func(string),
 	onOverflow func(),
 ) antigravityTurnStream {
 	var (
-		out         antigravityTurnStream
-		streamed    strings.Builder
-		streamRunes int
-		blankRun    int
+		out     antigravityTurnStream
+		tracker = newOutputLimitTracker(antigravityModelInvokeMaxBuffer, maxOutputChars, antigravityModelBlankRun)
 	)
 	for {
 		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
@@ -584,28 +585,11 @@ func readAntigravityTurnStream(
 							out.stepUsage = out.stepUsage.add(*ev.StepUpdate.Usage)
 						}
 						if delta := ev.StepUpdate.TextDelta; delta != "" {
-							remaining := antigravityModelInvokeMaxBuffer - streamed.Len()
-							if len(delta) > remaining {
-								if remaining > 0 {
-									streamed.WriteString(delta[:remaining])
-								}
+							if tracker.observe(delta) {
 								out.overflowed = true
-							} else {
-								streamed.WriteString(delta)
-							}
-							streamRunes += utf8.RuneCountInString(delta)
-							for _, r := range delta {
-								if unicode.IsSpace(r) {
-									blankRun++
-								} else {
-									blankRun = 0
-								}
-							}
-							if blankRun >= antigravityModelBlankRun || (maxOutputChars > 0 && streamRunes > maxOutputChars) {
-								out.overflowed = true
-							}
-							if out.overflowed {
 								onOverflow()
+							} else if onDelta != nil {
+								onDelta(delta)
 							}
 						}
 					}
@@ -620,7 +604,7 @@ func readAntigravityTurnStream(
 			break
 		}
 	}
-	out.streamed = streamed.String()
+	out.streamed = tracker.text()
 	return out
 }
 
@@ -739,11 +723,11 @@ func invokeAntigravityModelAttempt(
 		_ = proc.stdin.Close()
 	}()
 
-	stopWatch := context.AfterFunc(ctx, func() {
-		go proc.stop()
+	watcher := watchSessionCancel(ctx, func() {
+		proc.stop()
 	})
 	defer func() {
-		stopWatch()
+		watcher.disarm()
 		confirmed := proc.stop()
 		if confirmed {
 			antigravityPrintResidents.forget(proc)
@@ -755,8 +739,8 @@ func invokeAntigravityModelAttempt(
 	}()
 
 	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
-	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, func() {
-		go proc.stop()
+	turnStream := readAntigravityTurnStream(reader, opts.MaxOutputChars, false, opts.OnDelta, func() {
+		proc.stop()
 	})
 	if turnStream.model != "" {
 		reportedModel = turnStream.model

@@ -192,8 +192,12 @@ func TestLocalTtsStreamAndCancelHandlers(t *testing.T) {
 		RequestedDevice: "cpu",
 		EffectiveDevice: "cpu",
 	}
+	var capturedContextID string
 	fake := &fakeStreamingLocalTtsLibrary{
 		streamFunc: func(ctx context.Context, req localmodels.TtsSynthesizeRequest, onChunk func(localmodels.TtsStreamMeta, []byte) error) (localmodels.TtsStreamResult, error) {
+			if req.ContextID != "" {
+				capturedContextID = req.ContextID
+			}
 			if err := onChunk(meta, []byte{1, 2, 3, 4}); err != nil {
 				return localmodels.TtsStreamResult{}, err
 			}
@@ -238,6 +242,7 @@ func TestLocalTtsStreamAndCancelHandlers(t *testing.T) {
 		Input:           "Hello streaming world",
 		ModelID:         "moss-tts-nano-100m",
 		Voice:           "Zhiming",
+		ContextID:       "vs_1:turn_2",
 	})
 	d.startLocalTtsStreamCommand(context.Background(), stream, protocol.Command{
 		Type: protocol.CommandCapabilityLocalTtsStream, ProtocolVersion: protocol.Version,
@@ -256,6 +261,9 @@ func TestLocalTtsStreamAndCancelHandlers(t *testing.T) {
 		received[1].Type != protocol.EventCapabilityLocalTtsStreamChunk ||
 		received[2].Type != protocol.EventCapabilityLocalTtsStreamSucceeded {
 		t.Fatalf("unexpected stream sequence: %s, %s, %s", received[0].Type, received[1].Type, received[2].Type)
+	}
+	if capturedContextID != "vs_1:turn_2" {
+		t.Fatalf("expected ContextID vs_1:turn_2, got %q", capturedContextID)
 	}
 	var chunk0 wire.CapabilityLocalTtsStreamChunk
 	if err := json.Unmarshal(received[0].Payload, &chunk0); err != nil {

@@ -23,10 +23,12 @@ import (
 
 // fakeModelInvoker holds each call until release or cancellation.
 type fakeModelInvoker struct {
-	mu       sync.Mutex
-	started  chan provider.ModelInvokeRequest
-	release  chan struct{}
-	requests []provider.ModelInvokeRequest
+	mu              sync.Mutex
+	started         chan provider.ModelInvokeRequest
+	release         chan struct{}
+	requests        []provider.ModelInvokeRequest
+	deltas          []string
+	statefulSession bool
 }
 
 func newFakeModelInvoker() *fakeModelInvoker {
@@ -42,9 +44,15 @@ func (f *fakeModelInvoker) Invoke(ctx context.Context, request provider.ModelInv
 	f.started <- request
 	select {
 	case <-f.release:
+		if request.OnDelta != nil {
+			for _, chunk := range f.deltas {
+				request.OnDelta(chunk)
+			}
+		}
 		return provider.ModelInvokeResult{
 			Outcome: provider.ModelInvokeCompleted, Text: `{"answer":"ok"}`, Model: "fixture-model", RuntimeVersion: "0.166.0",
-			Usage: &provider.ModelInvokeUsage{InputTokens: 10, CachedInputTokens: 2, OutputTokens: 3},
+			Usage:           &provider.ModelInvokeUsage{InputTokens: 10, CachedInputTokens: 2, OutputTokens: 3},
+			StatefulSession: f.statefulSession,
 		}
 	case <-ctx.Done():
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCanceled, Reason: "Model invocation was canceled"}
@@ -1130,4 +1138,467 @@ func TestModelInvokeSetsPiNativeJSONSchemaOnlyForLlamaCppModels(t *testing.T) {
 	if runSpec.LocalEngine != "polystrata" {
 		t.Fatalf("applyLocalModelPiProfile LocalEngine = %q, want polystrata", runSpec.LocalEngine)
 	}
+}
+
+func TestModelInvokeSetsPiNativeJSONSchemaForProbedByokModels(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	stream := &fakeStream{}
+	stateDir := t.TempDir()
+	saveState := func(nativeSchema string) {
+		t.Helper()
+		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
+			Protocol:         "openai-chat",
+			BaseURL:          "http://127.0.0.1:18100",
+			Path:             "/v1",
+			Endpoint:         "/chat/completions",
+			APIKey:           "sk-local",
+			ModelID:          "inkling-2-mini",
+			ContextWindow:    65536,
+			NativeJSONSchema: nativeSchema,
+			KeySaved:         true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		StateDirectory: stateDir,
+		OneShot:        true,
+	})
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelSource:       modelSource,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	for _, tc := range []struct {
+		id           string
+		nativeSchema string
+		model        string
+		streamDeltas bool
+		want         bool
+	}{
+		{id: "streaming-non-stream-call", nativeSchema: "supported_streaming", model: "localmodels-byok/inkling-2-mini", streamDeltas: false, want: true},
+		{id: "streaming-stream-call", nativeSchema: "supported_streaming", model: "localmodels-byok/inkling-2-mini", streamDeltas: true, want: true},
+		{id: "buffered-non-stream-call", nativeSchema: "supported_buffered", model: "localmodels-byok/inkling-2-mini", streamDeltas: false, want: true},
+		{id: "buffered-stream-call", nativeSchema: "supported_buffered", model: "localmodels-byok/inkling-2-mini", streamDeltas: true, want: false},
+		{id: "legacy-supported-non-stream", nativeSchema: "supported", model: "localmodels-byok/inkling-2-mini", streamDeltas: false, want: true},
+		{id: "legacy-supported-stream", nativeSchema: "supported", model: "localmodels-byok/inkling-2-mini", streamDeltas: true, want: false},
+		{id: "other-model-rejected", nativeSchema: "supported_streaming", model: "localmodels-byok/other-model", streamDeltas: false, want: false},
+		{id: "unsupported-rejected", nativeSchema: "unsupported", model: "localmodels-byok/inkling-2-mini", streamDeltas: false, want: false},
+	} {
+		saveState(tc.nativeSchema)
+		cmd := modelInvokeCommand(tc.id, map[string]any{
+			"model":         tc.model,
+			"stream_deltas": tc.streamDeltas,
+		})
+		cmd.RuntimeType = "pi"
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		got := <-invoker.started
+		waitForModelInvoked(t, stream, tc.id)
+		if got.PiNativeJSONSchema != tc.want {
+			t.Fatalf("%s: PiNativeJSONSchema = %v, want %v", tc.id, got.PiNativeJSONSchema, tc.want)
+		}
+	}
+}
+
+func TestModelInvokePromotesByokReasoningEffortForStreamingCalls(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	stream := &fakeStream{}
+	stateDir := t.TempDir()
+	saveState := func(protocol, thinkingControl string) {
+		t.Helper()
+		if err := localmodels.SaveByokCredentials(stateDir, localmodels.ByokCredentials{
+			Protocol:        protocol,
+			BaseURL:         "http://127.0.0.1:18100",
+			Path:            "/v1",
+			Endpoint:        "/chat/completions",
+			APIKey:          "sk-local",
+			ModelID:         "inkling-2-mini",
+			ContextWindow:   65536,
+			ThinkingControl: thinkingControl,
+			KeySaved:        true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		StateDirectory: stateDir,
+		OneShot:        true,
+	})
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelSource:       modelSource,
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dialNetwork = func(context.Context, string, string) error { return nil }
+	t.Cleanup(d.WaitForOperations)
+
+	for _, tc := range []struct {
+		id              string
+		runtimeType     string
+		protocol        string
+		thinkingControl string
+		model           string
+		requestedEffort string
+		streamDeltas    bool
+		wantEffort      string
+	}{
+		{
+			id:              "byok-stream-none-promotes-to-low",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "reasoning_effort_none",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "low",
+		},
+		{
+			id:              "byok-non-stream-none-stays-none",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "reasoning_effort_none",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "none",
+			streamDeltas:    false,
+			wantEffort:      "none",
+		},
+		{
+			id:              "byok-stream-explicit-medium-kept",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "reasoning_effort_none",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "medium",
+			streamDeltas:    true,
+			wantEffort:      "medium",
+		},
+		{
+			id:              "byok-qwen-template-stays-none",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "qwen_chat_template",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+		{
+			id:              "byok-untyped-thinking-stays-none",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "none",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+		{
+			id:              "byok-mismatched-model-stays-none",
+			runtimeType:     "pi",
+			protocol:        "openai-chat",
+			thinkingControl: "reasoning_effort_none",
+			model:           "localmodels-byok/other-model",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+		{
+			id:              "byok-anthropic-protocol-stays-none",
+			runtimeType:     "pi",
+			protocol:        "anthropic",
+			thinkingControl: "reasoning_effort_none",
+			model:           "localmodels-byok/inkling-2-mini",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+		{
+			id:              "codex-stream-none-stays-none",
+			runtimeType:     "codex",
+			protocol:        "openai-chat",
+			thinkingControl: "reasoning_effort_none",
+			model:           "gpt-5.4",
+			requestedEffort: "none",
+			streamDeltas:    true,
+			wantEffort:      "none",
+		},
+	} {
+		saveState(tc.protocol, tc.thinkingControl)
+		cmd := modelInvokeCommand(tc.id, map[string]any{
+			"model":            tc.model,
+			"reasoning_effort": tc.requestedEffort,
+			"stream_deltas":    tc.streamDeltas,
+		})
+		cmd.RuntimeType = tc.runtimeType
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		got := <-invoker.started
+		waitForModelInvoked(t, stream, tc.id)
+		if got.ReasoningEffort != tc.wantEffort {
+			t.Fatalf("%s: ReasoningEffort = %q, want %q", tc.id, got.ReasoningEffort, tc.wantEffort)
+		}
+	}
+}
+
+func TestModelInvokeStreamsDeltasWhenAdvertised(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	invoker.deltas = []string{`{"speech":"Hi`, `, friend."}`}
+	close(invoker.release)
+	stream := &fakeStream{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID:        "computer-1",
+		ControlPlane:      fakeControlPlane{stream: stream},
+		IdentityStore:     fakeStore{},
+		OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+		ModelInvoker:      invoker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.WaitForOperations)
+
+	// Without welcome feature gate, stream_deltas must emit no model_invoke.delta frames.
+	d.modelInvokeDelta.Store(false)
+	cmdNoGate := modelInvokeCommand("invoke-delta-off", map[string]any{"stream_deltas": true})
+	if err := d.handleModelInvoke(context.Background(), stream, cmdNoGate); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelInvoked(t, stream, "invoke-delta-off")
+	for _, ev := range stream.snapshotEvents() {
+		if ev.Type == protocol.EventModelInvokeDelta {
+			t.Fatalf("unexpected delta emitted without feature gate: %s", string(ev.Payload))
+		}
+	}
+
+	// With welcome feature gate enabled, deltas stream in order before executed.
+	d.modelInvokeDelta.Store(true)
+	cmdOn := modelInvokeCommand("invoke-delta-on", map[string]any{"stream_deltas": true})
+	if err := d.handleModelInvoke(context.Background(), stream, cmdOn); err != nil {
+		t.Fatal(err)
+	}
+	waitForModelInvoked(t, stream, "invoke-delta-on")
+	var gotDeltas []string
+	var gotSeqs []float64
+	for _, ev := range stream.snapshotEvents() {
+		if ev.Type != protocol.EventModelInvokeDelta {
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["invoke_id"] != "invoke-delta-on" {
+			continue
+		}
+		gotDeltas = append(gotDeltas, payload["delta"].(string))
+		gotSeqs = append(gotSeqs, payload["seq"].(float64))
+	}
+	if !slices.Equal(gotDeltas, invoker.deltas) || !slices.Equal(gotSeqs, []float64{0, 1}) {
+		t.Fatalf("streamed deltas=%v seqs=%v, want deltas=%v seqs=[0 1]", gotDeltas, gotSeqs, invoker.deltas)
+	}
+
+	// stateful_session is sent only when both StatefulSession and modelInvokeDelta are true.
+	invoker.statefulSession = true
+	d.modelInvokeDelta.Store(false)
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-stateful-off", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForModelInvoked(t, stream, "invoke-stateful-off"); payload["stateful_session"] != nil {
+		t.Fatalf("unexpected stateful_session without feature gate: %v", payload)
+	}
+	d.modelInvokeDelta.Store(true)
+	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-stateful-on", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForModelInvoked(t, stream, "invoke-stateful-on"); payload["stateful_session"] != true {
+		t.Fatalf("expected stateful_session=true with feature gate: %v", payload)
+	}
+}
+
+type blockingDeltaStream struct {
+	mu           sync.Mutex
+	events       []protocol.Event
+	blockDelta   bool
+	deltaEntered chan struct{}
+	enterOnce    sync.Once
+}
+
+func (s *blockingDeltaStream) Send(ctx context.Context, event protocol.Event) error {
+	if s.blockDelta && event.Type == protocol.EventModelInvokeDelta {
+		s.enterOnce.Do(func() { close(s.deltaEntered) })
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	s.events = append(s.events, event)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *blockingDeltaStream) Receive(context.Context) (protocol.Command, error) {
+	return protocol.Command{}, context.Canceled
+}
+
+func (s *blockingDeltaStream) Close() error { return nil }
+
+func (s *blockingDeltaStream) snapshotEvents() []protocol.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.events)
+}
+
+type callbackModelInvoker struct {
+	invoke func(ctx context.Context, request provider.ModelInvokeRequest) provider.ModelInvokeResult
+}
+
+func (f callbackModelInvoker) Invoke(ctx context.Context, request provider.ModelInvokeRequest) provider.ModelInvokeResult {
+	return f.invoke(ctx, request)
+}
+
+func (f callbackModelInvoker) Close() {}
+
+func TestModelInvokeDeltaRespectsTimeoutAndNeverRacesAfterTerminal(t *testing.T) {
+	t.Run("onDelta_respects_invoke_timeout", func(t *testing.T) {
+		stream := &blockingDeltaStream{
+			blockDelta:   true,
+			deltaEntered: make(chan struct{}),
+		}
+		deltaReturned := make(chan time.Duration, 1)
+		invoker := callbackModelInvoker{
+			invoke: func(_ context.Context, request provider.ModelInvokeRequest) provider.ModelInvokeResult {
+				if request.OnDelta == nil {
+					t.Error("expected OnDelta to be set")
+					return provider.ModelInvokeResult{Outcome: provider.ModelInvokeFailed}
+				}
+				started := time.Now()
+				request.OnDelta("blocked-chunk")
+				deltaReturned <- time.Since(started)
+				return provider.ModelInvokeResult{Outcome: provider.ModelInvokeTimedOut, Reason: "Model invocation timed out"}
+			},
+		}
+		d, err := newTestDaemon(t, Options{
+			ComputerID:        "computer-1",
+			ControlPlane:      fakeControlPlane{stream: &fakeStream{}},
+			IdentityStore:     fakeStore{},
+			OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+			ModelInvoker:      invoker,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.dialNetwork = func(context.Context, string, string) error { return nil }
+		d.modelInvokeDelta.Store(true)
+		t.Cleanup(d.WaitForOperations)
+
+		cmd := modelInvokeCommand("invoke-delta-timeout", map[string]any{
+			"stream_deltas": true,
+			"timeout_ms":    80,
+		})
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-stream.deltaEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for onDelta to call stream.Send")
+		}
+		select {
+		case elapsed := <-deltaReturned:
+			if elapsed > 2*time.Second {
+				t.Fatalf("onDelta took %v to unblock on invoke timeout, want <2s", elapsed)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("onDelta blocked past invoke timeout (bypassed invokeCtx)")
+		}
+		d.WaitForOperations()
+	})
+
+	t.Run("no_delta_emitted_after_terminal_executed", func(t *testing.T) {
+		stream := &blockingDeltaStream{}
+		var capturedOnDelta func(string)
+		invoker := callbackModelInvoker{
+			invoke: func(_ context.Context, request provider.ModelInvokeRequest) provider.ModelInvokeResult {
+				capturedOnDelta = request.OnDelta
+				request.OnDelta("before-terminal")
+				return provider.ModelInvokeResult{
+					Outcome: provider.ModelInvokeCompleted,
+					Text:    `{"answer":"done"}`,
+				}
+			},
+		}
+		d, err := newTestDaemon(t, Options{
+			ComputerID:        "computer-1",
+			ControlPlane:      fakeControlPlane{stream: &fakeStream{}},
+			IdentityStore:     fakeStore{},
+			OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+			ModelInvoker:      invoker,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.dialNetwork = func(context.Context, string, string) error { return nil }
+		d.modelInvokeDelta.Store(true)
+		t.Cleanup(d.WaitForOperations)
+
+		cmd := modelInvokeCommand("invoke-no-late-delta", map[string]any{
+			"stream_deltas": true,
+			"timeout_ms":    5000,
+		})
+		if err := d.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+			t.Fatal(err)
+		}
+		d.WaitForOperations()
+
+		// Simulate late async delta callbacks firing concurrently after terminal completion.
+		if capturedOnDelta == nil {
+			t.Fatal("expected OnDelta callback to be captured")
+		}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				capturedOnDelta("late-after-terminal")
+			}()
+		}
+		wg.Wait()
+
+		events := stream.snapshotEvents()
+		terminalIdx := -1
+		deltaCount := 0
+		for i, ev := range events {
+			if ev.Type == protocol.EventModelInvoked {
+				terminalIdx = i
+			}
+			if ev.Type == protocol.EventModelInvokeDelta {
+				deltaCount++
+				if terminalIdx >= 0 && i > terminalIdx {
+					t.Fatalf("delta emitted at index %d after terminal executed at index %d: %s", i, terminalIdx, string(ev.Payload))
+				}
+			}
+		}
+		if terminalIdx < 0 || deltaCount != 1 {
+			t.Fatalf("terminalIdx=%d deltaCount=%d, want terminal present and deltaCount=1", terminalIdx, deltaCount)
+		}
+	})
 }

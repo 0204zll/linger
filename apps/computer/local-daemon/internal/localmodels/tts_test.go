@@ -551,6 +551,7 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 	}
 
 	holdBlock := make(chan struct{})
+	var seenContextID string
 	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
@@ -563,6 +564,9 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 			if body["stream"] != true || body["response_format"] != "pcm" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if ctxID, ok := body["context_id"].(string); ok && ctxID != "" {
+				seenContextID = ctxID
 			}
 			w.Header().Set("Content-Type", "audio/pcm")
 			w.Header().Set("X-Audio-Sample-Rate", "48000")
@@ -616,9 +620,10 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 	var chunkSizes []int
 	var firstMeta TtsStreamMeta
 	res, err := lib.SynthesizeStream(context.Background(), TtsSynthesizeRequest{
-		Input:   "Stream alignment test",
-		ModelID: "moss-tts-nano-100m",
-		Voice:   "Zhiming",
+		Input:     "Stream alignment test",
+		ModelID:   "moss-tts-nano-100m",
+		Voice:     "Zhiming",
+		ContextID: "vs_ctx_1:turn_1",
 	}, func(meta TtsStreamMeta, pcm []byte) error {
 		if len(chunkSizes) == 0 {
 			firstMeta = meta
@@ -641,6 +646,9 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 	}
 	if res.TotalBytes != 8 || res.SampleRate != 48000 || res.ChunkCount != uint64(len(chunkSizes)) {
 		t.Fatalf("unexpected stream result: %+v", res)
+	}
+	if seenContextID != "vs_ctx_1:turn_1" {
+		t.Fatalf("expected sidecar context_id vs_ctx_1:turn_1, got %q", seenContextID)
 	}
 
 	// Verify mid-stream cancel unblocks resp.Body.Read promptly.

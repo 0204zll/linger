@@ -345,6 +345,21 @@ func agyFakePrint(mode string, args []string) int {
 				})
 				return 0
 			}
+			if mode == "model-invoke-stream" {
+				chunks := []string{`{"ok":true,`, `"speech":"hello `, `world","turn":`, strconv.Itoa(turn), `}`}
+				for _, chunk := range chunks {
+					emit(map[string]any{
+						"event": "step_update",
+						"step_update": map[string]any{
+							"conversation_id": "conv-fake-1",
+							"step_index":      turn,
+							"state":           "ACTIVE",
+							"step_type":       "agent_response",
+							"text_delta":      chunk,
+						},
+					})
+				}
+			}
 			emit(map[string]any{
 				"event": "step_update",
 				"step_update": map[string]any{
@@ -394,17 +409,42 @@ func agyFakePrint(mode string, args []string) int {
 			})
 			answer = "run=" + runResp.Decision + " finish=" + finishResp.Decision
 		}
-		emit(map[string]any{
-			"event": "step_update",
-			"step_update": map[string]any{
-				"conversation_id": "conv-fake-1",
-				"step_index":      turn,
-				"state":           "DONE",
-				"step_type":       "agent_response",
-				"text_delta":      answer,
-				"usage":           stepUsage,
-			},
-		})
+		if mode == "model-invoke-stream" || mode == "model-invoke-stream-json" {
+			chunks := []string{"Hello ", "from ", "Antigravity!"}
+			if mode == "model-invoke-stream-json" {
+				chunks = []string{`{"ok":true,`, `"speech":"hello `, `world","turn":`, strconv.Itoa(turn), `}`}
+			}
+			answer = strings.Join(chunks, "")
+			for i, chunk := range chunks {
+				step := map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      turn,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"text_delta":      chunk,
+				}
+				if i == len(chunks)-1 {
+					step["state"] = "DONE"
+					step["usage"] = stepUsage
+				}
+				emit(map[string]any{
+					"event":       "step_update",
+					"step_update": step,
+				})
+			}
+		} else {
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      turn,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"text_delta":      answer,
+					"usage":           stepUsage,
+				},
+			})
+		}
 		emit(map[string]any{
 			"event": "result",
 			"result": map[string]any{

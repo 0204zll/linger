@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
@@ -25,6 +27,14 @@ const modelInvokeLogReasonLimit = 300
 // executed model_invoke. Older services close the connection on them.
 const serviceFeatureModelInvokeOutcomes = "model_invoke_outcomes"
 
+// serviceFeatureModelInvokeDelta in runner.welcome's service_features says the
+// Agent Service accepts model_invoke.delta frames streamed during a call.
+const serviceFeatureModelInvokeDelta = "model_invoke_delta"
+
+// modelInvokeDeltaMaxChunkBytes bounds one streamed model_invoke.delta payload
+// below the contract's 65536-byte limit.
+const modelInvokeDeltaMaxChunkBytes = 32 << 10
+
 // ModelInvoker runs one execute model_invoke on a local Runtime.
 type ModelInvoker interface {
 	Invoke(ctx context.Context, request provider.ModelInvokeRequest) provider.ModelInvokeResult
@@ -41,18 +51,20 @@ type modelInvoke struct {
 }
 
 type modelInvokeRequest struct {
-	InvokeID        string                     `json:"invoke_id"`
-	Model           string                     `json:"model"`
-	Mode            string                     `json:"mode"`
-	ReasoningEffort string                     `json:"reasoning_effort"`
-	Instructions    string                     `json:"instructions"`
-	Input           string                     `json:"input"`
-	OutputSchema    json.RawMessage            `json:"output_schema"`
-	WorkspaceFiles  []provider.ModelInvokeFile `json:"workspace_files"`
-	TimeoutMS       int64                      `json:"timeout_ms"`
-	MaxOutputChars  int                        `json:"max_output_chars"`
-	SessionKey      string                     `json:"session_key"`
-	WakeLocalModel  *bool                      `json:"wake_local_model,omitempty"`
+	InvokeID                  string                     `json:"invoke_id"`
+	Model                     string                     `json:"model"`
+	Mode                      string                     `json:"mode"`
+	ReasoningEffort           string                     `json:"reasoning_effort"`
+	Instructions              string                     `json:"instructions"`
+	Input                     string                     `json:"input"`
+	OutputSchema              json.RawMessage            `json:"output_schema"`
+	WorkspaceFiles            []provider.ModelInvokeFile `json:"workspace_files"`
+	TimeoutMS                 int64                      `json:"timeout_ms"`
+	MaxOutputChars            int                        `json:"max_output_chars"`
+	SessionKey                string                     `json:"session_key"`
+	ExpectedSessionInstanceID string                     `json:"expected_session_instance_id,omitempty"`
+	WakeLocalModel            *bool                      `json:"wake_local_model,omitempty"`
+	StreamDeltas              bool                       `json:"stream_deltas,omitempty"`
 }
 
 func (r modelInvokeRequest) wakeLocalModel() bool {
@@ -177,7 +189,7 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 			releaseLocalModel()
 			result = modelGatewayInvokeFailure(ctx, failureCode, err)
 		} else {
-			result = d.invokeModelWithLease(ctx, command, request, entry, releaseLocalModel)
+			result = d.invokeModelWithLease(ctx, stream, command, request, entry, releaseLocalModel)
 		}
 	} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 		result = modelGatewayInvokeFailure(ctx, failureCode, err)
@@ -185,7 +197,7 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 		result = localModelInvokeFailure(ctx, failureCode, err)
 	} else {
 		releaseLocalModel := d.acquireLocalModelUse(command.RuntimeType, request.Model)
-		result = d.invokeModelWithLease(ctx, command, request, entry, releaseLocalModel)
+		result = d.invokeModelWithLease(ctx, stream, command, request, entry, releaseLocalModel)
 	}
 	entry.cancel()
 	d.modelInvokeMu.Lock()
@@ -198,24 +210,103 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 	}
 }
 
-func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
+func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stream, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
 	defer releaseLocalModel()
 	piDir, model := d.managedPiDirForModel(command.RuntimeType, request.Model)
 	var envOverrides map[string]string
 	if piDir != "" {
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
-	reasoningEffort := d.resolveLocalPiThinkingLevel(command.RuntimeType, model, request.ReasoningEffort)
+	reasoningEffort := d.resolveModelInvokeThinkingLevel(command.RuntimeType, model, request.ReasoningEffort, request.StreamDeltas)
+	timeout := time.Duration(request.TimeoutMS) * time.Millisecond
+	invokeCtx, cancelInvoke := context.WithTimeout(ctx, provider.ModelInvokeTimeout(timeout))
+	var (
+		finished    atomic.Bool
+		deltaMu     sync.Mutex
+		deltaClosed bool
+	)
+	defer func() {
+		finished.Store(true)
+		cancelInvoke()
+		// Wait for any in-flight onDelta call that entered before finished was
+		// set (unblocked by cancelInvoke) so no model_invoke.delta can race
+		// after the terminal executed:model_invoke event.
+		deltaMu.Lock()
+		deltaClosed = true
+		deltaMu.Unlock()
+	}()
+	var onDelta func(string)
+	if request.StreamDeltas && d.modelInvokeDelta.Load() && stream != nil {
+		var seq atomic.Int64
+		onDelta = func(chunk string) {
+			if chunk == "" || finished.Load() || invokeCtx.Err() != nil {
+				return
+			}
+			deltaMu.Lock()
+			defer deltaMu.Unlock()
+			if deltaClosed || finished.Load() || invokeCtx.Err() != nil {
+				return
+			}
+			for len(chunk) > 0 {
+				if finished.Load() || invokeCtx.Err() != nil {
+					return
+				}
+				part := chunk
+				if len(part) > modelInvokeDeltaMaxChunkBytes {
+					part = sliceUTF8Prefix(chunk, modelInvokeDeltaMaxChunkBytes)
+					if part == "" {
+						return
+					}
+				}
+				chunk = chunk[len(part):]
+				n := seq.Add(1) - 1
+				if err := d.sendModelInvokeDelta(invokeCtx, stream, command, entry.id, n, part); err != nil {
+					return
+				}
+			}
+		}
+	}
 	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
 		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: reasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
-		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
-		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,
-		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model),
+		WorkspaceFiles: request.WorkspaceFiles, Timeout: timeout,
+		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
+		PiNativeJSONSchema: d.piSupportsNativeJSONSchema(command.RuntimeType, model, request.StreamDeltas),
 		LocalEngine:        d.resolveLocalPiEngine(command.RuntimeType, model),
 		Environment:        envOverrides,
+		StreamDeltas:       request.StreamDeltas,
+		OnDelta:            onDelta,
 	})
 	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, result)
+}
+
+func sliceUTF8Prefix(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
+	}
+	end := maxBytes
+	for end > 0 && (text[end]&0xc0) == 0x80 {
+		end--
+	}
+	return text[:end]
+}
+
+func (d *Daemon) sendModelInvokeDelta(ctx context.Context, stream transport.Stream, command protocol.Command, invokeID string, seq int64, delta string) error {
+	payload := map[string]any{
+		"type":       wire.TypeModelInvokeDelta,
+		"command_id": command.CommandID,
+		"runner_id":  command.RunnerID,
+		"invoke_id":  invokeID,
+		"seq":        seq,
+		"delta":      delta,
+	}
+	return stream.Send(ctx, protocol.Event{
+		Type:            protocol.EventModelInvokeDelta,
+		ProtocolVersion: command.ProtocolVersion,
+		CommandID:       command.CommandID,
+		SentAt:          time.Now().UTC(),
+		Payload:         mustJSON(payload),
+	})
 }
 
 // localModelInvokeFailure answers a Pi model call whose library model could
@@ -326,6 +417,17 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 	}
 	if result.RuntimeVersion != "" && len(result.RuntimeVersion) <= 128 {
 		payload["runtime_version"] = result.RuntimeVersion
+	}
+	if d.modelInvokeDelta.Load() {
+		if outcome == provider.ModelInvokeCompleted && result.StatefulSession {
+			payload["stateful_session"] = true
+			if result.SessionInstanceID != "" && len(result.SessionInstanceID) <= 128 {
+				payload["session_instance_id"] = result.SessionInstanceID
+			}
+		}
+		if outcome != provider.ModelInvokeCompleted && result.SessionMismatch {
+			payload["session_mismatch"] = true
+		}
 	}
 	if reason := receiptReason(redact.Text(result.Reason)); reason != "" && outcome != provider.ModelInvokeCompleted {
 		payload["reason"] = reason

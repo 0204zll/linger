@@ -565,7 +565,9 @@ func run(args []string) (resultErr error) {
 		return catalogs
 	}
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
+	claudeModelSessions := &provider.ClaudeSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "claude-sessions")}
 	antigravityModelSessions := &provider.AntigravitySessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "antigravity-sessions")}
+	piModelSessions := &provider.PiSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "pi-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
 	downloadSourceFile := ""
 	if localModelsTool != nil {
@@ -620,7 +622,9 @@ func run(args []string) (resultErr error) {
 			ClaudeConfigRoot:    filepath.Join(computer.StateDirectory, "model-invoke", "claude", ".claude"),
 			PiMCPExtension:      piExtension,
 			CodexSessions:       codexModelSessions,
+			ClaudeSessions:      claudeModelSessions,
 			AntigravitySessions: antigravityModelSessions,
+			PiSessions:          piModelSessions,
 			RuntimeHomeRoot:     filepath.Join(computer.StateDirectory, "runtime-homes"),
 			Lookup: func(ctx context.Context, runtimeType string) (provider.ModelInvokeRuntime, bool, error) {
 				installed, ok, err := providerCatalog.Lookup(ctx, runtimeType)

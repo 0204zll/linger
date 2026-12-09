@@ -280,17 +280,28 @@
   the Node installed on the machine; the machine's `PATH` stays the user's.
 - Background model calls (`execute` `model_invoke`) follow the same model as
   Agent Runs when the Agent Service supplies `model` (Computer `0.62.0` or
-  later), passing it explicitly to Codex (`-m` / `--config model=...`), Claude
-  (`--model`), Pi (`--model`, keeping `--system-prompt` purely static, injecting
+  later), passing it explicitly to Codex (`-m` / `--config model=...` and
+  resident `CodexModelSessions` reuse), Claude (`--model`, `--system-prompt-file`
+  for non-workspace calls, and resident headless `ClaudeModelSessions` reuse for
+  streaming/multi-turn `SessionKey` calls),
+  Pi (`--model`, keeping `--system-prompt` purely static, injecting
   `response_format: json_schema` via `before_provider_request` for managed local
-  `llama.cpp` models, and appending the schema at the end of the user prompt for
-  BYOK and `PolyStrata`), and Antigravity (isolated headless `agy`
+  `llama.cpp` models and probed `openai-chat` BYOK endpoints that enforce it
+  — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
+  as `supported_streaming` so buffered servers keep low-TTFT token streaming, and
+  promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
+  `openai-chat` BYOK endpoints verified as `reasoning_effort_none` so compact
+  reasoning stays out of visible content and preserves silent tool-chaining rules —
+  keeping prompt-level schema instructions for `PolyStrata` and non-schema or
+  streaming-buffered BYOK calls, and resident `PiModelSessions` reuse over
+  `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and
+  Antigravity (isolated headless `agy`
   `--input-format text|stream-json --output-format stream-json` with native
   `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
-  `finish`, and resident `AntigravityModelSessions` reuse for `SessionKey`-scoped
-  structured calls), normalizing reasoning effort against that model, sharing a
-  stable empty working directory across non-workspace calls, and calling
-  `ensureLocalModel` for Pi library models on demand.
+  `finish`, and resident `AntigravityModelSessions` reuse for streaming/multi-turn
+  `SessionKey`-scoped structured or text calls), normalizing reasoning effort against that model,
+  sharing a stable empty working directory across non-workspace calls, and
+  calling `ensureLocalModel` for Pi library models on demand.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the

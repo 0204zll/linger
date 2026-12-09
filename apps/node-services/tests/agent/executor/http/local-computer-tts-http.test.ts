@@ -252,15 +252,37 @@ describe("Agent Management local-tts routes", () => {
         input: "Stream me",
         model_id: "moss-tts-nano-100m",
         voice: "Zhiming",
+        context_id: "session-1:turn-7",
       }),
     });
     expect(okRes.status).toBe(200);
+    expect(stream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: "Stream me",
+        modelId: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        contextId: "session-1:turn-7",
+      }),
+    );
     expect(okRes.headers.get("content-type")).toBe("audio/pcm");
     expect(okRes.headers.get("x-audio-sample-rate")).toBe("48000");
     expect(okRes.headers.get("x-tts-model")).toBe("moss-tts-nano-100m");
     expect(okRes.headers.get("x-tts-voice")).toBe("Zhiming");
     const bytes = new Uint8Array(await okRes.arrayBuffer());
     expect(Array.from(bytes)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    const badContextRes = await app.request(internalStreamPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant-1",
+        owner_actor_id: "actor-1",
+        computer_id: "computer-1",
+        input: "Stream me",
+        context_id: "x".repeat(129),
+      }),
+    });
+    expect(badContextRes.status).toBe(400);
 
     const unsupportedRes = await app.request(internalStreamPath, {
       method: "POST",
@@ -273,5 +295,87 @@ describe("Agent Management local-tts routes", () => {
       }),
     });
     expect(unsupportedRes.status).toBe(501);
+  });
+
+  it("percent-encodes non-ASCII x-tts-voice headers and cancels started streams if response construction fails", async () => {
+    const act = vi.fn(
+      async (): Promise<LocalTtsActionAck> => ({ outcome: "accepted" }),
+    );
+    const synthesize = vi.fn(
+      async (): Promise<LocalTtsSynthesizeResult> => ({
+        audioWavBase64: "UklGRg==",
+        contentType: "audio/wav",
+        sampleRate: 24_000,
+        durationSeconds: 0.4,
+        model: "moss-tts-nano-100m",
+        voice: "default",
+        requestedDevice: "cpu",
+      }),
+    );
+    const unicodeCancel = vi.fn();
+    const failingCancel = vi.fn();
+    const stream = vi.fn(
+      async (command: LocalTtsStreamCommand): Promise<LocalTtsStreamStart> => {
+        if (command.input === "fail-response") {
+          const broken: LocalTtsStreamStart = {
+            sampleRate: 24_000,
+            model: "moss-tts-nano-100m",
+            voice: "Junhao",
+            requestedDevice: "cpu",
+            cancel: failingCancel,
+            get stream(): ReadableStream<Uint8Array> {
+              throw new Error("response build failure");
+            },
+          };
+          return broken;
+        }
+        return {
+          sampleRate: 24_000,
+          model: "moss-tts-nano-100m",
+          voice: "Tingting (\u4e2d\u6587) \u00e9",
+          requestedDevice: "cpu",
+          effectiveDevice: "cpu",
+          cancel: unicodeCancel,
+          stream: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1, 2]));
+              controller.close();
+            },
+          }),
+        };
+      },
+    );
+    const app = createApp(act, synthesize, stream);
+
+    const unicodeRes = await app.request(internalStreamPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant-1",
+        owner_actor_id: "actor-1",
+        computer_id: "computer-1",
+        input: "Unicode voice test",
+        model_id: "moss-tts-nano-100m",
+      }),
+    });
+    expect(unicodeRes.status).toBe(200);
+    expect(unicodeRes.headers.get("x-tts-voice")).toBe(
+      `Tingting (${encodeURIComponent("\u4e2d\u6587")}) ${encodeURIComponent("\u00e9")}`,
+    );
+    expect(unicodeCancel).not.toHaveBeenCalled();
+
+    const failRes = await app.request(internalStreamPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        tenant_id: "tenant-1",
+        owner_actor_id: "actor-1",
+        computer_id: "computer-1",
+        input: "fail-response",
+        model_id: "moss-tts-nano-100m",
+      }),
+    });
+    expect(failRes.status).toBe(500);
+    expect(failingCancel).toHaveBeenCalledTimes(1);
   });
 });

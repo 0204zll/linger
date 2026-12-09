@@ -2161,6 +2161,236 @@ describe("Structured model invoke outcomes and interactive-isolated background b
       "none",
     );
   });
+
+  it("propagates sessionInstanceId and maps session_mismatch to non-retryable session_stale", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    invokeModel.mockResolvedValueOnce({
+      outcome: "completed",
+      text: "Hello!",
+      model: "pi-local",
+      duration_ms: 10,
+      stateful_session: true,
+      session_instance_id: "inst_42",
+    });
+
+    const first = await modelCall.text({
+      kind: "voice_live",
+      key: "voice-live:t1",
+      placement: piPlacement,
+      sessionKey: "voice-live:vs_1:0",
+      input: "hi",
+    });
+    expect(first.statefulSession).toBe(true);
+    expect(first.sessionInstanceId).toBe("inst_42");
+
+    invokeModel.mockResolvedValueOnce({
+      outcome: "failed",
+      reason: "resident session evicted",
+      duration_ms: 1,
+      session_mismatch: true,
+    });
+    await expect(
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:t2",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_1:0",
+        expectedSessionInstanceId: "inst_42",
+        input: "follow up",
+      }),
+    ).rejects.toMatchObject({
+      kind: "session_stale",
+    });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(invokeModel.mock.calls[1]![1].expectedSessionInstanceId).toBe(
+      "inst_42",
+    );
+  });
+
+  it("suppresses onDelta on retry attempts after an earlier attempt already emitted tokens", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    const received: string[] = [];
+
+    invokeModel
+      .mockImplementationOnce(async (_computerId, req) => {
+        req.onDelta?.("partial-bad-json");
+        return {
+          outcome: "completed",
+          text: "not-json",
+          model: "pi-local",
+          duration_ms: 10,
+        };
+      })
+      .mockImplementationOnce(async (_computerId, req) => {
+        req.onDelta?.('{"ok":true}');
+        return {
+          outcome: "completed",
+          text: '{"ok":true}',
+          model: "pi-local",
+          duration_ms: 10,
+        };
+      });
+
+    const result = await modelCall.call({
+      kind: "memory",
+      key: "memory:delta-retry",
+      placement: piPlacement,
+      input: "test",
+      schemaName: "test_schema",
+      outputSchema: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+      },
+      onDelta: (chunk) => received.push(chunk),
+    });
+
+    expect(result.output).toEqual({ ok: true });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(invokeModel.mock.calls[0]![1].onDelta).toBeTypeOf("function");
+    expect(invokeModel.mock.calls[1]![1].onDelta).toBeUndefined();
+    expect(received).toEqual(["partial-bad-json"]);
+  });
+
+  it("attaches statefulSession, sessionInstanceId, and model to empty-text invalid_output ModelCallError", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    invokeModel.mockResolvedValueOnce({
+      outcome: "completed",
+      text: "   ",
+      model: "pi-local",
+      duration_ms: 12,
+      stateful_session: true,
+      session_instance_id: "inst_empty_1",
+    });
+
+    await expect(
+      modelCall.call({
+        kind: "voice_live",
+        key: "voice-live:empty-stateful",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_empty:0",
+        input: "hello",
+        schemaName: "voice_live_turn",
+        outputSchema: {
+          type: "object",
+          properties: { speech: { type: "string" } },
+          required: ["speech"],
+        },
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ModelCallError &&
+        error.kind === "invalid_output" &&
+        error.output === "" &&
+        error.model === "pi-local" &&
+        error.statefulSession === true &&
+        error.sessionInstanceId === "inst_empty_1",
+    );
+
+    invokeModel.mockResolvedValueOnce({
+      outcome: "completed",
+      text: "",
+      model: "pi-local",
+      duration_ms: 8,
+      stateful_session: false,
+    });
+
+    await expect(
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:empty-stateless",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_empty:1",
+        input: "hello again",
+      }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ModelCallError &&
+        error.kind === "invalid_output" &&
+        error.output === "" &&
+        error.model === "pi-local" &&
+        error.statefulSession === false &&
+        error.sessionInstanceId === undefined,
+    );
+  });
+
+  it("does not coalesce onDelta calls and never caches or shares interactive sessionInstanceId results", async () => {
+    const piPlacement: ModelPlacement = { ...alice, runtimeType: "pi" };
+    const { modelCall, invokeModel } = setup({ placements: [piPlacement] });
+    const deltasA: string[] = [];
+    const deltasB: string[] = [];
+    let callCount = 0;
+
+    invokeModel.mockImplementation(async (_computerId, req) => {
+      const seq = ++callCount;
+      req.onDelta?.(`chunk-${seq}`);
+      return {
+        outcome: "completed",
+        text: `reply-${seq}`,
+        model: "pi-local",
+        duration_ms: 10,
+        stateful_session: true,
+        session_instance_id: `inst-${seq}`,
+      };
+    });
+
+    // 1. Concurrent identical calls with onDelta must not coalesce.
+    const [resA, resB] = await Promise.all([
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:same-key",
+        placement: piPlacement,
+        input: "same input",
+        onDelta: (chunk) => deltasA.push(chunk),
+      }),
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:same-key",
+        placement: piPlacement,
+        input: "same input",
+        onDelta: (chunk) => deltasB.push(chunk),
+      }),
+    ]);
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+    expect(deltasA).toEqual(["chunk-1"]);
+    expect(deltasB).toEqual(["chunk-2"]);
+    expect(resA.sessionInstanceId).toBe("inst-1");
+    expect(resB.sessionInstanceId).toBe("inst-2");
+
+    // 2. Concurrent and sequential interactive calls with sessionKey must not coalesce or reuse cached sessionInstanceId.
+    const [sessA, sessB] = await Promise.all([
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:sess-key",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_99:0",
+        input: "same stateful input",
+      }),
+      modelCall.text({
+        kind: "voice_live",
+        key: "voice-live:sess-key",
+        placement: piPlacement,
+        sessionKey: "voice-live:vs_99:0",
+        input: "same stateful input",
+      }),
+    ]);
+    expect(invokeModel).toHaveBeenCalledTimes(4);
+    expect(sessA.sessionInstanceId).toBe("inst-3");
+    expect(sessB.sessionInstanceId).toBe("inst-4");
+
+    const sessC = await modelCall.text({
+      kind: "voice_live",
+      key: "voice-live:sess-key",
+      placement: piPlacement,
+      sessionKey: "voice-live:vs_99:0",
+      input: "same stateful input",
+    });
+    expect(invokeModel).toHaveBeenCalledTimes(5);
+    expect(sessC.sessionInstanceId).toBe("inst-5");
+  });
 });
 
 describe("Model call usage accounting", () => {

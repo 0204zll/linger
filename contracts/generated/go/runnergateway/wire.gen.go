@@ -44,6 +44,7 @@ const (
 	TypeExecuted                    = "executed"
 	TypeLocalTtsStreamChunk         = "local_tts.stream_chunk"
 	TypePrepared                    = "prepared"
+	TypeModelInvokeDelta            = "model_invoke.delta"
 	TypeOperationAccepted           = "operation.accepted"
 	TypeOperationEvent              = "operation.event"
 	TypeOperationInputResult        = "operation.input_result"
@@ -172,6 +173,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepared", Type: "prepared", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompacted", Type: "executed", Match: map[string]string{"kind": "session_compact"}},
+	{Name: "ModelInvokeDelta", Type: "model_invoke.delta", Match: nil},
 	{Name: "ModelInvoked", Type: "executed", Match: map[string]string{"kind": "model_invoke"}},
 	{Name: "OperationAccepted", Type: "operation.accepted", Match: nil},
 	{Name: "OperationEvent", Type: "operation.event", Match: nil},
@@ -2615,6 +2617,7 @@ type CapabilityLocalTtsSynthesizeExecute struct {
 	UseGpu            *bool    `json:"use_gpu,omitempty"`
 	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
 	Instructions      string   `json:"instructions,omitempty"`
+	ContextID         string   `json:"context_id,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsSynthesizeExecute.
@@ -2705,6 +2708,7 @@ type CapabilityLocalTtsStreamExecute struct {
 	UseGpu            *bool    `json:"use_gpu,omitempty"`
 	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
 	Instructions      string   `json:"instructions,omitempty"`
+	ContextID         string   `json:"context_id,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsStreamExecute.
@@ -3820,28 +3824,30 @@ func (ModelInvokeFile) RequiredFields() []string { return []string{"path", "cont
 
 // ModelInvoke mirrors the ModelInvoke schema shape.
 type ModelInvoke struct {
-	Type            string            `json:"type"`
-	CommandID       string            `json:"command_id"`
-	InvokeID        string            `json:"invoke_id"`
-	ProtocolVersion string            `json:"protocol_version"`
-	RunnerID        string            `json:"runner_id"`
-	ConnectionEpoch uint64            `json:"connection_epoch"`
-	TenantID        string            `json:"tenant_id"`
-	OwnerActorID    string            `json:"owner_actor_id"`
-	AgentID         string            `json:"agent_id"`
-	RuntimeType     string            `json:"runtime_type"`
-	Model           string            `json:"model,omitempty"`
-	Mode            string            `json:"mode"`
-	ReasoningEffort string            `json:"reasoning_effort"`
-	Instructions    string            `json:"instructions,omitempty"`
-	Input           string            `json:"input"`
-	OutputSchema    json.RawMessage   `json:"output_schema,omitempty"`
-	WorkspaceFiles  []ModelInvokeFile `json:"workspace_files,omitempty"`
-	TimeoutMs       uint64            `json:"timeout_ms"`
-	Kind            string            `json:"kind"`
-	MaxOutputChars  *uint64           `json:"max_output_chars,omitempty"`
-	SessionKey      string            `json:"session_key,omitempty"`
-	WakeLocalModel  *bool             `json:"wake_local_model,omitempty"`
+	Type                      string            `json:"type"`
+	CommandID                 string            `json:"command_id"`
+	InvokeID                  string            `json:"invoke_id"`
+	ProtocolVersion           string            `json:"protocol_version"`
+	RunnerID                  string            `json:"runner_id"`
+	ConnectionEpoch           uint64            `json:"connection_epoch"`
+	TenantID                  string            `json:"tenant_id"`
+	OwnerActorID              string            `json:"owner_actor_id"`
+	AgentID                   string            `json:"agent_id"`
+	RuntimeType               string            `json:"runtime_type"`
+	Model                     string            `json:"model,omitempty"`
+	Mode                      string            `json:"mode"`
+	ReasoningEffort           string            `json:"reasoning_effort"`
+	Instructions              string            `json:"instructions,omitempty"`
+	Input                     string            `json:"input"`
+	OutputSchema              json.RawMessage   `json:"output_schema,omitempty"`
+	WorkspaceFiles            []ModelInvokeFile `json:"workspace_files,omitempty"`
+	TimeoutMs                 uint64            `json:"timeout_ms"`
+	Kind                      string            `json:"kind"`
+	MaxOutputChars            *uint64           `json:"max_output_chars,omitempty"`
+	SessionKey                string            `json:"session_key,omitempty"`
+	WakeLocalModel            *bool             `json:"wake_local_model,omitempty"`
+	StreamDeltas              *bool             `json:"stream_deltas,omitempty"`
+	ExpectedSessionInstanceID string            `json:"expected_session_instance_id,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelInvoke.
@@ -3852,6 +3858,26 @@ func (ModelInvoke) FixedFields() map[string]string {
 // RequiredFields lists the keys a ModelInvoke must carry.
 func (ModelInvoke) RequiredFields() []string {
 	return []string{"type", "command_id", "invoke_id", "protocol_version", "runner_id", "connection_epoch", "tenant_id", "owner_actor_id", "agent_id", "runtime_type", "mode", "reasoning_effort", "input", "timeout_ms", "kind"}
+}
+
+// ModelInvokeDelta mirrors the ModelInvokeDelta schema shape.
+type ModelInvokeDelta struct {
+	Type      string `json:"type"`
+	CommandID string `json:"command_id"`
+	RunnerID  string `json:"runner_id"`
+	InvokeID  string `json:"invoke_id"`
+	Seq       uint64 `json:"seq"`
+	Delta     string `json:"delta"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a ModelInvokeDelta.
+func (ModelInvokeDelta) FixedFields() map[string]string {
+	return map[string]string{"type": "model_invoke.delta"}
+}
+
+// RequiredFields lists the keys a ModelInvokeDelta must carry.
+func (ModelInvokeDelta) RequiredFields() []string {
+	return []string{"type", "command_id", "runner_id", "invoke_id", "seq", "delta"}
 }
 
 // ModelInvokedUsage mirrors the ModelInvokedUsage schema shape.
@@ -3874,19 +3900,22 @@ func (ModelInvokedUsage) RequiredFields() []string {
 
 // ModelInvoked mirrors the ModelInvoked schema shape.
 type ModelInvoked struct {
-	Type           string             `json:"type"`
-	CommandID      string             `json:"command_id"`
-	RunnerID       string             `json:"runner_id"`
-	InvokeID       string             `json:"invoke_id"`
-	Outcome        string             `json:"outcome"`
-	Text           string             `json:"text,omitempty"`
-	WorkspaceFiles []ModelInvokeFile  `json:"workspace_files,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	RuntimeVersion string             `json:"runtime_version,omitempty"`
-	Usage          *ModelInvokedUsage `json:"usage,omitempty"`
-	Reason         string             `json:"reason,omitempty"`
-	DurationMs     uint64             `json:"duration_ms"`
-	Kind           string             `json:"kind"`
+	Type              string             `json:"type"`
+	CommandID         string             `json:"command_id"`
+	RunnerID          string             `json:"runner_id"`
+	InvokeID          string             `json:"invoke_id"`
+	Outcome           string             `json:"outcome"`
+	Text              string             `json:"text,omitempty"`
+	WorkspaceFiles    []ModelInvokeFile  `json:"workspace_files,omitempty"`
+	Model             string             `json:"model,omitempty"`
+	RuntimeVersion    string             `json:"runtime_version,omitempty"`
+	StatefulSession   *bool              `json:"stateful_session,omitempty"`
+	SessionInstanceID string             `json:"session_instance_id,omitempty"`
+	SessionMismatch   *bool              `json:"session_mismatch,omitempty"`
+	Usage             *ModelInvokedUsage `json:"usage,omitempty"`
+	Reason            string             `json:"reason,omitempty"`
+	DurationMs        uint64             `json:"duration_ms"`
+	Kind              string             `json:"kind"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelInvoked.

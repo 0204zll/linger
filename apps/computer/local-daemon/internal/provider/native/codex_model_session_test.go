@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -725,4 +726,389 @@ func TestCodexModelSessionsPreserveUsageAcrossFailuresAndFallbacks(t *testing.T)
 			Reasoning:   18,
 		})
 	})
+}
+
+func TestCodexModelSessionsCancelAtTurnEndRetiresThread(t *testing.T) {
+	fake := newModelSessionFake()
+	sessions := newTestModelSessions(fake)
+	defer sessions.Close()
+
+	fake.script(
+		modelSessionTurn{
+			text:   `{"ok":true}`,
+			deltas: []string{`{"ok":`, `true}`},
+		},
+		modelSessionTurn{
+			text: `{"ok":true}`,
+		},
+	)
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	call1 := modelSessionCall("cancel-end")
+	call1.OnDelta = func(_ string) {
+		cancel1()
+	}
+	ans1, _ := sessions.Run(ctx1, CodexModelRuntime{}, call1)
+	if ans1.SessionRetained || ans1.SessionInstanceID != "" {
+		t.Fatalf("canceled turn 1 must not claim SessionRetained: %+v", ans1)
+	}
+
+	// Next call starts a fresh thread cleanly and retains it.
+	ans2, err := sessions.Run(t.Context(), CodexModelRuntime{}, modelSessionCall("cancel-end"))
+	if err != nil || !ans2.SessionRetained || ans2.SessionInstanceID == "" {
+		t.Fatalf("turn 2 = (%+v, %v), want healthy retained thread", ans2, err)
+	}
+	if threads := len(fake.methods("thread/start")); threads != 2 {
+		t.Fatalf("expected 2 thread starts after cancel retirement, got %d", threads)
+	}
+}
+
+func TestCodexModelSessionsBlockedOnDeltaDoesNotDeadlockReadLoopOrInterrupt(t *testing.T) {
+	fake := newModelSessionFake()
+	sessions := newTestModelSessions(fake)
+	defer sessions.Close()
+	defer close(fake.gate)
+
+	// Emit many deltas while onDelta is blocked so pending text coalesces in
+	// memory; the shared readLoop must stay responsive for both sibling sessions
+	// and turn/interrupt replies.
+	manyDeltas := make([]string, 100)
+	for i := range manyDeltas {
+		manyDeltas[i] = "x"
+	}
+	fake.script(
+		modelSessionTurn{
+			text:   "gated-reply",
+			gated:  true,
+			deltas: manyDeltas,
+		},
+		modelSessionTurn{
+			text: `{"ok":true}`,
+		},
+	)
+
+	deltaBlocked := make(chan struct{})
+	releaseDelta := make(chan struct{})
+	var blockOnce sync.Once
+	defer close(releaseDelta)
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+
+	type runOut struct {
+		answer CodexModelAnswer
+		err    error
+	}
+	turn1Done := make(chan runOut, 1)
+	go func() {
+		call1 := modelSessionCall("slow-delta-session")
+		call1.OnDelta = func(_ string) {
+			blockOnce.Do(func() { close(deltaBlocked) })
+			<-releaseDelta
+		}
+		ans, err := sessions.Run(ctx1, CodexModelRuntime{}, call1)
+		turn1Done <- runOut{answer: ans, err: err}
+	}()
+
+	select {
+	case <-deltaBlocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 onDelta to block")
+	}
+	select {
+	case <-fake.turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to start")
+	}
+
+	// Sibling session on the SAME shared readLoop must complete while turn 1's onDelta is blocked.
+	siblingDone := make(chan runOut, 1)
+	go func() {
+		ans, err := sessions.Run(t.Context(), CodexModelRuntime{}, modelSessionCall("healthy-sibling"))
+		siblingDone <- runOut{answer: ans, err: err}
+	}()
+	select {
+	case res := <-siblingDone:
+		if res.err != nil || res.answer.Text != `{"ok":true}` {
+			t.Fatalf("sibling turn failed while turn 1 onDelta blocked: (%+v, %v)", res.answer, res.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("shared readLoop deadlocked: sibling session could not complete while turn 1 onDelta was blocked")
+	}
+
+	// Canceling turn 1 must send turn/interrupt, receive its reply over readLoop,
+	// and return promptly even while releaseDelta is still closed/blocked.
+	cancel1()
+	select {
+	case res := <-turn1Done:
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("turn 1 err = %v, want context.Canceled", res.err)
+		}
+		if got := fake.methods("turn/interrupt"); len(got) != 1 {
+			t.Fatalf("turn/interrupt count = %d, want 1", len(got))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn 1 cancel/interrupt deadlocked while onDelta was blocked")
+	}
+}
+
+func TestCodexModelSessionsCoalescesDeltasUnderBackpressureWithoutGaps(t *testing.T) {
+	fake := newModelSessionFake()
+	sessions := newTestModelSessions(fake)
+	defer sessions.Close()
+
+	deltas := make([]string, 0, 102)
+	deltas = append(deltas, `{"speech":"`)
+	for i := range 100 {
+		deltas = append(deltas, fmt.Sprintf("w%02d ", i))
+	}
+	deltas = append(deltas, `","tool_calls":[]}`)
+	wantStreamed := strings.Join(deltas, "")
+
+	fake.script(
+		modelSessionTurn{
+			text:   wantStreamed,
+			gated:  true,
+			deltas: deltas,
+		},
+		modelSessionTurn{
+			text: `{"ok":true}`,
+		},
+	)
+
+	firstBlocked := make(chan struct{})
+	release := make(chan struct{})
+	var blockOnce sync.Once
+	var receivedMu sync.Mutex
+	var chunks []string
+
+	call := modelSessionCall("coalesce-session")
+	call.OnDelta = func(chunk string) {
+		blockOnce.Do(func() {
+			close(firstBlocked)
+			<-release
+		})
+		receivedMu.Lock()
+		chunks = append(chunks, chunk)
+		receivedMu.Unlock()
+	}
+
+	type runOut struct {
+		answer CodexModelAnswer
+		err    error
+	}
+	done := make(chan runOut, 1)
+	go func() {
+		ans, err := sessions.Run(t.Context(), CodexModelRuntime{}, call)
+		done <- runOut{answer: ans, err: err}
+	}()
+
+	select {
+	case <-firstBlocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first delta callback")
+	}
+	select {
+	case <-fake.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fake to write all turn 1 deltas")
+	}
+
+	// Completing a sibling turn on the same readLoop guarantees readLoop has
+	// already processed and coalesced all 102 turn 1 deltas while callback #1
+	// is still blocked.
+	siblingAns, siblingErr := sessions.Run(t.Context(), CodexModelRuntime{}, modelSessionCall("coalesce-sibling"))
+	if siblingErr != nil || siblingAns.Text != `{"ok":true}` {
+		t.Fatalf("sibling turn = (%+v, %v), want ok", siblingAns, siblingErr)
+	}
+
+	close(release)
+	close(fake.gate)
+
+	select {
+	case res := <-done:
+		if res.err != nil {
+			t.Fatalf("Run error = %v", res.err)
+		}
+		if res.answer.Text != wantStreamed {
+			t.Fatalf("answer.Text mismatch: got %d bytes, want %d", len(res.answer.Text), len(wantStreamed))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn completion")
+	}
+
+	receivedMu.Lock()
+	defer receivedMu.Unlock()
+	gotStreamed := strings.Join(chunks, "")
+	if gotStreamed != wantStreamed {
+		t.Fatalf("coalesced delta stream lost or reordered bytes:\ngot  %q\nwant %q", gotStreamed, wantStreamed)
+	}
+	if len(chunks) >= len(deltas) {
+		t.Fatalf("expected backpressure coalescing to reduce callback count below %d, got %d", len(deltas), len(chunks))
+	}
+	for i, chunk := range chunks {
+		if len(chunk) > codexModelDeltaChunkBytes {
+			t.Fatalf("chunk[%d] length %d exceeds codexModelDeltaChunkBytes %d", i, len(chunk), codexModelDeltaChunkBytes)
+		}
+	}
+}
+
+func TestCodexModelTurnTakePendingDeltaSlicesUTF8BoundariesAndAbortsOnOverflow(t *testing.T) {
+	turn := &codexModelTurn{
+		done:        make(chan struct{}),
+		overflow:    make(chan struct{}),
+		started:     time.Now(),
+		deltaNotify: make(chan struct{}, 1),
+	}
+	// Place a 3-byte UTF-8 rune straddling codexModelDeltaChunkBytes.
+	prefix := strings.Repeat("a", codexModelDeltaChunkBytes-1)
+	wide := "\u00e9\u2603" // 2-byte + 3-byte UTF-8
+	tail := "tail"
+	want := prefix + wide + tail
+	turn.observe("item/agentMessage/delta", &codexNotification{Delta: want})
+	turn.closeDeltaInput()
+
+	var parts []string
+	for {
+		chunk, closed := turn.takePendingDelta()
+		if chunk != "" {
+			if len(chunk) > codexModelDeltaChunkBytes {
+				t.Fatalf("chunk length %d > %d", len(chunk), codexModelDeltaChunkBytes)
+			}
+			parts = append(parts, chunk)
+			continue
+		}
+		if closed {
+			break
+		}
+	}
+	if got := strings.Join(parts, ""); got != want {
+		t.Fatalf("reassembled UTF-8 chunks mismatch: got len=%d, want len=%d", len(got), len(want))
+	}
+	if len(parts) != 2 || parts[0] != prefix {
+		t.Fatalf("expected clean UTF-8 boundary split before multi-byte rune, got %d chunks with first len=%d", len(parts), len(parts[0]))
+	}
+
+	// Overflowing codexModelDeltaMaxBytes must abort streaming permanently for
+	// the turn so later deltas are never delivered after a gap.
+	overflowTurn := &codexModelTurn{
+		done:        make(chan struct{}),
+		overflow:    make(chan struct{}),
+		started:     time.Now(),
+		deltaNotify: make(chan struct{}, 1),
+	}
+	overflowTurn.observe("item/agentMessage/delta", &codexNotification{Delta: strings.Repeat("b", codexModelDeltaMaxBytes+1)})
+	overflowTurn.observe("item/agentMessage/delta", &codexNotification{Delta: "late-after-overflow"})
+	chunk, closed := overflowTurn.takePendingDelta()
+	if chunk != "" || !closed {
+		t.Fatalf("overflowed turn returned (%q, %v), want (\"\", true)", chunk, closed)
+	}
+}
+
+func TestCodexModelSessionsCancelJoinsDeltaSenderBeforeReturn(t *testing.T) {
+	fake := newModelSessionFake()
+	sessions := newTestModelSessions(fake)
+	defer sessions.Close()
+	defer close(fake.gate)
+
+	fake.script(modelSessionTurn{
+		text:   "gated-reply",
+		gated:  true,
+		deltas: []string{"part-1", "part-2", "part-3"},
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	inCallback := make(chan struct{})
+	var enterOnce sync.Once
+	// Intentionally non-atomic/unlocked state written inside OnDelta and read
+	// immediately after Run() returns: under -race this proves stopDeltas()
+	// joined runDeltaSender before Run() returned.
+	callbackCompleted := false
+	callbackCount := 0
+
+	call := modelSessionCall("join-on-cancel")
+	call.OnDelta = func(_ string) {
+		callbackCount++
+		enterOnce.Do(func() {
+			close(inCallback)
+			<-ctx.Done()
+			// Hold the callback briefly after ctx cancels to ensure stopDeltas
+			// actually waits for runDeltaSender to exit rather than racing past.
+			time.Sleep(30 * time.Millisecond)
+			callbackCompleted = true
+		})
+	}
+
+	type runOut struct {
+		answer CodexModelAnswer
+		err    error
+	}
+	done := make(chan runOut, 1)
+	go func() {
+		ans, err := sessions.Run(ctx, CodexModelRuntime{}, call)
+		done <- runOut{answer: ans, err: err}
+	}()
+
+	select {
+	case <-inCallback:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnDelta callback")
+	}
+	select {
+	case <-fake.turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn/start")
+	}
+
+	cancel()
+	select {
+	case res := <-done:
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", res.err)
+		}
+		if res.answer.SessionRetained {
+			t.Fatalf("canceled turn must not retain session: %+v", res.answer)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for canceled Run to return")
+	}
+
+	if !callbackCompleted {
+		t.Fatal("Run() returned before in-flight OnDelta callback finished")
+	}
+	if callbackCount != 1 {
+		t.Fatalf("callbackCount = %d, want 1 (no extra chunks after cancel)", callbackCount)
+	}
+}
+
+func TestCodexModelSessionsRetireReplyOverMaxBuffer(t *testing.T) {
+	fake := newModelSessionFake()
+	sessions := newTestModelSessions(fake)
+	defer sessions.Close()
+
+	oversized := strings.Repeat("a", ModelSessionMaxBuffer+100)
+	fake.script(
+		modelSessionTurn{text: oversized, input: 100},
+		modelSessionTurn{text: `{"ok":true}`, input: 100},
+	)
+	ans, err := sessions.Run(t.Context(), CodexModelRuntime{}, modelSessionCall("oversized-reply"))
+	if !errors.Is(err, ErrCodexModelOutputLimit) {
+		t.Fatalf("err = %v, want ErrCodexModelOutputLimit", err)
+	}
+	if ans.SessionRetained || ans.SessionInstanceID != "" {
+		t.Fatalf("oversized reply must retire session, got %+v", ans)
+	}
+	if len(ans.Text) != codexModelPartialBytes {
+		t.Fatalf("partial text len = %d, want %d", len(ans.Text), codexModelPartialBytes)
+	}
+
+	ans2, err := sessions.Run(t.Context(), CodexModelRuntime{}, modelSessionCall("oversized-reply"))
+	if err != nil || !ans2.SessionRetained {
+		t.Fatalf("follow-up turn = (%+v, %v), want healthy fresh thread", ans2, err)
+	}
+	if got := len(fake.methods("thread/start")); got != 2 {
+		t.Fatalf("thread/start count = %d, want 2 after retiring oversized thread", got)
+	}
 }

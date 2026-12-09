@@ -11,6 +11,19 @@ import (
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
+func piModelInvokeEnvironment(installed ModelInvokeRuntime, request ModelInvokeRequest, scratch string) (map[string]string, error) {
+	baseEnv := maps.Clone(installed.Environment)
+	if len(request.Environment) > 0 {
+		if baseEnv == nil {
+			baseEnv = make(map[string]string, len(request.Environment))
+		}
+		for key, value := range request.Environment {
+			baseEnv[key] = value
+		}
+	}
+	return localworkspace.PiSourceEnvironment(modelInvokeEnvironment(baseEnv, scratch))
+}
+
 func invokePiModel(
 	ctx context.Context,
 	request ModelInvokeRequest,
@@ -25,16 +38,7 @@ func invokePiModel(
 			Reason:  "Pi background calls do not run file tools",
 		}
 	}
-	baseEnv := maps.Clone(installed.Environment)
-	if len(request.Environment) > 0 {
-		if baseEnv == nil {
-			baseEnv = make(map[string]string, len(request.Environment))
-		}
-		for key, value := range request.Environment {
-			baseEnv[key] = value
-		}
-	}
-	environment, err := localworkspace.PiSourceEnvironment(modelInvokeEnvironment(baseEnv, scratch))
+	environment, err := piModelInvokeEnvironment(installed, request, scratch)
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Pi background profile is unavailable"}
 	}
@@ -61,7 +65,7 @@ func invokePiModel(
 	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
-	answer, model, err := native.InvokePiModelWithExtension(
+	answer, model, err := native.InvokePiModelStreaming(
 		invokeCtx,
 		native.Profile{
 			Program:             installed.ExecutablePath,
@@ -70,7 +74,7 @@ func invokePiModel(
 			LocalEngine:         request.LocalEngine,
 			RetainProcessTemp:   retainTemp,
 		},
-		work, scratch, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort,
+		work, scratch, instructionsFile, extensionFile, request.Model, prompt, request.ReasoningEffort, request.OnDelta,
 	)
 	var result ModelInvokeResult
 	switch {

@@ -9,10 +9,14 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const codexReplyQueueCapacity = 64
+const (
+	codexReplyQueueCapacity = 64
+	codexWriteDrainGrace    = 50 * time.Millisecond
+)
 
 var (
 	errCodexChildGone     = errors.New("codex process exited")
@@ -66,9 +70,10 @@ type codexCallHooks struct {
 // codexTransport is the newline-delimited JSON-RPC connection to one
 // app-server process.
 type codexTransport struct {
-	stdin     io.WriteCloser
-	writeSlot chan struct{}
-	replies   chan []byte
+	stdin       io.WriteCloser
+	writeSlot   chan struct{}
+	replies     chan []byte
+	inputClosed atomic.Bool
 
 	mu      sync.Mutex
 	nextID  int64
@@ -127,8 +132,13 @@ func (t *codexTransport) err() error {
 
 func (t *codexTransport) isDead() bool { return t.err() != nil }
 
+func (t *codexTransport) isInputClosed() bool { return t.inputClosed.Load() }
+
 // closeInput closes the child's stdin. The transport cannot write again.
-func (t *codexTransport) closeInput() { _ = t.stdin.Close() }
+func (t *codexTransport) closeInput() {
+	t.inputClosed.Store(true)
+	_ = t.stdin.Close()
+}
 
 // codexUnsentError wraps the failure of a request that never reached
 // stdin: the app-server cannot have seen it.
@@ -145,6 +155,9 @@ func codexUnsent(err error) bool {
 // unless keepInput is set. A line that was never started fails with a
 // codexUnsentError.
 func (t *codexTransport) write(ctx context.Context, method string, line []byte, keepInput bool) error {
+	if ctx.Err() != nil {
+		return codexUnsentError{context.Cause(ctx)}
+	}
 	select {
 	case t.writeSlot <- struct{}{}:
 	case <-ctx.Done():
@@ -172,6 +185,13 @@ func (t *codexTransport) write(ctx context.Context, method string, line []byte, 
 		default:
 		}
 		if !keepInput {
+			timer := time.NewTimer(codexWriteDrainGrace)
+			defer timer.Stop()
+			select {
+			case err := <-done:
+				return writeResult(method, err)
+			case <-timer.C:
+			}
 			t.closeInput()
 		}
 		return context.Cause(ctx)

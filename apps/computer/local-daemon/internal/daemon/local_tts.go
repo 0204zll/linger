@@ -239,7 +239,7 @@ func (d *Daemon) handleLocalTtsSynthesizeCommand(ctx context.Context, stream tra
 
 	runCtx, cancel := context.WithDeadline(ctx, expiresAt)
 	defer cancel()
-	result, err := d.localTts.Synthesize(runCtx, localmodels.TtsSynthesizeRequest{
+	synthReq := localmodels.TtsSynthesizeRequest{
 		Input:             request.Input,
 		ModelID:           request.ModelID,
 		Voice:             request.Voice,
@@ -248,7 +248,9 @@ func (d *Daemon) handleLocalTtsSynthesizeCommand(ctx context.Context, stream tra
 		UseGPU:            request.UseGpu,
 		KeepLoadedSeconds: request.KeepLoadedSeconds,
 		Instructions:      request.Instructions,
-	})
+		ContextID:         request.ContextID,
+	}
+	result, err := d.localTts.Synthesize(runCtx, synthReq)
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !expiresAt.After(time.Now()) {
 			return nil
@@ -424,6 +426,7 @@ func (d *Daemon) handleLocalTtsStreamCommand(parentCtx, streamCtx context.Contex
 		UseGPU:            request.UseGpu,
 		KeepLoadedSeconds: request.KeepLoadedSeconds,
 		Instructions:      request.Instructions,
+		ContextID:         request.ContextID,
 	}, func(meta localmodels.TtsStreamMeta, pcm []byte) error {
 		frame := wire.CapabilityLocalTtsStreamChunk{
 			ProtocolVersion: request.ProtocolVersion,

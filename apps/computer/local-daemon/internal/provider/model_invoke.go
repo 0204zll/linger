@@ -32,7 +32,7 @@ import (
 // of at most 4 MiB, so the reply text and the base64 workspace tree together
 // stay below it.
 const (
-	ModelInvokeMaxTextBytes       = 1 << 20
+	ModelInvokeMaxTextBytes       = native.ModelSessionMaxBuffer
 	ModelInvokeMaxWorkspaceBytes  = 2 << 20
 	ModelInvokeMaxWorkspaceFiles  = 256
 	ModelInvokeMaxTimeout         = 4 * time.Hour
@@ -66,7 +66,7 @@ const (
 
 // codexInvokeDisabledFeatures turns off every Codex tool family a one-shot
 // call must not reach: shell and code execution, goals, browsers, computer
-// use, connected apps, plugins, hooks, image tools, tool discovery, Skills and
+// use, connected apps, plugins, hooks, image tools, Skill search and
 // sleeping. Each name is passed as a features.<name>=false config override
 // rather than --disable so older Codex releases ignore features they do not
 // define instead of refusing to start. native.CodexSubAgentConfig turns off
@@ -77,6 +77,12 @@ var codexInvokeDisabledFeatures = []string{
 	"computer_use", "in_app_browser", "apps", "plugins", "hooks",
 	"image_generation", "view_image", "tool_suggest", "skill_search", "sleep_tool",
 }
+
+// codexInvokeNoSkillList keeps Codex from listing every discovered Skill in
+// the prompt, which costs about 4K input tokens per call. A model call has no
+// tool that can open a SKILL.md, and a call that follows a Skill carries its
+// text in the instructions. Older Codex releases ignore the unknown key.
+const codexInvokeNoSkillList = "skills.include_instructions=false"
 
 // codexWorkspaceKeptFeatures stay on in workspace mode. In Codex 0.166
 // apply_patch is reached only through the code-mode host, whose JavaScript has
@@ -143,10 +149,15 @@ type ModelInvokeRequest struct {
 	// SessionKey names the session a structured call belongs to; calls of one
 	// session share a resident Codex or Antigravity session.
 	SessionKey string
+	// ExpectedSessionInstanceID requires the resident session for SessionKey to
+	// match this live instance ID; otherwise Invoke fails fast with
+	// SessionMismatch=true instead of spawning an empty process.
+	ExpectedSessionInstanceID string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
 	// PiNativeJSONSchema enables native response_format json_schema injection via
-	// a minimal Pi extension when targeting a managed local llama.cpp model.
+	// a minimal Pi extension when targeting a managed local llama.cpp model or a
+	// probed openai-chat BYOK endpoint that enforces it.
 	PiNativeJSONSchema bool
 	// LocalEngine names the structured local serving engine ("polystrata" or
 	// "llama.cpp") resolved from the local model catalog for telemetry.
@@ -154,6 +165,12 @@ type ModelInvokeRequest struct {
 	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
 	// injected after waking a standby local model).
 	Environment map[string]string
+	// StreamDeltas reports that the caller explicitly opted into incremental
+	// streaming deltas (for example interactive Voice Live turns).
+	StreamDeltas bool
+	// OnDelta, when non-nil, receives streamed reply text chunks as the
+	// underlying Runtime emits them.
+	OnDelta func(string)
 }
 
 // ModelInvokeUsage is the token usage a Runtime reported for one invocation.
@@ -214,6 +231,16 @@ type ModelInvokeResult struct {
 	RuntimeVersion string
 	Usage          *ModelInvokeUsage
 	Reason         string
+	// StatefulSession reports that the Runtime executed this call inside a
+	// resident stateful session for the requested SessionKey and retained it
+	// for follow-up turns.
+	StatefulSession bool
+	// SessionInstanceID identifies the live retained resident session instance
+	// when StatefulSession is true.
+	SessionInstanceID string
+	// SessionMismatch reports that ExpectedSessionInstanceID did not match an
+	// active resident session so the caller must re-seed with full history.
+	SessionMismatch bool
 }
 
 // ModelInvoker runs one-shot model calls on the installed Runtime
@@ -238,12 +265,18 @@ type ModelInvoker struct {
 	Lookup func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error)
 	// Run executes the prepared command; nil runs it as an owned process group.
 	Run func(ctx context.Context, command *exec.Cmd) error
-	// CodexSessions answers structured Codex calls that name a session; nil
-	// runs every call on its own.
+	// CodexSessions answers structured or text Codex calls that name a session;
+	// nil runs every call on its own.
 	CodexSessions *CodexSessions
-	// AntigravitySessions answers structured Antigravity calls that name a
+	// ClaudeSessions answers structured or text Claude calls that name a
 	// session; nil runs every call on its own.
+	ClaudeSessions *ClaudeSessions
+	// AntigravitySessions answers structured or text Antigravity calls that name
+	// a session; nil runs every call on its own.
 	AntigravitySessions *AntigravitySessions
+	// PiSessions answers structured or text Pi calls that name a session; nil
+	// runs every call on its own.
+	PiSessions *PiSessions
 	// RuntimeHomeRoot holds the Context homes whose models cache a call's
 	// Codex home reuses; empty reuses only the source and session homes.
 	RuntimeHomeRoot string
@@ -286,8 +319,14 @@ func (m ModelInvoker) Close() {
 	if m.CodexSessions != nil {
 		m.CodexSessions.Close()
 	}
+	if m.ClaudeSessions != nil {
+		m.ClaudeSessions.Close()
+	}
 	if m.AntigravitySessions != nil {
 		m.AntigravitySessions.Close()
+	}
+	if m.PiSessions != nil {
+		m.PiSessions.Close()
 	}
 }
 
@@ -296,6 +335,8 @@ type modelInvocation struct {
 	args        []string
 	environment map[string]string
 	stdout      io.Writer
+	hasStdin    bool
+	stdin       string
 	model       string
 	release     func()
 	// reply reads the final reply after a clean exit.
@@ -332,6 +373,13 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if result, ok := m.sessionInvoke(ctx, request, installed); ok {
 		return result
 	}
+	if request.ExpectedSessionInstanceID != "" {
+		return ModelInvokeResult{
+			Outcome:         ModelInvokeFailed,
+			Reason:          "Resident model session is no longer active",
+			SessionMismatch: true,
+		}
+	}
 	root, retainTemp, cleanup, err := m.prepareTemp()
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
@@ -361,7 +409,7 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if request.RuntimeType == "codex" {
 		invocation, err = codexModelInvocation(request, environment, root, work, installed, m.codexModelsCache())
 	} else {
-		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase, installed)
+		invocation, err = claudeModelInvocation(request, environment, root, m.ClaudeConfigRoot, m.TempBase, installed)
 	}
 	if err != nil {
 		var unavailable modelInvokeUnavailableError
@@ -379,7 +427,9 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	command.Dir = work
 	command.Env = environmentList(invocation.environment)
 	prompt := modelInvokePrompt(request.Instructions, request.Input)
-	if request.RuntimeType == "codex" && request.Mode == ModelInvokeWorkspace {
+	if invocation.hasStdin {
+		prompt = invocation.stdin
+	} else if request.RuntimeType == "codex" && request.Mode == ModelInvokeWorkspace {
 		prompt += codexWorkspaceFilesPrompt(request.WorkspaceFiles)
 	}
 	command.Stdin = strings.NewReader(prompt)
@@ -432,7 +482,8 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	return result
 }
 
-func modelInvokeTimeout(timeout time.Duration) time.Duration {
+// ModelInvokeTimeout clamps timeout to the valid invocation timeout bounds.
+func ModelInvokeTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		return 10 * time.Minute
 	}
@@ -442,17 +493,37 @@ func modelInvokeTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-// sessionInvoke answers a structured Codex or Antigravity call that names a
-// session in that session's resident process. It reports false when the call
-// runs on its own instead: it names no session, uses another Runtime or mode,
-// or its session is answering another call.
+func modelInvokeTimeout(timeout time.Duration) time.Duration {
+	return ModelInvokeTimeout(timeout)
+}
+
+// wantsPersistentNodeSession reports whether a Claude, Pi, or Antigravity
+// model_invoke call should enter the long-lived resident session process pool.
+// Unlike Codex's single shared app-server, each resident Claude, Pi, or
+// Antigravity session keeps a dedicated subprocess alive, so one-turn-per-session
+// background callers (such as memory-agent steps that pass a fresh SessionKey
+// without streaming or multi-turn session pinning) stay on one-shot execution.
+func wantsPersistentNodeSession(request ModelInvokeRequest) bool {
+	return request.StreamDeltas || request.OnDelta != nil || request.ExpectedSessionInstanceID != ""
+}
+
+// sessionInvoke answers a structured or text call that names a session in
+// that session's resident process. It reports false when the call runs on its
+// own instead: it names no session, uses another Runtime or mode, or its
+// session is answering another call.
 func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime) (ModelInvokeResult, bool) {
 	if request.RuntimeType == "antigravity" {
 		return m.antigravitySessionInvoke(ctx, request, installed)
 	}
+	if request.RuntimeType == "claude" {
+		return m.claudeSessionInvoke(ctx, request, installed)
+	}
+	if request.RuntimeType == "pi" {
+		return m.piSessionInvoke(ctx, request, installed)
+	}
 	sessions := m.CodexSessions
 	if sessions == nil || sessions.Root == "" || request.SessionKey == "" || request.RuntimeType != "codex" ||
-		request.Mode != ModelInvokeStructured || request.Instructions == "" {
+		(request.Mode != ModelInvokeStructured && request.Mode != ModelInvokeText) || request.Instructions == "" {
 		return ModelInvokeResult{}, false
 	}
 	home, work, scratch := sessions.Home(), filepath.Join(sessions.Root, "work"), filepath.Join(sessions.Root, "tmp")
@@ -476,7 +547,7 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		return ModelInvokeResult{Outcome: ModelInvokeAuthRequired, Reason: "Codex is not signed in"}, true
 	}
 	environment["CODEX_HOME"] = home
-	args := []string{"--config", `web_search="disabled"`}
+	args := []string{"--config", `web_search="disabled"`, "--config", codexInvokeNoSkillList}
 	named := codexInvokeModel(request.Model, prepared.Model, installed.DefaultModel)
 	if named != "" {
 		args = append(args, "--config", fmt.Sprintf("model=%q", named))
@@ -493,8 +564,10 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		Executable: installed.ExecutablePath, Version: installed.Version, Model: effectiveModel,
 		Environment: environment, Dir: work, Args: args,
 	}, native.CodexModelCall{
-		Session: request.SessionKey, Instructions: request.Instructions, Input: request.Input,
+		Session: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID,
+		Instructions: request.Instructions, Input: request.Input,
 		OutputSchema: request.OutputSchema, Effort: effort, MaxOutputChars: request.MaxOutputChars,
+		OnDelta: request.OnDelta,
 	})
 	model := cmp.Or(answer.Model, named, prepared.Model)
 	answerOut := max(answer.Output, 0)
@@ -506,6 +579,10 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
 	}
 	switch {
+	case errors.Is(err, native.ErrModelSessionMismatch):
+		return ModelInvokeResult{
+			Outcome: ModelInvokeFailed, Reason: "Resident model session is no longer active", SessionMismatch: true,
+		}, true
 	case errors.Is(err, native.ErrCodexModelSessionBusy):
 		return ModelInvokeResult{}, false
 	case errors.Is(err, native.ErrCodexModelOutputLimit):
@@ -534,6 +611,7 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	}
 	return ModelInvokeResult{
 		Outcome: ModelInvokeCompleted, Text: answer.Text, Model: model, Usage: answerUsage,
+		StatefulSession: answer.SessionRetained, SessionInstanceID: answer.SessionInstanceID,
 	}, true
 }
 
@@ -752,7 +830,7 @@ func codexModelInvokeArgs(mode, effort, model, work, schemaPath, lastPath string
 	if effort != "" {
 		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", effort))
 	}
-	args = append(args, "-c", `web_search="disabled"`)
+	args = append(args, "-c", `web_search="disabled"`, "-c", codexInvokeNoSkillList)
 	if model != "" {
 		args = append(args, "-m", model)
 	}
@@ -882,7 +960,7 @@ func (e *codexInvokeEvents) diagnostics() (string, native.RuntimeFailureDiagnost
 	return "", e.lastDiagnostics
 }
 
-func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, configRoot, tempBase string, installed ModelInvokeRuntime) (modelInvocation, error) {
+func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, root, configRoot, tempBase string, installed ModelInvokeRuntime) (modelInvocation, error) {
 	var prepared map[string]string
 	var release func()
 	var err error
@@ -895,28 +973,71 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 		return modelInvocation{}, fmt.Errorf("prepare Claude credentials: %w", err)
 	}
 	prepared = native.ClaudeEnvironment(prepared)
-	stdout := &boundedProbeBuffer{limit: modelInvokeMaxJSONOutputBytes}
+	systemPromptFile := ""
+	if request.Mode != ModelInvokeWorkspace && request.Instructions != "" {
+		systemPromptFile = filepath.Join(root, "system-prompt.md")
+		if err := privatefs.WriteFile(systemPromptFile, []byte(request.Instructions), true); err != nil {
+			if release != nil {
+				release()
+			}
+			return modelInvocation{}, fmt.Errorf("write Claude system prompt: %w", err)
+		}
+	}
+	streaming := request.OnDelta != nil && (request.Mode == ModelInvokeStructured || request.Mode == ModelInvokeText)
 	var (
-		reported  claudeInvokeOutput
+		stdout    io.Writer
+		reported  native.ClaudeStreamResult
 		parseOnce sync.Once
 		parseErr  error
 	)
+	if streaming {
+		streamEvents := newClaudeInvokeStreamEvents(request.Mode, request.OnDelta)
+		stdout = streamEvents
+		parse := func() error {
+			parseOnce.Do(func() {
+				out, err := streamEvents.result()
+				if err != nil {
+					parseErr = err
+					return
+				}
+				reported = out
+			})
+			return parseErr
+		}
+		return claudePreparedInvocation(request, prepared, release, installed, stdout, &reported, parse, true, systemPromptFile), nil
+	}
+	buffered := &boundedProbeBuffer{limit: modelInvokeMaxJSONOutputBytes}
+	stdout = buffered
 	parse := func() error {
 		parseOnce.Do(func() {
-			if stdout.overflow {
+			if buffered.overflow {
 				parseErr = errors.New("Runtime reply exceeds the model invocation limit")
 				return
 			}
-			if json.Unmarshal([]byte(stdout.String()), &reported) != nil {
+			if json.Unmarshal([]byte(buffered.String()), &reported) != nil {
 				parseErr = errors.New("Runtime reply is not valid JSON output")
 			}
 		})
 		return parseErr
 	}
+	return claudePreparedInvocation(request, prepared, release, installed, stdout, &reported, parse, false, systemPromptFile), nil
+}
+
+func claudePreparedInvocation(
+	request ModelInvokeRequest,
+	prepared map[string]string,
+	release func(),
+	installed ModelInvokeRuntime,
+	stdout io.Writer,
+	reported *native.ClaudeStreamResult,
+	parse func() error,
+	streaming bool,
+	systemPromptFile string,
+) modelInvocation {
 	requestedModel := strings.TrimSpace(request.Model)
-	effort := clampModelInvokeEffort("claude", installed.Models, cmp.Or(requestedModel, installed.DefaultModel), request.ReasoningEffort)
-	return modelInvocation{
-		args:        claudeModelInvokeArgs(request.Mode, effort, requestedModel, request.OutputSchema),
+	effort := claudeModelInvokeEffort(installed, requestedModel, request.ReasoningEffort)
+	inv := modelInvocation{
+		args:        claudeModelInvokeArgsWithStreaming(request.Mode, effort, requestedModel, request.OutputSchema, streaming, systemPromptFile),
 		environment: prepared,
 		stdout:      stdout,
 		model:       requestedModel,
@@ -938,7 +1059,7 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 			if strings.TrimSpace(text) == "" && request.Mode != ModelInvokeWorkspace {
 				return ModelInvokeResult{}, errors.New("Runtime exited without a reply")
 			}
-			return ModelInvokeResult{Text: text, Model: reported.model(), Usage: reported.usage()}, nil
+			return ModelInvokeResult{Text: text, Model: reported.SingleModel(), Usage: claudeStreamResultUsage(*reported)}, nil
 		},
 		failure: func() string {
 			if parse() == nil && reported.IsError {
@@ -962,24 +1083,41 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 		},
 		usage: func() *ModelInvokeUsage {
 			if parse() == nil {
-				return reported.usage()
+				return claudeStreamResultUsage(*reported)
 			}
 			return nil
 		},
 		reportedModel: func() string {
 			if parse() == nil {
-				return reported.model()
+				return reported.SingleModel()
 			}
 			return ""
 		},
-	}, nil
+	}
+	if systemPromptFile != "" {
+		inv.hasStdin = true
+		inv.stdin = request.Input
+	}
+	return inv
 }
 
-// claudeModelInvokeArgs builds the claude -p argv. --safe-mode turns off
-// CLAUDE.md, Skills, hooks, MCP servers and plugins while sign-in still works;
-// the prompt is read from stdin.
+// claudeModelInvokeArgs builds the claude -p argv for non-streaming calls
+// (all background tasks). --safe-mode turns off CLAUDE.md, Skills, hooks, MCP
+// servers and plugins while sign-in still works; the prompt is read from stdin.
 func claudeModelInvokeArgs(mode, effort, model string, schema json.RawMessage) []string {
-	args := []string{"-p", "--output-format", "json"}
+	return claudeModelInvokeArgsWithStreaming(mode, effort, model, schema, false, "")
+}
+
+func claudeModelInvokeArgsWithStreaming(mode, effort, model string, schema json.RawMessage, streaming bool, systemPromptFile string) []string {
+	var args []string
+	if streaming {
+		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+	} else {
+		args = []string{"-p", "--output-format", "json"}
+	}
+	if systemPromptFile != "" {
+		args = append(args, "--system-prompt-file", systemPromptFile)
+	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -1003,49 +1141,109 @@ func claudeModelInvokeArgs(mode, effort, model string, schema json.RawMessage) [
 	return args
 }
 
-type claudeInvokeOutput struct {
-	IsError          bool            `json:"is_error"`
-	TerminalReason   string          `json:"terminal_reason"`
-	APIErrorStatus   float64         `json:"api_error_status"`
-	Result           string          `json:"result"`
-	StructuredOutput json.RawMessage `json:"structured_output"`
-	Usage            *struct {
-		InputTokens              int64 `json:"input_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		ReasoningTokens          int64 `json:"reasoning_tokens"`
-		ThinkingTokens           int64 `json:"thinking_tokens"`
-	} `json:"usage"`
-	ModelUsage map[string]json.RawMessage `json:"modelUsage"`
+// claudeInvokeStreamEvents adapts the shared native.ClaudeStreamParser to an
+// io.Writer for one-shot `claude -p --output-format stream-json --verbose
+// --include-partial-messages` calls, forwarding incremental reply chunks to
+// onDelta while capturing the final `result` frame.
+type claudeInvokeStreamEvents struct {
+	onDelta func(string)
+
+	mu        sync.Mutex
+	line      []byte
+	skipping  bool
+	overflow  bool
+	hasResult bool
+	reported  native.ClaudeStreamResult
+	parser    *native.ClaudeStreamParser
 }
 
-func (o claudeInvokeOutput) usage() *ModelInvokeUsage {
-	if o.Usage == nil {
+func newClaudeInvokeStreamEvents(mode string, onDelta func(string)) *claudeInvokeStreamEvents {
+	return &claudeInvokeStreamEvents{
+		onDelta: onDelta,
+		parser:  native.NewClaudeStreamParser(mode == ModelInvokeStructured),
+	}
+}
+
+func (e *claudeInvokeStreamEvents) Write(value []byte) (int, error) {
+	var deltas []string
+	e.mu.Lock()
+	for remaining := value; len(remaining) > 0; {
+		end := bytes.IndexByte(remaining, '\n')
+		chunk := remaining
+		if end >= 0 {
+			chunk = remaining[:end]
+		}
+		if !e.skipping {
+			if len(e.line)+len(chunk) > modelInvokeMaxJSONOutputBytes {
+				e.line, e.skipping, e.overflow = e.line[:0], true, true
+			} else {
+				e.line = append(e.line, chunk...)
+			}
+		}
+		if end < 0 {
+			break
+		}
+		if !e.skipping {
+			if delta := e.observeLocked(e.line); delta != "" {
+				deltas = append(deltas, delta)
+			}
+		}
+		e.line, e.skipping = e.line[:0], false
+		remaining = remaining[end+1:]
+	}
+	e.mu.Unlock()
+	if e.onDelta != nil {
+		for _, delta := range deltas {
+			e.onDelta(delta)
+		}
+	}
+	return len(value), nil
+}
+
+func (e *claudeInvokeStreamEvents) result() (native.ClaudeStreamResult, error) {
+	var trailingDelta string
+	e.mu.Lock()
+	if !e.skipping && len(bytes.TrimSpace(e.line)) > 0 {
+		trailingDelta = e.observeLocked(e.line)
+		e.line = e.line[:0]
+	}
+	overflow := e.overflow
+	hasResult := e.hasResult
+	reported := e.reported
+	e.mu.Unlock()
+	if trailingDelta != "" && e.onDelta != nil {
+		e.onDelta(trailingDelta)
+	}
+	if overflow {
+		return native.ClaudeStreamResult{}, errors.New("Runtime reply exceeds the model invocation limit")
+	}
+	if !hasResult {
+		return native.ClaudeStreamResult{}, errors.New("Runtime reply is not valid JSON output")
+	}
+	return reported, nil
+}
+
+func (e *claudeInvokeStreamEvents) observeLocked(line []byte) string {
+	delta, res := e.parser.ObserveLine(line)
+	if res != nil {
+		e.reported = *res
+		e.hasResult = true
+	}
+	return delta
+}
+
+func claudeStreamResultUsage(o native.ClaudeStreamResult) *ModelInvokeUsage {
+	input, cached, cacheWrite, output, reasoning, ok := o.UsageTotals()
+	if !ok {
 		return nil
 	}
-	input := max(o.Usage.InputTokens, 0)
-	cacheRead := max(o.Usage.CacheReadInputTokens, 0)
-	cacheWrite := max(o.Usage.CacheCreationInputTokens, 0)
-	output := max(o.Usage.OutputTokens, 0)
 	return &ModelInvokeUsage{
-		InputTokens:           input + cacheRead + cacheWrite,
-		CachedInputTokens:     cacheRead,
+		InputTokens:           input,
+		CachedInputTokens:     cached,
 		CacheWriteInputTokens: cacheWrite,
 		OutputTokens:          output,
-		ReasoningTokens:       min(max(o.Usage.ReasoningTokens, o.Usage.ThinkingTokens, 0), output),
+		ReasoningTokens:       reasoning,
 	}
-}
-
-func (o claudeInvokeOutput) model() string {
-	models := make([]string, 0, len(o.ModelUsage))
-	for model := range o.ModelUsage {
-		models = append(models, model)
-	}
-	if len(models) != 1 {
-		return ""
-	}
-	return models[0]
 }
 
 func readModelInvokeReply(path string) (string, error) {
@@ -1258,9 +1456,22 @@ func classifyModelInvokeFailureWithDiagnostics(
 	return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: reason}
 }
 
+const structuredSchemaInstructionLead = "Return ONLY a single valid JSON data object matching the JSON Schema below. Populate actual field values; never return the schema definition itself (no \"type\", \"properties\", \"required\", or \"additionalProperties\" schema wrapper) and do not wrap in markdown fences:\n"
+
+func structuredModelInvokeInstructions(instructions string, schema json.RawMessage) string {
+	trimmedSchema := strings.TrimSpace(string(schema))
+	if trimmedSchema == "" {
+		return instructions
+	}
+	if strings.TrimSpace(instructions) == "" {
+		return structuredSchemaInstructionLead + trimmedSchema
+	}
+	return instructions + "\n\n## Required JSON Output Schema\n" + structuredSchemaInstructionLead + trimmedSchema
+}
+
 func structuredModelInvokeInput(request ModelInvokeRequest) string {
 	if request.Mode == ModelInvokeStructured {
-		return request.Input + "\n\nReturn only a JSON object matching this schema:\n" + string(request.OutputSchema)
+		return request.Input + "\n\n" + structuredSchemaInstructionLead + string(request.OutputSchema)
 	}
 	return request.Input
 }

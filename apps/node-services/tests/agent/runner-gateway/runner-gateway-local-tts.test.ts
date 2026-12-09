@@ -14,6 +14,8 @@ import {
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import type { RunnerGatewayConnection } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import {
+  LOCAL_TTS_STREAM_MAX_DURATION_MS,
+  LOCAL_TTS_STREAM_MAX_QUEUED_CHUNKS,
   LocalTtsActionTimeoutError,
   LocalTtsSynthesizeFailedError,
   LocalTtsSynthesizeTimeoutError,
@@ -165,14 +167,21 @@ const connect = async (
   );
   connections.push(connection);
 
-  const report = (revision: number, tag = `v${revision}`) =>
+  const report = (
+    revision: number,
+    tag = `v${revision}`,
+    overrides?: Partial<LocalTtsSnapshot>,
+  ) =>
     connection.receive({
       type: "runner.local_tts",
       protocol_version: "2",
       runner_id: target.computerId,
       sent_at: new Date().toISOString(),
       revision,
-      local_tts: ttsSnapshot(tag),
+      local_tts: {
+        ...ttsSnapshot(tag),
+        ...overrides,
+      },
     });
 
   const nextActionCommand =
@@ -647,5 +656,436 @@ describe("Runner Gateway local TTS", () => {
     await expect(reader2.read()).rejects.toBeInstanceOf(
       LocalComputerOfflineError,
     );
+  });
+
+  it("gates context_id on local_tts_stream and local_tts_synthesize behind 0.78.0 for wire backward compatibility", async () => {
+    for (const legacyVersion of ["0.74.0", "0.76.0", "0.77.0"]) {
+      const legacy = await connect(undefined, legacyVersion);
+      const legacyStart = legacy.gateway.streamLocalTts({
+        ...target,
+        input: "Legacy daemon clause",
+        contextId: "sess-1:turn-1",
+      });
+      const legacyReq = await legacy.nextStreamCommand();
+      expect(legacyReq.context_id).toBeUndefined();
+      await legacy.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(legacyReq),
+        seq: 0,
+        sample_rate: 48_000,
+        pcm_base64: Buffer.from([1, 2]).toString("base64"),
+      });
+      await legacy.connection.receive({
+        type: "executed",
+        kind: "local_tts_stream",
+        outcome: "succeeded",
+        ...identityOf(legacyReq),
+        sample_rate: 48_000,
+        total_bytes: 2,
+        chunk_count: 1,
+        duration_seconds: 2 / 96_000,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      const legacyStarted = await legacyStart;
+      await legacyStarted.stream.cancel();
+
+      const legacyBatchPromise = legacy.gateway.synthesizeLocalTts({
+        ...target,
+        input: "Legacy batch clause",
+        contextId: "sess-1:batch-1",
+      });
+      const legacyBatchReq = await legacy.nextSynthesizeCommand();
+      expect(legacyBatchReq.context_id).toBeUndefined();
+      await legacy.connection.receive({
+        type: "executed",
+        kind: "local_tts_synthesize",
+        outcome: "succeeded",
+        ...identityOf(legacyBatchReq),
+        audio_wav_base64: Buffer.from([1, 2]).toString("base64"),
+        content_type: "audio/wav",
+        sample_rate: 24_000,
+        duration_seconds: 0.1,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      await legacyBatchPromise;
+    }
+
+    for (const daemonVersion of ["0.78.0", "dev"]) {
+      const modern = await connect(undefined, daemonVersion);
+      const modernWelcome = modern.sent.find(
+        (frame) => frame.type === "runner.welcome",
+      );
+      expect(
+        modernWelcome?.type === "runner.welcome" &&
+          modernWelcome.service_features,
+      ).toContain("model_invoke_delta");
+
+      const modernStart = modern.gateway.streamLocalTts({
+        ...target,
+        input: "Modern daemon clause",
+        contextId: "sess-1:turn-2",
+      });
+      const modernReq = await modern.nextStreamCommand();
+      expect(modernReq.context_id).toBe("sess-1:turn-2");
+      await modern.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(modernReq),
+        seq: 0,
+        sample_rate: 48_000,
+        pcm_base64: Buffer.from([3, 4]).toString("base64"),
+      });
+      await modern.connection.receive({
+        type: "executed",
+        kind: "local_tts_stream",
+        outcome: "succeeded",
+        ...identityOf(modernReq),
+        sample_rate: 48_000,
+        total_bytes: 2,
+        chunk_count: 1,
+        duration_seconds: 2 / 96_000,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      const modernStarted = await modernStart;
+      await modernStarted.stream.cancel();
+
+      const modernBatchPromise = modern.gateway.synthesizeLocalTts({
+        ...target,
+        input: "Modern batch clause",
+        contextId: "sess-1:batch-2",
+      });
+      const modernBatchReq = await modern.nextSynthesizeCommand();
+      expect(modernBatchReq.context_id).toBe("sess-1:batch-2");
+      await modern.connection.receive({
+        type: "executed",
+        kind: "local_tts_synthesize",
+        outcome: "succeeded",
+        ...identityOf(modernBatchReq),
+        audio_wav_base64: Buffer.from([3, 4]).toString("base64"),
+        content_type: "audio/wav",
+        sample_rate: 24_000,
+        duration_seconds: 0.1,
+        model: "moss-tts-nano-100m",
+        voice: "Zhiming",
+        requested_device: "cpu",
+        effective_device: "cpu",
+      });
+      await modernBatchPromise;
+    }
+  });
+
+  it("enforces bounded chunk backpressure, total max duration timeout, and cleanup when stream send rejects", async () => {
+    // 1. Bounded chunk queue cap: slow consumer triggers cancel and stream error.
+    const backpressure = await connect(undefined, "0.78.0");
+    const bpStart = backpressure.gateway.streamLocalTts({
+      ...target,
+      input: "Long utterance for slow consumer",
+    });
+    const bpReq = await backpressure.nextStreamCommand();
+    const chunkPayload = Buffer.from([1, 2]).toString("base64");
+    for (let seq = 0; seq < LOCAL_TTS_STREAM_MAX_QUEUED_CHUNKS; seq += 1) {
+      await backpressure.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(bpReq),
+        seq,
+        sample_rate: 48_000,
+        pcm_base64: chunkPayload,
+      });
+    }
+    const started = await bpStart;
+    // Pushing one more chunk while consumer has not read any exceeds the cap.
+    await backpressure.connection.receive({
+      type: "local_tts.stream_chunk",
+      ...identityOf(bpReq),
+      seq: LOCAL_TTS_STREAM_MAX_QUEUED_CHUNKS,
+      sample_rate: 48_000,
+      pcm_base64: chunkPayload,
+    });
+    const cancels = backpressure.sent.filter(
+      (frame): frame is LocalTtsStreamCancel =>
+        frame.type === "cancel" && frame.target === "local_tts_stream",
+    );
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]!.stream_command_id).toBe(bpReq.command_id);
+    const reader = started.stream.getReader();
+    await expect(
+      (async () => {
+        while (true) {
+          const next = await reader.read();
+          if (next.done) break;
+        }
+      })(),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof LocalTtsSynthesizeFailedError &&
+        error.code === "LOCAL_TTS_STREAM_BACKPRESSURE",
+    );
+
+    // 2. Total stream duration timeout terminates a trickling stream even when idle timer resets.
+    vi.useFakeTimers();
+    try {
+      const trickle = await connect(undefined, "0.78.0");
+      const trickleStart = trickle.gateway.streamLocalTts({
+        ...target,
+        input: "Trickle utterance",
+      });
+      const trickleReq = await trickle.nextStreamCommand();
+      await trickle.connection.receive({
+        type: "local_tts.stream_chunk",
+        ...identityOf(trickleReq),
+        seq: 0,
+        sample_rate: 48_000,
+        pcm_base64: chunkPayload,
+      });
+      const trickleStarted = await trickleStart;
+      const trickleReader = trickleStarted.stream.getReader();
+      await trickleReader.read();
+
+      // Advance in 15s steps (below 30s idle timeout) past max duration.
+      const steps = Math.ceil(LOCAL_TTS_STREAM_MAX_DURATION_MS / 15_000);
+      for (let step = 1; step < steps; step += 1) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        await trickle.connection.receive({
+          type: "local_tts.stream_chunk",
+          ...identityOf(trickleReq),
+          seq: step,
+          sample_rate: 48_000,
+          pcm_base64: chunkPayload,
+        });
+        await trickleReader.read();
+      }
+      const nextReadExpectation = expect(
+        trickleReader.read(),
+      ).rejects.toBeInstanceOf(LocalTtsSynthesizeTimeoutError);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await nextReadExpectation;
+      expect(
+        trickle.sent.some(
+          (frame) =>
+            frame.type === "cancel" &&
+            frame.target === "local_tts_stream" &&
+            frame.stream_command_id === trickleReq.command_id,
+        ),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 3. sendToCurrentRunner rejection cleans up #streamWaiters and timers without unhandledRejection.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const computerRegistry = createTestLocalComputerRegistry();
+      computerRegistry.enroll({ ...target });
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 60_000,
+        computerRegistry,
+        localSpeech: true,
+      });
+      let failNextStreamSend = false;
+      let capturedStreamCommand: CapabilityLocalTtsStreamExecute | undefined;
+      const conn = await gateway.acceptConnection(
+        {
+          runnerId: target.computerId,
+          credentialGeneration: 0,
+          tenantOwners: [
+            { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+          ],
+        },
+        {
+          type: "runner.hello",
+          platform: "linux",
+          protocol_version: "2",
+          daemon_version: "0.78.0",
+          ...currentRunnerIdentity(),
+          capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+          runner_id: target.computerId,
+          display_name: "Studio",
+          connection_nonce: "nonce-send-fail",
+          sent_at: new Date().toISOString(),
+          runtimes: ["codex"],
+          runtime_diagnostics: runtimeDiagnostics(),
+          workspace_grants: [],
+          agent_runners: [],
+          active_operations: [],
+        },
+        {
+          send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+            if (
+              failNextStreamSend &&
+              envelope.type === "execute" &&
+              envelope.kind === "local_tts_stream"
+            ) {
+              capturedStreamCommand = envelope;
+              throw new Error("transport send failed");
+            }
+          }),
+          close: vi.fn(),
+        },
+      );
+      connections.push(conn);
+      failNextStreamSend = true;
+      await expect(
+        gateway.streamLocalTts({
+          ...target,
+          input: "Send fails",
+        }),
+      ).rejects.toThrow("transport send failed");
+      expect(capturedStreamCommand).toBeDefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("defers cancel:local_tts_stream until execute send finishes and omits cancel when execute send rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const computerRegistry = createTestLocalComputerRegistry();
+      computerRegistry.enroll({ ...target });
+      const gateway = createTestRunnerGateway({
+        heartbeatIntervalMs: 60_000,
+        computerRegistry,
+        localSpeech: true,
+      });
+
+      let holdNextExecute: "resolve" | "reject" | undefined = "resolve";
+      let releaseExecuteSend!: () => void;
+      let rejectExecuteSend!: (error: Error) => void;
+      let executeSendStarted!: () => void;
+      let executeStarted = new Promise<void>((resolve) => {
+        executeSendStarted = resolve;
+      });
+      let capturedCommandId: string | undefined;
+      const frameOrder: string[] = [];
+      const sentCancels: LocalTtsStreamCancel[] = [];
+
+      const conn = await gateway.acceptConnection(
+        {
+          runnerId: target.computerId,
+          credentialGeneration: 0,
+          tenantOwners: [
+            { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+          ],
+        },
+        {
+          type: "runner.hello",
+          platform: "linux",
+          protocol_version: "2",
+          daemon_version: "0.78.0",
+          ...currentRunnerIdentity(),
+          capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+          runner_id: target.computerId,
+          display_name: "Studio",
+          connection_nonce: "nonce-cancel-order",
+          sent_at: new Date().toISOString(),
+          runtimes: ["codex"],
+          runtime_diagnostics: runtimeDiagnostics(),
+          workspace_grants: [],
+          agent_runners: [],
+          active_operations: [],
+        },
+        {
+          send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+            if (
+              envelope.type === "execute" &&
+              envelope.kind === "local_tts_stream" &&
+              holdNextExecute !== undefined
+            ) {
+              const mode = holdNextExecute;
+              holdNextExecute = undefined;
+              capturedCommandId = envelope.command_id;
+              executeSendStarted();
+              await new Promise<void>((resolve, reject) => {
+                releaseExecuteSend = resolve;
+                rejectExecuteSend = reject;
+              });
+              if (mode === "resolve") {
+                frameOrder.push(`execute:${envelope.command_id}`);
+              }
+              return;
+            }
+            if (
+              envelope.type === "cancel" &&
+              envelope.target === "local_tts_stream"
+            ) {
+              frameOrder.push(`cancel:${envelope.stream_command_id}`);
+              sentCancels.push(envelope);
+            }
+          }),
+          close: vi.fn(),
+        },
+      );
+      connections.push(conn);
+
+      // 1. Abort while execute send is in-flight: cancel waits until execute finishes.
+      const abort1 = new AbortController();
+      const first = gateway.streamLocalTts({
+        ...target,
+        input: "Abort during in-flight send",
+        signal: abort1.signal,
+      });
+      await executeStarted;
+      const firstCommandId = capturedCommandId!;
+      abort1.abort(new Error("aborted while sending"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCancels).toHaveLength(0);
+      expect(frameOrder).toEqual([]);
+      expect(unhandled).toEqual([]);
+
+      releaseExecuteSend();
+      await expect(first).rejects.toThrow("aborted while sending");
+      await vi.waitFor(() => expect(sentCancels).toHaveLength(1));
+      expect(sentCancels[0]!.stream_command_id).toBe(firstCommandId);
+      expect(frameOrder).toEqual([
+        `execute:${firstCommandId}`,
+        `cancel:${firstCommandId}`,
+      ]);
+      expect(unhandled).toEqual([]);
+
+      // 2. Abort while execute send is in-flight and execute send fails: never send cancel.
+      holdNextExecute = "reject";
+      executeStarted = new Promise<void>((resolve) => {
+        executeSendStarted = resolve;
+      });
+      const abort2 = new AbortController();
+      const second = gateway.streamLocalTts({
+        ...target,
+        input: "Abort before execute send fails",
+        signal: abort2.signal,
+      });
+      await executeStarted;
+      abort2.abort(new Error("aborted before transport failure"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCancels).toHaveLength(1);
+
+      rejectExecuteSend(new Error("socket closed"));
+      await expect(second).rejects.toThrow("socket closed");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentCancels).toHaveLength(1);
+      expect(frameOrder).toEqual([
+        `execute:${firstCommandId}`,
+        `cancel:${firstCommandId}`,
+      ]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

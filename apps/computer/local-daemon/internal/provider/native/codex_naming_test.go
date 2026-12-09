@@ -146,10 +146,37 @@ func TestCodexBestEffortRequestKeepsStdin(t *testing.T) {
 		if stdin.shut.Load() == bestEffort {
 			t.Fatalf("bestEffort=%v closed stdin = %v", bestEffort, stdin.shut.Load())
 		}
+		if transport.isInputClosed() == bestEffort {
+			t.Fatalf("bestEffort=%v isInputClosed = %v", bestEffort, transport.isInputClosed())
+		}
 		if transport.inflight() != 0 {
 			t.Fatalf("bestEffort=%v left %d pending", bestEffort, transport.inflight())
 		}
 		_ = stdin.Close()
 		transport.fail(errCodexChildGone)
 	}
+}
+
+func TestCodexTransportClosedInputMarksServerGoneAndCanceledWriteIsUnsent(t *testing.T) {
+	stdin := &codexStuckStdin{closed: make(chan struct{})}
+	transport := newCodexTransport(stdin)
+	server := &codexModelServer{
+		transport: transport,
+		exited:    make(chan struct{}),
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := transport.write(canceledCtx, "turn/start", []byte("{}\n"), false); !codexUnsent(err) {
+		t.Fatalf("canceled write err = %v, want codexUnsentError", err)
+	}
+	if stdin.shut.Load() || transport.isInputClosed() || server.gone() {
+		t.Fatalf("canceled write before send closed stdin or marked server gone")
+	}
+
+	transport.closeInput()
+	if !transport.isInputClosed() || !server.gone() {
+		t.Fatalf("closeInput did not mark server gone immediately")
+	}
+	transport.fail(errCodexChildGone)
 }
