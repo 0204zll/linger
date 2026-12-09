@@ -687,7 +687,15 @@ Gateway and runs Agents. The daemon exits with the app.
   until 5 s after `local-server.busy` clears (pausing while busy, with a 60 s
   fallback when no busy event arrives), runs it at most once via a memoized
   promise, and flushes or coalesces onto any in-flight cleanup before
-  downloading in `check()`. While an update is already staged (`ready`),
+  downloading in `check()`. Shell package downloads stream into a SHA-256-keyed
+  `<file>.<sha16>.part` file, report throttled live byte progress
+  (`downloadProgress()` + `update.progress` -> `DesktopUpdateState.progress`
+  with `scope: "shell"`), automatically resume interrupted transfers
+  (`ERR_NETWORK_CHANGED`, dropped sockets, or `408/429/5xx`) via HTTP `Range`
+  (+ strong-`ETag` `If-Range`) across bounded retries and manual `Retry` checks,
+  fall back cleanly to a full overwrite on `200`/`416` or invalid
+  `Content-Range`, and verify the complete file size and SHA-256 before
+  promoting `.part` to `<file>`. While an update is already staged (`ready`),
   `check()` still re-checks the signed feed (coalesced on a single in-flight
   promise), keeps `ready` intact across transient fetch/checksum/404 errors
   with exponential backoff retries (`#consecutiveCheckFailures > 0`), drops to

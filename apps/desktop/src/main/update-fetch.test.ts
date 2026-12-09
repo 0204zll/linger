@@ -125,4 +125,38 @@ describe("updateFetch", () => {
       "Unsupported protocol file:",
     );
   });
+
+  it("forwards Range and If-Range headers across redirects and preserves 206 response headers", async () => {
+    const body = Buffer.from("0123456789abcdef");
+    let seenRange: string | undefined;
+    let seenIfRange: string | undefined;
+    const storage = await serve((request, response) => {
+      seenRange = request.headers.range;
+      const ifRange = request.headers["if-range"];
+      seenIfRange = Array.isArray(ifRange) ? ifRange[0] : ifRange;
+      const slice = body.subarray(6);
+      response.writeHead(206, {
+        "content-length": slice.length,
+        "content-range": `bytes 6-${body.length - 1}/${body.length}`,
+        etag: '"etag-v1"',
+      });
+      response.end(slice);
+    });
+    const releases = await serve((_request, response) => {
+      response.writeHead(302, { location: `${storage}/pkg.tar.gz` });
+      response.end();
+    });
+
+    const response = await updateFetch(new URL(`${releases}/download/pkg`), {
+      headers: { range: "bytes=6-", "if-range": '"etag-v1"' },
+    });
+    expect(seenRange).toBe("bytes=6-");
+    expect(seenIfRange).toBe('"etag-v1"');
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe("bytes 6-15/16");
+    expect(response.headers.get("etag")).toBe('"etag-v1"');
+    expect(Buffer.from(await response.arrayBuffer()).toString("utf8")).toBe(
+      "6789abcdef",
+    );
+  });
 });

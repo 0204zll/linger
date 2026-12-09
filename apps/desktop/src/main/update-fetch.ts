@@ -17,10 +17,19 @@ const IDLE_TIMEOUT_MS = 5 * 60_000;
  * crash dialog. node:http pauses the socket instead and reports a dropped
  * connection as an error on the body. A non-2xx response has no body.
  */
-export async function updateFetch(url: URL): Promise<Response> {
+export async function updateFetch(
+  url: URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const extraHeaders: Record<string, string> = {};
+  if (init?.headers) {
+    for (const [key, value] of new Headers(init.headers)) {
+      extraHeaders[key] = value;
+    }
+  }
   let target = url;
   for (let redirects = 0; ; redirects += 1) {
-    const response = await get(target);
+    const response = await get(target, extraHeaders);
     const status = response.statusCode ?? 0;
     const location = response.headers.location;
     if (REDIRECTS.has(status) && location) {
@@ -36,14 +45,25 @@ export async function updateFetch(url: URL): Promise<Response> {
     }
     const hasBody = status < 300 && status !== 204 && status !== 205;
     if (!hasBody) response.destroy();
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(response.headers)) {
+      if (Array.isArray(value)) {
+        for (const item of value) headers.append(key, item);
+      } else if (typeof value === "string") {
+        headers.set(key, value);
+      }
+    }
     return new Response(
       hasBody ? (Readable.toWeb(response) as ReadableStream) : null,
-      { status, statusText: response.statusMessage },
+      { status, statusText: response.statusMessage, headers },
     );
   }
 }
 
-function get(url: URL): Promise<http.IncomingMessage> {
+function get(
+  url: URL,
+  extraHeaders: Record<string, string>,
+): Promise<http.IncomingMessage> {
   const client =
     url.protocol === "https:" ? https : url.protocol === "http:" ? http : null;
   if (!client)
@@ -51,7 +71,13 @@ function get(url: URL): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
     const request = client.get(
       url,
-      { headers: { accept: "*/*", "user-agent": "Linger" } },
+      {
+        headers: {
+          accept: "*/*",
+          "user-agent": "Linger",
+          ...extraHeaders,
+        },
+      },
       resolve,
     );
     request.on("error", reject);

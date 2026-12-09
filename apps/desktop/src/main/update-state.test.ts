@@ -90,4 +90,32 @@ describe("update-state merging", () => {
     expect(install).toHaveBeenCalledTimes(1);
     expect(openDownloadPage).not.toHaveBeenCalled();
   });
+
+  it("projects Shell byte progress only when downloading the matching version", () => {
+    expect(
+      shellUpdateView(
+        { kind: "downloading", version: "0.2.4" },
+        { version: "0.2.4", bytesDownloaded: 150, bytesTotal: 300 },
+      ),
+    ).toEqual({
+      kind: "downloading",
+      version: "0.2.4",
+      scope: "shell",
+      progress: {
+        bytesDownloaded: 150,
+        bytesTotal: 300,
+        changedModules: ["shell"],
+      },
+    });
+
+    expect(
+      shellUpdateView(
+        { kind: "downloading", version: "0.2.4" },
+        { version: "0.2.3", bytesDownloaded: 150, bytesTotal: 300 },
+      ),
+    ).toEqual({
+      kind: "downloading",
+      version: "0.2.4",
+    });
+  });
 });

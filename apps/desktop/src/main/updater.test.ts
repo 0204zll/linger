@@ -135,6 +135,7 @@ const setup = async (
     fetch: feed.fetch,
     publicKey: feed.publicKey,
     checkDelayMs: 60 * 60_000,
+    downloadRetryDelayMs: 0,
     // The test archive holds the new version marker, not a real tarball.
     extract: async (archive, directory) => {
       const app = path.join(directory, "Linger.app");
@@ -303,19 +304,25 @@ describe("UpdaterModule", () => {
     );
     const { port } = server.address() as AddressInfo;
     // The feed stays https; only the host is swapped for the local server.
-    vi.mocked(updateFetch).mockImplementation((url) =>
-      realUpdateFetch(new URL(url.pathname, `http://127.0.0.1:${port}`)),
+    vi.mocked(updateFetch).mockImplementation((url, init) =>
+      realUpdateFetch(new URL(url.pathname, `http://127.0.0.1:${port}`), init),
     );
     vi.stubGlobal("fetch", () => {
       throw new Error("The updater must not use the global fetch");
     });
     try {
-      const { updater, downloads } = await setup(feed, { fetch: undefined });
+      const { updater, downloads } = await setup(feed, {
+        fetch: undefined,
+        downloadMaxAttempts: 1,
+      });
       await updater.check();
       expect(updater.state().kind).toBe("failed");
-      expect(readdirSync(downloads)).toEqual([]);
+      expect(
+        readdirSync(downloads).filter((name) => !name.endsWith(".part")),
+      ).toEqual([]);
       await updater.check();
       expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+      expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
       expect(vi.mocked(updateFetch)).toHaveBeenCalledTimes(6);
     } finally {
       vi.unstubAllGlobals();
@@ -950,6 +957,7 @@ describe("UpdaterModule", () => {
       force: true,
     });
     const renameSpy = vi.spyOn(fsPromises, "rename");
+    renameSpy.mockClear();
     try {
       await run.updater.install();
       expect(run.updater.state()).toEqual({
@@ -983,6 +991,7 @@ describe("UpdaterModule", () => {
     symlinkSync(Decoy, stagedApp, "dir");
 
     const symlinkRenameSpy = vi.spyOn(fsPromises, "rename");
+    symlinkRenameSpy.mockClear();
     try {
       await run.updater.install();
       expect(run.updater.state()).toEqual({
@@ -1008,6 +1017,7 @@ describe("UpdaterModule", () => {
     symlinkSync(externalWrapper, stagedWrapper, "dir");
 
     const wrapperRenameSpy = vi.spyOn(fsPromises, "rename");
+    wrapperRenameSpy.mockClear();
     try {
       await run.updater.install();
       expect(run.updater.state()).toEqual({
@@ -3190,6 +3200,299 @@ describe("UpdaterModule ready-state re-check", () => {
       await host.stop("quit");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("emits monotonic live byte progress on update.progress without spamming update.changed and clears progress when ready", async () => {
+    const payload = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz");
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const file = "Linger-0.17.0-macos-arm64.app.tar.gz";
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "darwin-arm64": {
+            file,
+            sha256: createHash("sha256").update(payload).digest("hex"),
+            size: payload.length,
+          },
+        },
+      }),
+    );
+    const sig = Buffer.from(
+      sign(null, manifest, privateKey).toString("base64"),
+    );
+    const chunkedFetch = async (url: URL) => {
+      if (url.pathname.endsWith("/manifest.json")) {
+        return new Response(new Uint8Array(manifest));
+      }
+      if (url.pathname.endsWith("/manifest.json.sig")) {
+        return new Response(new Uint8Array(sig));
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(payload.subarray(0, 9)));
+          controller.enqueue(new Uint8Array(payload.subarray(9, 18)));
+          controller.enqueue(new Uint8Array(payload.subarray(18, 27)));
+          controller.enqueue(new Uint8Array(payload.subarray(27)));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+
+    let progressDuringPrepare: ReturnType<UpdaterModule["downloadProgress"]>;
+    const { updater, host } = await setup(
+      {
+        fetch: chunkedFetch as unknown as typeof globalThis.fetch,
+        files: {},
+        requested: [],
+        publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      },
+      {
+        prepareUpdate: async () => {
+          progressDuringPrepare = updater.downloadProgress();
+        },
+      },
+    );
+    const transitions: string[] = [];
+    const observedProgress: number[] = [];
+    host.ctx.bus.on("update.changed", (kind) => transitions.push(kind));
+    host.ctx.bus.on("update.progress", () => {
+      const p = updater.downloadProgress();
+      if (p) observedProgress.push(p.bytesDownloaded);
+    });
+
+    await updater.check();
+
+    expect(transitions).toEqual(["checking", "downloading", "ready"]);
+    expect(observedProgress[0]).toBe(0);
+    expect(observedProgress.at(-1)).toBe(payload.length);
+    for (let i = 1; i < observedProgress.length; i++) {
+      expect(observedProgress[i]).toBeGreaterThanOrEqual(
+        observedProgress[i - 1]!,
+      );
+    }
+    expect(progressDuringPrepare).toEqual({
+      version: "0.17.0",
+      bytesDownloaded: payload.length,
+      bytesTotal: payload.length,
+    });
+    expect(updater.downloadProgress()).toBeUndefined();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    await host.stop("quit");
+  });
+
+  it("resumes interrupted downloads via HTTP 206 Range + strong If-Range across transient drops and manual Retry", async () => {
+    const payload = Buffer.from(
+      "Linger-Canary-resumable-archive-payload-0123456789ABCDEF",
+    );
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const file = "Linger-0.17.0-macos-arm64.app.tar.gz";
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "darwin-arm64": { file, sha256, size: payload.length },
+        },
+      }),
+    );
+    const sig = Buffer.from(
+      sign(null, manifest, privateKey).toString("base64"),
+    );
+
+    const rangeHeaders: Array<{ range?: string; ifRange?: string }> = [];
+    let packageCalls = 0;
+    const server = http.createServer((req, res) => {
+      if (req.url?.endsWith("/manifest.json")) {
+        res.writeHead(200);
+        res.end(manifest);
+        return;
+      }
+      if (req.url?.endsWith("/manifest.json.sig")) {
+        res.writeHead(200);
+        res.end(sig);
+        return;
+      }
+      packageCalls += 1;
+      const range = req.headers.range;
+      const ifRange = req.headers["if-range"];
+      rangeHeaders.push({
+        range,
+        ifRange: Array.isArray(ifRange) ? ifRange[0] : ifRange,
+      });
+      const match = /^bytes=(\d+)-$/.exec(range ?? "");
+      const start = match ? Number(match[1]) : 0;
+      const slice = payload.subarray(start);
+      if (start > 0) {
+        res.writeHead(206, {
+          "content-length": slice.length,
+          "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+          etag: '"strong-etag-1"',
+          connection: "close",
+        });
+      } else {
+        res.writeHead(200, {
+          "content-length": payload.length,
+          etag: '"strong-etag-1"',
+          connection: "close",
+        });
+      }
+      // Drop first 3 attempts after writing 12 bytes so check #1 (max 2 attempts)
+      // fails at 24 bytes and check #2 (manual Retry) drops once at 36 bytes
+      // before finishing cleanly on its in-flight retry.
+      if (packageCalls <= 3) {
+        res.write(slice.subarray(0, 12), () => {
+          realSetTimeout(() => res.socket?.destroy(), 15);
+        });
+      } else {
+        res.end(slice);
+      }
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    vi.mocked(updateFetch).mockImplementation((url, init) =>
+      realUpdateFetch(new URL(url.pathname, `http://127.0.0.1:${port}`), init),
+    );
+    try {
+      const { updater, downloads, bundle, host } = await setup(
+        {
+          fetch: undefined as unknown as typeof globalThis.fetch,
+          files: {},
+          requested: [],
+          publicKey: publicKey
+            .export({ type: "spki", format: "pem" })
+            .toString(),
+        },
+        {
+          fetch: undefined,
+          downloadMaxAttempts: 2,
+          downloadRetryDelayMs: 0,
+        },
+      );
+
+      // First check exhausts 2 attempts (0->12, 12->24) and retains only the .part file.
+      await updater.check();
+      expect(updater.state().kind).toBe("failed");
+      const partName = `${file}.${sha256.slice(0, 16)}.part`;
+      expect(readdirSync(downloads)).toEqual([partName]);
+      expect(lstatSync(path.join(downloads, partName)).size).toBe(24);
+
+      // Manual Retry (second check) resumes from byte 24, survives one more drop at 36, and finishes.
+      await updater.check();
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+      expect(readdirSync(downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(rangeHeaders).toEqual([
+        { range: undefined, ifRange: undefined },
+        { range: "bytes=12-", ifRange: '"strong-etag-1"' },
+        { range: "bytes=24-", ifRange: undefined },
+        { range: "bytes=36-", ifRange: '"strong-etag-1"' },
+      ]);
+
+      await updater.install();
+      expect(readFileSync(path.join(bundle, "version"))).toEqual(payload);
+      await host.stop("quit");
+    } finally {
+      vi.mocked(updateFetch).mockReset();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("falls back to a clean full download on HTTP 416, invalid Content-Range, weak ETag, or corrupted .part prefix", async () => {
+    const payload = Buffer.from("verified-full-shell-archive-bytes");
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const file = "Linger-0.17.0-macos-arm64.app.tar.gz";
+    const partName = `${file}.${sha256.slice(0, 16)}.part`;
+
+    for (const scenario of [
+      "416",
+      "bad-content-range",
+      "corrupt-part",
+    ] as const) {
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const manifest = Buffer.from(
+        JSON.stringify({
+          schema: 2,
+          version: "0.17.0",
+          packages: {
+            "darwin-arm64": { file, sha256, size: payload.length },
+          },
+        }),
+      );
+      const sig = Buffer.from(
+        sign(null, manifest, privateKey).toString("base64"),
+      );
+      const seenIfRanges: Array<string | undefined> = [];
+      const customFetch = async (url: URL, init?: RequestInit) => {
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(manifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(new Uint8Array(sig));
+        }
+        const headers = new Headers(init?.headers);
+        seenIfRanges.push(headers.get("if-range") ?? undefined);
+        const range = headers.get("range");
+        if (range) {
+          if (scenario === "416") {
+            return new Response(null, { status: 416 });
+          }
+          if (scenario === "bad-content-range") {
+            return new Response(new Uint8Array(payload.subarray(0, 5)), {
+              status: 206,
+              headers: {
+                "content-range": `bytes 0-4/${payload.length}`,
+                etag: 'W/"weak-etag"',
+              },
+            });
+          }
+          const start = Number(/^bytes=(\d+)-$/.exec(range)![1]);
+          return new Response(new Uint8Array(payload.subarray(start)), {
+            status: 206,
+            headers: {
+              "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+              etag: 'W/"weak-etag"',
+            },
+          });
+        }
+        return new Response(new Uint8Array(payload), {
+          status: 200,
+          headers: { etag: 'W/"weak-etag"' },
+        });
+      };
+
+      const run = await setup(
+        {
+          fetch: customFetch as unknown as typeof globalThis.fetch,
+          files: {},
+          requested: [],
+          publicKey: publicKey
+            .export({ type: "spki", format: "pem" })
+            .toString(),
+        },
+        { fetch: customFetch },
+      );
+      mkdirSync(run.downloads, { recursive: true });
+      writeFileSync(
+        path.join(run.downloads, partName),
+        scenario === "corrupt-part"
+          ? Buffer.from("CORRUPTED")
+          : payload.subarray(0, 9),
+      );
+
+      await run.updater.check();
+      expect(run.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+      expect(readdirSync(run.downloads)).toEqual([".Linger-update-0.17.0"]);
+      expect(seenIfRanges.every((v) => v === undefined)).toBe(true);
+      await run.updater.install();
+      expect(readFileSync(path.join(run.bundle, "version"))).toEqual(payload);
+      await run.host.stop("quit");
     }
   });
 });

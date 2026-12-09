@@ -77,9 +77,13 @@ const fixture = async (
     ),
   };
   let updateState: UpdateState = { kind: "idle" };
+  let shellProgress:
+    | { version: string; bytesDownloaded: number; bytesTotal: number }
+    | undefined;
   const updater = {
     ...stubModule("Updater"),
     state: () => updateState,
+    downloadProgress: () => shellProgress,
     install: vi.fn(async () => {}),
     check: vi.fn(async () => {}),
   };
@@ -211,7 +215,16 @@ const fixture = async (
     );
   const setUpdate = (state: UpdateState) => {
     updateState = state;
+    if (state.kind !== "downloading") shellProgress = undefined;
     bus.emit("update.changed", state.kind);
+  };
+  const setShellProgress = (progress: {
+    version: string;
+    bytesDownloaded: number;
+    bytesTotal: number;
+  }) => {
+    shellProgress = progress;
+    bus.emit("update.progress");
   };
   const setBundleUpdate = (state: BundleUpdaterState, succeeded?: boolean) => {
     bundleState = state;
@@ -240,6 +253,7 @@ const fixture = async (
     orchestrator,
     send,
     setUpdate,
+    setShellProgress,
     setBundleUpdate,
     setOrchestrator,
     invoke,
@@ -412,6 +426,37 @@ describe("DesktopIpcModule updates", () => {
     await f.host.stop("quit");
     f.setUpdate({ kind: "idle" });
     expect(f.send).toHaveBeenCalledTimes(3);
+  });
+
+  it("pushes live Shell download byte progress over update.progress", async () => {
+    const f = await fixture();
+    f.setUpdate({ kind: "downloading", version: "0.2.4-canary.2" });
+    f.setShellProgress({
+      version: "0.2.4-canary.2",
+      bytesDownloaded: 180_000_000,
+      bytesTotal: 360_000_000,
+    });
+    expect(await f.invoke(IPC.updateState)).toEqual({
+      kind: "downloading",
+      version: "0.2.4-canary.2",
+      scope: "shell",
+      progress: {
+        bytesDownloaded: 180_000_000,
+        bytesTotal: 360_000_000,
+        changedModules: ["shell"],
+      },
+    });
+    expect(f.send).toHaveBeenLastCalledWith(IPC.updateStateEvent, {
+      kind: "downloading",
+      version: "0.2.4-canary.2",
+      scope: "shell",
+      progress: {
+        bytesDownloaded: 180_000_000,
+        bytesTotal: 360_000_000,
+        changedModules: ["shell"],
+      },
+    });
+    await f.host.stop("quit");
   });
 
   it("installs and checks through the updater the tray uses", async () => {

@@ -2,12 +2,33 @@ import type { DesktopUpdateState } from "../shared/api.js";
 import type { BundleUpdaterState } from "./bundle-updater.js";
 import type { OrchestratorState } from "./release-orchestrator.js";
 import type { TrayUpdateState } from "./tray-menu.js";
-import type { UpdateState } from "./updater.js";
+import type { ShellDownloadProgress, UpdateState } from "./updater.js";
 
-export function shellUpdateView(state: UpdateState): DesktopUpdateState {
-  return state.kind === "available"
-    ? { kind: state.kind, version: state.version }
-    : state;
+export function shellUpdateView(
+  state: UpdateState,
+  progress?: ShellDownloadProgress,
+): DesktopUpdateState {
+  if (state.kind === "available") {
+    return { kind: state.kind, version: state.version };
+  }
+  if (
+    state.kind === "downloading" &&
+    progress &&
+    progress.version === state.version &&
+    progress.bytesTotal > 0
+  ) {
+    return {
+      kind: "downloading",
+      version: state.version,
+      scope: "shell",
+      progress: {
+        bytesDownloaded: progress.bytesDownloaded,
+        bytesTotal: progress.bytesTotal,
+        changedModules: ["shell"],
+      },
+    };
+  }
+  return state;
 }
 
 const ACTIVE_SHELL_UPDATE_KINDS = new Set<DesktopUpdateState["kind"]>([
