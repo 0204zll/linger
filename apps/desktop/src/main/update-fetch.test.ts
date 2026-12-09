@@ -159,4 +159,39 @@ describe("updateFetch", () => {
       "6789abcdef",
     );
   });
+
+  it("aborts in-flight header waits and body streams when AbortSignal fires", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      updateFetch(new URL("http://127.0.0.1:1/never"), {
+        signal: preAborted.signal,
+      }),
+    ).rejects.toThrow();
+
+    let headerRequestClosed = false;
+    const headerUrl = await serve((request) => {
+      request.once("close", () => {
+        headerRequestClosed = true;
+      });
+    });
+    const headerAbort = new AbortController();
+    const pendingHeaders = updateFetch(new URL(`${headerUrl}/hang`), {
+      signal: headerAbort.signal,
+    });
+    setTimeout(() => headerAbort.abort(), 15);
+    await expect(pendingHeaders).rejects.toThrow();
+    await vi.waitFor(() => expect(headerRequestClosed).toBe(true));
+
+    const bodyUrl = await serve((_request, response) => {
+      response.writeHead(200, { "content-length": 1_000_000 });
+      response.write(Buffer.alloc(1024, 1));
+    });
+    const bodyAbort = new AbortController();
+    const response = await updateFetch(new URL(`${bodyUrl}/stream`), {
+      signal: bodyAbort.signal,
+    });
+    setTimeout(() => bodyAbort.abort(), 15);
+    await expect(slowRead(response)).rejects.toThrow();
+  });
 });

@@ -679,7 +679,7 @@ Gateway and runs Agents. The daemon exits with the app.
   in parallel (with a scoped `AbortController` so any failure cancels a pending
   runtime lookup) before recording state, calling `enroll()`, preloading the
   hidden window (`preloadAuthenticated`), and awaiting agents.
-- `src/main/updater.ts`: `UpdaterModule` defers startup leftover cleanup
+- `src/main/updater.ts` and `src/main/update-download.ts`: `UpdaterModule` defers startup leftover cleanup
   (`.Linger-old-*` and stale `.Linger-update-*` in `downloadDirectory` as well
   as legacy entries beside the macOS app bundle or Windows `installDir`, plus
   stale downloads and update helper copies, while preserving active downloads
@@ -687,15 +687,19 @@ Gateway and runs Agents. The daemon exits with the app.
   until 5 s after `local-server.busy` clears (pausing while busy, with a 60 s
   fallback when no busy event arrives), runs it at most once via a memoized
   promise, and flushes or coalesces onto any in-flight cleanup before
-  downloading in `check()`. Shell package downloads stream into a SHA-256-keyed
+  downloading in `check()`. Shell package downloads (`downloadUpdatePackage` in
+  `update-download.ts`) stream into a SHA-256-keyed
   `<file>.<sha16>.part` file, report throttled live byte progress
   (`downloadProgress()` + `update.progress` -> `DesktopUpdateState.progress`
-  with `scope: "shell"`), automatically resume interrupted transfers
-  (`ERR_NETWORK_CHANGED`, dropped sockets, or `408/429/5xx`) via HTTP `Range`
-  (+ strong-`ETag` `If-Range`) across bounded retries and manual `Retry` checks,
-  fall back cleanly to a full overwrite on `200`/`416` or invalid
-  `Content-Range`, and verify the complete file size and SHA-256 before
-  promoting `.part` to `<file>`. While an update is already staged (`ready`),
+  with `scope: "shell"`), abort in-flight HTTP requests and stream reads cleanly
+  on `stop()` or `install()` takeover while keeping valid `.part` progress,
+  automatically resume interrupted or prematurely truncated transfers
+  (`ERR_NETWORK_CHANGED`, dropped sockets, capped `206` sub-ranges, or
+  `408/429/5xx`) via HTTP `Range` (+ strong-`ETag` `If-Range`) across bounded
+  retries and manual `Retry` checks, preserve valid `.part` progress across
+  non-corrupt `401`/`403`/`404` failures, fall back cleanly to a full overwrite
+  on `200`/`416` or invalid `Content-Range`, and verify the complete file size
+  and SHA-256 before promoting `.part` to `<file>` via `renameRetrying`. While an update is already staged (`ready`),
   `check()` still re-checks the signed feed (coalesced on a single in-flight
   promise), keeps `ready` intact across transient fetch/checksum/404 errors
   with exponential backoff retries (`#consecutiveCheckFailures > 0`), drops to

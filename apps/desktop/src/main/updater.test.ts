@@ -3306,6 +3306,8 @@ describe("UpdaterModule ready-state re-check", () => {
 
     const rangeHeaders: Array<{ range?: string; ifRange?: string }> = [];
     let packageCalls = 0;
+    let activeDropSocket: AddressInfo | import("node:net").Socket | null = null;
+    let dropAtBytes = 0;
     const server = http.createServer((req, res) => {
       if (req.url?.endsWith("/manifest.json")) {
         res.writeHead(200);
@@ -3341,13 +3343,13 @@ describe("UpdaterModule ready-state re-check", () => {
           connection: "close",
         });
       }
-      // Drop first 3 attempts after writing 12 bytes so check #1 (max 2 attempts)
-      // fails at 24 bytes and check #2 (manual Retry) drops once at 36 bytes
-      // before finishing cleanly on its in-flight retry.
+      // Drop first 3 attempts deterministically once the 12-byte chunk is flushed
+      // so check #1 (max 2 attempts) fails at 24 bytes and check #2 (manual Retry)
+      // drops once at 36 bytes before finishing cleanly on its in-flight retry.
       if (packageCalls <= 3) {
-        res.write(slice.subarray(0, 12), () => {
-          realSetTimeout(() => res.socket?.destroy(), 15);
-        });
+        dropAtBytes = start + 12;
+        activeDropSocket = res.socket;
+        res.write(slice.subarray(0, 12));
       } else {
         res.end(slice);
       }
@@ -3375,6 +3377,17 @@ describe("UpdaterModule ready-state re-check", () => {
           downloadRetryDelayMs: 0,
         },
       );
+      host.ctx.bus.on("update.progress", () => {
+        if (
+          activeDropSocket &&
+          "destroy" in activeDropSocket &&
+          (updater.downloadProgress()?.bytesDownloaded ?? 0) >= dropAtBytes
+        ) {
+          const sock = activeDropSocket;
+          activeDropSocket = null;
+          sock.destroy();
+        }
+      });
 
       // First check exhausts 2 attempts (0->12, 12->24) and retains only the .part file.
       await updater.check();
@@ -3493,6 +3506,183 @@ describe("UpdaterModule ready-state re-check", () => {
       await run.updater.install();
       expect(readFileSync(path.join(run.bundle, "version"))).toEqual(payload);
       await run.host.stop("quit");
+    }
+  });
+
+  it("handles capped 206 sub-ranges, premature clean EOF truncation, non-retryable 403 .part retention, stop() abort, and Windows rename lock retries", async () => {
+    const payload = Buffer.from("0123456789abcdefghijABCDEFGHIJ");
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const file = "Linger-0.17.0-macos-arm64.app.tar.gz";
+    const partName = `${file}.${sha256.slice(0, 16)}.part`;
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const winFile = "Linger-0.17.0-windows-x64-setup.exe";
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schema: 2,
+        version: "0.17.0",
+        packages: {
+          "darwin-arm64": { file, sha256, size: payload.length },
+          "win32-x64": { file: winFile, sha256, size: payload.length },
+        },
+      }),
+    );
+    const sig = Buffer.from(
+      sign(null, manifest, privateKey).toString("base64"),
+    );
+
+    // 1. Clean premature EOF (0..9) -> non-retryable 403 keeps .part -> capped 206 sub-ranges (10..19, 20..29).
+    let phase: "truncate" | "403" | "capped-206" = "truncate";
+    const seenRanges: Array<string | null> = [];
+    const customFetch = async (url: URL, init?: RequestInit) => {
+      if (url.pathname.endsWith("/manifest.json")) {
+        return new Response(new Uint8Array(manifest));
+      }
+      if (url.pathname.endsWith("/manifest.json.sig")) {
+        return new Response(new Uint8Array(sig));
+      }
+      const headers = new Headers(init?.headers);
+      const range = headers.get("range");
+      seenRanges.push(range);
+      if (phase === "truncate") {
+        // Stream ends cleanly at 10/30 bytes without Content-Length.
+        return new Response(new Uint8Array(payload.subarray(0, 10)), {
+          status: 200,
+        });
+      }
+      if (phase === "403") {
+        return new Response(null, { status: 403 });
+      }
+      const start = Number(/^bytes=(\d+)-$/.exec(range ?? "")![1]);
+      const end = Math.min(start + 9, payload.length - 1);
+      return new Response(new Uint8Array(payload.subarray(start, end + 1)), {
+        status: 206,
+        headers: {
+          "content-range": `bytes ${start}-${end}/${payload.length}`,
+          etag: '"subrange-etag"',
+        },
+      });
+    };
+
+    const run1 = await setup(
+      {
+        fetch: customFetch as unknown as typeof globalThis.fetch,
+        files: {},
+        requested: [],
+        publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      },
+      {
+        fetch: customFetch,
+        downloadMaxAttempts: 1,
+        downloadRetryDelayMs: 0,
+      },
+    );
+    await run1.updater.check();
+    expect(run1.updater.state().kind).toBe("failed");
+    expect(lstatSync(path.join(run1.downloads, partName)).size).toBe(10);
+
+    phase = "403";
+    await run1.updater.check();
+    expect(run1.updater.state()).toEqual({
+      kind: "failed",
+      error: expect.stringContaining("returned 403"),
+    });
+    // Non-retryable 403 must keep the valid 10-byte .part prefix intact.
+    expect(lstatSync(path.join(run1.downloads, partName)).size).toBe(10);
+
+    phase = "capped-206";
+    await run1.updater.check();
+    expect(run1.updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    expect(seenRanges).toEqual([null, "bytes=10-", "bytes=10-", "bytes=20-"]);
+    await run1.host.stop("quit");
+
+    // 2. stop() mid-download aborts the active fetch Signal, preserves .part, and does not emit failed after stop.
+    let streamSignal: AbortSignal | undefined;
+    const hangingFetch = async (url: URL, init?: RequestInit) => {
+      if (url.pathname.endsWith("/manifest.json")) {
+        return new Response(new Uint8Array(manifest));
+      }
+      if (url.pathname.endsWith("/manifest.json.sig")) {
+        return new Response(new Uint8Array(sig));
+      }
+      streamSignal = init?.signal ?? undefined;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(payload.subarray(0, 8)));
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              controller.error(new Error("aborted"));
+            },
+            { once: true },
+          );
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+    const run2 = await setup(
+      {
+        fetch: hangingFetch as unknown as typeof globalThis.fetch,
+        files: {},
+        requested: [],
+        publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(),
+      },
+      { fetch: hangingFetch },
+    );
+    const pendingCheck = run2.updater.check();
+    await waitFor(
+      () => (run2.updater.downloadProgress()?.bytesDownloaded ?? 0) === 8,
+    );
+    await run2.host.stop("quit");
+    await pendingCheck;
+    expect(streamSignal?.aborted).toBe(true);
+    expect(run2.updater.state().kind).not.toBe("failed");
+    expect(lstatSync(path.join(run2.downloads, partName)).size).toBe(8);
+
+    // 3. Windows transient EPERM/EBUSY lock on .part -> file promotion retries via renameRetrying.
+    const renameSpy = vi.spyOn(fsPromises, "rename");
+    renameSpy.mockClear();
+    renameSpy
+      .mockRejectedValueOnce(
+        Object.assign(new Error("EBUSY"), { code: "EBUSY" }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error("EPERM"), { code: "EPERM" }),
+      );
+    try {
+      const winFetch = async (url: URL) => {
+        if (url.pathname.endsWith("/manifest.json")) {
+          return new Response(new Uint8Array(manifest));
+        }
+        if (url.pathname.endsWith("/manifest.json.sig")) {
+          return new Response(new Uint8Array(sig));
+        }
+        return new Response(new Uint8Array(payload));
+      };
+      const winRun = await setup(
+        {
+          fetch: winFetch as unknown as typeof globalThis.fetch,
+          files: {},
+          requested: [],
+          publicKey: publicKey
+            .export({ type: "spki", format: "pem" })
+            .toString(),
+        },
+        {
+          platform: "win32",
+          arch: "x64",
+          install: { kind: "windows-setup" },
+          fetch: winFetch,
+        },
+      );
+      await winRun.updater.check();
+      expect(renameSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(winRun.updater.state()).toEqual({
+        kind: "ready",
+        version: "0.17.0",
+      });
+      await winRun.host.stop("quit");
+    } finally {
+      renameSpy.mockRestore();
     }
   });
 });
