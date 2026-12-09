@@ -56,6 +56,7 @@ const state = vi.hoisted(() => {
     readonly webContents = new MockWebContents();
     readonly setBackgroundColor = vi.fn();
     readonly setBounds = vi.fn();
+    readonly setVisible = vi.fn();
     constructor() {
       views.push(this);
     }
@@ -158,6 +159,7 @@ const state = vi.hoisted(() => {
     readonly isMaximized = () => this.maximized;
     readonly isFullScreen = () => this.fullScreen;
     readonly isFocused = () => true;
+    readonly setWindowButtonVisibility = vi.fn();
     readonly isDestroyed = () => this.destroyed;
     bounds: { x: number; y: number; width: number; height: number };
     minimized = false;
@@ -2349,5 +2351,97 @@ describe("WindowManagerModule macOS microphone permissions", () => {
     await flush();
     expect(failedDone).toHaveBeenCalledWith(false);
     await host.stop("quit");
+  });
+
+  it("allows fullscreen permission for the trusted server origin and hides titlebar/traffic lights during HTML fullscreen", async () => {
+    const platformDesc = Object.getOwnPropertyDescriptor(process, "platform")!;
+    // 1. Linux/Windows: custom titlebar collapses on enter-html-full-screen and restores on leave.
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const { host } = setup({ serverUrl: "http://127.0.0.1:3000" });
+      await host.start();
+      const { request, check } = handlers();
+
+      const allowedDone = vi.fn();
+      request(null, "fullscreen", allowedDone, {
+        requestingUrl: "http://127.0.0.1:3000/rooms/1",
+      });
+      expect(allowedDone).toHaveBeenCalledWith(true);
+      expect(check(null, "fullscreen", "http://127.0.0.1:3000", {})).toBe(true);
+
+      const deniedDone = vi.fn();
+      request(null, "fullscreen", deniedDone, {
+        requestingUrl: "https://untrusted.example.com/",
+      });
+      expect(deniedDone).toHaveBeenCalledWith(false);
+      expect(
+        check(null, "fullscreen", "https://untrusted.example.com", {}),
+      ).toBe(false);
+
+      const titlebar = state.views[0]!;
+      const content = state.views[1]!;
+      titlebar.setBounds.mockClear();
+      titlebar.setVisible.mockClear();
+      content.setBounds.mockClear();
+
+      content.webContents.emit("enter-html-full-screen");
+      expect(titlebar.setVisible).toHaveBeenLastCalledWith(false);
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 820,
+      });
+
+      content.webContents.emit("leave-html-full-screen");
+      expect(titlebar.setVisible).toHaveBeenLastCalledWith(true);
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 40,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1280,
+        height: 780,
+      });
+
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platformDesc);
+    }
+
+    // 2. macOS: traffic lights hide during HTML fullscreen and restore on leave or navigation.
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const { host } = setup({ serverUrl: "http://127.0.0.1:3000" });
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const content = contentView();
+
+      content.webContents.emit("enter-html-full-screen");
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
+
+      content.webContents.emit("leave-html-full-screen");
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
+
+      // Recovery on navigation if leave-html-full-screen is skipped.
+      content.webContents.emit("enter-html-full-screen");
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
+      content.webContents.emit("did-navigate");
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
+
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platformDesc);
+    }
   });
 });

@@ -184,9 +184,12 @@ export const permissionAllowed = (
   if (!serverUrl || !sameOrigin(details.requestingUrl, serverUrl)) return false;
   // clipboard-sanitized-write backs navigator.clipboard.writeText, which the
   // SPA's copy buttons (such as the phone pairing link) use.
+  // fullscreen backs HTML5 video/media Element.requestFullscreen() on the
+  // trusted server origin.
   if (
     permission === "notifications" ||
-    permission === "clipboard-sanitized-write"
+    permission === "clipboard-sanitized-write" ||
+    permission === "fullscreen"
   )
     return true;
   if (permission === "media") {

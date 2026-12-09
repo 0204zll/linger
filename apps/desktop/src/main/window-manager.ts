@@ -599,6 +599,8 @@ export class WindowManagerModule implements Module {
 
     let lastLayoutWidth = -1;
     let lastLayoutHeight = -1;
+    let htmlFullScreen = false;
+    let lastLayoutHtmlFullScreen = false;
     const layout = (): void => {
       if (window.isDestroyed()) return;
       const viewBounds =
@@ -631,17 +633,41 @@ export class WindowManagerModule implements Module {
         }
       }
       if (width <= 0 || height <= 0) return;
-      if (width === lastLayoutWidth && height === lastLayoutHeight) return;
+      if (
+        width === lastLayoutWidth &&
+        height === lastLayoutHeight &&
+        htmlFullScreen === lastLayoutHtmlFullScreen
+      )
+        return;
       lastLayoutWidth = width;
       lastLayoutHeight = height;
-      const top = titlebar ? Math.min(TITLEBAR_HEIGHT, height) : 0;
-      titlebar?.setBounds({ x: 0, y: 0, width, height: top });
+      lastLayoutHtmlFullScreen = htmlFullScreen;
+      const top =
+        titlebar && !htmlFullScreen ? Math.min(TITLEBAR_HEIGHT, height) : 0;
+      titlebar?.setVisible?.(!htmlFullScreen);
+      titlebar?.setBounds(
+        htmlFullScreen
+          ? { x: 0, y: 0, width: 0, height: 0 }
+          : { x: 0, y: 0, width, height: top },
+      );
       content.setBounds({
         x: 0,
         y: top,
         width,
         height: Math.max(0, height - top),
       });
+    };
+    const setHtmlFullScreen = (active: boolean): void => {
+      if (htmlFullScreen === active) return;
+      htmlFullScreen = active;
+      if (
+        process.platform === "darwin" &&
+        !window.isDestroyed() &&
+        typeof window.setWindowButtonVisibility === "function"
+      ) {
+        window.setWindowButtonVisibility(!active);
+      }
+      scheduleLayout();
     };
     const layoutTimers = new Set<ReturnType<typeof setTimeout>>();
     const clearLayoutTimers = (): void => {
@@ -665,6 +691,17 @@ export class WindowManagerModule implements Module {
     };
     layout();
     window.contentView.on?.("bounds-changed", layout);
+    content.webContents.on("enter-html-full-screen", () =>
+      setHtmlFullScreen(true),
+    );
+    content.webContents.on("leave-html-full-screen", () =>
+      setHtmlFullScreen(false),
+    );
+    content.webContents.on("did-navigate", () => setHtmlFullScreen(false));
+    content.webContents.on("render-process-gone", () =>
+      setHtmlFullScreen(false),
+    );
+    window.on("leave-full-screen", () => setHtmlFullScreen(false));
     for (const event of [
       "maximize",
       "unmaximize",

@@ -80,12 +80,21 @@ describe("window policy", () => {
     expect(navigationDecision(evil, server)).toBe("deny");
   });
 
-  it("grants only notifications and audio to the server origin", () => {
+  it("grants only notifications, clipboard-sanitized-write, fullscreen, and audio to the server origin", () => {
     const from = { requestingUrl: `${server}/rooms` };
     expect(permissionAllowed("notifications", from, server)).toBe(true);
     expect(permissionAllowed("clipboard-sanitized-write", from, server)).toBe(
       true,
     );
+    expect(permissionAllowed("fullscreen", from, server)).toBe(true);
+    expect(
+      permissionAllowed(
+        "fullscreen",
+        { requestingUrl: "https://evil.example.com/" },
+        server,
+      ),
+    ).toBe(false);
+    expect(permissionAllowed("fullscreen", from, undefined)).toBe(false);
     expect(
       permissionAllowed(
         "clipboard-sanitized-write",
@@ -152,6 +161,13 @@ describe("window policy", () => {
     expect(
       permissionAllowed(
         "notifications",
+        { requestingUrl: "app://offline/?failed=boom" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "fullscreen",
         { requestingUrl: "app://offline/?failed=boom" },
         server,
       ),
