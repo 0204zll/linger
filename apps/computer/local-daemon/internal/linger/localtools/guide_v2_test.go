@@ -100,10 +100,34 @@ func TestUIPlaybookV2IsLeanerThanLegacyAndPreservesSafety(t *testing.T) {
 		if len(v2) >= len(legacy) {
 			t.Fatalf("%s buildUIPlaybookV2 (%d B) should be leaner than legacy (%d B)", targetOS, len(v2), len(legacy))
 		}
-		for _, mustHave := range []string{"reportBlocker", "COMPUTER_BOT_WALL", "v.expect", "ui.humanPage"} {
+		for _, mustHave := range []string{
+			"reportBlocker",
+			"COMPUTER_BOT_WALL",
+			"v.expect",
+			"ui.humanPage",
+			"v.fill([{type, name, value}, ...])",
+			"local variables (v, app) do not persist across calls",
+		} {
 			if !strings.Contains(v2, mustHave) {
 				t.Fatalf("%s buildUIPlaybookV2 missing %q", targetOS, mustHave)
 			}
+		}
+		if targetOS == "linux" {
+			if !strings.Contains(v2, "{tool: 'click_element', element: n}") {
+				t.Fatalf("linux buildUIPlaybookV2 missing run_actions tool/element schema, got: %s", v2)
+			}
+		}
+	}
+
+	for _, mustHave := range []string{
+		"let v = await ui.page(url); return v;",
+		"const app = await ui.app(name); let v = await app.observe(); return v;",
+		"never `text(v)` inside `code`",
+		"local variables do not persist across calls",
+		"yield_time_ms: 30000",
+	} {
+		if !strings.Contains(CodexUIExecDirectGuide, mustHave) {
+			t.Fatalf("CodexUIExecDirectGuide missing %q", mustHave)
 		}
 	}
 }
