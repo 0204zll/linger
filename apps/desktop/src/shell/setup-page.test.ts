@@ -245,7 +245,13 @@ const rows = (
   claude: Partial<SetupRuntimeRow> = {},
   codex: Partial<SetupRuntimeRow> = {},
   pi: Partial<SetupRuntimeRow> = {},
-) => [row("claude", claude), row("codex", codex), row("pi", pi)];
+  antigravity: Partial<SetupRuntimeRow> = {},
+) => [
+  row("claude", claude),
+  row("codex", codex),
+  row("pi", pi),
+  row("antigravity", antigravity),
+];
 const card = (value: string) =>
   document.querySelector<HTMLButtonElement>(
     `.source-card[data-value="${value}"]`,
@@ -524,7 +530,9 @@ describe("setup page two-step welcome", () => {
     ).toBeNull();
     expect($("source-local-about").textContent).toBe("On this computer");
     expect($("source-byok-about").textContent).toBe("Your API key");
-    expect($("source-sub-about").textContent).toBe("ChatGPT or Claude plan");
+    expect($("source-sub-about").textContent).toBe(
+      "Claude, ChatGPT, or Antigravity plan",
+    );
     expect($("source-continue").hidden).toBe(false);
     expect($("local-install").hidden).toBe(true);
     expect($("plan-line").textContent).toBe("");
@@ -689,7 +697,9 @@ describe("setup page two-step welcome", () => {
       "welcome",
     );
     expect(card("subscription").getAttribute("aria-checked")).toBe("true");
-    expect($("source-sub-about").textContent).toBe("ChatGPT or Claude plan");
+    expect($("source-sub-about").textContent).toBe(
+      "Claude, ChatGPT, or Antigravity plan",
+    );
   });
 
   it("holds a local model that needs free memory and checks again on request", async () => {
@@ -1101,14 +1111,14 @@ describe("setup page subscription runtimes", () => {
       "welcome",
     );
     open("subscription");
-    // Claude Code and Codex only; Pi installs by itself when it is needed.
+    // Claude Code, Codex, and Antigravity only; Pi installs by itself when it is needed.
     expect(
       [...document.querySelectorAll<HTMLElement>(".choice.runtime")].map(
         (el) => el.dataset.runtime,
       ),
-    ).toEqual(["claude", "codex"]);
+    ).toEqual(["claude", "codex", "antigravity"]);
     // A name and one status line each: no plans, versions or roles.
-    for (const runtime of ["claude", "codex"])
+    for (const runtime of ["claude", "codex", "antigravity"])
       expect(inRow(runtime, "[data-runtime-sub]").textContent).toBe(
         "Not installed",
       );
@@ -1460,18 +1470,24 @@ describe("setup page BYOK", () => {
     expect($("byok-row").hidden).toBe(false);
     expect($("local-row").hidden).toBe(true);
     expect($("subscription-row").hidden).toBe(true);
-    // Three fields, and no path, endpoint, model list, Test or hints.
+    // Three fields (with model-list refresh and Test on the model row), and no
+    // separate path/endpoint inputs.
     expect(
       [...$("byok-fields").querySelectorAll("input")].map((input) => input.id),
     ).toEqual(["byok-url", "byok-key", "byok-model"]);
-    for (const id of ["byok-path", "byok-endpoint", "byok-list", "byok-test"])
+    for (const id of ["byok-path", "byok-endpoint"])
       expect(document.getElementById(id)).toBeNull();
+    expect(button("byok-list").disabled).toBe(true);
+    expect(button("byok-test").disabled).toBe(true);
     expect($("byok-status").hidden).toBe(true);
     expect(button("local-install").disabled).toBe(true);
     type("byok-url", "https://open.bigmodel.cn/api/paas/v4/");
     type("byok-key", " sk-top-secret ");
+    expect(button("byok-list").disabled).toBe(false);
+    expect(button("byok-test").disabled).toBe(true);
     expect(button("local-install").disabled).toBe(true);
     type("byok-model", "glm-4.6");
+    expect(button("byok-test").disabled).toBe(false);
     expect(button("local-install").disabled).toBe(false);
     expect($("plan-line").textContent).toBe("");
     expect(document.getElementById("background-model")).toBeNull();
@@ -1604,6 +1620,79 @@ describe("setup page BYOK", () => {
       await vi.waitFor(() => expect($("byok-status").textContent).toBe(shown));
       type("byok-model", "glm-4.6");
     }
+    expect(installed(run)).toEqual([]);
+  });
+
+  it("lists BYOK models from the endpoint and runs manual Test on the Setup BYOK step", async () => {
+    const base = welcome(small);
+    const { run } = await openPage(base, "welcome");
+    open("byok");
+    type("byok-url", "http://192.168.10.118:18100/v1/chat/completions");
+    type("byok-key", "sk-lan-key");
+
+    run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.byok.models") {
+        return withLocal(base, {
+          byokModels: {
+            state: "ready",
+            url: "http://192.168.10.118:18100/v1/models",
+            models: [
+              {
+                id: "qwen3-coder-30b",
+                name: "Qwen3 Coder 30B",
+                contextWindow: 131_072,
+              },
+              { id: "deepseek-r1", name: "deepseek-r1" },
+            ],
+          },
+        });
+      }
+      if (command.op === "local.byok.check") {
+        return withLocal(base, {
+          byokCheck: {
+            state: "ready",
+            protocol: "openai-chat",
+            url: "http://192.168.10.118:18100/v1/chat/completions",
+            modelId: "qwen3-coder-30b",
+            contextWindow: 131_072,
+          },
+        });
+      }
+      return base;
+    });
+
+    button("byok-list").click();
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector(
+          '#byok-model-menu [data-value="qwen3-coder-30b"]',
+        ),
+      ).not.toBeNull(),
+    );
+    expect(run).toHaveBeenCalledWith({
+      op: "local.byok.models",
+      byok: {
+        baseUrl: "http://192.168.10.118:18100/v1",
+        path: "",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+        apiKey: "sk-lan-key",
+      },
+    });
+    (
+      document.querySelector(
+        '#byok-model-menu [data-value="qwen3-coder-30b"]',
+      ) as HTMLButtonElement
+    ).click();
+    expect(($("byok-model") as HTMLInputElement).value).toBe("qwen3-coder-30b");
+    expect(button("byok-test").disabled).toBe(false);
+
+    button("byok-test").click();
+    await vi.waitFor(() => expect($("byok-status").hidden).toBe(false));
+    expect($("byok-status").dataset.tone).toBe("ok");
+    expect($("byok-status").getAttribute("role")).toBe("status");
+    expect($("byok-status").textContent).toContain("Connected");
+    expect($("byok-status").textContent).toContain("128k");
     expect(installed(run)).toEqual([]);
   });
 

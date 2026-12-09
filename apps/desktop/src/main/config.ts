@@ -129,7 +129,7 @@ const desktopConfig = z.object({
   // so TeamHub places Another Me on it. A value this version does not offer
   // is dropped, not the whole file.
   preferredRuntime: z
-    .enum(["codex", "claude", "pi"])
+    .enum(["codex", "claude", "pi", "antigravity"])
     .optional()
     .catch(undefined),
   // The backup of the earlier Simplex app's data that the local server

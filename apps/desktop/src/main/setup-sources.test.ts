@@ -68,6 +68,7 @@ describe("SetupRuntimes", () => {
       "checking",
       "checking",
       "checking",
+      "checking",
     ]);
     const command = await find("--runtime-status");
     expect(command.options.inspect).toBe(true);
@@ -77,6 +78,7 @@ describe("SetupRuntimes", () => {
         { runtime: "codex", installed: true, signedIn: true },
         // Pi has no sign-in of its own, whatever a report says.
         { runtime: "pi", installed: true, signedIn: true },
+        { runtime: "antigravity", installed: true, signedIn: true },
       ]),
     );
     command.end();
@@ -85,8 +87,14 @@ describe("SetupRuntimes", () => {
       { runtime: "claude", installed: true, signedIn: true, state: "idle" },
       { runtime: "codex", installed: true, signedIn: true, state: "idle" },
       { runtime: "pi", installed: true, signedIn: false, state: "idle" },
+      {
+        runtime: "antigravity",
+        installed: true,
+        signedIn: true,
+        state: "idle",
+      },
     ]);
-    expect(runtimes.signedIn()).toEqual(["codex", "claude"]);
+    expect(runtimes.signedIn()).toEqual(["codex", "claude", "antigravity"]);
     expect(changed).toHaveBeenCalled();
   });
 

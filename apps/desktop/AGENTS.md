@@ -347,10 +347,12 @@ Gateway and runs Agents. The daemon exits with the app.
   Install waits for it and passes `model` only when one was picked. A check
   refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) says so, and
   picking a refused model again checks it again. BYOK
-  asks only for the URL, API key and Model ID and always runs on Pi
+  asks for the URL, API key and Model ID (with a refresh button that lists
+  `/models` into the model combobox via `local.byok.models` and a `Test` button
+  that checks the endpoint via `local.byok.check` inline) and always runs on Pi
   (`runtime: "pi"`); the URL picks the format (a path ending in a format's
   endpoint such as `/messages` or `/chat/completions` uses that format, a
-  bare host gets `/v1`), and Install first checks the endpoint quietly
+  bare host gets `/v1`), and Install also checks the endpoint quietly
   (`local.byok.check`), showing an inline error only when it fails: the
   usual codes (`BYOK_UNREACHABLE`, `BYOK_CHECK_TIMEOUT`, `BYOK_AUTH_FAILED`,
   `BYOK_NOT_FOUND`, `BYOK_UPSTREAM_REJECTED`) get one short line, any other
