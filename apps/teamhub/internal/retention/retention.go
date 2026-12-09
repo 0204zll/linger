@@ -41,12 +41,16 @@ var Voice = []Rule{
 }
 
 // Sweep runs every rule to completion. A failing rule does not stop the
-// others; the next hourly run retries it.
+// others; the next hourly run retries it. Cancellation before a pending
+// batch is reported together with any earlier rule failures.
 func Sweep(ctx context.Context, pool *pgxpool.Pool, rules []Rule) error {
 	queries := store.New(pool)
 	var failures []error
 	for _, rule := range rules {
-		for ctx.Err() == nil {
+		for {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(failures, err)...)
+			}
 			deleted, err := rule.Delete(queries, ctx, BatchSize)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("retention %s: %w", rule.Table, err))
