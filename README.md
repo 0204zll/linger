@@ -204,6 +204,12 @@ copy them or change the password.
 There is no package for Intel Macs; use Docker Compose there. Check each
 download against `SHA256SUMS.txt` from the same release.
 
+On Windows, the desktop app includes PowerShell and Git Bash for its bundled
+agent tools. You do not need to install WSL to use those tools. Closing the
+window can leave Linger running in the notification area. To stop the local
+services managed by Desktop, right-click the Linger tray icon and choose
+**Quit Linger**.
+
 After installing, open **Settings › Models** to install **Qwen4-35B-A3B** from
 the Model Library and choose **Hugging Face** or **ModelScope** as your
 download source.
