@@ -40,7 +40,7 @@ function kokoroModel(
 ): TeamHubLocalTtsModel {
   return {
     active: true,
-    default_voice: "zf_xiaoyi",
+    default_voice: "af_heart",
     disk_size_bytes: 135_251_465,
     engine: "onnxruntime",
     gpu_supported: false,
@@ -58,7 +58,8 @@ function kokoroModel(
     supports_clone: false,
     voice_count: 20,
     voices: [
-      { gender: "female", id: "zf_xiaoyi", language: "zh", name: "Xiaoyi" },
+      { gender: "female", id: "af_heart", language: "en", name: "Heart" },
+      { gender: "female", id: "zf_xiaoxiao", language: "zh", name: "Xiaoxiao" },
       { gender: "male", id: "zm_yunxi", language: "zh", name: "Yunxi" },
     ],
     vram_estimate_bytes: 0,
@@ -163,7 +164,7 @@ function ttsView(
       response_format: "wav",
       speed: 1,
       use_gpu: false,
-      voice: "zf_xiaoyi",
+      voice: "af_heart",
     },
     models: [
       kokoroModel(),
@@ -175,7 +176,7 @@ function ttsView(
     runtime: {
       active_model: "kokoro-v1.0-int8",
       active_sessions: 0,
-      default_voice: "zf_xiaoyi",
+      default_voice: "af_heart",
       effective_device: "cpu",
       engine: "onnxruntime",
       keep_loaded_seconds: 600,
@@ -222,7 +223,7 @@ function setupTtsFixture(options?: {
       tts_model_id: "kokoro-v1.0-int8",
       tts_show_read_button: true,
       tts_speed: 1,
-      tts_voice: "zf_xiaoyi",
+      tts_voice: "af_heart",
       tts_volume: 100,
       use_gpu: true,
       ...options?.settings,
@@ -274,7 +275,7 @@ function setupTtsFixture(options?: {
         model: "kokoro-v1.0-int8",
         requested_device: "cpu" as const,
         sample_rate: 24_000,
-        voice: "zf_xiaoyi",
+        voice: "af_heart",
       };
     });
 
@@ -485,7 +486,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(audioInstances).toHaveLength(1));
     expect(audioInstances[0]?.src).toBe(
-      "/voice-previews/kokoro-v1.0-int8/zf_xiaoyi.mp3",
+      "/voice-previews/kokoro-v1.0-int8/af_heart.mp3",
     );
     expect(audioInstances[0]?.playbackRate).toBeCloseTo(1);
     expect(audioInstances[0]?.volume).toBeCloseTo(1);
@@ -730,7 +731,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     const fixture = setupTtsFixture({
       settings: {
         tts_model_id: "kokoro-v1.0-int8",
-        tts_voice: "zf_xiaoyi",
+        tts_voice: "af_heart",
       },
       view: {
         available: false,
@@ -780,7 +781,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       runtime: {
         active_model: "kokoro-v1.0-int8",
         active_sessions: 0,
-        default_voice: "zf_xiaoyi",
+        default_voice: "af_heart",
         effective_device: "cpu",
         engine: "onnxruntime",
         keep_loaded_seconds: 600,
@@ -835,7 +836,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       settings: {
         tts_engine: "local",
         tts_model_id: "kokoro-v1.0-int8",
-        tts_voice: "zf_xiaoyi",
+        tts_voice: "af_heart",
       },
       view: {
         runtime: {

@@ -278,8 +278,10 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		model pgtype.Text
 		voice string
 	}{
-		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zf_xiaoyi"},
+		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zf_xiaoxiao"},
 		{pgtype.Text{}, "zm_yunxi"},
+		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zm_yunjian"},
+		{pgtype.Text{String: kokoroInt8ID, Valid: true}, "zm_yunyang"},
 		{pgtype.Text{String: mossTtsNanoID, Valid: true}, "Yuewen"},
 		{pgtype.Text{}, "Ava"},
 	} {
@@ -295,7 +297,12 @@ func TestRemovedLocalVoiceSettings(t *testing.T) {
 		}
 	}
 
-	// RetiredLocalVoice treats the MOSS Studio- prefix case-insensitively.
+	// RetiredLocalVoice treats retired Kokoro Chinese voices and the MOSS Studio- prefix case-insensitively.
+	for _, voice := range []string{"zf_xiaoyi", "zf_xiaobei", "zm_yunxia"} {
+		if !RetiredLocalVoice(kokoroInt8ID, voice) || !RetiredLocalVoice("", voice) {
+			t.Fatalf("expected %q to be treated as a retired Kokoro voice", voice)
+		}
+	}
 	for _, voice := range []string{"Studio-Heart", "studio-heart", "STUDIO-HEART", " sTuDiO-Warm "} {
 		if !RetiredLocalVoice(mossTtsNanoID, voice) || !RetiredLocalVoice("", voice) {
 			t.Fatalf("expected %q to be treated as a retired MOSS voice", voice)
@@ -345,14 +352,14 @@ func TestEvaluateLocalTtsDispatch(t *testing.T) {
 
 	// When the snapshot enumerates voices for the explicitly selected model,
 	// drop saved voices that are absent or retired so dispatch falls back to
-	// the model default instead of failing synthesis.
+	// the model's first allowed voice instead of failing synthesis.
 	listedVoicesSnap := map[string][]byte{
 		"comp_ready": []byte(`{"available":true,"models":[{"id":"moss-tts-nano-100m","state":"idle","voices":[{"id":"Ava"},{"id":"Yuewen"}]}]}`),
 	}
 	for voice, want := range map[string]string{
 		"Yuewen":    "Yuewen",
-		"Junhao":    "",
-		"zf_xiaoyi": "",
+		"Junhao":    "Ava",
+		"zf_xiaoyi": "Ava",
 	} {
 		v := voice
 		settings.TtsVoice = &v
@@ -442,12 +449,12 @@ func TestRetiredLocalModelsAreNeverChosen(t *testing.T) {
 	}
 
 	// A voice saved without a model reaches the fallback model only when it
-	// belongs to that model.
+	// belongs to that model; otherwise dispatch picks the fallback model's first allowed voice.
 	online := []store.ListOwnedLocalSpeechComputersRow{{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh}}
 	fallback := map[string][]byte{"comp_1": []byte(`{"available":true,"config":{"model_id":"qwen3-tts-0.6b-customvoice"},"models":[{"id":"qwen3-tts-0.6b-customvoice","state":"idle"},{"id":"kokoro-v1.0-int8","state":"idle","voices":[{"id":"zm_yunxi"}]}]}`)}
 	unscoped := defaultVoiceSettings()
 	unscoped.TtsEngine = TtsEngineLocal
-	for voice, want := range map[string]string{"vivian": "", "zm_yunxi": "zm_yunxi"} {
+	for voice, want := range map[string]string{"vivian": "zm_yunxi", "zm_yunxi": "zm_yunxi"} {
 		unscoped.TtsVoice = &voice
 		cfg := evaluateLocalTtsDispatch(unscoped, online, fallback, "ten_1", "act_1", now)
 		if cfg == nil || cfg.ModelID != "kokoro-v1.0-int8" || cfg.Voice != want {

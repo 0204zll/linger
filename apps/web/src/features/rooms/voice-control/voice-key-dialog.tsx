@@ -71,6 +71,7 @@ import {
   activateLocalTtsModel,
   actOnLocalComputerTts,
   localTtsQueryOptions,
+  sortLocalTtsModels,
 } from "@/features/voice-settings/voice-tts-queries";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -590,7 +591,8 @@ function LocalQuickSetupPanel({
     [speechQuery.data?.models],
   );
   const ttsModels = useMemo(
-    () => (ttsQuery.data?.available ? ttsQuery.data.models : []),
+    () =>
+      ttsQuery.data?.available ? sortLocalTtsModels(ttsQuery.data.models) : [],
     [ttsQuery.data?.available, ttsQuery.data?.models],
   );
   const showTtsSection = wantsLive && ttsModels.length > 0;
@@ -1140,7 +1142,9 @@ function LocalQuickSetupPanel({
 
       {error ? <FormFeedback tone="danger">{error}</FormFeedback> : null}
 
-      {computersQuery.isLoading || (computerId && speechQuery.isLoading) ? (
+      {computersQuery.isLoading ||
+      (computerId &&
+        (speechQuery.isLoading || (wantsLive && ttsQuery.isLoading))) ? (
         <div className="space-y-2">
           <Skeleton className="h-14 w-full rounded-2xl" />
           <Skeleton className="h-14 w-full rounded-2xl" />

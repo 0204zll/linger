@@ -25,6 +25,18 @@ const localTtsSynthesizePath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize";
 
 const LOCAL_TTS_VOICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
+const PREFERRED_LOCAL_TTS_MODEL_ID = "moss-tts-nano-100m";
+
+/** Orders local TTS models consistently across Settings and quick setup, placing MOSS first. */
+export function sortLocalTtsModels(
+  models: readonly TeamHubLocalTtsModel[],
+): TeamHubLocalTtsModel[] {
+  return [...models].sort(
+    (left, right) =>
+      Number(right.id === PREFERRED_LOCAL_TTS_MODEL_ID) -
+      Number(left.id === PREFERRED_LOCAL_TTS_MODEL_ID),
+  );
+}
 
 export function isValidLocalTtsVoiceId(
   voice: string | null | undefined,
@@ -145,7 +157,7 @@ export async function activateLocalTtsModel(
   model: Pick<TeamHubLocalTtsModel, "default_voice" | "id" | "voices">,
   queryClient?: QueryClient,
 ) {
-  const nextVoice = model.default_voice ?? model.voices?.[0]?.id ?? null;
+  const nextVoice = model.voices?.[0]?.id ?? model.default_voice ?? null;
   const settings = await updateVoiceSettings(client, tenantId, {
     local_computer_id: computerId,
     tts_engine: "local",

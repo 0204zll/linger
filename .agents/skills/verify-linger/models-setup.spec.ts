@@ -256,62 +256,43 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
     );
   });
 
-  await test.step("MOD-VOICE-01 & MOD-VOICE-05: Settings Voice Manage modals cross-link to Settings Models", async () => {
+  await test.step("MOD-VOICE-01 & MOD-VOICE-05: Voice models live exclusively in Settings Voice and respect LINGER_LOCAL_SPEECH", async () => {
+    await page.goto(`/t/${tenantId}/settings/models`);
+    await expect(
+      page.getByRole("tab", { name: "Voice", exact: true }),
+    ).toHaveCount(0);
+
     await page.goto(`/t/${tenantId}/settings/voice`);
     await expect(
       page.getByRole("heading", { level: 1, name: "Voice", exact: true }),
     ).toBeVisible();
 
-    const speechSection = page.locator(
-      'section[aria-labelledby="voice-speech-model-heading"]',
-    );
-    await speechSection
-      .getByRole("button", { name: "Manage…", exact: true })
-      .click();
-    const manageSttDialog = page.getByRole("dialog", {
-      name: "Manage Speech-to-text models",
-    });
-    await expect(manageSttDialog).toBeVisible();
-
     if (expectLocalSpeechDisabled) {
       await expect(
-        manageSttDialog.getByRole("link", {
-          name: "Open Settings → Models",
+        page.locator('[data-voice-source-panel="cloud"]'),
+      ).toBeVisible();
+      await expect(page.locator('[data-voice-source="local"]')).toHaveCount(0);
+    } else {
+      const localToggle = page.locator('[data-voice-source="local"]');
+      await expect(localToggle).toBeVisible();
+      await localToggle.click();
+
+      const listeningSection = page.getByRole("region", {
+        name: "Listening",
+        exact: true,
+      });
+      await expect(
+        listeningSection.getByText("No local Computer connected", {
           exact: true,
         }),
-      ).toHaveCount(0);
-      await manageSttDialog
-        .getByRole("button", { name: "Done", exact: true })
-        .click();
-    } else {
-      const sttModelsLink = manageSttDialog.getByRole("link", {
-        name: "Open Settings → Models",
-        exact: true,
-      });
-      await expect(sttModelsLink).toBeVisible();
-      await sttModelsLink.click();
+      ).toBeVisible();
+      const computersLink = listeningSection
+        .getByRole("link", { name: "Settings → Computers", exact: true })
+        .first();
+      await expect(computersLink).toBeVisible();
+      await computersLink.click();
       await expect(page).toHaveURL(
-        new RegExp(`/t/${tenantId}/settings/models$`),
-      );
-
-      // Return to Settings -> Voice and verify TTS Manage modal cross-link as well.
-      await page.goto(`/t/${tenantId}/settings/voice`);
-      const ttsSection = page.locator("[data-voice-tts-section]");
-      await ttsSection
-        .getByRole("button", { name: "Manage…", exact: true })
-        .click();
-      const manageTtsDialog = page.getByRole("dialog", {
-        name: "Manage Text-to-speech models",
-      });
-      await expect(manageTtsDialog).toBeVisible();
-      const ttsModelsLink = manageTtsDialog.getByRole("link", {
-        name: "Open Settings → Models",
-        exact: true,
-      });
-      await expect(ttsModelsLink).toBeVisible();
-      await ttsModelsLink.click();
-      await expect(page).toHaveURL(
-        new RegExp(`/t/${tenantId}/settings/models$`),
+        new RegExp(`/t/${tenantId}/settings/computers$`),
       );
     }
 
@@ -319,14 +300,14 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       {
         id: "MOD-VOICE-01",
         status: "PASS",
-        detail: `Verified Voice Manage modal gating when LINGER_LOCAL_SPEECH=${expectLocalSpeechDisabled ? "off" : "on"} (enrolled STT/TTS catalog rows require live Computer).`,
+        detail: `Verified Settings > Voice local-mode gating when LINGER_LOCAL_SPEECH=${expectLocalSpeechDisabled ? "off" : "on"} (enrolled STT/TTS catalog rows require live Computer).`,
       },
       {
         id: "MOD-VOICE-05",
         status: "PASS",
         detail: expectLocalSpeechDisabled
-          ? "Verified Open Settings -> Models cross-links are hidden when local speech is disabled."
-          : "Verified both Speech-to-text and Text-to-speech Manage modals link cleanly to /settings/models.",
+          ? "Verified Voice tab is absent from Settings > Models and Local voice mode is hidden when local speech is disabled."
+          : "Verified Voice models live exclusively in Settings > Voice and link cleanly to /settings/computers when no Computer is connected.",
       },
     );
   });

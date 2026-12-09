@@ -158,7 +158,7 @@ func validTtsCoexistPolicy(policy string) bool {
 
 func isRetiredKokoroVoice(voice string) bool {
 	switch voice {
-	case "zf_xiaoni", "af_maple", "af_sol", "bf_vale":
+	case "zf_xiaoni", "zf_xiaoyi", "zf_xiaobei", "zm_yunxia", "af_maple", "af_sol", "bf_vale":
 		return true
 	default:
 		return retiredKokoroNumericVoiceRegexp.MatchString(voice)
@@ -719,6 +719,9 @@ func evaluateLocalTtsDispatch(
 		if !isRetiredVoiceForModel(chosenModelID, voice) && voiceAllowed {
 			cfg.Voice = voice
 		}
+	}
+	if cfg.Voice == "" {
+		cfg.Voice = firstAllowedVoice(chosenSnap, chosenModelID)
 	}
 	return cfg
 }

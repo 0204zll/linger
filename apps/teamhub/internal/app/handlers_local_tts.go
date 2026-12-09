@@ -144,6 +144,14 @@ func localTtsView(record agentruntimestate.LocalTtsRecord, viewerID string, now 
 	configRetired := view.Config != nil && view.Config.ModelId != nil && voice.RetiredLocalModel(*view.Config.ModelId)
 	if configRetired {
 		view.Config.ModelId, view.Config.Voice = nil, nil
+	} else if view.Config != nil && view.Config.Voice != nil {
+		modelID := ""
+		if view.Config.ModelId != nil {
+			modelID = *view.Config.ModelId
+		}
+		if voice.RetiredLocalVoice(modelID, *view.Config.Voice) {
+			view.Config.Voice = nil
+		}
 	}
 	if rt := snapshot.Runtime; rt == nil ||
 		!voice.RetiredRuntime(rt.ActiveModel, rt.State == httpapi.LocalSpeechRuntimeStateError, configRetired) {
@@ -151,6 +159,25 @@ func localTtsView(record agentruntimestate.LocalTtsRecord, viewerID string, now 
 	}
 	for _, model := range snapshot.Models {
 		if !voice.RetiredLocalModel(model.Id) {
+			if model.Voices != nil {
+				filtered := make([]httpapi.LocalTtsVoice, 0, len(*model.Voices))
+				for _, v := range *model.Voices {
+					if !voice.RetiredLocalVoice(model.Id, v.Id) {
+						filtered = append(filtered, v)
+					}
+				}
+				model.Voices = &filtered
+				count := len(filtered)
+				model.VoiceCount = &count
+				if count > 0 {
+					first := filtered[0].Id
+					model.DefaultVoice = &first
+				} else {
+					model.DefaultVoice = nil
+				}
+			} else if model.DefaultVoice != nil && voice.RetiredLocalVoice(model.Id, *model.DefaultVoice) {
+				model.DefaultVoice = nil
+			}
 			view.Models = append(view.Models, model)
 		}
 	}
@@ -179,6 +206,17 @@ func (a *App) actOnLocalComputerTts(c *gin.Context) {
 		request.Action != httpapi.LocalTtsActionRequestCancel && request.Action != httpapi.LocalTtsActionRequestRemove {
 		a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeModelUnknown)
 		return
+	}
+	if request.Voice != nil &&
+		request.Action != httpapi.LocalTtsActionRequestCancel && request.Action != httpapi.LocalTtsActionRequestRemove {
+		modelID := ""
+		if request.ModelId != nil {
+			modelID = *request.ModelId
+		}
+		if voice.RetiredLocalVoice(modelID, *request.Voice) {
+			a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeVoiceUnknown)
+			return
+		}
 	}
 	cmd := roomagent.LocalTtsActionCommand{
 		Action:            string(request.Action),
@@ -220,7 +258,8 @@ func (a *App) localTtsSynthesisModel(c *gin.Context, requested, voiceID *string,
 			a.writeLocalTtsError(c, httpapi.LocalTtsErrorCodeModelUnknown)
 			return "", false, false
 		}
-		return *requested, true, true
+		keep := voiceID == nil || !voice.RetiredLocalVoice(*requested, *voiceID)
+		return *requested, keep, true
 	}
 	record, err := a.agentRuntimeState.LocalTts(c.Request.Context(), tenantID, viewerID, computerID)
 	if err != nil {

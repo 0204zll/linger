@@ -25,6 +25,15 @@ func RetiredLocalModel(modelID string) bool {
 	return retiredLocalModelIDs[modelID]
 }
 
+// RetiredLocalVoice reports whether voiceID is retired for modelID, or for any
+// local TTS model when modelID is empty.
+func RetiredLocalVoice(modelID, voiceID string) bool {
+	if modelID == "" {
+		return isRetiredKokoroVoice(voiceID) || isRetiredMossVoice(voiceID)
+	}
+	return isRetiredVoiceForModel(modelID, voiceID)
+}
+
 // selectableModelID reports whether a saved speech or TTS choice may name
 // modelID: a well-formed ID of a model Linger still offers.
 func selectableModelID(modelID string) bool {
@@ -59,7 +68,34 @@ func SynthesisModel(snapshot []byte, voice string) (modelID string, keepVoice, k
 	if modelID == "" {
 		return "", false, true
 	}
-	return modelID, modelHasVoice(snap, modelID, voice), true
+	return modelID, !isRetiredVoiceForModel(modelID, voice) && modelHasVoice(snap, modelID, voice), true
+}
+
+// modelListsVoices reports whether snap explicitly enumerates voices for
+// modelID.
+func modelListsVoices(snap speechSnapshotSummary, modelID string) bool {
+	for _, model := range snap.Models {
+		if model.ID == modelID && len(model.Voices) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// firstAllowedVoice returns the first non-retired voice advertised by modelID
+// in snap, or empty when snap lists no selectable voices for modelID.
+func firstAllowedVoice(snap speechSnapshotSummary, modelID string) string {
+	for _, model := range snap.Models {
+		if model.ID != modelID {
+			continue
+		}
+		for _, v := range model.Voices {
+			if v.ID != "" && !isRetiredVoiceForModel(modelID, v.ID) {
+				return v.ID
+			}
+		}
+	}
+	return ""
 }
 
 // modelHasVoice reports whether voice belongs to modelID: the model lists it,

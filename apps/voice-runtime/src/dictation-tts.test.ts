@@ -23,6 +23,7 @@ import {
   chunkSpeechText,
   interSegmentPauseMs,
   sanitizeTextForSpeech,
+  softenAutoregressiveTtsPunctuation,
   weightedSpeechLength,
 } from "./tts-text.js";
 import type {
@@ -48,6 +49,20 @@ describe("tts-text sanitizer and adaptive chunker", () => {
     expect(cleaned).toContain("Summary");
     expect(cleaned).toContain("important news from Linger.");
     expect(cleaned).toContain("Check status at now.");
+  });
+
+  it("drops <think> and <tool_call> markup blocks wholesale so inner parameters are never spoken", () => {
+    const raw = [
+      "<think>Internal reasoning about which tool to pick.</think>",
+      "Checking now.",
+      "<tool_call><function=recall_memory><parameter=query>pending follow-ups and promises</parameter></function></tool_call>",
+    ].join("\n");
+    expect(sanitizeTextForSpeech(raw)).toBe("Checking now.");
+    expect(
+      sanitizeTextForSpeech(
+        "<tool_call><function=recall_memory><parameter=query>unclosed tool call text",
+      ),
+    ).toBe("");
   });
 
   it("splits an early first clause for low TTFA and keeps subsequent chunks under budget", () => {
@@ -153,6 +168,17 @@ describe("tts-text sanitizer and adaptive chunker", () => {
     expect(interSegmentPauseMs("First clause,", 1.0)).toBe(160);
     expect(interSegmentPauseMs("No punctuation", 1.0)).toBe(120);
     expect(interSegmentPauseMs("Done.", 1.5)).toBe(240);
+
+    // Frame-streaming TTS (MOSS) packs adjacent short sentences together from
+    // chunk 0 so prosody stays continuous across sentences.
+    expect(
+      chunkSpeechText(
+        "Weather looks great today. Currently mild with light clouds and sun later. Bring a light jacket for tonight.",
+        { streaming: true, frameStreaming: true },
+      ),
+    ).toEqual([
+      "Weather looks great today. Currently mild with light clouds and sun later. Bring a light jacket for tonight.",
+    ]);
   });
 });
 
@@ -917,7 +943,180 @@ describe("dictation-tts packet parser and playback controller", () => {
     expect(played.slice(2_400, 12_000).every((sample) => sample === 0)).toBe(
       true,
     );
-    expect(played.slice(12_000).every((sample) => sample === 3_000)).toBe(true);
+    // Resumed speech fades in smoothly over 5 ms (120 samples) after digital silence.
+    expect(played[12_000]).toBe(0);
+    expect(played[12_060]).toBeGreaterThan(1_000);
+    expect(played[12_060]).toBeLessThan(2_000);
+    expect(played.slice(12_120).every((sample) => sample === 3_000)).toBe(true);
+  });
+
+  it("deducts trailing segment silence from inter-segment pause and packs MOSS sentences", async () => {
+    const capturedFrames: AudioFrame[] = [];
+    const sink: DictationTtsAudioSink = {
+      queuedDuration: 0,
+      captureFrame: vi.fn(async (frame: AudioFrame) => {
+        capturedFrames.push(frame);
+      }),
+      waitForPlayout: vi.fn(async () => undefined),
+      clearQueue: vi.fn(),
+      close: vi.fn(async () => undefined),
+    };
+
+    const spokenSegments: string[] = [];
+    const seenContextIds: Array<string | undefined> = [];
+    const synthesizeStream = vi.fn(async function* (input: {
+      text: string;
+      contextId?: string;
+    }) {
+      spokenSegments.push(input.text);
+      seenContextIds.push(input.contextId);
+      // 100 ms voiced + 200 ms trailing silence -> only 160 ms (8 frames) pause should be added.
+      const pcm = new Int16Array(2_400 + 4_800);
+      pcm.fill(2_000, 0, 2_400);
+      yield { pcm, sampleRate: 24_000 };
+    });
+
+    const controller = new DictationTtsController({
+      synthesize: vi.fn(async () => ({
+        pcm: new Int16Array(480),
+        sampleRate: 24_000,
+      })),
+      synthesizeStream,
+      publishTrack: async () => sink,
+      voiceSessionId: "vs_dict_moss",
+    });
+
+    const longMossReply =
+      "First sentence opens naturally. Second sentence stays merged in the same MOSS stream. Third sentence keeps going cleanly without switching prosody. Fourth sentence adds enough length so the reply crosses the 260-weight single-stream budget cleanly and spills into segment two. Fifth sentence finishes the reply.";
+    await controller.speak({
+      messageId: "msg_moss_pack_pause",
+      modelId: "moss-tts-nano-100m",
+      text: longMossReply,
+    });
+
+    // Five sentences pack into 2 continuous MOSS streams instead of 4-5 separate ones,
+    // sharing one per-reply contextId so segment two continues segment one's prosody.
+    expect(spokenSegments).toHaveLength(2);
+    expect(seenContextIds[0]).toBeTruthy();
+    expect(seenContextIds[1]).toBe(seenContextIds[0]);
+    // Segment 0: 300 ms (15 frames: 5 voiced + 10 quiet) + 160 ms deducted pause (8 frames)
+    // + Segment 1: 300 ms (15 frames) = 38 total 20 ms frames (instead of 48 with double pause).
+    expect(capturedFrames).toHaveLength(38);
+
+    // A second MOSS reply gets a distinct contextId, while non-MOSS omits it.
+    await controller.speak({
+      messageId: "msg_moss_second",
+      modelId: "moss-tts-nano-100m",
+      text: "Next reply starts a fresh MOSS context.",
+    });
+    expect(seenContextIds[2]).toBeTruthy();
+    expect(seenContextIds[2]).not.toBe(seenContextIds[0]);
+
+    await controller.speak({
+      messageId: "msg_kokoro",
+      modelId: "kokoro-v1.0-int8",
+      text: "Kokoro does not use autoregressive continuation context.",
+    });
+    expect(seenContextIds[3]).toBeUndefined();
+  });
+
+  it("passes a shared contextId across MOSS WAV fallback chunks when streaming is unsupported", async () => {
+    const sink: DictationTtsAudioSink = {
+      queuedDuration: 0,
+      captureFrame: vi.fn(async () => undefined),
+      waitForPlayout: vi.fn(async () => undefined),
+      clearQueue: vi.fn(),
+      close: vi.fn(async () => undefined),
+    };
+    const seenContexts: Array<string | undefined> = [];
+    const synthesize = vi.fn(async (input: { contextId?: string }) => {
+      seenContexts.push(input.contextId);
+      return { pcm: new Int16Array(480).fill(1_500), sampleRate: 24_000 };
+    });
+    const synthesizeStream = vi.fn(() => ({
+      async *[Symbol.asyncIterator]() {
+        if (seenContexts.length < 0) {
+          yield { pcm: new Int16Array(0), sampleRate: 24_000 };
+        }
+        throw new VoiceFailure("local_tts_http_501", "stream unsupported");
+      },
+    }));
+
+    const controller = new DictationTtsController({
+      synthesize,
+      synthesizeStream,
+      publishTrack: async () => sink,
+      voiceSessionId: "vs_dict_wav_ctx",
+    });
+
+    await controller.speak({
+      messageId: "msg_moss_wav_ctx",
+      modelId: "moss-tts-nano-100m",
+      text: "First sentence fills the opening chunk cleanly. Second sentence pushes the reply past the first-chunk WAV budget so batch synthesis emits a second chunk.",
+    });
+
+    expect(seenContexts.length).toBeGreaterThanOrEqual(2);
+    expect(seenContexts[0]).toBeTruthy();
+    expect(seenContexts.every((ctx) => ctx === seenContexts[0])).toBe(true);
+  });
+
+  it("softens exclamation marks and drawl tildes for MOSS while preserving numeric ranges, ellipses, and questions", async () => {
+    expect(
+      softenAutoregressiveTtsPunctuation(
+        "Great! Really?! Wait... 3~5 items~ okay~~",
+      ),
+    ).toBe("Great. Really? Wait... 3~5 items, okay");
+    expect(
+      softenAutoregressiveTtsPunctuation(
+        "\u3053\u3093\u306b\u3061\u306f\uff01\u672c\u5f53\uff1f\uff01\u306f\u3044\uff5e\u660e\u65e5\u306d\uff5e",
+      ),
+    ).toBe(
+      "\u3053\u3093\u306b\u3061\u306f\u3002\u672c\u5f53\uff1f\u306f\u3044\uff0c\u660e\u65e5\u306d",
+    );
+
+    const sink: DictationTtsAudioSink = {
+      queuedDuration: 0,
+      captureFrame: vi.fn(async () => undefined),
+      waitForPlayout: vi.fn(async () => undefined),
+      clearQueue: vi.fn(),
+      close: vi.fn(async () => undefined),
+    };
+    const mossTexts: string[] = [];
+    const kokoroTexts: string[] = [];
+    const controller = new DictationTtsController({
+      synthesize: vi.fn(async () => ({
+        pcm: new Int16Array(480),
+        sampleRate: 24_000,
+      })),
+      synthesizeStream: vi.fn((input: { modelId?: string; text: string }) => {
+        if (input.modelId === "moss-tts-nano-100m") {
+          mossTexts.push(input.text);
+        } else {
+          kokoroTexts.push(input.text);
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { pcm: new Int16Array(480).fill(1_500), sampleRate: 24_000 };
+          },
+        };
+      }),
+      publishTrack: async () => sink,
+      voiceSessionId: "vs_dict_soften",
+    });
+
+    await controller.speak({
+      messageId: "msg_moss_soften",
+      modelId: "moss-tts-nano-100m",
+      text: "Ready! Wait for 3~5 minutes~",
+    });
+    await controller.speak({
+      messageId: "msg_kokoro_exact",
+      modelId: "kokoro-v1.0-int8",
+      text: "Ready! Wait for 3~5 minutes~",
+    });
+
+    expect(mossTexts).toEqual(["Ready. Wait for 3~5 minutes"]);
+    expect(kokoroTexts).toEqual(["Ready! Wait for 3~5 minutes~"]);
   });
 });
 

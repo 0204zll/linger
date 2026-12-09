@@ -15,11 +15,17 @@ import {
   type LocalTTSSynthesizeOutput,
   type LocalTTSSynthesizeStreamFn,
 } from "./local-tts.js";
-import { capLongSilences, LongSilenceCapper } from "./tts-silence.js";
+import {
+  capLongSilences,
+  LongSilenceCapper,
+  remainingInterSegmentPauseMs,
+} from "./tts-silence.js";
 import {
   chunkSpeechText,
   interSegmentPauseMs,
+  isFrameStreamingAutoregressiveTts,
   sanitizeTextForSpeech,
+  softenAutoregressiveTtsPunctuation,
   weightedSpeechLength,
 } from "./tts-text.js";
 import type {
@@ -716,6 +722,17 @@ export class DictationTtsController {
       !input.signal.aborted &&
       this.#generation === input.generation;
 
+    const autoregressiveTts = isFrameStreamingAutoregressiveTts(input.modelId);
+    const spokenForSynthesis = autoregressiveTts
+      ? softenAutoregressiveTtsPunctuation(input.spoken)
+      : input.spoken;
+    const ttsContextId = autoregressiveTts
+      ? `${this.#voiceSessionId ?? "dictation"}:${input.messageId}:${input.generation}`.slice(
+          0,
+          128,
+        )
+      : undefined;
+
     const synthesizeChunk = (chunkText: string) =>
       this.#synthesize({
         text: chunkText,
@@ -724,6 +741,7 @@ export class DictationTtsController {
         speed: input.speed,
         useGpu: this.#defaults.useGpu,
         keepLoadedSeconds: this.#defaults.keepLoadedSeconds,
+        ...(ttsContextId ? { contextId: ttsContextId } : {}),
         signal: input.signal,
       });
 
@@ -778,9 +796,10 @@ export class DictationTtsController {
 
       if (this.#synthesizeStream && this.#streamSupported) {
         const streamFn = this.#synthesizeStream;
-        const streamChunks = chunkSpeechText(input.spoken, {
+        const streamChunks = chunkSpeechText(spokenForSynthesis, {
           speed: input.speed,
           streaming: true,
+          frameStreaming: autoregressiveTts,
         });
         noteChunks(streamChunks);
         let emittedAnyAudio = false;
@@ -830,6 +849,7 @@ export class DictationTtsController {
                 speed: input.speed,
                 useGpu: this.#defaults.useGpu,
                 keepLoadedSeconds: this.#defaults.keepLoadedSeconds,
+                ...(ttsContextId ? { contextId: ttsContextId } : {}),
                 signal: input.signal,
               });
               for await (const chunk of pcmStream) {
@@ -858,10 +878,12 @@ export class DictationTtsController {
                 if (!isCurrent()) return;
               }
               if (hasNextSegment && segmentEmittedSamples && isCurrent()) {
-                const pauseFrames = Math.round(
-                  interSegmentPauseMs(segment, input.speed) /
-                    replyFrameDurationMs,
+                const pauseMs = remainingInterSegmentPauseMs(
+                  interSegmentPauseMs(segment, input.speed),
+                  silenceCapper.emittedTrailingQuietSamples,
+                  replySampleRate,
                 );
+                const pauseFrames = Math.round(pauseMs / replyFrameDurationMs);
                 for (let p = 0; p < pauseFrames; p += 1) {
                   await frameQueue.push(new Int16Array(replyFrameSamples));
                   if (!isCurrent()) return;
@@ -924,7 +946,7 @@ export class DictationTtsController {
       }
 
       if (!streamed) {
-        const batchChunks = chunkSpeechText(input.spoken, {
+        const batchChunks = chunkSpeechText(spokenForSynthesis, {
           speed: input.speed,
         });
         if (batchChunks.length === 0) return;
@@ -984,10 +1006,12 @@ export class DictationTtsController {
           }
 
           if (i + 1 < batchChunks.length && pcm.length > 0 && isCurrent()) {
-            const pauseFrames = Math.round(
-              interSegmentPauseMs(batchChunks[i]!, input.speed) /
-                replyFrameDurationMs,
+            const pauseMs = remainingInterSegmentPauseMs(
+              interSegmentPauseMs(batchChunks[i]!, input.speed),
+              capped.trailingQuietSamples,
+              replySampleRate,
             );
+            const pauseFrames = Math.round(pauseMs / replyFrameDurationMs);
             for (let p = 0; p < pauseFrames; p += 1) {
               const ok = await this.#captureInOrder(
                 sink,

@@ -166,3 +166,96 @@ func TestLocalTtsSynthesisRefusesARetiredModel(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalTtsExplicitModelValidatesRetiredMossVoices(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := &App{}
+
+	// Explicit model_id + retired MOSS voice drops the voice so synthesis uses
+	// the model's default instead of passing a retired voice to the sidecar.
+	mossModel := "moss-tts-nano-100m"
+	for _, tc := range []struct {
+		voice         string
+		wantKeepVoice bool
+	}{
+		{"Junhao", false},
+		{"Trump", false},
+		{"Studio-Heart", false},
+		{"Sakura", false},
+		{"Yuewen", true},
+		{"Ava", true},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/synthesize", nil)
+		c.Set("request_id", "request")
+		v := tc.voice
+		gotModel, keepVoice, ok := a.localTtsSynthesisModel(c, &mossModel, &v, "tenant_1", "actor_1", "computer_1")
+		if !ok || gotModel != mossModel || keepVoice != tc.wantKeepVoice {
+			t.Fatalf("voice=%q: got (%q, keepVoice=%v, ok=%v), want (%q, keepVoice=%v, ok=true)",
+				tc.voice, gotModel, keepVoice, ok, mossModel, tc.wantKeepVoice)
+		}
+	}
+
+	// Configuring a retired MOSS voice with explicit model_id is rejected.
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) { c.Set("request_id", "request") })
+	engine.POST("/tts", a.actOnLocalComputerTts)
+	for _, body := range []string{
+		`{"action":"configure","model_id":"moss-tts-nano-100m","voice":"Junhao"}`,
+		`{"action":"configure","model_id":"moss-tts-nano-100m","voice":"Trump"}`,
+		`{"action":"configure","model_id":"moss-tts-nano-100m","voice":"Studio-Heart"}`,
+	} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/tts", strings.NewReader(body)))
+		if !strings.Contains(rec.Body.String(), string(httpapi.LocalTtsErrorCodeVoiceUnknown)) {
+			t.Fatalf("%s = %d %s, want %s", body, rec.Code, rec.Body, httpapi.LocalTtsErrorCodeVoiceUnknown)
+		}
+	}
+
+	// View projection strips retired MOSS voices from config, default_voice, and voices list.
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	record := agentruntimestate.LocalTtsRecord{
+		ComputerID: "computer_1", Status: "online", LastSeenAt: &now,
+		Snapshot: json.RawMessage(`{"available":true,"observed_at":"2026-12-08T10:00:00Z",
+			"config":{"model_id":"moss-tts-nano-100m","voice":"Junhao","speed":1,"response_format":"wav","use_gpu":true,"keep_loaded_seconds":600,"language":"auto"},
+			"models":[{"id":"moss-tts-nano-100m","name":"MOSS TTS Nano","engine":"sherpa-onnx","languages":["zh","en"],"language_count":2,
+				"license":"Apache-2.0","license_url":"https://example.com","disk_size_bytes":1,"vram_estimate_bytes":0,"ram_estimate_bytes":1,
+				"gpu_supported":false,"state":"idle","active":true,"default_voice":"Junhao","voice_count":3,
+				"voices":[{"id":"Junhao","name":"Junhao","language":"zh"},{"id":"Yuewen","name":"Yuewen","language":"zh"},{"id":"Studio-Heart","name":"Studio-Heart","language":"en"}]}]}`),
+	}
+	view, err := localTtsView(record, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Config == nil || view.Config.ModelId == nil || *view.Config.ModelId != mossModel || view.Config.Voice != nil {
+		t.Fatalf("expected retired config voice cleared while keeping model_id: %+v", view.Config)
+	}
+	if len(view.Models) != 1 || view.Models[0].DefaultVoice == nil || *view.Models[0].DefaultVoice != "Yuewen" ||
+		view.Models[0].VoiceCount == nil || *view.Models[0].VoiceCount != 1 ||
+		view.Models[0].Voices == nil || len(*view.Models[0].Voices) != 1 || (*view.Models[0].Voices)[0].Id != "Yuewen" {
+		t.Fatalf("expected retired MOSS voices filtered and default_voice aligned to first remaining voice: %+v", view.Models)
+	}
+
+	// Kokoro view filters retired zf_xiaoyi/zm_yunxia and sets default_voice to the first remaining voice (af_heart).
+	kokoroRec := agentruntimestate.LocalTtsRecord{
+		ComputerID: "computer_1", Status: "online", LastSeenAt: &now,
+		Snapshot: json.RawMessage(`{"available":true,"observed_at":"2026-12-08T10:00:00Z",
+			"config":{"model_id":"kokoro-v1.0-int8","voice":"zf_xiaoyi","speed":1,"response_format":"wav","use_gpu":true,"keep_loaded_seconds":600,"language":"auto"},
+			"models":[{"id":"kokoro-v1.0-int8","name":"Kokoro v1.0 INT8","engine":"onnxruntime","languages":["zh","en"],"language_count":2,
+				"license":"Apache-2.0","license_url":"https://example.com","disk_size_bytes":1,"vram_estimate_bytes":0,"ram_estimate_bytes":1,
+				"gpu_supported":false,"state":"idle","active":true,"default_voice":"zf_xiaoyi","voice_count":4,
+				"voices":[{"id":"af_heart","name":"Heart","language":"en"},{"id":"zf_xiaoyi","name":"Xiaoyi","language":"zh"},{"id":"zf_xiaoxiao","name":"Xiaoxiao","language":"zh"},{"id":"zm_yunxia","name":"Yunxia","language":"zh"}]}]}`),
+	}
+	kView, err := localTtsView(kokoroRec, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kView.Config == nil || kView.Config.Voice != nil {
+		t.Fatalf("expected retired Kokoro config voice cleared: %+v", kView.Config)
+	}
+	if len(kView.Models) != 1 || kView.Models[0].DefaultVoice == nil || *kView.Models[0].DefaultVoice != "af_heart" ||
+		kView.Models[0].Voices == nil || len(*kView.Models[0].Voices) != 2 || (*kView.Models[0].Voices)[0].Id != "af_heart" || (*kView.Models[0].Voices)[1].Id != "zf_xiaoxiao" {
+		t.Fatalf("expected retired Kokoro voices filtered and default_voice set to af_heart: %+v", kView.Models)
+	}
+}
