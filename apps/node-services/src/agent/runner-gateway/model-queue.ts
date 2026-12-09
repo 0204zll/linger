@@ -1,5 +1,6 @@
 import {
   managedPiModelSource,
+  normalizeLocalPiModel,
   sameLocalPiModel,
 } from "@linger/service-kit/local-pi-model";
 import {
@@ -19,10 +20,6 @@ import {
   type ModelSignal,
 } from "./adaptive-limit.js";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
-import {
-  managedPiModelSource,
-  normalizeLocalPiModel,
-} from "@linger/service-kit/local-pi-model";
 import type {
   LocalComputerModel,
   LocalRuntimeType,
