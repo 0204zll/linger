@@ -57,6 +57,7 @@ import {
   type ComputerReadiness,
 } from "./computer-readiness";
 import { ComputerRow, RowMark, StatusDot } from "./computer-row";
+import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { CopyValueButton } from "./computer-setup-instructions";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
@@ -284,6 +285,7 @@ export function ComputerDetail({
           computer={computer}
           key={`${setup.app}-${setup.choosable}`}
           onClose={() => setSetup(null)}
+          tenantId={tenantId}
         />
       ) : null}
       {cliInstallAvailable && updateOpen ? (
@@ -422,16 +424,26 @@ function ComputerSummary({
         {t(computersMessages.updateApp, { app: appNames[readiness.app] })}
       </Button>
     ) : readiness.kind === "check" ? (
-      <RuntimeCheckCard
-        align="end"
-        app={readiness.app}
-        cliInstallAvailable={cliInstallAvailable}
-        computer={computer}
-      >
-        <Button size="compact" tone="primary">
+      isManagedSetupRuntime(readiness.app) ? (
+        <Button
+          onClick={() => onSetUp(readiness.app)}
+          size="compact"
+          tone="primary"
+        >
           {t(computersMessages.checkAgain)}
         </Button>
-      </RuntimeCheckCard>
+      ) : (
+        <RuntimeCheckCard
+          align="end"
+          app={readiness.app}
+          cliInstallAvailable={cliInstallAvailable}
+          computer={computer}
+        >
+          <Button size="compact" tone="primary">
+            {t(computersMessages.checkAgain)}
+          </Button>
+        </RuntimeCheckCard>
+      )
     ) : readiness.kind === "setUp" ? (
       <Button
         onClick={() => onSetUp(readiness.app, true)}
@@ -673,6 +685,12 @@ function HarnessTile({
     rawStatus !== "not_installed" &&
     !(isPi && rawStatus === "authentication_required");
   const isReady = installed && rawStatus === "ready";
+  const availableVersion =
+    (isReady || rawStatus === "authentication_required") &&
+    online &&
+    isManagedSetupRuntime(app)
+      ? runtime?.available_version
+      : undefined;
   const needsAction = installed && online && !isReady;
   const name = appNames[app];
   const description = t(appDescriptions[app]);
@@ -699,14 +717,57 @@ function HarnessTile({
         {t(computersMessages.add)}
       </Button>
     ) : null
-  ) : !online || isReady ? null : rawStatus === "authentication_required" ? (
-    <Button onClick={onSetUp} size="compact" tone="primary">
-      {t(computersMessages.signIn)}
-    </Button>
+  ) : !online ? null : isReady ? (
+    availableVersion ? (
+      <Hint
+        align="end"
+        floating
+        placement="top"
+        text={t(computersMessages.updateAvailableHint, {
+          app: name,
+          version: availableVersion,
+        })}
+      >
+        <Button onClick={onSetUp} size="compact" tone="subtle">
+          {t(computersMessages.update)}
+        </Button>
+      </Hint>
+    ) : null
+  ) : rawStatus === "authentication_required" ? (
+    availableVersion ? (
+      <Hint
+        align="end"
+        floating
+        placement="top"
+        text={t(computersMessages.updateAvailableHint, {
+          app: name,
+          version: availableVersion,
+        })}
+      >
+        <Button onClick={onSetUp} size="compact" tone="primary">
+          {t(computersMessages.update)}
+        </Button>
+      </Hint>
+    ) : (
+      <Button onClick={onSetUp} size="compact" tone="primary">
+        {t(computersMessages.signIn)}
+      </Button>
+    )
   ) : rawStatus === "incompatible" && !isPi ? (
     <Button onClick={onSetUp} size="compact" tone="primary">
       {t(computersMessages.update)}
     </Button>
+  ) : isManagedSetupRuntime(app) ? (
+    <Hint
+      align="end"
+      floating
+      placement="top"
+      text={runtimeMessage(computer, app, t)}
+    >
+      <Button onClick={onSetUp} size="compact" tone="subtle">
+        {t(computersMessages.checkAgain)}
+      </Button>
+    </Hint>
   ) : (
     <RuntimeCheckCard
       align="end"
@@ -737,36 +798,36 @@ function HarnessTile({
   ) : null;
 
   return (
-    <Hint align="start" floating fullWidth placement="top" text={hint}>
-      <div
-        className={cn(
-          "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
-          !supported
-            ? "bg-muted/30 opacity-65"
-            : !installed
-              ? "bg-muted/45 hover:bg-muted/75"
-              : needsAction
-                ? "bg-[var(--app-status-warning-surface)]/55"
-                : active && online
-                  ? "bg-card shadow-sm"
-                  : "bg-card shadow-outline hover:shadow-sm",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "flex size-7 shrink-0 items-center justify-center",
-              installed && !online && "opacity-50 grayscale",
-            )}
-          >
-            <AppBrandIcon
-              active={installed && online && isReady}
-              app={app}
-              size={20}
-            />
-          </span>
-          {topRight ? <span className="shrink-0">{topRight}</span> : null}
-        </div>
+    <div
+      className={cn(
+        "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+        !supported
+          ? "bg-muted/30 opacity-65"
+          : !installed
+            ? "bg-muted/45 hover:bg-muted/75"
+            : needsAction
+              ? "bg-[var(--app-status-warning-surface)]/55"
+              : active && online
+                ? "bg-card shadow-sm"
+                : "bg-card shadow-outline hover:shadow-sm",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center",
+            installed && !online && "opacity-50 grayscale",
+          )}
+        >
+          <AppBrandIcon
+            active={installed && online && isReady}
+            app={app}
+            size={20}
+          />
+        </span>
+        {topRight ? <span className="shrink-0">{topRight}</span> : null}
+      </div>
+      <Hint align="start" floating fullWidth placement="top" text={hint}>
         <div className="min-w-0">
           <span
             className={cn(
@@ -782,8 +843,8 @@ function HarnessTile({
           </span>
           {subline}
         </div>
-      </div>
-    </Hint>
+      </Hint>
+    </div>
   );
 }
 

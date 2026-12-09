@@ -99,7 +99,7 @@ export function Hint({
       {children}
       <span
         className={cn(
-          "pointer-events-none invisible z-30 w-max max-w-60 rounded-md bg-primary px-2.5 py-1.5 text-left text-[11px] leading-snug font-normal text-primary-foreground shadow-sm opacity-0 transition-opacity delay-200 duration-150 group-focus-visible/hint:visible group-focus-visible/hint:opacity-100 group-has-[:focus-visible]/hint:visible group-has-[:focus-visible]/hint:opacity-100 group-hover/hint:visible group-hover/hint:opacity-100 motion-reduce:transition-none",
+          "pointer-events-none invisible z-30 w-max max-w-60 rounded-md bg-primary px-2.5 py-1.5 text-left text-[11px] leading-snug font-normal text-primary-foreground shadow-sm opacity-0 transition-opacity delay-200 duration-150 motion-reduce:transition-none group-hover/hint:visible group-hover/hint:opacity-100 group-focus-visible/hint:visible group-focus-visible/hint:opacity-100 group-has-[:focus-visible]/hint:visible group-has-[:focus-visible]/hint:opacity-100",
           floating
             ? "fixed"
             : cn(
@@ -171,7 +171,7 @@ export function HintCard({
 
   return (
     <span
-      className="group/card relative inline-flex"
+      className="group/hint-card relative inline-flex"
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget))
           setPinned(false);
@@ -193,7 +193,7 @@ export function HintCard({
       {/* The transparent top padding bridges the gap so the card stays open while the pointer moves onto it. */}
       <span
         className={cn(
-          "invisible z-30 w-80 pt-1.5 opacity-0 transition-opacity delay-150 duration-150 group-focus-within/card:visible group-focus-within/card:opacity-100 group-hover/card:visible group-hover/card:opacity-100 motion-reduce:transition-none",
+          "invisible z-30 w-80 pt-1.5 opacity-0 transition-opacity delay-150 duration-150 motion-reduce:transition-none group-hover/hint-card:visible group-hover/hint-card:opacity-100 group-focus-within/hint-card:visible group-focus-within/hint-card:opacity-100",
           floating
             ? "fixed"
             : cn("absolute top-full", align === "end" ? "right-0" : "left-0"),

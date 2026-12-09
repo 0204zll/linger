@@ -9,6 +9,7 @@ export const localRuntimeMessageMessages = defineMessages(
   {
     notInstalled: "{app} is not installed on {computer}.",
     signInRequired: "{app} on {computer} needs you to sign in.",
+    piModelNeeded: "Pi on {computer} needs a local model or API key.",
     needsUpdate: "{app} on {computer} needs an update.",
     computerNeedsUpdate: "{computer} needs a Linger update.",
     computerOffline: "{computer} is offline.",

@@ -69,6 +69,23 @@ describe("computerReadiness", () => {
     });
   });
 
+  it("asks to update before sign-in when a signed-out managed app has a newer version", () => {
+    expect(
+      computerReadiness(
+        computer([
+          {
+            available_version: "0.171.0",
+            models: [],
+            status: "authentication_required",
+            type: "codex",
+            version: "codex-cli 0.171.0-alpha.13",
+          },
+        ]),
+        "online",
+      ),
+    ).toEqual({ app: "codex", kind: "updateApp" });
+  });
+
   it("points at an installed subscription app that is outdated or unchecked before suggesting a new one", () => {
     expect(
       computerReadiness(

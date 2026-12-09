@@ -242,11 +242,12 @@ describe("Room Chat", () => {
         "/t/tenant-northstar/rooms/room-dm-codex/chat",
       );
 
-      expect(
-        await screen.findByText(
-          `${runtimeName} on Jenny's Mac needs you to sign in.`,
-        ),
-      ).toBeVisible();
+      const expectedNotice =
+        runtimeType === "pi"
+          ? "Pi on Jenny's Mac needs a local model or API key."
+          : `${runtimeName} on Jenny's Mac needs you to sign in.`;
+
+      expect(await screen.findByText(expectedNotice)).toBeVisible();
       expect(screen.getByLabelText("Room timeline").textContent).toContain(
         "I can continue the Room V0 implementation",
       );
@@ -265,9 +266,7 @@ describe("Room Chat", () => {
         body: "@Codex Save this message while authentication is unavailable",
         roomId: "room-dm-codex",
       });
-      expect(
-        screen.getByText(`${runtimeName} on Jenny's Mac needs you to sign in.`),
-      ).toBeVisible();
+      expect(screen.getByText(expectedNotice)).toBeVisible();
       expect(
         screen.queryByText(/authentication expired/),
       ).not.toBeInTheDocument();

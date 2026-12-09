@@ -5,6 +5,7 @@ import {
   fireEvent,
   render as renderUi,
   screen,
+  within,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -12,10 +13,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 import { ComputerDetail } from "./computer-detail";
 
-function render(ui: ReactElement) {
-  const runtime = createTestTeamHubRuntime();
+function render(ui: ReactElement, runtime = createTestTeamHubRuntime()) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -186,7 +187,13 @@ it("shows the desktop Prevent sleep switch only for this computer", async () => 
   expect(screen.queryByRole("switch", { name: "Prevent sleep" })).toBeNull();
 });
 
-it("shows agy update instead of the install script when updating an outdated Antigravity CLI", () => {
+it("shows agy update instead of the install script when updating an outdated Antigravity CLI", async () => {
+  const runtime = createTestTeamHubRuntime();
+  runtime.server.on(
+    "POST",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup",
+    () => teamHubErrorResponse(409, "RUNTIME_SETUP_UNSUPPORTED"),
+  );
   const computer: TeamHubLocalComputerPage["items"][number] = {
     computer_id: "mac-1",
     display_name: "Studio Mac",
@@ -214,12 +221,13 @@ it("shows agy update instead of the install script when updating an outdated Ant
       onRemove={vi.fn()}
       tenantId="tenant-1"
     />,
+    runtime,
   );
   fireEvent.click(screen.getByRole("button", { name: "Update Antigravity" }));
   expect(
     screen.getByRole("dialog", { name: /Update Antigravity/ }),
   ).toBeVisible();
-  expect(screen.getAllByText("agy update").length).toBeGreaterThan(0);
+  expect((await screen.findAllByText("agy update")).length).toBeGreaterThan(0);
   expect(
     screen.queryByText(/antigravity\.google\/cli\/install\.sh/),
   ).not.toBeInTheDocument();
@@ -398,4 +406,144 @@ it("shows an outdated Computer that cannot connect as offline", () => {
     .map((status) => status.textContent);
   expect(statuses.join(" ")).toContain("Offline");
   expect(statuses.join(" ")).not.toContain("Online");
+});
+
+it("offers an optional Update button on a ready harness only when available_version is present", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-2",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.79.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "codex",
+        status: "ready",
+        version: "0.171.0",
+        available_version: "0.180.0",
+        models: [],
+      },
+      {
+        type: "claude",
+        status: "ready",
+        version: "2.1.326",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      computer={computer}
+      onOpenAgent={vi.fn()}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  const updateButtons = screen.getAllByRole("button", { name: "Update" });
+  expect(updateButtons).toHaveLength(1);
+  expect(harnessRegion).not.toHaveTextContent(/In use|Ready/);
+  const updateTooltip = screen.getByRole("tooltip", {
+    hidden: true,
+    name: "Update Codex to 0.180.0",
+  });
+  const cardTooltip = screen.getByRole("tooltip", {
+    hidden: true,
+    name: /Codex 0\.171\.0/,
+  });
+  expect(updateTooltip).toBeInTheDocument();
+  expect(cardTooltip).toBeInTheDocument();
+  // Sibling hints keep the card tooltip and Update button tooltip completely non-nested.
+  expect(cardTooltip.parentElement?.contains(updateTooltip)).toBe(false);
+  expect(updateTooltip.parentElement?.contains(cardTooltip)).toBe(false);
+});
+
+it("offers Update before Sign in when a signed-out harness has an available update", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-codex",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.79.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "codex",
+        status: "authentication_required",
+        version: "codex-cli 0.171.0-alpha.13",
+        available_version: "0.171.0",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      computer={computer}
+      onOpenAgent={vi.fn()}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  expect(screen.getByRole("button", { name: "Update Codex" })).toBeVisible();
+  expect(
+    within(harnessRegion).getAllByRole("button", { name: "Update" }),
+  ).toHaveLength(1);
+  expect(harnessRegion).not.toHaveTextContent("Sign in");
+  expect(
+    within(harnessRegion).getByRole("tooltip", {
+      hidden: true,
+      name: "Update Codex to 0.171.0",
+    }),
+  ).toBeInTheDocument();
+});
+
+it("never treats unconfigured Pi as a signed-out subscription harness", () => {
+  const computer: TeamHubLocalComputerPage["items"][number] = {
+    computer_id: "mac-pi",
+    display_name: "Studio Mac",
+    status: "online",
+    platform: "darwin",
+    daemon_version: "0.79.0",
+    upgrade_required: false,
+    active_operations: 0,
+    workspace_grants: [],
+    runtimes: [
+      {
+        type: "pi",
+        status: "authentication_required",
+        version: "1.6.0",
+        models: [],
+      },
+    ],
+  };
+  render(
+    <ComputerDetail
+      agents={[]}
+      computer={computer}
+      localModelsHref="/t/tenant-1/settings/models"
+      onOpenAgent={vi.fn()}
+      onRemove={vi.fn()}
+      tenantId="tenant-1"
+    />,
+  );
+
+  expect(
+    screen.getByRole("button", { name: "Set up Claude Code" }),
+  ).toBeVisible();
+  const harnessRegion = screen.getByRole("region", { name: "Harness" });
+  expect(harnessRegion).toHaveTextContent("Claude Code");
+  expect(harnessRegion).toHaveTextContent("Codex");
+  expect(harnessRegion).toHaveTextContent("Pi");
+  expect(harnessRegion).toHaveTextContent("Antigravity");
+  expect(harnessRegion).not.toHaveTextContent(/Signed out|Sign in/);
 });

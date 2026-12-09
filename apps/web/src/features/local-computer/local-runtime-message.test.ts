@@ -128,4 +128,36 @@ describe("localRuntimeMessage", () => {
       localRuntimeMessage({}, "pi", "Studio Mac", translate),
     ).toBeUndefined();
   });
+
+  it("uses model-needed copy instead of sign-in copy for Pi authentication_required", async () => {
+    expect(
+      localRuntimeMessage(
+        {
+          error_code: "RUNTIME_AUTHENTICATION_REQUIRED",
+          message: "Configure a local model or API key for Pi",
+        },
+        "pi",
+        "Studio Mac",
+        translate,
+      ),
+    ).toBe("Pi on Studio Mac needs a local model or API key.");
+
+    await setLanguage("zh-CN");
+    expect(
+      localRuntimeMessage(
+        {
+          error_code: "RUNTIME_AUTHENTICATION_REQUIRED",
+          message: "Configure a local model or API key for Pi",
+        },
+        "pi",
+        "Studio Mac",
+        translate,
+      ),
+    ).toBe(
+      zhCN.localRuntimeMessage.piModelNeeded.replace(
+        "{computer}",
+        "Studio Mac",
+      ),
+    );
+  });
 });
