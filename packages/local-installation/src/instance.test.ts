@@ -258,3 +258,25 @@ it("rejects truncated instance.json cleanly without deleting or overwriting the 
   );
   expect(await readFile(file, "utf8")).toBe(truncated);
 });
+
+it("counts a Computer name in code points, the unit its contract states", async () => {
+  const root = await home();
+  // contracts/openapi/linger-installer/openapi.yaml bounds the field with
+  // maxLength: 120, and TeamHub counts a Computer name in the same unit, so
+  // 120 astral characters (240 UTF-16 units) must be accepted.
+  const emoji = "\u{1F600}".repeat(120);
+  const instance = await initializeInstance({
+    name: "named",
+    home: root,
+    computerName: emoji,
+  });
+  expect(instance.computerName).toBe(emoji);
+  const other = await home();
+  await expect(
+    initializeInstance({
+      name: "named",
+      home: other,
+      computerName: emoji + "\u{1F600}",
+    }),
+  ).rejects.toThrow("Invalid Computer name");
+});

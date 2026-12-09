@@ -188,7 +188,9 @@ export function validateInput(value: unknown): Input {
     input.computerName !== undefined &&
     (typeof input.computerName !== "string" ||
       !input.computerName.trim() ||
-      input.computerName.length > 120 ||
+      // The contract states maxLength: 120 in code points, the unit TeamHub
+      // counts a Computer name in, so compare that and not UTF-16 units.
+      [...input.computerName].length > 120 ||
       /[\r\n\0]/.test(input.computerName))
   )
     throw new Error("Invalid computer name");

@@ -168,7 +168,8 @@ export async function initializeInstance(
   if (
     options.computerName !== undefined &&
     (!options.computerName.trim() ||
-      options.computerName.length > 120 ||
+      // maxLength: 120 counts code points, as the contract and TeamHub do.
+      [...options.computerName].length > 120 ||
       /\p{Cc}/u.test(options.computerName))
   )
     throw new Error("Invalid Computer name");
