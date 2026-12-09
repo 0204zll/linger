@@ -84,12 +84,15 @@ export interface ModelLeaseResult {
 }
 
 export interface ModelLease {
+  /** The lease holds no active slot, including while waiting to resume. */
+  readonly suspended?: boolean;
   /** A sent approval or chain step keeps the place until its Runtime reply. */
   borrow(): Pick<ModelLease, "release">;
   /** Temporarily yields the model slot while waiting on background tool completion. */
   suspend(): void;
-  /** Reclaims the model slot upon resuming active execution. */
-  resume(): void;
+  /** Waits to reclaim the slot. Concurrent calls share the first call's signal.
+   * Suspending again or releasing ends the wait. An aborted signal rejects it. */
+  resume(signal?: AbortSignal): Promise<void>;
   /** Frees the place once all borrowers finish. Later calls do nothing. */
   release(result: ModelLeaseResult): void;
 }

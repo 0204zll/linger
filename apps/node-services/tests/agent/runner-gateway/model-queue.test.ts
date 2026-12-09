@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LocalModelsSnapshot } from "@linger/wire-contracts/runner-gateway/types";
+import { Occupancy } from "../../../src/agent/runner-gateway/adaptive-limit.js";
 import {
   CHAIN_NEXT_STEP_MS,
   CONSTRAINED_LOCAL_FOREGROUND_QUIET_MS,
@@ -362,44 +363,210 @@ describe("ModelQueue", () => {
     expect(third.value).toBeUndefined();
   });
 
-  it("frees a slot while suspended and avoids double-decrementing if finished while suspended", async () => {
+  it("waits for a place at the hard limit and asks lower-priority work to yield", async () => {
+    const asked = vi.fn();
+    const queue = new ModelQueue(() => fixed(2), Date.now, asked);
+    const occupancy = vi.spyOn(Occupancy.prototype, "record");
+    try {
+      const background = await queue.acquire(codex, call("wiki"), signal);
+      const first = await queue.acquire(codex, run("first"), signal);
+      const replacement = queue.acquire(codex, run("replacement"), signal);
+      first.suspend();
+      first.suspend();
+      const third = await replacement;
+
+      const next = track(queue.acquire(codex, run("next"), signal));
+      asked.mockClear();
+      const resuming = first.resume();
+      const resumed = track(resuming.then(() => true));
+      await flush();
+      expect(resumed.value).toBeUndefined();
+      expect(asked).toHaveBeenCalledWith(codex, runPriorities.chat, 1);
+      expect(occupancy.mock.calls.map(([, active]) => active)).toEqual([
+        1, 2, 1, 2,
+      ]);
+
+      background.release({ outcome: "yielded" });
+      await resuming;
+      await flush();
+      expect(next.value).toBeUndefined();
+
+      first.release(done);
+      await flush();
+      expect(next.value).toBeDefined();
+      next.value!.release(done);
+      third.release(done);
+      expect(occupancy.mock.calls.map(([, active]) => active)).toEqual([
+        1, 2, 1, 2, 1, 2, 1, 2, 1, 0,
+      ]);
+    } finally {
+      occupancy.mockRestore();
+    }
+  });
+
+  it("uses a Run's soft limit until its priority is raised", async () => {
+    const queue = new ModelQueue(() => fixed(2));
+    const priority = new RunPriority(runPriorities.task);
+    const task = await queue.acquire(
+      codex,
+      { kind: "task", key: "task", priority },
+      signal,
+    );
+    const chat = await queue.acquire(codex, run(), signal);
+    task.suspend();
+    const resuming = task.resume();
+    const resumed = track(resuming.then(() => true));
+    await flush();
+    expect(resumed.value).toBeUndefined();
+    priority.raise(runPriorities.chat);
+    await resuming;
+    task.release(done);
+    chat.release(done);
+  });
+
+  it("settles a released lease's pending resume and prunes the idle endpoint", async () => {
     const queue = new ModelQueue(() => fixed(1));
-    const first = await queue.acquire(codex, run("r1"), signal);
-    const second = track(queue.acquire(codex, run("r2"), signal));
-    await flush();
-    expect(second.value).toBeUndefined();
+    const occupancy = vi.spyOn(Occupancy.prototype, "record");
+    try {
+      const first = await queue.acquire(codex, run("first"), signal);
+      const borrower = first.borrow();
+      first.suspend();
+      const holder = await queue.acquire(codex, run("holder"), signal);
+      const controller = new AbortController();
+      const resuming = first.resume(controller.signal);
+      const next = queue.acquire(codex, run("next"), signal);
+      first.release(done);
+      await resuming;
+      controller.abort();
+      await first.resume();
 
-    // Suspending the sole active lease keeps endpoint state alive and admits r2.
+      holder.release(done);
+      (await next).release(done);
+      borrower.release(done);
+      const idleOccupancy = occupancy.mock.contexts.at(-1);
+      expect(occupancy.mock.calls.at(-1)?.[1]).toBe(0);
+
+      const fresh = await queue.acquire(codex, run("fresh"), signal);
+      expect(occupancy.mock.contexts.at(-1)).not.toBe(idleOccupancy);
+      fresh.release(done);
+    } finally {
+      occupancy.mockRestore();
+    }
+  });
+
+  it.each(["suspend", "abort", "disconnect"] as const)(
+    "clears a shared pending resume on %s and lets the lease try again",
+    async (action) => {
+      const queue = new ModelQueue(() => fixed(1));
+      const first = await queue.acquire(codex, run("first"), signal);
+      first.suspend();
+      const holder = await queue.acquire(codex, run("holder"), signal);
+      const stop = new AbortController();
+      const duplicate = new AbortController();
+      const resuming = first.resume(stop.signal);
+      expect(first.resume(duplicate.signal)).toBe(resuming);
+      const resumed = track(resuming.then(() => true));
+      duplicate.abort();
+      await flush();
+      expect(resumed).toEqual({});
+
+      const reason = new Error(action);
+      if (action === "suspend") {
+        first.suspend();
+        await resuming;
+      } else {
+        if (action === "abort") stop.abort(reason);
+        else queue.rejectWaiters(codex.computerId, reason);
+        await expect(resuming).rejects.toBe(reason);
+      }
+
+      holder.release(done);
+      const next = await queue.acquire(codex, run("next"), signal);
+      const retry = first.resume();
+      next.release(done);
+      await retry;
+      first.release(done);
+    },
+  );
+
+  it("rejects an already aborted resume without taking a free place", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const first = await queue.acquire(codex, run("first"), signal);
     first.suspend();
-    first.suspend();
-    await flush();
-    expect(second.value).toBeDefined();
-
-    // Releasing r2 opens space for a third waiter; resuming r1 restores its occupancy without blocking.
-    const third = track(queue.acquire(codex, run("r3"), signal));
-    first.resume();
-    first.resume();
-    await flush();
-    expect(third.value).toBeUndefined();
-
-    second.value!.release(done);
-    await flush();
-    expect(third.value).toBeUndefined();
-
+    const reason = new Error("stopped");
+    await expect(first.resume(AbortSignal.abort(reason))).rejects.toBe(reason);
+    const next = await queue.acquire(codex, run("next"), signal);
+    next.release(done);
+    await first.resume();
     first.release(done);
-    await flush();
-    expect(third.value).toBeDefined();
-    third.value!.release(done);
-    await flush();
+  });
 
-    // Finishing while suspended must not underflow active count.
-    const fourth = await queue.acquire(codex, run("r4"), signal);
-    const fifth = track(queue.acquire(codex, run("r5"), signal));
-    fourth.suspend();
-    fourth.release(done);
+  it("rejects a resume if asking the holder to yield throws", async () => {
+    const reason = new Error("yield failed");
+    const asked = vi.fn().mockImplementationOnce(() => {
+      throw reason;
+    });
+    const queue = new ModelQueue(() => fixed(1), Date.now, asked);
+    const first = await queue.acquire(codex, run("first"), signal);
+    first.suspend();
+    const holder = await queue.acquire(codex, call("wiki"), signal);
+    await expect(first.resume()).rejects.toBe(reason);
+
+    holder.release(done);
+    const next = await queue.acquire(codex, run("next"), signal);
+    const retry = first.resume();
+    next.release(done);
+    await retry;
+    first.release(done);
+  });
+
+  it("keeps a resumed lease admitted if a later waiter triggers a yield error", async () => {
+    let now = Date.now();
+    const asked = vi.fn(() => {
+      throw new Error("yield failed");
+    });
+    const queue = new ModelQueue(
+      () => ({ ...fixed(1), fixed: true }),
+      () => now,
+      asked,
+    );
+    const first = await queue.acquire(codex, run("first"), signal);
+    first.suspend();
+    queue.observe(codex, { type: "overload", reason: "rate_limit" });
+    const next = track(queue.acquire(codex, run("next"), signal));
+
+    // Expire the cooldown before its timer runs so resume drives admission.
+    now += 5_000;
+    await expect(first.resume()).resolves.toBeUndefined();
+    expect(asked).toHaveBeenCalledWith(codex, runPriorities.chat, 1);
+    expect(next).toEqual({});
+
+    first.release({ outcome: "operation.completed" });
     await flush();
-    expect(fifth.value).toBeDefined();
-    fifth.value!.release(done);
+    expect(next.value).toBeDefined();
+    next.value!.release(done);
+  });
+
+  it("waits through cooldown and holds the half-open place under the original lease", async () => {
+    const queue = new ModelQueue(() => ({ ...fixed(2), fixed: true }));
+    const first = await queue.acquire(codex, run("first"), signal);
+    first.suspend();
+    queue.observe(codex, { type: "overload", reason: "rate_limit" });
+
+    const resuming = first.resume();
+    const resumed = track(resuming.then(() => true));
+    const next = track(queue.acquire(codex, run("next"), signal));
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(resumed.value).toBeUndefined();
+    expect(next.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resumed.value).toBe(true);
+    expect(next.value).toBeUndefined();
+
+    first.release({ outcome: "operation.completed" });
+    await flush();
+    expect(next.value).toBeDefined();
+    next.value!.release(done);
   });
 });
 
@@ -1293,7 +1460,7 @@ describe("ModelQueue limit", () => {
     c1.release(done);
   });
 
-  it("aborts a probe at once when interactive work arrives and asks all extra probing calls to yield", async () => {
+  it("aborts a probe when interactive work resumes and asks the probing calls to yield", async () => {
     let now = 0;
     const asked = vi.fn();
     const queue = new ModelQueue(
@@ -1308,24 +1475,26 @@ describe("ModelQueue limit", () => {
       bg.release(done);
     }
 
+    const chat = await queue.acquire(codex, run("chat"), signal);
+    chat.suspend();
     const p1 = await queue.acquire(codex, call("memory", "p1"), signal);
     const p2 = track(queue.acquire(codex, call("memory", "p2"), signal));
     await flush();
     expect(p2.value).toBeDefined();
 
-    // Interactive chat arrives mid-probe: both probing calls are asked to yield.
-    const chat = track(queue.acquire(codex, run("chat"), signal));
+    const resuming = chat.resume();
+    const resumed = track(resuming.then(() => true));
     await flush();
-    expect(chat.value).toBeUndefined();
+    expect(resumed.value).toBeUndefined();
     expect(asked).toHaveBeenLastCalledWith(codex, runPriorities.chat, 2);
 
     p1.release(done);
     await flush();
-    expect(chat.value).toBeUndefined();
+    expect(resumed.value).toBeUndefined();
     p2.value!.release(done);
     await flush();
-    expect(chat.value).toBeDefined();
-    chat.value!.release(done);
+    expect(resumed.value).toBe(true);
+    chat.release(done);
     await flush();
 
     // Aborting for interactive work sets no ceiling, so background can probe right after.
@@ -2909,7 +3078,7 @@ describe("ModelQueue BYOK scheduling", () => {
     extra3.value!.release(done);
   });
 
-  it("promotes unfixed BYOK concurrency via comparable batch TPS cohorts and aborts on arriving chat", async () => {
+  it("promotes unfixed BYOK concurrency via comparable batch TPS cohorts and aborts on resuming chat", async () => {
     const pi: ModelEndpoint = { computerId: "runner-local", runtimeType: "pi" };
     const yields: number[] = [];
     const queue = new ModelQueue(
@@ -2951,24 +3120,24 @@ describe("ModelQueue BYOK scheduling", () => {
     b2.value!.release(done);
     await flush();
 
-    // Arriving chat during an active trial cohort aborts the cohort without setting a ceiling.
+    const chat = await queue.acquire(pi, run("chat-interrupt"), signal);
+    chat.suspend();
+    // Resuming chat during an active trial cohort aborts the cohort without setting a ceiling.
     const abortA = track(queue.acquire(pi, bgWork("a1"), signal));
     const abortB = track(queue.acquire(pi, bgWork("a2"), signal));
     await flush();
     expect(abortA.value).toBeDefined();
     expect(abortB.value).toBeDefined();
 
-    const chatInterrupt = track(
-      queue.acquire(pi, run("chat-interrupt"), signal),
-    );
+    const chatInterrupt = track(chat.resume().then(() => true));
     await flush();
     expect(chatInterrupt.value).toBeUndefined();
     expect(yields.length).toBeGreaterThan(0);
     abortA.value!.release({ outcome: "canceled" });
     abortB.value!.release({ outcome: "canceled" });
     await flush();
-    expect(chatInterrupt.value).toBeDefined();
-    chatInterrupt.value!.release(done);
+    expect(chatInterrupt.value).toBe(true);
+    chat.release(done);
     await flush();
 
     // Two winning trial cohorts at L=2 (1.6x slower per call: 1600ms each => 125 tok/s, +25%) promote 1 -> 2.

@@ -485,6 +485,7 @@ export class RunnerConnections {
       this.owners.localTts().disconnected(previous);
       this.#clearHeartbeat(previous);
       previous.connected = false;
+      this.owners.modelInvocation().rejectWaitersForComputer(previous.runnerId);
       previous.peer.close(1012, "Runner connection replaced");
       this.owners.operations().expireInputReceipts(previous.runnerId);
     }
@@ -1294,10 +1295,13 @@ export class RunnerConnections {
     this.#clearHeartbeat(connection);
     connection.connected = false;
     this.owners.operations().wakeCapacityWaiters();
-    // A replaced connection's inputs were expired at its replacement; the
-    // current one may carry receipts still to come.
+    // Replacement already cleared input receipts and model waiters for the old
+    // connection. A delayed close must preserve the current connection's work.
     if (this.#connections.get(connection.runnerId) === connection) {
       this.owners.operations().expireInputReceipts(connection.runnerId);
+      this.owners
+        .modelInvocation()
+        .rejectWaitersForComputer(connection.runnerId);
       this.#connections.delete(connection.runnerId);
       this.#lastDisconnectedAtMs.set(connection.runnerId, Date.now());
       this.owners
@@ -1313,7 +1317,6 @@ export class RunnerConnections {
     this.owners.capabilities().rejectLocalSkillWaiters(connection.runnerId);
     this.owners.debug().rejectWaitersForComputer(connection.runnerId);
     this.owners.compaction().rejectWaitersForComputer(connection.runnerId);
-    this.owners.modelInvocation().rejectWaitersForComputer(connection.runnerId);
     this.owners.computerTools().disconnected(connection);
     this.owners.cli().rejectCredentialWaitersForComputer(connection.runnerId);
   }

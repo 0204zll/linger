@@ -84,7 +84,7 @@ function setup(
         release: () => {},
         borrow: () => ({ release: () => {} }),
         suspend: () => {},
-        resume: () => {},
+        resume: async () => {},
       },
   );
   const placements = vi.fn(async () => options.placements ?? [alice, bob]);
@@ -691,7 +691,7 @@ describe("Model chains", () => {
     release: vi.fn(),
     borrow: () => ({ release: vi.fn() }),
     suspend: () => {},
-    resume: () => {},
+    resume: async () => {},
   });
 
   it("takes a new place for each call on the same Runtime", async () => {

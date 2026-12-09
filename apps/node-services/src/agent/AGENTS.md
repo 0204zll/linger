@@ -312,11 +312,16 @@ take precedence.
   `fullyIdle: false` while native background tool calls remain open),
   `RunnerOperation` tracks `phase: "waiting_background"` and active
   `background_tools`, `ModelLease.suspend()` yields the `ModelQueue`
-  concurrency slot (`resume()` increments `active` immediately without waiting on
-  capacity, so a resumed Run may temporarily exceed the endpoint concurrency
-  limit), and incoming steers wake the session directly with `session/prompt`
-  while active turns receive steers via Antigravity's `PreInvocation` hook
-  (`injectSteps`).
+  concurrency slot. `ModelLease.resume()` reclaims it through the queue at the
+  Run's priority, subject to the endpoint's capacity and cooldown. Operation
+  events and acknowledgements continue while the lease waits. Only Runs
+  holding a slot can be asked to yield. On reconnect, retained running
+  Operations retry their model leases in priority order before the Gateway
+  wakes callers waiting for the Computer. Connection replacement clears old
+  model waiters before reconciliation, so a late close preserves the new
+  connection's queued resumes. Incoming steers wake the session directly with
+  `session/prompt` while active turns receive steers via Antigravity's
+  `PreInvocation` hook (`injectSteps`).
 - `dynamic_reasoning_efforts` is advertised to every Computer (a Daemon
   ignores an unknown feature); a Daemon filters `runner.hello` to the legacy
   seven-value set so older Agent Services accept it, and publishes the full

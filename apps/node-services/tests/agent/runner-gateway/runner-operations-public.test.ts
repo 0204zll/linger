@@ -3150,147 +3150,171 @@ describe("an input still in flight at the terminal", () => {
     },
   );
 
-  it("suspends and resumes the ModelQueue lease on run.background_waiting and run.background_resumed", async () => {
-    const gateway = createTestRunnerGateway({ createId: sequenceIds() });
-    const peer = new RecordingPeer();
-    const connection = await acceptReadyConnection(gateway, peer, {
-      ...hello([], null),
-      runtime_diagnostics: runtimeDiagnostics({ link: "api" }),
-    });
-    try {
-      const run1 = await gateway.startOperation({
-        ...runTarget(),
-        ...readyContextScope("first"),
-      });
-      const start1 = peer.sent.find(
-        (command) => command.type === "operation.start",
-      )!;
-      await connection.receive(
-        event(start1, 1, {
-          type: "operation.accepted",
-          command_id: start1.command_id,
-          runner_pid: 100,
-        }),
-      );
-      await connection.receive(
-        event(start1, 2, {
-          type: "operation.event",
-          event: {
-            type: "run.started",
-            turn_id: "turn-1",
-            session: { threadId: "thread-1" },
-          },
-        }),
-      );
+  it.each([
+    "slot opens",
+    "run ends",
+    "runner reconnects",
+    "the replaced connection closes late",
+  ] as const)(
+    "acknowledges run.background_resumed while the slot is full, then %s",
+    async (whileWaiting) => {
+      const gateway = createTestRunnerGateway({ createId: sequenceIds() });
+      const apiHello = {
+        ...hello([], null),
+        runtime_diagnostics: runtimeDiagnostics({ link: "api" }),
+      };
+      let peer = new RecordingPeer();
+      let connection = await acceptReadyConnection(gateway, peer, apiHello);
+      try {
+        const run1 = await gateway.startOperation({
+          ...runTarget(),
+          ...readyContextScope("first"),
+        });
+        const start1 = peer.sent.find(
+          (command) => command.type === "operation.start",
+        )!;
+        await connection.receive(
+          event(start1, 1, {
+            type: "operation.accepted",
+            command_id: start1.command_id,
+            runner_pid: 100,
+          }),
+        );
+        await connection.receive(
+          event(start1, 2, {
+            type: "operation.event",
+            event: {
+              type: "run.started",
+              turn_id: "turn-1",
+              session: { threadId: "thread-1" },
+            },
+          }),
+        );
 
-      const run2Promise = gateway.startOperation({
-        ...runTarget(),
-        ...readyContextScope("second"),
-      });
-      expect(await settlesWithin(run2Promise, 10)).toBe(false);
+        const run2Promise = gateway.startOperation({
+          ...runTarget(),
+          ...readyContextScope("second"),
+        });
+        expect(await settlesWithin(run2Promise, 10)).toBe(false);
 
-      // Entering background wait frees the API endpoint slot so run2 starts immediately.
-      await connection.receive(
-        event(start1, 3, {
-          type: "operation.event",
-          event: {
-            type: "run.background_waiting",
-            observed_at_unix_ms: 1000,
-            tools: [
-              {
-                call_id: "call-1",
-                tool_name: "schedule",
-                started_at_unix_ms: 1000,
-              },
-            ],
-          },
-        }),
-      );
-      const run2 = await run2Promise;
-      const startsAfterRun2 = peer.sent.filter(
-        (command): command is OperationStart =>
-          command.type === "operation.start",
-      );
-      expect(startsAfterRun2).toHaveLength(2);
-      const start2 = startsAfterRun2[1]!;
-      await connection.receive(
-        event(start2, 1, {
-          type: "operation.accepted",
-          command_id: start2.command_id,
-          runner_pid: 101,
-        }),
-      );
-
-      const run3Promise = gateway.startOperation({
-        ...runTarget(),
-        ...readyContextScope("third"),
-      });
-      expect(await settlesWithin(run3Promise, 10)).toBe(false);
-
-      // Resuming run1 restores its active slot, so completing run2 alone still blocks run3.
-      await connection.receive(
-        event(start1, 4, {
-          type: "operation.event",
-          event: {
-            type: "run.background_resumed",
-            observed_at_unix_ms: 1100,
-            trigger: "user_input",
-          },
-        }),
-      );
-      await connection.receive(
-        event(start2, 2, {
-          type: "operation.completed",
-          result: {
-            type: "run",
-            final_response: "done-2",
-            session: { thread_id: "thread-2" },
-          },
-        }),
-      );
-      await expect(run2.result).resolves.toMatchObject({ type: "run" });
-      expect(await settlesWithin(run3Promise, 10)).toBe(false);
-
-      await connection.receive(
-        event(start1, 5, {
-          type: "operation.completed",
-          result: {
-            type: "run",
-            final_response: "done-1",
-            session: { thread_id: "thread-1" },
-          },
-        }),
-      );
-      await expect(run1.result).resolves.toMatchObject({ type: "run" });
-      const run3 = await run3Promise;
-      const start3 = peer.sent
-        .filter(
+        // Entering background wait frees the API endpoint slot so run2 starts immediately.
+        await connection.receive(
+          event(start1, 3, {
+            type: "operation.event",
+            event: {
+              type: "run.background_waiting",
+              observed_at_unix_ms: 1000,
+              tools: [
+                {
+                  call_id: "call-1",
+                  tool_name: "schedule",
+                  started_at_unix_ms: 1000,
+                },
+              ],
+            },
+          }),
+        );
+        const run2 = await run2Promise;
+        const startsAfterRun2 = peer.sent.filter(
           (command): command is OperationStart =>
             command.type === "operation.start",
-        )
-        .at(-1)!;
-      await connection.receive(
-        event(start3, 1, {
-          type: "operation.accepted",
-          command_id: start3.command_id,
-          runner_pid: 102,
-        }),
-      );
-      await connection.receive(
-        event(start3, 2, {
-          type: "operation.completed",
-          result: {
-            type: "run",
-            final_response: "done-3",
-            session: { thread_id: "thread-3" },
-          },
-        }),
-      );
-      await expect(run3.result).resolves.toMatchObject({ type: "run" });
-    } finally {
-      connection.disconnect();
-    }
-  });
+        );
+        expect(startsAfterRun2).toHaveLength(2);
+        const start2 = startsAfterRun2[1]!;
+        await connection.receive(
+          event(start2, 1, {
+            type: "operation.accepted",
+            command_id: start2.command_id,
+            runner_pid: 101,
+          }),
+        );
+
+        expect(
+          await settlesWithin(
+            connection.receive(
+              event(start1, 4, {
+                type: "operation.event",
+                event: {
+                  type: "run.background_resumed",
+                  observed_at_unix_ms: 1100,
+                  trigger: "user_input",
+                },
+              }),
+            ),
+            1_000,
+          ),
+        ).toBe(true);
+        expect(peer.sent.at(-1)).toMatchObject({
+          type: "operation.ack",
+          operation_id: start1.operation_id,
+          through_seq: 4,
+        });
+
+        if (whileWaiting === "runner reconnects") {
+          connection.disconnect();
+          peer = new RecordingPeer();
+          connection = await acceptReadyConnection(gateway, peer, apiHello);
+        }
+        if (whileWaiting === "the replaced connection closes late") {
+          const stale = connection;
+          const stalePeer = peer;
+          peer = new RecordingPeer();
+          connection = await acceptReadyConnection(gateway, peer, apiHello);
+          expect(stalePeer.closed).toEqual([
+            { code: 1012, reason: "Runner connection replaced" },
+          ]);
+          stale.disconnect();
+        }
+        const run3Promise = gateway.startOperation({
+          ...runTarget(),
+          ...readyContextScope("third"),
+        });
+        expect(await settlesWithin(run3Promise, 10)).toBe(false);
+
+        const complete = (start: OperationStart, seq: number, thread: string) =>
+          connection.receive(
+            event(start, seq, {
+              type: "operation.completed",
+              result: {
+                type: "run",
+                final_response: "done",
+                session: { thread_id: thread },
+              },
+            }),
+          );
+        if (whileWaiting === "run ends") {
+          await complete(start1, 5, "thread-1");
+          await expect(run1.result).resolves.toMatchObject({ type: "run" });
+          expect(await settlesWithin(run3Promise, 10)).toBe(false);
+        }
+        await complete(start2, 2, "thread-2");
+        await expect(run2.result).resolves.toMatchObject({ type: "run" });
+        if (whileWaiting !== "run ends") {
+          expect(await settlesWithin(run3Promise, 10)).toBe(false);
+          await complete(start1, 5, "thread-1");
+          await expect(run1.result).resolves.toMatchObject({ type: "run" });
+        }
+        const run3 = await run3Promise;
+        const start3 = peer.sent
+          .filter(
+            (command): command is OperationStart =>
+              command.type === "operation.start",
+          )
+          .at(-1)!;
+        await connection.receive(
+          event(start3, 1, {
+            type: "operation.accepted",
+            command_id: start3.command_id,
+            runner_pid: 102,
+          }),
+        );
+        await complete(start3, 2, "thread-3");
+        await expect(run3.result).resolves.toMatchObject({ type: "run" });
+      } finally {
+        connection.disconnect();
+      }
+    },
+  );
 
   it("includes phase waiting_background and background_tools in stalled holder diagnostics", async () => {
     vi.useFakeTimers();
@@ -3417,4 +3441,289 @@ describe("an input still in flight at the terminal", () => {
       connection.disconnect();
     }
   });
+});
+
+describe("background model slots", () => {
+  const apiHello = () => ({
+    ...hello([], null),
+    runtime_diagnostics: runtimeDiagnostics({ link: "api" }),
+  });
+
+  async function acceptRun(
+    connection: RunnerGatewayConnection,
+    peer: RecordingPeer,
+    operationId: string,
+  ): Promise<OperationStart> {
+    const start = peer.sent.find(
+      (command): command is OperationStart =>
+        command.type === "operation.start" &&
+        command.operation_id === operationId,
+    );
+    if (!start) throw new Error("Expected operation.start");
+    await connection.receive(
+      event(start, 1, {
+        type: "operation.accepted",
+        command_id: start.command_id,
+        runner_pid: 100,
+      }),
+    );
+    await connection.receive(
+      event(start, 2, {
+        type: "operation.event",
+        event: {
+          type: "run.started",
+          turn_id: operationId,
+          session: { threadId: operationId, canYield: true },
+        },
+      }),
+    );
+    return start;
+  }
+
+  function waitInBackground(
+    connection: RunnerGatewayConnection,
+    start: OperationStart,
+    seq: number,
+  ) {
+    return connection.receive(
+      event(start, seq, {
+        type: "operation.event",
+        event: {
+          type: "run.background_waiting",
+          observed_at_unix_ms: 1000,
+          tools: [
+            {
+              call_id: "call-1",
+              tool_name: "schedule",
+              started_at_unix_ms: 1000,
+            },
+          ],
+        },
+      }),
+    );
+  }
+
+  function resumeFromBackground(
+    connection: RunnerGatewayConnection,
+    start: OperationStart,
+    seq: number,
+  ) {
+    return connection.receive(
+      event(start, seq, {
+        type: "operation.event",
+        event: {
+          type: "run.background_resumed",
+          observed_at_unix_ms: 1100,
+          trigger: "user_input",
+        },
+      }),
+    );
+  }
+
+  function completeRun(
+    connection: RunnerGatewayConnection,
+    start: OperationStart,
+    seq: number,
+  ) {
+    return connection.receive(
+      event(start, seq, {
+        type: "operation.completed",
+        result: { type: "run", final_response: "done", session: {} },
+      }),
+    );
+  }
+
+  it("retries retained Runs in priority order before waking new work at reconnect", async () => {
+    const gateway = createTestRunnerGateway({ createId: sequenceIds() });
+    const initialPeer = new RecordingPeer();
+    let connection = await acceptReadyConnection(
+      gateway,
+      initialPeer,
+      apiHello(),
+    );
+    const stop = new AbortController();
+    try {
+      const low = await gateway.startOperation({
+        ...runTarget(),
+        runKind: "task",
+      });
+      const lowStart = await acceptRun(
+        connection,
+        initialPeer,
+        low.operationId,
+      );
+      await waitInBackground(connection, lowStart, 3);
+      const high = await gateway.startOperation({
+        ...runTarget(),
+        ...readyContextScope("high"),
+      });
+      const highStart = await acceptRun(
+        connection,
+        initialPeer,
+        high.operationId,
+      );
+      await waitInBackground(connection, highStart, 3);
+      const holder = await gateway.startOperation({
+        ...runTarget(),
+        ...readyContextScope("holder"),
+      });
+      const holderStart = await acceptRun(
+        connection,
+        initialPeer,
+        holder.operationId,
+      );
+      await resumeFromBackground(connection, lowStart, 4);
+      await resumeFromBackground(connection, highStart, 4);
+      connection.disconnect();
+
+      const reconciledSent = deferred<void>();
+      const finishSend = deferred<void>();
+      const recoveryPeer = new (class extends RecordingPeer {
+        override async send(envelope: AgentToDaemonEnvelope): Promise<void> {
+          await super.send(envelope);
+          if (envelope.type === "runner.reconciled") {
+            reconciledSent.resolve();
+            await finishSend.promise;
+          }
+        }
+      })();
+      const freshQueueWait = vi.fn();
+      const fresh = gateway
+        .awaitLocalComputerReconnect("runner-local", stop.signal)
+        .then(() =>
+          gateway.startOperation({
+            ...runTarget(),
+            ...readyContextScope("fresh"),
+            priority: new RunPriority(0),
+            signal: stop.signal,
+            onQueueWait: freshQueueWait,
+          }),
+        );
+      void fresh.catch(() => undefined);
+      connection = await gateway.acceptConnection(
+        authenticatedPrincipal(),
+        apiHello(),
+        recoveryPeer,
+      );
+      // The holder's terminal replay opens a single slot before the runner is ready.
+      await completeRun(connection, holderStart, 3);
+      await holder.result;
+
+      const reconciling = acknowledgeEnsuredAgent(
+        connection,
+        recoveryPeer,
+        true,
+      );
+      try {
+        await reconciledSent.promise;
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(freshQueueWait.mock.calls).toEqual([[1]]);
+
+        // If the first retained Run took the slot, its terminal would admit
+        // the new, higher-priority caller while the other retained Run waits.
+        await completeRun(connection, lowStart, 5);
+        await low.result;
+        expect(freshQueueWait.mock.calls).toEqual([[1]]);
+      } finally {
+        finishSend.resolve();
+        await reconciling;
+      }
+
+      await completeRun(connection, highStart, 5);
+      await high.result;
+      const freshRun = await fresh;
+      const freshStart = await acceptRun(
+        connection,
+        recoveryPeer,
+        freshRun.operationId,
+      );
+      await completeRun(connection, freshStart, 3);
+      await freshRun.result;
+    } finally {
+      stop.abort();
+      connection.disconnect();
+    }
+  });
+
+  it.each(["waiting in background", "waiting to resume"] as const)(
+    "yields the slot holder while an earlier task is %s",
+    async (state) => {
+      const gateway = createTestRunnerGateway({ createId: sequenceIds() });
+      const peer = new RecordingPeer();
+      const connection = await acceptReadyConnection(gateway, peer, apiHello());
+      const stop = new AbortController();
+      const startTask = async (name: string) => {
+        const operation = await gateway.startOperation({
+          ...runTarget(),
+          ...readyContextScope(name),
+          runKind: "task",
+        });
+        const start = await acceptRun(connection, peer, operation.operationId);
+        await connection.receive(
+          event(start, 3, {
+            type: "operation.event",
+            event: {
+              type: "tool.called",
+              call_id: name,
+              tool_name: "read",
+              input: {},
+            },
+          }),
+        );
+        return { operation, start };
+      };
+      try {
+        const first = await startTask("first");
+        await waitInBackground(connection, first.start, 4);
+        const second = await startTask("second");
+        if (state === "waiting to resume") {
+          await resumeFromBackground(connection, first.start, 5);
+        }
+        const queued = deferred<number>();
+        const chat = gateway.startOperation({
+          ...runTarget(),
+          ...readyContextScope("chat"),
+          signal: stop.signal,
+          onQueueWait: queued.resolve,
+        });
+        void chat.catch(() => undefined);
+        expect(await queued.promise).toBe(1);
+        expect(
+          peer.sent.filter((command) => command.type === "cancel"),
+        ).toMatchObject([
+          {
+            operation_id: second.operation.operationId,
+            reason: "scheduler_yield",
+          },
+        ]);
+
+        const yielded = expect(second.operation.result).rejects.toMatchObject({
+          session: { threadId: second.operation.operationId },
+        });
+        await connection.receive(
+          event(second.start, 4, {
+            type: "operation.cancelled",
+            reason: "scheduler_yield",
+          }),
+        );
+        await yielded;
+        const chatRun = await chat;
+        const chatStart = await acceptRun(
+          connection,
+          peer,
+          chatRun.operationId,
+        );
+        await completeRun(
+          connection,
+          first.start,
+          state === "waiting to resume" ? 6 : 5,
+        );
+        await completeRun(connection, chatStart, 3);
+        await Promise.all([first.operation.result, chatRun.result]);
+      } finally {
+        stop.abort();
+        connection.disconnect();
+      }
+    },
+  );
 });

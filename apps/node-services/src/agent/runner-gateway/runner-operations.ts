@@ -281,7 +281,9 @@ export class RunnerOperations {
   yieldFor(endpoint: ModelEndpoint, priority: number): void {
     yieldLowerRun(
       this.activeOperations(endpoint.computerId).filter(
-        (operation) => operation.start.runtime_type === endpoint.runtimeType,
+        (operation) =>
+          operation.start.runtime_type === endpoint.runtimeType &&
+          !this.#leases.get(operation.start.operation_id)?.suspended,
       ),
       priority,
     );
@@ -533,6 +535,13 @@ export class RunnerOperations {
     this.owners.connections().assertCurrentConnection(connection);
     // Later Agent Runner changes call this again; the Computer is already ready.
     if (connection.phase === "ready") return;
+    // Disconnect drops queued resumes. Try them again before new work can take a slot.
+    const active = this.activeOperations(connection.runnerId).sort(
+      (a, b) => a.priority - b.priority,
+    );
+    for (const operation of active) {
+      if (operation.phase === "running") void this.#resumeModelLease(operation);
+    }
     await this.context.computerRegistry?.touch(connection.runnerId, {
       status: "online",
       seenAt: new Date().toISOString(),
@@ -627,6 +636,19 @@ export class RunnerOperations {
     this.#leases.delete(operationId);
   }
 
+  async #resumeModelLease(operation: RunnerOperationState): Promise<void> {
+    const operationId = operation.start.operation_id;
+    try {
+      await this.#leases.get(operationId)?.resume();
+    } catch (error) {
+      if (error instanceof LocalComputerOfflineError) return;
+      logAgentEvent("warn", "runner.operation.model_lease_resume_failed", {
+        operation_id: operationId,
+        error,
+      });
+    }
+  }
+
   /** A hello must report this process's Operations with their own identity. */
   validateReconciliationInventory(hello: RunnerHello): void {
     for (const active of hello.active_operations)
@@ -695,7 +717,8 @@ export class RunnerOperations {
       if (operation.phase === "waiting_background") {
         lease?.suspend();
       } else {
-        lease?.resume();
+        // The terminal event can free a place while the lease is waiting.
+        void this.#resumeModelLease(operation);
       }
     }
     if (
