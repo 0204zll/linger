@@ -9,6 +9,8 @@ import type {
   CapabilityComputerPermissionSucceeded,
   CapabilityModelSourceFailed,
   CapabilityModelSourceSucceeded,
+  CapabilityRuntimeSetupFailed,
+  CapabilityRuntimeSetupSucceeded,
   CapabilitySkillsScanned,
   DaemonToAgentEnvelope,
   DownloadSourceState,
@@ -24,6 +26,7 @@ import {
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
+  FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
   isComputerVersionAtLeast,
   LocalBrowserConnectionError,
   LocalComputerCapabilityError,
@@ -32,13 +35,16 @@ import {
   LocalComputerPermissionError,
   LocalDownloadSourceError,
   LocalModelSourceError,
-  type LocalDownloadSourceCommand,
+  LocalRuntimeSetupError,
   LocalSkillOperationError,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
   type LocalComputerPermissionCommand,
   type LocalComputerPermissionStatus,
+  type LocalDownloadSourceCommand,
   type LocalModelSourceCommand,
+  type LocalRuntimeSetupCommand,
+  type LocalRuntimeSetupStatus,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
 } from "./local-computer-management.js";
@@ -116,6 +122,21 @@ export class RunnerLocalCapabilities {
       readonly action: LocalModelSourceCommand["action"];
       readonly resolve: (
         outcome: CapabilityModelSourceSucceeded | CapabilityModelSourceFailed,
+      ) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  >();
+
+  readonly #runtimeSetupWaiters = new Map<
+    string,
+    {
+      readonly connection: ConnectedRunner;
+      readonly tenantId: string;
+      readonly ownerActorId: string;
+      readonly runtime: LocalRuntimeSetupCommand["runtime"];
+      readonly action: LocalRuntimeSetupCommand["action"];
+      readonly resolve: (
+        outcome: CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed,
       ) => void;
       readonly reject: (error: unknown) => void;
     }
@@ -393,6 +414,17 @@ export class RunnerLocalCapabilities {
         "Local Computer must be upgraded to configure BYOK concurrency",
       );
     }
+    if (
+      command.runtime === "antigravity" &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to use Antigravity as a model source",
+      );
+    }
     const timeoutMs =
       command.action === "apply"
         ? MODEL_SOURCE_APPLY_TIMEOUT_MS
@@ -556,7 +588,98 @@ export class RunnerLocalCapabilities {
     return result.download_source;
   }
 
-  /** Fails every browser, permission, and model-source command waiting on this connection. */
+  /** Sends one managed runtime setup command (status, install, login, submit_code, cancel). */
+  async runtimeSetup(
+    command: LocalRuntimeSetupCommand,
+  ): Promise<LocalRuntimeSetupStatus> {
+    command.signal?.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(command.computerId);
+    if (!isServingConnection(connection)) {
+      throw new LocalComputerOfflineError();
+    }
+    if (
+      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
+    ) {
+      throw new LocalComputerNotFoundError();
+    }
+    if (
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to run one-click runtime setup",
+      );
+    }
+    const commandId = this.context.createId();
+    const envelope = parseAgentToDaemonEnvelope({
+      type: "execute",
+      kind: "runtime_setup",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: commandId,
+      runner_id: command.computerId,
+      tenant_id: command.tenantId,
+      owner_actor_id: command.ownerActorId,
+      connection_epoch: connection.connectionEpoch,
+      expires_at: new Date(Date.now() + RUNTIME_SETUP_TIMEOUT_MS).toISOString(),
+      runtime: command.runtime,
+      action: command.action,
+      ...(command.method ? { method: command.method } : {}),
+      ...(command.code ? { code: command.code } : {}),
+    });
+    const signal = command.signal;
+    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = new Promise<
+      CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed
+    >((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new LocalRuntimeSetupError(
+            "RUNTIME_SETUP_TIMEOUT",
+            "Local Computer did not answer the runtime setup command",
+            true,
+          ),
+        );
+      }, RUNTIME_SETUP_TIMEOUT_MS);
+      timer.unref();
+      onAbort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#runtimeSetupWaiters.set(commandId, {
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        runtime: command.runtime,
+        action: command.action,
+        resolve,
+        reject,
+      });
+    });
+    let result: CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed;
+    try {
+      [, result] = await Promise.all([
+        this.owners.connections().sendToCurrentRunner(envelope),
+        outcome,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.#runtimeSetupWaiters.delete(commandId);
+    }
+    if (result.outcome === "failed") {
+      throw new LocalRuntimeSetupError(
+        result.error.code,
+        result.error.message,
+        result.error.retryable,
+      );
+    }
+    return result.status;
+  }
+
+  /** Fails every browser, permission, model-source, download-source, and runtime-setup command waiting on this connection. */
   rejectConnectionWaiters(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#browserWaiters) {
       if (waiter.connection !== connection) continue;
@@ -576,6 +699,11 @@ export class RunnerLocalCapabilities {
     for (const [commandId, waiter] of this.#downloadSourceWaiters) {
       if (waiter.connection !== connection) continue;
       this.#downloadSourceWaiters.delete(commandId);
+      waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const [commandId, waiter] of this.#runtimeSetupWaiters) {
+      if (waiter.connection !== connection) continue;
+      this.#runtimeSetupWaiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
     }
   }
@@ -843,6 +971,36 @@ export class RunnerLocalCapabilities {
     waiter.resolve(envelope);
   }
 
+  receiveRuntimeSetupOutcome(
+    connection: ConnectedRunner,
+    envelope: CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed,
+  ): void {
+    if (
+      envelope.connection_epoch !== connection.connectionEpoch ||
+      connection.tenantOwners.get(envelope.tenant_id) !==
+        envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner runtime setup outcome identity mismatch",
+      );
+    }
+    const waiter = this.#runtimeSetupWaiters.get(envelope.command_id);
+    if (!waiter) return;
+    if (
+      waiter.connection !== connection ||
+      waiter.tenantId !== envelope.tenant_id ||
+      waiter.ownerActorId !== envelope.owner_actor_id ||
+      waiter.runtime !== envelope.runtime ||
+      waiter.action !== envelope.action
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner runtime setup command identity mismatch",
+      );
+    }
+    this.#runtimeSetupWaiters.delete(envelope.command_id);
+    waiter.resolve(envelope);
+  }
+
   rejectLocalSkillWaiters(runnerId: string): void {
     for (const [commandId, waiters] of this.#localSkillWaiters) {
       for (const waiter of [...waiters]) {
@@ -866,6 +1024,7 @@ const BROWSER_CONNECTION_TIMEOUT_MS = 60_000;
 const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
+const RUNTIME_SETUP_TIMEOUT_MS = 35_000;
 
 const requireLocalSkillScan = (
   outcome: LocalSkillOutcome,

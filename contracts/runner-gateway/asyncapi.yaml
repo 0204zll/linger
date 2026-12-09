@@ -23,8 +23,9 @@ info:
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
     computer_permission, local_models, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
-    local_tts_stream, model_source, download_source, debug_history or cli_credential),
-    local_tts.stream_chunk, agent_runner.state (state ready, removed or failed) and
+    local_tts_stream, model_source, download_source, runtime_setup,
+    debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
+    (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
     Operation family carries operation.start, operation.input, operation.ack,
     operation.accepted, operation.event and the three terminal outcomes.
@@ -144,6 +145,14 @@ info:
     a runner.welcome whose service_features names byok_concurrency
     (runner.hello always strips concurrency and older Agent Services receive
     failed instead of rate_limited so they accept the connection).
+    execute with kind runtime_setup and execute with kind model_source carrying
+    runtime "antigravity" go only to Computer 0.79.0 and later; the Computer
+    reports status.runtime "antigravity" on ModelSourceStatus only after a
+    runner.welcome whose service_features names antigravity_model_source
+    (otherwise it returns a MODEL_SOURCE_UNSUPPORTED failure instead of a value
+    older Agent Services reject), and reports available_version on
+    RuntimeDiagnostic only after runner.welcome names
+    runtime_available_version.
     Reasoning efforts beyond the legacy 7-value set travel in
     runner.runtime_diagnostics and ModelSourceStatus only after a
     runner.welcome whose service_features names dynamic_reasoning_efforts;

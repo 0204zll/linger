@@ -21,6 +21,8 @@ import {
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelDefinition,
+  type LocalRuntimeSetupCommand,
+  type LocalRuntimeSetupStatus,
   type LocalRuntimeType,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
@@ -486,6 +488,12 @@ export class RunnerGateway
 
   async downloadSource(command: LocalDownloadSourceCommand) {
     return this.#capabilities.downloadSource(command);
+  }
+
+  async runtimeSetup(
+    command: LocalRuntimeSetupCommand,
+  ): Promise<LocalRuntimeSetupStatus> {
+    return this.#capabilities.runtimeSetup(command);
   }
 
   async runLocalComputerMutation<T>(

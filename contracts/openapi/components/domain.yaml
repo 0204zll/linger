@@ -176,6 +176,11 @@ components:
           minLength: 1
           maxLength: 256
           description: Observed diagnostic value; never a compatibility gate.
+        available_version:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Newer pinned version available for one-click update on this Computer when strictly higher than the active version.
         error_code:
           $ref: "#/components/schemas/LocalRuntimeDiagnosticErrorCode"
         message:

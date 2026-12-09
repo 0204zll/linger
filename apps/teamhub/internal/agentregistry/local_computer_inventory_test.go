@@ -22,7 +22,7 @@ func storedLocalComputer(status string, lastSeen time.Time) store.RuntimeLocalCo
 			{"grant_id":"grant_a","tenant_id":"tenant_2","scope":"owner","mode":"workspace-write"},
 			{"grant_id":"grant_c","tenant_id":"tenant_1","scope":"shared","mode":"read-only"}]`),
 		RuntimeDiagnostics: []byte(`[
-			{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-11-03T00:00:00Z","version":"1.2",
+			{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-11-03T00:00:00Z","version":"1.2","available_version":"1.3",
 			 "models":[{"id":"gpt","label":"GPT","allowed_reasoning_effort":["medium","high"],"default_reasoning_effort":"high","is_default":true}]},
 			{"type":"claude","status":"authentication_required","protocol":"stream-json","checked_at":"2026-11-03T00:00:00Z",
 			 "error":{"code":"RUNTIME_AUTHENTICATION_REQUIRED","message":"Sign in"}},
@@ -52,7 +52,8 @@ func TestProjectStoredLocalComputerReadsTheRecordedInventory(t *testing.T) {
 		t.Fatalf("claude=%+v", claude)
 	}
 	if len(codex.Models) != 1 || *codex.Models[0].DefaultReasoningEffort != "high" || len(*codex.Models[0].AllowedReasoningEffort) != 2 ||
-		codex.Models[0].IsDefault == nil || !*codex.Models[0].IsDefault || claude.Models[0].IsDefault != nil {
+		codex.Models[0].IsDefault == nil || !*codex.Models[0].IsDefault || claude.Models[0].IsDefault != nil ||
+		codex.AvailableVersion == nil || *codex.AvailableVersion != "1.3" || claude.AvailableVersion != nil {
 		t.Fatalf("codex=%+v", codex)
 	}
 	if len(pi.Models) != 0 {

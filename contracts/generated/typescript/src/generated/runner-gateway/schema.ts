@@ -73,6 +73,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityDownloadSource",
         },
         {
+          $ref: "#/$defs/CapabilityRuntimeSetup",
+        },
+        {
           $ref: "#/$defs/OperationPrepare",
         },
         {
@@ -227,6 +230,12 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityDownloadSourceFailed",
         },
         {
+          $ref: "#/$defs/CapabilityRuntimeSetupSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityRuntimeSetupFailed",
+        },
+        {
           $ref: "#/$defs/OperationPrepared",
         },
         {
@@ -299,6 +308,7 @@ export const runnerGatewayEnvelopeSchema = {
         "runtime_failure_detail",
         "operation_background_wait",
         "dynamic_reasoning_efforts",
+        "runtime_available_version",
         "antigravity_history",
         "antigravity_usage_provider",
         "pi_usage_provider",
@@ -322,6 +332,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_engine_upgrade",
         "byok_concurrency",
         "model_invoke_delta",
+        "antigravity_model_source",
       ],
     },
     ReasoningEffort: {
@@ -370,6 +381,11 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Timestamp",
         },
         version: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        available_version: {
           type: "string",
           minLength: 1,
           maxLength: 120,
@@ -2021,7 +2037,9 @@ export const runnerGatewayEnvelopeSchema = {
           enum: ["local", "subscription", "byok"],
         },
         runtime: {
-          enum: ["claude", "codex", "pi"],
+          description:
+            'Active runtime for the model source; "antigravity" is sent only after a runner.welcome whose service_features names antigravity_model_source.',
+          enum: ["claude", "codex", "pi", "antigravity"],
         },
         runtime_model: {
           description:
@@ -2137,7 +2155,7 @@ export const runnerGatewayEnvelopeSchema = {
               enum: ["local", "subscription", "byok"],
             },
             runtime: {
-              enum: ["claude", "codex", "pi"],
+              enum: ["claude", "codex", "pi", "antigravity"],
             },
             local_model_id: {
               $ref: "#/$defs/LocalModelId",
@@ -2315,6 +2333,184 @@ export const runnerGatewayEnvelopeSchema = {
             },
             action: {
               enum: ["status", "set", "redetect"],
+            },
+            error: {
+              $ref: "#/$defs/AgentRunnerError",
+            },
+            outcome: {
+              const: "failed",
+            },
+          },
+        },
+      ],
+    },
+    RuntimeSetupProgress: {
+      type: "object",
+      additionalProperties: false,
+      required: ["completed"],
+      properties: {
+        completed: {
+          type: "integer",
+          minimum: 0,
+        },
+        total: {
+          type: "integer",
+          minimum: 1,
+        },
+      },
+    },
+    RuntimeSetupStatus: {
+      type: "object",
+      additionalProperties: false,
+      required: ["runtime", "phase"],
+      properties: {
+        runtime: {
+          enum: ["codex", "claude", "antigravity"],
+        },
+        phase: {
+          enum: [
+            "idle",
+            "installing",
+            "installed",
+            "awaiting_oauth",
+            "completing",
+            "ready",
+            "failed",
+          ],
+        },
+        auth_url: {
+          type: "string",
+          minLength: 1,
+          maxLength: 2048,
+          pattern: "^https://",
+        },
+        user_code: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        accepts_code: {
+          type: "boolean",
+        },
+        progress: {
+          $ref: "#/$defs/RuntimeSetupProgress",
+        },
+        error: {
+          $ref: "#/$defs/AgentRunnerError",
+        },
+      },
+    },
+    CapabilityRuntimeSetup: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "runtime", "action"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "runtime_setup",
+            },
+            runtime: {
+              enum: ["codex", "claude", "antigravity"],
+            },
+            action: {
+              enum: [
+                "status",
+                "install",
+                "update",
+                "login",
+                "submit_code",
+                "cancel",
+              ],
+            },
+            method: {
+              enum: ["browser", "device"],
+            },
+            code: {
+              type: "string",
+              minLength: 1,
+              maxLength: 4096,
+            },
+          },
+        },
+      ],
+    },
+    CapabilityRuntimeSetupSucceeded: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "runtime", "action", "status", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "runtime_setup",
+            },
+            runtime: {
+              enum: ["codex", "claude", "antigravity"],
+            },
+            action: {
+              enum: [
+                "status",
+                "install",
+                "update",
+                "login",
+                "submit_code",
+                "cancel",
+              ],
+            },
+            status: {
+              $ref: "#/$defs/RuntimeSetupStatus",
+            },
+            outcome: {
+              const: "succeeded",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityRuntimeSetupFailed: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "runtime", "action", "error", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "runtime_setup",
+            },
+            runtime: {
+              enum: ["codex", "claude", "antigravity"],
+            },
+            action: {
+              enum: [
+                "status",
+                "install",
+                "update",
+                "login",
+                "submit_code",
+                "cancel",
+              ],
             },
             error: {
               $ref: "#/$defs/AgentRunnerError",

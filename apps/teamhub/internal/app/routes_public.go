@@ -208,6 +208,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/model-source/models", nil, session, a.listLocalComputerByokModels),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/permissions", nil, session, a.getLocalComputerPermissions),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/permissions", nil, session, a.actOnLocalComputerPermission),
+		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/runtime-setup/:runtimeType", nil, session, a.getLocalComputerRuntimeSetup),
+		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/runtime-setup", nil, session, a.actOnLocalComputerRuntimeSetup),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/skill-scans", nil, session, a.scanLocalSkills),
 		route(http.MethodPost, "/v0/tenants/:tenantId/me/document-folders", nil, session, a.createMyDocumentFolder),
 		route(http.MethodDelete, "/v0/tenants/:tenantId/me/document-folders/:placementId", nil, session, a.deleteMyDocumentFolder),

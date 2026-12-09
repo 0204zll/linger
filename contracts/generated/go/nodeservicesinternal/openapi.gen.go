@@ -1655,6 +1655,27 @@ func (e LocalTtsResponseFormat) Valid() bool {
 	}
 }
 
+// Defines values for ManagedSetupRuntime.
+const (
+	ManagedSetupRuntimeAntigravity ManagedSetupRuntime = "antigravity"
+	ManagedSetupRuntimeClaude      ManagedSetupRuntime = "claude"
+	ManagedSetupRuntimeCodex       ManagedSetupRuntime = "codex"
+)
+
+// Valid indicates whether the value is a known member of the ManagedSetupRuntime enum.
+func (e ManagedSetupRuntime) Valid() bool {
+	switch e {
+	case ManagedSetupRuntimeAntigravity:
+		return true
+	case ManagedSetupRuntimeClaude:
+		return true
+	case ManagedSetupRuntimeCodex:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemoryCalendarFailureTask.
 const (
 	MemoryCalendarFailureTaskDaily        MemoryCalendarFailureTask = "daily"
@@ -1822,14 +1843,17 @@ func (e ModelSourceMode) Valid() bool {
 
 // Defines values for ModelSourceRuntime.
 const (
-	ModelSourceRuntimeClaude ModelSourceRuntime = "claude"
-	ModelSourceRuntimeCodex  ModelSourceRuntime = "codex"
-	ModelSourceRuntimePi     ModelSourceRuntime = "pi"
+	ModelSourceRuntimeAntigravity ModelSourceRuntime = "antigravity"
+	ModelSourceRuntimeClaude      ModelSourceRuntime = "claude"
+	ModelSourceRuntimeCodex       ModelSourceRuntime = "codex"
+	ModelSourceRuntimePi          ModelSourceRuntime = "pi"
 )
 
 // Valid indicates whether the value is a known member of the ModelSourceRuntime enum.
 func (e ModelSourceRuntime) Valid() bool {
 	switch e {
+	case ModelSourceRuntimeAntigravity:
+		return true
 	case ModelSourceRuntimeClaude:
 		return true
 	case ModelSourceRuntimeCodex:
@@ -1946,6 +1970,84 @@ func (e PersonalKnowledgeSessionFactFactType) Valid() bool {
 	case Assistant:
 		return true
 	case World:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupAction.
+const (
+	RuntimeSetupActionCancel     RuntimeSetupAction = "cancel"
+	RuntimeSetupActionInstall    RuntimeSetupAction = "install"
+	RuntimeSetupActionLogin      RuntimeSetupAction = "login"
+	RuntimeSetupActionSubmitCode RuntimeSetupAction = "submit_code"
+	RuntimeSetupActionUpdate     RuntimeSetupAction = "update"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupAction enum.
+func (e RuntimeSetupAction) Valid() bool {
+	switch e {
+	case RuntimeSetupActionCancel:
+		return true
+	case RuntimeSetupActionInstall:
+		return true
+	case RuntimeSetupActionLogin:
+		return true
+	case RuntimeSetupActionSubmitCode:
+		return true
+	case RuntimeSetupActionUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupLoginMethod.
+const (
+	RuntimeSetupLoginMethodBrowser RuntimeSetupLoginMethod = "browser"
+	RuntimeSetupLoginMethodDevice  RuntimeSetupLoginMethod = "device"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupLoginMethod enum.
+func (e RuntimeSetupLoginMethod) Valid() bool {
+	switch e {
+	case RuntimeSetupLoginMethodBrowser:
+		return true
+	case RuntimeSetupLoginMethodDevice:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RuntimeSetupPhase.
+const (
+	RuntimeSetupPhaseAwaitingOauth RuntimeSetupPhase = "awaiting_oauth"
+	RuntimeSetupPhaseCompleting    RuntimeSetupPhase = "completing"
+	RuntimeSetupPhaseFailed        RuntimeSetupPhase = "failed"
+	RuntimeSetupPhaseIdle          RuntimeSetupPhase = "idle"
+	RuntimeSetupPhaseInstalled     RuntimeSetupPhase = "installed"
+	RuntimeSetupPhaseInstalling    RuntimeSetupPhase = "installing"
+	RuntimeSetupPhaseReady         RuntimeSetupPhase = "ready"
+)
+
+// Valid indicates whether the value is a known member of the RuntimeSetupPhase enum.
+func (e RuntimeSetupPhase) Valid() bool {
+	switch e {
+	case RuntimeSetupPhaseAwaitingOauth:
+		return true
+	case RuntimeSetupPhaseCompleting:
+		return true
+	case RuntimeSetupPhaseFailed:
+		return true
+	case RuntimeSetupPhaseIdle:
+		return true
+	case RuntimeSetupPhaseInstalled:
+		return true
+	case RuntimeSetupPhaseInstalling:
+		return true
+	case RuntimeSetupPhaseReady:
 		return true
 	default:
 		return false
@@ -3158,6 +3260,9 @@ type LocalTtsSynthesizeResponse struct {
 // LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_xiaoyi, Junhao, or vivian.
 type LocalTtsVoiceId = string
 
+// ManagedSetupRuntime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+type ManagedSetupRuntime string
+
 // ManifestEntries defines model for ManifestEntries.
 type ManifestEntries = []ManifestEntry
 
@@ -3752,6 +3857,67 @@ type RestoreDocumentChange struct {
 	TargetStateBytesSha256 Sha256             `json:"target_state_bytes_sha256"`
 }
 
+// RuntimeSetupAction Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+type RuntimeSetupAction string
+
+// RuntimeSetupError Structured failure reported by the Local Computer during runtime setup.
+type RuntimeSetupError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+// RuntimeSetupLoginMethod Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+type RuntimeSetupLoginMethod string
+
+// RuntimeSetupPhase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+type RuntimeSetupPhase string
+
+// RuntimeSetupProgress Byte-level download progress reported while installing a runtime.
+type RuntimeSetupProgress struct {
+	Completed int64  `json:"completed"`
+	Total     *int64 `json:"total,omitempty"`
+}
+
+// RuntimeSetupRequest Owner request to install, sign in to, submit an authorization code for, or cancel setup for a managed local runtime.
+type RuntimeSetupRequest struct {
+	// Action Action requested for a managed runtime setup flow on an owned Local Computer. install downloads and installs the pinned CLI when missing or incompatible, update installs the latest pinned CLI even when an older compatible version is already ready, login starts its browser or device OAuth flow and returns the authorization URL, submit_code delivers a manual authorization code to an awaiting sign-in process, and cancel stops an active install, update, or login job.
+	Action RuntimeSetupAction `json:"action"`
+
+	// Code Manual authorization code for submit_code; forwarded to the waiting sign-in process and never persisted or logged.
+	Code *string `json:"code,omitempty"`
+
+	// Method Optional sign-in mode for runtimes that offer both browser callback and device-code OAuth (such as Codex).
+	Method *RuntimeSetupLoginMethod `json:"method,omitempty"`
+
+	// Runtime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+}
+
+// RuntimeSetupStatus Current installation and OAuth sign-in state for one managed local runtime on a Computer.
+type RuntimeSetupStatus struct {
+	// AcceptsCode True when the awaiting sign-in flow accepts a manually pasted authorization code via submit_code.
+	AcceptsCode *bool `json:"accepts_code,omitempty"`
+
+	// AuthUrl HTTPS authorization URL the owner can open in a browser to complete OAuth sign-in.
+	AuthUrl *string `json:"auth_url,omitempty"`
+
+	// Error Structured failure reported by the Local Computer during runtime setup.
+	Error *RuntimeSetupError `json:"error,omitempty"`
+
+	// Phase Current lifecycle phase of a managed runtime setup job on the Local Computer.
+	Phase RuntimeSetupPhase `json:"phase"`
+
+	// Progress Byte-level download progress reported while installing a runtime.
+	Progress *RuntimeSetupProgress `json:"progress,omitempty"`
+
+	// Runtime Subscription local runtime that supports zero-terminal installation and web OAuth setup from Linger.
+	Runtime ManagedSetupRuntime `json:"runtime"`
+
+	// UserCode Device authorization code when the provider uses an RFC 8628 device-code flow.
+	UserCode *string `json:"user_code,omitempty"`
+}
+
 // SchemaVersion defines model for SchemaVersion.
 type SchemaVersion = int
 
@@ -4186,6 +4352,9 @@ type TestLocalComputerByokJSONRequestBody = ByokTestRequest
 
 // ActOnLocalComputerPermissionJSONRequestBody defines body for ActOnLocalComputerPermission for application/json ContentType.
 type ActOnLocalComputerPermissionJSONRequestBody = ComputerPermissionAction
+
+// ActOnLocalComputerRuntimeSetupJSONRequestBody defines body for ActOnLocalComputerRuntimeSetup for application/json ContentType.
+type ActOnLocalComputerRuntimeSetupJSONRequestBody = RuntimeSetupRequest
 
 // ScanLocalComputerSkillsJSONRequestBody defines body for ScanLocalComputerSkills for application/json ContentType.
 type ScanLocalComputerSkillsJSONRequestBody = LocalSkillScanCommandRequest
@@ -5296,6 +5465,14 @@ type ClientInterface interface {
 
 	ActOnLocalComputerPermission(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ActOnLocalComputerRuntimeSetupWithBody request with any body
+	ActOnLocalComputerRuntimeSetupWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ActOnLocalComputerRuntimeSetup(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetLocalComputerRuntimeSetup request
+	GetLocalComputerRuntimeSetup(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, runtimeType ManagedSetupRuntime, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ScanLocalComputerSkillsWithBody request with any body
 	ScanLocalComputerSkillsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6363,6 +6540,42 @@ func (c *Client) ActOnLocalComputerPermissionWithBody(ctx context.Context, tenan
 
 func (c *Client) ActOnLocalComputerPermission(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerPermissionRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerRuntimeSetupWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerRuntimeSetupRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerRuntimeSetup(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerRuntimeSetupRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetLocalComputerRuntimeSetup(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, runtimeType ManagedSetupRuntime, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetLocalComputerRuntimeSetupRequest(c.Server, tenantId, ownerActorId, computerId, runtimeType)
 	if err != nil {
 		return nil, err
 	}
@@ -8991,6 +9204,122 @@ func NewActOnLocalComputerPermissionRequestWithBody(server string, tenantId Tena
 	return req, nil
 }
 
+// NewActOnLocalComputerRuntimeSetupRequest calls the generic ActOnLocalComputerRuntimeSetup builder with application/json body
+func NewActOnLocalComputerRuntimeSetupRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewActOnLocalComputerRuntimeSetupRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewActOnLocalComputerRuntimeSetupRequestWithBody generates requests for ActOnLocalComputerRuntimeSetup with any type of body
+func NewActOnLocalComputerRuntimeSetupRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/runtime-setup", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetLocalComputerRuntimeSetupRequest generates requests for GetLocalComputerRuntimeSetup
+func NewGetLocalComputerRuntimeSetupRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, runtimeType ManagedSetupRuntime) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "runtimeType", runtimeType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/runtime-setup/%s", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewScanLocalComputerSkillsRequest calls the generic ScanLocalComputerSkills builder with application/json body
 func NewScanLocalComputerSkillsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ScanLocalComputerSkillsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -9353,6 +9682,14 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerPermissionWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerPermissionResponse, error)
 
 	ActOnLocalComputerPermissionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerPermissionResponse, error)
+
+	// ActOnLocalComputerRuntimeSetupWithBodyWithResponse request with any body
+	ActOnLocalComputerRuntimeSetupWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerRuntimeSetupResponse, error)
+
+	ActOnLocalComputerRuntimeSetupWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerRuntimeSetupResponse, error)
+
+	// GetLocalComputerRuntimeSetupWithResponse request
+	GetLocalComputerRuntimeSetupWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, runtimeType ManagedSetupRuntime, reqEditors ...RequestEditorFn) (*GetLocalComputerRuntimeSetupResponse, error)
 
 	// ScanLocalComputerSkillsWithBodyWithResponse request with any body
 	ScanLocalComputerSkillsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ScanLocalComputerSkillsResponse, error)
@@ -11202,6 +11539,78 @@ func (r ActOnLocalComputerPermissionResponse) ContentType() string {
 	return ""
 }
 
+type ActOnLocalComputerRuntimeSetupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *RuntimeSetupStatus
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ActOnLocalComputerRuntimeSetupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ActOnLocalComputerRuntimeSetupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ActOnLocalComputerRuntimeSetupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetLocalComputerRuntimeSetupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *RuntimeSetupStatus
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r GetLocalComputerRuntimeSetupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetLocalComputerRuntimeSetupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetLocalComputerRuntimeSetupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ScanLocalComputerSkillsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -12032,6 +12441,32 @@ func (c *ClientWithResponses) ActOnLocalComputerPermissionWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseActOnLocalComputerPermissionResponse(rsp)
+}
+
+// ActOnLocalComputerRuntimeSetupWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerRuntimeSetupResponse
+func (c *ClientWithResponses) ActOnLocalComputerRuntimeSetupWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerRuntimeSetupResponse, error) {
+	rsp, err := c.ActOnLocalComputerRuntimeSetupWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerRuntimeSetupResponse(rsp)
+}
+
+func (c *ClientWithResponses) ActOnLocalComputerRuntimeSetupWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerRuntimeSetupJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerRuntimeSetupResponse, error) {
+	rsp, err := c.ActOnLocalComputerRuntimeSetup(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerRuntimeSetupResponse(rsp)
+}
+
+// GetLocalComputerRuntimeSetupWithResponse request returning *GetLocalComputerRuntimeSetupResponse
+func (c *ClientWithResponses) GetLocalComputerRuntimeSetupWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, runtimeType ManagedSetupRuntime, reqEditors ...RequestEditorFn) (*GetLocalComputerRuntimeSetupResponse, error) {
+	rsp, err := c.GetLocalComputerRuntimeSetup(ctx, tenantId, ownerActorId, computerId, runtimeType, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetLocalComputerRuntimeSetupResponse(rsp)
 }
 
 // ScanLocalComputerSkillsWithBodyWithResponse request with arbitrary body returning *ScanLocalComputerSkillsResponse
@@ -14906,6 +15341,142 @@ func ParseActOnLocalComputerPermissionResponse(rsp *http.Response) (*ActOnLocalC
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest ComputerPermissionStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseActOnLocalComputerRuntimeSetupResponse parses an HTTP response from a ActOnLocalComputerRuntimeSetupWithResponse call
+func ParseActOnLocalComputerRuntimeSetupResponse(rsp *http.Response) (*ActOnLocalComputerRuntimeSetupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ActOnLocalComputerRuntimeSetupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RuntimeSetupStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetLocalComputerRuntimeSetupResponse parses an HTTP response from a GetLocalComputerRuntimeSetupWithResponse call
+func ParseGetLocalComputerRuntimeSetupResponse(rsp *http.Response) (*GetLocalComputerRuntimeSetupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetLocalComputerRuntimeSetupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RuntimeSetupStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

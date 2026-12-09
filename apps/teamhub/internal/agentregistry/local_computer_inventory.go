@@ -22,10 +22,11 @@ var defaultLocalRuntimeModels = map[string]httpapi.AgentModel{
 }
 
 type storedRuntimeDiagnostic struct {
-	Type    string `json:"type"`
-	Status  string `json:"status"`
-	Version string `json:"version"`
-	Error   *struct {
+	Type             string `json:"type"`
+	Status           string `json:"status"`
+	Version          string `json:"version"`
+	AvailableVersion string `json:"available_version"`
+	Error            *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -163,6 +164,9 @@ func projectStoredRuntimes(raw []byte) ([]httpapi.LocalComputerRuntime, error) {
 		}
 		if diagnostic.Version != "" {
 			runtime.Version = &diagnostic.Version
+		}
+		if diagnostic.AvailableVersion != "" {
+			runtime.AvailableVersion = &diagnostic.AvailableVersion
 		}
 		if diagnostic.Error != nil {
 			code := httpapi.LocalRuntimeDiagnosticErrorCode(diagnostic.Error.Code)

@@ -1624,6 +1624,71 @@ paths:
           $ref: '../components/common.yaml#/components/responses/BadGateway'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: actOnLocalComputerRuntimeSetup
+      summary: Install, update, start web OAuth sign-in, submit an authorization code, or cancel setup for a managed local runtime.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/runtime-setup.yaml#/components/schemas/RuntimeSetupRequest'
+      responses:
+        '200':
+          description: Current setup state after starting or cancelling the action.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/runtime-setup.yaml#/components/schemas/RuntimeSetupStatus'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '502':
+          $ref: '../components/common.yaml#/components/responses/BadGateway'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/runtime-setup/{runtimeType}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - name: runtimeType
+        in: path
+        required: true
+        schema:
+          $ref: '../components/runtime-setup.yaml#/components/schemas/ManagedSetupRuntime'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerRuntimeSetup
+      summary: Read the current installation and web OAuth setup state of a managed local runtime.
+      responses:
+        '200':
+          description: Current runtime setup state.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/runtime-setup.yaml#/components/schemas/RuntimeSetupStatus'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '502':
+          $ref: '../components/common.yaml#/components/responses/BadGateway'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/tenants/{tenantId}/local-computer-enrollments:
     parameters:
       - $ref: '#/components/parameters/TenantId'
